@@ -3386,6 +3386,16 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual(delAllowed.status, 200);
   assert.deepStrictEqual(delAllowed.body.keys, []);
 
+  // Signing out with ?biometricKeyId=<id> removes that device's biometric key automatically.
+  const regSignoutBio = await call('POST', '/api/me/biometric-keys', {
+    cookie: strongCookie,
+    body: { keyId: 'pixel-key-signout', publicKeySpki: spki, label: 'Pixel' },
+  });
+  assert.strictEqual(regSignoutBio.status, 201);
+  const signOutRes = await call('DELETE', '/api/session?biometricKeyId=pixel-key-signout', { cookie: strongCookie });
+  assert.strictEqual(signOutRes.status, 200);
+  assert.deepStrictEqual(await dk.listBiometricKeys(store, 'admin'), []);
+
   // 4. Buzz 409 preserves HTTP 409 (not 502) and does not lock the user out for 30s.
   const resCookie = await signIn(call, 'resident1', PW);
   dks.hold(400);

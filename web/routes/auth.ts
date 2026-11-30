@@ -138,8 +138,15 @@ function sessionRoutes(modules: Modules): Route[] {
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
     }),
 
-    route('DELETE', '/api/session', 'public', async ({ session, req, reply }) => {
+    route('DELETE', '/api/session', 'public', async ({ session, req, reply, body }) => {
       if (session) {
+        const queryKeyId = String((req.query as Record<string, string | undefined>)?.biometricKeyId ?? '').trim();
+        const bodyKeyId = String(body?.biometricKeyId ?? '').trim();
+        const bioKeyId = queryKeyId || bodyKeyId;
+        if (bioKeyId && !session.mcpGrant) {
+          const removed = await dk.deleteBiometricKey(store, session.user, bioKeyId);
+          if (removed) logger('session').info`${session.user} removed hardware biometric key ${bioKeyId} on sign-out`;
+        }
         await dk.deleteSession(store, session.tokenHash);
         clearPasswordStepUp(session.tokenHash);
         gateEvents.closeForUser(session.user);

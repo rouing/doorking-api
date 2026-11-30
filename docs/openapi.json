@@ -2925,6 +2925,11 @@
         "summary": "Sign out and revoke current session",
         "x-auth": "public",
         "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/biometricKeyId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -7472,6 +7477,15 @@
       }
     },
     "parameters": {
+      "biometricKeyId": {
+        "name": "biometricKeyId",
+        "in": "query",
+        "required": false,
+        "description": "Optional device-bound hardware biometric step-up key ID to remove for the signing-out account.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "phone": {
         "name": "phone",
         "in": "path",
