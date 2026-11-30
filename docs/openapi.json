@@ -2805,57 +2805,6 @@
         }
       }
     },
-    "/api/client-crashes": {
-      "post": {
-        "tags": [
-          "System"
-        ],
-        "summary": "Submit remote Android crash trace",
-        "x-auth": "public",
-        "security": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "appVersion": {
-                    "type": "string"
-                  },
-                  "versionCode": {
-                    "type": "integer"
-                  },
-                  "device": {
-                    "type": "string"
-                  },
-                  "sdkInt": {
-                    "type": "integer"
-                  },
-                  "thread": {
-                    "type": "string"
-                  },
-                  "trace": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OkReply"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/session": {
       "get": {
         "tags": [

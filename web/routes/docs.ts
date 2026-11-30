@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as dk from '../../index.ts';
 import { helpPage } from '../../src/markdown.ts';
-import { logger } from '../../src/logging.ts';
 import { type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 
@@ -26,7 +25,6 @@ const PKG_VERSION: string = (() => {
  */
 export function docsRoutes(modules: Modules): Route[] {
   const { config, HERE, store } = modules.context;
-  const { clientIp, overLimit } = modules.auth;
   const MANUAL = path.join(HERE, '..', 'docs', 'MANUAL.md');
   const PRIVACY = path.join(HERE, '..', 'docs', 'PRIVACY.md');
   /**
@@ -87,25 +85,6 @@ export function docsRoutes(modules: Modules): Route[] {
         .type('application/vnd.android.package-archive')
         .sendFile(path.basename(apkPath), path.dirname(apkPath), { cacheControl: false });
     })),
-
-    // Remote Android crash report intake -> written via LogTape's existing rotating async file sink (5 MB × 5 files).
-    route('POST', '/api/client-crashes', 'public', async ({ req, body }) => {
-      if (await overLimit(`crash:${clientIp(req)}`, 20)) return [429, { error: 'Too many crash reports' }];
-      const trace = String(body.trace ?? '').slice(0, 24000).trim();
-      if (!trace) return [400, { error: 'Missing crash trace' }];
-      const entry = {
-        receivedAt: new Date().toISOString(),
-        appVersion: String(body.appVersion ?? '').slice(0, 40),
-        versionCode: Number(body.versionCode ?? 0) || 0,
-        device: String(body.device ?? '').slice(0, 120),
-        sdkInt: Number(body.sdkInt ?? 0) || 0,
-        thread: String(body.thread ?? '').slice(0, 80),
-        trace,
-      };
-      const firstLine = trace.split('\n').find((line) => line.includes('Exception') || line.includes('Error')) || trace.split('\n')[0];
-      logger('android').error('Android crash ({appVersion}/{versionCode} {device}): {firstLine}', { ...entry, firstLine });
-      return [201, { ok: true }];
-    }, { bodyLimit: 32 * 1024 }),
 
     // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, read on each request so edits show at once. Public: no gate data.
     route('GET', '/help', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(helpPage(fs.readFileSync(MANUAL, 'utf8')))),
