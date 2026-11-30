@@ -7,7 +7,7 @@
 import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction } from './types.ts';
 
 export { fmtPhone, parseNanpPhone, type NanpPhoneParts } from './phone.ts';
-export { buildWelcomeMessage, generateSafeEntryCode, isWeakEntryCode, type WelcomeMessageInput } from './entry-codes.ts';
+export { generateSafeEntryCode, isWeakEntryCode } from './entry-codes.ts';
 
 export const PASSWORD_MIN = 12; // characters in an account password
 export const NOTE_MAX = 500; // characters in a directory code's local note

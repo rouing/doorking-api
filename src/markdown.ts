@@ -38,16 +38,6 @@ function createMarked(): Marked {
 }
 
 /**
- * Inline markup of one line or paragraph.
- *
- * @param text - Input text string.
- * @returns `string` result.
- */
-export function inline(text: string): string {
-  return createMarked().parseInline(text, { async: false });
-}
-
-/**
  * The guide's HTML body (no <html> wrapper).
  *
  * @param markdown - Markdown source text.

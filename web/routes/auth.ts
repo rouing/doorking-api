@@ -27,11 +27,10 @@ export function authRoutes(modules: Modules): Route[] {
  * @returns Registered route definitions for this area.
  */
 function sessionRoutes(modules: Modules): Route[] {
-  const { asGate, config, defaults, gateInfo, logged, mailer, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
-  const { editorResidents } = modules.editing;
+  const { config, defaults, gateEvents, gateInfo, logged, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
-    clearFailedSignIn, clientIp, countTry, endSetup, oneSetupAtATime, passwordOff,
-    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, strongUntil
+    clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, oneSetupAtATime, passwordOff,
+    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, strongUntil,
   } = modules.auth;
   /**
    * The first account (see POST /api/setup).
@@ -61,7 +60,8 @@ function sessionRoutes(modules: Modules): Route[] {
     // yet (POST /api/setup creates the first one).
     route('GET', '/api/session', 'public', async ({ session }) => {
       if (!session) return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: SSO_LIST, ...(await dk.userCount(store) === 0 && { setup: true }) }];
-      const user = (await dk.getUser(store, session.user))!;
+      const user = await dk.getUser(store, session.user);
+      if (!user) return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: SSO_LIST }];
       const open = session.gate ? await dk.accessOf(store, session.gate, session.user) : null;
       const rec = open && session.gate ? await dk.getGate(store, session.gate) : null;
       const isResidentOnly = await dk.isResidentOnlyUser(store, user.username);
@@ -80,11 +80,12 @@ function sessionRoutes(modules: Modules): Route[] {
           }
         }
       }
+      const strongAt = strongUntil(session);
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
         notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
         sso: isResidentOnly ? [] : SSO_LIST, hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
         hasPasskey: (await dk.listPasskeys(store, user.username)).length > 0, stepUpMinutes: config.security.stepUpMinutes,
-        strongUntil: strongUntil(session) ? new Date(strongUntil(session)!).toISOString() : null,
+        strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
         isResidentOnly, hasPortalUnit,
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
         gate: rec && open ? await gateInfo({ ...rec, role: open }) : null, defaults, holidayList: dk.FIXED_HOLIDAYS }];
@@ -138,7 +139,12 @@ function sessionRoutes(modules: Modules): Route[] {
     }),
 
     route('DELETE', '/api/session', 'public', async ({ session, req, reply }) => {
-      if (session) { await dk.deleteSession(store, session.tokenHash); logger('session').info`${session.user} signed out`; }
+      if (session) {
+        await dk.deleteSession(store, session.tokenHash);
+        clearPasswordStepUp(session.tokenHash);
+        gateEvents.closeForUser(session.user);
+        logger('session').info`${session.user} signed out`;
+      }
       reply.clearCookie('sid', sessionCookieOpts(req));
       return [200, { ok: true }];
     }),
@@ -147,11 +153,14 @@ function sessionRoutes(modules: Modules): Route[] {
     // (used by same-origin OAuth consent flows such as doorking-mcp after Passkey, SSO, or password sign-in).
     // Persists validated per-relay and scope restrictions (`mcpGrant`) directly on the session row.
     route('POST', '/api/session/mint-bearer', 'user', async ({ session, body }) => {
+      if (session.mcpGrant) {
+        return [403, { error: 'Delegated AI client tokens cannot mint new tokens.' }];
+      }
       const isResidentOnly = await dk.isResidentOnlyUser(store, session.user);
       const clientName = String(body.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
       const rawScopes = Array.isArray(body.scopes) ? body.scopes.map(String) : ['doorking:read'];
       const allowedScopes = rawScopes.filter((s) => {
-        if (s === 'doorking:stage') return !isResidentOnly;
+        if (s === 'doorking:stage' || s === 'doorking:physical') return !isResidentOnly;
         return s === 'doorking:read' || s === 'doorking:portal';
       });
       const scopes = allowedScopes.length ? [...new Set(allowedScopes)] : ['doorking:read'];
@@ -165,15 +174,7 @@ function sessionRoutes(modules: Modules): Route[] {
       for (const g of gates) {
         const wantedRaw = rawRelays[g.phoneNumber];
         if (!Array.isArray(wantedRaw) || !wantedRaw.length) continue;
-        const prefs = await prefsOf(g.phoneNumber);
-        const portal = dk.normalizeResidentPortalPrefs(prefs.residentPortal);
-        let permitted: number[] = [];
-        if (g.role === 'admin') {
-          permitted = dk.allOpenableRelays(prefs);
-        } else if (portal.enabled && portal.buzzEnabled) {
-          const owned = await dk.ownedPortalUnits(store, g.phoneNumber, session.user);
-          if (owned.length) permitted = portal.buzzRelays;
-        }
+        const permitted = await permittedRelaysForUser(g.phoneNumber, g.role, session.user);
         const permittedSet = new Set(permitted);
         const granted = [...new Set(wantedRaw.map(Number).filter((r) => permittedSet.has(r)))].sort((a, b) => a - b);
         if (granted.length) relays[g.phoneNumber] = granted;
@@ -205,7 +206,7 @@ function sessionRoutes(modules: Modules): Route[] {
  * @returns Registered route definitions for this area.
  */
 function emailLinkRoutes(modules: Modules): Route[] {
-  const { APP, logged, mailer, NO_EMAIL, store } = modules.context;
+  const { APP, gateEvents, logged, mailer, NO_EMAIL, store } = modules.context;
   const { clearFailures, clientIp, overLimit, passwordOff, PER_ADDRESS, RESET_PER_ACCOUNT, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   const { mailTo, securityAlert } = modules.mail;
   return [
@@ -247,6 +248,7 @@ function emailLinkRoutes(modules: Modules): Route[] {
       const off = await passwordOff(token.username);
       if (off) return [403, { error: off }];
       await dk.setPassword(store, token.username, body.password, { byEmail: true });
+      gateEvents.closeForUser(token.username);
       await clearFailures(token.username);
       await securityAlert(token.username, 'Your password was reset');
       logger('session').info`${token.username} reset their password with an email link`;
@@ -283,7 +285,7 @@ function emailLinkRoutes(modules: Modules): Route[] {
  */
 function passkeyRoutes(modules: Modules): Route[] {
   const { logged, STEP_UP_MS, store } = modules.context;
-  const { biometricChallenges, clientIp, confirmOwnPassword, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
+  const { biometricChallenges, clientIp, confirmOwnPassword, markPasswordStepUp, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   return [
     // Passkey sign-in: POST options (no username: the browser offers this site's passkeys, also in the username box's
     // suggestions), then POST session { response }; sets the sid cookie like a password sign-in. A passkey not
@@ -337,13 +339,16 @@ function passkeyRoutes(modules: Modules): Route[] {
         return [200, { strongUntil: new Date(at + STEP_UP_MS).toISOString() }];
       }
       if (body.response === undefined && typeof body.password === 'string' && body.password.length > 0) {
+        if ((await dk.listPasskeys(store, session.user)).length > 0) {
+          return [403, { error: 'Confirm it\'s you with your passkey to do this.' }];
+        }
         const userRec = await dk.getUser(store, session.user);
         if (!userRec?.hasPassword) return [403, { error: 'This account does not have a password configured.' }];
         const off = await passwordOff(session.user);
         if (off) return [403, { error: off }];
         const refused = await confirmOwnPassword(session.user, body.password);
         if (refused) return refused;
-        const at = await dk.markSessionStrong(store, session.tokenHash);
+        const at = markPasswordStepUp(session.tokenHash);
         logger('session').info`${session.user} confirmed with password (step-up)`;
         return [200, { strongUntil: new Date(at + STEP_UP_MS).toISOString() }];
       }

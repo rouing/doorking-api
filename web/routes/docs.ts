@@ -61,11 +61,9 @@ export function docsRoutes(modules: Modules): Route[] {
       apiKeyScopes: dk.API_KEY_SCOPES,
     }]),
     // Introspects a gate API key (`Authorization: Bearer dkg_...`) so remote MCP / clients discover the key's gate, role & scopes.
-    route('GET', '/api/key-info', 'public', async ({ req }) => {
-      const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
-      const keyInfo = m ? await dk.findApiKey(store, m[1]) : null;
-      if (!keyInfo) return [401, { error: 'Invalid or expired API key' }];
-      return [200, keyInfo];
+    route('GET', '/api/key-info', 'public', ({ session }) => {
+      if (!session?.apiKey) return [401, { error: 'Invalid or expired API key' }];
+      return [200, session.apiKey];
     }),
 
     // Android Digital Asset Links for App Links & Credential Manager passkey verification.

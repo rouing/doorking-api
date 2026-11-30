@@ -4,7 +4,7 @@
  * Access hygiene and operational analytics over `tx_history`, `gate_residents`, `gate_cards`, and `snapshots`:
  * dormant credentials, active unassigned/unknown cards, high-frequency/possibly leaked entry codes, and traffic stats.
  */
-import { decodeRcvEvent, hasValidDate, type RcvRecord } from './board-files.ts';
+import { decodeRcvEvent, hasValidDate, recordTime, type RcvRecord } from './board-files.ts';
 import { minuteKey, listSnapshots } from './camera-log.ts';
 import { loadWorkingState, type WorkingState } from './gate-state.ts';
 import { readTransactionPage } from './tx-history.ts';
@@ -55,6 +55,52 @@ function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): Worki
   return { residents, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
 }
 
+type DecodedEvent = ReturnType<typeof decodeRcvEvent>;
+
+function resolveRecordDirCode(event: DecodedEvent, index: WorkingIndex): string {
+  if (!event.number) return '';
+  if (event.lookup === 'directory') return event.number;
+  if (event.lookup === 'entryCode') return index.ownerByEntry.get(event.number) || '';
+  if (event.lookup === 'card') return index.ownerByCard.get(event.number) || '';
+  return '';
+}
+
+function recordTrafficEvent(stats: CollectedStats, event: DecodedEvent, hour24: number, dateKey: string, inTrafficWindow: boolean): void {
+  stats.totalEvents++;
+  stats.byHour[hour24]++;
+  const isAdmit = event.access === 'Admit' || event.access === 'Open';
+  const isDeny = event.access === 'Deny';
+  if (isAdmit) { stats.admits++; stats.openCycles++; }
+  if (isDeny) stats.denies++;
+  if (event.eventType === 'Hold Begin') stats.holds++;
+  if (event.eventType === 'Open Request') stats.openCycles++;
+  if (!inTrafficWindow) return;
+  const dayBucket = stats.byDayMap.get(dateKey) || { admits: 0, denies: 0 };
+  if (isAdmit) dayBucket.admits++;
+  if (isDeny) dayBucket.denies++;
+  stats.byDayMap.set(dateKey, dayBucket);
+}
+
+function recordUnknownCardEvent(stats: CollectedStats, index: WorkingIndex, event: DecodedEvent, ts: number): void {
+  if (event.lookup !== 'card' || !event.number || index.ownerByCard.has(event.number)) return;
+  const cur = stats.unknownCards.get(event.number) || { uses: 0, admits: 0, denies: 0, lastSeen: 0, lastMinute: '' };
+  cur.uses++;
+  if (event.access === 'Admit' || event.access === 'Open') cur.admits++;
+  if (event.access === 'Deny') cur.denies++;
+  if (ts >= cur.lastSeen) { cur.lastSeen = ts; cur.lastMinute = minuteKey(ts); }
+  stats.unknownCards.set(event.number, cur);
+}
+
+function recordEntryCodeEvent(stats: CollectedStats, event: DecodedEvent, dateKey: string, hour24: number, ts: number): void {
+  if (event.lookup !== 'entryCode' || !event.number || event.access !== 'Admit') return;
+  const cur = stats.entryStats.get(event.number) || { uses: 0, days: new Set<string>(), offHours: 0, lastSeen: 0 };
+  cur.uses++;
+  cur.days.add(dateKey);
+  if (hour24 >= 23 || hour24 < 5) cur.offHours++;
+  if (ts > cur.lastSeen) cur.lastSeen = ts;
+  stats.entryStats.set(event.number, cur);
+}
+
 function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cutoff: number, trafficCutoff: number): CollectedStats {
   const stats: CollectedStats = {
     residentLastSeen: new Map(),
@@ -72,15 +118,11 @@ function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cuto
   for (const rec of records) {
     if (!hasValidDate(rec) || !rec.year) continue;
     const hour24 = (rec.hour % 12) + (rec.pm ? 12 : 0);
-    const ts = new Date(rec.year, rec.month - 1, rec.day, hour24, rec.minute).getTime();
+    const ts = recordTime(rec);
     const dateKey = `${rec.year}-${String(rec.month).padStart(2, '0')}-${String(rec.day).padStart(2, '0')}`;
     const event = decodeRcvEvent(rec);
 
-    const dirCode = event.lookup === 'directory' && event.number ? event.number
-      : event.lookup === 'entryCode' && event.number ? (index.ownerByEntry.get(event.number) || '')
-      : event.lookup === 'card' && event.number ? (index.ownerByCard.get(event.number) || '')
-      : '';
-
+    const dirCode = resolveRecordDirCode(event, index);
     if (dirCode) {
       const prev = stats.residentLastSeen.get(dirCode);
       stats.residentLastSeen.set(dirCode, {
@@ -88,42 +130,11 @@ function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cuto
         totalEvents: (prev?.totalEvents || 0) + 1,
       });
     }
-
     if (ts < cutoff) continue;
 
-    stats.totalEvents++;
-    stats.byHour[hour24]++;
-    const isAdmit = event.access === 'Admit' || event.access === 'Open';
-    const isDeny = event.access === 'Deny';
-    if (isAdmit) { stats.admits++; stats.openCycles++; }
-    else if (isDeny) stats.denies++;
-    if (event.eventType === 'Hold Begin') stats.holds++;
-    if (event.eventType === 'Open Request') stats.openCycles++;
-
-    if (ts >= trafficCutoff) {
-      const dayBucket = stats.byDayMap.get(dateKey) || { admits: 0, denies: 0 };
-      if (isAdmit) dayBucket.admits++;
-      else if (isDeny) dayBucket.denies++;
-      stats.byDayMap.set(dateKey, dayBucket);
-    }
-
-    if (event.lookup === 'card' && event.number && !index.ownerByCard.has(event.number)) {
-      const cur = stats.unknownCards.get(event.number) || { uses: 0, admits: 0, denies: 0, lastSeen: 0, lastMinute: '' };
-      cur.uses++;
-      if (isAdmit) cur.admits++;
-      else if (isDeny) cur.denies++;
-      if (ts >= cur.lastSeen) { cur.lastSeen = ts; cur.lastMinute = minuteKey(ts); }
-      stats.unknownCards.set(event.number, cur);
-    }
-
-    if (event.lookup === 'entryCode' && event.number && event.access === 'Admit') {
-      const cur = stats.entryStats.get(event.number) || { uses: 0, days: new Set<string>(), offHours: 0, lastSeen: 0 };
-      cur.uses++;
-      cur.days.add(dateKey);
-      if (hour24 >= 23 || hour24 < 5) cur.offHours++;
-      if (ts > cur.lastSeen) cur.lastSeen = ts;
-      stats.entryStats.set(event.number, cur);
-    }
+    recordTrafficEvent(stats, event, hour24, dateKey, ts >= trafficCutoff);
+    recordUnknownCardEvent(stats, index, event, ts);
+    recordEntryCodeEvent(stats, event, dateKey, hour24, ts);
   }
   return stats;
 }

@@ -15,12 +15,12 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function accountRoutes(modules: Modules): Route[] {
-  const { asGate, logged, mailer, NO_EMAIL, prefsOf, siteNameOf, store } = modules.context;
+  const { asGate, gateEvents, logged, mailer, NO_EMAIL, permittedRelaysForUser, prefsOf, siteNameOf, store } = modules.context;
   const {
     approvals, clientIp, confirmOwnPassword, meReply, NO_PASSKEY_SITE, overLimit, passwordOff, providerOf, pushApprovals,
-    reauthNeed, reauthRefusal, relyingParty, SSO
+    reauthNeed, reauthRefusal, relyingParty, RESET_PER_ACCOUNT, SSO, stepUpRefusal, strongUntil,
   } = modules.auth;
-  const { editOpts, editResidentInCache, editorResidents, withHistory } = modules.editing;
+  const { editOpts, editResidentInCache, withHistory } = modules.editing;
   const { gateAlert, mailTo, securityAlert, sendVerification } = modules.mail;
   const passkeysReply = async (user: string) => {
     const fcmOn = modules.push.fcmEnabled();
@@ -143,15 +143,7 @@ export function accountRoutes(modules: Modules): Route[] {
     const out: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
     for (const g of gates) {
       const prefs = await prefsOf(g.phoneNumber);
-      const portal = dk.normalizeResidentPortalPrefs(prefs.residentPortal);
-      const isAdmin = g.role === 'admin';
-      let allowed: number[] = [];
-      if (isAdmin) {
-        allowed = dk.allOpenableRelays(prefs);
-      } else if (portal.enabled && portal.buzzEnabled) {
-        const owned = await dk.ownedPortalUnits(store, g.phoneNumber, username);
-        if (owned.length) allowed = portal.buzzRelays;
-      }
+      const allowed = await permittedRelaysForUser(g.phoneNumber, g.role, username, { prefs });
       if (!allowed.length) continue;
       const labels = prefs.relayLabels || {};
       const hidden = new Set(hiddenRelays[g.phoneNumber] || []);
@@ -173,7 +165,8 @@ export function accountRoutes(modules: Modules): Route[] {
     // The signed-in user's own settings: GET { username, email, pendingEmail, phone, dark, notifyAccess, notifyAlerts, hiddenRelays, portalRelays };
     // PUT changes any of email (needs the current password), phone, dark, notifyAccess, notifyAlerts, hiddenRelays.
     route('GET', '/api/me', 'user', async ({ session }) => {
-      const user = (await dk.getUser(store, session.user))!;
+      const user = await dk.getUser(store, session.user);
+      if (!user) return [401, { error: 'Not logged in' }];
       const base = meReply(user);
       const [linkedUnits, portalRelays] = await Promise.all([
         linkedResidentUnits(session.user),
@@ -189,7 +182,8 @@ export function accountRoutes(modules: Modules): Route[] {
     // old confirmed address is told about the change. For residents with portal units, updating phone also updates their
     // unit's call-box phone in the gate working copy so they can self-serve update it.
     route('PUT', '/api/me', 'user', async ({ session, body }) => {
-      const was = (await dk.getUser(store, session.user))!;
+      const was = await dk.getUser(store, session.user);
+      if (!was) return [401, { error: 'Not logged in' }];
       if (body.email !== undefined && ![was.email, was.pendingEmail].includes(String(body.email).trim().toLowerCase())) {
         const refused = await reauthRefusal(session, 'email', body.password); // a changed email could take over the account by password reset
         if (refused) return refused;
@@ -219,7 +213,11 @@ export function accountRoutes(modules: Modules): Route[] {
     // Sends the confirmation link for the pending email again.
     route('POST', '/api/me/email/resend', 'user', async ({ session }) => {
       if (!mailer) return [503, { error: NO_EMAIL }];
-      const user = (await dk.getUser(store, session.user))!;
+      if (await overLimit(`verify-resend:${session.user}`, RESET_PER_ACCOUNT)) {
+        return [429, { error: 'Too many confirmation emails requested. Try again in a few minutes.' }];
+      }
+      const user = await dk.getUser(store, session.user);
+      if (!user) return [401, { error: 'Not logged in' }];
       if (!user.pendingEmail) return [400, { error: 'There is no email waiting to be confirmed' }];
       await sendVerification(user.username);
       return [200, { ok: true }];
@@ -232,6 +230,7 @@ export function accountRoutes(modules: Modules): Route[] {
       const refused = await confirmOwnPassword(session.user, body.current);
       if (refused) return refused;
       await dk.changeOwnPassword(store, session.user, { current: body.current, next: body.password, keepSession: session.tokenHash });
+      gateEvents.closeForUser(session.user);
       await securityAlert(session.user, 'Your password was changed');
       logger('session').info`${session.user} changed their password`;
       return [200, { ok: true }];
@@ -436,10 +435,16 @@ export function accountRoutes(modules: Modules): Route[] {
         label: body.label,
       });
       logger('session').info`${session.user} registered hardware biometric key (${key.label})`;
+      await securityAlert(session.user, `A biometric key ("${key.label}") was added`);
       return [201, { key, keys: await dk.listBiometricKeys(store, session.user) }];
     }),
     route('DELETE', '/api/me/biometric-keys/:id', 'user', async ({ session, params }) => {
-      await dk.deleteBiometricKey(store, session.user, params.id);
+      if (!strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
+      const removed = await dk.deleteBiometricKey(store, session.user, params.id);
+      if (removed) {
+        logger('session').info`${session.user} removed hardware biometric key ${params.id}`;
+        await securityAlert(session.user, 'A biometric key was removed');
+      }
       return [200, { keys: await dk.listBiometricKeys(store, session.user) }];
     }),
 

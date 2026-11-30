@@ -309,6 +309,7 @@ export async function revokeAccess(store: Store, phone: string, username: string
     if (!await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name])) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
+    await run(tx, 'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2', [phoneKey, name]);
   });
 }
 
@@ -322,14 +323,16 @@ export async function revokeAccess(store: Store, phone: string, username: string
  */
 export async function adoptAdminlessGates(store: Store, username: string): Promise<string[]> {
   const name = userKey(username);
-  const phones = (await all<{ phone: string }>(store, `SELECT phone FROM managed_gates g WHERE NOT EXISTS
-    (SELECT 1 FROM gate_access a WHERE a.phone = g.phone AND a.role = 'admin') ORDER BY phone`)).map((row) => row.phone);
   const now = new Date().toISOString();
-  for (const phone of phones) {
-    await run(store, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
-      ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phone, name, now]);
-  }
-  return phones;
+  return transaction(store, async (tx) => {
+    const phones = (await all<{ phone: string }>(tx, `SELECT phone FROM managed_gates g WHERE NOT EXISTS
+      (SELECT 1 FROM gate_access a WHERE a.phone = g.phone AND a.role = 'admin') ORDER BY phone FOR UPDATE`)).map((row) => row.phone);
+    for (const phone of phones) {
+      await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
+        ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phone, name, now]);
+    }
+    return phones;
+  });
 }
 
 /**

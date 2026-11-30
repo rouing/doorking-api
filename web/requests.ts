@@ -10,12 +10,70 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyStatic from '@fastify/static';
-import { withContext } from '@logtape/logtape';
 import * as dk from '../index.ts';
 import type { Body, Gate, Reply, Session } from './context.ts';
 import { G, type Route } from './routing.ts';
 import type { Modules } from './modules.ts';
-import { logger } from '../src/logging.ts';
+import { logger, withLogContext } from '../src/logging.ts';
+
+const P = '/api/portal/gates/:phone';
+const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'GET /api/gates']);
+const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
+  'doorking:read': new Set([
+    `GET ${G}`,
+    `GET ${G}/residents`,
+    `GET ${G}/residents/:code`,
+    `GET ${G}/residents/:code/history`,
+    `GET ${G}/data`,
+    `GET ${G}/job`,
+    `GET ${G}/settings`,
+    `GET ${G}/prefs`,
+    `GET ${G}/audit`,
+    `GET ${G}/history`,
+    `GET ${G}/pull-archive`,
+    `GET ${G}/schedules`,
+    `GET ${G}/relays`,
+    `GET ${G}/send`,
+    `GET ${G}/working-copy`,
+    `GET ${G}/snapshots`,
+    `GET ${G}/snapshots/:minute/:file`,
+    `GET ${G}/resident-requests`,
+    `POST ${G}/pull`,
+  ]),
+  'doorking:portal': new Set([
+    `GET ${P}/me`,
+    `GET ${P}/status`,
+    `GET ${P}/activity`,
+    `POST ${P}/buzz`,
+  ]),
+  'doorking:stage': new Set([
+    `POST ${G}/residents`,
+    `PUT ${G}/residents/:code`,
+    `DELETE ${G}/residents/:code`,
+    `DELETE ${G}/directory-codes/:code`,
+    `PUT ${G}/residents/:code/note`,
+    `PUT ${G}/settings`,
+    `DELETE ${G}/working-copy`,
+    `POST ${G}/working-copy/conflicts`,
+    `POST ${G}/resident-requests/:id/review`,
+  ]),
+  'doorking:physical': new Set([
+    `POST ${G}/send`,
+    `PUT ${G}/relays`,
+  ]),
+};
+
+/** Checks whether a delegated MCP session grant permits `method pattern`; returns an error message when refused. */
+function mcpGrantRefusal(grant: dk.McpGrant, method: string, pattern: string): string | null {
+  const key = `${method} ${pattern}`;
+  if (MCP_ALWAYS_ALLOWED.has(key)) return null;
+  for (const [scope, allowed] of Object.entries(MCP_SCOPE_ROUTES)) {
+    if (!allowed.has(key)) continue;
+    if (grant.scopes.includes(scope)) return null;
+    return `This AI client (${grant.clientName}) does not have the required "${scope}" scope.`;
+  }
+  return `This AI client (${grant.clientName}) is not allowed to access this endpoint.`;
+}
 
 const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps happening, the server log has the details.';
 
@@ -104,8 +162,15 @@ function registerGlobalHooks(
     requestIds: WeakMap<FastifyRequest, string>;
   },
 ): void {
+  const requestStarts = new WeakMap<FastifyRequest, number>();
   fastify.addHook('onRequest', async (req, reply) => {
-    requestIds.set(req, crypto.randomUUID().slice(0, 8));
+    const requestId = crypto.randomUUID().slice(0, 8);
+    requestIds.set(req, requestId);
+    requestStarts.set(req, Date.now());
+    const pathname = req.url.split('?')[0];
+    withLogContext({ requestId }, () => {
+      logger('request').debug`-> ${req.method} ${pathname}`;
+    });
     if (!req.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
     if (isStopping()) return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
     if (!allowedHosts.has((req.headers.host || '').toLowerCase())) return reply.code(403).send({ error: 'Forbidden host' });
@@ -117,9 +182,18 @@ function registerGlobalHooks(
       return reply.code(415).send({ error: 'JSON required' });
     }
   });
+  fastify.addHook('onResponse', async (req, reply) => {
+    const requestId = requestIds.get(req);
+    const start = requestStarts.get(req);
+    const ms = start !== undefined ? Date.now() - start : 0;
+    const pathname = req.url.split('?')[0];
+    withLogContext({ ...(requestId && { requestId }) }, () => {
+      logger('request').debug`<- ${req.method} ${pathname} ${reply.statusCode} (${ms} ms)`;
+    });
+  });
   fastify.setErrorHandler((err, req, reply) => {
     const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
-    return withContext({ requestId }, () => {
+    return withLogContext({ requestId }, () => {
       const out = errorReply(err, req, req.url.split('?')[0]);
       return sendReply(reply, out, req, req.url.split('?')[0]);
     });
@@ -197,7 +271,7 @@ function sendReply(reply: FastifyReply, out: Reply, req: FastifyRequest, pathnam
  */
 export async function createFastifyServer(modules: Modules, routes: Route[], isStopping: () => boolean): Promise<FastifyInstance> {
   const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, store } = modules.context;
-  const { ALLOWED_HOSTS, ALLOWED_ORIGINS, currentSession, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, strongUntil } = modules.auth;
+  const { ALLOWED_HOSTS, ALLOWED_ORIGINS, currentSession, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
   const fastify = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, routerOptions: { maxParamLength: 1400 }, exposeHeadRoutes: false });
 
@@ -231,7 +305,7 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
         return [403, { error: `This API key does not have the required "${required}" scope` }];
       }
     }
-    return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, apiKey: { phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };
+    return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, apiKey: { id: apiKey.id, name: apiKey.name, phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };
   }
 
   /**
@@ -291,11 +365,15 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
     const pathname = req.url.split('?')[0];
     const params = (req.params || {}) as Record<string, string>;
     const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
-    return withContext({ requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) }, async () => {
+    return withLogContext({ requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) }, async () => {
       const session = await sessionFor(req, route, params, pathname);
       if (session && isReply(session)) return sendReply(reply, session, req, pathname);
-      return withContext({ ...(session && { user: session.user }) }, async () => {
+      return withLogContext({ ...(session && { user: session.user }) }, async () => {
         try {
+          if (session?.mcpGrant) {
+            const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
+            if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
+          }
           const gate = route.scope.startsWith('gate') ? await routeGate(session!, params.phone) : null;
           if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
             return sendReply(reply, [403, { error: 'Staff access is required for this page.' }], req, pathname);
@@ -305,7 +383,12 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
           const gateRequiresStrong = req.method !== 'GET' && gate && gate.role === 'admin'
             && (route.scope === 'gate-admin' || route.scope === 'gate-editor')
             && !session!.apiKey && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
-          if ((route.stepUp || gateRequiresStrong) && !session!.apiKey && !strongUntil(session!)) return sendReply(reply, await stepUpRefusal(session!), req, pathname);
+          if (gateRequiresStrong && !strongUntil(session!)) {
+            return sendReply(reply, await stepUpRefusal(session!, '', { requireStrong: true }), req, pathname);
+          }
+          if (route.stepUp && !session!.apiKey && !stepUpUntil(session!)) {
+            return sendReply(reply, await stepUpRefusal(session!), req, pathname);
+          }
           const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
           const out = await route.handler({ session, gate, params, body, req, reply });
           return isReply(out) ? sendReply(reply, out, req, pathname) : out;

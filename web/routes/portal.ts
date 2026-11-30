@@ -5,7 +5,7 @@
  * login audit logs, suspicious activity reports, and resident self-service change requests.
  */
 import * as dk from '../../index.ts';
-import type { PortalActivityReply, PortalMeReply, PortalStatusReply, ResidentRow, SnapshotMinute } from '../../src/types.ts';
+import type { PortalActivityReply, PortalMeReply, PortalStatusReply, ResidentRequest, ResidentRow, SnapshotMinute } from '../../src/types.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
@@ -21,9 +21,9 @@ const BUZZ_COOLDOWN_MS = 30000;
  * @returns Registered route definitions for the resident portal and admin review queues.
  */
 export function portalRoutes(modules: Modules): Route[] {
-  const { gateEvents, logged, prefsOf, siteNameOf, store } = modules.context;
-  const { stepUpRefusal, strongUntil } = modules.auth;
-  const { editOpts, editResidentInCache, editorResidents, gateData, sendInstructionsPdf, withHistory } = modules.editing;
+  const { gateEvents, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
+  const { openSseStream, overLimit, stepUpRefusal, strongUntil } = modules.auth;
+  const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
   const { accountOf, busy, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
@@ -31,6 +31,15 @@ export function portalRoutes(modules: Modules): Route[] {
 
   // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
   const lastBuzzAt = new Map<string, number>();
+
+  function pruneBuzzCooldowns(now = Date.now()): void {
+    for (const [k, at] of lastBuzzAt) if (at + BUZZ_COOLDOWN_MS <= now) lastBuzzAt.delete(k);
+  }
+
+  function restoreBuzzCooldown(key: string, prevBuzz: number): void {
+    if (prevBuzz) { lastBuzzAt.set(key, prevBuzz); return; }
+    lastBuzzAt.delete(key);
+  }
 
   /** Fast portal access check (no binary rebuild) for high-frequency endpoints like /status and /requests. */
   async function verifyPortalAccess(gate: Gate, username: string) {
@@ -116,6 +125,43 @@ export function portalRoutes(modules: Modules): Route[] {
     return { prefs, portal, list: { grantAccessDigit }, ownedRows, unit };
   }
 
+  /** Resolves one resident's directory code, entry code, and cards via indexed single-unit queries (no full working copy). */
+  async function resolveUnitCredentials(gate: Gate, username: string, requestedCode?: string) {
+    const { portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
+    if (!owned.length) {
+      return { portal, unit: { directoryCode: 'ADMIN', name: username, entryCode: '', cards: [] as string[] } };
+    }
+    const wantKey = requestedCode ? dk.noteKey(requestedCode) : '';
+    if (wantKey && !owned.includes(wantKey)) {
+      throw dk.httpError('You do not have access to that directory code.', 403);
+    }
+    for (const codeKey of wantKey ? [wantKey] : owned) {
+      const found = await dk.getResidentCredentials(store, gate.phoneNumber, codeKey);
+      if (found) return { portal, unit: found };
+    }
+    if (isAdmin) return { portal, unit: { directoryCode: 'ADMIN', name: username, entryCode: '', cards: [] as string[] } };
+    throw dk.httpError('Your unit was not found in the gate directory.', 404);
+  }
+
+  /** Fast single-minute ownership check for portal snapshot downloads without loading the full working copy or 2,000 rows. */
+  async function unitOwnsMinute(phone: string, unit: { directoryCode: string; entryCode: string; cards: string[] }, minute: string): Promise<boolean> {
+    const startMs = dk.minuteStart(minute);
+    if (startMs === null) return false;
+    if (await dk.hasPortalEventInWindow(store, phone, unit.directoryCode, startMs, startMs + 60_000)) return true;
+    const records = await dk.readTransactionsForMinute(store, phone, minute);
+    if (!records.length) return false;
+    const unitKey = dk.noteKey(unit.directoryCode);
+    const unitCards = new Set(unit.cards.map((c) => String(Number(c))));
+    const unitEntry = unit.entryCode ? Number(unit.entryCode) : null;
+    for (const rec of records) {
+      const ev = dk.decodeRcvEvent(rec);
+      if (ev.lookup === 'directory' && ev.number && dk.noteKey(ev.number) === unitKey) return true;
+      if (ev.lookup === 'card' && ev.number && unitCards.has(String(Number(ev.number)))) return true;
+      if (ev.lookup === 'entryCode' && unitEntry !== null && ev.number && Number(ev.number) === unitEntry) return true;
+    }
+    return false;
+  }
+
   /** Filters gate transactions + portal opens strictly to this resident's own unit. */
   async function ownActivityRows(gate: Gate, unit: ResidentRow, limit = 60) {
     const [data, reports] = await Promise.all([
@@ -157,7 +203,11 @@ export function portalRoutes(modules: Modules): Route[] {
         dk.getUser(store, session.user),
       ]);
       const isAdmin = gate.role === 'admin';
-      const allowedRelays = isAdmin ? dk.allOpenableRelays(prefs) : portal.buzzRelays;
+      const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
+        prefs,
+        requireBuzzEnabled: false,
+        owned: ownedRows.map((r) => dk.noteKey(r.directoryCode)),
+      });
       const hiddenRelays = userRec?.hiddenRelays?.[gate.phoneNumber] || [];
       const hiddenSet = new Set(hiddenRelays);
       const allBuzzRelayLabels = allowedRelays.map((relay) => ({ relay, name: labels[String(relay)] || `Relay ${relay}` }));
@@ -207,53 +257,40 @@ export function portalRoutes(modules: Modules): Route[] {
     // Foreground real-time SSE stream of resident portal status (availability, % progress, cooldown).
     webOnly(route('GET', `${P}/events`, 'gate-resident', async ({ session, gate, req, reply }) => {
       await verifyPortalAccess(gate, session.user);
-      reply.hijack();
-      const raw = reply.raw;
-      raw.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      raw.flushHeaders?.();
       let lastSerialized = '';
-      const pushStatus = (force = false) => {
-        if (raw.writableEnded || raw.destroyed) return;
-        const serialized = JSON.stringify(portalStatusFor(gate, session.user));
+      const pushStatus = (writeEvent: (name: string, payload: unknown) => void, force = false) => {
+        const status = portalStatusFor(gate, session.user);
+        const serialized = JSON.stringify(status);
         if (!force && serialized === lastSerialized) return;
         lastSerialized = serialized;
-        raw.write(`event: status\ndata: ${serialized}\n\n`);
+        writeEvent('status', status);
       };
-      pushStatus(true);
-      const keepalive = setInterval(() => {
-        if (raw.writableEnded || raw.destroyed) return;
-        raw.write(': keepalive\n\n');
-      }, 25_000);
-      keepalive.unref();
-      let closed = false;
-      let unsubscribe = () => {};
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        clearInterval(keepalive);
-        unsubscribe();
-        if (!raw.writableEnded) raw.end();
-      };
-      unsubscribe = gateEvents.subscribe(gate.phoneNumber, (ev) => {
-        if (ev.type === 'job' || ev.type === 'status' || ev.type === 'relay') pushStatus();
-      }, { account: accountOf(gate.user), close: cleanup });
-      req.raw.on('close', cleanup);
-      raw.on('close', cleanup);
-      return undefined;
+      return openSseStream({
+        req,
+        reply,
+        gate,
+        session,
+        account: accountOf(gate.user),
+        onStart: (writeEvent) => pushStatus(writeEvent, true),
+        onEvent: (ev, writeEvent) => {
+          if (ev.type === 'job' || ev.type === 'status' || ev.type === 'relay') pushStatus(writeEvent);
+        },
+        verifyAccess: async () => {
+          try { await verifyPortalAccess(gate, session.user); return true; } catch { return false; }
+        },
+      });
     })),
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const { prefs, portal, isAdmin, unit } = await resolveBuzzContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
-      if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session);
-      const allowedRelays = isAdmin ? dk.allOpenableRelays(prefs) : portal.buzzRelays;
+      if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
+      const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
+        prefs,
+        requireBuzzEnabled: false,
+        owned: [dk.noteKey(unit.directoryCode)],
+      });
       const relay = Number(body.relay ?? allowedRelays[0] ?? 0);
       if (!allowedRelays.includes(relay)) return [403, { error: 'That entrance is not enabled for resident opening.' }];
       if (session.mcpGrant) {
@@ -266,18 +303,17 @@ export function portalRoutes(modules: Modules): Route[] {
       if (!status.available) {
         return [409, { error: `The gate is currently ${status.busyReason || 'busy'}${status.percent !== null ? ` (${status.percent}%)` : ''}. Try again once it finishes.`, status }];
       }
+      const now = Date.now();
+      pruneBuzzCooldowns(now);
       const key = `${gate.phoneNumber}:${session.user}`;
       const prevBuzz = lastBuzzAt.get(key) || 0;
-      const waitSec = Math.ceil((prevBuzz + BUZZ_COOLDOWN_MS - Date.now()) / 1000);
+      const waitSec = Math.ceil((prevBuzz + BUZZ_COOLDOWN_MS - now) / 1000);
       if (waitSec > 0) return [429, { error: `Please wait ${waitSec} seconds before opening the gate again.` }];
-      lastBuzzAt.set(key, Date.now());
+      lastBuzzAt.set(key, now);
       const relayName = prefs.relayLabels?.[String(relay)] || `Relay ${relay}`;
       try {
         const res = await pulseRelay(gate, relay, portal.pulseSeconds);
-        if (res.alreadyOpen) {
-          if (prevBuzz) lastBuzzAt.set(key, prevBuzz);
-          else lastBuzzAt.delete(key);
-        }
+        if (res.alreadyOpen) restoreBuzzCooldown(key, prevBuzz);
         const cooldownSeconds = res.alreadyOpen ? 0 : Math.ceil(BUZZ_COOLDOWN_MS / 1000);
         if (!res.alreadyOpen) gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(gate) });
         const ev = await dk.recordPortalEvent(store, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, relay, result: 'done' });
@@ -289,7 +325,11 @@ export function portalRoutes(modules: Modules): Route[] {
         logger('gate').info`Gate ${gate.phoneNumber}: Portal Open (${relayName}) by ${session.user} (unit ${unit.directoryCode})`;
         return [200, { ok: true, alreadyOpen: res.alreadyOpen, cooldownSeconds, event: ev }];
       } catch (err) {
+        restoreBuzzCooldown(key, prevBuzz);
         const msg = (err as Error).message;
+        if ((err as { status?: number }).status === 409) {
+          return [409, { error: msg, status: jobStatusFor(gate) }];
+        }
         const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: failed buzz audit write`);
         await dk.recordPortalEvent(store, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, relay, result: 'failed', error: msg }).catch(onAuditErr);
         await dk.addEvent(store, gate.phoneNumber, {
@@ -305,23 +345,23 @@ export function portalRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${P}/reroll-code`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
+      const opts = await editOpts(gate);
       let nextCode = '';
       let remainingToday = 0;
       const editReply = await withHistory(session, gate,
         { summary: `Resident ${session.user} (unit ${unit.directoryCode}) rerolled entry code` }, async (ctx) => {
-          const usedToday = await dk.countRerollsToday(store, gate.phoneNumber, unit.directoryCode);
+          const usedToday = await dk.countRerollsToday(ctx.tx, gate.phoneNumber, unit.directoryCode);
           if (usedToday >= portal.maxRerollsPerDay) {
             return [429, { error: `You have reached the limit of ${portal.maxRerollsPerDay} gate code change${portal.maxRerollsPerDay === 1 ? '' : 's'} per 24 hours. Contact management if you need another change.` }];
           }
-          const [, latestList] = await editorResidents(gate);
-          const latestUnit = (latestList.rows || []).find((r) => dk.noteKey(r.directoryCode) === dk.noteKey(unit.directoryCode)) || unit;
-          const taken = (latestList.rows || []).map((r) => r.entryCode).filter(Boolean);
+          const latestRows = ctx.before ? dk.residentRows(ctx.before).rows : [];
+          const latestUnit = latestRows.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey(unit.directoryCode)) || unit;
+          const taken = latestRows.map((r) => r.entryCode).filter(Boolean);
           if (latestUnit.entryCode) taken.push(latestUnit.entryCode);
           nextCode = dk.generateSafeEntryCode(taken);
-          const opts = await editOpts(gate);
           const out = await editResidentInCache(gate.phoneNumber, unit.directoryCode, { entryCode: nextCode }, opts, ctx);
           if (out[0] < 300) {
-            await dk.recordCodeReroll(store, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, oldCode: latestUnit.entryCode, newCode: nextCode });
+            await dk.recordCodeReroll(ctx.tx, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, oldCode: latestUnit.entryCode, newCode: nextCode });
             remainingToday = Math.max(0, portal.maxRerollsPerDay - (usedToday + 1));
           }
           return out;
@@ -373,10 +413,11 @@ export function portalRoutes(modules: Modules): Route[] {
     // unauthorized minutes always return 403 instead of leaking neighbor gate times via 403 vs 404.
     webOnly(route('GET', `${P}/snapshots/:minute/:file`, 'gate-resident', async ({ session, gate, params, req, reply }) => {
       const code = String((req.query as Record<string, string | undefined>).code || '');
-      const { portal, unit } = await resolveResidentContext(gate, session.user, code);
+      const { portal, unit } = await resolveUnitCredentials(gate, session.user, code);
       if (!portal.showSnapshots) return [403, { error: 'Snapshots are not enabled for residents on this gate.' }];
-      const rows = await ownActivityRows(gate, unit, 200);
-      if (!rows.some((r) => r.minute === params.minute)) return [403, { error: 'That snapshot does not belong to your unit.' }];
+      if (!await unitOwnsMinute(gate.phoneNumber, unit, params.minute)) {
+        return [403, { error: 'That snapshot does not belong to your unit.' }];
+      }
       const file = dk.snapshotFile(gate.dir, params.minute, params.file);
       if (!file) return [404, { error: 'Snapshot not found' }];
       return sendMedia(reply, file);
@@ -409,6 +450,9 @@ export function portalRoutes(modules: Modules): Route[] {
       return [200, { requests: await dk.listResidentRequests(store, gate.phoneNumber, { username: session.user }) }];
     })),
     webOnly(route('POST', `${P}/requests`, 'gate-resident', async ({ session, gate, body }) => {
+      if (await overLimit(`portal-req:${gate.phoneNumber}:${session.user}`, 10)) {
+        return [429, { error: 'Too many change requests submitted. Try again in a few minutes.' }];
+      }
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.allowRequests) return [403, { error: 'Change requests are not enabled on this gate.' }];
       const request = await dk.createResidentRequest(store, {
@@ -472,19 +516,23 @@ export function portalRoutes(modules: Modules): Route[] {
       if (!decision) return [400, { error: 'decision must be approved or rejected' }];
       const reviewNote = String(body.reviewNote ?? '').trim();
       const requestId = Number(params.id);
-      const pending = await dk.getPendingResidentRequest(store, gate.phoneNumber, requestId);
-      // Apply the working-copy edit FIRST when approved with apply=true so a failed edit never leaves the request
-      // permanently marked "approved" and unretryable.
-      if (decision === 'approved' && body.apply !== false && pending.kind === 'phone') {
-        const nanp = dk.parseNanpPhone(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
-        if (nanp) {
-          const opts = await editOpts(gate);
-          const editReply = await withHistory(session, gate, { summary: `Approved resident phone update for unit ${pending.directoryCode}` },
-            (ctx) => editResidentInCache(gate.phoneNumber, pending.directoryCode, nanp, opts, ctx));
-          if (editReply[0] >= 300) return editReply;
+      const opts = await editOpts(gate);
+      const result = await serial(gate.phoneNumber, () => dk.transaction(store, async (tx): Promise<Reply | { request: ResidentRequest }> => {
+        const pending = await dk.getPendingResidentRequest(tx, gate.phoneNumber, requestId);
+        if (decision === 'approved' && body.apply !== false && pending.kind === 'phone') {
+          const nanp = dk.parseNanpPhone(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
+          if (nanp) {
+            const ctx = { before: await workingBuffers(gate.phoneNumber, tx), tx, after: undefined as dk.BoardBuffers | undefined };
+            const editReply = await editResidentInCache(gate.phoneNumber, pending.directoryCode, nanp, opts, ctx);
+            if (editReply[0] >= 300) return editReply;
+            await logChange(session, gate, { summary: `Approved resident phone update for unit ${pending.directoryCode}` }, ctx.before, null, ctx.after, tx);
+          }
         }
-      }
-      const request = await dk.reviewResidentRequest(store, gate.phoneNumber, requestId, decision, session.user, reviewNote);
+        const request = await dk.reviewResidentRequest(tx, gate.phoneNumber, requestId, decision, session.user, reviewNote);
+        return { request };
+      }));
+      if (Array.isArray(result)) return result as Reply;
+      const { request } = result as { request: ResidentRequest };
       await notifyResidentRequestReviewed(request.username, gate.phoneNumber, decision, request.kind, reviewNote);
       return [200, { request }];
     })),

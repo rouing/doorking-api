@@ -8,6 +8,7 @@
  * passkey is added.
  */
 import crypto from 'node:crypto';
+import { userKey } from './users.ts';
 
 export const APPROVAL_MS = 10 * 60000;
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
@@ -129,8 +130,6 @@ interface PushApprovalEntry {
   expiresAt: number;
 }
 
-const normUser = (username: string) => String(username || '').trim().toLowerCase();
-
 function generateNumberChoices(): { numberMatch: number; choices: [number, number, number] } {
   const numberMatch = crypto.randomInt(10, 100);
   const picked = new Set<number>([numberMatch]);
@@ -163,7 +162,7 @@ export class PasskeyPushApprovals {
     const expiresAt = now + PUSH_APPROVAL_TTL_MS;
     this.requests.set(id, {
       id,
-      username: normUser(username),
+      username: userKey(username),
       sessionTokenHash,
       deviceLabel: String(deviceLabel || 'Another device').trim().slice(0, 80) || 'Another device',
       ip: String(ip || '').trim().slice(0, 64),
@@ -190,7 +189,7 @@ export class PasskeyPushApprovals {
     now = Date.now(),
   ): PushApprovalRequesterView | null {
     const entry = this.requests.get(id);
-    if (!entry || entry.username !== normUser(username) || entry.sessionTokenHash !== sessionTokenHash) return null;
+    if (!entry || entry.username !== userKey(username) || entry.sessionTokenHash !== sessionTokenHash) return null;
     if (entry.status === 'pending' && entry.expiresAt <= now) {
       entry.status = 'expired';
     }
@@ -203,7 +202,7 @@ export class PasskeyPushApprovals {
   }
 
   listPendingForUser(username: string, now = Date.now()): PushApprovalPendingItem[] {
-    const user = normUser(username);
+    const user = userKey(username);
     const out: PushApprovalPendingItem[] = [];
     for (const entry of this.requests.values()) {
       if (entry.username !== user) continue;
@@ -227,7 +226,7 @@ export class PasskeyPushApprovals {
 
   getPending(username: string, id: string, now = Date.now()): PushApprovalPendingInternal | null {
     const entry = this.requests.get(id);
-    if (!entry || entry.username !== normUser(username) || entry.status !== 'pending') return null;
+    if (!entry || entry.username !== userKey(username) || entry.status !== 'pending') return null;
     if (entry.expiresAt <= now) {
       entry.status = 'expired';
       return null;
@@ -252,7 +251,7 @@ export class PasskeyPushApprovals {
     now = Date.now(),
   ): PushApprovalActionResult {
     const entry = this.requests.get(id);
-    if (!entry || entry.username !== normUser(username)) return { ok: false, status: 'not_found' };
+    if (!entry || entry.username !== userKey(username)) return { ok: false, status: 'not_found' };
     if (entry.status !== 'pending') return { ok: false, status: entry.status };
     if (entry.expiresAt <= now) {
       entry.status = 'expired';
@@ -269,7 +268,7 @@ export class PasskeyPushApprovals {
 
   deny(username: string, id: string, now = Date.now()): PushApprovalActionResult {
     const entry = this.requests.get(id);
-    if (!entry || entry.username !== normUser(username)) return { ok: false, status: 'not_found' };
+    if (!entry || entry.username !== userKey(username)) return { ok: false, status: 'not_found' };
     if (entry.status !== 'pending') return { ok: false, status: entry.status };
     if (entry.expiresAt <= now) {
       entry.status = 'expired';

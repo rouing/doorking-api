@@ -326,7 +326,7 @@ export function isStrongSso(provider: SsoProvider, auth: SsoAuthClaims, now = Da
  * @param now - Reference timestamp in milliseconds (defaults to `Date.now()`).
  * @throws HTTP 400 error on invalid input or conflict.
  */
-function checkAuthTime(provider: SsoProvider, authTime: unknown, flow: Flow, now: number): void {
+function checkAuthTime(provider: SsoProvider, authTime: unknown, flow: Pick<Flow, 'mode' | 'at'>, now: number): void {
   if (flow.mode !== 'link' && !provider.maxAgeHours) return;
   if (typeof authTime !== 'number') {
     throw httpError(`${provider.name} didn't say when you signed in (auth_time), which this server requires.${isEntra(provider)
@@ -406,60 +406,55 @@ function findMatchingJwk(keys: crypto.JsonWebKey[], kid: string, alg: 'RS256' | 
   });
 }
 
-/**
- * Verifies a Google ID token obtained natively (e.g. via Android Credential Manager) against Google's JWKS and a
- * single-use server-issued nonce.
- *
- * @param sso - Per-server SSO flow, nonce, and JWKS cache.
- * @param provider - Configured Google OIDC provider.
- * @param idToken - Raw JWT ID token string.
- * @param nonce - Single-use nonce previously issued by `sso.issueGoogleNonce`.
- * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
- * @param [stepUpMs] - Step-up validity window in milliseconds (default 3 hours).
- * @param [jwksOverride] - Optional JWKS object for offline unit tests.
- * @returns Promise resolving to `SsoResult`.
- */
-export async function verifyGoogleIdToken(
-  sso: SsoFlows,
-  provider: SsoProvider,
-  idToken: string,
-  nonce: string,
-  now = Date.now(),
-  stepUpMs = 180 * 60000,
-  jwksOverride?: { keys: crypto.JsonWebKey[] },
-): Promise<SsoResult> {
-  if (!isGoogle(provider)) throw httpError(`${provider.name} does not support Google ID token sign-in`, 400);
-  if (!sso.consumeGoogleNonce(nonce, provider.id, now)) {
-    throw httpError('This sign-in has expired or was already used. Try again.', 401);
-  }
+type JwtAlg = 'RS256' | 'ES256';
+
+interface ParsedGoogleJwt {
+  alg: JwtAlg;
+  kid: string;
+  payload: Record<string, unknown>;
+  signingInput: Buffer;
+  signature: Buffer;
+}
+
+function parseGoogleJwt(idToken: string): ParsedGoogleJwt {
   const parts = typeof idToken === 'string' ? idToken.split('.') : [];
   if (parts.length !== 3 || parts.some((p) => !p)) throw httpError('Invalid Google ID token', 401);
   const [headerB64, payloadB64, sigB64] = parts;
   if (!B64URL_RE.test(sigB64)) throw httpError('Invalid Google ID token', 401);
-
   const header = decodeJwtObject(headerB64);
-  const alg = header.alg;
-  if (alg !== 'RS256' && alg !== 'ES256') throw httpError('Unsupported Google ID token algorithm', 401);
-  const payload = decodeJwtObject(payloadB64);
+  if (header.alg !== 'RS256' && header.alg !== 'ES256') throw httpError('Unsupported Google ID token algorithm', 401);
+  return {
+    alg: header.alg,
+    kid: typeof header.kid === 'string' ? header.kid : '',
+    payload: decodeJwtObject(payloadB64),
+    signingInput: Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+    signature: Buffer.from(sigB64, 'base64url'),
+  };
+}
 
-  const kid = typeof header.kid === 'string' ? header.kid : '';
-  let jwk: crypto.JsonWebKey | undefined;
+async function resolveGoogleJwk(
+  sso: SsoFlows,
+  provider: SsoProvider,
+  kid: string,
+  alg: JwtAlg,
+  now: number,
+  jwksOverride?: { keys: crypto.JsonWebKey[] },
+): Promise<crypto.JsonWebKey> {
   if (jwksOverride) {
-    jwk = findMatchingJwk(jwksOverride.keys, kid, alg);
-  } else {
-    const jwksUri = (await sso.getConfig(provider, now)).serverMetadata().jwks_uri;
-    if (!jwksUri) throw httpError(`${provider.name} is missing a JWKS URI`, 502);
-    const keys = await sso.getJwks(jwksUri, { now });
-    jwk = findMatchingJwk(keys, kid, alg);
-    if (!jwk) {
-      const refreshed = await sso.getJwks(jwksUri, { forceRefresh: true, now });
-      jwk = findMatchingJwk(refreshed, kid, alg);
-    }
+    const found = findMatchingJwk(jwksOverride.keys, kid, alg);
+    if (!found) throw httpError('Google ID token signing key not found', 401);
+    return found;
   }
+  const jwksUri = (await sso.getConfig(provider, now)).serverMetadata().jwks_uri;
+  if (!jwksUri) throw httpError(`${provider.name} is missing a JWKS URI`, 502);
+  const keys = await sso.getJwks(jwksUri, { now });
+  const jwk = findMatchingJwk(keys, kid, alg)
+    || findMatchingJwk(await sso.getJwks(jwksUri, { forceRefresh: true, now }), kid, alg);
   if (!jwk) throw httpError('Google ID token signing key not found', 401);
+  return jwk;
+}
 
-  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
-  const signature = Buffer.from(sigB64, 'base64url');
+function verifyGoogleJwtSignature(jwk: crypto.JsonWebKey, alg: JwtAlg, signingInput: Buffer, signature: Buffer): void {
   let validSig = false;
   try {
     const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
@@ -470,7 +465,9 @@ export async function verifyGoogleIdToken(
     validSig = false;
   }
   if (!validSig) throw httpError('Google ID token signature is invalid', 401);
+}
 
+function validateGooglePayload(provider: SsoProvider, payload: Record<string, unknown>, nonce: string, now: number): void {
   const nowSec = now / 1000;
   if (typeof payload.iss !== 'string' || !GOOGLE_ISSUERS.has(payload.iss)) {
     throw httpError('Google ID token issuer is invalid', 401);
@@ -491,8 +488,33 @@ export async function verifyGoogleIdToken(
   if (typeof payload.sub !== 'string' || !payload.sub) {
     throw httpError(`${provider.name} didn't say who you are`, 401);
   }
+  if (provider.maxAgeHours > 0) {
+    checkAuthTime(provider, payload.auth_time, { mode: 'signin', at: now }, now);
+  }
+}
 
-  const identity = claimsOf(payload, provider.roleMap?.claim || 'groups');
+/**
+ * Verifies a Google ID token obtained natively (e.g. via Android Credential Manager) against Google's JWKS and a
+ * single-use server-issued nonce.
+ */
+export async function verifyGoogleIdToken(
+  sso: SsoFlows,
+  provider: SsoProvider,
+  idToken: string,
+  nonce: string,
+  now = Date.now(),
+  stepUpMs = 180 * 60000,
+  jwksOverride?: { keys: crypto.JsonWebKey[] },
+): Promise<SsoResult> {
+  if (!isGoogle(provider)) throw httpError(`${provider.name} does not support Google ID token sign-in`, 400);
+  if (!sso.consumeGoogleNonce(nonce, provider.id, now)) {
+    throw httpError('This sign-in has expired or was already used. Try again.', 401);
+  }
+  const parsed = parseGoogleJwt(idToken);
+  const jwk = await resolveGoogleJwk(sso, provider, parsed.kid, parsed.alg, now, jwksOverride);
+  verifyGoogleJwtSignature(jwk, parsed.alg, parsed.signingInput, parsed.signature);
+  validateGooglePayload(provider, parsed.payload, nonce, now);
+  const identity = claimsOf(parsed.payload, provider.roleMap?.claim || 'groups');
   if (identity.email && identity.emailVerified !== true) {
     throw httpError(`${provider.name} says ${identity.email} isn't verified, so it can't sign in here.`, 403);
   }

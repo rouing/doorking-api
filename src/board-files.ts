@@ -286,6 +286,12 @@ export function parseRcvOut(buf: Buffer): RcvRecord[] {
   return records;
 }
 
+/** A transaction record's local timestamp in milliseconds (`record.year` must be set). */
+export function recordTime(record: RcvRecord): number {
+  const hour24 = (record.hour % 12) + (record.pm ? 12 : 0);
+  return new Date(record.year as number, record.month - 1, record.day, hour24, record.minute).getTime();
+}
+
 /** Event types from DoorKing32's transaction decoder (byte 4 of each rcv_out.bin record). */
 const SYSTEM_EVENTS: Record<number, string> = { 5: 'H/U', 6: 'Admit', 7: 'Hold', 8: 'Rels', 9: '1 Hour', 10: 'Hr Rel' };
 const LINK_EVENTS: Record<number, [string, string]> = {

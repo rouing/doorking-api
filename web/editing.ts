@@ -11,7 +11,7 @@ import type { Patch, RecordChange } from '../src/audit.ts';
 import type { ValuesPatch } from '../src/gate-state.ts';
 import type { CacheStatus } from '../src/gate-cache.ts';
 import type { GateSetting } from '../src/gate-settings.ts';
-import type { DeviceRange, GateFeatures, GatePrefs, GateTracker, ResidentPortalPrefs, ResidentRow } from '../src/types.ts';
+import type { DeviceRange, GatePrefs, ResidentRow } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
@@ -21,10 +21,10 @@ import { logger } from '../src/logging.ts';
  * ctx: the working copy before the change; applyToCache(..., ctx) uses it and records the result, so History needn't
  * build the files again.
  */
-interface EditContext { before: BoardBuffers | null; after?: BoardBuffers }
+export interface EditContext { before: BoardBuffers | null; after?: BoardBuffers; tx: dk.Store }
 
 /**
- * The gate's relay rules: which relays are Tracker command relays, which can be switched live, and tone clashes.
+ * The gate's relay rules: which relays are Tracker command relays and tone clashes.
  *
  * @param deps - Injected module dependencies.
  * @returns Operation result.
@@ -40,9 +40,6 @@ function createRelayRules(deps: ContextModule) {
    */
   async function commandRelays(phone: string): Promise<number[]> {
     return dk.commandRelaysOf(await prefsOf(phone));
-  }
-  function liveRelays(cmd: number[]): number[] {
-    return dk.allOpenableRelays({ tracker: { enabled: cmd.length > 0, tracker1: cmd.includes(1), tracker2: cmd.includes(2) } });
   }
   /**
    * Tone-open digits used by more than one tone of relays 0-2, e.g. "3 (Relay 0 Momentary, Relay 1 Hold)".
@@ -61,7 +58,7 @@ function createRelayRules(deps: ContextModule) {
     }
     return [...uses].filter(([, list]) => list.length > 1).map(([code, list]) => `${code} (${list.join(', ')})`);
   }
-  return { commandRelays, liveRelays, toneConflicts };
+  return { commandRelays, toneConflicts };
 }
 type RelayRules = ReturnType<typeof createRelayRules>;
 
@@ -136,15 +133,15 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @param cmd - `number[]` value.
    * @returns HTTP `[status, body]` reply tuple.
    */
-  async function saveSettings(gate: Gate, changes: Body, cmd: number[]): Promise<Reply> {
-    const names = await dk.readCacheFile(store, gate.phoneNumber, 'names.bin');
+  async function saveSettings(gate: Gate, changes: Body, cmd: number[], db: dk.Store = store): Promise<Reply> {
+    const names = await dk.readCacheFile(db, gate.phoneNumber, 'names.bin');
     const { buffer, changed } = dk.applyGateSettings(names.data, changes);
     if (!changed.length) return [400, { error: 'No changes to save' }];
     if (Object.keys(changes).some((key) => /^relay\dTone/.test(key))) {
       const clash = toneConflicts(dk.decodeGateSettings(buffer), cmd);
       if (clash.length) return [400, { error: `Each tone-open digit can be used only once. Used more than once: ${clash.join('; ')}` }];
     }
-    const { changedBlocks } = await dk.writeCacheFile(store, gate.phoneNumber, 'names.bin', buffer);
+    const { changedBlocks } = await dk.writeCacheFile(db, gate.phoneNumber, 'names.bin', buffer);
     return [200, { changed, changedBlocks }];
   }
   /**
@@ -200,8 +197,8 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @param phone - Gate system phone number (digits or formatted).
    * @returns Promise resolving to `BoardBuffers`.
    */
-  async function readBuffers(phone: string): Promise<BoardBuffers> {
-    const work = await dk.readCacheFiles(store, phone);
+  async function readBuffers(phone: string, db: dk.Store = store): Promise<BoardBuffers> {
+    const work = await dk.readCacheFiles(db, phone);
     return { names: work['names.bin'].data, phone: work['phone.bin'].data, cards: work['cards.bin'].data };
   }
   /**
@@ -215,12 +212,13 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    */
   async function applyToCache(phone: string, transform: (bufs: BoardBuffers) => BoardBuffers, ctx?: EditContext):
     Promise<[number, { changed: Record<string, number[]>; cache: CacheStatus }]> {
-    const bufs = ctx?.before || await readBuffers(phone);
+    const db = ctx?.tx ?? store;
+    const bufs = ctx?.before || await readBuffers(phone, db);
     const out = transform(bufs);
     const names = WORK_FILES.filter((file) => !out[file].equals(bufs[file]));
     if (ctx) ctx.after = out;
-    if (!names.length) return [200, { changed: {}, cache: await dk.cacheStatus(store, phone) }];
-    const saved = await dk.saveCacheFiles(store, phone, Object.fromEntries(WORK_FILES.map((file) => [`${file}.bin`, out[file]])));
+    if (!names.length) return [200, { changed: {}, cache: await dk.cacheStatus(db, phone) }];
+    const saved = await dk.saveCacheFiles(db, phone, Object.fromEntries(WORK_FILES.map((file) => [`${file}.bin`, out[file]])));
     return [200, { changed: Object.fromEntries(names.map((name) => [`${name}.bin`, saved.blocks[`${name}.bin`]])), cache: saved.status }];
   }
   /**
@@ -230,9 +228,9 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @returns Promise resolving to `BoardBuffers | null`.
    * @throws Error when validation or the underlying operation fails.
    */
-  async function workingBuffers(phone: string): Promise<BoardBuffers | null> {
+  async function workingBuffers(phone: string, db: dk.Store = store): Promise<BoardBuffers | null> {
     try {
-      return await readBuffers(phone);
+      return await readBuffers(phone, db);
     } catch (err) {
       if ((err as { status?: unknown }).status === 404) return null;
       throw err;
@@ -370,13 +368,13 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
    * @returns Promise resolving to the operation result.
    */
   async function logChange(session: Session, gate: Gate, entry: Record<string, unknown>, before: BoardBuffers | null, prefs: PrefsChange | null = null,
-    known?: BoardBuffers) {
-    const after = known || await workingBuffers(gate.phoneNumber);
+    known?: BoardBuffers, db: dk.Store = store) {
+    const after = known || await workingBuffers(gate.phoneNumber, db);
     const changed = Boolean(before && after && WORK_FILES.some((file) => !before[file].equals(after[file])));
     const values = changed ? dk.diffStates(dk.decodeWorking(before!), dk.decodeWorking(after!)) : null;
     if (!values && !prefs) return null;
     const details = [...(changed ? changeDetails(before!, after!) : []), ...(prefs ? prefsDetails(prefs) : [])];
-    const event = await dk.addEvent(store, gate.phoneNumber, {
+    const event = await dk.addEvent(db, gate.phoneNumber, {
       user: session.user, action: 'change', ...entry, details, ...(values && { values }), ...(prefs && { prefs }),
     });
     logger('change').info`${`Gate ${gate.phoneNumber}: ${String(entry.summary || entry.action || 'change')} by ${session.user}`
@@ -384,12 +382,12 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     return event;
   }
   function withHistory(session: Session, gate: Gate, entry: Record<string, unknown>, fn: (ctx: EditContext) => Reply | Promise<Reply>): Promise<Reply> {
-    return serial(gate.phoneNumber, async () => {
-      const ctx: EditContext = { before: await workingBuffers(gate.phoneNumber) };
+    return serial(gate.phoneNumber, () => dk.transaction(store, async (tx) => {
+      const ctx: EditContext = { before: await workingBuffers(gate.phoneNumber, tx), tx };
       const out = await fn(ctx);
-      if (out[0] < 300) await logChange(session, gate, entry, ctx.before, null, ctx.after);
+      if (out[0] < 300) await logChange(session, gate, entry, ctx.before, null, ctx.after, tx);
       return out;
-    });
+    }));
   }
   const pick = (obj: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map((key) => [key, obj[key] ?? null]));
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -486,12 +484,12 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
    * @param [why] - Why.
    * @returns Promise resolving to `string`.
    */
-  async function saveNote(session: Session, gate: Gate, code: string, note: unknown, why = ''): Promise<string> {
-    const before = await dk.getNote(store, gate.phoneNumber, code);
-    const after = await dk.setNote(store, gate.phoneNumber, code, note, session.user);
+  async function saveNote(session: Session, gate: Gate, code: string, note: unknown, why = '', db: dk.Store = store): Promise<string> {
+    const before = await dk.getNote(db, gate.phoneNumber, code);
+    const after = await dk.setNote(db, gate.phoneNumber, code, note, session.user);
     if (before !== after) {
       const summary = `${after ? 'Changed' : 'Cleared'} the note for directory code ${code}${why}`;
-      await dk.addEvent(store, gate.phoneNumber, {
+      await dk.addEvent(db, gate.phoneNumber, {
         user: session.user, action: 'note', summary,
         details: [{ key: code, label: `Directory code ${code}`, change: 'changed', fields: [{ field: 'Note', from: before, to: after }] }],
       });
@@ -508,8 +506,8 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
    * @param out - HTTP `[status, body]` reply from the delete operation.
    * @returns HTTP `[status, body]` reply tuple.
    */
-  async function dropNote(session: Session, gate: Gate, code: string, out: Reply): Promise<Reply> {
-    if (out[0] < 300) await saveNote(session, gate, code, '', ' (entry deleted)');
+  async function dropNote(session: Session, gate: Gate, code: string, out: Reply, db: dk.Store = store): Promise<Reply> {
+    if (out[0] < 300) await saveNote(session, gate, code, '', ' (entry deleted)', db);
     return out;
   }
   /**
@@ -622,11 +620,12 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
   async function applyAreaCodeSetting(phone: string, setting: string): Promise<BoardBuffers | null> {
     const before = await workingBuffers(phone);
     if (!before) return null; // no working copy yet
-    const ctx: EditContext = { before };
+    const ctx: EditContext = { before, tx: store };
     try {
       await applyToCache(phone, (bufs) => dk.convertAreaCodeMode(bufs, dk.areaCodeLimit(setting)), ctx);
     } catch (err) { throw dk.httpError((err as Error).message, 409); }
-    return ctx.after && WORK_FILES.some((file) => !ctx.after![file].equals(before[file])) ? before : null;
+    const after = ctx.after;
+    return after && WORK_FILES.some((file) => !after[file].equals(before[file])) ? before : null;
   }
   return { savePrefs, gateConfigFrom };
 }
@@ -642,7 +641,7 @@ export function createEditing(deps: ContextModule) {
   const working = createWorkingCopy(deps, relays);
   const history = createHistoryLog(deps, working);
   const prefs = createPrefsEditor(deps, working);
-  const { commandRelays, liveRelays } = relays;
+  const { commandRelays } = relays;
   const { applyToCache, cameraTransactions, editOpts, editorResidents, gateData, gateSettings, refuseDuplicates, saveSettings, sendFile, TX_PAGE, TX_PAGE_MAX, workingBuffers } = working;
   const { changeDetails, dropNote, logChange, pick, PREF_LABELS, revertEvent, same, saveNote, withHistory, workingCopyDiff } = history;
   const { gateConfigFrom, savePrefs } = prefs;
@@ -684,7 +683,7 @@ export function createEditing(deps: ContextModule) {
       .send(Buffer.from(pdf));
   }
 
-  return { gateData, cameraTransactions, TX_PAGE, TX_PAGE_MAX, gateSettings, saveSettings, commandRelays, liveRelays, refuseDuplicates, editorResidents, saveNote, dropNote, applyToCache, editResidentInCache, sendInstructionsPdf, PREF_LABELS, workingBuffers, changeDetails, logChange, withHistory, pick, same, revertEvent, savePrefs, gateConfigFrom, editOpts, sendFile, workingCopyDiff };
+  return { gateData, cameraTransactions, TX_PAGE, TX_PAGE_MAX, gateSettings, saveSettings, commandRelays, refuseDuplicates, editorResidents, saveNote, dropNote, applyToCache, editResidentInCache, sendInstructionsPdf, PREF_LABELS, workingBuffers, changeDetails, logChange, withHistory, pick, same, revertEvent, savePrefs, gateConfigFrom, editOpts, sendFile, workingCopyDiff };
 }
 
 export type EditingModule = ReturnType<typeof createEditing>;

@@ -349,20 +349,22 @@ export async function applyPull(store: Store, phone: string, files: Record<strin
  */
 export async function resolveConflict(store: Store, phone: string, { kind, key, choice }: { kind: unknown; key: unknown; choice: unknown }): Promise<CacheStatus> {
   if (choice !== 'mine' && choice !== 'gate') throw httpError('choice must be "mine" or "gate"', 400);
-  const copies = await loadCopies(store, phone);
-  const conflict = copies.conflicts.find((item) => item.kind === kind && item.key === String(key));
-  if (!conflict) throw httpError('There is no such conflict', 404);
-  if (choice === 'gate' && hasAll(copies.working)) {
-    const gateValue = itemsOf(decodeWorking(boardOf(copies.base)))[conflict.kind].get(conflict.key) ?? null;
-    const work = boardOf(copies.working);
-    let built: BoardBuffers;
-    try {
-      built = withPointer(work.names, buildFiles(boardOf(copies.base), withItem(decodeWorking(work), conflict.kind, conflict.key, gateValue), { masterCode: copies.masterCode }));
-    } catch (err) { throw httpError(`Can't take the gate's value: ${(err as Error).message}`, 409); }
-    await writeCacheFiles(store, phone, { 'names.bin': built.names, 'phone.bin': built.phone, 'cards.bin': built.cards });
-  }
-  await setConflicts(store, phone, copies.conflicts.filter((other) => other !== conflict));
-  return cacheStatus(store, phone);
+  return transaction(store, async (tx) => {
+    const copies = await loadCopies(tx, phone);
+    const conflict = copies.conflicts.find((item) => item.kind === kind && item.key === String(key));
+    if (!conflict) throw httpError('There is no such conflict', 404);
+    if (choice === 'gate' && hasAll(copies.working)) {
+      const gateValue = itemsOf(decodeWorking(boardOf(copies.base)))[conflict.kind].get(conflict.key) ?? null;
+      const work = boardOf(copies.working);
+      let built: BoardBuffers;
+      try {
+        built = withPointer(work.names, buildFiles(boardOf(copies.base), withItem(decodeWorking(work), conflict.kind, conflict.key, gateValue), { masterCode: copies.masterCode }));
+      } catch (err) { throw httpError(`Can't take the gate's value: ${(err as Error).message}`, 409); }
+      await writeCacheFiles(tx, phone, { 'names.bin': built.names, 'phone.bin': built.phone, 'cards.bin': built.cards });
+    }
+    await setConflicts(tx, phone, copies.conflicts.filter((other) => other !== conflict));
+    return cacheStatus(tx, phone);
+  });
 }
 
 /**

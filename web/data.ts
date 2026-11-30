@@ -1,4 +1,4 @@
-import { decodeRcvEvent, decodeRcvRelayNumbers, hasValidDate, residentRows, type RcvRecord, type ResidentsData } from '../src/board-files.ts';
+import { decodeRcvEvent, decodeRcvRelayNumbers, hasValidDate, recordTime, residentRows, type RcvRecord, type ResidentsData } from '../src/board-files.ts';
 import { DEFAULT_DEVICE_ASSOCIATION, deviceNameFor } from '../src/shared.ts';
 import { footageApplies, minuteKey } from '../src/camera-log.ts';
 import type { TxRow } from '../src/camera-settings.ts';
@@ -76,17 +76,6 @@ function transactions(pulledAt: Date | null, values: WorkingState | null,
       };
     });
   return { updated: pulledAt, rows };
-}
-
-/**
- * A transaction record's time (ms, the server's time zone).
- *
- * @param record - Parsed binary record.
- * @returns `number` result.
- */
-function recordTime(record: RcvRecord): number {
-  const hour24 = (record.hour % 12) + (record.pm ? 12 : 0);
-  return new Date(record.year as number, record.month - 1, record.day, hour24, record.minute).getTime();
 }
 
 /**

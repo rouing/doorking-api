@@ -17,14 +17,11 @@ import { G, parseInput, type Route, route } from '../routing.ts';
 export function connectionsRoutes(modules: Modules): Route[] {
   const { store } = modules.context;
   const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
-  const { accountBusy, busy, currentJob, prepareGateSend, startPull, startSend } = modules.jobs;
+  const { busy, prepareGateSend, publicJobFor, startPull, startSend } = modules.jobs;
   return [
     // The gate's current or last connection (one at a time per DKS account). While another gate on the same DKS login
     // has one running, an idle gate shows busyElsewhere.
-    route('GET', `${G}/job`, 'gate', ({ gate }) => {
-      const { account, ...job } = currentJob(gate.phoneNumber); // account: the DKS login, admin-only
-      return [200, job.state !== 'idle' && !job.adding ? job : { state: 'idle', log: [], busyElsewhere: accountBusy(gate) }];
-    }),
+    route('GET', `${G}/job`, 'gate', ({ gate }) => [200, publicJobFor(gate)]),
 
     route('POST', `${G}/pull`, 'gate', ({ gate, body }) => {
       const { what } = parseInput(

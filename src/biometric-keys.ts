@@ -11,6 +11,7 @@ import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
 
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const MAX_CHALLENGES = 1000;
 const MAX_KEYS_PER_USER = 10;
 
 export interface BiometricKeyInfo {
@@ -47,12 +48,21 @@ export function parseP256SpkiKey(publicKeySpkiBase64: unknown): { spkiBase64: st
   }
 }
 
-/** In-memory single-use challenge store (2-minute TTL) for hardware biometric step-up. */
+/** In-memory single-use challenge store (2-minute TTL, capped at 1000 entries) for hardware biometric step-up. */
 export class BiometricChallenges {
   private readonly items = new Map<string, { username: string; keyId: string; expiresAt: number }>();
 
-  issue(username: string, keyId: string, now = Date.now()): string {
+  sweep(now = Date.now()): void {
     for (const [k, v] of this.items) if (v.expiresAt <= now) this.items.delete(k);
+  }
+
+  issue(username: string, keyId: string, now = Date.now()): string {
+    this.sweep(now);
+    while (this.items.size >= MAX_CHALLENGES) {
+      const oldest = this.items.keys().next().value;
+      if (oldest === undefined) break;
+      this.items.delete(oldest);
+    }
     const challenge = crypto.randomBytes(32).toString('base64url');
     this.items.set(challenge, { username: userKey(username), keyId, expiresAt: now + CHALLENGE_TTL_MS });
     return challenge;

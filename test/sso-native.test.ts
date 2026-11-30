@@ -194,4 +194,29 @@ test('verifyGoogleIdToken verifies RS256 and ES256 JWTs, enforces single-use non
   const rOkHd = await dk.verifyGoogleIdToken(sso, workspaceProvider, tOkHd, nOkHd, now, undefined, jwks);
   assert.equal(rOkHd.identity.email, 'admin@example.com');
   assert.equal(rOkHd.identity.hd, 'example.com');
+
+  // 14. Enforces maxAgeHours when > 0, leaving maxAgeHours === 0 untouched.
+  const maxAgeProvider = googleProvider({ maxAgeHours: 2 });
+
+  // Missing auth_time rejected when maxAgeHours > 0.
+  const nNoAuthTime = sso.issueGoogleNonce(maxAgeProvider.id, now);
+  const tNoAuthTime = signJwt({ header: { kid: 'rsa-kid-1' }, payload: makeValidClaims(nNoAuthTime), privateKey: rsa.privateKey });
+  await assert.rejects(
+    dk.verifyGoogleIdToken(sso, maxAgeProvider, tNoAuthTime, nNoAuthTime, now, undefined, jwks),
+    (e) => e.status === 400 && /auth_time/.test(e.message),
+  );
+
+  // Stale auth_time (> 2h + 2m skew) rejected when maxAgeHours > 0.
+  const nStale = sso.issueGoogleNonce(maxAgeProvider.id, now);
+  const tStale = signJwt({ header: { kid: 'rsa-kid-1' }, payload: makeValidClaims(nStale, { auth_time: nowSec - 3 * 3600 }), privateKey: rsa.privateKey });
+  await assert.rejects(
+    dk.verifyGoogleIdToken(sso, maxAgeProvider, tStale, nStale, now, undefined, jwks),
+    (e) => e.status === 400 && /more than 2 hours old/.test(e.message),
+  );
+
+  // Fresh auth_time accepted when maxAgeHours > 0.
+  const nFresh = sso.issueGoogleNonce(maxAgeProvider.id, now);
+  const tFresh = signJwt({ header: { kid: 'rsa-kid-1' }, payload: makeValidClaims(nFresh, { auth_time: nowSec - 60 }), privateKey: rsa.privateKey });
+  const rFresh = await dk.verifyGoogleIdToken(sso, maxAgeProvider, tFresh, nFresh, now, undefined, jwks);
+  assert.equal(rFresh.identity.subject, 'google-sub-123');
 });

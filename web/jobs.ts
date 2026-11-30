@@ -5,19 +5,18 @@
  * different logins run at the same time): pulls, sends, login checks, relay calls and scheduled transfers.
  */
 import crypto from 'node:crypto';
-import { withContext } from '@logtape/logtape';
 import * as dk from '../index.ts';
 import type { BoardBuffers } from '../src/residents-edit.ts';
 import type { RecordChange } from '../src/audit.ts';
-import type { GateConfig, GateRole, Schedule, ScheduleAction } from '../src/types.ts';
+import type { GateConfig, GateRole, RelayTimer, Schedule, ScheduleAction } from '../src/types.ts';
 import type { Gate, JobEventPayload, JobInfo, JobState, PortalStatus, PullSteps, Reply, SessionRequest } from './context.ts';
 import type { ContextModule } from './context.ts';
 import type { EditingModule } from './editing.ts';
 import type { MailModule } from './mail.ts';
-import type { PushModule } from './push.ts';
+import type { GateSyncReason, PushModule } from './push.ts';
 import type { SnapshotsModule } from './snapshots.ts';
 import type { WebhooksModule } from './webhooks.ts';
-import { logger } from '../src/logging.ts';
+import { logger, withLogContext } from '../src/logging.ts';
 
 type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & { counts: number[] };
 
@@ -157,6 +156,15 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const account = accountOf(gate.user);
     if (account) gateEvents.emitForAccount(account, gate.phoneNumber, { type: 'status', status });
   }
+
+  /** Broadcasts a relay/status change over SSE (gate + shared DKS account) and optionally triggers an FCM sync push. */
+  function broadcastRelayChange(gate: Gate, reason: GateSyncReason | 'buzz_open' = 'relay_changed', { push = true }: { push?: boolean } = {}): void {
+    const status = jobStatusFor(gate);
+    gateEvents.emit(gate.phoneNumber, { type: 'status', status });
+    gateEvents.emit(gate.phoneNumber, { type: 'relay', reason });
+    emitAccountStatus(gate, status);
+    if (push && reason !== 'buzz_open') void sendGateSyncPush(gate.phoneNumber, reason);
+  }
   /**
    * The gate-match config lives in the gate-scoped prefs (keyed by phone number), set under System Settings.
    *
@@ -218,7 +226,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       emitJobUpdate();
     };
     // Every log line of the connection, here and in src/, carries its job id and gate (LogTape context).
-    return withContext({ job: crypto.randomUUID().slice(0, 8), gate: gate.phoneNumber, what }, () => (async () => {
+    return withLogContext({ job: crypto.randomUUID().slice(0, 8), gate: gate.phoneNumber, what }, () => (async () => {
       const request = await makeRequest();
       log(`Starting ${info.scheduled ? 'scheduled ' : ''}${what === 'send' ? 'send' : `${what} pull`} by ${gate.actor}: ${JSON.stringify(dk.maskRequest(request, gate.user))}`);
       await run(log, request);
@@ -517,10 +525,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       // a cellular timeout, and releasing an already-closed relay 30s later is harmless.
       await dk.controlRelays(client(), gate, { [relay]: true }, { knownCurrent: current, verifyAfter: false });
       releaseScheduled = true;
-      const openStatus = jobStatusFor(gate);
-      gateEvents.emit(gate.phoneNumber, { type: 'status', status: openStatus });
-      gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'buzz_open' });
-      emitAccountStatus(gate, openStatus);
+      broadcastRelayChange(gate, 'buzz_open', { push: false });
       void (async () => {
         try {
           await new Promise((resolve) => { setTimeout(resolve, seconds * 1000); });
@@ -530,11 +535,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           logger('gate').warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
         } finally {
           releaseAccount(account);
-          const doneStatus = jobStatusFor(gate);
-          gateEvents.emit(gate.phoneNumber, { type: 'status', status: doneStatus });
-          gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'buzz_done' });
-          emitAccountStatus(gate, doneStatus);
-          void sendGateSyncPush(gate.phoneNumber, 'buzz_done');
+          broadcastRelayChange(gate, 'buzz_done');
         }
       })();
       return { alreadyOpen: false };
@@ -543,7 +544,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     }
   }
 
-  return { roleText, startLoginCheck, recordGateState, startPull, residentCounts, prepareGateSend, startSend, publicJobFor, jobStatusFor, pulseRelay };
+  return { roleText, startLoginCheck, recordGateState, startPull, residentCounts, prepareGateSend, startSend, publicJobFor, jobStatusFor, broadcastRelayChange, pulseRelay };
 }
 type Transfers = ReturnType<typeof createTransfers>;
 
@@ -556,9 +557,9 @@ type Transfers = ReturnType<typeof createTransfers>;
  * @returns Operation result.
  */
 function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
-  const { asGate, client, config, gateAlert, gateEvents, logged, prefsOf, scheduledSnapshots, sendGateSyncPush, store } = deps;
+  const { asGate, client, config, gateAlert, logged, prefsOf, scheduledSnapshots, store } = deps;
   const { accountBusy, accountOf, connectionsIdle, isStopping, withAccount } = connections;
-  const { jobStatusFor, prepareGateSend, startPull, startSend } = transfers;
+  const { broadcastRelayChange, prepareGateSend, startPull, startSend } = transfers;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const scheduleText = (schedule: Schedule) => `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
   /**
@@ -596,45 +597,71 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     return true;
   }
   let checkingSchedules = false;
-  /** Releases any live relays whose timed hold-open (`relay_timers`) has expired. */
+  const MAX_TIMER_ATTEMPTS = 10;
+  const timerBackoff = new Map<string, { nextTryAt: number; failures: number }>();
+  const runningTimers = new Set<string>();
+
+  /** Releases one due relay timer with backoff, retry cap, and 409-busy immunity. */
+  async function runOneRelayTimer(timer: RelayTimer): Promise<void> {
+    if (isStopping()) return;
+    const key = `${timer.phone}:${timer.relay}`;
+    if (runningTimers.has(key)) return;
+    if (timer.attempts >= MAX_TIMER_ATTEMPTS) return;
+    const backoff = timerBackoff.get(key);
+    if (backoff && backoff.nextTryAt > Date.now()) return;
+    const rec = await dk.getGate(store, timer.phone);
+    if (!rec) {
+      await dk.clearRelayTimer(store, timer.phone, timer.relay);
+      timerBackoff.delete(key);
+      return;
+    }
+    const gate = asGate(rec, 'admin', 'timer');
+    if (accountBusy(gate)) return; // try again on next tick once the DKS login is free
+    runningTimers.add(key);
+    const labels: Record<string, string | undefined> = (await prefsOf(gate.phoneNumber)).relayLabels || {};
+    const label = labels[timer.relay] || `Relay ${timer.relay}`;
+    try {
+      await withAccount(gate, () => dk.controlRelays(client(), gate, { [timer.relay]: false }));
+      await dk.clearRelayTimer(store, gate.phoneNumber, timer.relay);
+      timerBackoff.delete(key);
+      const summary = `${label} auto-released (timed hold ended)`;
+      logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
+      await dk.addEvent(store, gate.phoneNumber, { user: 'app', action: 'relay', summary, result: 'done' });
+      broadcastRelayChange(gate, 'relay_changed');
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) return;
+      const message = (err as Error).message;
+      const attempts = await dk.recordRelayTimerFailure(store, gate.phoneNumber, timer.relay, message);
+      const failures = (timerBackoff.get(key)?.failures || 0) + 1;
+      const delayMs = Math.min(30 * 60_000, 30_000 * (2 ** Math.min(failures - 1, 6)));
+      timerBackoff.set(key, { nextTryAt: Date.now() + delayMs, failures });
+      logger('gate').error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
+      if (attempts === 3) {
+        await gateAlert(gate.phoneNumber, `Auto-release of ${label} failed`, `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message}`).catch(logged('email', 'Gate alert not sent'));
+      }
+    } finally {
+      runningTimers.delete(key);
+    }
+  }
+
+  /** Releases any live relays whose timed hold-open (`relay_timers`) has expired, concurrently per gate. */
   async function checkRelayTimers(): Promise<void> {
     if (isStopping()) return;
-    for (const timer of await dk.dueRelayTimers(store)) {
-      if (isStopping()) return;
-      const rec = await dk.getGate(store, timer.phone);
-      if (!rec) { await dk.clearRelayTimer(store, timer.phone, timer.relay); continue; }
-      const gate = asGate(rec, 'admin', 'timer');
-      if (accountBusy(gate)) continue; // try again on next tick once the DKS login is free
-      const labels: Record<string, string | undefined> = (await prefsOf(gate.phoneNumber)).relayLabels || {};
-      const label = labels[timer.relay] || `Relay ${timer.relay}`;
-      try {
-        await withAccount(gate, () => dk.controlRelays(client(), gate, { [timer.relay]: false }));
-        await dk.clearRelayTimer(store, gate.phoneNumber, timer.relay);
-        const summary = `${label} auto-released (timed hold ended)`;
-        logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
-        await dk.addEvent(store, gate.phoneNumber, { user: 'app', action: 'relay', summary, result: 'done' });
-        const status = jobStatusFor(gate);
-        gateEvents.emit(gate.phoneNumber, { type: 'status', status });
-        gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'relay_changed' });
-        const account = accountOf(gate.user);
-        if (account) gateEvents.emitForAccount(account, gate.phoneNumber, { type: 'status', status });
-        void sendGateSyncPush(gate.phoneNumber, 'relay_changed');
-      } catch (err) {
-        const message = (err as Error).message;
-        const attempts = await dk.recordRelayTimerFailure(store, gate.phoneNumber, timer.relay, message);
-        logger('gate').error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
-        if (attempts === 3) {
-          await gateAlert(gate.phoneNumber, `Auto-release of ${label} failed`, `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message}`).catch(logged('email', 'Gate alert not sent'));
-        }
-      }
-    }
+    const due = await dk.dueRelayTimers(store);
+    const dueKeys = new Set(due.map((t) => `${t.phone}:${t.relay}`));
+    for (const key of timerBackoff.keys()) if (!dueKeys.has(key)) timerBackoff.delete(key);
+    const byGate = new Map<string, RelayTimer[]>();
+    for (const timer of due) byGate.set(timer.phone, [...(byGate.get(timer.phone) || []), timer]);
+    await Promise.allSettled([...byGate.values()].map(async (timers) => {
+      for (const timer of timers) await runOneRelayTimer(timer);
+    }));
   }
   async function checkSchedules() {
     if (checkingSchedules || isStopping()) return;
     checkingSchedules = true;
     const now = new Date();
     try {
-      await checkRelayTimers();
+      void checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
       for (const sch of await dk.listSchedules(store)) {
         if (!dk.scheduleIsDue(sch, now)) continue;
         await dk.updateScheduleRun(store, sch.id, { lastDue: dk.lastDue(sch, now)!.toISOString() });
@@ -749,10 +776,10 @@ export function createJobs(deps: ContextModule & EditingModule & MailModule & Pu
   const transfers = createTransfers(deps, connections);
   const scheduler = createScheduler(deps, connections, transfers);
   const { accountBusy, accountOf, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount } = connections;
-  const { prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay } = transfers;
+  const { broadcastRelayChange, prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay } = transfers;
   return {
     accountBusy, accountOf, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount,
-    prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay, ...scheduler,
+    broadcastRelayChange, prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay, ...scheduler,
   };
 }
 

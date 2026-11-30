@@ -80,7 +80,7 @@ export class Application {
     await Promise.race([Promise.all([mail.mailIdle(), webhooks.webhooksIdle()]), new Promise((resolve) => { setTimeout(resolve, Math.max(0, until - Date.now())).unref(); })]);
     this.fastify?.server.closeAllConnections();
     await this.fastify?.close().catch(() => {});
-    await dk.closeStore(this.store!).catch(context.logged('server', 'Database not closed'));
+    if (this.store) await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
   }
 
   /**
@@ -89,7 +89,8 @@ export class Application {
    * @returns `dk.Store` result.
    */
   db(): dk.Store {
-    return this.store!;
+    if (!this.store) throw new Error('Application not started');
+    return this.store;
   }
 
   /**
@@ -98,7 +99,9 @@ export class Application {
    * @returns `number` result.
    */
   port(): number {
-    return (this.fastify!.server.address() as AddressInfo).port;
+    const addr = this.fastify?.server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Application not listening');
+    return (addr as AddressInfo).port;
   }
 
   /**
@@ -131,15 +134,15 @@ export class Application {
     deliverWebhooks();
     tidy();
     this.timers = [
-      setInterval(checkSchedules, SCHEDULE_TICK_MS),
-      setInterval(sweepSessions, 60000),
-      setInterval(sendEmails, 30000),
-      setInterval(deliverWebhooks, 30000),
+      setInterval(checkSchedules, SCHEDULE_TICK_MS).unref(),
+      setInterval(sweepSessions, 60000).unref(),
+      setInterval(sendEmails, 30000).unref(),
+      setInterval(deliverWebhooks, 30000).unref(),
       setInterval(() => {
         dk.deleteExpiredTokens(store).catch(logged('session', 'Expired link clean-up failed'));
         dk.pruneLoginAudit(store).catch(logged('session', 'Login audit clean-up failed'));
-      }, 3600000),
-      setInterval(tidy, SNAPSHOT_TIDY_MS),
+      }, 3600000).unref(),
+      setInterval(tidy, SNAPSHOT_TIDY_MS).unref(),
     ];
   }
 }

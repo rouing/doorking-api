@@ -862,6 +862,42 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
   };
 }
 
+/** Reads the working copy's configured directory-code digit count without rebuilding binary board files. */
+export async function workingDirDigits(store: Store, phone: string): Promise<number | null> {
+  const row = await one<{ dir_digits: number }>(store, 'SELECT dir_digits FROM gate_working WHERE phone = $1', [phoneDigits(phone)]);
+  return row ? row.dir_digits : null;
+}
+
+/**
+ * Lightweight single-resident lookup of directory code, display name, entry code, and assigned card numbers.
+ * Avoids loading all working-copy rows when verifying a single unit's credentials or snapshot ownership.
+ */
+export async function getResidentCredentials(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+): Promise<{ directoryCode: string; name: string; entryCode: string; cards: string[] } | null> {
+  const key = noteKey(directoryCode);
+  if (!key) return null;
+  const phoneKey = phoneDigits(phone);
+  const row = await one<{ directory_code: string; name: string; entry_code: string }>(
+    store,
+    `SELECT directory_code, name, entry_code FROM gate_residents
+      WHERE phone = $1
+        AND (directory_code = $2
+          OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = $3)
+      ORDER BY seq LIMIT 1`,
+    [phoneKey, directoryCode.trim(), key],
+  );
+  if (!row) return null;
+  const cards = await all<{ card_number: string }>(
+    store,
+    'SELECT card_number FROM gate_cards WHERE phone = $1 AND directory_code = $2 ORDER BY slot',
+    [phoneKey, row.directory_code],
+  );
+  return { directoryCode: row.directory_code, name: row.name, entryCode: row.entry_code, cards: cards.map((c) => c.card_number) };
+}
+
 /**
  * Lightweight single-table lookup of a resident's directory code and display name from `gate_residents`.
  * Avoids loading all working-copy tables when only one unit's identity is needed (e.g. `portalBuzz`).
@@ -883,14 +919,6 @@ export async function getResidentSummary(
     [phoneDigits(phone), directoryCode.trim(), key],
   );
   return row ? { directoryCode: row.directory_code, name: row.name } : null;
-}
-
-/**
- * Convenience wrapper returning only the resident's display name for `(phone, directoryCode)`, or `null`.
- */
-export async function getResidentName(store: Store, phone: string, directoryCode: string): Promise<string | null> {
-  const summary = await getResidentSummary(store, phone, directoryCode);
-  return summary ? summary.name : null;
 }
 
 /**

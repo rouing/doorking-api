@@ -47,7 +47,7 @@ const NO_PASSWORD = '!';
  * @param user - Local account username (or actor name for audit logs).
  * @returns `string` result.
  */
-function normalizeHiddenRelays(raw: unknown): Record<string, number[]> {
+function normalizeGateRelayMap(raw: unknown): Record<string, number[]> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, number[]> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -62,7 +62,7 @@ function normalizeHiddenRelays(raw: unknown): Record<string, number[]> {
 export const userKey = (user: unknown): string => String(user || '').trim().toLowerCase();
 const fromRow = (row: UserRow): User => ({
   username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', dark: row.dark, mustChangePassword: row.must_change,
-  notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, hiddenRelays: normalizeHiddenRelays(row.hidden_relays),
+  notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, hiddenRelays: normalizeGateRelayMap(row.hidden_relays),
   invited: row.password_hash === NO_PASSWORD, hasPassword: hasPasswordHash(row.password_hash), createdAt: row.created_at, createdBy: row.created_by, lastSignIn: row.last_sign_in, signIns: row.sign_ins,
   resetAt: row.reset_at ? new Date(row.reset_at).toISOString() : null,
 });
@@ -457,15 +457,17 @@ export async function uniqueUsernameForEmail(store: Store, email: string): Promi
 export async function deleteUserCompletely(store: Store, username: string): Promise<void> {
   const name = userKey(username);
   if (!name) return;
-  await run(store, 'DELETE FROM sessions WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM passkeys WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM push_subscriptions WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM fcm_tokens WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM email_tokens WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM user_identities WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM resident_requests WHERE username = $1', [name]);
-  await run(store, 'DELETE FROM users WHERE username = $1', [name]);
+  await transaction(store, async (tx) => {
+    await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM passkeys WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM push_subscriptions WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM fcm_tokens WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM email_tokens WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM user_identities WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM resident_requests WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM users WHERE username = $1', [name]);
+  });
 }
 
 /**
@@ -565,18 +567,20 @@ async function setOwnEmail(store: Store, name: string, mail: string): Promise<vo
 export async function updateUserSettings(store: Store, username: string, { email, dark, phone, notifyAccess, notifyAlerts, hiddenRelays }:
   { email?: unknown; dark?: unknown; phone?: unknown; notifyAccess?: unknown; notifyAlerts?: unknown; hiddenRelays?: unknown }): Promise<User> {
   const name = userKey(username);
-  if (phone !== undefined) await run(store, 'UPDATE users SET phone = $2 WHERE username = $1', [name, checkUserPhone(phone) || null]);
-  if (email !== undefined) await setOwnEmail(store, name, checkEmail(email));
-  if (dark !== undefined) await run(store, 'UPDATE users SET dark = $2 WHERE username = $1', [name, dark === true]);
-  if (notifyAccess !== undefined) await run(store, 'UPDATE users SET notify_access = $2 WHERE username = $1', [name, notifyAccess !== false]);
-  if (notifyAlerts !== undefined) await run(store, 'UPDATE users SET notify_alerts = $2 WHERE username = $1', [name, notifyAlerts !== false]);
-  if (hiddenRelays !== undefined) {
-    const normalized = normalizeHiddenRelays(hiddenRelays);
-    await run(store, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [name, JSON.stringify(normalized)]);
-  }
-  const user = await getUser(store, name);
-  if (!user) throw httpError(`No user "${name}"`, 404);
-  return user;
+  return transaction(store, async (tx) => {
+    if (phone !== undefined) await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [name, checkUserPhone(phone) || null]);
+    if (email !== undefined) await setOwnEmail(tx, name, checkEmail(email));
+    if (dark !== undefined) await run(tx, 'UPDATE users SET dark = $2 WHERE username = $1', [name, dark === true]);
+    if (notifyAccess !== undefined) await run(tx, 'UPDATE users SET notify_access = $2 WHERE username = $1', [name, notifyAccess !== false]);
+    if (notifyAlerts !== undefined) await run(tx, 'UPDATE users SET notify_alerts = $2 WHERE username = $1', [name, notifyAlerts !== false]);
+    if (hiddenRelays !== undefined) {
+      const normalized = normalizeGateRelayMap(hiddenRelays);
+      await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [name, JSON.stringify(normalized)]);
+    }
+    const user = await getUser(tx, name);
+    if (!user) throw httpError(`No user "${name}"`, 404);
+    return user;
+  });
 }
 
 export type SessionClient = 'web' | 'native';
@@ -599,14 +603,16 @@ export interface McpClientSessionInfo {
 }
 export interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null }
 
+const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
+
 function parseMcpGrant(raw: unknown): McpGrant | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const clientName = String(obj.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
   const scopes = Array.isArray(obj.scopes)
-    ? [...new Set(obj.scopes.map(String).filter((s) => s === 'doorking:read' || s === 'doorking:stage' || s === 'doorking:portal'))]
+    ? [...new Set(obj.scopes.map(String).filter((s) => MCP_GRANT_SCOPES.has(s)))]
     : ['doorking:read'];
-  const relays = normalizeHiddenRelays(obj.relays);
+  const relays = normalizeGateRelayMap(obj.relays);
   const allowActivity = obj.allowActivity === true;
   return { clientName, scopes: scopes.length ? scopes : ['doorking:read'], relays, allowActivity };
 }

@@ -33,6 +33,15 @@ test('BiometricChallenges issues single-use challenges bound to username and key
   // Expired challenge is refused.
   const c3 = challenges.issue('Alice', 'key-123', 1000);
   assert.equal(challenges.consume(c3, 'alice', 'key-123', 1000 + 3 * 60_000), false);
+
+  // Caps stored challenges at 1000 entries (oldest evicted) and supports explicit sweep.
+  const capped = new BiometricChallenges();
+  const first = capped.issue('alice', 'k', 1000);
+  for (let i = 0; i < 1000; i++) capped.issue('alice', 'k', 1000 + i);
+  assert.equal(capped.consume(first, 'alice', 'k', 2500), false, 'oldest challenge evicted at 1000-entry cap');
+  const fresh = capped.issue('alice', 'k', 2500);
+  capped.sweep(2500 + 3 * 60_000);
+  assert.equal(capped.consume(fresh, 'alice', 'k', 2500), false, 'sweep removes expired entries');
 });
 
 test('ECDSA P-256 hardware signature round-trips with node:crypto SHA256 verification', () => {

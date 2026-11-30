@@ -8,7 +8,8 @@
  * board stores no year). The pulled rcv_out.bin itself isn't kept; tx_pulls records when the gate was last read.
  */
 import { all, decryptBytes, one, run, transaction, type Store, phoneDigits } from './db.ts';
-import { hasValidDate, orderRcvOut, parseRcvOut, type RcvRecord } from './board-files.ts';
+import { hasValidDate, orderRcvOut, parseRcvOut, recordTime, type RcvRecord } from './board-files.ts';
+import { minuteKey } from './camera-log.ts';
 
 export interface TxMerge { added: number; kept: number; gap: boolean }
 
@@ -108,5 +109,24 @@ export async function readTransactionPage(store: Store, phone: string, { before,
   if (more) rows.pop();
   rows.reverse();
   return { records: rows.map((row) => ({ ...parseRcvOut(Buffer.from(row.raw, 'hex'))[0], year: row.year })), next: more ? rows[0].seq : null };
+}
+
+/** Reads only the saved `tx_history` records that occurred in the given `YYYYMMDD-HHMM` minute. */
+export async function readTransactionsForMinute(store: Store, phone: string, minute: string): Promise<RcvRecord[]> {
+  if (!/^\d{8}-\d{4}$/.test(minute)) return [];
+  const year = Number(minute.slice(0, 4));
+  const mmdd = minute.slice(4, 8);
+  const mm = minute.slice(11, 13);
+  const rows = await all<{ raw: string; year: number }>(
+    store,
+    'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND raw LIKE $3',
+    [phoneDigits(phone), year, `${mmdd}__${mm}%`],
+  );
+  const matched: RcvRecord[] = [];
+  for (const row of rows) {
+    const rec: RcvRecord = { ...parseRcvOut(Buffer.from(row.raw, 'hex'))[0], year: row.year };
+    if (hasValidDate(rec) && minuteKey(recordTime(rec)) === minute) matched.push(rec);
+  }
+  return matched;
 }
 

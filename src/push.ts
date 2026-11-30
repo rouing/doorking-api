@@ -10,7 +10,7 @@ import * as webpush from 'web-push';
 import { all, decrypt, encrypt, getMeta, one, run, setMeta, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
-import { assertPublicHostname, isBlockedIp } from './webhooks.ts';
+import { assertPublicHostname, isBlockedHost } from './webhooks.ts';
 import type { PushSubscriptionInfo } from './types.ts';
 
 export interface VapidConfig {
@@ -98,8 +98,7 @@ export async function savePushSubscription(
   let parsed: URL;
   try { parsed = new URL(endpoint); } catch { throw httpError('Push subscription endpoint must be a valid https:// URL'); }
   if (parsed.protocol !== 'https:') throw httpError('Push subscription endpoint must use https://');
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(host) || isBlockedIp(host)) {
+  if (isBlockedHost(parsed.hostname)) {
     throw httpError('Push subscription endpoint cannot target loopback, private network, or link-local addresses');
   }
   const keys = (body.keys && typeof body.keys === 'object' ? body.keys : {}) as { p256dh?: unknown; auth?: unknown };

@@ -68,6 +68,12 @@ export function isBlockedIp(raw: string): boolean {
 
 const BLOCKED_HOSTNAME_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i;
 
+/** True when `host` (with or without IPv6 brackets) is loopback, private, link-local, or internal. */
+export function isBlockedHost(host: string): boolean {
+  const clean = host.replace(/^\[|\]$/g, '');
+  return BLOCKED_HOSTNAME_RE.test(clean) || isBlockedIp(clean);
+}
+
 /**
  * Validates an external HTTPS destination URL, blocking non-HTTPS schemes, loopback/private/link-local literal IPs,
  * and `.local`/`.localhost` hostnames.
@@ -79,11 +85,8 @@ export function checkWebhookUrl(given: unknown, allowLocal = false): string {
   if (parsed.protocol !== 'https:' && !(allowLocal && parsed.protocol === 'http:')) {
     throw httpError('Webhook URL must use https://');
   }
-  if (!allowLocal) {
-    const host = parsed.hostname.replace(/^\[|\]$/g, '');
-    if (BLOCKED_HOSTNAME_RE.test(host) || isBlockedIp(host)) {
-      throw httpError('Webhook URL cannot target loopback, private network, or link-local addresses');
-    }
+  if (!allowLocal && isBlockedHost(parsed.hostname)) {
+    throw httpError('Webhook URL cannot target loopback, private network, or link-local addresses');
   }
   return parsed.toString();
 }
@@ -95,7 +98,7 @@ export function checkWebhookUrl(given: unknown, allowLocal = false): string {
 export async function assertPublicHostname(url: string, allowLocal = false): Promise<void> {
   if (allowLocal) return;
   const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
-  if (BLOCKED_HOSTNAME_RE.test(host) || isBlockedIp(host)) {
+  if (isBlockedHost(host)) {
     throw httpError('Destination host cannot target loopback, private network, or link-local addresses');
   }
   if (net.isIP(host)) return;
@@ -258,7 +261,7 @@ async function postSigned(url: string, secret: string, event: string, deliveryId
   const signature = signWebhookPayload(secret, timestamp, body);
   try {
     // Skip DNS SSRF check only when a custom test fetch is injected (e.g. unit tests hitting mock endpoints).
-    if (fetchFn === fetch) await assertPublicHostname(url, url.startsWith('http://'));
+    if (fetchFn === fetch) await assertPublicHostname(url, false);
     const res = await fetchFn(url, {
       method: 'POST',
       redirect: 'error',

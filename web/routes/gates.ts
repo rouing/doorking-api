@@ -17,6 +17,7 @@ import { logger } from '../../src/logging.ts';
  */
 export function gatesRoutes(modules: Modules): Route[] {
   const { APP, asGate, client, gateEvents, gateFor, gateInfo, mailer, NO_EMAIL, objectField, store } = modules.context;
+  const { openSseStream } = modules.auth;
   const { accessEmail, gateName, sendInvite, sendVerification } = modules.mail;
   const { gateConfigFrom } = modules.editing;
   const { snapRunOf } = modules.snapshots;
@@ -84,54 +85,31 @@ export function gatesRoutes(modules: Modules): Route[] {
     route('GET', G, 'gate', async ({ gate }) => [200, await gateInfo(gate)]),
 
     // Foreground real-time SSE stream for gate job progress, relay state changes, and snapshot runs.
-    route('GET', `${G}/events`, 'gate', ({ gate, req, reply }) => {
-      reply.hijack();
-      const raw = reply.raw;
-      raw.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      raw.flushHeaders?.();
-      const writeEvent = (eventName: string, payload: unknown) => {
-        if (raw.writableEnded || raw.destroyed) return;
-        raw.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
-      };
-      const initialStatus = jobStatusFor(gate);
-      writeEvent('job', { job: publicJobFor(gate), status: initialStatus });
-      writeEvent('status', initialStatus);
-      const currentSnap = snapRunOf(gate.phoneNumber);
-      if (currentSnap) writeEvent('snapshot', { run: currentSnap });
-      const keepalive = setInterval(() => {
-        if (raw.writableEnded || raw.destroyed) return;
-        raw.write(': keepalive\n\n');
-      }, 25_000);
-      keepalive.unref();
-      let closed = false;
-      let unsubscribe = () => {};
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        clearInterval(keepalive);
-        unsubscribe();
-        if (!raw.writableEnded) raw.end();
-      };
-      unsubscribe = gateEvents.subscribe(gate.phoneNumber, (ev) => {
+    route('GET', `${G}/events`, 'gate', ({ session, gate, req, reply }) => openSseStream({
+      req,
+      reply,
+      gate,
+      session,
+      account: accountOf(gate.user),
+      onStart: (writeEvent) => {
+        const initialStatus = jobStatusFor(gate);
+        writeEvent('job', { job: publicJobFor(gate), status: initialStatus });
+        writeEvent('status', initialStatus);
+        const currentSnap = snapRunOf(gate.phoneNumber);
+        if (currentSnap) writeEvent('snapshot', { run: currentSnap });
+      },
+      onEvent: (ev, writeEvent) => {
         if (ev.type === 'job') writeEvent('job', { job: ev.job, status: ev.status });
         if (ev.type === 'snapshot') writeEvent('snapshot', { run: ev.run });
         if (ev.type === 'status') writeEvent('status', ev.status);
         if (ev.type === 'relay') writeEvent('relay', { reason: ev.reason });
-      }, { account: accountOf(gate.user), close: cleanup });
-      req.raw.on('close', cleanup);
-      raw.on('close', cleanup);
-      return undefined;
-    }),
+      },
+    })),
 
     // Leaves the gate (removes the user's own access). The last admin can't leave.
     webOnly(route('DELETE', G, 'gate', async ({ session, gate }) => {
       await dk.revokeAccess(store, gate.phoneNumber, session.user);
+      gateEvents.closeForUser(session.user, gate.phoneNumber);
       if (session.gate === gate.phoneNumber) await dk.setSessionGate(store, session.tokenHash, null);
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `${session.user} left the gate` });
       logger('gates').info`${session.user} left gate ${gate.phoneNumber}`;
@@ -178,9 +156,12 @@ export function gatesRoutes(modules: Modules): Route[] {
        * confirmation link to the email, if one is given).
        */
       const invite = Boolean(mailer && body.email && !body.password);
-      const user = await dk.createUser(store, { username: body.username, password: body.password, email: body.email, createdBy: session.user, invite });
-      await dk.grantAccess(store, gate.phoneNumber, user.username, role, session.user);
-      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `${invite ? 'Invited' : 'Created'} user ${user.username} (${roleText(role)})` });
+      const user = await dk.transaction(store, async (tx) => {
+        const created = await dk.createUser(tx, { username: body.username, password: body.password, email: body.email, createdBy: session.user, invite });
+        await dk.grantAccess(tx, gate.phoneNumber, created.username, role, session.user);
+        await dk.addEvent(tx, gate.phoneNumber, { user: session.user, action: 'access', summary: `${invite ? 'Invited' : 'Created'} user ${created.username} (${roleText(role)})` });
+        return created;
+      });
       logger('gates').info`${session.user} ${invite ? 'invited' : 'created'} user ${user.username} with ${role} access to gate ${gate.phoneNumber}`;
       try {
         await (invite ? sendInvite(user.username, session.user, gate.phoneNumber) : sendVerification(user.username));
@@ -218,6 +199,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('DELETE', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params }) => {
       await dk.revokeAccess(store, gate.phoneNumber, params.username);
+      gateEvents.closeForUser(params.username, gate.phoneNumber);
       const name = await gateName(gate.phoneNumber);
       if (dk.userKey(params.username) !== session.user) await accessEmail(dk.userKey(params.username), (user) => dk.messages.accessRemoved(user.username, session.user, name));
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Removed ${dk.userKey(params.username)} from the gate` });

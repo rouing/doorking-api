@@ -1,9 +1,8 @@
 /**
  * @module src/entry-codes
  *
- * Safe 4-digit keypad entry code generation and copy-paste resident welcome message formatting (no Node imports).
+ * Safe 4-digit keypad entry code generation (no Node imports).
  */
-import { fmtPhone } from './phone.ts';
 
 const WEAK_ENTRY_CODES = new Set(['0001', '1000', '2000', '2580', '0852', '1999', '1230', '4321', '1357', '2468']);
 
@@ -57,50 +56,4 @@ export function generateSafeEntryCode(usedCodes: Iterable<string>): string {
     if (!taken.has(candidate)) return candidate;
   }
   throw new Error('No unused 4-digit entry codes remain.');
-}
-
-export interface WelcomeMessageInput {
-  siteName?: string;
-  residentName?: string;
-  directoryCode?: string;
-  entryCode?: string;
-  grantAccessDigit?: string;
-  adminPhone?: string;
-  hidden?: boolean;
-  cards?: string[];
-}
-
-/**
- * Builds a copy-paste-ready resident welcome message explaining directory calling, touch-tone grant access,
- * keypad entry code, assigned remotes/cards, and manager contact info.
- *
- * @param info - Resident and gate information.
- * @returns Plain-text welcome message ready for email or SMS.
- */
-export function buildWelcomeMessage(info: WelcomeMessageInput): string {
-  const site = (info.siteName || '').trim() || 'our community';
-  const greeting = (info.residentName || '').trim() ? `Hi ${info.residentName!.trim()},` : 'Hello,';
-  const dirCode = (info.directoryCode || '').trim();
-  const entryCode = (info.entryCode || '').trim();
-  const grantDigit = (info.grantAccessDigit || '9').trim() || '9';
-  const adminPhone = (info.adminPhone || '').trim();
-  const cards = (info.cards || []).map((card) => String(card).trim()).filter(Boolean);
-
-  const lines: string[] = [greeting, '', `Here are your gate access instructions for ${site}:`, ''];
-  if (dirCode) {
-    lines.push(`• Directory Code: ${dirCode}${info.hidden ? ' (unlisted — visitors must dial your code directly)' : ''}`);
-    lines.push(`  Visitors can dial ${dirCode} at the call box (or look up your name) to ring your phone. Press ${grantDigit} to open the gate.`);
-  }
-  if (entryCode) {
-    lines.push(`• Personal Entry Code: #${entryCode}`);
-    lines.push(`  Enter # followed by ${entryCode} on the keypad to open the gate without a remote.`);
-  }
-  if (cards.length) {
-    lines.push(`• Assigned Remote / Card Number${cards.length === 1 ? '' : 's'}: ${cards.join(', ')}`);
-  }
-  lines.push('');
-  lines.push(adminPhone
-    ? `Questions or need to update your phone number or remotes? Contact management at ${fmtPhone(adminPhone)}.`
-    : 'Questions or need to update your phone number or remotes? Contact community management.');
-  return lines.join('\n');
 }

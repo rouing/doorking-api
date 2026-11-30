@@ -16,9 +16,8 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function relaysRoutes(modules: Modules): Route[] {
-  const { client, gateEvents, prefsOf, store } = modules.context;
-  const { accountOf, jobStatusFor, withAccount } = modules.jobs;
-  const { sendGateSyncPush } = modules.push;
+  const { client, prefsOf, store } = modules.context;
+  const { broadcastRelayChange, withAccount } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
   return [
     // Live relays: GET reads the current state (GetRelays) plus active auto-release timers.
@@ -76,14 +75,7 @@ export function relaysRoutes(modules: Modules): Route[] {
         emitWebhook(gate.phoneNumber, 'relay.changed', { actor: session.user, desired, releaseAt: releaseAt?.toISOString() || null });
         return [200, { checkedAt: new Date(), ...out, timers: await dk.listRelayTimers(store, gate.phoneNumber) }];
       });
-      if (reply[0] === 200) {
-        const status = jobStatusFor(gate);
-        gateEvents.emit(gate.phoneNumber, { type: 'status', status });
-        gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'relay_changed' });
-        const account = accountOf(gate.user);
-        if (account) gateEvents.emitForAccount(account, gate.phoneNumber, { type: 'status', status });
-        void sendGateSyncPush(gate.phoneNumber, 'relay_changed');
-      }
+      if (reply[0] === 200) broadcastRelayChange(gate, 'relay_changed');
       return reply;
     }),
 

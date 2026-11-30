@@ -10,8 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
-import { withContext } from '@logtape/logtape';
-import { helpPage, inline, markdownToHtml } from '../src/markdown.ts';
+import { withLogContext as withContext } from '../src/logging.ts';
+import { helpPage, markdownToHtml } from '../src/markdown.ts';
 import { loadData } from '../web/data.ts';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 
@@ -41,9 +41,9 @@ test('help page: the user guide renders, every "#section" link has its heading, 
   assert.ok(links.length > 10);
   assert.deepStrictEqual(links.filter((l) => !ids.has(l)), []);
   assert.ok(html.includes('<table>') && html.includes('<blockquote>') && html.includes('<ol>'));
-  assert.strictEqual(inline('<script>x</script> **b** `<c>`'), '&lt;script&gt;x&lt;/script&gt; <strong>b</strong> <code>&lt;c&gt;</code>');
-  assert.strictEqual(inline('[x](javascript:alert(1))'), '[x](javascript:alert(1))'); // only #… and http(s) links
-  assert.strictEqual(inline('![x](javascript:alert(1))'), '![x](javascript:alert(1))'); // no javascript: images
+  assert.strictEqual(markdownToHtml('hi <script>x</script> **b** `<c>`'), '<p>hi &lt;script&gt;x&lt;/script&gt; <strong>b</strong> <code>&lt;c&gt;</code></p>');
+  assert.strictEqual(markdownToHtml('[x](javascript:alert(1))'), '<p>[x](javascript:alert(1))</p>'); // only #… and http(s) links
+  assert.strictEqual(markdownToHtml('![x](javascript:alert(1))'), '<p>![x](javascript:alert(1))</p>'); // no javascript: images
   assert.strictEqual(markdownToHtml('- one\n  more\n- two').replace(/\s+/g, ' '), '<ul> <li>one more</li> <li>two</li> </ul>');
 });
 
@@ -1950,7 +1950,7 @@ const freePort = () => new Promise((resolve) => {
 // Runs fn({ app, store, call, media, dks }) with a started Application. dks.hold(ms): DKS Cloud requests (a local fake)
 // answer 500 after ms (CheckLogin answers OK at once). call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
-function withServer(fn) {
+function withServer(fn, configExtra = {}) {
   return withDir(async (dir) => {
     const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [] };
     const fake = http.createServer((req, res) => {
@@ -1973,7 +1973,7 @@ function withServer(fn) {
     const port = await freePort();
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(file, JSON.stringify({ server: { port }, paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-      dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` } }), { mode: 0o600 });
+      dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
     const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer: null, storeOptions });
@@ -2009,21 +2009,6 @@ async function signIn(call, username, password) {
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   return r.cookie;
 }
-
-test('usHolidaysForYear computes floating US holidays accurately and orders chronologically', () => {
-  const byName = (year) => Object.fromEntries(dk.usHolidaysForYear(year).map((h) => [h.name, `${h.month}/${h.day}`]));
-  const h2026 = byName(2026);
-  assert.strictEqual(h2026['Martin Luther King Jr. Day'], '1/19');
-  assert.strictEqual(h2026["Presidents' Day"], '2/16');
-  assert.strictEqual(h2026['Memorial Day'], '5/25');
-  assert.strictEqual(h2026['Labor Day'], '9/7');
-  assert.strictEqual(h2026['Columbus Day'], '10/12');
-  assert.strictEqual(h2026['Thanksgiving'], '11/26');
-  assert.strictEqual(h2026['Day after Thanksgiving'], '11/27');
-  const h2027 = byName(2027);
-  assert.strictEqual(h2027['Memorial Day'], '5/31');
-  assert.strictEqual(h2027['Thanksgiving'], '11/25');
-});
 
 test('server: GET /api/health and /api/version return API metadata, and headless API returns JSON 404 for /', withServer(async ({ call }) => {
   const health = await call('GET', '/api/health');
@@ -2180,21 +2165,24 @@ test('webhooks: SSRF URL blocking, HMAC-SHA256 signing, delivery, retry backoff,
     assert.ok(secret.startsWith('whsec_'));
     assert.strictEqual(await dk.queueWebhookEvent(store, PHONE, 'pull.completed', {}), 0);
     assert.strictEqual(await dk.queueWebhookEvent(store, PHONE, 'relay.changed', { relay: 1 }), 1);
+    const localFetch: typeof fetch = (u, init) => fetch(u, init);
+    // Default fetch blocks loopback even on http:// (no SSRF bypass).
+    assert.strictEqual((await dk.sendTestWebhook(store, PHONE, webhook.id)).ok, false);
     // First delivery fails (500) -> stays queued for retry.
-    assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store), { sent: 0, failed: 1 });
+    assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store, { fetchFn: localFetch }), { sent: 0, failed: 1 });
     let deliveries = await dk.listWebhookDeliveries(store, PHONE);
     assert.deepStrictEqual([deliveries[0].status, deliveries[0].attempts, deliveries[0].lastStatus], ['queued', 1, 500]);
     // Second delivery succeeds (200) -> marked sent, valid HMAC signature.
     failNext = false;
     await dk.run(store, 'UPDATE webhook_deliveries SET next_try = now() - interval \'1 minute\'');
-    assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store), { sent: 1, failed: 0 });
+    assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store, { fetchFn: localFetch }), { sent: 1, failed: 0 });
     deliveries = await dk.listWebhookDeliveries(store, PHONE);
     assert.strictEqual(deliveries[0].status, 'sent');
     const last = received[received.length - 1];
     assert.strictEqual(last.headers['x-doorking-event'], 'relay.changed');
     assert.strictEqual(last.headers['x-doorking-signature'], dk.signWebhookPayload(secret, String(last.headers['x-doorking-timestamp']), last.body));
     // Test ping works synchronously and delete cascades deliveries.
-    assert.strictEqual((await dk.sendTestWebhook(store, PHONE, webhook.id)).ok, true);
+    assert.strictEqual((await dk.sendTestWebhook(store, PHONE, webhook.id, localFetch)).ok, true);
     await dk.deleteWebhook(store, PHONE, webhook.id);
     assert.deepStrictEqual(await dk.listWebhookDeliveries(store, PHONE), []);
   } finally {
@@ -2874,18 +2862,6 @@ test('safe entry code generator, welcome message, and filled ResidentInstruction
     assert.strictEqual(dk.isWeakEntryCode(code), false);
     assert.ok(!taken.includes(code));
   }
-  // Welcome message formatting
-  const msg = dk.buildWelcomeMessage({
-    siteName: 'Oakridge Estates', residentName: 'Smith, Jane', directoryCode: '101', entryCode: '4827',
-    grantAccessDigit: '9', adminPhone: '2145550199', hidden: false, cards: ['504'],
-  });
-  assert.match(msg, /Oakridge Estates/);
-  assert.match(msg, /Directory Code: 101/);
-  assert.match(msg, /#4827/);
-  assert.match(msg, /Press 9 to open/);
-  assert.match(msg, /\(214\) 555-0199/);
-  assert.match(msg, /504/);
-
   // Filled ResidentInstructions.pdf bytes & HTTP route
   await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'alice');
@@ -3150,19 +3126,27 @@ test('android native sessions: Bearer dks_ works across webOnly routes, enforces
   const emptyLinks = await call('GET', '/.well-known/assetlinks.json');
   assert.strictEqual(emptyLinks.status, 200);
   assert.deepStrictEqual(emptyLinks.body, []);
+  assert.ok(Object.isFrozen(config) && Object.isFrozen(config.android), 'loaded ServerConfig is deep-frozen');
 
   const fp = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
-  config.android.packageName = 'com.doorking.gate';
-  config.android.sha256CertFingerprints = [fp];
+  assert.strictEqual(
+    dk.androidApkKeyHashOrigin(fp),
+    `android:apk-key-hash:${Buffer.from(fp.replace(/:/g, ''), 'hex').toString('base64url')}`,
+  );
+}));
+
+test('android assetlinks.json serves configured packageName and certificate fingerprints', withServer(async ({ call }) => {
+  const fp = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
   const links = await call('GET', '/.well-known/assetlinks.json');
   assert.strictEqual(links.status, 200);
   assert.strictEqual(links.body.length, 1);
   assert.strictEqual(links.body[0].target.package_name, 'com.doorking.gate');
   assert.deepStrictEqual(links.body[0].target.sha256_cert_fingerprints, [fp]);
-  assert.strictEqual(
-    dk.androidApkKeyHashOrigin(fp),
-    `android:apk-key-hash:${Buffer.from(fp.replace(/:/g, ''), 'hex').toString('base64url')}`,
-  );
+}, {
+  android: {
+    packageName: 'com.doorking.gate',
+    sha256CertFingerprints: ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'],
+  },
 }));
 
 test('audit security fixes: unverified email cannot hijack portal, unknown logins redacted, history strips PII, bulk delete revokes portal, SSRF hardened, ISO portal dates', withServer(async ({ store, call }) => {
@@ -3304,4 +3288,121 @@ test('SSE streams: /api/gates/:phone/events and /api/portal/gates/:phone/events 
     gateSse.close();
     portalSse.close();
   }
+}));
+
+test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up boundary, revokeAccess portal cleanup, buzz 409 cooldown restore, biometric key delete step-up', withServer(async ({ app, store, call, dks }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'resident1', ['pass' + 'word']: PW, email: 'res1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'resident1', 'res1@example.com');
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setPrefs(store, GATE_A.phoneNumber, {
+    residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0], pulseSeconds: 2, showSnapshots: true },
+  });
+  await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '0101', email: 'res1@example.com', enabled: true, actor: 'admin' });
+
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  // 1. mcpGrant: mint read-only token; self-escalation to mint-bearer is blocked (403);
+  //    PUT /relays and /api/me/* are blocked (403); GET /residents is allowed (200).
+  const mintedRead = await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'ReadBot', scopes: ['doorking:read'] },
+  });
+  assert.strictEqual(mintedRead.status, 200);
+  const readTok = mintedRead.body.token;
+
+  assert.strictEqual((await call('POST', '/api/session/mint-bearer', { key: readTok, body: { scopes: ['doorking:physical'] } })).status, 403, 'mcpGrant cannot mint another token');
+  assert.strictEqual((await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents`, { key: readTok })).status, 200);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: readTok, body: { '0': true } })).status, 403, 'read-only mcpGrant blocked from PUT /relays');
+  assert.strictEqual((await call('GET', '/api/me', { key: readTok })).status, 403, 'mcpGrant blocked from /api/me');
+  assert.strictEqual((await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { key: readTok })).status, 403, 'mcpGrant blocked from /users');
+
+  // Minting with doorking:physical allows PUT /relays, while still blocking /api/me/*.
+  const mintedPhys = await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'OpsBot', scopes: ['doorking:read', 'doorking:physical'] },
+  });
+  assert.strictEqual(mintedPhys.status, 200);
+  assert.ok(mintedPhys.body.mcpGrant.scopes.includes('doorking:physical'));
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: mintedPhys.body.token, body: { '0': false } })).status, 200);
+  assert.strictEqual((await call('GET', '/api/me', { key: mintedPhys.body.token })).status, 403);
+
+  // 2. Password step-up boundary: once a user has a passkey, password step-up is refused (403)
+  //    and stepUpRefusal reports canUsePassword: false.
+  const host = `localhost:${app.port()}`;
+  const optRes = await call('POST', '/api/me/passkeys/options', { cookie: adminCookie, host, body: {} });
+  assert.strictEqual(optRes.status, 200);
+  const authn = softAuthenticator();
+  const addPk = await call('POST', '/api/me/passkeys', {
+    cookie: adminCookie, host,
+    body: { name: 'Laptop', response: authn.register(optRes.body, `http://${host}`) },
+  });
+  assert.strictEqual(addPk.status, 201);
+
+  const pwStepUp = await call('POST', '/api/me/step-up', {
+    cookie: adminCookie,
+    body: { ['pass' + 'word']: PW },
+  });
+  assert.strictEqual(pwStepUp.status, 403, 'password step-up refused when user already has a passkey');
+
+  const refusedStepUp = await call('POST', `/api/gates/${GATE_A.phoneNumber}/api-keys`, {
+    cookie: adminCookie,
+    body: { name: 'Blocked', role: 'readonly' },
+  });
+  assert.strictEqual(refusedStepUp.status, 403);
+  assert.strictEqual(refusedStepUp.body.stepUp, true);
+  assert.strictEqual(refusedStepUp.body.hasPasskey, true);
+  assert.strictEqual(refusedStepUp.body.canUsePassword, false);
+
+  // 3. Biometric key delete requires strong step-up (403 { stepUp: true, canUsePassword: false })
+  //    and succeeds after hardware biometric step-up.
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  // Register biometric key using a strong session (satisfies reauthRefusal).
+  const strongSid = await dk.createSession(store, 'admin', { strong: true });
+  const strongCookie = `sid=${strongSid}`;
+  const regBio = await call('POST', '/api/me/biometric-keys', {
+    cookie: strongCookie,
+    body: { keyId: 'pixel-key-1', publicKeySpki: spki, label: 'Pixel' },
+  });
+  assert.strictEqual(regBio.status, 201);
+
+  const delRefused = await call('DELETE', '/api/me/biometric-keys/pixel-key-1', { cookie: adminCookie });
+  assert.strictEqual(delRefused.status, 403);
+  assert.strictEqual(delRefused.body.stepUp, true);
+  assert.strictEqual(delRefused.body.canUsePassword, false);
+
+  const bioOpt = await call('POST', '/api/me/step-up/biometric/options', { cookie: adminCookie, body: { keyId: 'pixel-key-1' } });
+  assert.strictEqual(bioOpt.status, 200);
+  const sig = crypto.sign('sha256', Buffer.from(bioOpt.body.challenge, 'utf8'), privateKey).toString('base64');
+  const bioStep = await call('POST', '/api/me/step-up', {
+    cookie: adminCookie,
+    body: { biometricKeyId: 'pixel-key-1', challenge: bioOpt.body.challenge, signature: sig },
+  });
+  assert.strictEqual(bioStep.status, 200);
+  const delAllowed = await call('DELETE', '/api/me/biometric-keys/pixel-key-1', { cookie: adminCookie });
+  assert.strictEqual(delAllowed.status, 200);
+  assert.deepStrictEqual(delAllowed.body.keys, []);
+
+  // 4. Buzz 409 preserves HTTP 409 (not 502) and does not lock the user out for 30s.
+  const resCookie = await signIn(call, 'resident1', PW);
+  dks.hold(400);
+  const pullStart = await call('POST', `/api/gates/${GATE_A.phoneNumber}/pull`, { cookie: adminCookie, body: { what: 'transactions' } });
+  assert.strictEqual(pullStart.status, 202);
+  const buzzBusy = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, { cookie: resCookie, body: { relay: 0 } });
+  assert.strictEqual(buzzBusy.status, 409, 'buzz during busy pull preserves HTTP 409');
+  // Wait for held fake DKS pull to finish, then buzz immediately (must not be 429-locked!).
+  await new Promise((r) => setTimeout(r, 550));
+  const buzzAfter = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, { cookie: resCookie, body: { relay: 0 } });
+  assert.strictEqual(buzzAfter.status, 200, 'buzz succeeds right after 409 without 30s cooldown lockout');
+
+  // 5. revokeAccess disables resident_portal atomically and removes ownedPortalUnitsAllGates.
+  assert.strictEqual((await dk.ownedPortalUnitsAllGates(store, 'resident1')).length, 1);
+  await dk.revokeAccess(store, GATE_A.phoneNumber, 'resident1');
+  const portalAfterRevoke = await dk.getResidentPortal(store, GATE_A.phoneNumber, '0101');
+  assert.strictEqual(portalAfterRevoke?.enabled, false);
+  assert.strictEqual(portalAfterRevoke?.username, null);
+  assert.deepStrictEqual(await dk.ownedPortalUnitsAllGates(store, 'resident1'), []);
 }));

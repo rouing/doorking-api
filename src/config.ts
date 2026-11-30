@@ -241,42 +241,34 @@ export function checkPrivate(file: string): void {
 
 export interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
 
-/**
- * Loads and validates the effective server configuration: defaults < config file < environment variables < CLI flags.
- *
- * @param [options] - Configuration loader options.
- * @param [options.file] - Explicit path to `config.json` (defaults to `--config`, `DOORKING_CONFIG`, or project `config.json`).
- * @param [options.env] - Environment variables map (defaults to `process.env`).
- * @param [options.args] - Command-line arguments (defaults to `process.argv.slice(2)`).
- * @returns Validated `ServerConfig`.
- * @throws Error when the config file, permissions, or any setting value is invalid.
- */
-export function loadConfig({ file: given, env = process.env, args = process.argv.slice(2) }: LoadOptions = {}): ServerConfig {
-  const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-  const chosen = given || flag('--config') || env.DOORKING_CONFIG;
-  const configFile = path.resolve(chosen || CONFIG_FILE);
-  let raw: unknown = {};
-  if (!fs.existsSync(configFile) && chosen) fail(`Config file ${configFile} not found`);
-  if (fs.existsSync(configFile)) {
-    try { raw = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (err) { fail(`${configFile} is not valid JSON: ${(err as Error).message}`); }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${configFile} must hold a JSON object`);
-    checkPrivate(configFile);
+type ParsedSections = z.infer<typeof ConfigSchema>;
+
+const parsePort = (value: string, key: string): number => {
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`${key} must be a whole number from 0 to 65535`);
+  return port;
+};
+
+const parseBool = (value: string, key: string): boolean => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === '') return false;
+  fail(`${key} must be true or false`);
+};
+
+function readRawConfigFile(configFile: string, explicit: boolean): { raw: unknown; exists: boolean } {
+  if (!fs.existsSync(configFile)) {
+    if (explicit) fail(`Config file ${configFile} not found`);
+    return { raw: {}, exists: false };
   }
-  const parsed = ConfigSchema.safeParse(raw);
-  if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
-  const sections = parsed.data;
-  const dir = path.dirname(configFile);
-  const parsePort = (value: string, key: string) => {
-    const port = Number(value);
-    if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`${key} must be a whole number from 0 to 65535`);
-    return port;
-  };
-  const parseBool = (value: string, key: string) => {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === 'true' || normalized === '1') return true;
-    if (normalized === 'false' || normalized === '0' || normalized === '') return false;
-    fail(`${key} must be true or false`);
-  };
+  let raw: unknown;
+  try { raw = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (err) { fail(`${configFile} is not valid JSON: ${(err as Error).message}`); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${configFile} must hold a JSON object`);
+  checkPrivate(configFile);
+  return { raw, exists: true };
+}
+
+function applyEnvOverrides(sections: ParsedSections, env: NodeJS.ProcessEnv): void {
   if (env.HOST !== undefined) sections.server.host = env.HOST;
   if (env.PORT) sections.server.port = parsePort(env.PORT, 'PORT');
   if (env.PUBLIC_HOST !== undefined) sections.server.publicHost = env.PUBLIC_HOST;
@@ -286,17 +278,32 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
   if (env.KEY_FILE) sections.paths.keyFile = env.KEY_FILE;
   if (env.DATABASE_URL) sections.database.url = env.DATABASE_URL;
   if (env.DKS_URL) sections.dks.url = env.DKS_URL;
-  if (flag('--host') !== undefined) sections.server.host = flag('--host')!;
-  if (flag('--port')) sections.server.port = parsePort(flag('--port')!, '--port');
-  if (flag('--public-host') !== undefined) sections.server.publicHost = flag('--public-host')!;
-  if (flag('--media')) sections.paths.media = flag('--media')!;
-  if (flag('--logs')) sections.paths.logs = flag('--logs')!;
-  if (flag('--key-file')) sections.paths.keyFile = flag('--key-file')!;
+}
+
+function applyFlagOverrides(sections: ParsedSections, args: string[]): void {
+  const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+  const host = flag('--host');
+  if (host !== undefined) sections.server.host = host;
+  const port = flag('--port');
+  if (port) sections.server.port = parsePort(port, '--port');
+  const publicHost = flag('--public-host');
+  if (publicHost !== undefined) sections.server.publicHost = publicHost;
+  const media = flag('--media');
+  if (media) sections.paths.media = media;
+  const logs = flag('--logs');
+  if (logs) sections.paths.logs = logs;
+  const keyFile = flag('--key-file');
+  if (keyFile) sections.paths.keyFile = keyFile;
   const gateFlags: [string, keyof ServerConfig['gateDefaults']][] = [['--site-name', 'siteName'], ['--memory', 'memorySize'],
     ['--area-codes', 'areaCodes'], ['--anti-passback', 'antiPassBack'], ['--interface-1816', 'interface1816'], ['--model', 'modelNumber']];
   for (const [name, key] of gateFlags) {
-    if (flag(name)) sections.gateDefaults[key] = flag(name)!;
+    const val = flag(name);
+    if (val) sections.gateDefaults[key] = val;
   }
+}
+
+function finalizeConfigSections(sections: ParsedSections, configFile: string): void {
+  const dir = path.dirname(configFile);
   sections.server.host = String(sections.server.host).trim();
   if (!sections.server.host) fail(`${configFile}: "server.host" must not be empty`);
   sections.server.publicHost = String(sections.server.publicHost).trim().toLowerCase();
@@ -313,7 +320,30 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
     sections.push.fcmServiceAccountPath = path.resolve(dir, sections.push.fcmServiceAccountPath.trim());
     checkPrivate(sections.push.fcmServiceAccountPath);
   }
-  return { file: fs.existsSync(configFile) ? configFile : null, ...sections };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  Object.freeze(value);
+  for (const prop of Object.values(value as Record<string, unknown>)) deepFreeze(prop);
+  return value;
+}
+
+/**
+ * Loads and validates the effective server configuration: defaults < config file < environment variables < CLI flags.
+ */
+export function loadConfig({ file: given, env = process.env, args = process.argv.slice(2) }: LoadOptions = {}): ServerConfig {
+  const flagIdx = args.indexOf('--config');
+  const chosen = given || (flagIdx >= 0 ? args[flagIdx + 1] : undefined) || env.DOORKING_CONFIG;
+  const configFile = path.resolve(chosen || CONFIG_FILE);
+  const { raw, exists } = readRawConfigFile(configFile, Boolean(chosen));
+  const parsed = ConfigSchema.safeParse(raw);
+  if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
+  const sections = parsed.data;
+  applyEnvOverrides(sections, env);
+  applyFlagOverrides(sections, args);
+  finalizeConfigSections(sections, configFile);
+  return deepFreeze({ file: exists ? configFile : null, ...sections });
 }
 
 /**

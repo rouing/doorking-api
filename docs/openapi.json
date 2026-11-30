@@ -2972,7 +2972,8 @@
                       "enum": [
                         "doorking:read",
                         "doorking:stage",
-                        "doorking:portal"
+                        "doorking:portal",
+                        "doorking:physical"
                       ]
                     }
                   },

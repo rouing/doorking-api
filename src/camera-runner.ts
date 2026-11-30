@@ -216,6 +216,7 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
     clearTimeout(b.timer);
     if (!b.busy && bridges.get(key) === b) {
       b.timer = setTimeout(() => { log(`Recorder ${key.split('|')[0]}: bridge stopped after ${idleMs / 1000} s idle`); stop(key); }, idleMs);
+      b.timer.unref();
     }
   }
 

@@ -27,17 +27,20 @@ export function workingCopyRoutes(modules: Modules): Route[] {
   return [
     // Gate settings in the working copy's names.bin. PUT body: { <field key>: value, ... }.
     route('GET', `${G}/settings`, 'gate', ({ gate }) => gateSettings(gate.phoneNumber)),
-    route('PUT', `${G}/settings`, 'gate-editor', ({ session, gate, body }) => withHistory(session, gate,
-      { summary: 'Changed gate settings' }, async () => saveSettings(gate, body, await commandRelays(gate.phoneNumber)))),
+    route('PUT', `${G}/settings`, 'gate-editor', async ({ session, gate, body }) => {
+      const cmd = await commandRelays(gate.phoneNumber);
+      return withHistory(session, gate, { summary: 'Changed gate settings' },
+        (ctx) => saveSettings(gate, body, cmd, ctx.tx));
+    }),
 
     // The working copy: status (with the conflicts to decide), reset to the gate (drops unsent changes), deciding a
     // conflict ({ kind: resident|card|setting, key, choice: mine|gate }), and file downloads (.bin / .map).
     route('GET', `${G}/working-copy`, 'gate', async ({ gate }) => [200, await dk.cacheStatus(store, gate.phoneNumber)]),
     route('DELETE', `${G}/working-copy`, 'gate-editor', ({ session, gate }) => withHistory(session, gate,
-      { summary: 'Reset the working copy to the gate (unsent changes dropped)' }, async () => [200, await dk.resetCache(store, gate.phoneNumber)])),
+      { summary: 'Reset the working copy to the gate (unsent changes dropped)' }, async (ctx) => [200, await dk.resetCache(ctx.tx, gate.phoneNumber)])),
     route('POST', `${G}/working-copy/conflicts`, 'gate-editor', ({ session, gate, body }) => withHistory(session, gate,
       { summary: `${body.choice === 'gate' ? 'Took the gate\'s value' : 'Kept my change'} for a conflict (${String(body.kind)} ${String(body.key)})` },
-      async () => [200, await dk.resolveConflict(store, gate.phoneNumber, { kind: body.kind, key: body.key, choice: body.choice })])),
+      async (ctx) => [200, await dk.resolveConflict(ctx.tx, gate.phoneNumber, { kind: body.kind, key: body.key, choice: body.choice })])),
     route('GET', `${G}/files/:name`, 'gate-admin', ({ gate, params, reply }) => sendFile(reply, gate.phoneNumber, params.name)),
 
     // Gate-scoped local preferences (relay labels, Device Association, gate config), keyed by phone number.
@@ -77,19 +80,19 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     }),
     route('POST', `${G}/pull-archive/:id/restore`, 'gate-editor', ({ session, gate, params }) => withHistory(session, gate,
       { summary: `Restored working copy from pull #${params.id}` }, async (ctx) => {
-        const archived = await dk.readPullArchive(store, gate.phoneNumber, Number(params.id));
+        const archived = await dk.readPullArchive(ctx.tx, gate.phoneNumber, Number(params.id));
         if (!archived) return [404, { error: 'Archived pull not found' }];
-        const work = await dk.readCacheFiles(store, gate.phoneNumber);
+        const work = await dk.readCacheFiles(ctx.tx, gate.phoneNumber);
         const built = dk.buildFiles(
           { names: work['names.bin'].base, phone: work['phone.bin'].base, cards: work['cards.bin'].base },
           dk.decodeWorking(archived.files),
           { masterCode: gate.masterCode },
         );
-        const saved = await dk.writeCacheFiles(store, gate.phoneNumber, {
+        const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, {
           'names.bin': built.names, 'phone.bin': built.phone, 'cards.bin': built.cards,
         });
         ctx.after = built;
-        return [200, { pull: archived.entry, status: await dk.cacheStatus(store, gate.phoneNumber), ...saved }];
+        return [200, { pull: archived.entry, status: await dk.cacheStatus(ctx.tx, gate.phoneNumber), ...saved }];
       })),
 
     // Deletes everything stored about the gate: its database rows (every user's gate-list entry, prefs, history,

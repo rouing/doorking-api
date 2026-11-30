@@ -12,9 +12,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
-import { configure, getConsoleSink, reset, getLogger, getTextFormatter, withFilter, type LogLevel, type LogRecord, type Logger, type Sink } from '@logtape/logtape';
+import { configure, getConsoleSink, reset, getLogger, getTextFormatter, withContext, withFilter, type LogLevel, type LogRecord, type Logger, type Sink } from '@logtape/logtape';
 import { getRotatingFileSink } from '@logtape/file';
 import { DEFAULT_REDACT_FIELDS, EMAIL_ADDRESS_PATTERN, redactByField, redactByPattern, type RedactionPatterns } from '@logtape/redaction';
+
+export { withContext as withLogContext };
 
 export const LOG_CATEGORY = 'doorking';
 export const LOG_FILE = 'server.jsonl';
@@ -46,6 +48,8 @@ export const logMessages = (area: string, level: 'debug' | 'info' = 'info') => (
 const SECRET_FIELDS = [...DEFAULT_REDACT_FIELDS, /master.?code/i, /dks.?password/i];
 const SECRET_TEXT: RedactionPatterns = [
   { pattern: /dkg_[0-9a-f]{12}_[\w-]+/g, replacement: 'dkg_[API key]' },
+  { pattern: /dks_[0-9a-f]{64}/gi, replacement: 'dks_[session]' },
+  { pattern: /whsec_[\w-]+/g, replacement: 'whsec_[secret]' },
   { pattern: /(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g, replacement: '$1[login]@' },
   EMAIL_ADDRESS_PATTERN,
 ];

@@ -18,7 +18,7 @@ export type Reply = readonly [number, unknown];
  */
 export interface Session {
   tokenHash: string; user: string; gate: string | null; mustChangePassword: boolean; strongAt: number | null; signedInAt: number;
-  apiKey?: { phone: string; role: GateRole; scopes: ApiKeyScope[] | null };
+  apiKey?: { id: string; name: string; phone: string; role: GateRole; scopes: ApiKeyScope[] | null };
   mcpGrant?: dk.McpGrant | null;
 }
 /**
@@ -89,6 +89,7 @@ export type GateEventListener = (ev: GateSseEvent) => void;
 interface GateSubscriber {
   listener: GateEventListener;
   account?: string;
+  user?: string;
   close?: () => void;
 }
 
@@ -99,7 +100,7 @@ export function createGateEventBus() {
   function subscribe(
     gatePhone: string,
     listener: GateEventListener,
-    opts: { account?: string; close?: () => void } = {},
+    opts: { account?: string; user?: string; close?: () => void } = {},
   ): () => void {
     const phone = dk.phoneDigits(gatePhone);
     let set = subscribers.get(phone);
@@ -107,7 +108,12 @@ export function createGateEventBus() {
       set = new Set();
       subscribers.set(phone, set);
     }
-    const entry: GateSubscriber = { listener, account: opts.account, close: opts.close };
+    const entry: GateSubscriber = {
+      listener,
+      account: opts.account,
+      user: opts.user ? dk.userKey(opts.user) : undefined,
+      close: opts.close,
+    };
     set.add(entry);
     return () => {
       const current = subscribers.get(phone);
@@ -137,6 +143,26 @@ export function createGateEventBus() {
     }
   }
 
+  /** Closes all active SSE streams for `username` (optionally scoped to one `gatePhone`). */
+  function closeForUser(username: string, gatePhone?: string): void {
+    const target = dk.userKey(username);
+    if (!target) return;
+    const onlyPhone = gatePhone ? dk.phoneDigits(gatePhone) : '';
+    const toClose: GateSubscriber[] = [];
+    for (const [phone, set] of [...subscribers.entries()]) {
+      if (onlyPhone && phone !== onlyPhone) continue;
+      for (const entry of [...set]) {
+        if (entry.user !== target) continue;
+        set.delete(entry);
+        toClose.push(entry);
+      }
+      if (!set.size) subscribers.delete(phone);
+    }
+    for (const entry of toClose) {
+      try { entry.close?.(); } catch { /* ignore socket close errors */ }
+    }
+  }
+
   function closeAll(): void {
     const allSubs: GateSubscriber[] = [];
     for (const set of subscribers.values()) {
@@ -148,7 +174,7 @@ export function createGateEventBus() {
     }
   }
 
-  return { subscribe, emit, emitForAccount, closeAll };
+  return { subscribe, emit, emitForAccount, closeForUser, closeAll };
 }
 
 export type GateEventBus = ReturnType<typeof createGateEventBus>;
@@ -237,6 +263,21 @@ export function createContext(deps: Services) {
     return asGate(rec, role, session.user);
   }
   const prefsOf = (phone: string): Promise<GatePrefs> => dk.getPrefs(store, phone);
+  /** Returns the relay numbers `username` (with gate `role`) is allowed to buzz open on `phone`. */
+  async function permittedRelaysForUser(
+    phone: string,
+    role: GateRole,
+    username: string,
+    { prefs, requireBuzzEnabled = true, owned }: { prefs?: GatePrefs; requireBuzzEnabled?: boolean; owned?: string[] } = {},
+  ): Promise<number[]> {
+    const resolved = prefs ?? await prefsOf(phone);
+    if (role === 'admin') return dk.allOpenableRelays(resolved);
+    const portal = dk.normalizeResidentPortalPrefs(resolved.residentPortal);
+    if (!portal.enabled) return [];
+    if (requireBuzzEnabled && !portal.buzzEnabled) return [];
+    const units = owned ?? await dk.ownedPortalUnits(store, phone, username);
+    return units.length ? portal.buzzRelays : [];
+  }
   const siteNameOf = async (phone: string): Promise<string> => ((await prefsOf(phone)).gateConfig || {}).siteName || '';
   const gateInfo = async (gate: { phoneNumber: string; role: GateRole; addedAt: string }) => ({
     phoneNumber: gate.phoneNumber, siteName: await siteNameOf(gate.phoneNumber), addedAt: gate.addedAt, role: gate.role,
@@ -255,7 +296,7 @@ export function createContext(deps: Services) {
   const gateEvents = createGateEventBus();
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

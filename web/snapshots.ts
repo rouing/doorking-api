@@ -125,7 +125,10 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
     const cur = snapRuns.get(phone);
     if (cur && cur.state === 'running') {
       cur.again = true;
-      return cur.done.then(() => (snapRuns.get(phone) === cur ? cur : snapRuns.get(phone)!.done));
+      return cur.done.then(() => {
+        const next = snapRuns.get(phone);
+        return !next || next === cur ? cur : next.done;
+      });
     }
     const run = { state: 'running', startedAt: new Date(), log: [], ...(minute ? { minute } : {}) } as Omit<SnapRun, 'done'> as SnapRun;
     const abort = new AbortController();
@@ -191,7 +194,8 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
   function stopSnapshots(phone: string): boolean {
     const abort = snapAborts.get(phone);
     if (!abort) return false;
-    snapRuns.get(phone)!.stopping = true;
+    const run = snapRuns.get(phone);
+    if (run) run.stopping = true;
     abort.abort();
     return true;
   }

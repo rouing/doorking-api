@@ -283,10 +283,14 @@ export async function ownedPortalUnits(store: Store, phone: string, username: st
   return rows.map((row) => row.code);
 }
 
-/** Returns every `(phone, code)` resident portal unit enabled for `username` across all gates. */
+/** Returns every `(phone, code)` resident portal unit enabled for `username` across all gates where they retain `gate_access`. */
 export async function ownedPortalUnitsAllGates(store: Store, username: string): Promise<Array<{ phone: string; code: string }>> {
   return all<{ phone: string; code: string }>(store,
-    'SELECT phone, code FROM resident_portal WHERE username = $1 AND enabled = TRUE ORDER BY phone, code',
+    `SELECT p.phone, p.code
+      FROM resident_portal p
+      JOIN gate_access a ON a.phone = p.phone AND a.username = p.username
+      WHERE p.username = $1 AND p.enabled = TRUE
+      ORDER BY p.phone, p.code`,
     [userKey(username)]);
 }
 
@@ -412,6 +416,21 @@ export async function recordPortalEvent(store: Store, entry: RecordPortalEventPa
   [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), entry.relay,
     entry.result === 'done' ? 'Admit' : 'Denied', ts, entry.result, entry.error || null]))!;
   return fromPortalEventRow(row);
+}
+
+/** True when `directoryCode` has a recorded `portal_events` entry inside `[startMs, endMs)`. */
+export async function hasPortalEventInWindow(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+  startMs: number,
+  endMs: number,
+): Promise<boolean> {
+  return Boolean(await one(store,
+    `SELECT 1 AS x FROM portal_events
+      WHERE phone = $1 AND directory_code = $2 AND ts >= $3 AND ts < $4
+      LIMIT 1`,
+    [phoneDigits(phone), directoryCode, new Date(startMs).toISOString(), new Date(endMs).toISOString()]));
 }
 
 /** Lists recorded portal open events for a gate, newest first. */
@@ -546,7 +565,7 @@ export async function getPendingResidentRequest(
   if (!Number.isInteger(id) || id < 1) throw httpError('Pending request not found', 404);
   const row = await one<ResidentRequestRow>(
     store,
-    "SELECT * FROM resident_requests WHERE phone = $1 AND id = $2 AND status = 'pending'",
+    "SELECT * FROM resident_requests WHERE phone = $1 AND id = $2 AND status = 'pending' FOR UPDATE",
     [phoneDigits(phone), id],
   );
   if (!row) throw httpError('Pending request not found', 404);

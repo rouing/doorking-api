@@ -280,6 +280,7 @@ async function ensureDatabase(client: pg.Client, admin: pg.ClientConfig, databas
   const inDb = new pg.Client(admin.connectionString
     ? { ...admin, connectionString: Object.assign(new URL(admin.connectionString), { pathname: `/${database}` }).toString() }
     : { ...admin, database: database });
+  inDb.on('error', (err) => logger('server').error`Database setup connection error: ${err.message}`);
   await inDb.connect();
   try {
     await inDb.query(`REVOKE ALL ON SCHEMA public FROM PUBLIC; ALTER SCHEMA public OWNER TO ${id(user)}`);
@@ -309,6 +310,7 @@ export async function setupDatabase(admin: pg.ClientConfig, { user, password, da
     if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Invalid name "${name}": use lower-case letters, digits and _ (starting with a letter or _)`);
   }
   const client = new pg.Client(admin);
+  client.on('error', (err) => logger('server').error`Database setup connection error: ${err.message}`);
   await client.connect();
   const steps: string[] = [];
   try {
