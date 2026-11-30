@@ -45,6 +45,114 @@ export interface Services {
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
 
+export interface PortalStatus {
+  available: boolean;
+  busyReason?: string;
+  percent: number | null;
+  phase?: string;
+}
+
+export interface JobEventPayload {
+  state: JobState['state'];
+  what?: string;
+  phoneNumber?: string;
+  user?: string;
+  startedAt?: Date;
+  finishedAt?: Date;
+  log: string[];
+  error?: string;
+  adding?: boolean;
+  busyElsewhere?: boolean;
+}
+
+export interface SnapshotRunEventPayload {
+  state: SnapRun['state'];
+  startedAt: Date;
+  finishedAt?: Date;
+  log: string[];
+  minute?: string;
+  progress?: SnapshotProgress;
+  result?: SnapshotResult | null;
+  error?: string;
+  again?: boolean;
+  stopping?: boolean;
+}
+
+export type GateSseEvent =
+  | { type: 'job'; job: JobEventPayload; status: PortalStatus }
+  | { type: 'snapshot'; run: SnapshotRunEventPayload }
+  | { type: 'status'; status: PortalStatus }
+  | { type: 'relay'; reason: string };
+
+export type GateEventListener = (ev: GateSseEvent) => void;
+
+interface GateSubscriber {
+  listener: GateEventListener;
+  account?: string;
+  close?: () => void;
+}
+
+/** Lightweight per-server in-memory pub/sub for gate SSE streams (job, status, relay, snapshot). */
+export function createGateEventBus() {
+  const subscribers = new Map<string, Set<GateSubscriber>>();
+
+  function subscribe(
+    gatePhone: string,
+    listener: GateEventListener,
+    opts: { account?: string; close?: () => void } = {},
+  ): () => void {
+    const phone = dk.phoneDigits(gatePhone);
+    let set = subscribers.get(phone);
+    if (!set) {
+      set = new Set();
+      subscribers.set(phone, set);
+    }
+    const entry: GateSubscriber = { listener, account: opts.account, close: opts.close };
+    set.add(entry);
+    return () => {
+      const current = subscribers.get(phone);
+      if (!current) return;
+      current.delete(entry);
+      if (!current.size) subscribers.delete(phone);
+    };
+  }
+
+  function emit(gatePhone: string, ev: GateSseEvent): void {
+    const set = subscribers.get(dk.phoneDigits(gatePhone));
+    if (!set) return;
+    for (const entry of [...set]) {
+      try { entry.listener(ev); } catch { /* broken client socket handled on close */ }
+    }
+  }
+
+  function emitForAccount(account: string, excludePhone: string, ev: GateSseEvent): void {
+    if (!account) return;
+    const skip = dk.phoneDigits(excludePhone);
+    for (const [phone, set] of [...subscribers.entries()]) {
+      if (phone === skip) continue;
+      for (const entry of [...set]) {
+        if (entry.account !== account) continue;
+        try { entry.listener(ev); } catch { /* broken client socket handled on close */ }
+      }
+    }
+  }
+
+  function closeAll(): void {
+    const allSubs: GateSubscriber[] = [];
+    for (const set of subscribers.values()) {
+      for (const entry of set) allSubs.push(entry);
+    }
+    subscribers.clear();
+    for (const entry of allSubs) {
+      try { entry.close?.(); } catch { /* ignore shutdown close errors */ }
+    }
+  }
+
+  return { subscribe, emit, emitForAccount, closeAll };
+}
+
+export type GateEventBus = ReturnType<typeof createGateEventBus>;
+
 /**
  * Create context.
  *
@@ -144,9 +252,10 @@ export function createContext(deps: Services) {
     queued.catch(() => {}).finally(() => { if (gateQueues.get(phone) === queued) gateQueues.delete(phone); });
     return queued;
   }
+  const gateEvents = createGateEventBus();
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, siteNameOf, gateInfo, serial, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

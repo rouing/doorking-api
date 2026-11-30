@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createFcmSender } from '../src/fcm.ts';
+import { buildFcmMessage, createFcmSender } from '../src/fcm.ts';
 
 test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success + UNREGISTERED', async () => {
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -58,6 +58,68 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
     assert.equal(staleRes.ok, false);
     if (!staleRes.ok) assert.equal(staleRes.unregistered, true);
     assert.equal(fcmBodies.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildFcmMessage omits notification and sets NORMAL priority + collapse_key for silent gate_sync push', () => {
+  const msg = buildFcmMessage('device-token-12345678901234567890', {
+    silent: true,
+    collapseKey: 'gate-sync-5550100',
+    priority: 'normal',
+    data: { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' },
+  }, 'doorking-alert', { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' });
+
+  assert.equal('notification' in msg, false);
+  assert.deepEqual(msg.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' });
+  assert.deepEqual(msg.android, {
+    priority: 'NORMAL',
+    collapse_key: 'gate-sync-5550100',
+    ttl: '300s',
+  });
+});
+
+test('createFcmSender sends silent data-only message without notification block', async () => {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fcm-silent-'));
+  const saFile = path.join(tmpDir, 'sa.json');
+  fs.writeFileSync(saFile, JSON.stringify({
+    project_id: 'demo-doorking',
+    client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    token_uri: 'https://oauth2.googleapis.com/token',
+  }), { mode: 0o600 });
+
+  const sentBodies: Array<{ message: Record<string, unknown> }> = [];
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input) === 'https://oauth2.googleapis.com/token') {
+      return new Response(JSON.stringify({ access_token: 'tok-silent-test', expires_in: 3600 }), { status: 200 });
+    }
+    sentBodies.push(JSON.parse(String(init?.body)) as { message: Record<string, unknown> });
+    return new Response('{"name":"projects/demo-doorking/messages/2"}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const sender = createFcmSender(saFile, { fetchFn: mockFetch });
+    assert.ok(sender);
+    const res = await sender.send('device-token-99999999999999999999', {
+      silent: true,
+      collapseKey: 'gate-sync-5550100',
+      priority: 'normal',
+      ttlSeconds: 120,
+      data: { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done' },
+    });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(sentBodies.length, 1);
+    const { message } = sentBodies[0];
+    assert.equal('notification' in message, false);
+    assert.deepEqual(message.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done' });
+    assert.deepEqual(message.android, {
+      priority: 'NORMAL',
+      collapse_key: 'gate-sync-5550100',
+      ttl: '120s',
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

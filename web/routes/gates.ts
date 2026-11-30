@@ -16,10 +16,11 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { APP, asGate, client, gateFor, gateInfo, mailer, NO_EMAIL, objectField, store } = modules.context;
+  const { APP, asGate, client, gateEvents, gateFor, gateInfo, mailer, NO_EMAIL, objectField, store } = modules.context;
   const { accessEmail, gateName, sendInvite, sendVerification } = modules.mail;
   const { gateConfigFrom } = modules.editing;
-  const { accountBusy, addingJobOf, busy, currentJob, roleText, startLoginCheck, startPull } = modules.jobs;
+  const { snapRunOf } = modules.snapshots;
+  const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
   /**
    * Asks DKS Cloud whether a DKS login works: null when it does, else the reply to send (502: DKS Cloud failed).
    *
@@ -81,6 +82,52 @@ export function gatesRoutes(modules: Modules): Route[] {
     }),
 
     route('GET', G, 'gate', async ({ gate }) => [200, await gateInfo(gate)]),
+
+    // Foreground real-time SSE stream for gate job progress, relay state changes, and snapshot runs.
+    route('GET', `${G}/events`, 'gate', ({ gate, req, reply }) => {
+      reply.hijack();
+      const raw = reply.raw;
+      raw.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      raw.flushHeaders?.();
+      const writeEvent = (eventName: string, payload: unknown) => {
+        if (raw.writableEnded || raw.destroyed) return;
+        raw.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+      const initialStatus = jobStatusFor(gate);
+      writeEvent('job', { job: publicJobFor(gate), status: initialStatus });
+      writeEvent('status', initialStatus);
+      const currentSnap = snapRunOf(gate.phoneNumber);
+      if (currentSnap) writeEvent('snapshot', { run: currentSnap });
+      const keepalive = setInterval(() => {
+        if (raw.writableEnded || raw.destroyed) return;
+        raw.write(': keepalive\n\n');
+      }, 25_000);
+      keepalive.unref();
+      let closed = false;
+      let unsubscribe = () => {};
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(keepalive);
+        unsubscribe();
+        if (!raw.writableEnded) raw.end();
+      };
+      unsubscribe = gateEvents.subscribe(gate.phoneNumber, (ev) => {
+        if (ev.type === 'job') writeEvent('job', { job: ev.job, status: ev.status });
+        if (ev.type === 'snapshot') writeEvent('snapshot', { run: ev.run });
+        if (ev.type === 'status') writeEvent('status', ev.status);
+        if (ev.type === 'relay') writeEvent('relay', { reason: ev.reason });
+      }, { account: accountOf(gate.user), close: cleanup });
+      req.raw.on('close', cleanup);
+      raw.on('close', cleanup);
+      return undefined;
+    }),
 
     // Leaves the gate (removes the user's own access). The last admin can't leave.
     webOnly(route('DELETE', G, 'gate', async ({ session, gate }) => {

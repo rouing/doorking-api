@@ -66,6 +66,7 @@ export class Application {
     logger('server').info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
     for (const timer of this.timers) clearInterval(timer);
     jobs.stopNewJobs();
+    context.gateEvents.closeAll();
     this.fastify?.server.close();
     this.fastify?.server.closeIdleConnections();
     snapshots.stopAllSnapshots();

@@ -21,12 +21,12 @@ const BUZZ_COOLDOWN_MS = 30000;
  * @returns Registered route definitions for the resident portal and admin review queues.
  */
 export function portalRoutes(modules: Modules): Route[] {
-  const { logged, prefsOf, siteNameOf, store } = modules.context;
+  const { gateEvents, logged, prefsOf, siteNameOf, store } = modules.context;
   const { stepUpRefusal, strongUntil } = modules.auth;
   const { editOpts, editResidentInCache, editorResidents, gateData, sendInstructionsPdf, withHistory } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
-  const { busy, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
+  const { accountOf, busy, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
 
   // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
@@ -41,6 +41,33 @@ export function portalRoutes(modules: Modules): Route[] {
     const owned = await dk.ownedPortalUnits(store, gate.phoneNumber, username);
     if (!owned.length && !isAdmin) throw dk.httpError('Your Resident Portal access for this gate is disabled.', 403);
     return { prefs, portal, isAdmin, owned };
+  }
+
+  /** Lightweight unit resolution for POST /buzz (single indexed `gate_residents` query instead of full `loadWorkingState`). */
+  async function resolveBuzzContext(gate: Gate, username: string, requestedCode?: string) {
+    const { prefs, portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
+    if (!owned.length) {
+      return { prefs, portal, isAdmin, unit: { directoryCode: 'ADMIN', name: username } };
+    }
+    const wantKey = requestedCode ? dk.noteKey(requestedCode) : '';
+    if (wantKey && !owned.includes(wantKey)) {
+      throw dk.httpError('You do not have access to that directory code.', 403);
+    }
+    const targetCodes = wantKey ? [wantKey] : owned;
+    for (const codeKey of targetCodes) {
+      const found = await dk.getResidentSummary(store, gate.phoneNumber, codeKey);
+      if (found) return { prefs, portal, isAdmin, unit: found };
+    }
+    if (isAdmin) return { prefs, portal, isAdmin, unit: { directoryCode: 'ADMIN', name: username } };
+    throw dk.httpError('Your unit was not found in the gate directory.', 404);
+  }
+
+  /** Builds a resident-scoped status payload including per-user Buzz Me In cooldown seconds. */
+  function portalStatusFor(gate: Gate, username: string): PortalStatusReply {
+    const status = jobStatusFor(gate);
+    const last = lastBuzzAt.get(`${gate.phoneNumber}:${username}`) || 0;
+    const cooldownSeconds = Math.max(0, Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000));
+    return { ...status, cooldownSeconds };
   }
 
   /** Loads the gate's normalized portal prefs and resolves the resident's owned unit from SQL working state (no binary rebuild). */
@@ -174,16 +201,56 @@ export function portalRoutes(modules: Modules): Route[] {
     // Live gate availability + % progress (polled while gate is pushing/pulling so relays show unavailable).
     webOnly(route('GET', `${P}/status`, 'gate-resident', async ({ session, gate }) => {
       await verifyPortalAccess(gate, session.user);
-      const status = jobStatusFor(gate);
-      const last = lastBuzzAt.get(`${gate.phoneNumber}:${session.user}`) || 0;
-      const cooldownSeconds = Math.max(0, Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000));
-      return [200, { ...status, cooldownSeconds } as PortalStatusReply];
+      return [200, portalStatusFor(gate, session.user)];
+    })),
+
+    // Foreground real-time SSE stream of resident portal status (availability, % progress, cooldown).
+    webOnly(route('GET', `${P}/events`, 'gate-resident', async ({ session, gate, req, reply }) => {
+      await verifyPortalAccess(gate, session.user);
+      reply.hijack();
+      const raw = reply.raw;
+      raw.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      raw.flushHeaders?.();
+      let lastSerialized = '';
+      const pushStatus = (force = false) => {
+        if (raw.writableEnded || raw.destroyed) return;
+        const serialized = JSON.stringify(portalStatusFor(gate, session.user));
+        if (!force && serialized === lastSerialized) return;
+        lastSerialized = serialized;
+        raw.write(`event: status\ndata: ${serialized}\n\n`);
+      };
+      pushStatus(true);
+      const keepalive = setInterval(() => {
+        if (raw.writableEnded || raw.destroyed) return;
+        raw.write(': keepalive\n\n');
+      }, 25_000);
+      keepalive.unref();
+      let closed = false;
+      let unsubscribe = () => {};
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(keepalive);
+        unsubscribe();
+        if (!raw.writableEnded) raw.end();
+      };
+      unsubscribe = gateEvents.subscribe(gate.phoneNumber, (ev) => {
+        if (ev.type === 'job' || ev.type === 'status' || ev.type === 'relay') pushStatus();
+      }, { account: accountOf(gate.user), close: cleanup });
+      req.raw.on('close', cleanup);
+      raw.on('close', cleanup);
+      return undefined;
     })),
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      const { prefs, portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
-      const isAdmin = gate.role === 'admin';
+      const { prefs, portal, isAdmin, unit } = await resolveBuzzContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session);
       const allowedRelays = isAdmin ? dk.allOpenableRelays(prefs) : portal.buzzRelays;
@@ -200,13 +267,19 @@ export function portalRoutes(modules: Modules): Route[] {
         return [409, { error: `The gate is currently ${status.busyReason || 'busy'}${status.percent !== null ? ` (${status.percent}%)` : ''}. Try again once it finishes.`, status }];
       }
       const key = `${gate.phoneNumber}:${session.user}`;
-      const last = lastBuzzAt.get(key) || 0;
-      const waitSec = Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000);
+      const prevBuzz = lastBuzzAt.get(key) || 0;
+      const waitSec = Math.ceil((prevBuzz + BUZZ_COOLDOWN_MS - Date.now()) / 1000);
       if (waitSec > 0) return [429, { error: `Please wait ${waitSec} seconds before opening the gate again.` }];
       lastBuzzAt.set(key, Date.now());
       const relayName = prefs.relayLabels?.[String(relay)] || `Relay ${relay}`;
       try {
         const res = await pulseRelay(gate, relay, portal.pulseSeconds);
+        if (res.alreadyOpen) {
+          if (prevBuzz) lastBuzzAt.set(key, prevBuzz);
+          else lastBuzzAt.delete(key);
+        }
+        const cooldownSeconds = res.alreadyOpen ? 0 : Math.ceil(BUZZ_COOLDOWN_MS / 1000);
+        if (!res.alreadyOpen) gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(gate) });
         const ev = await dk.recordPortalEvent(store, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, relay, result: 'done' });
         await dk.addEvent(store, gate.phoneNumber, {
           user: session.user, action: 'relay', result: 'done',
@@ -214,7 +287,7 @@ export function portalRoutes(modules: Modules): Route[] {
         });
         emitWebhook(gate.phoneNumber, 'relay.changed', { actor: session.user, source: 'portal', directoryCode: unit.directoryCode, relay, alreadyOpen: res.alreadyOpen });
         logger('gate').info`Gate ${gate.phoneNumber}: Portal Open (${relayName}) by ${session.user} (unit ${unit.directoryCode})`;
-        return [200, { ok: true, alreadyOpen: res.alreadyOpen, event: ev }];
+        return [200, { ok: true, alreadyOpen: res.alreadyOpen, cooldownSeconds, event: ev }];
       } catch (err) {
         const msg = (err as Error).message;
         const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: failed buzz audit write`);

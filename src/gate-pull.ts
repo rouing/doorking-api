@@ -21,6 +21,12 @@ export type SessionOptions = Partial<Record<keyof typeof GATE_DEFAULTS, string |
 };
 
 export interface RelayStatus { relay: number; code: string; state: string }
+export type RelayState = RelayStatus;
+
+export interface ControlRelaysOptions {
+  knownCurrent?: RelayStatus[];
+  verifyAfter?: boolean;
+}
 
 export interface RelayCredentials {
   user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string;
@@ -281,11 +287,20 @@ export async function checkRelays(client: Pick<Client, 'getRelays'>, cred: Relay
  * @throws Error when validation or the underlying operation fails.
  */
 export async function controlRelays(
-  client: Pick<Client, 'getRelays' | 'setRelays'>, cred: RelayCredentials, desired: Record<number, boolean>,
+  client: Pick<Client, 'getRelays' | 'setRelays'>,
+  cred: RelayCredentials,
+  desired: Record<number, boolean>,
+  options: ControlRelaysOptions = {},
 ): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }> {
   const { password, phoneNumber, masterCode } = cred;
   const userId = relayUserId(cred, 'control');
-  const before = parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode));
+  const { knownCurrent, verifyAfter = true } = options;
+  const before = knownCurrent
+    ? knownCurrent.map((relay) => ({ ...relay }))
+    : parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode));
+  if (before.length !== RELAY_COUNT) {
+    throw new Error(`GetRelays: Error: String is ${before.length} bytes, should be ${RELAY_COUNT}.`);
+  }
   /**
    * SetRelays wants a 20-char Settings string: a leading mode letter + 19 relay states (DoorKing32 FUN_004f3dd0).
    * The mode letter (FUN_004f1c20) depends on which relay banks change vs the current state: positions 3-10 and 11-18.
@@ -312,6 +327,8 @@ export async function controlRelays(
     if (i >= attempts) throw new Error(`SetRelays failed after ${i} tries: ${reply}`);
     await new Promise((resolve) => setTimeout(resolve, retryMs));
   }
-  const after = parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode));
+  const after = verifyAfter
+    ? parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode))
+    : parseRelayStatus(wanted);
   return { before, settings, reply, after };
 }

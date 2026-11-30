@@ -10,10 +10,11 @@ import * as dk from '../index.ts';
 import type { BoardBuffers } from '../src/residents-edit.ts';
 import type { RecordChange } from '../src/audit.ts';
 import type { GateConfig, GateRole, Schedule, ScheduleAction } from '../src/types.ts';
-import type { Gate, JobInfo, JobState, PullSteps, Reply, SessionRequest } from './context.ts';
+import type { Gate, JobEventPayload, JobInfo, JobState, PortalStatus, PullSteps, Reply, SessionRequest } from './context.ts';
 import type { ContextModule } from './context.ts';
 import type { EditingModule } from './editing.ts';
 import type { MailModule } from './mail.ts';
+import type { PushModule } from './push.ts';
 import type { SnapshotsModule } from './snapshots.ts';
 import type { WebhooksModule } from './webhooks.ts';
 import { logger } from '../src/logging.ts';
@@ -80,6 +81,25 @@ function createConnections(deps: ContextModule) {
   const busy = (gate: Gate): Promise<Reply> | null => (accountBusy(gate)
     ? busyMessage(gate).then((error): Reply => [409, { error }]) : null);
   /**
+   * Acquires the per-account live relay slot (refused 409 if the DKS account is busy).
+   * Checked and incremented synchronously before any await so concurrent requests cannot race.
+   */
+  async function acquireAccount(gate: Gate): Promise<string> {
+    if (accountBusy(gate)) throw dk.httpError(await busyMessage(gate), 409);
+    const account = accountOf(gate.user);
+    relayCalls.set(account, (relayCalls.get(account) || 0) + 1);
+    return account;
+  }
+  /** Releases a previously acquired per-account live relay slot. */
+  function releaseAccount(account: string): void {
+    const remaining = (relayCalls.get(account) || 0) - 1;
+    if (remaining > 0) {
+      relayCalls.set(account, remaining);
+      return;
+    }
+    relayCalls.delete(account);
+  }
+  /**
    * Runs a live relay call (GetRelays/SetRelays) on the gate's DKS account; refused (409) while that account is busy.
    *
    * @param gate - Resolved managed gate record with role and DKS credentials.
@@ -88,14 +108,11 @@ function createConnections(deps: ContextModule) {
    * @throws HTTP 409 error on invalid input or conflict.
    */
   async function withAccount<T>(gate: Gate, fn: () => Promise<T>): Promise<T> {
-    if (accountBusy(gate)) throw dk.httpError(await busyMessage(gate), 409);
-    const account = accountOf(gate.user);
-    relayCalls.set(account, (relayCalls.get(account) || 0) + 1);
+    const account = await acquireAccount(gate);
     try {
       return await fn();
     } finally {
-      relayCalls.set(account, relayCalls.get(account)! - 1);
-      if (!relayCalls.get(account)) relayCalls.delete(account);
+      releaseAccount(account);
     }
   }
   async function busyMessage(gate: Gate): Promise<string> {
@@ -116,7 +133,7 @@ function createConnections(deps: ContextModule) {
    */
   const runningJobs = (): JobState[] => [...jobs.values()].filter((job) => job.state === 'running');
   const connectionsIdle = (): boolean => !runningJobs().length && !relayCalls.size;
-  return { jobs, accountOf, currentJob, accountBusy, addingJobOf, forgetJob, busy, withAccount, stopNewJobs, isStopping, runningJobs, connectionsIdle };
+  return { jobs, accountOf, currentJob, accountBusy, addingJobOf, forgetJob, busy, acquireAccount, releaseAccount, withAccount, stopNewJobs, isStopping, runningJobs, connectionsIdle };
 }
 type Connections = ReturnType<typeof createConnections>;
 
@@ -127,9 +144,19 @@ type Connections = ReturnType<typeof createConnections>;
  * @param connections - `Connections` value.
  * @returns Operation result.
  */
-function createTransfers(deps: ContextModule & EditingModule & MailModule & SnapshotsModule & WebhooksModule, connections: Connections) {
-  const { client, defaults, emitWebhook, GATE_CONFIG_KEYS, gateAlert, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, serial, store } = deps;
-  const { jobs, accountBusy, accountOf, isStopping, withAccount } = connections;
+function createTransfers(deps: ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule, connections: Connections) {
+  const { client, defaults, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store } = deps;
+  const { jobs, accountBusy, accountOf, acquireAccount, currentJob, isStopping, releaseAccount } = connections;
+
+  function publicJobFor(gate: Gate): JobEventPayload {
+    const { account: _account, ...job } = currentJob(gate.phoneNumber);
+    return job.state !== 'idle' && !job.adding ? job : { state: 'idle', log: [], busyElsewhere: accountBusy(gate) };
+  }
+
+  function emitAccountStatus(gate: Gate, status: PortalStatus): void {
+    const account = accountOf(gate.user);
+    if (account) gateEvents.emitForAccount(account, gate.phoneNumber, { type: 'status', status });
+  }
   /**
    * The gate-match config lives in the gate-scoped prefs (keyed by phone number), set under System Settings.
    *
@@ -172,6 +199,13 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Snap
       ...(info.adding && { adding: true }) };
     jobs.delete(gate.phoneNumber); // so the newest job is last (addingJobOf)
     jobs.set(gate.phoneNumber, job);
+    const emitJobUpdate = () => {
+      if (info.adding) return;
+      const status = jobStatusFor(gate);
+      gateEvents.emit(gate.phoneNumber, { type: 'job', job: publicJobFor(gate), status });
+      emitAccountStatus(gate, status);
+    };
+    emitJobUpdate();
     /**
      * Each job line also goes to the server log (the job keeps the last MAX_JOB_LOG lines), except a status repeated while the gate is polled.
      */
@@ -181,6 +215,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Snap
       if (job.log.length > MAX_JOB_LOG) job.log.shift(); // the page fetches the whole log every 3 s
       if (line !== lastLine) logger('gate')[line.startsWith('Error') ? 'error' : 'info']`Gate ${gate.phoneNumber}: ${line}`;
       lastLine = line;
+      emitJobUpdate();
     };
     // Every log line of the connection, here and in src/, carries its job id and gate (LogTape context).
     return withContext({ job: crypto.randomUUID().slice(0, 8), gate: gate.phoneNumber, what }, () => (async () => {
@@ -193,8 +228,10 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Snap
       .then(async () => {
         const finishedAt = new Date();
         job.finishedAt = finishedAt;
+        emitJobUpdate();
         logger('gate').info`Gate ${gate.phoneNumber}: ${what} ${info.scheduled ? '(scheduled) ' : ''}${job.state} after ${Math.round((finishedAt.getTime() - startedAt.getTime()) / 1000)} s`;
         if (info.adding && !await finishAdding(gate, job, log)) return job;
+        void sendGateSyncPush(gate.phoneNumber, 'job_done');
         if (what === 'send' && job.state === 'failed' && !info.scheduled) {
           await gateAlert(gate.phoneNumber, 'Send to gate failed', `Started by ${gate.actor}. Error: ${job.error}`).catch(logged('email', 'Gate alert not sent'));
         }
@@ -457,8 +494,10 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Snap
 
   /**
    * Fail-safe momentary gate pulse ("Buzz Me In"): checks `GetRelays` first (never touching an already-held relay),
-   * persists a `relay_timers` auto-release safety net, pulses `SetRelays('1')`, waits `pulseSeconds`, then sends
-   * `SetRelays('0')` and clears the timer.
+   * persists a `relay_timers` auto-release safety net, sends `SetRelays('1')` using the known current state without
+   * waiting on a readback `GetRelays`, and immediately resolves `{ alreadyOpen: false }` while a background task holds
+   * the DKS account slot, waits `pulseSeconds`, releases the relay, clears the safety timer, emits SSE updates, and
+   * dispatches a collapsed silent FCM `gate_sync` push.
    *
    * @param gate - Resolved gate record.
    * @param relay - Relay index (0–18).
@@ -467,27 +506,44 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Snap
    */
   async function pulseRelay(gate: Gate, relay: number, pulseSeconds: number): Promise<{ alreadyOpen: boolean }> {
     const seconds = Math.min(15, Math.max(2, Math.round(pulseSeconds || 4)));
-    return withAccount(gate, async () => {
+    const account = await acquireAccount(gate);
+    let releaseScheduled = false;
+    try {
       const current = await dk.checkRelays(client(), gate);
       if (current[relay]?.code === '1') return { alreadyOpen: true };
       const safetyRelease = new Date(Date.now() + Math.max(seconds + 20, 30) * 1000);
       await dk.setRelayTimer(store, gate.phoneNumber, relay, safetyRelease, gate.actor);
       // Leave the safety timer armed if controlRelays throws: SetRelays may have opened the gate before
-      // the follow-up GetRelays timed out, and releasing an already-closed relay 30s later is harmless.
-      await dk.controlRelays(client(), gate, { [relay]: true });
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-      try {
-        await dk.controlRelays(client(), gate, { [relay]: false });
-        await dk.clearRelayTimer(store, gate.phoneNumber, relay);
-      } catch (err) {
-        logger('gate').warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
-        throw err;
-      }
+      // a cellular timeout, and releasing an already-closed relay 30s later is harmless.
+      await dk.controlRelays(client(), gate, { [relay]: true }, { knownCurrent: current, verifyAfter: false });
+      releaseScheduled = true;
+      const openStatus = jobStatusFor(gate);
+      gateEvents.emit(gate.phoneNumber, { type: 'status', status: openStatus });
+      gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'buzz_open' });
+      emitAccountStatus(gate, openStatus);
+      void (async () => {
+        try {
+          await new Promise((resolve) => { setTimeout(resolve, seconds * 1000); });
+          await dk.controlRelays(client(), gate, { [relay]: false }, { verifyAfter: false });
+          await dk.clearRelayTimer(store, gate.phoneNumber, relay);
+        } catch (err) {
+          logger('gate').warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
+        } finally {
+          releaseAccount(account);
+          const doneStatus = jobStatusFor(gate);
+          gateEvents.emit(gate.phoneNumber, { type: 'status', status: doneStatus });
+          gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'buzz_done' });
+          emitAccountStatus(gate, doneStatus);
+          void sendGateSyncPush(gate.phoneNumber, 'buzz_done');
+        }
+      })();
       return { alreadyOpen: false };
-    });
+    } finally {
+      if (!releaseScheduled) releaseAccount(account);
+    }
   }
 
-  return { roleText, startLoginCheck, recordGateState, startPull, residentCounts, prepareGateSend, startSend, jobStatusFor, pulseRelay };
+  return { roleText, startLoginCheck, recordGateState, startPull, residentCounts, prepareGateSend, startSend, publicJobFor, jobStatusFor, pulseRelay };
 }
 type Transfers = ReturnType<typeof createTransfers>;
 
@@ -499,10 +555,10 @@ type Transfers = ReturnType<typeof createTransfers>;
  * @param transfers - `Transfers` value.
  * @returns Operation result.
  */
-function createScheduler(deps: ContextModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
-  const { asGate, client, config, gateAlert, logged, prefsOf, scheduledSnapshots, store } = deps;
+function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
+  const { asGate, client, config, gateAlert, gateEvents, logged, prefsOf, scheduledSnapshots, sendGateSyncPush, store } = deps;
   const { accountBusy, accountOf, connectionsIdle, isStopping, withAccount } = connections;
-  const { prepareGateSend, startPull, startSend } = transfers;
+  const { jobStatusFor, prepareGateSend, startPull, startSend } = transfers;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const scheduleText = (schedule: Schedule) => `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
   /**
@@ -557,6 +613,12 @@ function createScheduler(deps: ContextModule & SnapshotsModule & MailModule, con
         const summary = `${label} auto-released (timed hold ended)`;
         logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
         await dk.addEvent(store, gate.phoneNumber, { user: 'app', action: 'relay', summary, result: 'done' });
+        const status = jobStatusFor(gate);
+        gateEvents.emit(gate.phoneNumber, { type: 'status', status });
+        gateEvents.emit(gate.phoneNumber, { type: 'relay', reason: 'relay_changed' });
+        const account = accountOf(gate.user);
+        if (account) gateEvents.emitForAccount(account, gate.phoneNumber, { type: 'status', status });
+        void sendGateSyncPush(gate.phoneNumber, 'relay_changed');
       } catch (err) {
         const message = (err as Error).message;
         const attempts = await dk.recordRelayTimerFailure(store, gate.phoneNumber, timer.relay, message);
@@ -682,15 +744,15 @@ function createScheduler(deps: ContextModule & SnapshotsModule & MailModule, con
  * @param deps - Injected module dependencies.
  * @returns Operation result.
  */
-export function createJobs(deps: ContextModule & EditingModule & MailModule & SnapshotsModule & WebhooksModule) {
+export function createJobs(deps: ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule) {
   const connections = createConnections(deps);
   const transfers = createTransfers(deps, connections);
   const scheduler = createScheduler(deps, connections, transfers);
-  const { accountBusy, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount } = connections;
-  const { prepareGateSend, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay } = transfers;
+  const { accountBusy, accountOf, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount } = connections;
+  const { prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay } = transfers;
   return {
-    accountBusy, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount,
-    prepareGateSend, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay, ...scheduler,
+    accountBusy, accountOf, addingJobOf, busy, currentJob, forgetJob, runningJobs, stopNewJobs, withAccount,
+    prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay, ...scheduler,
   };
 }
 

@@ -20,7 +20,14 @@ import { logger, logMessages } from '../src/logging.ts';
  * @returns Operation result.
  */
 export function createSnapshots(deps: ContextModule & EditingModule) {
-  const { cameras, cameraTransactions, config, ROOT, store } = deps;
+  const { cameras, cameraTransactions, config, gateEvents, ROOT, store } = deps;
+  const emitSnapRun = (phone: string, run: SnapRun) => {
+    const { state, startedAt, finishedAt, log, minute, progress, result, error, again, stopping } = run;
+    gateEvents.emit(phone, {
+      type: 'snapshot',
+      run: { state, startedAt, finishedAt, log: [...log], minute, progress, result, error, again, stopping },
+    });
+  };
   /**
    * Camera snapshots: one run at a time per gate, separate from the gate connection. A run asked for while one
    * is running starts again when it ends. stopSnapshots ends a run after killing the frame in progress.
@@ -124,6 +131,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
     const abort = new AbortController();
     snapRuns.set(phone, run);
     snapAborts.set(phone, abort);
+    emitSnapRun(phone, run);
     Object.defineProperty(run, 'done', { enumerable: false, value: (async () => {
       logger('camera').info`Gate ${phone}: snapshot run started${minute ? ` for ${minute}` : ''}`;
       try {
@@ -131,8 +139,8 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
         const rows = await cameraTransactions(phone);
         await tidyGateSnapshots(phone, dir, { inRun: true, rows });
         run.result = await dk.runSnapshots(store, cameras, phone, dir, rows, {
-          onStatus: (line) => { run.log.push(line); if (run.log.length > 200) run.log.shift(); },
-          onProgress: (progress) => { run.progress = progress; },
+          onStatus: (line) => { run.log.push(line); if (run.log.length > 200) run.log.shift(); emitSnapRun(phone, run); },
+          onProgress: (progress) => { run.progress = progress; emitSnapRun(phone, run); },
           signal: abort.signal,
           log: logMessages('camera'),
           minute,
@@ -148,6 +156,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
         logger('camera').error`Gate ${phone}: snapshot run failed: ${message}`;
       }
       run.finishedAt = new Date();
+      emitSnapRun(phone, run);
       if (snapAborts.get(phone) === abort) snapAborts.delete(phone);
       if (run.again && !abort.signal.aborted) queueSnapshots(phone, dir);
       return run;

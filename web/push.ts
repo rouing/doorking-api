@@ -7,6 +7,10 @@ import * as dk from '../index.ts';
 import type { ContextModule } from './context.ts';
 import { logger, logMessages } from '../src/logging.ts';
 
+export type GateSyncReason = 'job_done' | 'relay_changed' | 'buzz_done';
+
+const SYNC_PUSH_COALESCE_MS = 2000;
+
 /**
  * Creates the server's Push module (Web Push + optional FCM).
  *
@@ -122,7 +126,59 @@ export function createPush(deps: ContextModule) {
     }
   }
 
-  return { publicKey, fcmEnabled, pushGateAlert, pushUserNotice, sendTestPush, sendTestFcm, sendFcmDataToUser };
+  const syncPushLast = new Map<string, number>();
+  const syncPushPending = new Map<string, { timer: ReturnType<typeof setTimeout>; reason: GateSyncReason }>();
+
+  async function dispatchGateSyncPush(phone: string, reason: GateSyncReason): Promise<void> {
+    if (!fcmSender) return;
+    syncPushLast.set(phone, Date.now());
+    try {
+      const users = await dk.fcmGateRecipients(store, phone);
+      if (!users.length) return;
+      await dk.sendFcmToUsers(store, fcmSender, users, {
+        silent: true,
+        collapseKey: `gate-sync-${phone}`,
+        priority: 'normal',
+        data: { type: 'gate_sync', gatePhone: phone, reason },
+      }, { log: logMessages('server') });
+    } catch (err) {
+      logger('server').warn`Gate sync FCM push failed for ${phone}: ${(err as Error).message}`;
+    }
+  }
+
+  /**
+   * Sends a single collapsed silent data-only FCM push (`type: 'gate_sync'`) to all users with access to `gatePhone`
+   * who have Android FCM tokens. Coalesces rapid back-to-back triggers cleanly; never throws.
+   */
+  async function sendGateSyncPush(gatePhone: string, reason: GateSyncReason): Promise<void> {
+    if (!fcmSender) return;
+    const phone = dk.phoneDigits(gatePhone);
+    if (!phone) return;
+    const elapsed = Date.now() - (syncPushLast.get(phone) || 0);
+    if (elapsed < SYNC_PUSH_COALESCE_MS) {
+      const existing = syncPushPending.get(phone);
+      if (existing) {
+        existing.reason = reason;
+        return;
+      }
+      const timer = setTimeout(() => {
+        const entry = syncPushPending.get(phone);
+        syncPushPending.delete(phone);
+        if (entry) void dispatchGateSyncPush(phone, entry.reason);
+      }, SYNC_PUSH_COALESCE_MS - elapsed);
+      timer.unref();
+      syncPushPending.set(phone, { timer, reason });
+      return;
+    }
+    const existing = syncPushPending.get(phone);
+    if (existing) {
+      clearTimeout(existing.timer);
+      syncPushPending.delete(phone);
+    }
+    await dispatchGateSyncPush(phone, reason);
+  }
+
+  return { publicKey, fcmEnabled, pushGateAlert, pushUserNotice, sendTestPush, sendTestFcm, sendFcmDataToUser, sendGateSyncPush };
 }
 
 export type PushModule = ReturnType<typeof createPush>;

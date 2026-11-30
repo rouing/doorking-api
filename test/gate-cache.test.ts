@@ -3020,11 +3020,17 @@ test('resident portal E2E: strict isolation, Buzz Me In Portal Open (tx_history 
   assert.strictEqual(st.status, 200);
   assert.strictEqual(st.body.available, true);
 
-  // Buzz Me In pulses relay 0 ('1' then '0') and records a Portal Open event visible in portal + admin transactions
-  // without inserting anything into tx_history!
+  // Buzz Me In pulses relay 0 ('1' immediately, then '0' in background) and records a Portal Open event visible in
+  // portal + admin transactions without inserting anything into tx_history!
   const buzz = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, { cookie: resCookie, body: { relay: 0 } });
   assert.strictEqual(buzz.status, 200);
   assert.strictEqual(buzz.body.ok, true);
+  assert.strictEqual(buzz.body.cooldownSeconds, 30);
+  assert.strictEqual(dks.setRelaysCalls.length, 1, 'opened immediately before hold duration elapses');
+  const releaseDeadline = Date.now() + 4000;
+  while (dks.setRelaysCalls.length < 2 && Date.now() < releaseDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
   assert.ok(dks.setRelaysCalls.length >= 2, 'pulsed on then off');
   const txHistoryCount = (await store.db.query('SELECT COUNT(*)::int AS c FROM tx_history WHERE phone = $1', [GATE_A.phoneNumber])).rows[0].c;
   assert.strictEqual(txHistoryCount, 0, 'tx_history stays pure hardware truth');
@@ -3225,4 +3231,77 @@ test('audit security fixes: unverified email cannot hijack portal, unknown login
   const row = dk.portalEventToTxRow(ev, new Map([['101', 'Test']]));
   assert.strictEqual(row.date, '2026-11-23');
   assert.strictEqual(row.time, '9:05 AM');
+}));
+
+test('SSE streams: /api/gates/:phone/events and /api/portal/gates/:phone/events flush initial state and push live relay/buzz updates', withServer(async ({ app, store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  const openSse = (urlPath: string, cookie: string) => new Promise<{
+    res: http.IncomingMessage;
+    waitFor: (substr: string, timeoutMs?: number) => Promise<string>;
+    close: () => void;
+  }>((resolve, reject) => {
+    let buffer = '';
+    const waiters: Array<{ substr: string; done: (text: string) => void }> = [];
+    const req = http.request({
+      host: '127.0.0.1',
+      port: app.port(),
+      path: urlPath,
+      method: 'GET',
+      headers: { Cookie: cookie, Host: `127.0.0.1:${app.port()}` },
+    }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        buffer += chunk;
+        for (let i = waiters.length - 1; i >= 0; i--) {
+          if (buffer.includes(waiters[i].substr)) {
+            const [w] = waiters.splice(i, 1);
+            w.done(buffer);
+          }
+        }
+      });
+      resolve({
+        res,
+        waitFor: (substr, timeoutMs = 4000) => {
+          if (buffer.includes(substr)) return Promise.resolve(buffer);
+          return new Promise((done, fail) => {
+            const timer = setTimeout(() => fail(new Error(`Timed out waiting for SSE substring: ${substr} (buffer: ${buffer})`)), timeoutMs);
+            waiters.push({ substr, done: (text) => { clearTimeout(timer); done(text); } });
+          });
+        },
+        close: () => { req.destroy(); res.destroy(); },
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  const gateSse = await openSse(`/api/gates/${GATE_A.phoneNumber}/events`, adminCookie);
+  const portalSse = await openSse(`/api/portal/gates/${GATE_A.phoneNumber}/events`, adminCookie);
+  try {
+    assert.strictEqual(gateSse.res.statusCode, 200);
+    assert.match(String(gateSse.res.headers['content-type']), /^text\/event-stream/i);
+    assert.strictEqual(gateSse.res.headers['x-accel-buffering'], 'no');
+    assert.strictEqual(portalSse.res.statusCode, 200);
+    assert.match(String(portalSse.res.headers['content-type']), /^text\/event-stream/i);
+
+    const initGate = await gateSse.waitFor('event: status\n');
+    assert.ok(initGate.includes('event: job\n'), 'gate SSE flushes initial job event');
+    assert.ok(initGate.includes('"available":true'), 'gate SSE flushes initial status event');
+
+    const initPortal = await portalSse.waitFor('"cooldownSeconds":0');
+    assert.ok(initPortal.includes('event: status\n'), 'portal SSE flushes initial status event');
+
+    // Triggering PUT /relays pushes a live relay_changed event to /events.
+    const relayRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { cookie: adminCookie, body: { '0': true } });
+    assert.strictEqual(relayRes.status, 200);
+    await gateSse.waitFor('"reason":"relay_changed"');
+  } finally {
+    gateSse.close();
+    portalSse.close();
+  }
 }));

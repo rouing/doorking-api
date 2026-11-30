@@ -187,6 +187,43 @@
         "x-auth": "apikey"
       }
     },
+    "/api/gates/{phone}/events": {
+      "get": {
+        "tags": [
+          "Gate connection"
+        ],
+        "summary": "Stream live gate job, relay, and snapshot events (SSE)",
+        "x-role": "readonly",
+        "x-auth": "apikey",
+        "description": "Server-Sent Events (`text/event-stream`) pushing initial and live `job`, `status`, `relay`, and `snapshot` frames for this gate.\n\n**Read-only or admin key (`gate:read`).**",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE event stream.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/pull": {
       "post": {
         "tags": [
@@ -6627,6 +6664,47 @@
         }
       }
     },
+    "/api/portal/gates/{phone}/events": {
+      "get": {
+        "tags": [
+          "Resident Portal"
+        ],
+        "summary": "Stream live resident portal status updates (SSE)",
+        "x-auth": "session",
+        "x-role": "resident",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of `status` (`PortalStatusReply`) frames.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/portal/gates/{phone}/buzz": {
       "post": {
         "tags": [
@@ -6669,6 +6747,21 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "alreadyOpen": {
+                      "type": "boolean"
+                    },
+                    "cooldownSeconds": {
+                      "type": "integer"
+                    },
+                    "event": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
                   "additionalProperties": true
                 }
               }

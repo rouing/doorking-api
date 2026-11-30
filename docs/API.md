@@ -29,8 +29,7 @@ role); update `docs/openapi.json` with any change to those routes.
   sign-out; native sessions (`X-Client-Auth: bearer`, returning `sessionToken: "dks_<64-hex>"`, or delegated MCP tokens from `POST /api/session/mint-bearer`) use `security.nativeSessionIdleDays` (default 90 days) and `nativeSessionMaxDays` (default 365 days). Sessions survive a server restart.
 - **Gate routes** are under `/api/gates/{phone}`; the signed-in user needs a role on `{phone}`, or the key must be
   that gate's (404 / 403 otherwise).
-- **Background jobs:** pulls and sends return 202 and run in the background; poll `GET .../job`. One gate
-  connection runs at a time across all gates (409 while one is running).
+- **Background jobs & foreground SSE:** pulls and sends return 202 and run in the background; poll `GET .../job` or subscribe to the foreground Server-Sent Events stream (`GET /api/gates/{phone}/events` or `GET /api/portal/gates/{phone}/events`, each sending `: keepalive` comments every 25s). One gate connection runs at a time per DKS account (409 while one is running). When FCM is configured, the server also coalesces and dispatches a normal-priority silent data push (`type: "gate_sync"`, `collapse_key: "gate-sync-<phone>"`) on job completion (`job_done`), live relay changes (`relay_changed`), and buzz completion (`buzz_done`).
 - **Errors:** `{ "error": "message" }` with the status below.
 
 | Status | Meaning |
@@ -55,8 +54,10 @@ Each route has one of these access levels (the `scope` in `ROUTES`):
 |---|---|
 | public | anyone |
 | user | any signed-in user |
-| gate | signed in with any role on the gate in `{phone}` (**admin** or **read only**); 404 otherwise |
+| gate | signed in with any role on the gate in `{phone}` (**admin**, **editor** or **read only**); 404 otherwise |
+| gate-editor | signed in with the **admin** or **editor** role on that gate, or an admin API key; 403 otherwise |
 | gate-admin | signed in with the **admin** role on that gate, or an admin API key of that gate; 403 "Only a gate admin can do this" otherwise |
+| gate-resident | signed in with Resident Portal access (or **admin** role) on that gate; 403 otherwise |
 
 **web only**: refused for API keys whatever their role: everything under "Session and gate list", "Gate login, users
 and API keys", plus `POST /delete-data`.
@@ -141,7 +142,8 @@ fixed-date holiday list.
 |---|---|---|---|---|
 | POST | `/pull` | gate | `{ what: "residents" \| "transactions" }` | 202, starts a pull |
 | GET | `/job` | gate | | `{ state: idle\|running\|done\|failed, what, phoneNumber, user, startedAt, finishedAt, log, error? }`; a job for another gate (or the pull checking a gate someone is adding) shows as `{ state: "idle", busyElsewhere }` |
-| GET | `/send` | gate | | send preview: `{ changedBlocks: { "<file>.bin": [blocks] }, residentCounts }` |
+| GET | `/events` | gate | | `text/event-stream` Server-Sent Events stream emitting `job` (`{ job, status }`), `status` (`{ available, busyReason?, percent, phase? }`), `relay` (`{ reason }`), and `snapshot` (`{ run }`) events in real time with 25-second `: keepalive` comments |
+| GET | `/send` | gate | | send preview: `{ changedBlocks: { "<file>.bin": [blocks] }, residentCounts, changes }` |
 | POST | `/send` | gate-admin | `{ confirm: true }` | 202, sends the working copy, then pulls residents to check the gate holds it |
 
 Read-only users may pull. A send (and its preview) is
@@ -241,6 +243,22 @@ listed in `src/gate-settings.ts`; [`BITMAP.md`](BITMAP.md) lists each key's addr
 
 `run` is `{ state: running|done|stopped|failed, startedAt, finishedAt?, progress: { minutes, minutesDone, frames,
 framesDone, current, byMinute }, result, log, error?, stopping? }`, or `null`.
+
+## Resident Self-Service Portal (prefix `/api/portal/gates/{phone}`; web only)
+
+| Method | Path | Level | Body | Result |
+|---|---|---|---|---|
+| GET | `/me` | gate-resident | `?code=` | `{ gate, units, unit, portal, reroll }`: the resident's unit overview, openable/visible `buzzRelayLabels`, and daily code-reroll quota |
+| GET | `/status` | gate-resident | | `{ available, busyReason?, percent, phase?, cooldownSeconds }`: live gate availability, `%` job progress, and per-user Buzz Me In cooldown |
+| GET | `/events` | gate-resident | | `text/event-stream` Server-Sent Events stream emitting `status` (`{ available, busyReason?, percent, phase?, cooldownSeconds }`) on initial connect and whenever gate jobs or relays change, with 25-second `: keepalive` comments |
+| POST | `/buzz` | gate-resident | `{ relay?, code? }` | fast non-blocking momentary pulse (~1.5–2.2s response): checks `GetRelays` first (never touching an already-held relay), arms a `relay_timers` auto-release safety net, sends `SetRelays('1')` without waiting on a readback `GetRelays`, and immediately returns `{ ok: true, alreadyOpen, cooldownSeconds, event }` while a background task holds the DKS account slot, waits `pulseSeconds`, releases the relay, clears `relay_timers`, emits SSE updates, and sends a collapsed normal-priority silent FCM `gate_sync` push (`collapse_key: "gate-sync-<phone>"`) |
+| POST | `/reroll-code` | gate-resident | `{ code? }` | generates a non-colliding 4-digit entry code (within daily cap `maxRerollsPerDay`): `{ entryCode, syncedToGate, nextScheduledSend, remainingToday }` |
+| GET | `/activity` | gate-resident | `?code=` | `{ rows, showSnapshots }`: the resident's own unit transactions merged with `Portal Open` events and snapshot filenames |
+| GET | `/snapshots/{minute}/{file}` | gate-resident | `?code=` | downloads a JPEG or `.mp4` belonging to the resident's own unit activity (403 otherwise) |
+| POST | `/activity/report` | gate-resident | `{ txSource?, txKey, note?, code? }` | flags an unfamiliar transaction on the resident's unit and alerts gate admins: 201/200 `{ report, created }` |
+| GET | `/requests` | gate-resident | | `{ requests }`: the resident's submitted self-service change requests |
+| POST | `/requests` | gate-resident | `{ kind, payload?, note?, code? }` | submits a self-service change request (`phone`, `directory`, `remote`, `other`): 201 `{ request }` |
+| POST | `/instructions.pdf` | gate-resident | `{ code? }` | downloads a pre-filled `ResidentInstructions.pdf` for the resident's unit |
 
 ## Example (`curl`)
 

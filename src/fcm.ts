@@ -35,8 +35,12 @@ interface ServiceAccountJson {
   token_uri?: string;
 }
 
-export interface FcmPayload extends PushPayload {
+export interface FcmPayload extends Partial<PushPayload> {
   data?: Record<string, string>;
+  silent?: boolean;
+  collapseKey?: string;
+  priority?: 'normal' | 'high';
+  ttlSeconds?: number;
 }
 
 export interface FcmSender {
@@ -53,6 +57,58 @@ const fromRow = (row: FcmTokenRow): FcmTokenInfo => ({
 
 const b64url = (input: string | Buffer): string =>
   Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+
+/**
+ * Builds the FCM HTTP v1 `message` payload. When `payload.silent` is true, omits the `notification` block and
+ * sends a collapsed normal-priority data-only message suitable for background sync.
+ */
+export function buildFcmMessage(
+  deviceToken: string,
+  payload: FcmPayload,
+  tag = payload.tag || 'doorking-alert',
+  extraData: Record<string, string> = {},
+): Record<string, unknown> {
+  if (payload.silent) {
+    const ttlSeconds = Math.max(0, Math.round(payload.ttlSeconds ?? 300));
+    const priority = payload.priority === 'high' ? 'HIGH' : 'NORMAL';
+    const data: Record<string, string> = {
+      ...(payload.url ? { url: payload.url } : {}),
+      ...(payload.tag ? { tag: payload.tag } : {}),
+      ...extraData,
+    };
+    return {
+      token: deviceToken,
+      data,
+      android: {
+        priority,
+        ...(payload.collapseKey ? { collapse_key: payload.collapseKey } : {}),
+        ttl: `${ttlSeconds}s`,
+      },
+    };
+  }
+  const priority = payload.priority === 'normal' ? 'NORMAL' : 'HIGH';
+  return {
+    token: deviceToken,
+    notification: {
+      title: payload.title || '',
+      body: payload.body || '',
+    },
+    data: {
+      url: payload.url || '/',
+      tag,
+      ...extraData,
+    },
+    android: {
+      priority,
+      ...(payload.collapseKey ? { collapse_key: payload.collapseKey } : {}),
+      ...(payload.ttlSeconds !== undefined ? { ttl: `${Math.max(0, Math.round(payload.ttlSeconds))}s` } : {}),
+      notification: {
+        channel_id: 'doorking_alerts',
+        tag,
+      },
+    },
+  };
+}
 
 /**
  * Loads a Firebase Service Account JSON file and returns a cached-token FCM HTTP v1 sender, or `null` if unconfigured.
@@ -125,6 +181,7 @@ export function createFcmSender(
           if (v !== undefined && v !== null) extraData[k] = String(v);
         }
       }
+      const message = buildFcmMessage(token, payload, tag, extraData);
       const res = await fetchFn(url, {
         method: 'POST',
         headers: {
@@ -132,27 +189,7 @@ export function createFcmSender(
           'Content-Type': 'application/json',
         },
         signal: AbortSignal.timeout(10000),
-        body: JSON.stringify({
-          message: {
-            token,
-            notification: {
-              title: payload.title,
-              body: payload.body,
-            },
-            data: {
-              url: payload.url || '/',
-              tag,
-              ...extraData,
-            },
-            android: {
-              priority: 'HIGH',
-              notification: {
-                channel_id: 'doorking_alerts',
-                tag,
-              },
-            },
-          },
-        }),
+        body: JSON.stringify({ message }),
       });
       if (res.ok) return { ok: true };
       const text = await res.text().catch(() => '');

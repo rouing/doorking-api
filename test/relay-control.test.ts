@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import * as dk from '../index.ts';
+import { createGateEventBus } from '../web/context.ts';
+import { createJobs } from '../web/jobs.ts';
 
 // Fake DKS client: GetRelays returns `status`, SetRelays records the Settings string.
 function fakeClient(status, reply = 'OK') {
@@ -52,4 +54,151 @@ test('controlRelays: retries on timeout reply, then succeeds', async () => {
   const r = await dk.controlRelays(c, cred, { 1: true });
   assert.strictEqual(r.reply, 'OK');
   assert.strictEqual(n, 3);
+});
+
+test('controlRelays: knownCurrent + verifyAfter=false runs only 1 SetRelays and 0 GetRelays', async () => {
+  let getCalls = 0;
+  const setCalls = [];
+  const c = {
+    getRelays: () => { getCalls += 1; return Promise.resolve('0000000000000000000'); },
+    setRelays: (u, p, ph, m, settings) => { setCalls.push(settings); return Promise.resolve('OK'); },
+  };
+  const knownCurrent = dk.parseRelayStatus('0000000000000000000');
+  const r = await dk.controlRelays(c, cred, { 0: true }, { knownCurrent, verifyAfter: false });
+  assert.strictEqual(getCalls, 0);
+  assert.deepStrictEqual(setCalls, ['M1000000000000000000']);
+  assert.strictEqual(r.after[0].code, '1');
+  assert.strictEqual(r.after[0].state, 'On');
+  assert.strictEqual(r.after[1].code, '0');
+});
+
+test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy slot until background close completes', async () => {
+  const timers = new Map();
+  const fakeStore = {
+    db: {
+      query: async (sql, params = []) => {
+        if (/^INSERT INTO relay_timers/i.test(sql)) {
+          const [phone, relay, release_at, set_by, created_at] = params;
+          timers.set(`${phone}:${relay}`, { phone, relay, release_at, set_by, created_at, attempts: 0, last_error: null });
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^SELECT \* FROM relay_timers WHERE phone = \$1 AND relay = \$2/i.test(sql)) {
+          const row = timers.get(`${params[0]}:${params[1]}`);
+          return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+        }
+        if (/^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2/i.test(sql)) {
+          const existed = timers.delete(`${params[0]}:${params[1]}`);
+          return { rows: [], rowCount: existed ? 1 : 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    },
+  };
+
+  let relayState = '0000000000000000000';
+  let getCalls = 0;
+  const setCalls = [];
+  const fakeDks = {
+    getRelays: async () => { getCalls += 1; return relayState; },
+    setRelays: async (_u, _p, _ph, _m, settings) => {
+      setCalls.push(settings);
+      relayState = settings.slice(1);
+      return 'OK';
+    },
+  };
+
+  const gateEvents = createGateEventBus();
+  const seenEvents = [];
+  const syncPushes = [];
+  const unsub = gateEvents.subscribe('5550100', (ev) => seenEvents.push(ev), { account: 'dksuser' });
+
+  const jobs = createJobs({
+    asGate: () => { throw new Error('unused'); },
+    client: () => fakeDks,
+    config: { schedules: { checkSeconds: 30 } },
+    defaults: {},
+    emitWebhook: () => {},
+    GATE_CONFIG_KEYS: [],
+    gateAlert: async () => {},
+    gateEvents,
+    logged: () => () => {},
+    notifyResidentCodeChanged: async () => {},
+    prefsOf: async () => ({}),
+    queueSnapshots: async () => ({}),
+    refuseDuplicates: async () => {},
+    scheduledSnapshots: async () => ({}),
+    sendGateSyncPush: async (phone, reason) => { syncPushes.push({ phone, reason }); },
+    serial: async (_phone, fn) => fn(),
+    siteNameOf: async () => 'Test Gate',
+    store: fakeStore,
+  });
+
+  const gate = {
+    phoneNumber: '5550100',
+    masterCode: '1234',
+    dksUser: 'dksuser',
+    dksPassword: 'pw',
+    user: 'dksuser',
+    password: 'pw',
+    role: 'resident',
+    actor: 'alice',
+    dir: '/tmp/test-gate',
+    addedBy: 'admin',
+    addedAt: new Date().toISOString(),
+  };
+
+  const startedAt = Date.now();
+  const res = await jobs.pulseRelay(gate, 0, 2);
+  const elapsedMs = Date.now() - startedAt;
+
+  // Resolved immediately after OPEN (1 GetRelays + 1 SetRelays), well before the 2s hold elapses.
+  assert.deepStrictEqual(res, { alreadyOpen: false });
+  assert.ok(elapsedMs < 1000, `expected immediate return, got ${elapsedMs}ms`);
+  assert.strictEqual(getCalls, 1);
+  assert.deepStrictEqual(setCalls, ['M1000000000000000000']);
+  assert.strictEqual(timers.has('5550100:0'), true, 'safety timer remains armed while open');
+  assert.strictEqual(jobs.accountBusy(gate), true, 'account slot held until background release finishes');
+  assert.strictEqual(jobs.jobsIdle(), false, 'jobsIdle stays false until background release finishes');
+
+  // Wait for background release to finish (2s pulse + margin).
+  const deadline = Date.now() + 4000;
+  while (!jobs.jobsIdle() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  unsub();
+
+  assert.strictEqual(jobs.jobsIdle(), true, 'jobsIdle becomes true after background release');
+  assert.strictEqual(jobs.accountBusy(gate), false);
+  assert.strictEqual(timers.has('5550100:0'), false, 'safety timer cleared after background close');
+  assert.deepStrictEqual(setCalls, ['M1000000000000000000', 'M0000000000000000000']);
+  assert.strictEqual(getCalls, 2, 'only 1 pre-open GetRelays + 1 pre-close GetRelays (0 post-SetRelays readbacks)');
+  assert.deepStrictEqual(syncPushes, [{ phone: '5550100', reason: 'buzz_done' }]);
+  assert.ok(seenEvents.some((ev) => ev.type === 'relay' && ev.reason === 'buzz_open'));
+  assert.ok(seenEvents.some((ev) => ev.type === 'relay' && ev.reason === 'buzz_done'));
+  assert.ok(seenEvents.some((ev) => ev.type === 'status' && ev.status.available === true));
+});
+
+test('GateEventBus: delivers gate and shared-account events and closes cleanly on shutdown', () => {
+  const bus = createGateEventBus();
+  const aEvents = [];
+  const bEvents = [];
+  let closedCount = 0;
+
+  bus.subscribe('555-0100', (ev) => aEvents.push(ev), { account: 'acct1', close: () => { closedCount += 1; } });
+  bus.subscribe('555-0200', (ev) => bEvents.push(ev), { account: 'acct1', close: () => { closedCount += 1; } });
+
+  bus.emit('5550100', { type: 'relay', reason: 'relay_changed' });
+  bus.emitForAccount('acct1', '5550100', { type: 'status', status: { available: false, busyReason: 'relay', percent: 50 } });
+
+  assert.strictEqual(aEvents.length, 1);
+  assert.strictEqual(aEvents[0].type, 'relay');
+  assert.strictEqual(bEvents.length, 1);
+  assert.strictEqual(bEvents[0].type, 'status');
+
+  bus.closeAll();
+  assert.strictEqual(closedCount, 2);
+
+  // Emitting after closeAll delivers nothing.
+  bus.emit('5550100', { type: 'relay', reason: 'buzz_done' });
+  assert.strictEqual(aEvents.length, 1);
 });

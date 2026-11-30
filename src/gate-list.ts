@@ -225,6 +225,18 @@ export async function pushAlertRecipients(store: Store, phone: string): Promise<
 }
 
 /**
+ * Every user with access to `phone` (staff or resident) who has at least one registered Android FCM token.
+ */
+export async function fcmGateRecipients(store: Store, phone: string): Promise<string[]> {
+  const rows = await all<{ username: string }>(store,
+    `SELECT DISTINCT a.username FROM gate_access a
+      WHERE a.phone = $1
+        AND EXISTS (SELECT 1 FROM fcm_tokens f WHERE f.username = a.username)`,
+    [phoneDigits(phone)]);
+  return rows.map((row) => row.username);
+}
+
+/**
  * Shares the gate with an existing user. 404 when there is no such user, 409 when they already have access.
  *
  * @param store - Database store handle.

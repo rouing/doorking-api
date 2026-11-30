@@ -24,6 +24,7 @@ import {
   PHONE_RECORD_SIZE, residentRows,
 } from './board-files.ts';
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
+import { noteKey } from './notes.ts';
 import { GATE_SETTING_FIELDS, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
 import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
@@ -859,6 +860,37 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
       ...(head.sizes && { sizes: head.sizes }),
     },
   };
+}
+
+/**
+ * Lightweight single-table lookup of a resident's directory code and display name from `gate_residents`.
+ * Avoids loading all working-copy tables when only one unit's identity is needed (e.g. `portalBuzz`).
+ */
+export async function getResidentSummary(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+): Promise<{ directoryCode: string; name: string } | null> {
+  const key = noteKey(directoryCode);
+  if (!key) return null;
+  const row = await one<{ directory_code: string; name: string }>(
+    store,
+    `SELECT directory_code, name FROM gate_residents
+      WHERE phone = $1
+        AND (directory_code = $2
+          OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = $3)
+      ORDER BY seq LIMIT 1`,
+    [phoneDigits(phone), directoryCode.trim(), key],
+  );
+  return row ? { directoryCode: row.directory_code, name: row.name } : null;
+}
+
+/**
+ * Convenience wrapper returning only the resident's display name for `(phone, directoryCode)`, or `null`.
+ */
+export async function getResidentName(store: Store, phone: string, directoryCode: string): Promise<string | null> {
+  const summary = await getResidentSummary(store, phone, directoryCode);
+  return summary ? summary.name : null;
 }
 
 /**

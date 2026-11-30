@@ -33,7 +33,7 @@ const DAY_MS = 86400000;
 export function requiredApiKeyScope(method: string, pattern: string): ApiKeyScope | null {
   const m = method.toUpperCase();
   const sub = pattern.replace(/^\/api\/gates\/:phone/, '');
-  if (sub === '' || sub === '/job') return 'gate:read';
+  if (sub === '' || sub === '/job' || sub === '/events') return 'gate:read';
   if (sub === '/pull') return 'gate:pull';
   if (sub === '/send') return m === 'GET' ? 'gate:read' : 'gate:send';
   if (sub === '/data') return 'transactions:read';

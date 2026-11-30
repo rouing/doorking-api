@@ -40,7 +40,7 @@ export function createModules(services: Services) {
   const webhooks = createWebhooks(context);
   const editing = createEditing(context);
   const snapshots = createSnapshots({ ...context, ...editing });
-  const jobs = createJobs({ ...context, ...editing, ...mail, ...snapshots, ...webhooks });
+  const jobs = createJobs({ ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks });
   return { context, auth, push, mail, webhooks, editing, snapshots, jobs };
 }
 

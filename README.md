@@ -31,12 +31,12 @@ The screenshots use made-up sample data (a demo gate "Maple Court HOA", fictiona
   the residents again to check that the gate holds them. Changes made at the gate in the meantime show as conflicts.
 - **Transactions**: the full history, kept after events roll out of the gate's buffer, with names, filters and
   CSV download.
-- **Live relays**: read the gate's relays and open or release them, including Tracker expansion relays.
+- **Live relays & real-time events**: read the gate's relays and open or release them (including Tracker expansion relays), stream foreground Server-Sent Events (`GET /api/gates/:phone/events` and `GET /api/portal/gates/:phone/events` with 25s keepalives) for live `%` job progress and relay changes, and push coalesced normal-priority silent FCM `gate_sync` data updates (`collapse_key: gate-sync-<phone>`) on job completion, live relay changes, and buzz completion.
 - **Cameras**: pictures or 2-minute videos of each transaction from a Dahua/Amcrest recorder, reached by serial
   number through Dahua's P2P cloud (no port forwarding), optional per-channel relay associations (`channels[].relays`) so each transaction only captures cameras covering the triggered entrance, and a live view.
 - **Scheduled transfers**: send, pull residents, pull transactions and get camera footage on set days and times.
 - **People and access**: local accounts, passkeys, push-notification passkey approval with 2-digit number matching and Android Keystore ECDSA P-256 biometric verification, single sign-on (OpenID Connect: Microsoft Entra ID, Google Workspace and others), admin/editor/read-only/resident roles per gate, email invitations, password resets, Web Push / FCM notifications and alerts.
-- **Resident Self-Service Portal & MCP**: "Buzz Me In" momentary relay pulse (including admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, self-service change requests, and delegated MCP / AI client bearer sessions (`POST /api/session/mint-bearer`, manageable under Connected AI Clients).
+- **Resident Self-Service Portal & MCP**: fast non-blocking "Buzz Me In" momentary relay pulse (`POST /api/portal/gates/:phone/buzz`, responding in ~1.5–2.2s with `cooldownSeconds` while background release is guarded by `relay_timers`; includes admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, self-service change requests, and delegated MCP / AI client bearer credentials (`POST /api/session/mint-bearer`, manageable under Connected AI Clients).
 - **History**: who changed what, with before and after values, and Revert.
 - **Phones**: a phone layout with tab bar and cards, and installation as an app (PWA).
 - **REST API**: per-gate API keys, an OpenAPI 3.1 spec and a Swagger UI page.
