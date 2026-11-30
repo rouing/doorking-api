@@ -57,6 +57,8 @@ export function camerasRoutes(modules: Modules): Route[] {
       if (prev) {
         prev.abort.abort();
         await Promise.race([prev.done, new Promise((r) => setTimeout(r, 2000))]);
+        // Brief settle pause so the Dahua P2P bridge finishes tearing down the previous RTSP session cleanly.
+        await new Promise((r) => setTimeout(r, 250));
       }
       const abort = new AbortController();
       let markDone!: () => void;

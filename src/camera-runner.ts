@@ -281,6 +281,19 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
    * @param [signal] - AbortSignal to cancel the operation.
    * @param [video] - Seconds of video to save instead of one frame.
    */
+  /** Terminates an ffmpeg child reliably: destroys stdout pipe, sends SIGTERM, then escalates to SIGKILL after 300 ms. */
+  function killProc(proc: ReturnType<typeof spawn>): ReturnType<typeof setTimeout> {
+    try { proc.stdout?.destroy(); } catch { /* ignore */ }
+    try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+    const hard = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }, 300);
+    hard.unref();
+    return hard;
+  }
+
   function ffmpeg(url: string, outFile: string, secrets: string[], signal?: AbortSignal, video = 0): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal && signal.aborted) return reject(new Error(STOPPED_MSG));
@@ -291,17 +304,21 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
         : [...input, '-fflags', '+discardcorrupt', '-skip_frame', 'nokey', '-i', url, '-frames:v', '1', '-update', '1', '-q:v', '3', '-y', outFile];
       const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
       let err = '';
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const stopProc = () => { if (!killTimer) killTimer = killProc(proc); };
       proc.stderr.on('data', (chunk) => { err = (err + chunk).slice(-2000); });
-      const timer = setTimeout(() => proc.kill(), video ? video * 1000 + clipExtraMs : grabMs + 5000);
-      const onAbort = () => proc.kill();
+      const timer = setTimeout(stopProc, video ? video * 1000 + clipExtraMs : grabMs + 5000);
+      const onAbort = () => stopProc();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
       proc.on('error', (error) => {
         clearTimeout(timer);
+        clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         reject(new Error(`ffmpeg: ${error.message}`));
       });
       proc.on('exit', (code) => {
         clearTimeout(timer);
+        clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (signal && signal.aborted) { fs.rmSync(outFile, { force: true }); return reject(new Error(STOPPED_MSG)); }
         const saved = code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
@@ -378,24 +395,29 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
       const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let err = '';
       let started = false;
-      const firstTimer = setTimeout(() => proc.kill(), grabMs + 5000);
-      const endTimer = setTimeout(() => proc.kill(), maxMs);
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const stopProc = () => { if (!killTimer) killTimer = killProc(proc); };
+      const firstTimer = setTimeout(stopProc, grabMs + 5000);
+      const endTimer = setTimeout(stopProc, maxMs);
       proc.stderr.on('data', (chunk) => { err = (err + chunk).slice(-2000); });
       proc.stdout.on('data', (chunk) => {
+        if (signal && signal.aborted) { stopProc(); return; }
         if (!started) { started = true; clearTimeout(firstTimer); onStart(); }
         if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => proc.stdout.resume()); }
       });
-      const onAbort = () => proc.kill();
+      const onAbort = () => stopProc();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
       proc.on('error', (error) => {
         clearTimeout(firstTimer);
         clearTimeout(endTimer);
+        clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         reject(new Error(`ffmpeg: ${error.message}`));
       });
       proc.on('exit', (code) => {
         clearTimeout(firstTimer);
         clearTimeout(endTimer);
+        clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (started || (signal && signal.aborted)) return resolve();
         const last = maskSecrets(err.trim().split(/\r?\n/).pop(), secrets);
