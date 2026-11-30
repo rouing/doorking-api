@@ -7,7 +7,7 @@
  * only the events after the overlap are added. Records keep the year inferred when they were first saved (the
  * board stores no year). The pulled rcv_out.bin itself isn't kept; tx_pulls records when the gate was last read.
  */
-import { all, decryptBytes, one, run, transaction, type Store, phoneDigits } from './db.ts';
+import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { hasValidDate, orderRcvOut, parseRcvOut, recordTime, type RcvRecord } from './board-files.ts';
 import { minuteKey } from './camera-log.ts';
 
@@ -66,27 +66,6 @@ export async function mergeTransactions(store: Store, phone: string, buf: Buffer
 export async function txPulledAt(store: Store, phone: string): Promise<Date | null> {
   const row = await one<{ pulled_at: string }>(store, 'SELECT pulled_at FROM tx_pulls WHERE phone = $1', [phoneDigits(phone)]);
   return row ? new Date(row.pulled_at) : null;
-}
-
-/**
- * Once: each rcv_out.bin kept in gate_files (until 2026-11-13) is merged into the history as after a pull (events
- * already saved are kept, not added again), its pull time recorded, and the file deleted. Returns { phone, added }.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `{ phone: string; added: number }[]`.
- */
-export async function migrateRcvOut(store: Store): Promise<{ phone: string; added: number }[]> {
-  const out: { phone: string; added: number }[] = [];
-  const rows = await all<{ phone: string; data: Buffer; saved_at: string }>(store,
-    "SELECT phone, data, saved_at FROM gate_files WHERE copy = 'pulled' AND name = 'rcv_out.bin' ORDER BY phone");
-  for (const row of rows) {
-    await transaction(store, async (tx) => {
-      const merged = await mergeTransactions(tx, row.phone, decryptBytes(store, row.data), new Date(row.saved_at));
-      await run(tx, "DELETE FROM gate_files WHERE phone = $1 AND copy = 'pulled' AND name = 'rcv_out.bin'", [row.phone]);
-      out.push({ phone: row.phone, added: merged.added });
-    });
-  }
-  return out;
 }
 
 /**

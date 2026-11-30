@@ -61,7 +61,7 @@ case-insensitively). Times are `TIMESTAMPTZ`; the app reads and writes them as I
 | `key` | TEXT, primary key | name |
 | `value` | TEXT | value |
 
-Keys: `emailsUnconfirmed` (time earlier saved emails were made pending, once), `gateFilesImported` (time on-disk board files were imported into `gate_files`, once), and `vapid` (auto-generated encrypted Web Push VAPID key pair when not set in `config.json`). Legacy migration markers (`debugLogs`, `jsonImported`, `gatesVerifiedBackfill`, `localAccountsMigrated`) may also remain in older databases; the retired `gates`, `credentials`, and `sign_ins` tables have been dropped.
+Stores active server-wide application metadata: `vapidPublicKey` (base64url P-256 public key) and `vapidPrivateKey` (`doorking.key`-encrypted P-256 private key) for the auto-generated Web Push VAPID key pair (`ensureVapidKeys` in `src/push.ts`, used when `push.vapidPublicKey` / `push.vapidPrivateKey` are not set in `config.json`).
 
 ### `users`: local accounts (`src/users.ts`)
 
@@ -173,7 +173,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
 
-`POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
+`POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
 
 ### `gate_access`: who may use each gate (`src/gate-list.ts`)
 
@@ -301,8 +301,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 
 Primary key (`phone`, `seq`). Each transactions pull adds only the records after the part already saved, in one
 transaction that holds a per-gate lock (`pg_advisory_xact_lock`), so two merges for a gate can't interleave. The
-pulled `rcv_out.bin` itself isn't kept (until 2026-11-13 it was, in `gate_files`; `migrateRcvOut` merged each stored
-one at start, adding only events not yet saved, and deleted it).
+pulled `rcv_out.bin` itself isn't kept.
 
 ### `tx_pulls`: when each gate's transactions were last pulled (`src/tx-history.ts`)
 
@@ -316,14 +315,13 @@ one at start, adding only events not yet saved, and deleted it).
 | Column | Type | Meaning |
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
-| `copy` | TEXT | `base`: the latest residents pull, i.e. what the gate holds. Until 2026-11-13 a newer pull waited as `pulled` until Reset to gate (`migratePulledCopies` applies any left as a pull, then deletes them); `working` was the working copy as files until 2026-11-12 (`migrateWorkingFiles` converts any left) |
+| `copy` | TEXT | `base`: the latest residents pull, i.e. what the gate holds |
 | `name` | TEXT | `names.bin`, `phone.bin`, `cards.bin` (`rcv_out.bin` isn't kept; see `tx_history`) |
 | `data` | BYTEA | the file, **encrypted** (12-byte IV, 16-byte tag, ciphertext) |
 | `saved_at` | TIMESTAMPTZ | when it was pulled |
 
 Primary key (`phone`, `copy`, `name`). Change maps (`.map`) are not stored: they're worked out from `base` and the
-built working copy. The layouts of the files are in [BITMAP.md](BITMAP.md). Until 2026-11-12 these were files under
-`DOWNLOADED/<phone>/` (and `cache/`); `importGateFiles` moved them in once (meta `gateFilesImported`).
+built working copy. The layouts of the files are in [BITMAP.md](BITMAP.md).
 
 ### `gate_residents`, `gate_cards`, `gate_settings`, `gate_working`: the working copy as values (`src/gate-state.ts`)
 
@@ -347,10 +345,6 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 | `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps) are stored and written back too; users can't change them. The master code is left out (it is in `managed_gates`). Primary key (`phone`, `key`) |
 | `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` file lengths) |
 | `gate_state` | the checks of the latest pull: `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `pulled_at`, `checked_at`, `round_trip_ok`, `problems` (JSONB: `[{ file, bytes, offsets, settings?, error? }]`), `rebuild_ok`, `rebuild_problems` (the rebuild check, same shape; null for pulls checked before 2026-11-13) |
-
-At start, `addMissingValues` (`src/gate-cache.ts`) adds what a working copy saved before the app stored it (setting
-rows, `extra`, `sizes`), decoded from its files, and keeps everything else; otherwise the next edit would show them in
-History as added.
 
 **Building the files** (`buildFiles`): from the base copy, in this order: the directory code digits (if changed);
 the area-code table (if the layout is unchanged); codes removed, resident values that differ written, codes added;
@@ -437,21 +431,26 @@ gate-scoped table (`gate_access`, `api_keys`, `prefs`, `history`, `schedules`, `
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (tables, indexes, and constraints; no rows). `openStore` runs it on every
-start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every statement is idempotent
-(`IF NOT EXISTS` / guarded `DO $$ ... END $$`), so running it again only adds or upgrades what's missing. A new column goes in
-its `CREATE TABLE` (new databases) and in an `ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones).
-The upgrade block also drops the retired legacy `gates`, `credentials`, and `sign_ins` tables (`DROP TABLE IF EXISTS gates,
-credentials, sign_ins;`, while `meta` remains), drops the unused `resident_portal_email` index, adds `managed_gates.verified`
-(`BOOLEAN NOT NULL DEFAULT true`), and ensures the foreign keys referencing `managed_gates(phone)` across 100% of gate-owned
-tables (`prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`,
-`gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`,
-`webhooks`, `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, and `suspicious_reports` with
-`ON DELETE CASCADE`, in addition to `gate_access` and `api_keys`, plus `sessions.gate` with `ON DELETE SET NULL` — bringing
-total enforced SQL foreign keys in `sql/schema.sql` to 36) as well as uniqueness and query indexes
-(`users` `LOWER(email)` and `webauthn_id`, `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
-`webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`, `snapshots(phone)`, and
-`gate_cards(phone, directory_code, slot)`) are present on existing databases.
+`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 36 foreign-key constraints; no rows). `openStore`
+runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
+and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
+creates missing tables or indexes without removing data.
+
+All 37 tables and 36 foreign keys are declared directly in the `CREATE TABLE` definitions:
+- **24 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
+  `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
+  `gate_state`, `gate_working`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
+  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, and `suspicious_reports`.
+- **1 gate-scoped `ON DELETE SET NULL` foreign key** referencing `managed_gates(phone)`: `sessions(gate)`.
+- **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
+- **9 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
+  `user_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
+- **1 user-scoped `ON DELETE SET NULL` foreign key** referencing `users(username)`: `resident_portal(username)`.
+
+Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`
+(partial index where non-null), `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
+`snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables made match the file's `CREATE TABLE`s.
 
 ## Looking inside

@@ -1,10 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { all, decryptBytes, encryptBytes, getMeta, one, run, setMeta, transaction, type Store, phoneDigits } from './db.ts';
+import { all, decryptBytes, encryptBytes, run, transaction, type Store, phoneDigits } from './db.ts';
 import { getGate } from './gate-list.ts';
-import { GATE_SETTING_FIELDS, decodeGateSettings } from './gate-settings.ts';
 import {
-  addSettingRows, buildFiles, checkRoundTrip, decodeWorking, deleteWorkingState, describeConflict, diffStates, fileDifferences, itemsOf,
+  buildFiles, checkRoundTrip, decodeWorking, deleteWorkingState, describeConflict, diffStates, fileDifferences, itemsOf,
   loadWorkingState, rebasePlan, sameItem, saveWorkingState, setConflicts, withItem,
   type Conflict, type ConflictKind, type ItemChange, type RebasePlan, type WorkingState,
 } from './gate-state.ts';
@@ -15,8 +12,7 @@ import { httpError } from './errors.ts';
 /**
  * The gate's working copy. Nothing here talks to the gate.
  * gate_files (encrypted: names.bin holds the master code) keeps per gate and file the base: the latest residents
- * pull, i.e. what the gate holds (rcv_out.bin isn't kept: its events go into tx_history, see tx-history.ts). Until
- * 2026-11-13 a newer pull waited in a separate `pulled` copy until Reset to gate; migratePulledCopies converts those.
+ * pull, i.e. what the gate holds (rcv_out.bin isn't kept: its events go into tx_history, see tx-history.ts).
  * The working copy itself is values in tables (gate_residents, gate_cards, gate_settings, gate_working; see
  * gate-state.ts). Its board files are built from base + values whenever they are read; a write is decoded into
  * values and stored only when the files rebuild from them byte for byte. A file's change map (one byte per 128-byte
@@ -503,82 +499,6 @@ export async function writeCacheFile(store: Store, phone: string, name: string, 
 }
 
 /**
- * Once per gate: a working copy stored as files (gate_files 'working', before the values tables) becomes values.
- * It must rebuild byte for byte from base + values; the files are deleted only then. Returns the gates converted.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `string[]`.
- */
-export async function migrateWorkingFiles(store: Store): Promise<string[]> {
-  const phones = (await all<{ phone: string }>(store, "SELECT DISTINCT phone FROM gate_files WHERE copy = 'working'")).map((row) => row.phone);
-  for (const phone of phones) {
-    const files = await loadFiles(store, phone, CACHE_FILES);
-    await transaction(store, async (tx) => {
-      if (hasAll(files.base) && hasAll(files.working)) {
-        const work = boardOf(files.working);
-        const state = decodeWorking(work);
-        const diff = fileDifferences(work, buildFiles(boardOf(files.base), state));
-        if (diff.length) throw new Error(`Gate ${phone}: its working copy doesn't rebuild from its values (${JSON.stringify(diff)}); kept as files`);
-        const savedAt = new Date(Math.max(...[...files.working.values()].map((file) => file.savedAt.getTime())));
-        await saveWorkingState(tx, phone, state, { baseOk: checkRoundTrip(boardOf(files.base)).ok, savedAt });
-      }
-      await run(tx, "DELETE FROM gate_files WHERE phone = $1 AND copy = 'working'", [phone]);
-    });
-  }
-  return phones;
-}
-
-/**
- * Values the app learned to store after a working copy was saved (setting rows, the extra bytes, the file sizes) are
- * added, decoded from the working copy's files (where such bytes still come from the base); the rest is kept.
- * Returns the gates that got values.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `string[]`.
- */
-export async function addMissingValues(store: Store): Promise<string[]> {
-  const done: string[] = [];
-  for (const { phone, complete } of await all<{ phone: string; complete: boolean }>(store,
-    'SELECT phone, extra IS NOT NULL AND sizes IS NOT NULL AS complete FROM gate_working ORDER BY phone')) {
-    const have = new Set((await all<{ key: string }>(store, 'SELECT key FROM gate_settings WHERE phone = $1', [phone])).map((row) => row.key));
-    if (complete && GATE_SETTING_FIELDS.every((field) => field.secret || have.has(field.key))) continue;
-    const copies = await loadCopies(store, phone);
-    if (!hasAll(copies.working)) continue;
-    const working = decodeWorking(boardOf(copies.working));
-    await transaction(store, async (tx) => {
-      const missing = decodeGateSettings(copies.working.get('names.bin')!.data).filter((setting) => !setting.secret && !have.has(setting.key));
-      await addSettingRows(tx, phone, Object.fromEntries(missing.map((setting) => [setting.key, setting.value])));
-      await run(tx, 'UPDATE gate_working SET extra = COALESCE(extra, $2), sizes = COALESCE(sizes, $3) WHERE phone = $1',
-        [phone, JSON.stringify(working.extra), JSON.stringify(working.sizes)]);
-    });
-    done.push(phone);
-  }
-  return done;
-}
-
-/**
- * Once per gate: a newer pull kept in the `pulled` copy (until 2026-11-13) is applied like a residents pull now
- * (applyPull), then the copy is deleted. Returns { phone, outcome }.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `{ phone: string; outcome: PullResult['outcome'] | 'removed' }[]`.
- */
-export async function migratePulledCopies(store: Store): Promise<{ phone: string; outcome: PullResult['outcome'] | 'removed' }[]> {
-  const out: { phone: string; outcome: PullResult['outcome'] | 'removed' }[] = [];
-  for (const { phone } of await all<{ phone: string }>(store, "SELECT DISTINCT phone FROM gate_files WHERE copy = 'pulled' ORDER BY phone")) {
-    const { pulled } = await loadFiles(store, phone, CACHE_FILES);
-    let outcome: PullResult['outcome'] | 'removed' = 'removed';
-    if (hasAll(pulled)) {
-      const at = new Date(Math.max(...[...pulled.values()].map((file) => file.savedAt.getTime())));
-      outcome = (await applyPull(store, phone, Object.fromEntries([...pulled].map(([name, file]) => [name, file.data])), at)).outcome;
-    }
-    await run(store, "DELETE FROM gate_files WHERE phone = $1 AND copy = 'pulled'", [phone]);
-    out.push({ phone, outcome });
-  }
-  return out;
-}
-
-/**
  * A working-copy file (.bin) or its change map (.map) for download, or null.
  *
  * @param store - Database store handle.
@@ -666,61 +586,4 @@ export async function acceptSentPull(store: Store, phone: string, pulled: Record
   Promise<(PullResult & { status: CacheStatus }) | null> {
   if ((await verifySend(store, phone, sent)).matches) { await replaceBase(store, phone, pulled); return null; }
   return applyPull(store, phone, pulled);
-}
-
-/** Pulled files kept in gate_files. Board files (names/phone/cards) and the transaction ring buffer. */
-const PULLED_FILES = [...CACHE_FILES, 'rcv_out.bin'];
-
-function findFile(dir: string, name: string): string | null {
-  const found = fs.existsSync(dir) && fs.readdirSync(dir).find((entry) => entry.toLowerCase() === name);
-  return found ? path.join(dir, found) : null;
-}
-
-/**
- * One-time move of the board files kept on disk before gate_files (<root>/<phone>/*.bin, cache/base/*.bin,
- * cache/*.bin and cache/*.map): each copy is stored with its file time, read back and compared, then the files are
- * deleted (camera pictures in <root>/<phone>/snapshots stay). Returns { phone: files moved }, or null when it already ran.
- *
- * @param store - Database store handle.
- * @param root - `string` value.
- * @returns Promise resolving to `Record<string, number> | null`.
- * @throws Error when validation or the underlying operation fails.
- */
-export async function importGateFiles(store: Store, root: string): Promise<Record<string, number> | null> {
-  if (await getMeta(store, 'gateFilesImported')) return null;
-  const moved: Record<string, number> = {};
-  const gates = fs.existsSync(root) ? fs.readdirSync(root).filter((entry) => /^\d+$/.test(entry)) : [];
-  for (const phone of gates) {
-    if (!await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phone])) continue;
-    const dir = path.join(root, phone);
-    const sources: [Copy, string, string][] = [];
-    for (const name of PULLED_FILES) {
-      const file = findFile(dir, name);
-      if (file) sources.push(['pulled', name, file]);
-    }
-    for (const name of CACHE_FILES) {
-      const baseFile = findFile(path.join(dir, 'cache', 'base'), name);
-      const workingFile = findFile(path.join(dir, 'cache'), name);
-      if (baseFile && workingFile) sources.push(['base', name, baseFile], ['working', name, workingFile]);
-    }
-    if (!sources.length) continue;
-    if (await one(store, 'SELECT 1 AS x FROM gate_files WHERE phone = $1', [phone])) {
-      throw new Error(`Gate ${phone} already has files in the database; not importing its files from ${dir}`);
-    }
-    await transaction(store, async (tx) => {
-      for (const [copy, name, file] of sources) await putFile(tx, phone, copy, name, fs.readFileSync(file), fs.statSync(file).mtime);
-    });
-    const back = await loadFiles(store, phone, PULLED_FILES);
-    for (const [copy, name, file] of sources) {
-      if (!back[copy].get(name)?.data.equals(fs.readFileSync(file))) throw new Error(`Gate ${phone}: ${copy} ${name} did not read back the same`);
-    }
-    for (const [, , file] of sources) fs.rmSync(file);
-    for (const name of CACHE_FILES) fs.rmSync(path.join(dir, 'cache', mapName(name)), { force: true });
-    for (const folder of [path.join(dir, 'cache', 'base'), path.join(dir, 'cache')]) {
-      if (fs.existsSync(folder) && !fs.readdirSync(folder).length) fs.rmdirSync(folder);
-    }
-    moved[phone] = sources.length;
-  }
-  await setMeta(store, 'gateFilesImported', new Date().toISOString());
-  return moved;
 }

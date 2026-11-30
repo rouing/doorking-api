@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
-import { all, getMeta, one, run, setMeta, transaction, type Store } from './db.ts';
+import { all, one, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { PASSWORD_MIN } from './shared.ts';
 
@@ -356,19 +356,6 @@ export async function userForReset(store: Store, identifier: unknown): Promise<U
 export async function alertRecipients(store: Store, phone: string): Promise<{ username: string; email: string }[]> {
   return all(store, `SELECT u.username, u.email FROM gate_access a JOIN users u ON u.username = a.username
     WHERE a.phone = $1 AND a.role = 'admin' AND u.email IS NOT NULL AND u.notify_alerts`, [phone]);
-}
-
-/**
- * Once (2026-11-13): emails saved before confirmation links existed become unconfirmed (pending).
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `number | null`.
- */
-export async function unconfirmOldEmails(store: Store): Promise<number | null> {
-  if (await getMeta(store, 'emailsUnconfirmed')) return null;
-  const changed = await run(store, 'UPDATE users SET pending_email = email, email = NULL WHERE email IS NOT NULL AND pending_email IS NULL');
-  await setMeta(store, 'emailsUnconfirmed', new Date().toISOString());
-  return changed;
 }
 
 /**

@@ -9,16 +9,16 @@
 --
 -- No rows are seeded: accounts (hashed passwords), gates (encrypted master codes, filled by a DKS pull) and the
 -- encryption key are created by the app and the CLI. Table and column meanings: docs/DB.md.
--- Changing the schema: add tables/columns here with IF NOT EXISTS; for a new column on an existing table put it in
--- the CREATE TABLE (new databases) and add an ALTER TABLE ... ADD COLUMN IF NOT EXISTS at the end (older ones).
+-- Canonical schema: every table, column, constraint, and index is declared inline with IF NOT EXISTS.
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, email TEXT UNIQUE,
   dark BOOLEAN NOT NULL, must_change BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, created_by TEXT NOT NULL,
   last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
   notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
-  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb);
+  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, reset_at TIMESTAMPTZ);
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email)) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true);
@@ -191,104 +191,3 @@ CREATE TABLE IF NOT EXISTS biometric_keys (id TEXT PRIMARY KEY, username TEXT NO
   public_key_spki TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS biometric_keys_username ON biometric_keys (username);
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_keys (public_key_spki);
-
--- Upgrades of databases made before these columns existed.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS webauthn_id TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_email TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_access BOOLEAN NOT NULL DEFAULT true;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_alerts BOOLEAN NOT NULL DEFAULT true;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb;
-ALTER TABLE gate_cards ADD COLUMN IF NOT EXISTS raw_code TEXT;
-ALTER TABLE gate_working ADD COLUMN IF NOT EXISTS area_codes JSONB NOT NULL DEFAULT '[]';
-ALTER TABLE gate_working ADD COLUMN IF NOT EXISTS middle_pointer TEXT NOT NULL DEFAULT 'ffffff';
-ALTER TABLE gate_working ADD COLUMN IF NOT EXISTS extra JSONB;
-ALTER TABLE gate_working ADD COLUMN IF NOT EXISTS sizes JSONB;
-ALTER TABLE gate_working ADD COLUMN IF NOT EXISTS conflicts JSONB NOT NULL DEFAULT '[]';
-ALTER TABLE gate_state ADD COLUMN IF NOT EXISTS rebuild_ok BOOLEAN;
-ALTER TABLE gate_state ADD COLUMN IF NOT EXISTS rebuild_problems JSONB;
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS strong_at TIMESTAMPTZ;
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client TEXT NOT NULL DEFAULT 'web';
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_grant JSONB;
-ALTER TABLE user_identities ADD COLUMN IF NOT EXISTS last_claims JSONB;
-ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scopes JSONB;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT true;
-DROP TABLE IF EXISTS gates, credentials, sign_ins;
-CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
-DROP INDEX IF EXISTS resident_portal_email;
-DO $$ BEGIN
-  ALTER TABLE gate_access DROP CONSTRAINT IF EXISTS gate_access_role_check;
-  ALTER TABLE gate_access ADD CONSTRAINT gate_access_role_check CHECK (role IN ('admin', 'editor', 'readonly', 'resident'));
-  ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
-  ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK (role IN ('admin', 'editor', 'readonly'));
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'schedules'::regclass AND contype = 'f' AND conname = 'schedules_phone_fkey') THEN
-    ALTER TABLE schedules ADD CONSTRAINT schedules_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'cameras'::regclass AND contype = 'f' AND conname = 'cameras_phone_fkey') THEN
-    ALTER TABLE cameras ADD CONSTRAINT cameras_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'sessions'::regclass AND contype = 'f' AND conname = 'sessions_gate_fkey') THEN
-    ALTER TABLE sessions ADD CONSTRAINT sessions_gate_fkey FOREIGN KEY (gate) REFERENCES managed_gates(phone) ON DELETE SET NULL;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_portal'::regclass AND contype = 'f' AND conname = 'resident_portal_phone_fkey') THEN
-    ALTER TABLE resident_portal ADD CONSTRAINT resident_portal_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_requests'::regclass AND contype = 'f' AND conname = 'resident_requests_phone_fkey') THEN
-    ALTER TABLE resident_requests ADD CONSTRAINT resident_requests_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'relay_timers'::regclass AND contype = 'f' AND conname = 'relay_timers_phone_fkey') THEN
-    ALTER TABLE relay_timers ADD CONSTRAINT relay_timers_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'webhooks'::regclass AND contype = 'f' AND conname = 'webhooks_phone_fkey') THEN
-    ALTER TABLE webhooks ADD CONSTRAINT webhooks_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'portal_events'::regclass AND contype = 'f' AND conname = 'portal_events_phone_fkey') THEN
-    ALTER TABLE portal_events ADD CONSTRAINT portal_events_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_code_rerolls'::regclass AND contype = 'f' AND conname = 'resident_code_rerolls_phone_fkey') THEN
-    ALTER TABLE resident_code_rerolls ADD CONSTRAINT resident_code_rerolls_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'suspicious_reports'::regclass AND contype = 'f' AND conname = 'suspicious_reports_phone_fkey') THEN
-    ALTER TABLE suspicious_reports ADD CONSTRAINT suspicious_reports_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'notes'::regclass AND contype = 'f' AND conname = 'notes_phone_fkey') THEN
-    ALTER TABLE notes ADD CONSTRAINT notes_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'history'::regclass AND contype = 'f' AND conname = 'history_phone_fkey') THEN
-    ALTER TABLE history ADD CONSTRAINT history_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'snapshots'::regclass AND contype = 'f' AND conname = 'snapshots_phone_fkey') THEN
-    ALTER TABLE snapshots ADD CONSTRAINT snapshots_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'prefs'::regclass AND contype = 'f' AND conname = 'prefs_phone_fkey') THEN
-    ALTER TABLE prefs ADD CONSTRAINT prefs_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tx_history'::regclass AND contype = 'f' AND conname = 'tx_history_phone_fkey') THEN
-    ALTER TABLE tx_history ADD CONSTRAINT tx_history_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tx_pulls'::regclass AND contype = 'f' AND conname = 'tx_pulls_phone_fkey') THEN
-    ALTER TABLE tx_pulls ADD CONSTRAINT tx_pulls_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_files'::regclass AND contype = 'f' AND conname = 'gate_files_phone_fkey') THEN
-    ALTER TABLE gate_files ADD CONSTRAINT gate_files_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_residents'::regclass AND contype = 'f' AND conname = 'gate_residents_phone_fkey') THEN
-    ALTER TABLE gate_residents ADD CONSTRAINT gate_residents_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_cards'::regclass AND contype = 'f' AND conname = 'gate_cards_phone_fkey') THEN
-    ALTER TABLE gate_cards ADD CONSTRAINT gate_cards_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_settings'::regclass AND contype = 'f' AND conname = 'gate_settings_phone_fkey') THEN
-    ALTER TABLE gate_settings ADD CONSTRAINT gate_settings_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_state'::regclass AND contype = 'f' AND conname = 'gate_state_phone_fkey') THEN
-    ALTER TABLE gate_state ADD CONSTRAINT gate_state_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_working'::regclass AND contype = 'f' AND conname = 'gate_working_phone_fkey') THEN
-    ALTER TABLE gate_working ADD CONSTRAINT gate_working_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'gate_pull_archive'::regclass AND contype = 'f' AND conname = 'gate_pull_archive_phone_fkey') THEN
-    ALTER TABLE gate_pull_archive ADD CONSTRAINT gate_pull_archive_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
-  END IF;
-END $$;
