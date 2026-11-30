@@ -96,7 +96,7 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
     // hardware rows and drop them across `next` cursor boundaries.
     const oldestHwTs = tx.next != null && hwRows.length ? hwRows[hwRows.length - 1].ts : -Infinity;
     const inPagePortal = synthetic.filter((ev) => ev.ts >= oldestHwTs);
-    const rows = [...hwRows, ...inPagePortal].sort((a, b) => b.ts - a.ts);
+    const rows = dk.hidePortalHoldNoise([...hwRows, ...inPagePortal].sort((a, b) => b.ts - a.ts));
     const updated = data.transactions?.updated || (inPagePortal[0] ? new Date(inPagePortal[0].ts).toISOString() : new Date().toISOString());
     return { transactions: { updated, rows, next: tx.next }, apbEnabled };
   };

@@ -9,7 +9,7 @@ import { minuteKey, listSnapshots } from './camera-log.ts';
 import { loadWorkingState, type WorkingState } from './gate-state.ts';
 import { readTransactionPage } from './tx-history.ts';
 import type { Store } from './db.ts';
-import type { AccessAuditReply, DormantEntry, EntryCodeUsage, SnapshotMinute, UnknownCardActivity } from './types.ts';
+import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, SnapshotMinute, UnknownCardActivity } from './types.ts';
 
 const DAY_MS = 86400000;
 
@@ -18,14 +18,22 @@ type CardState = WorkingState['cards'][number];
 
 interface WorkingIndex {
   residents: ResidentState[];
+  cards: CardState[];
   residentByCode: Map<string, ResidentState>;
   cardsByCode: Map<string, string[]>;
   ownerByCard: Map<string, string>;
   ownerByEntry: Map<string, string>;
 }
 
+interface ActivityRecord {
+  lastSeen: number;
+  totalEvents: number;
+}
+
 interface CollectedStats {
-  residentLastSeen: Map<string, { lastSeen: number; totalEvents: number }>;
+  residentLastSeen: Map<string, ActivityRecord>;
+  cardLastSeen: Map<string, ActivityRecord>;
+  codeLastSeen: Map<string, ActivityRecord>;
   unknownCards: Map<string, { uses: number; admits: number; denies: number; lastSeen: number; lastMinute: string }>;
   entryStats: Map<string, { uses: number; days: Set<string>; offHours: number; lastSeen: number }>;
   byHour: number[];
@@ -52,7 +60,7 @@ function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): Worki
   for (const res of residents) {
     if (res.entryCode) ownerByEntry.set(res.entryCode, res.directoryCode);
   }
-  return { residents, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
+  return { residents, cards, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
 }
 
 type DecodedEvent = ReturnType<typeof decodeRcvEvent>;
@@ -101,9 +109,19 @@ function recordEntryCodeEvent(stats: CollectedStats, event: DecodedEvent, dateKe
   stats.entryStats.set(event.number, cur);
 }
 
+function recordLastSeen(map: Map<string, ActivityRecord>, key: string, ts: number): void {
+  const prev = map.get(key);
+  map.set(key, {
+    lastSeen: prev ? Math.max(prev.lastSeen, ts) : ts,
+    totalEvents: (prev?.totalEvents || 0) + 1,
+  });
+}
+
 function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cutoff: number, trafficCutoff: number): CollectedStats {
   const stats: CollectedStats = {
     residentLastSeen: new Map(),
+    cardLastSeen: new Map(),
+    codeLastSeen: new Map(),
     unknownCards: new Map(),
     entryStats: new Map(),
     byHour: Array.from({ length: 24 }, () => 0),
@@ -123,13 +141,9 @@ function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cuto
     const event = decodeRcvEvent(rec);
 
     const dirCode = resolveRecordDirCode(event, index);
-    if (dirCode) {
-      const prev = stats.residentLastSeen.get(dirCode);
-      stats.residentLastSeen.set(dirCode, {
-        lastSeen: prev ? Math.max(prev.lastSeen, ts) : ts,
-        totalEvents: (prev?.totalEvents || 0) + 1,
-      });
-    }
+    if (dirCode) recordLastSeen(stats.residentLastSeen, dirCode, ts);
+    if (event.number && event.lookup === 'card') recordLastSeen(stats.cardLastSeen, event.number, ts);
+    if (event.number && event.lookup === 'entryCode') recordLastSeen(stats.codeLastSeen, event.number, ts);
     if (ts < cutoff) continue;
 
     recordTrafficEvent(stats, event, hour24, dateKey, ts >= trafficCutoff);
@@ -153,6 +167,49 @@ function findDormantEntries(index: WorkingIndex, stats: CollectedStats, cutoff: 
       type: res.type,
       entryCode: res.entryCode,
       cards: resCards,
+      lastSeen: activity ? new Date(activity.lastSeen).toISOString() : null,
+      totalEvents: activity?.totalEvents || 0,
+    });
+  }
+  return dormant.sort((a, b) =>
+    (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) - (b.lastSeen ? new Date(b.lastSeen).getTime() : 0)
+    || a.directoryCode.localeCompare(b.directoryCode));
+}
+
+function findDormantCards(index: WorkingIndex, stats: CollectedStats, cutoff: number): DormantCardEntry[] {
+  const dormant: DormantCardEntry[] = [];
+  for (const card of index.cards) {
+    if (!card.directoryCode) continue;
+    const owner = index.residentByCode.get(card.directoryCode);
+    if (!owner || !owner.name.trim()) continue;
+    const activity = stats.cardLastSeen.get(card.cardNumber);
+    if (activity && activity.lastSeen >= cutoff) continue;
+    dormant.push({
+      cardNumber: card.cardNumber,
+      directoryCode: owner.directoryCode,
+      name: owner.name,
+      type: owner.type,
+      lastSeen: activity ? new Date(activity.lastSeen).toISOString() : null,
+      totalEvents: activity?.totalEvents || 0,
+    });
+  }
+  return dormant.sort((a, b) =>
+    (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) - (b.lastSeen ? new Date(b.lastSeen).getTime() : 0)
+    || a.directoryCode.localeCompare(b.directoryCode)
+    || a.cardNumber.localeCompare(b.cardNumber));
+}
+
+function findDormantCodes(index: WorkingIndex, stats: CollectedStats, cutoff: number): DormantCodeEntry[] {
+  const dormant: DormantCodeEntry[] = [];
+  for (const res of index.residents) {
+    if (!res.name.trim() || !res.entryCode.trim()) continue;
+    const activity = stats.codeLastSeen.get(res.entryCode);
+    if (activity && activity.lastSeen >= cutoff) continue;
+    dormant.push({
+      entryCode: res.entryCode,
+      directoryCode: res.directoryCode,
+      name: res.name,
+      type: res.type,
       lastSeen: activity ? new Date(activity.lastSeen).toISOString() : null,
       totalEvents: activity?.totalEvents || 0,
     });
@@ -217,6 +274,8 @@ export async function buildAccessAudit(
   return {
     days,
     dormant: findDormantEntries(index, stats, cutoff),
+    dormantCards: findDormantCards(index, stats, cutoff),
+    dormantCodes: findDormantCodes(index, stats, cutoff),
     unknownCards: summarizeUnknownCards(stats, snapshots),
     entryCodes: summarizeEntryCodes(index, stats),
     traffic: {

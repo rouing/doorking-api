@@ -3657,3 +3657,205 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual(portalAfterRevoke?.username, null);
   assert.deepStrictEqual(await dk.ownedPortalUnitsAllGates(store, 'resident1'), []);
 }));
+
+test('hidePortalHoldNoise hides paired Hold Begin/Hold End within 90s of Portal Open and preserves unrelated rows', withServer(async ({ store, call }) => {
+  const mkRow = (over) => ({
+    ts: 0, minute: '20261124-1200', date: '2026-11-24', time: '12:00 PM',
+    eventType: 'Cards', number: null, lookup: null, name: '', access: 'Admit',
+    relay: 'Entry', apb: '', directoryCode: '', camera: true, raw: '',
+    ...over,
+  });
+  const baseTs = 90_000 * 1000; // exact 90s bucket boundary
+
+  const rows = [
+    // Paired Hold End + Portal Open + Hold Begin crossing 90s bucket boundary -> both holds hidden
+    mkRow({ ts: baseTs + 4_000, minute: '20261124-1200', eventType: 'Hold End', access: 'Rels', relay: 'Entry' }),
+    mkRow({ ts: baseTs, minute: '20261124-1200', eventType: 'Portal Open', source: 'portal', relay: 'entry' }),
+    mkRow({ ts: baseTs - 1_000, minute: '20261124-1159', eventType: 'Hold Begin', access: 'Hold', relay: 'Entry' }),
+    // Incompatible relay -> preserved
+    mkRow({ ts: baseTs + 2_000, minute: '20261124-1200', eventType: 'Hold End', access: 'Rels', relay: 'Exit' }),
+    mkRow({ ts: baseTs - 2_000, minute: '20261124-1200', eventType: 'Hold Begin', access: 'Hold', relay: 'Exit' }),
+    // Outside 90s window -> preserved
+    mkRow({ ts: baseTs - 200_000, minute: '20261124-1156', eventType: 'Hold End', access: 'Rels', relay: 'Entry' }),
+    mkRow({ ts: baseTs - 204_000, minute: '20261124-1156', eventType: 'Hold Begin', access: 'Hold', relay: 'Entry' }),
+    // Unpaired Hold Begin with its own Portal Open (no matching Hold End) -> Hold Begin preserved
+    mkRow({ ts: baseTs - 500_000, minute: '20261124-1151', eventType: 'Portal Open', source: 'portal', relay: 'Main' }),
+    mkRow({ ts: baseTs - 502_000, minute: '20261124-1151', eventType: 'Hold Begin', access: 'Hold', relay: 'Main' }),
+    // ts <= 0 falls back to matching minute and empty relay matches any relay -> both hidden
+    mkRow({ ts: 0, minute: '20261124-1100', eventType: 'Hold End', access: 'Rels', relay: '' }),
+    mkRow({ ts: 0, minute: '20261124-1100', eventType: 'Portal Open', source: 'portal', relay: 'Side' }),
+    mkRow({ ts: 0, minute: '20261124-1100', eventType: 'Hold Begin', access: 'Hold', relay: 'side' }),
+  ];
+
+  const filtered = dk.hidePortalHoldNoise(rows);
+  assert.strictEqual(filtered.length, 8, 'hides exactly the 2 matched Hold Begin/End pairs (4 rows)');
+  assert.strictEqual(filtered.filter((r) => r.eventType === 'Portal Open').length, 3);
+  assert.strictEqual(filtered.filter((r) => r.relay === 'Exit').length, 2, 'unrelated relay holds kept');
+  assert.strictEqual(filtered.filter((r) => r.ts === baseTs - 200_000 || r.ts === baseTs - 204_000).length, 2, 'outside-90s holds kept');
+  assert.strictEqual(filtered.filter((r) => r.ts === baseTs - 502_000).length, 1, 'unpaired Hold Begin kept');
+
+  // Integration via GET /api/gates/:phone/data: paired Hold Begin/End around Portal Open are omitted, unrelated holds stay.
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+  const bcd = (n) => parseInt(String(n), 16);
+  const now = new Date();
+  now.setSeconds(0, 0);
+  const earlier = new Date(now.getTime() - 10 * 60_000);
+  const makeHoldRec = (dt, type) => {
+    const h = dt.getHours() % 12 || 12;
+    return Buffer.from([
+      bcd(dt.getMonth() + 1), bcd(dt.getDate()),
+      bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | 0x40, bcd(dt.getMinutes()),
+      type, 0, 0, 0x12, 0xff, 0xff,
+    ]);
+  };
+  await dk.mergeTransactions(store, GATE_A.phoneNumber, Buffer.concat([
+    makeHoldRec(now, 0x0b), makeHoldRec(now, 0x0c),
+    makeHoldRec(earlier, 0x0b), makeHoldRec(earlier, 0x0c),
+  ]), now);
+  await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 0, result: 'done', ts: now,
+  });
+
+  const dataRes = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data`, { cookie: adminCookie });
+  assert.strictEqual(dataRes.status, 200);
+  const types = dataRes.body.transactions.rows.map((r) => r.eventType);
+  assert.strictEqual(types.filter((t) => t === 'Portal Open').length, 1);
+  assert.strictEqual(types.filter((t) => t === 'Hold Begin').length, 1, 'only the earlier unrelated Hold Begin remains');
+  assert.strictEqual(types.filter((t) => t === 'Hold End').length, 1, 'only the earlier unrelated Hold End remains');
+}));
+
+test('resident portal visibility toggle + autoSendVisibility preference persistence and auto-send', withServer(async ({ store, call, dks }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  // Enable portal with autoSendVisibility: false and schedule a daily Send.
+  const prefs1 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { residentPortal: { enabled: true, buzzEnabled: true, autoSendVisibility: false } },
+  });
+  assert.strictEqual(prefs1.status, 200);
+  assert.strictEqual(prefs1.body.residentPortal.autoSendVisibility, false);
+  await dk.saveSchedule(store, GATE_A.phoneNumber, 'admin', { days: [0, 1, 2, 3, 4, 5, 6], time: '03:00', actions: ['send'], enabled: true });
+
+  // Bind unit 101 to a resident account.
+  const editRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
+    cookie: adminCookie,
+    body: { email: 'vis@unit.test', portalEnabled: true },
+  });
+  assert.strictEqual(editRes.status, 200);
+  const resUser = editRes.body.portal.inviteUsername;
+  await dk.acceptInvite(store, resUser, PW);
+  const resCookie = await signIn(call, 'vis@unit.test', PW);
+
+  // Invalid body returns 400.
+  const badRes = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
+    cookie: resCookie, body: { hidden: 'yes' },
+  });
+  assert.strictEqual(badRes.status, 400);
+
+  // Resident hides their directory listing -> working copy updated, syncedToGate: false.
+  const hideRes = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
+    cookie: resCookie, body: { hidden: true },
+  });
+  assert.strictEqual(hideRes.status, 200);
+  assert.strictEqual(hideRes.body.ok, true);
+  assert.strictEqual(hideRes.body.hidden, true);
+  assert.strictEqual(hideRes.body.syncedToGate, false);
+  assert.ok(hideRes.body.nextScheduledSend);
+  const afterHide = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
+  assert.strictEqual(afterHide.body.hidden, true);
+
+  // Resident shows their directory listing again -> preserveHidden keeps hidden: false.
+  const showRes = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
+    cookie: resCookie, body: { hidden: false },
+  });
+  assert.strictEqual(showRes.status, 200);
+  assert.strictEqual(showRes.body.hidden, false);
+  assert.strictEqual(showRes.body.syncedToGate, false);
+  const afterShow = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
+  assert.strictEqual(afterShow.body.hidden, false);
+
+  // Admin enables autoSendVisibility -> persists in prefs and /me, and triggers background send on toggle.
+  const prefs2 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { residentPortal: { autoSendVisibility: true } },
+  });
+  assert.strictEqual(prefs2.status, 200);
+  assert.strictEqual(prefs2.body.residentPortal.autoSendVisibility, true);
+  const meAfter = await call('GET', `/api/portal/gates/${GATE_A.phoneNumber}/me`, { cookie: resCookie });
+  assert.strictEqual(meAfter.body.portal.autoSendVisibility, true);
+
+  dks.hold(150);
+  const autoRes = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
+    cookie: resCookie, body: { hidden: true },
+  });
+  assert.strictEqual(autoRes.status, 200);
+  assert.strictEqual(autoRes.body.ok, true);
+  assert.strictEqual(autoRes.body.hidden, true);
+  assert.strictEqual(autoRes.body.syncedToGate, 'sending');
+  const jobRes = await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { cookie: adminCookie });
+  assert.strictEqual(jobRes.body.what, 'send');
+  // Wait for background send job to settle before server teardown.
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const j = await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { cookie: adminCookie });
+    if (j.body.state !== 'running') break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}));
+
+test('buildAccessAudit reports dormantCards and dormantCodes even when owner is active on another credential', withStore(async (store) => {
+  // Add second card 00505 to 101 (already has card 00504 + entryCode 1234) and card 00600 to 102 (has entryCode 5678).
+  let files = syntheticGate();
+  files = dk.tidyBoard(dk.applyResidentEdit(files, { directoryCode: '101', cards: ['00504', '00505'] }));
+  files = dk.tidyBoard(dk.applyResidentEdit(files, { directoryCode: '102', cards: ['00600'] }));
+  await pullInto(store, files);
+  await dk.ensureCache(store, PHONE);
+
+  const bcd = (n) => parseInt(String(n), 16);
+  const now = new Date();
+  const makeCardRec = (dt, cardNum) => {
+    const h = dt.getHours() % 12 || 12;
+    const b = Buffer.from([bcd(dt.getMonth() + 1), bcd(dt.getDate()), bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | 0x40, bcd(dt.getMinutes()), 2, 0, 0, 0, 0xff, 0xff]);
+    b.writeUInt16BE(cardNum, 5);
+    return b;
+  };
+  const makeEntryRec = (dt, codeStr) => {
+    const h = dt.getHours() % 12 || 12;
+    return Buffer.from([
+      bcd(dt.getMonth() + 1), bcd(dt.getDate()),
+      bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | 0x40, bcd(dt.getMinutes()),
+      1, bcd(codeStr.slice(0, 2)), bcd(codeStr.slice(2, 4)), 0, 0xff, 0xff,
+    ]);
+  };
+
+  // Old event (>90d ago) on card 00505 so it has a non-null lastSeen and totalEvents = 1.
+  const oldDate = new Date(now.getTime() - 120 * 86_400_000);
+  await dk.mergeTransactions(store, PHONE, makeCardRec(oldDate, 505), oldDate);
+  // Recent activity: 101 uses card 00504 (NOT entryCode 1234 or card 00505); 102 uses entryCode 5678 (NOT card 00600).
+  await dk.mergeTransactions(store, PHONE, Buffer.concat([makeCardRec(now, 504), makeEntryRec(now, '5678')]), now);
+
+  const audit = await dk.buildAccessAudit(store, PHONE, { days: 90, now: now.getTime() + 60_000 });
+  assert.deepStrictEqual(audit.dormant, [], 'both 101 and 102 are active at resident level');
+
+  assert.deepStrictEqual(
+    audit.dormantCards.map((c) => [c.cardNumber, c.directoryCode, c.totalEvents, c.lastSeen !== null]),
+    [
+      ['00600', '102', 0, false],
+      ['00505', '101', 1, true],
+    ],
+    'dormantCards includes unused cards of active residents, null lastSeen sorted before older lastSeen',
+  );
+  assert.deepStrictEqual(
+    audit.dormantCodes.map((c) => [c.entryCode, c.directoryCode, c.totalEvents, c.lastSeen]),
+    [['1234', '101', 0, null]],
+    'dormantCodes includes 101 entryCode even though 101 used card 00504, and excludes active 5678',
+  );
+}));

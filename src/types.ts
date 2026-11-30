@@ -37,6 +37,7 @@ export interface ResidentPortalPrefs {
   pulseSeconds: number;
   maxRerollsPerDay: number;
   autoSendReroll: boolean;
+  autoSendVisibility: boolean;
   showSnapshots: boolean;
   allowRequests: boolean;
   requirePasskeyForBuzz: boolean;
@@ -389,6 +390,26 @@ export interface DormantEntry {
   totalEvents: number;
 }
 
+/** Assigned card/remote with no use in the audit window (even when its owner used another credential). */
+export interface DormantCardEntry {
+  cardNumber: string;
+  directoryCode: string;
+  name: string;
+  type: string;
+  lastSeen: string | null;
+  totalEvents: number;
+}
+
+/** Assigned entry code with no use in the audit window (even when its owner used a card or directory call). */
+export interface DormantCodeEntry {
+  entryCode: string;
+  directoryCode: string;
+  name: string;
+  type: string;
+  lastSeen: string | null;
+  totalEvents: number;
+}
+
 /** Unassigned card observed in `tx_history`. */
 export interface UnknownCardActivity {
   cardNumber: string;
@@ -417,6 +438,8 @@ export interface EntryCodeUsage {
 export interface AccessAuditReply {
   days: number;
   dormant: DormantEntry[];
+  dormantCards: DormantCardEntry[];
+  dormantCodes: DormantCodeEntry[];
   unknownCards: UnknownCardActivity[];
   entryCodes: EntryCodeUsage[];
   traffic: {

@@ -6782,6 +6782,105 @@
         }
       }
     },
+    "/api/portal/gates/{phone}/visibility": {
+      "post": {
+        "tags": [
+          "Resident Portal"
+        ],
+        "summary": "Toggle resident unit visibility in the gate entry-panel directory",
+        "x-auth": "session",
+        "x-role": "resident",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "hidden"
+                ],
+                "properties": {
+                  "hidden": {
+                    "type": "boolean"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "hidden",
+                    "syncedToGate",
+                    "nextScheduledSend"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "type": "boolean"
+                    },
+                    "syncedToGate": {
+                      "oneOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "sending"
+                          ]
+                        }
+                      ]
+                    },
+                    "nextScheduledSend": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/portal/gates/{phone}/activity": {
       "get": {
         "tags": [
@@ -8365,6 +8464,47 @@
                 "type": "string"
               }
             }
+          },
+          "residentPortal": {
+            "$ref": "#/components/schemas/ResidentPortalPrefs"
+          }
+        }
+      },
+      "ResidentPortalPrefs": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "buzzEnabled": {
+            "type": "boolean"
+          },
+          "buzzRelays": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "pulseSeconds": {
+            "type": "integer"
+          },
+          "maxRerollsPerDay": {
+            "type": "integer"
+          },
+          "autoSendReroll": {
+            "type": "boolean"
+          },
+          "autoSendVisibility": {
+            "type": "boolean"
+          },
+          "showSnapshots": {
+            "type": "boolean"
+          },
+          "allowRequests": {
+            "type": "boolean"
+          },
+          "requirePasskeyForBuzz": {
+            "type": "boolean"
           }
         }
       },
@@ -9529,6 +9669,9 @@
                 "type": "integer"
               },
               "autoSendReroll": {
+                "type": "boolean"
+              },
+              "autoSendVisibility": {
                 "type": "boolean"
               },
               "showSnapshots": {

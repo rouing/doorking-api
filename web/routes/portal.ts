@@ -388,6 +388,41 @@ export function portalRoutes(modules: Modules): Route[] {
       return [200, { entryCode: nextCode, syncedToGate: syncing ? 'sending' : false, nextScheduledSend: nextSend, remainingToday }];
     })),
 
+    // Toggle resident unit's own visibility in the gate entry-panel directory (hidden: true/false).
+    webOnly(route('POST', `${P}/visibility`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
+      if (typeof body.hidden !== 'boolean') return [400, { error: 'hidden must be a boolean' }];
+      const hidden = body.hidden;
+      const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const opts = await editOpts(gate);
+      const actionWord = hidden ? 'hid' : 'showed';
+      const editReply = await withHistory(
+        session,
+        gate,
+        { summary: `Resident ${session.user} (unit ${unit.directoryCode}) ${actionWord} directory listing` },
+        (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, { hidden }, opts, ctx),
+      );
+      if (editReply[0] >= 300) return editReply;
+      const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+      let syncing = false;
+      if (portal.autoSendVisibility && !busy(gate)) {
+        try {
+          const prepared = await prepareGateSend(gate);
+          if (!busy(gate)) {
+            void startSend(gate, prepared, {});
+            syncing = true;
+          }
+        } catch (err) {
+          logger('gate').warn`Gate ${gate.phoneNumber}: auto-send after visibility change skipped: ${(err as Error).message}`;
+        }
+      }
+      if (!syncing) {
+        const stateLabel = hidden ? 'hidden from' : 'shown in';
+        await gateAlert(gate.phoneNumber, `Resident updated directory visibility (Unit ${unit.directoryCode})`,
+          `${unit.name || session.user} (directory code ${unit.directoryCode}) set their unit to ${stateLabel} the entry-panel directory in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`);
+      }
+      return [200, { ok: true, hidden: Boolean(body.hidden), syncedToGate: syncing ? 'sending' : false, nextScheduledSend: nextSend }];
+    })),
+
     // Resident's own transaction history (merged with Portal Open events + saved snapshot filenames when enabled).
     webOnly(route('GET', `${P}/activity`, 'gate-resident', async ({ session, gate, req }) => {
       if (session.mcpGrant && !session.mcpGrant.allowActivity) {
