@@ -121,9 +121,22 @@ export function residentsRoutes(modules: Modules): Route[] {
           grantAccessDigit = '9';
         }
       }
-      const residentName = String(body.residentName ?? body.name ?? '').trim().slice(0, 30);
-      const directoryCode = String(body.directoryCode ?? '').trim().slice(0, 8);
-      const entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, 4);
+      const rawCode = String(body.directoryCode ?? body.code ?? '').trim().slice(0, 8);
+      let residentName = String(body.residentName ?? body.name ?? '').trim().slice(0, 30);
+      let directoryCode = rawCode;
+      let entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, 4);
+      if (rawCode && (!residentName || body.entryCode === undefined)) {
+        try {
+          const [, list] = await editorResidents(gate);
+          const wanted = dk.noteKey(rawCode);
+          const match = list.rows?.find((r) => dk.noteKey(r.directoryCode) === wanted);
+          if (match) {
+            directoryCode = match.directoryCode;
+            if (!residentName) residentName = String(match.name ?? '').trim().slice(0, 30);
+            if (body.entryCode === undefined) entryCode = String(match.entryCode ?? '').replace(/\D/g, '').slice(0, 4);
+          }
+        } catch { /* fall through with provided fields */ }
+      }
       return sendInstructionsPdf(reply, { residentName, directoryCode, entryCode, adminPhone, grantAccessDigit });
     }),
 

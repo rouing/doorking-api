@@ -2887,6 +2887,21 @@ test('safe entry code generator, welcome message, and filled ResidentInstruction
   assert.strictEqual(buf.subarray(0, 5).toString('ascii'), '%PDF-');
   assert.ok(buf.length > 20000);
   assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).adminPhone, '2145550199');
+
+  // Sending only directoryCode resolves residentName & entryCode server-side from the working copy.
+  const firstRow = resList.body.rows.find((r: { name?: string; directoryCode?: string }) => r.name && r.directoryCode);
+  assert.ok(firstRow, 'expected at least one resident row in working copy');
+  const codeOnlyRes = await fetch(`http://127.0.0.1:${app.port()}/api/gates/${GATE_A.phoneNumber}/residents/instructions.pdf`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ directoryCode: firstRow.directoryCode }),
+  });
+  assert.strictEqual(codeOnlyRes.status, 200);
+  assert.strictEqual(codeOnlyRes.headers.get('content-type'), 'application/pdf');
+  const safeName = String(firstRow.name).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  assert.match(codeOnlyRes.headers.get('content-disposition') || '', new RegExp(`ResidentInstructions-${firstRow.directoryCode}-${safeName}\\.pdf`));
+  const codeOnlyBuf = Buffer.from(await codeOnlyRes.arrayBuffer());
+  assert.strictEqual(codeOnlyBuf.subarray(0, 5).toString('ascii'), '%PDF-');
 }));
 
 test('resident portal lifecycle: email binding across gates, turnover wipe (passkeys/sessions/password), and SSO block', withStore(async (store) => {
