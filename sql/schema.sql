@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TE
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS prefs (phone TEXT PRIMARY KEY, data JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS history (seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE,
-  phone TEXT NOT NULL, data JSONB NOT NULL);
+  phone TEXT NOT NULL CONSTRAINT history_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  data JSONB NOT NULL);
 CREATE INDEX IF NOT EXISTS history_phone ON history (phone, seq);
 CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT schedules_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -33,11 +34,15 @@ CREATE INDEX IF NOT EXISTS schedules_phone ON schedules (phone);
 CREATE TABLE IF NOT EXISTS cameras (
   phone TEXT PRIMARY KEY CONSTRAINT cameras_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL, password TEXT NOT NULL, saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL);
-CREATE TABLE IF NOT EXISTS snapshots (phone TEXT NOT NULL, minute TEXT NOT NULL, status TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS snapshots (
+  phone TEXT NOT NULL CONSTRAINT snapshots_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  minute TEXT NOT NULL, status TEXT NOT NULL,
   files JSONB NOT NULL, error TEXT, attempts INTEGER NOT NULL, at TIMESTAMPTZ NOT NULL, shifts JSONB,
   video_attempts INTEGER NOT NULL DEFAULT 0, short JSONB, PRIMARY KEY (phone, minute));
 CREATE INDEX IF NOT EXISTS snapshots_phone_active ON snapshots (phone) WHERE status <> 'removed';
-CREATE TABLE IF NOT EXISTS notes (phone TEXT NOT NULL, code TEXT NOT NULL, note TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS notes (
+  phone TEXT NOT NULL CONSTRAINT notes_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  code TEXT NOT NULL, note TEXT NOT NULL,
   saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, code));
 CREATE TABLE IF NOT EXISTS tx_history (phone TEXT NOT NULL, seq INTEGER NOT NULL, raw TEXT NOT NULL,
   year INTEGER NOT NULL, added_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, seq));
@@ -94,12 +99,16 @@ CREATE TABLE IF NOT EXISTS resident_portal (
   enabled BOOLEAN NOT NULL DEFAULT FALSE, username TEXT REFERENCES users ON DELETE SET NULL, updated_by TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, code));
 CREATE INDEX IF NOT EXISTS resident_portal_username ON resident_portal (username);
-CREATE TABLE IF NOT EXISTS portal_events (id BIGSERIAL PRIMARY KEY, phone TEXT NOT NULL, directory_code TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS portal_events (id BIGSERIAL PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT portal_events_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  directory_code TEXT NOT NULL,
   username TEXT NOT NULL, relay INTEGER NOT NULL, event_type TEXT NOT NULL DEFAULT 'Portal Open',
   access TEXT NOT NULL DEFAULT 'Admit', ts TIMESTAMPTZ NOT NULL, result TEXT NOT NULL, error TEXT);
 CREATE INDEX IF NOT EXISTS portal_events_phone_ts ON portal_events (phone, ts DESC);
 CREATE INDEX IF NOT EXISTS portal_events_unit_ts ON portal_events (phone, directory_code, ts DESC);
-CREATE TABLE IF NOT EXISTS resident_code_rerolls (id BIGSERIAL PRIMARY KEY, phone TEXT NOT NULL, directory_code TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS resident_code_rerolls (id BIGSERIAL PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT resident_code_rerolls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  directory_code TEXT NOT NULL,
   username TEXT NOT NULL, old_code TEXT NOT NULL, new_code TEXT NOT NULL, synced_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS resident_code_rerolls_unit ON resident_code_rerolls (phone, directory_code, created_at DESC);
 CREATE TABLE IF NOT EXISTS resident_requests (id BIGSERIAL PRIMARY KEY,
@@ -110,7 +119,9 @@ CREATE TABLE IF NOT EXISTS resident_requests (id BIGSERIAL PRIMARY KEY,
   reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT);
 CREATE INDEX IF NOT EXISTS resident_requests_phone ON resident_requests (phone, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS resident_requests_username ON resident_requests (username);
-CREATE TABLE IF NOT EXISTS suspicious_reports (id BIGSERIAL PRIMARY KEY, phone TEXT NOT NULL, directory_code TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS suspicious_reports (id BIGSERIAL PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT suspicious_reports_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  directory_code TEXT NOT NULL,
   username TEXT NOT NULL, tx_source TEXT NOT NULL, tx_key TEXT NOT NULL, tx_ts TIMESTAMPTZ NOT NULL,
   tx_summary TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
   created_at TIMESTAMPTZ NOT NULL, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT,
@@ -210,5 +221,23 @@ DO $$ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'webhooks'::regclass AND contype = 'f' AND conname = 'webhooks_phone_fkey') THEN
     ALTER TABLE webhooks ADD CONSTRAINT webhooks_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'portal_events'::regclass AND contype = 'f' AND conname = 'portal_events_phone_fkey') THEN
+    ALTER TABLE portal_events ADD CONSTRAINT portal_events_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_code_rerolls'::regclass AND contype = 'f' AND conname = 'resident_code_rerolls_phone_fkey') THEN
+    ALTER TABLE resident_code_rerolls ADD CONSTRAINT resident_code_rerolls_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'suspicious_reports'::regclass AND contype = 'f' AND conname = 'suspicious_reports_phone_fkey') THEN
+    ALTER TABLE suspicious_reports ADD CONSTRAINT suspicious_reports_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'notes'::regclass AND contype = 'f' AND conname = 'notes_phone_fkey') THEN
+    ALTER TABLE notes ADD CONSTRAINT notes_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'history'::regclass AND contype = 'f' AND conname = 'history_phone_fkey') THEN
+    ALTER TABLE history ADD CONSTRAINT history_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'snapshots'::regclass AND contype = 'f' AND conname = 'snapshots_phone_fkey') THEN
+    ALTER TABLE snapshots ADD CONSTRAINT snapshots_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
   END IF;
 END $$;

@@ -759,6 +759,9 @@ test('deleteGateData removes every row about one gate, all access to it, and not
 }));
 
 test('history lists newest first, hides patches and marks reverted events', withStore(async (store) => {
+  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
+  await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550199' }, 'user1');
   const a = await dk.addEvent(store, '555-0100', { user: 'user1', action: 'change', summary: 'first', files: { 'names.bin': { runs: [] } } });
   await dk.addEvent(store, '5550100', { user: 'user2', action: 'pull', summary: 'Pulled residents', result: 'done' });
   await dk.addEvent(store, '5550100', { user: 'user2', action: 'revert', revertOf: a.id, summary: 'Reverted: first', files: { 'names.bin': { runs: [] } } });
@@ -774,6 +777,9 @@ test('history lists newest first, hides patches and marks reverted events', with
 }));
 
 test('entryHistory: one directory code\'s changes, newest first, with who and when, and reverts marked', withStore(async (store) => {
+  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
+  await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550199' }, 'user1');
   const det = (key, fields, change = 'changed') => ({ key, label: `Resident ${key}`, change, fields });
   const a = await dk.addEvent(store, '5550100', { user: 'ann', action: 'change', summary: 'Edited directory code 101',
     details: [det('101', [{ field: 'Name', from: 'Smith, J', to: 'Smith, Jo' }])] });
@@ -791,6 +797,8 @@ test('entryHistory: one directory code\'s changes, newest first, with who and wh
 }));
 
 test('resident notes are kept per gate and directory code, ignoring leading zeros', withStore(async (store) => {
+  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   assert.strictEqual(await dk.setNote(store, '555-0100', '701', '  Gate code given to the cleaner  ', 'user1'), 'Gate code given to the cleaner');
   assert.strictEqual(await dk.getNote(store, '5550100', '0701'), 'Gate code given to the cleaner');
   assert.deepStrictEqual(await dk.getNotes(store, '5550100'), { 701: 'Gate code given to the cleaner' });
@@ -1337,7 +1345,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     [store.schema]);
   assert.deepStrictEqual(legacy, []);
 
-  // Re-running schema.sql on an older DB with legacy tables and missing FKs drops the legacy tables and adds all 7 FKs.
+  // Re-running schema.sql on an older DB with legacy tables and missing FKs drops the legacy tables and adds all 13 FKs.
   await store.db.query('CREATE TABLE gates (x INT); CREATE TABLE credentials (x INT); CREATE TABLE sign_ins (x INT);');
   await store.db.query(`
     ALTER TABLE schedules DROP CONSTRAINT schedules_phone_fkey;
@@ -1347,6 +1355,12 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     ALTER TABLE resident_requests DROP CONSTRAINT resident_requests_phone_fkey;
     ALTER TABLE relay_timers DROP CONSTRAINT relay_timers_phone_fkey;
     ALTER TABLE webhooks DROP CONSTRAINT webhooks_phone_fkey;
+    ALTER TABLE portal_events DROP CONSTRAINT portal_events_phone_fkey;
+    ALTER TABLE resident_code_rerolls DROP CONSTRAINT resident_code_rerolls_phone_fkey;
+    ALTER TABLE suspicious_reports DROP CONSTRAINT suspicious_reports_phone_fkey;
+    ALTER TABLE notes DROP CONSTRAINT notes_phone_fkey;
+    ALTER TABLE history DROP CONSTRAINT history_phone_fkey;
+    ALTER TABLE snapshots DROP CONSTRAINT snapshots_phone_fkey;
   `);
   await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
   const legacyAfter = await dk.all(store,
@@ -1364,7 +1378,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   assert.strictEqual(await dk.accessOf(store, '5550100', 'owner'), 'admin');
   assert.strictEqual(await dk.accessOf(store, '5550111', 'owner'), 'admin');
 
-  // Foreign key enforcement rejects writes referencing an unregistered gate across all 7 tables.
+  // Foreign key enforcement rejects writes referencing an unregistered gate across all 13 tables.
   await assert.rejects(() => dk.saveSchedule(store, '5559999', 'owner', { days: [1], time: '09:00', actions: ['transactions'] }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM), (err) => err.code === '23503');
@@ -1379,8 +1393,20 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     (err) => err.code === '23503');
   await assert.rejects(() => dk.createWebhook(store, '5559999', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true),
     (err) => err.code === '23503');
+  await assert.rejects(() => dk.recordPortalEvent(store, { phone: '5559999', directoryCode: '101', username: 'owner', relay: 0, result: 'done' }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.recordCodeReroll(store, { phone: '5559999', directoryCode: '101', username: 'owner', oldCode: '1111', newCode: '2222' }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.reportSuspiciousActivity(store, { phone: '5559999', directoryCode: '101', username: 'owner', txSource: 'gate', txKey: 'k1', txTs: T1, txSummary: 'Test' }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.setNote(store, '5559999', '101', 'note', 'owner'),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.addEvent(store, '5559999', { user: 'owner', action: 'pull', summary: 'Pulled' }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.recordSnapshot(store, '5559999', '20261019-0956', { status: 'done', files: ['ch1-00.jpg'] }),
+    (err) => err.code === '23503');
 
-  // Populate all 7 referencing tables for 5550100 (and a control schedule for 5550111).
+  // Populate all 13 referencing tables for 5550100 (and a control schedule for 5550111).
   await dk.saveSchedule(store, '5550100', 'owner', { days: [1], time: '09:00', actions: ['transactions'] });
   await dk.saveSchedule(store, '5550111', 'owner', { days: [2], time: '10:00', actions: ['transactions'] });
   await dk.saveCameraSettings(store, '5550100', 'owner', CAM);
@@ -1392,10 +1418,17 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   await dk.createResidentRequest(store, { phone: '5550100', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' });
   await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
   await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
+  await dk.recordPortalEvent(store, { phone: '5550100', directoryCode: '101', username: 'owner', relay: 0, result: 'done' });
+  await dk.recordCodeReroll(store, { phone: '5550100', directoryCode: '101', username: 'owner', oldCode: '1111', newCode: '2222' });
+  await dk.reportSuspiciousActivity(store, { phone: '5550100', directoryCode: '101', username: 'owner', txSource: 'gate', txKey: 'k1', txTs: T1, txSummary: 'Test' });
+  await dk.setNote(store, '5550100', '101', 'note', 'owner');
+  await dk.addEvent(store, '5550100', { user: 'owner', action: 'pull', summary: 'Pulled' });
+  await dk.recordSnapshot(store, '5550100', '20261019-0956', { status: 'done', files: ['ch1-00.jpg'] });
 
-  // Deleting the gate from managed_gates cascades to all 6 child tables and nulls sessions.gate.
+  // Deleting the gate from managed_gates cascades to all 12 child tables and nulls sessions.gate.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
-  for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks']) {
+  for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
+    'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots']) {
     const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);
     assert.strictEqual(rows.length, 0, `${table} should cascade delete`);
   }
@@ -1631,6 +1664,8 @@ test('cameras: settings validation, encrypted password, blank password keeps the
 }));
 
 test('cameras: snapshot times, pending minutes, masking and file names', withStore(async (store) => {
+  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   const ts = new Date(2026, 9, 19, 9, 56, 0).getTime();
   assert.strictEqual(dk.minuteKey(ts), '20261019-0956');
   assert.strictEqual(dk.playbackTime(new Date(2026, 9, 19, 9, 56, 51)), '2026_10_19_09_56_51');
@@ -1706,6 +1741,8 @@ test('cameras: snapshot times, pending minutes, masking and file names', withSto
 }));
 
 test('cameras: tidySnapshots deletes old minutes and leftover pieces, and marks entries whose files are gone', withStore(async (store) => {
+  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-tidy-'));
   const now = new Date(2026, 10, 13, 12, 0).getTime();
   const put = (minute, files) => {

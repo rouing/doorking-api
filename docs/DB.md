@@ -215,7 +215,7 @@ Revoking deletes the row.
 |---|---|---|
 | `seq` | BIGINT, primary key, identity | order |
 | `id` | TEXT, unique | random 16-hex-digit id |
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `data` | JSONB | the event (below) |
 
 Index `history_phone` on (`phone`, `seq`). Rows are only added, never changed or deleted.
@@ -263,7 +263,7 @@ revertOf? }`.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `minute` | TEXT | transaction minute, `YYYYMMDD-HHMM` (local time; the folder name under `snapshots/`) |
 | `status` | TEXT | `done`, `partial`, `failed`, or `removed` (files deleted by `tidySnapshots`: older than `keepDays`, or no longer on disk; `error` says which) |
 | `files` | JSONB | saved file names, e.g. `["ch1-00.jpg", "ch1-20.jpg"]` or `["ch1.mp4"]` |
@@ -280,7 +280,7 @@ Primary key (`phone`, `minute`); partial index on `phone` (`WHERE status <> 'rem
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `code` | TEXT | directory code without leading zeros (so a note survives a change of digit count) |
 | `note` | TEXT | up to 500 characters |
 | `saved_by` | TEXT | user who saved it |
@@ -413,9 +413,9 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 |---|---|
 | `resident_portal` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `code` (directory code without leading zeros), `email`, `enabled`, `username` (references `users` `ON DELETE SET NULL`, indexed), `updated_by`, `updated_at`. Primary key (`phone`, `code`) |
 | `resident_requests` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username` (references `users` `ON DELETE CASCADE`), `kind`, `payload` (JSONB), `note`, `status` (`pending`\|`approved`\|`rejected`), `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Indexes on (`phone`, `status`, `created_at DESC`) and (`username`) |
-| `portal_events` | `id` (primary key), `phone`, `directory_code`, `username`, `relay`, `event_type`, `access`, `ts`, `result`, `error` (merged on read into transactions without modifying `tx_history`) |
-| `resident_code_rerolls` | `id` (primary key), `phone`, `directory_code`, `username`, `old_code`, `new_code`, `synced_at`, `created_at` |
-| `suspicious_reports` | `id` (primary key), `phone`, `directory_code`, `username`, `tx_source`, `tx_key`, `tx_ts`, `tx_summary`, `note`, `status`, `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Unique (`phone`, `directory_code`, `tx_source`, `tx_key`) |
+| `portal_events` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `relay`, `event_type`, `access`, `ts`, `result`, `error` (merged on read into transactions without modifying `tx_history`) |
+| `resident_code_rerolls` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `old_code`, `new_code`, `synced_at`, `created_at` |
+| `suspicious_reports` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `tx_source`, `tx_key`, `tx_ts`, `tx_summary`, `note`, `status`, `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Unique (`phone`, `directory_code`, `tx_source`, `tx_key`) |
 | `login_audit` | `id` (primary key), `username`, `identifier`, `role`, `method`, `outcome`, `reason`, `ip`, `user_agent`, `created_at` |
 
 ## Deleting a gate's data
@@ -427,7 +427,8 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `managed_gates`
 (deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
 `NULL` for any open sessions on that gate. Deleting the `managed_gates` row also cascades automatically to `gate_access`,
-`api_keys`, `schedules`, `cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and `webhooks` (`ON DELETE CASCADE`)
+`api_keys`, `schedules`, `cameras`, `snapshots`, `notes`, `history`, `resident_portal`, `portal_events`,
+`resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `relay_timers`, and `webhooks` (`ON DELETE CASCADE`)
 and clears `sessions.gate` (`ON DELETE SET NULL`). The server then deletes `media/<phone>/` (camera pictures). Accounts and
 `meta` are not about one gate and are kept.
 
@@ -439,8 +440,10 @@ start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section
 its `CREATE TABLE` (new databases) and in an `ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones).
 The upgrade block also drops the retired legacy `gates`, `credentials`, and `sign_ins` tables (`DROP TABLE IF EXISTS gates,
 credentials, sign_ins;`, while `meta` remains), drops the unused `resident_portal_email` index, and ensures the foreign keys
-referencing `managed_gates(phone)` (`schedules`, `cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and
-`webhooks` with `ON DELETE CASCADE`, plus `sessions.gate` with `ON DELETE SET NULL`) as well as uniqueness and query indexes
+referencing `managed_gates(phone)` (`schedules`, `cameras`, `snapshots`, `notes`, `history`, `resident_portal`,
+`portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `relay_timers`, and `webhooks` with
+`ON DELETE CASCADE`, plus `sessions.gate` with `ON DELETE SET NULL` — bringing total enforced SQL foreign keys in
+`sql/schema.sql` to 26) as well as uniqueness and query indexes
 (`users` `LOWER(email)` and `webauthn_id`, `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
 `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`, `snapshots(phone)`, and
 `gate_cards(phone, directory_code, slot)`) are present on existing databases.
