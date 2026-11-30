@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildFcmMessage, createFcmSender } from '../src/fcm.ts';
+import { buildGateSyncPayload } from '../web/push.ts';
 
 test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success + UNREGISTERED', async () => {
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -64,15 +65,29 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
 });
 
 test('buildFcmMessage omits notification and sets NORMAL priority + collapse_key for silent gate_sync push', () => {
-  const msg = buildFcmMessage('device-token-12345678901234567890', {
-    silent: true,
-    collapseKey: 'gate-sync-5550100',
-    priority: 'normal',
-    data: { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' },
-  }, 'doorking-alert', { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' });
+  const before = Date.now();
+  const payload = buildGateSyncPayload('5550100', 'job_done');
+  const after = Date.now();
+
+  assert.ok(payload.data);
+  assert.match(payload.data.sentAt, /^\d+$/);
+  const sentAtMs = Number(payload.data.sentAt);
+  assert.ok(sentAtMs >= before && sentAtMs <= after);
+
+  const msg = buildFcmMessage(
+    'device-token-12345678901234567890',
+    payload,
+    'doorking-alert',
+    payload.data,
+  );
 
   assert.equal('notification' in msg, false);
-  assert.deepEqual(msg.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'job_done' });
+  assert.deepEqual(msg.data, {
+    type: 'gate_sync',
+    gatePhone: '5550100',
+    reason: 'job_done',
+    sentAt: payload.data.sentAt,
+  });
   assert.deepEqual(msg.android, {
     priority: 'NORMAL',
     collapse_key: 'gate-sync-5550100',
@@ -80,7 +95,7 @@ test('buildFcmMessage omits notification and sets NORMAL priority + collapse_key
   });
 });
 
-test('createFcmSender sends silent data-only message without notification block', async () => {
+test('createFcmSender sends silent data-only message without notification block and preserves sentAt', async () => {
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fcm-silent-'));
   const saFile = path.join(tmpDir, 'sa.json');
@@ -103,18 +118,18 @@ test('createFcmSender sends silent data-only message without notification block'
   try {
     const sender = createFcmSender(saFile, { fetchFn: mockFetch });
     assert.ok(sender);
+    const sentAt = '1764460800123';
     const res = await sender.send('device-token-99999999999999999999', {
-      silent: true,
-      collapseKey: 'gate-sync-5550100',
-      priority: 'normal',
+      ...buildGateSyncPayload('5550100', 'buzz_done', Number(sentAt)),
       ttlSeconds: 120,
-      data: { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done' },
     });
     assert.deepEqual(res, { ok: true });
     assert.equal(sentBodies.length, 1);
     const { message } = sentBodies[0];
     assert.equal('notification' in message, false);
-    assert.deepEqual(message.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done' });
+    assert.deepEqual(message.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done', sentAt });
+    assert.equal(typeof (message.data as Record<string, unknown>).sentAt, 'string');
+    assert.match((message.data as Record<string, string>).sentAt, /^\d+$/);
     assert.deepEqual(message.android, {
       priority: 'NORMAL',
       collapse_key: 'gate-sync-5550100',

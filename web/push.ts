@@ -11,6 +11,20 @@ export type GateSyncReason = 'job_done' | 'relay_changed' | 'buzz_done';
 
 const SYNC_PUSH_COALESCE_MS = 2000;
 
+/** Builds the collapsed silent `gate_sync` FCM payload with an epoch-ms string `sentAt` for delivery-lag metrics. */
+export function buildGateSyncPayload(
+  phone: string,
+  reason: GateSyncReason,
+  nowMs = Date.now(),
+): dk.FcmPayload {
+  return {
+    silent: true,
+    collapseKey: `gate-sync-${phone}`,
+    priority: 'normal',
+    data: { type: 'gate_sync', gatePhone: phone, reason, sentAt: String(nowMs) },
+  };
+}
+
 /**
  * Creates the server's Push module (Web Push + optional FCM).
  *
@@ -135,12 +149,7 @@ export function createPush(deps: ContextModule) {
     try {
       const users = await dk.fcmGateRecipients(store, phone);
       if (!users.length) return;
-      await dk.sendFcmToUsers(store, fcmSender, users, {
-        silent: true,
-        collapseKey: `gate-sync-${phone}`,
-        priority: 'normal',
-        data: { type: 'gate_sync', gatePhone: phone, reason },
-      }, { log: logMessages('server') });
+      await dk.sendFcmToUsers(store, fcmSender, users, buildGateSyncPayload(phone, reason), { log: logMessages('server') });
     } catch (err) {
       logger('server').warn`Gate sync FCM push failed for ${phone}: ${(err as Error).message}`;
     }
