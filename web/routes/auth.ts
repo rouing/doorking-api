@@ -496,7 +496,13 @@ function ssoRoutes(modules: Modules): Route[] {
         const returnTo = String(req.cookies?.dk_return_to || '');
         if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {
           reply.clearCookie('dk_return_to', { path: '/' });
-          return reply.redirect(returnTo, 302);
+          // Break the cross-site redirect chain from the IdP with a same-origin HTML hop so
+          // browsers send the SameSite=Strict session cookie on the /oauth/consent GET.
+          return reply
+            .code(200)
+            .type('text/html; charset=utf-8')
+            .header('Cache-Control', 'no-store')
+            .send(`<!doctype html><meta http-equiv="refresh" content="0;url=${returnTo}"><script>location.replace(${JSON.stringify(returnTo)});</script>`);
         }
         return reply.redirect('/', 302);
       } catch (caught) {
