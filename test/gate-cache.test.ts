@@ -1406,6 +1406,87 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   assert.strictEqual((await dk.listSchedules(store, '5550111')).length, 1);
 }));
 
+test('schema indexes: unique constraints, FK/query indexes, and dropped resident_portal_email', withStore(async (store) => {
+  const expectedIndexes = [
+    'users_email_lower_uniq',
+    'users_webauthn_id_uniq',
+    'api_keys_secret_hash_uniq',
+    'biometric_keys_public_key_uniq',
+    'sessions_gate',
+    'webhook_deliveries_webhook',
+    'webhook_deliveries_phone_id',
+    'resident_requests_username',
+    'snapshots_phone_active',
+    'gate_cards_phone_code',
+  ];
+  const getIndexes = async () => new Set(
+    (await dk.all<{ indexname: string }>(store, 'SELECT indexname FROM pg_indexes WHERE schemaname = $1', [store.schema]))
+      .map((r) => r.indexname),
+  );
+
+  // Fresh schema has all 10 new indexes and does not have the dropped resident_portal_email index.
+  const freshIndexes = await getIndexes();
+  assert.strictEqual(freshIndexes.has('resident_portal_email'), false, 'resident_portal_email must be absent on fresh schema');
+  for (const name of expectedIndexes) {
+    assert.strictEqual(freshIndexes.has(name), true, `missing expected index ${name}`);
+  }
+
+  // Re-running schema.sql on an older DB that still has resident_portal_email drops it idempotently.
+  await store.db.query('CREATE INDEX resident_portal_email ON resident_portal (email)');
+  assert.strictEqual((await getIndexes()).has('resident_portal_email'), true);
+  await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  assert.strictEqual((await getIndexes()).has('resident_portal_email'), false, 'resident_portal_email must be dropped on upgrade');
+
+  // Case-insensitive users(LOWER(email)) rejects duplicates with 23505 while allowing multiple NULLs.
+  await dk.createUser(store, { username: 'user1', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'user2', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'user3', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  const nullEmails = await dk.one<{ n: number }>(store, 'SELECT COUNT(*)::int AS n FROM users WHERE email IS NULL');
+  assert.strictEqual(nullEmails.n, 3, 'multiple NULL emails must be allowed');
+  await store.db.query("UPDATE users SET email = 'admin@example.com' WHERE username = 'user1'");
+  await assert.rejects(
+    () => store.db.query("UPDATE users SET email = 'Admin@Example.com' WHERE username = 'user2'"),
+    (err) => err.code === '23505',
+  );
+
+  // Duplicate users.webauthn_id is rejected with 23505 while multiple NULLs remain allowed.
+  await store.db.query("UPDATE users SET webauthn_id = 'webauthn-handle-1' WHERE username = 'user1'");
+  await assert.rejects(
+    () => store.db.query("UPDATE users SET webauthn_id = 'webauthn-handle-1' WHERE username = 'user2'"),
+    (err) => err.code === '23505',
+  );
+
+  // Duplicate api_keys.secret_hash is rejected with 23505.
+  await dk.registerGate(store, GATE_A, 'user1');
+  const dupHash = 'a'.repeat(64);
+  await store.db.query(
+    "INSERT INTO api_keys (id, phone, name, role, secret_hash, created_by, created_at) VALUES ('k1', $1, 'Key 1', 'readonly', $2, 'user1', $3)",
+    [GATE_A.phoneNumber, dupHash, T1],
+  );
+  await assert.rejects(
+    () => store.db.query(
+      "INSERT INTO api_keys (id, phone, name, role, secret_hash, created_by, created_at) VALUES ('k2', $1, 'Key 2', 'readonly', $2, 'user1', $3)",
+      [GATE_A.phoneNumber, dupHash, T1],
+    ),
+    (err) => err.code === '23505',
+  );
+
+  // Duplicate biometric_keys.public_key_spki is rejected with 23505.
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  await store.db.query(
+    "INSERT INTO biometric_keys (id, username, public_key_spki, label, created_at) VALUES ('bio-1', 'user1', $1, 'Phone 1', $2)",
+    [spki, T1],
+  );
+  await assert.rejects(
+    () => store.db.query(
+      "INSERT INTO biometric_keys (id, username, public_key_spki, label, created_at) VALUES ('bio-2', 'user2', $1, 'Phone 2', $2)",
+      [spki, T1],
+    ),
+    (err) => err.code === '23505',
+  );
+}));
+
 test('config: defaults, file, environment and flags, checked values and private files', withDir(async (dir) => {
   assert.throws(() => dk.loadConfig({ env: {}, args: ['--config', path.join(dir, 'missing.json')] }), /not found/);
   const file = path.join(dir, 'conf', 'config.json');

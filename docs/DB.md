@@ -69,12 +69,12 @@ Keys: `emailsUnconfirmed` (time earlier saved emails were made pending, once), `
 |---|---|---|
 | `username` | TEXT, primary key | 3-32 letters, digits, `.`, `_`, `-`; lower case |
 | `password_hash` | TEXT | `scrypt$N$r$p$<salt>$<hash>` (base64); never the password |
-| `email` | TEXT, unique, null | lower case; optional |
+| `email` | TEXT, unique, null | lower case; optional; case-insensitive unique index on `LOWER(email)` (`WHERE email IS NOT NULL`) |
 | `dark` | BOOLEAN | dark mode |
 | `must_change` | BOOLEAN | the password was set by someone else (a gate admin or the CLI): the user must choose their own |
 | `created_at`, `created_by` | TIMESTAMPTZ, TEXT | when and by whom (`setup`, `cli`, a username, or `sso:<provider id>` for an account single sign-on created) |
 | `last_sign_in`, `sign_ins` | TIMESTAMPTZ null, INTEGER | last sign-in (password, passkey or single sign-on) and the count |
-| `webauthn_id` | TEXT, null | random WebAuthn user handle (base64url) given to passkeys, so they don't hold the username |
+| `webauthn_id` | TEXT, unique, null | random WebAuthn user handle (base64url) given to passkeys, so they don't hold the username (`WHERE webauthn_id IS NOT NULL`) |
 | `phone` | TEXT, null | the user's phone number in E.164 (`+12145550100`); optional, not unique, not verified; shown to admins of their gates |
 | `pending_email` | TEXT, null | an address waiting for its confirmation link (not unique; `email` holds only confirmed addresses since 2026-11-13) |
 | `notify_access`, `notify_alerts` | BOOLEAN | the user's email notifications: gate access changes; gate alerts as an admin |
@@ -103,9 +103,9 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | Column | Type | Meaning |
 |---|---|---|
 | `token_hash` | TEXT, primary key | SHA-256 of the `sid` cookie or `dks_<hex>` bearer value (the raw value is not stored) |
-| `username` | TEXT | references `users` (`ON DELETE CASCADE`) |
+| `username` | TEXT | references `users` (`ON DELETE CASCADE`); indexed |
 | `created_at`, `last_seen` | TIMESTAMPTZ | `last_seen` is written at most once a minute; idle sessions are deleted |
-| `gate` | TEXT, null | the gate the page has open; references `managed_gates(phone)` (`ON DELETE SET NULL`) |
+| `gate` | TEXT, null | the gate the page has open; references `managed_gates(phone)` (`ON DELETE SET NULL`), partial index on `gate` (`WHERE gate IS NOT NULL`) |
 | `strong_at` | TIMESTAMPTZ, null | the last passkey, hardware biometric, or MFA SSO confirmation (sign-in or step-up); the sensitive actions need one within `security.stepUpMinutes` |
 | `client` | TEXT | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`) or `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`) |
 | `mcp_grant` | JSONB, null | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions |
@@ -151,7 +151,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 |---|---|---|
 | `id` | TEXT, primary key | client-supplied or UUID key identifier |
 | `username` | TEXT | references `users` (deleted with it) |
-| `public_key_spki` | TEXT | base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key generated inside Android Keystore / StrongBox |
+| `public_key_spki` | TEXT, unique | base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key generated inside Android Keystore / StrongBox |
 | `label` | TEXT | device label (default `'Android'`) |
 | `created_at`, `last_used_at` | TIMESTAMPTZ (null) | when registered and last used to sign a step-up or push passkey approval challenge |
 
@@ -194,7 +194,7 @@ refused (the gate's row is locked while admins are counted).
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `name` | TEXT | label, e.g. "Home Assistant" |
 | `role` | TEXT | `admin`, `editor`, or `readonly` |
-| `secret_hash` | TEXT | SHA-256 of the whole key (hex); the key itself is never stored |
+| `secret_hash` | TEXT, unique | SHA-256 of the whole key (hex); the key itself is never stored |
 | `created_by`, `created_at` | TEXT, TIMESTAMPTZ | the admin who created it (recorded only; the key doesn't depend on them), when |
 | `expires_at` | TIMESTAMPTZ, null | null = never |
 | `last_used_at` | TIMESTAMPTZ, null | written at most once a minute |
@@ -274,7 +274,7 @@ revertOf? }`.
 | `video_attempts` | INTEGER, default 0 | runs made in video mode |
 | `short` | JSONB, null | `{ file: seconds }` for partial videos (kept, fetched again later) |
 
-Primary key (`phone`, `minute`).
+Primary key (`phone`, `minute`); partial index on `phone` (`WHERE status <> 'removed'`).
 
 ### `notes`: local resident/vendor notes (`src/notes.ts`)
 
@@ -342,7 +342,7 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 | Table | Columns |
 |---|---|
 | `gate_residents` | `phone`, `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`). Primary key (`phone`, `seq`) |
-| `gate_cards` | `phone`, `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`) |
+| `gate_cards` | `phone`, `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
 | `gate_settings` | `phone`, `key` (as in `src/gate-settings.ts`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps) are stored and written back too; users can't change them. The master code is left out (it is in `managed_gates`). Primary key (`phone`, `key`) |
 | `gate_working` | `phone` (primary key), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` file lengths) |
 | `gate_state` | the checks of the latest pull: `phone` (primary key), `pulled_at`, `checked_at`, `round_trip_ok`, `problems` (JSONB: `[{ file, bytes, offsets, settings?, error? }]`), `rebuild_ok`, `rebuild_problems` (the rebuild check, same shape; null for pulls checked before 2026-11-13) |
@@ -405,14 +405,14 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 | Table | Columns |
 |---|---|
 | `webhooks` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `name`, `url`, `secret` (**encrypted**), `events` (JSONB), `enabled`, `created_by`, `created_at` |
-| `webhook_deliveries` | `id` (primary key, identity), `webhook_id` (references `webhooks` `ON DELETE CASCADE`), `phone`, `event`, `payload`, `status` (`queued`\|`sent`\|`failed`), `attempts`, `next_try`, `last_status`, `last_error`, `created_at`, `sent_at` |
+| `webhook_deliveries` | `id` (primary key, identity), `webhook_id` (references `webhooks` `ON DELETE CASCADE`), `phone`, `event`, `payload`, `status` (`queued`\|`sent`\|`failed`), `attempts`, `next_try`, `last_status`, `last_error`, `created_at`, `sent_at`. Indexes on (`status`, `next_try`), (`webhook_id`), and (`phone`, `id DESC`) |
 
 ### `resident_portal`, `resident_requests`, `portal_events`, `resident_code_rerolls`, `suspicious_reports`, `login_audit`: Resident Self-Service Portal (`src/portal.ts`)
 
 | Table | Columns |
 |---|---|
-| `resident_portal` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `code` (directory code without leading zeros), `email`, `enabled`, `username` (references `users` `ON DELETE SET NULL`), `updated_by`, `updated_at`. Primary key (`phone`, `code`) |
-| `resident_requests` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username` (references `users` `ON DELETE CASCADE`), `kind`, `payload` (JSONB), `note`, `status` (`pending`\|`approved`\|`rejected`), `created_at`, `reviewed_by`, `reviewed_at`, `review_note` |
+| `resident_portal` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `code` (directory code without leading zeros), `email`, `enabled`, `username` (references `users` `ON DELETE SET NULL`, indexed), `updated_by`, `updated_at`. Primary key (`phone`, `code`) |
+| `resident_requests` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username` (references `users` `ON DELETE CASCADE`), `kind`, `payload` (JSONB), `note`, `status` (`pending`\|`approved`\|`rejected`), `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Indexes on (`phone`, `status`, `created_at DESC`) and (`username`) |
 | `portal_events` | `id` (primary key), `phone`, `directory_code`, `username`, `relay`, `event_type`, `access`, `ts`, `result`, `error` (merged on read into transactions without modifying `tx_history`) |
 | `resident_code_rerolls` | `id` (primary key), `phone`, `directory_code`, `username`, `old_code`, `new_code`, `synced_at`, `created_at` |
 | `suspicious_reports` | `id` (primary key), `phone`, `directory_code`, `username`, `tx_source`, `tx_key`, `tx_ts`, `tx_summary`, `note`, `status`, `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Unique (`phone`, `directory_code`, `tx_source`, `tx_key`) |
@@ -438,9 +438,12 @@ start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section
 (`IF NOT EXISTS` / guarded `DO $$ ... END $$`), so running it again only adds or upgrades what's missing. A new column goes in
 its `CREATE TABLE` (new databases) and in an `ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones).
 The upgrade block also drops the retired legacy `gates`, `credentials`, and `sign_ins` tables (`DROP TABLE IF EXISTS gates,
-credentials, sign_ins;`, while `meta` remains) and ensures the foreign keys referencing `managed_gates(phone)` (`schedules`,
-`cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and `webhooks` with `ON DELETE CASCADE`, plus `sessions.gate`
-with `ON DELETE SET NULL`) are present on existing databases.
+credentials, sign_ins;`, while `meta` remains), drops the unused `resident_portal_email` index, and ensures the foreign keys
+referencing `managed_gates(phone)` (`schedules`, `cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and
+`webhooks` with `ON DELETE CASCADE`, plus `sessions.gate` with `ON DELETE SET NULL`) as well as uniqueness and query indexes
+(`users` `LOWER(email)` and `webauthn_id`, `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
+`webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`, `snapshots(phone)`, and
+`gate_cards(phone, directory_code, slot)`) are present on existing databases.
 A test checks that the tables made match the file's `CREATE TABLE`s.
 
 ## Looking inside
