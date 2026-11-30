@@ -10,7 +10,7 @@ import { parseCardsBin, parseNamesBin } from './board-files.ts';
 import type { BoardBuffers } from './residents-edit.ts';
 import type { PullArchiveEntry } from './types.ts';
 
-export const MAX_ARCHIVED_PULLS = 50;
+const MAX_ARCHIVED_PULLS = 50;
 
 interface ArchiveMetaRow {
   id: number;

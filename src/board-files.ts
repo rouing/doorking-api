@@ -6,20 +6,20 @@
  */
 import type { ResidentRow } from './types.ts';
 
-export interface NamesLayout { areaCodeMode: 255 | 10; areaCodeOffset: number; areaCodeSlots: number; directoryOffset: number }
-export interface PhoneFields { areaCodeIndex: number | null; phone: string | null }
-export interface PhoneEntry {
+interface NamesLayout { areaCodeMode: 255 | 10; areaCodeOffset: number; areaCodeSlots: number; directoryOffset: number }
+interface PhoneFields { areaCodeIndex: number | null; phone: string | null }
+interface PhoneEntry {
   recordOffset: number; directoryCode: string | null; areaCodeIndex: number | null; phone: string | null;
   entryCode: string | null; securityLevel: number; elevatorRef: number; floor: number | null;
 }
 export type ResidentsData = { rows: ResidentRow[]; unassignedCards: string[] };
-export interface CardEntry { cardNumber: string; directoryCode: string | null }
-export interface DirectoryEntry { entryOffset: number; directoryCode: string; name: string; flag: number; vendor: boolean; hidden: boolean }
+interface CardEntry { cardNumber: string; directoryCode: string | null }
+interface DirectoryEntry { entryOffset: number; directoryCode: string; name: string; flag: number; vendor: boolean; hidden: boolean }
 export interface RcvRecord {
   month: number; day: number; hour: number; minute: number; pm: boolean; eventFlags: number;
   codeType: number; code: string | null; raw: string; year?: number;
 }
-export interface RcvEvent {
+interface RcvEvent {
   eventType: string; number: string | null; name: string; access: string; relay: string; apb: string;
   lookup: 'directory' | 'entryCode' | 'card' | null;
 }
@@ -76,7 +76,7 @@ export function namesEntryCode(buf: Buffer, offset: number): string | null {
  * @param offset - Byte offset.
  * @returns True when the condition holds.
  */
-export const isNamesEntryAt = (buf: Buffer, offset: number): boolean => namesEntryCode(buf, offset) !== null;
+const isNamesEntryAt = (buf: Buffer, offset: number): boolean => namesEntryCode(buf, offset) !== null;
 
 /**
  * Layout of a names.bin: from where the directory starts, else (empty directory) from the file length.
@@ -168,6 +168,24 @@ export function bcd(bytes: Iterable<number>): string | null {
  */
 export const allFF = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0xff);
 
+/** Visits each occupied 10-byte phone.bin record (skipping 0xFFFF directory-code slots). Return `false` to stop early. */
+export function forEachPhoneRecord(buf: Buffer, fn: (rec: Buffer, offset: number) => boolean | void): void {
+  for (let offset = 0; offset + PHONE_RECORD_SIZE <= buf.length; offset += PHONE_RECORD_SIZE) {
+    const rec = buf.subarray(offset, offset + PHONE_RECORD_SIZE);
+    if (allFF(rec.subarray(0, 2))) continue;
+    if (fn(rec, offset) === false) return;
+  }
+}
+
+/** Visits each occupied 4-byte cards.bin record (skipping all-0xFF slots). Return `false` to stop early. */
+export function forEachCardRecord(buf: Buffer, fn: (rec: Buffer, offset: number) => boolean | void): void {
+  for (let offset = 0; offset + CARD_RECORD_SIZE <= buf.length; offset += CARD_RECORD_SIZE) {
+    const rec = buf.subarray(offset, offset + CARD_RECORD_SIZE);
+    if (allFF(rec)) continue;
+    if (fn(rec, offset) === false) return;
+  }
+}
+
 /**
  * phone.bin: 10 bytes per directory code. Bytes 2-5 depend on the area-code mode (see readPhoneFields).
  * Byte 8 is packed: bits 0-4 = security level (0-30), bits 5-7 = elevator reference index
@@ -180,9 +198,7 @@ export const allFF = (bytes: Uint8Array): boolean => bytes.every((byte) => byte 
  */
 export function parsePhoneBin(buf: Buffer, areaCodeMode = 255): PhoneEntry[] {
   const entries: PhoneEntry[] = [];
-  for (let offset = 0; offset + PHONE_RECORD_SIZE <= buf.length; offset += PHONE_RECORD_SIZE) {
-    const rec = buf.subarray(offset, offset + PHONE_RECORD_SIZE);
-    if (allFF(rec.subarray(0, 2))) continue;
+  forEachPhoneRecord(buf, (rec, offset) => {
     const { areaCodeIndex, phone } = readPhoneFields(rec, areaCodeMode);
     entries.push({
       recordOffset: offset,
@@ -194,7 +210,7 @@ export function parsePhoneBin(buf: Buffer, areaCodeMode = 255): PhoneEntry[] {
       elevatorRef: (rec[8] >> 5) + 1,
       floor: rec[9] === 0xff ? null : rec[9],
     });
-  }
+  });
   return entries;
 }
 
@@ -206,14 +222,12 @@ export function parsePhoneBin(buf: Buffer, areaCodeMode = 255): PhoneEntry[] {
  */
 export function parseCardsBin(buf: Buffer): CardEntry[] {
   const cards: CardEntry[] = [];
-  for (let offset = 0; offset + CARD_RECORD_SIZE <= buf.length; offset += CARD_RECORD_SIZE) {
-    const rec = buf.subarray(offset, offset + CARD_RECORD_SIZE);
-    if (allFF(rec)) continue;
+  forEachCardRecord(buf, (rec) => {
     cards.push({
       cardNumber: String(rec.readUInt16BE(0)).padStart(5, '0'),
       directoryCode: bcd(rec.subarray(2, 4)),
     });
-  }
+  });
   return cards;
 }
 

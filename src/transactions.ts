@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import { ArchiveReader } from './carchive.ts';
+import { pad2 } from './shared.ts';
 
-export interface TraTransaction {
+interface TraTransaction {
   date: string;
   time: string;
   timestamp: string;
@@ -12,7 +13,7 @@ export interface TraTransaction {
   relay: string;
 }
 
-export interface TraFile { lastMarker: string; version: string; transactions: TraTransaction[] }
+interface TraFile { lastMarker: string; version: string; transactions: TraTransaction[] }
 
 /**
  * TRANS*.TRA ("VERSION 54"): transaction log of CTran54Record objects, newest first.
@@ -23,7 +24,7 @@ export interface TraFile { lastMarker: string; version: string; transactions: Tr
  * @returns `TraFile` result.
  * @throws Error when validation or the underlying operation fails.
  */
-export function parseTraFile(buffer: Buffer): TraFile {
+function parseTraFile(buffer: Buffer): TraFile {
   const reader = new ArchiveReader(buffer);
   const lastMarker = reader.bytes(12).toString('hex');
   const version = reader.string();
@@ -64,14 +65,13 @@ export function parseTraFile(buffer: Buffer): TraFile {
  * @param time - `string` value.
  * @returns `string` result.
  */
-export function toIsoTimestamp(date: string, time: string): string {
+function toIsoTimestamp(date: string, time: string): string {
   const day = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/.exec(date);
   const clock = /^(\d{1,2}):(\d{2})\s*([AP])M$/i.exec(time);
   if (!day || !clock) return '';
   let hour = Number(clock[1]) % 12;
   if (clock[3].toUpperCase() === 'P') hour += 12;
-  const pad = (value: number | string) => String(value).padStart(2, '0');
-  return `20${day[3]}-${pad(day[1])}-${pad(day[2])} ${pad(hour)}:${clock[2]}`;
+  return `20${day[3]}-${pad2(day[1])}-${pad2(day[2])} ${pad2(hour)}:${clock[2]}`;
 }
 
 /**

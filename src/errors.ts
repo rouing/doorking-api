@@ -1,7 +1,7 @@
 /**
  * An Error carrying the HTTP status the server answers with (web/requests.ts reads `status`; 400 when there is none).
  */
-export type HttpError = Error & { status: number };
+type HttpError = Error & { status: number };
 
 /**
  * Http error.

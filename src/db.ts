@@ -29,7 +29,7 @@ const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ);
 pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value: string) => (parseTimestamptz(value) as Date).toISOString());
 pg.types.setTypeParser(pg.types.builtins.INT8, (value: string) => Number(value));
 
-export interface Queryable { query(text: string, values?: unknown[]): Promise<pg.QueryResult> }
+interface Queryable { query(text: string, values?: unknown[]): Promise<pg.QueryResult> }
 /** db: the pool, or inside transaction() the transaction's client. */
 export interface Store { pool: pg.Pool; db: Queryable; key: Buffer; schema: string }
 
@@ -240,6 +240,48 @@ export async function getMeta(store: Store, key: string): Promise<string | null>
 export async function setMeta(store: Store, key: string, value: unknown): Promise<void> {
   await run(store, 'INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
     [key, String(value)]);
+}
+
+type OutboxOutcome = { ok: true; status?: number | null } | { ok: false; error: string; status?: number | null } | { drop: string };
+
+interface OutboxOptions<Row extends { id: number; attempts: number }> {
+  table: string; selectSql?: string; payloadCol: string; errorCol: string; statusCol?: string;
+  retryMinutes: readonly number[]; batch?: number;
+  deliver: (row: Row) => Promise<OutboxOutcome | void>;
+  onFailure?: (row: Row, error: string, wait: number | undefined) => void;
+}
+
+// Processes due queued rows from a PostgreSQL outbox table with retry backoff, clearing encrypted payloads on completion.
+export async function processOutbox<Row extends { id: number; attempts: number }>(
+  store: Store, opts: OutboxOptions<Row>,
+): Promise<{ sent: number; failed: number }> {
+  const { table, payloadCol, errorCol, statusCol, retryMinutes, batch = 20, deliver, onFailure } = opts;
+  const selectSql = opts.selectSql ?? `SELECT * FROM ${table} WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1`;
+  const out = { sent: 0, failed: 0 };
+  for (const row of await all<Row>(store, selectSql, [batch])) {
+    let res: OutboxOutcome;
+    try { res = (await deliver(row)) ?? { ok: true }; } catch (err) {
+      res = { ok: false, error: String((err as Error).message || err).slice(0, 300) };
+    }
+    if ('drop' in res) {
+      await run(store, `UPDATE ${table} SET status = 'failed', ${payloadCol} = NULL, ${errorCol} = $2 WHERE id = $1`, [row.id, res.drop]);
+      continue;
+    }
+    if (res.ok) {
+      await run(store, `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${payloadCol} = NULL, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
+        statusCol ? [row.id, res.status ?? null] : [row.id]);
+      out.sent++;
+      continue;
+    }
+    const wait = retryMinutes[row.attempts];
+    const params: unknown[] = [row.id, res.error];
+    const statusSet = statusCol ? `, ${statusCol} = $${params.push(res.status ?? null)}` : '';
+    const tail = wait === undefined ? `status = 'failed', ${payloadCol} = NULL` : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
+    await run(store, `UPDATE ${table} SET attempts = attempts + 1, ${errorCol} = $2${statusSet}, ${tail} WHERE id = $1`, params);
+    onFailure?.(row, res.error, wait);
+    out.failed++;
+  }
+  return out;
 }
 
 /**

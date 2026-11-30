@@ -14,7 +14,7 @@ import type { ApiKeyInfo, ApiKeyScope } from './types.ts';
 import { httpError } from './errors.ts';
 
 export type { ApiKeyInfo, ApiKeyScope };
-export const API_KEY_EXPIRY_DAYS = [0, 30, 90, 365]; // 0 = never
+const API_KEY_EXPIRY_DAYS = [0, 30, 90, 365]; // 0 = never
 export const API_KEY_SCOPES: readonly ApiKeyScope[] = [
   'gate:read',
   'directory:read', 'directory:write',

@@ -15,7 +15,7 @@ import type { Body, Gate, Reply, Session } from './context.ts';
  * `reply` (file downloads, streams, redirects) and return nothing / `reply`. A user who must change their password
  * reaches only the public routes and PUT /api/me/password until they do.
  */
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 type Scope = 'public' | 'user' | 'gate-resident' | 'gate' | 'gate-editor' | 'gate-admin';
 interface Ctx<S extends Scope> {
   session: S extends 'public' ? Session | null : Session;

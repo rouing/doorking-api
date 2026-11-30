@@ -300,7 +300,7 @@ export function residentsRoutes(modules: Modules): Route[] {
     route('PUT', `${G}/residents/:code/note`, 'gate-editor', async ({ session, gate, params, body }) => {
       const digits = await workingDirDigitsOf(gate.phoneNumber);
       const want = params.code.padStart(digits, '0');
-      if (!await dk.getResidentSummary(store, gate.phoneNumber, want)) return [404, { error: 'Directory code not found' }];
+      if (!await dk.getResidentCredentials(store, gate.phoneNumber, want)) return [404, { error: 'Directory code not found' }];
       return [200, { note: await saveNote(session, gate, want, body.note) }];
     }),
 

@@ -103,18 +103,14 @@ export function createPush(deps: ContextModule) {
     });
   }
 
-  /**
-   * Sends a test push notification specifically to `username`'s registered Android FCM devices.
-   */
-  async function sendTestFcm(username: string): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
-    if (!fcmSender) return { enabled: false, sent: 0, failed: 0, removed: 0 };
-    const result = await dk.sendFcmToUsers(store, fcmSender, [username], {
+  /** Sends a test push notification specifically to `username`'s registered Android FCM devices. */
+  function sendTestFcm(username: string): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
+    return sendFcmDataToUser(username, {
       title: 'DoorKing Gate Manager',
       body: 'Android push notifications are working on this device.',
       url: '/',
       tag: 'doorking-test',
-    }, { log: logMessages('server') });
-    return { enabled: true, ...result };
+    });
   }
 
   /**

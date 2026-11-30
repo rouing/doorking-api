@@ -9,9 +9,9 @@ import path from 'node:path';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type RGB } from 'pdf-lib';
 import { fmtPhone } from './shared.ts';
 
-export const RESIDENT_INSTRUCTIONS_TEMPLATE = path.join(import.meta.dirname, '..', 'docs', 'ResidentInstructions.pdf');
+const RESIDENT_INSTRUCTIONS_TEMPLATE = path.join(import.meta.dirname, '..', 'docs', 'ResidentInstructions.pdf');
 
-export interface ResidentPdfFields {
+interface ResidentPdfFields {
   /** Resident name (optional, stamped in top-right summary box). */
   residentName?: string;
   /** Resident directory code (optional, stamped in top-right summary box). */

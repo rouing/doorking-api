@@ -13,7 +13,7 @@ import { createModules, createRoutes, type Modules } from './modules.ts';
 import { createFastifyServer, markStepUp } from './requests.ts';
 import { logger } from '../src/logging.ts';
 
-export interface ApplicationOptions extends Omit<Services, 'store'> {
+interface ApplicationOptions extends Omit<Services, 'store'> {
   storeOptions: dk.StoreOptions;
 }
 

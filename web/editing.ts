@@ -5,23 +5,73 @@
  */
 import type { FastifyReply } from 'fastify';
 import * as dk from '../index.ts';
-import { cameraRows, loadData, residents, residentRows, type GateFiles } from './data.ts';
+import type { RcvRecord } from '../src/board-files.ts';
+import type { TxRow } from '../src/camera-settings.ts';
 import type { BoardBuffers, ResidentEdit } from '../src/residents-edit.ts';
 import type { Patch, RecordChange } from '../src/audit.ts';
-import type { ValuesPatch } from '../src/gate-state.ts';
+import type { ValuesPatch, WorkingState } from '../src/gate-state.ts';
 import type { CacheStatus } from '../src/gate-cache.ts';
 import type { GateSetting } from '../src/gate-settings.ts';
-import type { DeviceRange, GatePrefs, ResidentRow } from '../src/types.ts';
+import type { DeviceRange, GatePrefs, ResidentRow, TransactionRow } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
+
+/**
+ * Transactions from the saved history (see tx-history.ts), with resident names looked up in the working copy's values
+ * (gate_residents, gate_cards) by directory code, entry code or card. Card events take their Event Type from the
+ * Device Association ranges, as DoorKing32 does. `pulledAt`: the last transactions pull (`null` when never read).
+ */
+export function loadData(
+  pulledAt: Date | null,
+  values: WorkingState | null,
+  devices: DeviceRange[] | null | undefined = dk.DEFAULT_DEVICE_ASSOCIATION,
+  history?: RcvRecord[] | null,
+): { transactions: { updated: Date; rows: TransactionRow[] } | null } {
+  if (!pulledAt) return { transactions: null };
+  type Who = { name: string; directoryCode: string };
+  const by = { card: new Map<string | null, Who>(), entryCode: new Map<string | null, Who>(), directory: new Map<string | null, Who>() };
+  for (const resident of values ? values.residents : []) {
+    if (resident.entryCode) by.entryCode.set(resident.entryCode, resident);
+    by.directory.set(resident.directoryCode, resident);
+  }
+  // A card assigned to a code with no directory entry still shows that code (with no name).
+  for (const card of values ? values.cards : []) {
+    if (card.directoryCode) by.card.set(card.cardNumber, by.directory.get(card.directoryCode) || { name: '', directoryCode: card.directoryCode });
+  }
+  const rows = (history || [])
+    .filter(dk.hasValidDate)
+    .reverse()
+    .map((record) => {
+      const event = dk.decodeRcvEvent(record);
+      const who = event.lookup ? by[event.lookup].get(event.number) : null;
+      const ts = dk.recordTime(record);
+      return {
+        ts,
+        minute: dk.minuteKey(ts), // snapshot folder (see cameras.ts)
+        date: `${record.year}-${String(record.month).padStart(2, '0')}-${String(record.day).padStart(2, '0')}`,
+        time: `${record.hour}:${String(record.minute).padStart(2, '0')} ${record.pm ? 'PM' : 'AM'}`,
+        eventType: event.eventType === 'Cards' ? dk.deviceNameFor(devices, event.number as string) : event.eventType,
+        number: event.number,
+        lookup: event.lookup,
+        name: who ? who.name : event.lookup === 'card' && values ? 'Unknown' : event.name,
+        access: event.access,
+        relay: event.relay,
+        apb: event.apb,
+        directoryCode: who ? who.directoryCode : '',
+        camera: dk.footageApplies(event),
+        raw: record.raw,
+      };
+    });
+  return { transactions: { updated: pulledAt, rows } };
+}
 
 /**
  * Runs fn (returning [status, body]) after the gate's earlier changes and records what it changed in the working copy.
  * ctx: the working copy before the change; applyToCache(..., ctx) uses it and records the result, so History needn't
  * build the files again.
  */
-export interface EditContext { before: BoardBuffers | null; after?: BoardBuffers; tx: dk.Store }
+interface EditContext { before: BoardBuffers | null; after?: BoardBuffers; tx: dk.Store }
 
 /**
  * The gate's relay rules: which relays are Tracker command relays and tone clashes.
@@ -106,7 +156,18 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @param phone - Gate system phone number (digits or formatted).
    * @returns Computed result.
    */
-  const cameraTransactions = async (phone: string) => cameraRows((await dk.readTransactionPage(store, phone)).records);
+  const cameraTransactions = async (phone: string): Promise<TxRow[]> =>
+    (await dk.readTransactionPage(store, phone)).records.filter(dk.hasValidDate).map((record) => {
+      const { eventType, access } = dk.decodeRcvEvent(record);
+      const relays = dk.decodeRcvRelayNumbers(record);
+      return {
+        ts: dk.recordTime(record),
+        eventType,
+        access,
+        relay: relays.length ? relays[0] : null,
+        ...(relays.length > 1 && { relays }),
+      };
+    });
   const TX_PAGE = 2000;
   const TX_PAGE_MAX = 10000;
   /**
@@ -166,10 +227,10 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
   async function editorResidents(gate: Gate) {
     const [notes, portals] = await Promise.all([dk.getNotes(store, gate.phoneNumber), dk.getResidentPortals(store, gate.phoneNumber)]);
     const { files: work, status: cache } = await dk.readCache(store, gate.phoneNumber);
+    const names = work['names.bin'];
     const updated = new Date(Math.max(...Object.values(work).map((file) => file.savedTime.getTime())));
-    const files = Object.fromEntries(Object.entries(work).map(([name, file]) => [name, { data: file.data, mtime: updated }])) as GateFiles;
-    const res = residents(files);
-    const rows = res?.rows?.map((resident) => {
+    const { rows: baseRows, unassignedCards } = dk.residentRows({ names: names.data, phone: work['phone.bin'].data, cards: work['cards.bin'].data });
+    const rows = baseRows.map((resident) => {
       const key = dk.noteKey(resident.directoryCode);
       const portal = portals[key];
       return {
@@ -181,14 +242,13 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
         portalUsername: portal?.username || '',
       };
     });
-    const names = work['names.bin'];
     const areaCodes = dk.areaCodeUsage(names.data, work['phone.bin'].data);
     const emptyCodes = dk.emptySlots(names.data);
     const dirDigits = dk.namesDirDigits(names.data);
     const duplicates = dk.findDuplicates({ names: names.data, phone: work['phone.bin'].data, cards: work['cards.bin'].data });
     const toneField = dk.decodeGateSettings(names.data).find((field) => field.key === 'relay0ToneMomentary');
     const grantAccessDigit = toneField && toneField.value ? toneField.value : '9';
-    return [200, { ...res, rows, areaCodes, emptyCodes, dirDigits, duplicates, grantAccessDigit, cache, pulled: names.baseTime, saved: names.savedTime }] as const;
+    return [200, { updated, rows, unassignedCards, areaCodes, emptyCodes, dirDigits, duplicates, grantAccessDigit, cache, pulled: names.baseTime, saved: names.savedTime }] as const;
   }
   const WORK_FILES: (keyof BoardBuffers)[] = ['names', 'phone', 'cards'];
   /**
@@ -275,10 +335,6 @@ type WorkingCopy = ReturnType<typeof createWorkingCopy>;
 function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
   const { prefsOf, serial, store } = deps;
   const { WORK_FILES, workingBuffers } = working;
-  const RES_FIELDS: Record<string, string> = {
-    name: 'Name', type: 'Type', hidden: 'Hidden', areaCode: 'Area code', phone: 'Phone', entryCode: 'Entry code',
-    securityLevel: 'Security', floor: 'Floor', elevatorRef: 'Elevator', cards: 'Cards',
-  };
   const PREF_LABELS: Record<string, string> = { relayLabels: 'Relay names', deviceAssociation: 'Device Association', gateConfig: 'Gate configuration',
     features: 'Floors and elevators shown', tracker: 'Tracker', adminPhone: 'Building manager phone', requireStrongAdmin: 'Require strong admin sign-in',
     residentPortal: 'Resident portal' };
@@ -302,10 +358,10 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     const decoded = <T,>(what: string, decode: () => T[]): T[] => {
       try { return decode(); } catch (err) { logger('history').error`Change details: ${what} not decoded: ${(err as Error).message}`; return []; }
     };
-    const rows = (bufs: BoardBuffers) => decoded('residents', () => residentRows(bufs).rows);
+    const rows = (bufs: BoardBuffers) => decoded('residents', () => dk.residentRows(bufs).rows);
     const label = (resident: ResidentRow) => `${resident.type} ${resident.directoryCode}${resident.name ? ` (${resident.name})` : ''}`;
-    const out = dk.diffRecords(rows(before), rows(after), 'directoryCode', Object.keys(RES_FIELDS), label)
-      .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, field: RES_FIELDS[field.field] })) }));
+    const out = dk.diffRecords(rows(before), rows(after), 'directoryCode', Object.keys(dk.RESIDENT_FIELD_LABELS), label)
+      .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, field: dk.RESIDENT_FIELD_LABELS[field.field] })) }));
     if (!before.names.equals(after.names)) {
       const settings = (buf: Buffer): GateSetting[] => decoded('gate settings', () => dk.decodeGateSettings(buf));
       const changed = dk.diffRecords(settings(before.names), settings(after.names), 'key', ['value'], (setting) => setting);

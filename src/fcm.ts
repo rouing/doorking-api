@@ -7,17 +7,11 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { all, one, run, type Store } from './db.ts';
+import { one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
-import type { PushPayload } from './push.ts';
-
-export interface FcmTokenInfo {
-  id: string;
-  label: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-}
+import { deleteUserDevice, deliverToUserDevices, listUserDevices, toDeviceInfo, type PushPayload } from './push.ts';
+import type { PushSubscriptionInfo } from './types.ts';
 
 interface FcmTokenRow {
   id: string;
@@ -47,13 +41,6 @@ export interface FcmSender {
   readonly projectId: string;
   send(token: string, payload: FcmPayload): Promise<{ ok: true } | { ok: false; unregistered: boolean; error: string }>;
 }
-
-const fromRow = (row: FcmTokenRow): FcmTokenInfo => ({
-  id: row.id,
-  label: row.label,
-  createdAt: row.created_at,
-  lastUsedAt: row.last_used_at,
-});
 
 const b64url = (input: string | Buffer): string =>
   Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -207,7 +194,7 @@ export async function saveFcmToken(
   store: Store,
   username: string,
   body: { token?: unknown; label?: unknown },
-): Promise<FcmTokenInfo> {
+): Promise<PushSubscriptionInfo> {
   const token = String(body.token ?? '').trim();
   if (token.length < 20 || token.length > 512 || /\s/.test(token)) {
     throw httpError('FCM device token is missing or invalid');
@@ -221,24 +208,19 @@ export async function saveFcmToken(
     ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label`,
   [id, name, token, label, now]);
   const row = (await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]))!;
-  return fromRow(row);
+  return toDeviceInfo(row);
 }
 
-/**
- * Lists the signed-in user's registered Android FCM devices.
- */
-export async function listFcmTokens(store: Store, username: string): Promise<FcmTokenInfo[]> {
-  return (await all<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE username = $1 ORDER BY created_at DESC', [userKey(username)])).map(fromRow);
+/** Lists the signed-in user's registered Android FCM devices. */
+export function listFcmTokens(store: Store, username: string): Promise<PushSubscriptionInfo[]> {
+  return listUserDevices(store, 'fcm_tokens', username);
 }
 
 /**
  * Removes one FCM token belonging to `username` (by row `id` or raw `token`).
  */
-export async function deleteFcmToken(store: Store, username: string, idOrToken: string): Promise<boolean> {
-  const target = String(idOrToken ?? '').trim();
-  if (!target) return false;
-  return (await run(store, 'DELETE FROM fcm_tokens WHERE username = $1 AND (id = $2 OR token = $2)',
-    [userKey(username), target])) > 0;
+export function deleteFcmToken(store: Store, username: string, idOrToken: string): Promise<boolean> {
+  return deleteUserDevice(store, 'fcm_tokens', 'token', username, idOrToken);
 }
 
 /**
@@ -251,28 +233,9 @@ export async function sendFcmToUsers(
   payload: FcmPayload,
   { log = () => {} }: { log?: (msg: string) => void } = {},
 ): Promise<{ sent: number; failed: number; removed: number }> {
-  const out = { sent: 0, failed: 0, removed: 0 };
-  if (!sender) return out;
-  const unique = [...new Set(usernames.map(userKey).filter(Boolean))];
-  if (!unique.length) return out;
-  const rows = await all<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE username = ANY($1::text[])', [unique]);
-  for (const row of rows) {
-    try {
-      const result = await sender.send(row.token, payload);
-      if (result.ok) {
-        await run(store, 'UPDATE fcm_tokens SET last_used_at = $2 WHERE id = $1', [row.id, new Date().toISOString()]);
-        out.sent++;
-      } else if (result.unregistered) {
-        await run(store, 'DELETE FROM fcm_tokens WHERE id = $1', [row.id]);
-        out.removed++;
-      } else {
-        out.failed++;
-        log(`FCM push to ${row.username} (${row.label}) failed: ${result.error}`);
-      }
-    } catch (err) {
-      out.failed++;
-      log(`FCM push to ${row.username} (${row.label}) failed: ${(err as Error).message}`);
-    }
-  }
-  return out;
+  if (!sender) return { sent: 0, failed: 0, removed: 0 };
+  return deliverToUserDevices<FcmTokenRow>(store, 'fcm_tokens', usernames, async (row) => {
+    const res = await sender.send(row.token, payload);
+    return res.ok ? res : { ok: false, remove: res.unregistered, error: res.error };
+  }, log, 'FCM push');
 }

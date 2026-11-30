@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
 
-export interface DatabaseConfig {
+interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used
   host: string; port: number; name: string; user: string; password: string;
   poolSize: number;
@@ -26,7 +26,7 @@ export interface DatabaseConfig {
  * to this provider can't sign in with a password. maxAgeHours: refuse sign-ins whose authentication at the provider
  * (auth_time) is older than this (0 = no limit).
  */
-export interface SsoRoleMap {
+interface SsoRoleMap {
   /** ID token claim holding group/role names (default `'groups'`). */
   claim?: string;
   /** Group/role name -> `{ "<gatePhone or *>": "admin" | "editor" | "readonly" }`. */
@@ -62,7 +62,7 @@ export interface ServerConfig {
 }
 
 const ROOT = path.join(import.meta.dirname, '..');
-export const CONFIG_FILE = path.join(ROOT, 'config.json');
+const CONFIG_FILE = path.join(ROOT, 'config.json');
 
 function fail(msg: string): never { throw new Error(msg); }
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -239,7 +239,7 @@ export function checkPrivate(file: string): void {
   if (fs.statSync(file).mode & 0o077) fail(`${file} can be read by other users. Run: chmod 600 ${file}`);
 }
 
-export interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
+interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
 
 type ParsedSections = z.infer<typeof ConfigSchema>;
 
@@ -268,37 +268,33 @@ function readRawConfigFile(configFile: string, explicit: boolean): { raw: unknow
   return { raw, exists: true };
 }
 
-function applyEnvOverrides(sections: ParsedSections, env: NodeJS.ProcessEnv): void {
-  if (env.HOST !== undefined) sections.server.host = env.HOST;
-  if (env.PORT) sections.server.port = parsePort(env.PORT, 'PORT');
-  if (env.PUBLIC_HOST !== undefined) sections.server.publicHost = env.PUBLIC_HOST;
-  if (env.TRUST_PROXY !== undefined) sections.server.trustProxy = parseBool(env.TRUST_PROXY, 'TRUST_PROXY');
-  if (env.MEDIA_DIR) sections.paths.media = env.MEDIA_DIR;
-  if (env.LOGS_DIR) sections.paths.logs = env.LOGS_DIR;
-  if (env.KEY_FILE) sections.paths.keyFile = env.KEY_FILE;
-  if (env.DATABASE_URL) sections.database.url = env.DATABASE_URL;
-  if (env.DKS_URL) sections.dks.url = env.DKS_URL;
-}
+const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k: string) => void, boolean?][] = [
+  ['HOST', '--host', (s, v) => { s.server.host = v; }, true],
+  ['PORT', '--port', (s, v, k) => { s.server.port = parsePort(v, k); }],
+  ['PUBLIC_HOST', '--public-host', (s, v) => { s.server.publicHost = v; }, true],
+  ['TRUST_PROXY', null, (s, v, k) => { s.server.trustProxy = parseBool(v, k); }, true],
+  ['MEDIA_DIR', '--media', (s, v) => { s.paths.media = v; }],
+  ['LOGS_DIR', '--logs', (s, v) => { s.paths.logs = v; }],
+  ['KEY_FILE', '--key-file', (s, v) => { s.paths.keyFile = v; }],
+  ['DATABASE_URL', null, (s, v) => { s.database.url = v; }],
+  ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
+  [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
+  [null, '--memory', (s, v) => { s.gateDefaults.memorySize = v; }],
+  [null, '--area-codes', (s, v) => { s.gateDefaults.areaCodes = v; }],
+  [null, '--anti-passback', (s, v) => { s.gateDefaults.antiPassBack = v; }],
+  [null, '--interface-1816', (s, v) => { s.gateDefaults.interface1816 = v; }],
+  [null, '--model', (s, v) => { s.gateDefaults.modelNumber = v; }],
+];
 
-function applyFlagOverrides(sections: ParsedSections, args: string[]): void {
+function applyOverrides(sections: ParsedSections, env: NodeJS.ProcessEnv, args: string[]): void {
   const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-  const host = flag('--host');
-  if (host !== undefined) sections.server.host = host;
-  const port = flag('--port');
-  if (port) sections.server.port = parsePort(port, '--port');
-  const publicHost = flag('--public-host');
-  if (publicHost !== undefined) sections.server.publicHost = publicHost;
-  const media = flag('--media');
-  if (media) sections.paths.media = media;
-  const logs = flag('--logs');
-  if (logs) sections.paths.logs = logs;
-  const keyFile = flag('--key-file');
-  if (keyFile) sections.paths.keyFile = keyFile;
-  const gateFlags: [string, keyof ServerConfig['gateDefaults']][] = [['--site-name', 'siteName'], ['--memory', 'memorySize'],
-    ['--area-codes', 'areaCodes'], ['--anti-passback', 'antiPassBack'], ['--interface-1816', 'interface1816'], ['--model', 'modelNumber']];
-  for (const [name, key] of gateFlags) {
-    const val = flag(name);
-    if (val) sections.gateDefaults[key] = val;
+  for (const [envKey, , apply, allowEmpty] of OVERRIDES) {
+    const val = envKey ? env[envKey] : undefined;
+    if (val !== undefined && (allowEmpty || val)) apply(sections, val, envKey!);
+  }
+  for (const [, flagKey, apply, allowEmpty] of OVERRIDES) {
+    const val = flagKey ? flag(flagKey) : undefined;
+    if (val !== undefined && (allowEmpty || val)) apply(sections, val, flagKey!);
   }
 }
 
@@ -340,8 +336,7 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
   const parsed = ConfigSchema.safeParse(raw);
   if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
   const sections = parsed.data;
-  applyEnvOverrides(sections, env);
-  applyFlagOverrides(sections, args);
+  applyOverrides(sections, env, args);
   finalizeConfigSections(sections, configFile);
   return deepFreeze({ file: exists ? configFile : null, ...sections });
 }

@@ -65,7 +65,7 @@ export interface JobEventPayload {
   busyElsewhere?: boolean;
 }
 
-export interface SnapshotRunEventPayload {
+interface SnapshotRunEventPayload {
   state: SnapRun['state'];
   startedAt: Date;
   finishedAt?: Date;
@@ -84,7 +84,7 @@ export type GateSseEvent =
   | { type: 'status'; status: PortalStatus }
   | { type: 'relay'; reason: string };
 
-export type GateEventListener = (ev: GateSseEvent) => void;
+type GateEventListener = (ev: GateSseEvent) => void;
 
 interface GateSubscriber {
   listener: GateEventListener;
@@ -176,8 +176,6 @@ export function createGateEventBus() {
 
   return { subscribe, emit, emitForAccount, closeForUser, closeAll };
 }
-
-export type GateEventBus = ReturnType<typeof createGateEventBus>;
 
 /**
  * Create context.

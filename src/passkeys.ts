@@ -15,8 +15,7 @@ import { all, one, run, type Store } from './db.ts';
 import { userKey } from './users.ts';
 import type { PasskeyInfo } from './types.ts';
 import { httpError, UnknownPasskeyError } from './errors.ts';
-
-export type { PasskeyInfo };
+import { TtlMap } from './shared.ts';
 /**
  * rpID: the site name passkeys are tied to; origin: the allowed WebAuthn origin(s) (`https://<name>`,
  * `http://localhost:<port>`, and optional `android:apk-key-hash:<base64url>` for native Android apps);
@@ -51,40 +50,20 @@ const fromRow = (row: PasskeyRow): PasskeyInfo => ({
 });
 
 type Purpose = 'register' | 'register-auto' | 'signin' | 'confirm';
-interface Challenge { expires: number; purpose: Purpose; username: string | null; rpID: string }
+interface Challenge { purpose: Purpose; username: string | null; rpID: string }
 
 /** The challenges handed out and not yet answered (each server keeps its own: RelyingParty.challenges). */
 export class PasskeyChallenges {
-  private readonly pending = new Map<string, Challenge>(); // challenge -> who and what it is for (username null: sign-in)
+  private readonly pending = new TtlMap<Challenge>(CHALLENGE_MS, MAX_CHALLENGES);
 
-  /**
-   * Remember.
-   *
-   * @param challenge - Base64url WebAuthn challenge string.
-   * @param purpose - Challenge purpose (`register`, `register-auto`, `signin`, or `confirm`).
-   * @param username - Local account username.
-   * @param rpID - `string` value.
-   * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
-   */
   remember(challenge: string, purpose: Purpose, username: string | null, rpID: string, now = Date.now()): void {
-    for (const [old, stored] of this.pending) if (stored.expires < now) this.pending.delete(old);
-    while (this.pending.size >= MAX_CHALLENGES) this.pending.delete(this.pending.keys().next().value!);
-    this.pending.set(challenge, { expires: now + CHALLENGE_MS, purpose, username, rpID });
+    this.pending.set(challenge, { purpose, username, rpID }, now);
   }
 
-  /**
-   * True (and forgets it) when the challenge was issued for this purpose, user and site, and hasn't expired.
-   *
-   * @param challenge - Base64url WebAuthn challenge string.
-   * @param purpose - Challenge purpose (`register`, `register-auto`, `signin`, or `confirm`).
-   * @param username - Local account username.
-   * @param rpID - `string` value.
-   * @returns True when the condition holds.
-   */
+  /** True (and forgets it) when the challenge was issued for this purpose, user and site, and hasn't expired. */
   take(challenge: string, purpose: Purpose, username: string | null, rpID: string): boolean {
-    const stored = this.pending.get(challenge);
-    this.pending.delete(challenge);
-    return Boolean(stored && stored.expires >= Date.now() && stored.purpose === purpose && stored.username === username && stored.rpID === rpID);
+    const stored = this.pending.take(challenge);
+    return Boolean(stored && stored.purpose === purpose && stored.username === username && stored.rpID === rpID);
   }
 }
 async function userHandle(store: Store, username: string): Promise<Uint8Array<ArrayBuffer>> {

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import ipaddr from 'ipaddr.js';
-import { all, decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
@@ -60,7 +60,7 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
  * Returns true if `raw` is a non-unicast IPv4/IPv6 address (loopback, link-local, RFC 1918 private LAN, CGNAT,
  * ULA, multicast, unspecified, reserved, or IPv4-mapped IPv6 targeting any of the above), via `ipaddr.js`.
  */
-export function isBlockedIp(raw: string): boolean {
+function isBlockedIp(raw: string): boolean {
   const ip = raw.trim().replace(/^\[|\]$/g, '');
   if (!ipaddr.isValid(ip)) return false;
   return ipaddr.process(ip).range() !== 'unicast';
@@ -69,7 +69,7 @@ export function isBlockedIp(raw: string): boolean {
 const BLOCKED_HOSTNAME_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i;
 
 /** True when `host` (with or without IPv6 brackets) is loopback, private, link-local, or internal. */
-export function isBlockedHost(host: string): boolean {
+function isBlockedHost(host: string): boolean {
   const clean = host.replace(/^\[|\]$/g, '');
   return BLOCKED_HOSTNAME_RE.test(clean) || isBlockedIp(clean);
 }
@@ -78,15 +78,15 @@ export function isBlockedHost(host: string): boolean {
  * Validates an external HTTPS destination URL, blocking non-HTTPS schemes, loopback/private/link-local literal IPs,
  * and `.local`/`.localhost` hostnames.
  */
-export function checkWebhookUrl(given: unknown, allowLocal = false): string {
+export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Webhook URL'): string {
   const raw = String(given ?? '').trim();
   let parsed: URL;
-  try { parsed = new URL(raw); } catch { throw httpError('Webhook URL must be a valid https:// URL'); }
+  try { parsed = new URL(raw); } catch { throw httpError(`${label} must be a valid https:// URL`); }
   if (parsed.protocol !== 'https:' && !(allowLocal && parsed.protocol === 'http:')) {
-    throw httpError('Webhook URL must use https://');
+    throw httpError(`${label} must use https://`);
   }
   if (!allowLocal && isBlockedHost(parsed.hostname)) {
-    throw httpError('Webhook URL cannot target loopback, private network, or link-local addresses');
+    throw httpError(`${label} cannot target loopback, private network, or link-local addresses`);
   }
   return parsed.toString();
 }
@@ -117,7 +117,7 @@ export async function assertPublicHostname(url: string, allowLocal = false): Pro
  * @returns Deduplicated list of valid `WebhookEvent` values.
  * @throws HTTP 400 error when empty or containing unknown event names.
  */
-export function checkWebhookEvents(given: unknown): WebhookEvent[] {
+function checkWebhookEvents(given: unknown): WebhookEvent[] {
   if (!Array.isArray(given) || !given.length) throw httpError('Pick at least one webhook event');
   const set = new Set<WebhookEvent>();
   for (const item of given) {
@@ -281,47 +281,30 @@ async function postSigned(url: string, secret: string, event: string, deliveryId
   }
 }
 
-/**
- * Delivers due queued webhooks with retry backoff, clearing encrypted payloads once sent or exhausted.
- *
- * @param store - Database store handle.
- * @param [options] - Optional fetch implementation and diagnostic log callback.
- * @returns Promise resolving to `{ sent, failed }` counts.
- */
-export async function deliverQueuedWebhooks(
+// Delivers due queued webhooks with retry backoff, clearing encrypted payloads once sent or exhausted.
+export function deliverQueuedWebhooks(
   store: Store,
   { fetchFn = fetch, log = () => {} }: { fetchFn?: typeof fetch; log?: (msg: string) => void } = {},
 ): Promise<{ sent: number; failed: number }> {
-  const out = { sent: 0, failed: 0 };
-  const due = await all<DeliveryRow & { url: string; secret: string; enabled: boolean }>(store,
-    `SELECT d.*, w.url, w.secret, w.enabled FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
-      WHERE d.status = 'queued' AND d.next_try <= now() ORDER BY d.id LIMIT $1`, [DELIVERY_BATCH]);
-  for (const item of due) {
-    if (!item.enabled || !item.payload) {
-      await run(store, "UPDATE webhook_deliveries SET status = 'failed', payload = NULL, last_error = 'Webhook disabled' WHERE id = $1", [item.id]);
-      continue;
-    }
-    const body = decrypt(store, item.payload);
-    const secret = decrypt(store, item.secret);
-    const res = await postSigned(item.url, secret, item.event, String(item.id), body, fetchFn);
-    if (res.ok) {
-      await run(store, "UPDATE webhook_deliveries SET status = 'sent', attempts = attempts + 1, last_status = $2, last_error = NULL, payload = NULL, sent_at = now() WHERE id = $1",
-        [item.id, res.status]);
-      out.sent++;
-      continue;
-    }
-    const wait = RETRY_MINUTES[item.attempts];
-    if (wait === undefined) {
-      await run(store, "UPDATE webhook_deliveries SET status = 'failed', attempts = attempts + 1, last_status = $2, last_error = $3, payload = NULL WHERE id = $1",
-        [item.id, res.status || null, res.error || 'Delivery failed']);
-    } else {
-      await run(store, `UPDATE webhook_deliveries SET attempts = attempts + 1, last_status = $2, last_error = $3, next_try = now() + ($4 || ' minutes')::interval WHERE id = $1`,
-        [item.id, res.status || null, res.error || 'Delivery failed', String(wait)]);
-    }
-    log(`Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${res.error}`);
-    out.failed++;
-  }
-  return out;
+  return processOutbox<DeliveryRow & { url: string; secret: string; enabled: boolean }>(store, {
+    table: 'webhook_deliveries',
+    selectSql: `SELECT d.*, w.url, w.secret, w.enabled FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+      WHERE d.status = 'queued' AND d.next_try <= now() ORDER BY d.next_try, d.id LIMIT $1`,
+    payloadCol: 'payload',
+    errorCol: 'last_error',
+    statusCol: 'last_status',
+    retryMinutes: RETRY_MINUTES,
+    batch: DELIVERY_BATCH,
+    deliver: async (item) => {
+      if (!item.enabled || !item.payload) return { drop: 'Webhook disabled' };
+      const res = await postSigned(item.url, decrypt(store, item.secret), item.event, String(item.id), decrypt(store, item.payload), fetchFn);
+      return res.ok
+        ? { ok: true, status: res.status }
+        : { ok: false, status: res.status || null, error: res.error || 'Delivery failed' };
+    },
+    onFailure: (item, msg, wait) =>
+      log(`Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${msg}`),
+  });
 }
 
 /**

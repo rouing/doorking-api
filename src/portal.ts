@@ -14,7 +14,7 @@ import { httpError } from './errors.ts';
 import { minuteKey } from './camera-log.ts';
 import { noteKey } from './notes.ts';
 import { listSchedules } from './schedules.ts';
-import { DEFAULT_RESIDENT_PORTAL_PREFS } from './shared.ts';
+import { DEFAULT_RESIDENT_PORTAL_PREFS, pad2 } from './shared.ts';
 import { checkEmail, createUser, deleteUserCompletely, findUserForPortalBind, uniqueUsernameForEmail, userKey } from './users.ts';
 import type {
   LoginAuditEntry,
@@ -25,9 +25,7 @@ import type {
   TransactionRow,
 } from './types.ts';
 
-export { DEFAULT_RESIDENT_PORTAL_PREFS };
-
-export interface ResidentPortalRecord {
+interface ResidentPortalRecord {
   phone: string;
   code: string;
   email: string;
@@ -38,7 +36,7 @@ export interface ResidentPortalRecord {
   updatedAt: string;
 }
 
-export interface SyncResidentPortalParams {
+interface SyncResidentPortalParams {
   phone: string;
   code: string;
   email?: unknown;
@@ -47,7 +45,7 @@ export interface SyncResidentPortalParams {
   remove?: boolean;
 }
 
-export interface SyncResidentPortalResult {
+interface SyncResidentPortalResult {
   record: ResidentPortalRecord | null;
   action: 'none' | 'saved' | 'invited' | 'bound' | 'revoked' | 'replaced';
   inviteUsername?: string;
@@ -55,7 +53,7 @@ export interface SyncResidentPortalResult {
   wipedPrevious: boolean;
 }
 
-export interface RecordPortalEventParams {
+interface RecordPortalEventParams {
   phone: string;
   directoryCode: string;
   username: string;
@@ -65,7 +63,7 @@ export interface RecordPortalEventParams {
   ts?: Date;
 }
 
-export interface CreateResidentRequestParams {
+interface CreateResidentRequestParams {
   phone: string;
   directoryCode: string;
   username: string;
@@ -74,7 +72,7 @@ export interface CreateResidentRequestParams {
   note?: unknown;
 }
 
-export interface ReportSuspiciousParams {
+interface ReportSuspiciousParams {
   phone: string;
   directoryCode: string;
   username: string;
@@ -85,7 +83,7 @@ export interface ReportSuspiciousParams {
   note?: string;
 }
 
-export interface RecordLoginAuditParams {
+interface RecordLoginAuditParams {
   username?: string | null;
   identifier: string;
   role?: string | null;
@@ -461,7 +459,6 @@ export function portalEventToTxRow(
   const hh = date.getHours();
   const h12 = hh % 12 || 12;
   const ampm = hh >= 12 ? 'PM' : 'AM';
-  const pad2 = (n: number) => String(n).padStart(2, '0');
   const relayLabel = relayLabels[String(ev.relay)] || `Relay ${ev.relay}`;
   return {
     ts,

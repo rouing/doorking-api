@@ -62,6 +62,42 @@ export function allOpenableRelays(
   return relays;
 }
 
+export const pad2 = (n: number | string): string => String(n).padStart(2, '0');
+
+/** Bounded in-memory map whose entries expire after `ttlMs` and evict oldest entries at `maxEntries`. */
+export class TtlMap<V> {
+  private readonly items = new Map<string, { value: V; expiresAt: number }>();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+  constructor(ttlMs: number, maxEntries = Infinity) { this.ttlMs = ttlMs; this.maxEntries = maxEntries; }
+  get size(): number { return this.items.size; }
+  sweep(now = Date.now()): void {
+    for (const [key, entry] of this.items) if (entry.expiresAt <= now) this.items.delete(key);
+  }
+  set(key: string, value: V, now = Date.now(), ttlMs = this.ttlMs): void {
+    this.sweep(now);
+    this.items.delete(key);
+    while (this.items.size >= this.maxEntries && this.items.size > 0) this.items.delete(this.items.keys().next().value!);
+    this.items.set(key, { value, expiresAt: now + ttlMs });
+  }
+  get(key: string, now = Date.now()): V | undefined {
+    const entry = this.items.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) { this.items.delete(key); return undefined; }
+    return entry.value;
+  }
+  take(key: string, now = Date.now()): V | undefined {
+    const entry = this.items.get(key);
+    this.items.delete(key);
+    return entry && entry.expiresAt > now ? entry.value : undefined;
+  }
+  has(key: string, now = Date.now()): boolean { return this.get(key, now) !== undefined; }
+  delete(key: string): boolean { return this.items.delete(key); }
+  *values(now = Date.now()): IterableIterator<V> {
+    for (const [key, entry] of this.items) if (entry.expiresAt <= now) this.items.delete(key); else yield entry.value;
+  }
+}
+
 /**
  * Device name for a card number, as DoorKing32 shows it in a card transaction's Event Type: the first row whose
  * From-To range holds the number, else '' (DoorKing32 shows a blank).

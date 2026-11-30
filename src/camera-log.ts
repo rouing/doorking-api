@@ -8,9 +8,9 @@ import path from 'node:path';
 import { phoneDigits, all, run, type Store } from './db.ts';
 import type { CameraChannel, SnapshotMinute } from './types.ts';
 import { channelsForRelays, frameJobs, NO_FOOTAGE_EVENTS } from './snapshot-files.ts';
+import { pad2 } from './shared.ts';
 import { type CameraConfig, type PendingMinute, SETTLE_MS, type Shifts, type TxRow } from './camera-settings.ts';
 
-const pad = (value: number): string => String(value).padStart(2, '0');
 /**
  * Pieces of a video being fetched (grabClipOnce parts, grabClip's best try, saveClip's new video) and their pictures,
  * and finishClip's list of parts.
@@ -27,7 +27,7 @@ const MAX_MINUTES_PER_RUN = 60;
  */
 export function minuteKey(ts: number | string | Date): string {
   const date = new Date(ts);
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}`;
 }
 
 /**
@@ -37,7 +37,7 @@ export function minuteKey(ts: number | string | Date): string {
  * @returns `string` result.
  */
 export function playbackTime(date: Date): string {
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join('_');
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()].map(pad2).join('_');
 }
 
 /**

@@ -26,25 +26,26 @@ import { peekToken, useToken } from './email.ts';
 import { acceptInviteWithSso, createSsoUser, getUser, recordSignIn, userKey } from './users.ts';
 import { isResidentOnlyUser } from './gate-list.ts';
 import { httpError } from './errors.ts';
+import { TtlMap } from './shared.ts';
 import type { GateRole } from './types.ts';
 
-export type SsoMode = 'signin' | 'link' | 'invite';
+type SsoMode = 'signin' | 'link' | 'invite';
 /** Auth strength claims recorded from the verified ID token (`amr`, `acr`/`acrs`, `auth_time`). */
-export interface SsoAuthClaims { amr: string[]; acr: string; authTime: number | null }
+interface SsoAuthClaims { amr: string[]; acr: string; authTime: number | null }
 /**
  * email: '' when the provider gave none; emailVerified: null when it didn't say; hd: Google Workspace domain ('' none).
  */
-export interface SsoClaims {
+interface SsoClaims {
   subject: string; email: string; emailVerified: boolean | null; name: string; hd: string;
   auth: SsoAuthClaims;
   groups: string[];
 }
-export interface SsoResult {
+interface SsoResult {
   mode: SsoMode; username?: string; inviteToken?: string; identity: SsoClaims; strong: boolean;
   native?: boolean; nativeVerifierHash?: Buffer;
 }
-export interface SsoIdentity { provider: string; providerName: string; subject: string; email: string; linkedAt: string; lastUsedAt: string | null }
-export type SsoOutcome = 'signed-in' | 'linked' | 'created' | 'invite-accepted';
+interface SsoIdentity { provider: string; providerName: string; subject: string; email: string; linkedAt: string; lastUsedAt: string | null }
+type SsoOutcome = 'signed-in' | 'linked' | 'created' | 'invite-accepted';
 
 const FLOW_MS = 10 * 60000;
 const NATIVE_CODE_MS = 2 * 60000;
@@ -60,16 +61,16 @@ interface Flow {
   provider: string; nonce: string; verifier: string; binding: string; redirectUri: string; mode: SsoMode;
   username?: string; inviteToken?: string; native?: boolean; nativeVerifierHash?: Buffer; at: number;
 }
-interface NativeExchange { username: string; strong: boolean; verifierHash: Buffer; at: number }
+interface NativeExchange { username: string; strong: boolean; verifierHash: Buffer }
 
-export interface ProviderDiscovery {
+interface ProviderDiscovery {
   issuer: string;
   authorization: string;
   token: string;
   authTime: boolean | null;
 }
 
-export interface StartSsoOptions {
+interface StartSsoOptions {
   mode: SsoMode;
   redirectUri: string;
   username?: string;
@@ -78,13 +79,13 @@ export interface StartSsoOptions {
   now?: number;
 }
 
-export interface StartSsoReply {
+interface StartSsoReply {
   url: string;
   binding: string;
   nativeVerifier?: string;
 }
 
-export interface IssueNativeSsoOptions {
+interface IssueNativeSsoOptions {
   username: string;
   strong: boolean;
   verifierHash: Buffer;
@@ -95,71 +96,54 @@ export interface IssueNativeSsoOptions {
  * Encapsulates in-flight OIDC sign-in states, native exchange codes, and cached provider discovery metadata.
  */
 export class SsoFlows {
-  private readonly flows = new Map<string, Flow>();
-  private readonly nativeCodes = new Map<string, NativeExchange>();
-  private readonly nativeCallbacks = new Map<string, { url: string; at: number }>();
-  private readonly googleNonces = new Map<string, { providerId: string; at: number }>();
-  private readonly jwksCache = new Map<string, { keys: crypto.JsonWebKey[]; at: number }>();
-  private readonly configs = new Map<string, { config: Promise<oidc.Configuration>; at: number }>();
+  private readonly flows = new TtlMap<Flow>(FLOW_MS, MAX_FLOWS);
+  private readonly nativeCodes = new TtlMap<NativeExchange>(NATIVE_CODE_MS, MAX_FLOWS);
+  private readonly nativeCallbacks = new TtlMap<string>(NATIVE_CALLBACK_MS, MAX_FLOWS);
+  private readonly googleNonces = new TtlMap<string>(GOOGLE_NONCE_MS, MAX_FLOWS);
+  private readonly jwksCache = new TtlMap<crypto.JsonWebKey[]>(JWKS_MS);
+  private readonly configs = new TtlMap<Promise<oidc.Configuration>>(CONFIG_MS);
 
   isNativeState(state: string | null | undefined): boolean {
     return Boolean(state && this.flows.get(state)?.native);
   }
 
   rememberNativeCallback(state: string, url: string, now = Date.now()): void {
-    if (!state) return;
-    for (const [k, entry] of this.nativeCallbacks) if (now - entry.at >= NATIVE_CALLBACK_MS) this.nativeCallbacks.delete(k);
-    while (this.nativeCallbacks.size >= MAX_FLOWS) this.nativeCallbacks.delete(this.nativeCallbacks.keys().next().value!);
-    this.nativeCallbacks.set(state, { url, at: now });
+    if (state) this.nativeCallbacks.set(state, url, now);
   }
 
   getNativeCallback(state: string | null | undefined, now = Date.now()): string | undefined {
-    if (!state) return undefined;
-    const entry = this.nativeCallbacks.get(state);
-    if (!entry) return undefined;
-    if (now - entry.at >= NATIVE_CALLBACK_MS) {
-      this.nativeCallbacks.delete(state);
-      return undefined;
-    }
-    return entry.url;
+    return state ? this.nativeCallbacks.get(state, now) : undefined;
   }
 
   issueGoogleNonce(providerId: string, now = Date.now()): string {
-    for (const [k, entry] of this.googleNonces) if (now - entry.at >= GOOGLE_NONCE_MS) this.googleNonces.delete(k);
-    while (this.googleNonces.size >= MAX_FLOWS) this.googleNonces.delete(this.googleNonces.keys().next().value!);
     const nonce = crypto.randomBytes(32).toString('base64url');
-    this.googleNonces.set(nonce, { providerId, at: now });
+    this.googleNonces.set(nonce, providerId, now);
     return nonce;
   }
 
   consumeGoogleNonce(nonce: unknown, providerId: string, now = Date.now()): boolean {
     const key = typeof nonce === 'string' ? nonce.trim() : '';
-    if (!key) return false;
-    const entry = this.googleNonces.get(key);
-    if (!entry) return false;
-    this.googleNonces.delete(key);
-    if (now - entry.at >= GOOGLE_NONCE_MS) return false;
-    return entry.providerId === providerId;
+    return Boolean(key && this.googleNonces.take(key, now) === providerId);
   }
 
   async getJwks(uri: string, { forceRefresh = false, now = Date.now() }: { forceRefresh?: boolean; now?: number } = {}): Promise<crypto.JsonWebKey[]> {
     if (!forceRefresh) {
-      const cached = this.jwksCache.get(uri);
-      if (cached && now - cached.at < JWKS_MS) return cached.keys;
+      const cached = this.jwksCache.get(uri, now);
+      if (cached) return cached;
     }
     const res = await fetch(uri, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw httpError(`Failed to fetch signing keys (HTTP ${res.status})`, 502);
     const data = await res.json() as { keys?: unknown };
     if (!Array.isArray(data?.keys)) throw httpError('Signing key response was invalid', 502);
     const keys = data.keys as crypto.JsonWebKey[];
-    this.jwksCache.set(uri, { keys, at: now });
+    this.jwksCache.set(uri, keys, now);
     return keys;
   }
 
   getConfig(provider: SsoProvider, now = Date.now()): Promise<oidc.Configuration> {
     const key = `${provider.id}|${provider.issuer}|${provider.clientId}|${provider.clientSecret}`;
-    const cached = this.configs.get(key);
-    if (cached && now - cached.at < CONFIG_MS) return cached.config;
+    const cached = this.configs.get(key, now);
+    if (cached) return cached;
     const local = /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(provider.issuer);
     const config = oidc.discovery(
       new URL(provider.issuer),
@@ -168,37 +152,32 @@ export class SsoFlows {
       provider.clientSecret ? oidc.ClientSecretPost(provider.clientSecret) : oidc.None(),
       local ? { execute: [oidc.allowInsecureRequests] } : undefined,
     );
-    config.catch(() => { if (this.configs.get(key)?.config === config) this.configs.delete(key); });
-    this.configs.set(key, { config, at: now });
+    config.catch(() => { if (this.configs.get(key, -Infinity) === config) this.configs.delete(key); });
+    this.configs.set(key, config, now);
     return config;
   }
 
   putFlow(state: string, flow: Flow, now = Date.now()): void {
-    for (const [k, existing] of this.flows) if (now - existing.at > FLOW_MS) this.flows.delete(k);
+    this.flows.sweep(now);
     if (this.flows.size >= MAX_FLOWS) throw httpError('Too many sign-ins are in progress. Try again in a few minutes.', 429);
-    this.flows.set(state, flow);
+    this.flows.set(state, flow, now);
   }
 
-  takeFlow(state: string): Flow | undefined {
-    const flow = this.flows.get(state);
-    if (flow) this.flows.delete(state);
-    return flow;
+  takeFlow(state: string, now = Date.now()): Flow | undefined {
+    return this.flows.take(state, now);
   }
 
   issueNativeCode({ username, strong, verifierHash, now = Date.now() }: IssueNativeSsoOptions): string {
-    for (const [k, entry] of this.nativeCodes) if (now - entry.at > NATIVE_CODE_MS) this.nativeCodes.delete(k);
-    while (this.nativeCodes.size >= MAX_FLOWS) this.nativeCodes.delete(this.nativeCodes.keys().next().value!);
     const code = crypto.randomBytes(32).toString('base64url');
-    this.nativeCodes.set(code, { username, strong, verifierHash, at: now });
+    this.nativeCodes.set(code, { username, strong, verifierHash }, now);
     return code;
   }
 
   consumeNativeCode(code: unknown, verifier: unknown, now = Date.now()): { username: string; strong: boolean } {
     const key = String(code || '').trim();
     const rawVerifier = String(verifier || '').trim();
-    const entry = this.nativeCodes.get(key);
-    if (entry) this.nativeCodes.delete(key);
-    if (!entry || now - entry.at > NATIVE_CODE_MS || !rawVerifier) {
+    const entry = this.nativeCodes.take(key, now);
+    if (!entry || !rawVerifier) {
       throw httpError('This sign-in code has expired or was already used. Try signing in again.', 401);
     }
     const givenHash = crypto.createHash('sha256').update(rawVerifier).digest();
@@ -361,10 +340,10 @@ export async function finishSso(
   stepUpMs = 180 * 60000,
 ): Promise<SsoResult> {
   const state = query.get('state') || '';
-  const flow = sso.takeFlow(state);
+  const flow = sso.takeFlow(state, now);
   const error = query.get('error');
   if (error) throw httpError(`${provider.name} didn't sign you in: ${(query.get('error_description') || error).slice(0, 200)}`);
-  if (!flow || flow.provider !== provider.id || now - flow.at > FLOW_MS) throw httpError('This sign-in has expired or was already used. Try again.');
+  if (!flow || flow.provider !== provider.id) throw httpError('This sign-in has expired or was already used. Try again.');
   if (!flow.native && (!binding || !sameText(binding, flow.binding))) throw httpError('This sign-in was started in another browser or tab. Try again.');
   const url = new URL(flow.redirectUri);
   url.search = query.toString();
@@ -532,7 +511,7 @@ export async function verifyGoogleIdToken(
  * @param id - Unique record identifier.
  * @returns `string` result.
  */
-export function trustedEmail(provider: SsoProvider, id: SsoClaims): string {
+function trustedEmail(provider: SsoProvider, id: SsoClaims): string {
   if (!id.email || id.emailVerified === false) return '';
   if (!provider.allowedDomains.length) return id.email;
   if (!provider.allowedDomains.includes(id.email.split('@')[1])) return '';

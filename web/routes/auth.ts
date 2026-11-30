@@ -10,6 +10,8 @@ import type { Modules } from '../modules.ts';
 import type { Body, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 
+type AuditLogin = (req: FastifyRequest, entry: Omit<Parameters<typeof dk.recordLoginAudit>[1], 'ip' | 'userAgent'>) => Promise<void>;
+
 /**
  * Auth routes.
  *
@@ -17,7 +19,17 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function authRoutes(modules: Modules): Route[] {
-  return [...sessionRoutes(modules), ...emailLinkRoutes(modules), ...passkeyRoutes(modules), ...ssoRoutes(modules)];
+  const { logged, store } = modules.context;
+  const { clientIp } = modules.auth;
+  const onAuditErr = logged('session', 'Login audit write failed');
+  const auditLogin: AuditLogin = async (req, entry) => {
+    try {
+      const role = entry.role !== undefined ? entry.role
+        : entry.username ? (await dk.isResidentOnlyUser(store, entry.username) ? 'resident' : 'staff') : null;
+      await dk.recordLoginAudit(store, { ...entry, role, ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '') });
+    } catch (err) { onAuditErr(err); }
+  };
+  return [...sessionRoutes(modules, auditLogin), ...emailLinkRoutes(modules, auditLogin), ...passkeyRoutes(modules, auditLogin), ...ssoRoutes(modules, auditLogin)];
 }
 
 /**
@@ -26,8 +38,8 @@ export function authRoutes(modules: Modules): Route[] {
  * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
  * @returns Registered route definitions for this area.
  */
-function sessionRoutes(modules: Modules): Route[] {
-  const { config, defaults, gateEvents, gateInfo, logged, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
+function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
+  const { config, defaults, gateEvents, gateInfo, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
     clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, oneSetupAtATime, passwordOff,
     sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, strongUntil,
@@ -97,25 +109,11 @@ function sessionRoutes(modules: Modules): Route[] {
       if (!user || !password) return [400, { error: 'Username and password are required' }];
       const key = user.toLowerCase();
       const ip = clientIp(req);
-      const ua = String(req.headers['user-agent'] || '');
-      const auditFailed = logged('session', 'Login audit write failed');
       const matched = (await dk.getUser(store, key)) || (await dk.findUserByEmail(store, key));
       const rateKey = matched ? matched.username : key;
       const keys = signInKeys(rateKey, ip);
-      const recordPasswordAudit = async (outcome: 'rate_limited' | 'failed' | 'success', reason?: string, resolvedUser?: dk.User | null) => {
-        const target = resolvedUser ?? matched;
-        const role = target ? (await dk.isResidentOnlyUser(store, target.username) ? 'resident' : 'staff') : null;
-        await dk.recordLoginAudit(store, {
-          username: target?.username || null,
-          identifier: target ? key : 'unknown',
-          role,
-          method: 'password',
-          outcome,
-          ...(reason && { reason }),
-          ip,
-          userAgent: ua,
-        }).catch(auditFailed);
-      };
+      const recordPasswordAudit = (outcome: 'rate_limited' | 'failed' | 'success', reason?: string, target = matched) =>
+        auditLogin(req, { username: target?.username || null, identifier: target ? key : 'unknown', method: 'password', outcome, ...(reason && { reason }) });
       const takeBack = await countTry(keys);
       if (!takeBack) {
         await recordPasswordAudit('rate_limited', 'Too many failed tries');
@@ -212,8 +210,8 @@ function sessionRoutes(modules: Modules): Route[] {
  * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
  * @returns Registered route definitions for this area.
  */
-function emailLinkRoutes(modules: Modules): Route[] {
-  const { APP, gateEvents, logged, mailer, NO_EMAIL, store } = modules.context;
+function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
+  const { APP, gateEvents, mailer, NO_EMAIL, store } = modules.context;
   const { clearFailures, clientIp, overLimit, passwordOff, PER_ADDRESS, RESET_PER_ACCOUNT, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   const { mailTo, securityAlert } = modules.mail;
   return [
@@ -275,8 +273,7 @@ function emailLinkRoutes(modules: Modules): Route[] {
       const user = await dk.acceptInvite(store, token.username, body.password);
       await dk.recordSignIn(store, user.username);
       const tok = await dk.createSession(store, user.username, { client: sessionClientFor(req) });
-      const role = await dk.isResidentOnlyUser(store, user.username) ? 'resident' : 'staff';
-      await dk.recordLoginAudit(store, { username: user.username, identifier: user.email || user.username, role, method: 'invite', outcome: 'success', ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '') }).catch(logged('session', 'Login audit write failed'));
+      await auditLogin(req, { username: user.username, identifier: user.email || user.username, method: 'invite', outcome: 'success' });
       logger('session').info`${user.username} accepted their invitation and signed in`;
       reply.setCookie('sid', tok, sessionCookieOpts(req));
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
@@ -290,8 +287,8 @@ function emailLinkRoutes(modules: Modules): Route[] {
  * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
  * @returns Registered route definitions for this area.
  */
-function passkeyRoutes(modules: Modules): Route[] {
-  const { logged, STEP_UP_MS, store } = modules.context;
+function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
+  const { STEP_UP_MS, store } = modules.context;
   const { biometricChallenges, clientIp, confirmOwnPassword, markPasswordStepUp, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   return [
     // Passkey sign-in: POST options (no username: the browser offers this site's passkeys, also in the username box's
@@ -306,18 +303,15 @@ function passkeyRoutes(modules: Modules): Route[] {
       const rp = relyingParty(req);
       if (!rp) return [400, { error: NO_PASSKEY_SITE }];
       let username: string;
-      const ip = clientIp(req);
-      const ua = String(req.headers['user-agent'] || '');
       try { username = await dk.signInWithPasskey(store, body.response, rp); } catch (err) {
-        await dk.recordLoginAudit(store, { username: null, identifier: 'passkey', method: 'passkey', outcome: 'failed', reason: (err as Error).message, ip, userAgent: ua }).catch(logged('session', 'Login audit write failed'));
+        await auditLogin(req, { username: null, identifier: 'passkey', method: 'passkey', outcome: 'failed', reason: (err as Error).message });
         logger('session').warn`Passkey sign-in refused: ${(err as Error).message}`;
         if (err instanceof dk.UnknownPasskeyError) return [401, { error: err.message, unknownCredential: true }];
         throw err;
       }
       await dk.recordSignIn(store, username);
       const tok = await dk.createSession(store, username, { strong: true, client: sessionClientFor(req) });
-      const role = await dk.isResidentOnlyUser(store, username) ? 'resident' : 'staff';
-      await dk.recordLoginAudit(store, { username, identifier: username, role, method: 'passkey', outcome: 'success', ip, userAgent: ua }).catch(logged('session', 'Login audit write failed'));
+      await auditLogin(req, { username, identifier: username, method: 'passkey', outcome: 'success' });
       logger('session').info`${username} signed in with a passkey`;
       reply.setCookie('sid', tok, sessionCookieOpts(req));
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
@@ -378,8 +372,8 @@ function passkeyRoutes(modules: Modules): Route[] {
  * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
  * @returns Registered route definitions for this area.
  */
-function ssoRoutes(modules: Modules): Route[] {
-  const { logged, STEP_UP_MS, store } = modules.context;
+function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
+  const { STEP_UP_MS, store } = modules.context;
   const {
     clientIp, confirmOwnPassword, NO_SSO_SITE, overLimit, PER_ADDRESS, providerOf,
     sessionClientFor, sessionCookieOpts, sessionTokenFor, ssoCookieOpts, ssoFlows, ssoRedirect
@@ -430,36 +424,18 @@ function ssoRoutes(modules: Modules): Route[] {
       const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
       const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
       if (!idToken || !nonce) return [400, { error: 'idToken and nonce are required' }];
-      const ip = clientIp(req);
-      const ua = String(req.headers['user-agent'] || '');
       try {
         const result = await dk.verifyGoogleIdToken(ssoFlows, provider, idToken, nonce, Date.now(), STEP_UP_MS);
         const done = await dk.completeSso(store, provider, result);
         logger('session').info`${done.username}: ${provider.name} Google ID token sign-in (${done.outcome})`;
         if (done.outcome === 'linked') await securityAlert(done.username, `Sign-in with ${provider.name} was linked to your account`);
-        await dk.recordLoginAudit(store, {
-          username: done.username,
-          identifier: result.identity.email || done.username,
-          role: 'staff',
-          method: `sso:${provider.id}`,
-          outcome: 'success',
-          ip,
-          userAgent: ua,
-        }).catch(logged('session', 'Login audit write failed'));
+        await auditLogin(req, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success' });
         const tok = await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req) });
         reply.setCookie('sid', tok, sessionCookieOpts(req));
         return [200, { ok: true, ...sessionTokenFor(req, tok) }];
       } catch (caught) {
         const err = caught as Error & { status?: number };
-        await dk.recordLoginAudit(store, {
-          username: null,
-          identifier: provider.id,
-          method: `sso:${provider.id}`,
-          outcome: 'failed',
-          reason: err.message,
-          ip,
-          userAgent: ua,
-        }).catch(logged('session', 'Login audit write failed'));
+        await auditLogin(req, { username: null, identifier: provider.id, method: `sso:${provider.id}`, outcome: 'failed', reason: err.message });
         logger('session').warn`Google ID token sign-in with ${provider.name} refused: ${err.message}`;
         throw err;
       }
@@ -492,7 +468,7 @@ function ssoRoutes(modules: Modules): Route[] {
         logger('session').info`${done.username}: ${provider.name} single sign-on (${done.outcome})`;
         if (done.outcome === 'linked') await securityAlert(done.username, `Sign-in with ${provider.name} was linked to your account`);
         if (result.mode === 'link') return reply.redirect('/#sso=linked', 302);
-        await dk.recordLoginAudit(store, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success', ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '') }).catch(logged('session', 'Login audit write failed'));
+        await auditLogin(req, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success' });
         if (result.native && result.nativeVerifierHash) {
           const code = dk.issueNativeSsoCode(ssoFlows, { username: done.username, strong: result.strong, verifierHash: result.nativeVerifierHash });
           const redirectUrl = `doorking://sso/callback?code=${encodeURIComponent(code)}`;
@@ -514,7 +490,7 @@ function ssoRoutes(modules: Modules): Route[] {
         return reply.redirect('/', 302);
       } catch (caught) {
         const err = caught as Error & { status?: number };
-        await dk.recordLoginAudit(store, { username: null, identifier: provider?.id || 'sso', method: `sso:${provider?.id || 'unknown'}`, outcome: 'failed', reason: err.message, ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '') }).catch(logged('session', 'Login audit write failed'));
+        await auditLogin(req, { username: null, identifier: provider?.id || 'sso', method: `sso:${provider?.id || 'unknown'}`, outcome: 'failed', reason: err.message });
         logger('session').warn`Single sign-on${provider ? ` with ${provider.name}` : ''} refused: ${err.message}`;
         const msg = err.status ? err.message : `The ${provider ? provider.name : ''} sign-in couldn't be checked. Try again.`;
         if (isNativeFlow) return reply.redirect(`doorking://sso/callback?error=${encodeURIComponent(msg)}`, 302);

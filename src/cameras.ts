@@ -383,7 +383,7 @@ async function snapshotMinute(runner: CameraRunner, cfg: RecorderConfig, dir: st
  * when longer than the saved one. log(message) gets retries and failures.
  * Which saved picture or video: the gate, its media folder, the minute and the file name.
  */
-export interface SnapshotFileRef { phone: string; dir: string; minute: string; file: string }
+interface SnapshotFileRef { phone: string; dir: string; minute: string; file: string }
 
 /**
  * Refresh snapshot.

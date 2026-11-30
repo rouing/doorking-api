@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import type { FastifyReply } from 'fastify';
 import * as dk from '../../index.ts';
 import { helpPage } from '../../src/markdown.ts';
 import { type Route, route } from '../routing.ts';
@@ -43,6 +44,8 @@ export function docsRoutes(modules: Modules): Route[] {
 <body><div id="swagger-ui"></div><script src="/api/docs/swagger-ui-bundle.js"></script><script src="/api/docs/init.js"></script></body></html>`;
   const DOCS_INIT = `window.ui = SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#swagger-ui', deepLinking: true, persistAuthorization: false,
   tryItOutEnabled: false, displayRequestDuration: true, defaultModelsExpandDepth: 0 });`;
+  const noCacheFile = (reply: FastifyReply, file: string, dir: string, type: string) =>
+    reply.header('Cache-Control', 'no-cache').type(type).sendFile(file, dir, { cacheControl: false });
   return [
     // Health & API version metadata (public, no gate data).
     route('GET', '/api/health', 'public', async () => {
@@ -79,11 +82,8 @@ export function docsRoutes(modules: Modules): Route[] {
     ...(['/download', '/api/download'] as const).map((urlPath) => route('GET', urlPath, 'public', ({ reply }) => {
       const apkPath = config.android.apkPath;
       if (!apkPath || !fs.existsSync(apkPath)) return [404, { error: 'Android APK is not available on this server' }];
-      return reply
-        .header('Cache-Control', 'no-cache')
-        .header('Content-Disposition', 'attachment; filename="doorking-gate.apk"')
-        .type('application/vnd.android.package-archive')
-        .sendFile(path.basename(apkPath), path.dirname(apkPath), { cacheControl: false });
+      reply.header('Content-Disposition', 'attachment; filename="doorking-gate.apk"');
+      return noCacheFile(reply, path.basename(apkPath), path.dirname(apkPath), 'application/vnd.android.package-archive');
     })),
 
     // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, read on each request so edits show at once. Public: no gate data.
@@ -91,15 +91,15 @@ export function docsRoutes(modules: Modules): Route[] {
     route('GET', '/privacy', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(helpPage(fs.readFileSync(PRIVACY, 'utf8'), 'Privacy Policy · DoorKing Gate Manager'))),
 
     // The API-key routes as OpenAPI (public: it holds no data) and the browsable docs page.
-    route('GET', '/api/openapi.json', 'public', ({ reply }) => reply.header('Cache-Control', 'no-cache').type('application/json; charset=utf-8').sendFile('openapi.json', DOCS_DIR, { cacheControl: false })),
+    route('GET', '/api/openapi.json', 'public', ({ reply }) => noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8')),
     route('GET', '/api/docs', 'public', ({ reply }) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE)),
     route('GET', '/api/docs/', 'public', ({ reply }) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE)),
     route('GET', '/api/docs/:file', 'public', ({ params, reply }) => {
-      if (params.file === 'openapi.json') return reply.header('Cache-Control', 'no-cache').type('application/json; charset=utf-8').sendFile('openapi.json', DOCS_DIR, { cacheControl: false });
+      if (params.file === 'openapi.json') return noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8');
       if (params.file === 'init.js') return reply.header('Cache-Control', 'no-cache').type('text/javascript; charset=utf-8').send(DOCS_INIT);
       const type = SWAGGER_FILES[params.file];
       if (!type) return [404, { error: 'Not found' }];
-      return reply.header('Cache-Control', 'no-cache').type(type).sendFile(params.file, SWAGGER_DIR, { cacheControl: false });
+      return noCacheFile(reply, params.file, SWAGGER_DIR, type);
     }),
   ];
 }

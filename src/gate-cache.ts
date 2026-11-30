@@ -26,12 +26,12 @@ const NAMES_MODE_DELTA = 0x380; // names.bin size difference between the 255 and
 /**
  * pulled: the gate's file is stored. A conflict as shown: { kind, key, label, gate, mine } (the two values in words).
  */
-export type CacheFileStatus =
+type CacheFileStatus =
   | { name: string; cached: false; pulled: boolean }
   | { name: string; cached: true; changedBlocks: number[]; baseTime: Date; savedTime: Date };
 export interface ConflictView extends Conflict { gate: string; mine: string }
 export interface CacheStatus { exists: boolean; edited: boolean; conflicts: ConflictView[]; files: CacheFileStatus[] }
-export interface StoredFile { data: Buffer; savedAt: Date }
+interface StoredFile { data: Buffer; savedAt: Date }
 type Copy = 'pulled' | 'base' | 'working';
 type Copies = Record<Copy, Map<string, StoredFile>>;
 
@@ -55,7 +55,7 @@ const mapName = (name: string) => name.replace(/\.bin$/, '.map');
  * @param work - `Buffer` value.
  * @returns `Buffer` result.
  */
-export function blockMap(base: Buffer, work: Buffer): Buffer {
+function blockMap(base: Buffer, work: Buffer): Buffer {
   const map = Buffer.alloc(Math.ceil(work.length / BLOCK_SIZE));
   for (let i = 0; i < work.length; i++) if (work[i] !== base[i]) map[Math.floor(i / BLOCK_SIZE)] = 1;
   return map;

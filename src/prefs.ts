@@ -45,8 +45,8 @@ export async function setPrefs(store: Store, phone: string, prefs: Record<string
  * named card-number ranges. Names up to 12 characters, device codes 00001-65407 (DoorKing manual 3.7.2), ranges
  * may not overlap.
  */
-export const DEVICE_MIN = 1;
-export const DEVICE_MAX = 65407;
+const DEVICE_MIN = 1;
+const DEVICE_MAX = 65407;
 const DEVICE_NAME_MAX = 12;
 
 /**

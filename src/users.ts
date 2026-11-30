@@ -136,7 +136,7 @@ export function checkEmail(email: unknown): string {
  * @param password - Plain-text password.
  * @returns Promise resolving to `string`.
  */
-export async function hashPassword(password: string): Promise<string> {
+async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16);
   const { N, r, p, keylen } = SCRYPT;
   const hash = await scrypt(password, salt, keylen, { N, r, p, maxmem: 128 * N * r * 2 });
@@ -150,7 +150,7 @@ export async function hashPassword(password: string): Promise<string> {
  * @param stored - `string` value.
  * @returns Promise resolving to `true` when the condition holds.
  */
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [kind, n, r, p, salt, hash] = String(stored).split('$');
   if (kind !== 'scrypt' || !hash) return false;
   const want = Buffer.from(hash, 'base64');
@@ -201,7 +201,7 @@ export async function clearMustChangePassword(store: Store, username: string): P
  * someone else (a gate admin or the CLI), so the user picks their own at the next sign-in. invite: no password yet;
  * the user sets one through their invitation link (acceptInvite). Throws 409 when the username or email is taken.
  */
-export interface CreateUserParams {
+interface CreateUserParams {
   username: unknown; password?: unknown; email?: unknown; createdBy: string; mustChangePassword?: boolean; invite?: boolean;
 }
 /**
@@ -301,9 +301,8 @@ export async function createSsoUser(store: Store, { email, createdBy }: { email:
   const mail = checkEmail(email);
   if (!mail) throw httpError('An email address is needed');
   if (await emailTaken(store, mail)) throw httpError('That email address is already used by another account', 409);
-  for (let i = 1; ; i++) {
-    const name = usernameCandidate(mail, i);
-    if (await getUser(store, name)) continue;
+  for (;;) {
+    const name = await uniqueUsernameForEmail(store, mail);
     const added = await run(store, `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
       VALUES ($1, $2, $3, false, false, $4, $5, 0) ON CONFLICT (username) DO NOTHING`, [name, SSO_ONLY, mail, new Date().toISOString(), userKey(createdBy)]);
     if (added) return (await getUser(store, name))!;
@@ -579,7 +578,7 @@ export interface McpGrant {
   relays: Record<string, number[]>;
   allowActivity: boolean;
 }
-export interface McpClientSessionInfo {
+interface McpClientSessionInfo {
   id: string;
   clientName: string;
   scopes: string[];
@@ -588,7 +587,7 @@ export interface McpClientSessionInfo {
   createdAt: string;
   lastSeen: string;
 }
-export interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null }
+interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null }
 
 const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
 
@@ -666,7 +665,7 @@ export function clientAddress(remote: string | undefined, forwarded: unknown, tr
  * Failed sign-in limits as [key, limit]: one account from one address (max), one address over any accounts (4x), and one
  * account from any addresses (10x), so a stranger can't lock an account from a single address.
  */
-export const SIGN_IN_IP_FACTOR = 4;
+const SIGN_IN_IP_FACTOR = 4;
 export const SIGN_IN_USER_FACTOR = 10;
 /**
  * Sign in keys.
@@ -694,7 +693,7 @@ export type Reauth = 'ok' | 'password' | 'step-up' | 'sign-in-again';
  * What reauthNeeded decides from: the session's passkey confirmation (strong), the account's password and passkeys,
  * when the session signed in and when the password was last reset by email link (ms).
  */
-export interface ReauthState {
+interface ReauthState {
   strong: boolean; hasPassword: boolean; passkeys: number; signedInAt: number; resetAt: number | null; now: number; windowMs: number;
 }
 /**

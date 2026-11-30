@@ -20,20 +20,19 @@ export type SessionOptions = Partial<Record<keyof typeof GATE_DEFAULTS, string |
   user?: string; password?: string; masterCode?: string; phoneNumber?: string; residentCounts?: number[];
 };
 
-export interface RelayStatus { relay: number; code: string; state: string }
-export type RelayState = RelayStatus;
+interface RelayStatus { relay: number; code: string; state: string }
 
-export interface ControlRelaysOptions {
+interface ControlRelaysOptions {
   knownCurrent?: RelayStatus[];
   verifyAfter?: boolean;
 }
 
-export interface RelayCredentials {
+interface RelayCredentials {
   user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string;
   attempts?: number; retryMs?: number; onStatus?: OnStatus;
 }
 
-export const PULL_FILES: Record<PullKind, string[]> = {
+const PULL_FILES: Record<PullKind, string[]> = {
   transactions: ['rcv_out.bin'],
   residents: ['names.bin', 'phone.bin', 'cards.bin'],
 };
@@ -48,14 +47,14 @@ export const GATE_DEFAULTS = {
   dialDelay: '3',
 };
 
-export const MEMORY_SIZES = ['1000', '2000', '3000'];
+const MEMORY_SIZES = ['1000', '2000', '3000'];
 
 export const ZERO_MARKER = '000000000000000000000000';
 
 /** Communication types offered by DoorKing32. Only the DKS ones go through DKS Cloud. */
-export const COM_TYPES = ['DKS Cellular', 'DKS Data over IP', 'DKS VoIP Voice + Data', 'IM Server Modem',
+const COM_TYPES = ['DKS Cellular', 'DKS Data over IP', 'DKS VoIP Voice + Data', 'IM Server Modem',
   'Modem-to-Modem', 'Network', 'RS232', 'Diagnostics'];
-export const CLOUD_COM_TYPES = COM_TYPES.slice(0, 3);
+const CLOUD_COM_TYPES = COM_TYPES.slice(0, 3);
 
 /**
  * UserID suffix per session kind. A send carries two resident counts (DoorKing32 FUN_004f7320).
@@ -166,10 +165,10 @@ export async function pullFromGate(
  * @param reply - Fastify reply object.
  * @returns True when the condition holds.
  */
-export const sendAccepted = (reply: string): boolean => !/Error/.test(reply) || /already in progress/.test(reply);
+const sendAccepted = (reply: string): boolean => !/Error/.test(reply) || /already in progress/.test(reply);
 
 /** What a send writes (files and their change maps) and how it waits and retries. */
-export interface PushToGateOptions {
+interface PushToGateOptions {
   files?: Record<string, Buffer>; maps?: Record<string, Buffer>; oldSendStamp?: string; onStatus?: OnStatus;
   waitOptions?: WaitOptions; attempts?: number; retryMs?: number;
 }
@@ -223,7 +222,7 @@ export async function pushToGate(client: Client, request: SessionSeries30Params,
 }
 
 /** GetRelays reply: 19 characters, one per relay 0-18 ('0' off, '1' on, '2' unknown), or "Error: ...". */
-export const RELAY_COUNT = 19;
+const RELAY_COUNT = 19;
 const RELAY_STATES: Record<string, string> = { 0: 'Off', 1: 'On', 2: 'Unknown' };
 
 /**

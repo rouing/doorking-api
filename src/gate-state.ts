@@ -20,8 +20,8 @@
  * code from managed_gates) and must match the pull too, so no byte is known only from a stored file.
  */
 import {
-  bcd, CARD_RECORD_SIZE, NAMES_DIR_DIGITS_OFFSET, NAMES_ENTRY_SIZE, NAMES_MIDDLE_POINTER_OFFSET, namesDirDigits, namesLayout, parseNamesBin,
-  PHONE_RECORD_SIZE, residentRows,
+  bcd, CARD_RECORD_SIZE, forEachCardRecord, NAMES_DIR_DIGITS_OFFSET, NAMES_ENTRY_SIZE, NAMES_MIDDLE_POINTER_OFFSET, namesDirDigits,
+  namesLayout, parseNamesBin, PHONE_RECORD_SIZE, residentRows,
 } from './board-files.ts';
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { noteKey } from './notes.ts';
@@ -42,12 +42,12 @@ const DIRECTORY_REGION = 0xc00; // where the area-code table and directory start
 const BLANK_SPACES: [number, number][] = [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]];
 
 /** rawCode: the record's bytes 2-3 as hex when they aren't a directory code (e.g. a mass-enabled AB record). */
-export interface GateCard { slot: number; cardNumber: string; directoryCode: string | null; rawCode?: string }
+interface GateCard { slot: number; cardNumber: string; directoryCode: string | null; rawCode?: string }
 export interface RoundTripProblem { file: string; bytes: number; offsets: string[]; settings?: string[]; error?: string }
-export interface RoundTrip { ok: boolean; problems: RoundTripProblem[]; carried: string[] }
-export interface RebuildCheck { ok: boolean; problems: RoundTripProblem[] }
-export type BuildOptions = EditOptions & { masterCode?: string };
-export type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hidden' | 'areaCode' | 'phone' | 'entryCode'
+interface RoundTrip { ok: boolean; problems: RoundTripProblem[]; carried: string[] }
+interface RebuildCheck { ok: boolean; problems: RoundTripProblem[] }
+type BuildOptions = EditOptions & { masterCode?: string };
+type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hidden' | 'areaCode' | 'phone' | 'entryCode'
   | 'securityLevel' | 'floor' | 'elevatorRef'> & Partial<Pick<ResidentRow, 'entryOffset' | 'recordOffset'>>;
 /**
  * The working copy as values.
@@ -68,7 +68,13 @@ export interface WorkingState {
   sizes?: { names: number; phone: number; cards: number };
 }
 
-const VALUE_FIELDS = ['name', 'type', 'hidden', 'areaCode', 'phone', 'entryCode', 'securityLevel', 'floor', 'elevatorRef'] as const;
+/** Display labels for resident/vendor fields shown in change diffs and conflict views. */
+export const RESIDENT_FIELD_LABELS: Record<string, string> = {
+  name: 'Name', type: 'Type', hidden: 'Hidden', areaCode: 'Area code', phone: 'Phone', entryCode: 'Entry code',
+  securityLevel: 'Security', floor: 'Floor', elevatorRef: 'Elevator', cards: 'Cards',
+};
+type ValueField = Exclude<keyof ResidentValues, 'directoryCode' | 'entryOffset' | 'recordOffset'>;
+const VALUE_FIELDS = Object.keys(RESIDENT_FIELD_LABELS).filter((key): key is ValueField => key !== 'cards');
 const written = WRITTEN_FIELDS;
 
 /**
@@ -96,7 +102,7 @@ const blankByte = (offset: number): number => (BLANK_SPACES.some(([a, b]) => off
  * @param names - Raw `names.bin` buffer.
  * @returns `Record<string, string>` result.
  */
-export function extraBytes(names: Buffer): Record<string, string> {
+function extraBytes(names: Buffer): Record<string, string> {
   const covered = coveredHeader(names);
   const odd = (offset: number) => !covered[offset] && names[offset] !== blankByte(offset);
   const out: Record<string, string> = {};
@@ -132,13 +138,11 @@ function writeExtra(names: Buffer, extra: Record<string, string> = {}): void {
  */
 export function cardSlots(cards: Buffer): GateCard[] {
   const out: GateCard[] = [];
-  for (let offset = 0; offset + CARD_RECORD_SIZE <= cards.length; offset += CARD_RECORD_SIZE) {
-    const rec = cards.subarray(offset, offset + CARD_RECORD_SIZE);
-    if (rec.every((byte) => byte === 0xff)) continue;
+  forEachCardRecord(cards, (rec, offset) => {
     const code = bcd(rec.subarray(2, 4));
     out.push({ slot: offset / CARD_RECORD_SIZE, cardNumber: String(rec.readUInt16BE(0)).padStart(5, '0'), directoryCode: code,
       ...(code === null && { rawCode: rec.toString('hex', 2, 4) }) });
-  }
+  });
   return out;
 }
 
@@ -607,10 +611,11 @@ export function withItem(working: WorkingState, kind: ConflictKind, key: string,
   return { ...working, residents: [...rest, resident].sort((a, b) => a.directoryCode.localeCompare(b.directoryCode)) };
 }
 
-type LabelledField = keyof ResidentValues | keyof GateCard;
-const FIELD_LABELS: Partial<Record<LabelledField, string>> = {
-  name: 'Name', type: 'Type', hidden: 'Hidden', areaCode: 'Area code', phone: 'Phone', entryCode: 'Entry code',
-  securityLevel: 'Security level', floor: 'Floor', elevatorRef: 'Elevator', cardNumber: 'Card', directoryCode: 'Directory code',
+const FIELD_LABELS: Record<string, string> = {
+  ...RESIDENT_FIELD_LABELS,
+  securityLevel: 'Security level',
+  cardNumber: 'Card',
+  directoryCode: 'Directory code',
 };
 /**
  * How the gate's and the working copy's values of a conflicted item differ, in words: { gate, mine }.
@@ -627,10 +632,9 @@ export function describeConflict(kind: ConflictKind, gate: unknown, mine: unknow
     return { gate: gate == null ? 'removed' : what(gate), mine: mine == null ? 'removed' : what(mine) };
   }
   if (kind === 'setting') return { gate: `"${gate}"`, mine: `"${mine}"` };
-  type Item = Partial<Record<LabelledField, unknown>>; // a resident's or card's values
-  const [theirs, yours] = [gate as Item, mine as Item];
-  const fields = (Object.keys(FIELD_LABELS) as LabelledField[]).filter((key) => key in theirs && !same(theirs[key], yours[key]));
-  const text = (value: Item) => fields.map((key) => `${FIELD_LABELS[key]} ${JSON.stringify(value[key] ?? '')}`).join(', ');
+  const [theirs, yours] = [gate as Record<string, unknown>, mine as Record<string, unknown>];
+  const fields = Object.keys(FIELD_LABELS).filter((key) => key in theirs && !same(theirs[key], yours[key]));
+  const text = (value: Record<string, unknown>) => fields.map((key) => `${FIELD_LABELS[key]} ${JSON.stringify(value[key] ?? '')}`).join(', ');
   return { gate: text(theirs), mine: text(yours) };
 }
 
@@ -748,20 +752,6 @@ const settingRows = (settings: Record<string, string>): string => JSON.stringify
   .map(([key, value]) => ({ key, grp: FIELD_BY_KEY.get(key)!.group, name: FIELD_BY_KEY.get(key)!.name, value })));
 
 /**
- * Adds setting rows the working copy doesn't have yet; existing rows stay. Returns how many were added.
- *
- * @param store - Database store handle.
- * @param phone - Gate system phone number (digits or formatted).
- * @param settings - Settings map or configuration.
- * @returns Promise resolving to `number`.
- */
-export async function addSettingRows(store: Store, phone: string, settings: Record<string, string>): Promise<number> {
-  return run(store, `INSERT INTO gate_settings (phone, key, grp, name, value)
-    SELECT $1, key, grp, name, value FROM jsonb_to_recordset($2) AS t(key text, grp text, name text, value text)
-    ON CONFLICT (phone, key) DO NOTHING`, [phoneDigits(phone), settingRows(settings)]);
-}
-
-/**
  * Saves the working copy's values (replacing the gate's earlier rows). baseOk: the base passed the round-trip check.
  *
  * @param store - Database store handle.
@@ -816,7 +806,7 @@ interface GateWorkingRow {
   dir_digits: number; area_code_mode: number; area_codes: (string | null)[]; middle_pointer: string; base_ok: boolean; saved_at: string;
   extra: Record<string, string> | null; sizes: WorkingState['sizes'] | null; conflicts: Conflict[];
 }
-export interface LoadedWorkingState {
+interface LoadedWorkingState {
   state: WorkingState;
   baseOk: boolean;
   savedAt: Date;
@@ -896,29 +886,6 @@ export async function getResidentCredentials(
     [phoneKey, row.directory_code],
   );
   return { directoryCode: row.directory_code, name: row.name, entryCode: row.entry_code, cards: cards.map((c) => c.card_number) };
-}
-
-/**
- * Lightweight single-table lookup of a resident's directory code and display name from `gate_residents`.
- * Avoids loading all working-copy tables when only one unit's identity is needed (e.g. `portalBuzz`).
- */
-export async function getResidentSummary(
-  store: Store,
-  phone: string,
-  directoryCode: string,
-): Promise<{ directoryCode: string; name: string } | null> {
-  const key = noteKey(directoryCode);
-  if (!key) return null;
-  const row = await one<{ directory_code: string; name: string }>(
-    store,
-    `SELECT directory_code, name FROM gate_residents
-      WHERE phone = $1
-        AND (directory_code = $2
-          OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = $3)
-      ORDER BY seq LIMIT 1`,
-    [phoneDigits(phone), directoryCode.trim(), key],
-  );
-  return row ? { directoryCode: row.directory_code, name: row.name } : null;
 }
 
 /**

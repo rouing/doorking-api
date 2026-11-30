@@ -5,12 +5,12 @@ import { decodeFileText, encodeFileText } from './board-files.ts';
  * Client for the DKS Cloud SOAP service (DkWebService.asmx). The operations that change the gate are
  * SendResidentData and SetRelays; SetRelays1812, SetAmazonRelays1800, Send1812, ... are intentionally not exposed.
  */
-export const NAMESPACE = 'http://offbyone.org/DkRemoteModemWebService';
+const NAMESPACE = 'http://offbyone.org/DkRemoteModemWebService';
 /**
  * HTTPS, so the DKS password and master code are encrypted on the way (the service answers on http and https).
  */
 export const DEFAULT_URL = 'https://dksdb.dksoftware.com/DkWebService.asmx';
-export const DATA_FILES = ['rcv_out.bin', 'names.bin', 'phone.bin', 'cards.bin'];
+const DATA_FILES = ['rcv_out.bin', 'names.bin', 'phone.bin', 'cards.bin'];
 
 type Param = string | number | null | undefined;
 type ResidentFile = 'names.bin' | 'phone.bin' | 'cards.bin';
@@ -47,22 +47,16 @@ function findTag(node: unknown, tag: string): string | undefined {
 /** Operations polled while a session runs; only their failures are logged. */
 const POLLED = new Set(['GetSessionStatus']);
 
-export interface DksCloudClientOptions {
+interface DksCloudClientOptions {
   url?: string;
   timeoutMs?: number;
   log?: (message: string) => void;
 }
 
-export interface SendResidentDataOptions {
+interface SendResidentDataOptions {
   files: Partial<Record<ResidentFile, Uint8Array>>;
   maps?: Partial<Record<ResidentFile, Uint8Array>>;
   oldSendStamp?: string;
-}
-
-export interface WaitSessionOptions {
-  intervalMs?: number;
-  maxMs?: number;
-  onStatus?: (status: string) => void;
 }
 
 export class DksCloudClient {

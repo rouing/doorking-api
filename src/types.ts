@@ -113,36 +113,10 @@ export interface TransactionRow {
 }
 
 /**
- * GET G/data: views of the pulled files (null where the file isn't there).
- * transactions.next: ask GET /data?before=<next> for the older page (null: none).
- */
-export interface DataReply {
-  transactions: { updated: string; rows: TransactionRow[]; next?: number | null } | null;
-  apbEnabled?: boolean;
-}
-
-/**
  * An item changed differently at the gate and in the working copy since the last pull: decided with Keep mine or
  * Take the gate's (POST G/working-copy/conflicts). gate / mine: how the two values differ, in words.
  */
 export interface ConflictView { kind: 'resident' | 'card' | 'setting'; key: string; label: string; gate: string; mine: string }
-
-/** GET G/residents: the working copy's residents and vendors. */
-export interface ResidentsReply {
-  rows: ResidentRow[];
-  unassignedCards: string[];
-  updated?: string;
-  areaCodes: { index: number; code: string | null; uses: number }[];
-  emptyCodes: string[];
-  dirDigits: number;
-  cache: { exists: boolean; edited: boolean; conflicts: ConflictView[] };
-  pulled: string;
-  saved: string;
-  /** Directory codes, entry codes and cards held by more than one entry; a send is refused while any exist. */
-  duplicates: { kind: 'directoryCode' | 'entryCode' | 'card'; value: string; holders: string[]; text: string }[];
-  /** Configured Relay 0 Touch-Tone momentary open digit (usually '9'). */
-  grantAccessDigit?: string;
-}
 
 /**
  * GET G/settings: gate settings in the working copy's names.bin (value) and the last pull (gate). Secret values are
@@ -152,26 +126,12 @@ export interface GateSettingRow {
   key: string; group: string; name: string; offset: number; size: number; value: string; gate: string;
   editable: boolean; secret: boolean; note: string | null; maxLength: number | null; // maxLength: text settings only
 }
-export interface SettingsReply {
-  pulled: string;
-  saved: string;
-  cache: { conflicts: ConflictView[]; files: { name: string; changedBlocks?: number[] }[] };
-  fields: GateSettingRow[];
-}
-
 /** One unsent change in the Send preview (resident, vendor, card, or gate setting). */
 export interface SendChange {
   key: string;
   label: string;
   change: 'added' | 'removed' | 'changed';
   fields: { field: string; from: string; to: string }[];
-}
-
-/** GET G/send: what a send would change. */
-export interface SendPreview {
-  changedBlocks: Record<string, number[]>;
-  residentCounts: number[];
-  changes?: SendChange[];
 }
 
 /**
@@ -207,43 +167,12 @@ export interface ApiKeyInfo {
  * backed up by a passkey provider (iCloud Keychain, Google Password Manager, …), so it is on the user's other devices too.
  */
 export interface PasskeyInfo { id: string; name: string; site: string; synced: boolean; createdAt: string; lastUsedAt: string | null }
-/** G/login: the gate's DKS login (the password and master code are never sent back). */
-export interface GateLogin { dksUser: string; dksPasswordSet: boolean }
 
 /**
  * setup: no account exists yet, so the page offers to create the first one.
  * A single sign-on provider ("Sign in with <name>") and a sign-in linked to the account.
  */
 export interface SsoProviderInfo { id: string; name: string; googleClientId?: string; hostedDomain?: string }
-export interface SsoIdentityInfo { provider: string; providerName: string; subject: string; email: string; linkedAt: string; lastUsedAt: string | null }
-
-export type SessionReply =
-  | { loggedIn: false; setup?: boolean; emailEnabled: boolean; sso: SsoProviderInfo[] }
-  | {
-    loggedIn: true;
-    user: string;
-    email: string; // confirmed
-    pendingEmail: string; // waiting for its confirmation link
-    phone: string; // E.164 ('' none)
-    dark: boolean;
-    notifyAccess: boolean; // emails when added to, removed from or changed on a gate
-    notifyAlerts: boolean; // gate alerts (as a gate admin)
-    emailEnabled: boolean; // the server can send email
-    mustChangePassword: boolean;
-    sso: SsoProviderInfo[];
-    hasPassword: boolean; // false: signs in with single sign-on (or a passkey) only
-    passwordAllowed: boolean; // false: linked to a provider that turns password sign-in off
-    hasPasskey: boolean;
-    stepUpMinutes: number; // how long a passkey confirmation covers the sensitive actions
-    strongUntil: string | null; // until when this session's passkey confirmation covers them (ISO), or null
-    /** True when the user has only resident portal access (no staff role on any gate). */
-    isResidentOnly?: boolean;
-    /** True when the user also owns an enabled Resident Portal unit on the currently open gate. */
-    hasPortalUnit?: boolean;
-    gate: GateInfo | null;
-    defaults: GateConfig;
-    holidayList: { name: string; month: number; day: number }[];
-  };
 
 /** GET G/job: the gate connection (pull or send) and its log lines. */
 export interface Job {
@@ -272,8 +201,6 @@ export interface HistoryEvent {
   revertible: boolean;
   revertedBy: { id: string; user: string; time: string } | null;
 }
-
-export interface HistoryReply { events: HistoryEvent[]; users: GateUser[] }
 
 /** GET G/residents/:code/history: one History change of a directory code (see entryHistory in audit.ts). */
 export interface EntryChange {
@@ -304,8 +231,6 @@ export interface Schedule extends ScheduleInput {
   queued?: boolean;
 }
 
-export interface SchedulesReply { schedules: Schedule[] }
-
 export interface CameraChannel { channel: number; name: string; relays?: number[] }
 
 export interface CameraSettings {
@@ -324,9 +249,6 @@ export interface CameraSettings {
   savedBy: string;
   savedAt: string;
 }
-
-/** PUT G/cameras: a blank password keeps the saved one. */
-export type CameraSettingsInput = Omit<CameraSettings, 'savedBy' | 'savedAt'> & { password?: string };
 
 export interface SnapshotMinute {
   status: string; // done, partial, failed, or removed (files deleted; error says why)
@@ -354,8 +276,6 @@ export interface SnapshotRun {
   };
   result?: { minutes: number; done: number; partial: number; failed: number; stopped: boolean; error?: string } | null;
 }
-
-export interface SnapshotsReply { snapshots: Record<string, SnapshotMinute>; run: SnapshotRun | null }
 
 export interface Relay { relay: number; code: string; state: string; name: string }
 
@@ -591,6 +511,3 @@ export interface WebhookDelivery {
   createdAt: string;
   sentAt: string | null;
 }
-
-
-export interface ApiError { error: string }

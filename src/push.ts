@@ -10,7 +10,7 @@ import * as webpush from 'web-push';
 import { all, decrypt, encrypt, getMeta, one, run, setMeta, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
-import { assertPublicHostname, isBlockedHost } from './webhooks.ts';
+import { assertPublicHostname, checkWebhookUrl } from './webhooks.ts';
 import type { PushSubscriptionInfo } from './types.ts';
 
 export interface VapidConfig {
@@ -26,23 +26,45 @@ export interface PushPayload {
   tag?: string;
 }
 
-interface PushSubRow {
-  id: string;
-  username: string;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-  label: string;
-  created_at: string;
-  last_used_at: string | null;
+interface DeviceRow { id: string; username: string; label: string; created_at: string; last_used_at: string | null }
+type DeviceTable = 'push_subscriptions' | 'fcm_tokens';
+type DeviceDelivery = { ok: true } | { ok: false; remove?: boolean; error: string };
+interface PushSubRow extends DeviceRow { endpoint: string; p256dh: string; auth: string }
+
+export const toDeviceInfo = (row: DeviceRow): PushSubscriptionInfo => ({
+  id: row.id, label: row.label, createdAt: row.created_at, lastUsedAt: row.last_used_at,
+});
+
+// Lists a user's registered push/FCM devices from `table`, newest first.
+export async function listUserDevices(store: Store, table: DeviceTable, username: string): Promise<PushSubscriptionInfo[]> {
+  return (await all<DeviceRow>(store, `SELECT id, username, label, created_at, last_used_at FROM ${table} WHERE username = $1 ORDER BY created_at DESC`, [userKey(username)])).map(toDeviceInfo);
 }
 
-const fromRow = (row: PushSubRow): PushSubscriptionInfo => ({
-  id: row.id,
-  label: row.label,
-  createdAt: row.created_at,
-  lastUsedAt: row.last_used_at,
-});
+// Removes one push/FCM device belonging to `username` by `id` or its unique `altCol` (`endpoint` or `token`).
+export async function deleteUserDevice(store: Store, table: DeviceTable, altCol: 'endpoint' | 'token', username: string, idOrAlt: string): Promise<boolean> {
+  const target = String(idOrAlt ?? '').trim();
+  if (!target) return false;
+  return (await run(store, `DELETE FROM ${table} WHERE username = $1 AND (id = $2 OR ${altCol} = $2)`, [userKey(username), target])) > 0;
+}
+
+// Delivers a notification across all registered devices of `usernames`, updating `last_used_at` and pruning stale rows.
+export async function deliverToUserDevices<Row extends DeviceRow>(
+  store: Store, table: DeviceTable, usernames: string[],
+  deliverFn: (row: Row) => Promise<DeviceDelivery>, log: (msg: string) => void = () => {}, label = 'Push',
+): Promise<{ sent: number; failed: number; removed: number }> {
+  const out = { sent: 0, failed: 0, removed: 0 };
+  const unique = [...new Set(usernames.map(userKey).filter(Boolean))];
+  if (!unique.length) return out;
+  for (const row of await all<Row>(store, `SELECT * FROM ${table} WHERE username = ANY($1::text[])`, [unique])) {
+    let result: DeviceDelivery;
+    try { result = await deliverFn(row); } catch (err) { result = { ok: false, error: (err as Error).message }; }
+    if (result.ok) { await run(store, `UPDATE ${table} SET last_used_at = $2 WHERE id = $1`, [row.id, new Date().toISOString()]); out.sent++; continue; }
+    if (result.remove) { await run(store, `DELETE FROM ${table} WHERE id = $1`, [row.id]); out.removed++; continue; }
+    out.failed++;
+    log(`${label} to ${row.username} (${row.label}) failed: ${result.error}`);
+  }
+  return out;
+}
 
 /**
  * Generates a fresh VAPID P-256 keypair (base64url) for Web Push.
@@ -94,13 +116,7 @@ export async function savePushSubscription(
   username: string,
   body: { endpoint?: unknown; keys?: unknown; label?: unknown },
 ): Promise<PushSubscriptionInfo> {
-  const endpoint = String(body.endpoint ?? '').trim();
-  let parsed: URL;
-  try { parsed = new URL(endpoint); } catch { throw httpError('Push subscription endpoint must be a valid https:// URL'); }
-  if (parsed.protocol !== 'https:') throw httpError('Push subscription endpoint must use https://');
-  if (isBlockedHost(parsed.hostname)) {
-    throw httpError('Push subscription endpoint cannot target loopback, private network, or link-local addresses');
-  }
+  const endpoint = checkWebhookUrl(body.endpoint, false, 'Push subscription endpoint');
   const keys = (body.keys && typeof body.keys === 'object' ? body.keys : {}) as { p256dh?: unknown; auth?: unknown };
   const p256dh = String(keys.p256dh ?? '').trim();
   const auth = String(keys.auth ?? '').trim();
@@ -117,43 +133,20 @@ export async function savePushSubscription(
     auth = excluded.auth, label = excluded.label`,
   [id, name, endpoint, p256dh, auth, label, now]);
   const row = (await one<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE endpoint = $1', [endpoint]))!;
-  return fromRow(row);
+  return toDeviceInfo(row);
 }
 
-/**
- * Lists the signed-in user's registered push devices.
- *
- * @param store - Database store handle.
- * @param username - Local account username.
- * @returns Promise resolving to `PushSubscriptionInfo[]`.
- */
-export async function listPushSubscriptions(store: Store, username: string): Promise<PushSubscriptionInfo[]> {
-  return (await all<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE username = $1 ORDER BY created_at DESC', [userKey(username)])).map(fromRow);
+/** Lists the signed-in user's registered push devices. */
+export function listPushSubscriptions(store: Store, username: string): Promise<PushSubscriptionInfo[]> {
+  return listUserDevices(store, 'push_subscriptions', username);
 }
 
-/**
- * Removes one push subscription belonging to `username` (by subscription `id` or `endpoint`).
- *
- * @param store - Database store handle.
- * @param username - Local account username.
- * @param idOrEndpoint - Subscription ID or endpoint URL.
- * @returns Promise resolving to `true` when a subscription was removed.
- */
-export async function deletePushSubscription(store: Store, username: string, idOrEndpoint: string): Promise<boolean> {
-  return (await run(store, 'DELETE FROM push_subscriptions WHERE username = $1 AND (id = $2 OR endpoint = $2)',
-    [userKey(username), String(idOrEndpoint)])) > 0;
+/** Removes one push subscription belonging to `username` (by subscription `id` or `endpoint`). */
+export function deletePushSubscription(store: Store, username: string, idOrEndpoint: string): Promise<boolean> {
+  return deleteUserDevice(store, 'push_subscriptions', 'endpoint', username, idOrEndpoint);
 }
 
-/**
- * Sends a Web Push notification to all subscribed devices of `usernames`, pruning stale `404`/`410` subscriptions.
- *
- * @param store - Database store handle.
- * @param vapid - Active VAPID key configuration.
- * @param usernames - Target usernames.
- * @param payload - Notification title, body, optional URL and tag.
- * @param [options] - Optional sender override (for tests) and diagnostic logger.
- * @returns Promise resolving to `{ sent, failed, removed }` counts.
- */
+// Sends a Web Push notification to all subscribed devices of `usernames`, pruning stale `404`/`410` subscriptions.
 export async function sendPushToUsers(
   store: Store,
   vapid: VapidConfig,
@@ -164,10 +157,6 @@ export async function sendPushToUsers(
     log?: (msg: string) => void;
   } = {},
 ): Promise<{ sent: number; failed: number; removed: number }> {
-  const unique = [...new Set(usernames.map(userKey).filter(Boolean))];
-  if (!unique.length) return { sent: 0, failed: 0, removed: 0 };
-  const subs = await all<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE username = ANY($1::text[])', [unique]);
-  const out = { sent: 0, failed: 0, removed: 0 };
   const body = JSON.stringify({ title: payload.title, body: payload.body, url: payload.url || '/', tag: payload.tag || 'doorking-alert' });
   const options: webpush.RequestOptions = {
     vapidDetails: { subject: vapid.subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
@@ -177,21 +166,13 @@ export async function sendPushToUsers(
     await assertPublicHostname(sub.endpoint);
     return webpush.sendNotification(sub, data, opts);
   });
-  for (const sub of subs) {
+  return deliverToUserDevices<PushSubRow>(store, 'push_subscriptions', usernames, async (sub) => {
     try {
       await deliver({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, body, options);
-      await run(store, 'UPDATE push_subscriptions SET last_used_at = $2 WHERE id = $1', [sub.id, new Date().toISOString()]);
-      out.sent++;
+      return { ok: true };
     } catch (err) {
       const statusCode = (err as { statusCode?: number }).statusCode;
-      if (statusCode === 404 || statusCode === 410) {
-        await run(store, 'DELETE FROM push_subscriptions WHERE id = $1', [sub.id]);
-        out.removed++;
-      } else {
-        out.failed++;
-        log(`Push to ${sub.username} (${sub.label}) failed: ${(err as Error).message}`);
-      }
+      return { ok: false, remove: statusCode === 404 || statusCode === 410, error: (err as Error).message };
     }
-  }
-  return out;
+  }, log, 'Push');
 }

@@ -8,7 +8,7 @@ import { all, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import type { RelayTimer } from './types.ts';
 
-export const MAX_HOLD_MINUTES = 24 * 60;
+const MAX_HOLD_MINUTES = 24 * 60;
 
 interface RelayTimerRow {
   phone: string;

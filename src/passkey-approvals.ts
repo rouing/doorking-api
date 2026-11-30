@@ -8,6 +8,7 @@
  * passkey is added.
  */
 import crypto from 'node:crypto';
+import { TtlMap } from './shared.ts';
 import { userKey } from './users.ts';
 
 export const APPROVAL_MS = 10 * 60000;
@@ -15,74 +16,40 @@ const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
 const CODE_LENGTH = 8;
 const MAX_WRONG = 5;
 
-interface Approval { code: string; expires: number; wrong: number }
+interface Approval { code: string; wrong: number }
 
 /**
  * The code as typed: case and anything but letters and digits ignored ("abcd-efgh" is ABCDEFGH).
- *
- * @param given - Unvalidated caller input.
- * @returns Computed result.
  */
 const normalized = (given: unknown) => String(given ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export class PasskeyApprovals {
-  private readonly approvals = new Map<string, Approval>(); // username -> its code
+  private readonly approvals = new TtlMap<Approval>(APPROVAL_MS + 1); // APPROVAL_MS inclusive
 
-  /**
-   * Create.
-   *
-   * @param username - Local account username.
-   * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
-   * @returns `{ code: string; expiresAt: string }` result.
-   */
   create(username: string, now = Date.now()): { code: string; expiresAt: string } {
     const code = Array.from({ length: CODE_LENGTH }, () => LETTERS[crypto.randomInt(LETTERS.length)]).join('');
-    this.approvals.set(username, { code, expires: now + APPROVAL_MS, wrong: 0 });
+    this.approvals.set(username, { code, wrong: 0 }, now);
     return { code, expiresAt: new Date(now + APPROVAL_MS).toISOString() };
   }
 
-  /**
-   * True when `given` is the account's current code. A wrong code counts against it.
-   *
-   * @param username - Local account username.
-   * @param given - Unvalidated caller input.
-   * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
-   * @returns True when the condition holds.
-   */
+  /** True when `given` is the account's current code. A wrong code counts against it. */
   accepts(username: string, given: unknown, now = Date.now()): boolean {
-    const approval = this.approvals.get(username);
-    if (!approval || approval.expires < now) return false;
+    const approval = this.approvals.get(username, now);
+    if (!approval) return false;
     const typed = Buffer.from(normalized(given));
-    const right = typed.length === CODE_LENGTH && crypto.timingSafeEqual(typed, Buffer.from(approval.code));
-    if (right) return true;
-    approval.wrong++;
-    if (approval.wrong >= MAX_WRONG) this.approvals.delete(username);
+    if (typed.length === CODE_LENGTH && crypto.timingSafeEqual(typed, Buffer.from(approval.code))) return true;
+    if (++approval.wrong >= MAX_WRONG) this.approvals.delete(username);
     return false;
   }
 
-  /**
-   * Drop.
-   *
-   * @param username - Local account username.
-   */
-  drop(username: string): void {
-    this.approvals.delete(username);
-  }
-
-  /**
-   * Sweep.
-   *
-   * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
-   */
-  sweep(now = Date.now()): void {
-    for (const [username, approval] of this.approvals) if (approval.expires < now) this.approvals.delete(username);
-  }
+  drop(username: string): void { this.approvals.delete(username); }
+  sweep(now = Date.now()): void { this.approvals.sweep(now); }
 }
 
 export const PUSH_APPROVAL_TTL_MS = 3 * 60000;
-export type PushApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
+type PushApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
-export interface PushApprovalCreated {
+interface PushApprovalCreated {
   id: string;
   numberMatch: number;
   choices: [number, number, number];
@@ -90,14 +57,14 @@ export interface PushApprovalCreated {
   expiresAt: string;
 }
 
-export interface PushApprovalRequesterView {
+interface PushApprovalRequesterView {
   id: string;
   status: PushApprovalStatus;
   approvalCode?: string;
   expiresAt: string;
 }
 
-export interface PushApprovalPendingItem {
+interface PushApprovalPendingItem {
   id: string;
   deviceLabel: string;
   ip: string;
@@ -107,11 +74,11 @@ export interface PushApprovalPendingItem {
   challenge: string;
 }
 
-export interface PushApprovalPendingInternal extends PushApprovalPendingItem {
+interface PushApprovalPendingInternal extends PushApprovalPendingItem {
   numberMatch: number;
 }
 
-export type PushApprovalActionResult =
+type PushApprovalActionResult =
   | { ok: true; status: 'approved' | 'denied' }
   | { ok: false; status: 'approved' | 'denied' | 'expired' | 'not_found' };
 
@@ -124,7 +91,7 @@ interface PushApprovalEntry {
   numberMatch: number;
   choices: [number, number, number];
   challenge: string;
-  status: 'pending' | 'approved' | 'denied' | 'expired';
+  status: PushApprovalStatus;
   approvalCode?: string;
   createdAt: number;
   expiresAt: number;
@@ -147,7 +114,30 @@ function generateNumberChoices(): { numberMatch: number; choices: [number, numbe
  * and per-request challenge for hardware ECDSA P-256 verification.
  */
 export class PasskeyPushApprovals {
-  private readonly requests = new Map<string, PushApprovalEntry>();
+  private readonly requests = new TtlMap<PushApprovalEntry>(PUSH_APPROVAL_TTL_MS);
+
+  private toPendingItem(entry: PushApprovalEntry): PushApprovalPendingItem {
+    return {
+      id: entry.id,
+      deviceLabel: entry.deviceLabel,
+      ip: entry.ip,
+      createdAt: new Date(entry.createdAt).toISOString(),
+      expiresAt: new Date(entry.expiresAt).toISOString(),
+      choices: [...entry.choices] as [number, number, number],
+      challenge: entry.challenge,
+    };
+  }
+
+  private resolvePending(username: string, id: string, now: number): { entry: PushApprovalEntry } | { fail: PushApprovalActionResult } {
+    const entry = this.requests.get(id, -Infinity);
+    if (!entry || entry.username !== userKey(username)) return { fail: { ok: false, status: 'not_found' } };
+    if (entry.status !== 'pending') return { fail: { ok: false, status: entry.status } };
+    if (entry.expiresAt <= now) {
+      entry.status = 'expired';
+      return { fail: { ok: false, status: 'expired' } };
+    }
+    return { entry };
+  }
 
   create(
     username: string,
@@ -155,7 +145,6 @@ export class PasskeyPushApprovals {
     { deviceLabel = 'Another device', ip = '' }: { deviceLabel?: string; ip?: string },
     now = Date.now(),
   ): PushApprovalCreated {
-    this.sweep(now);
     const id = crypto.randomUUID();
     const challenge = crypto.randomBytes(32).toString('base64url');
     const { numberMatch, choices } = generateNumberChoices();
@@ -172,14 +161,8 @@ export class PasskeyPushApprovals {
       status: 'pending',
       createdAt: now,
       expiresAt,
-    });
-    return {
-      id,
-      numberMatch,
-      choices: [...choices] as [number, number, number],
-      challenge,
-      expiresAt: new Date(expiresAt).toISOString(),
-    };
+    }, now);
+    return { id, numberMatch, choices: [...choices] as [number, number, number], challenge, expiresAt: new Date(expiresAt).toISOString() };
   }
 
   getForRequester(
@@ -188,11 +171,9 @@ export class PasskeyPushApprovals {
     id: string,
     now = Date.now(),
   ): PushApprovalRequesterView | null {
-    const entry = this.requests.get(id);
+    const entry = this.requests.get(id, -Infinity);
     if (!entry || entry.username !== userKey(username) || entry.sessionTokenHash !== sessionTokenHash) return null;
-    if (entry.status === 'pending' && entry.expiresAt <= now) {
-      entry.status = 'expired';
-    }
+    if (entry.status === 'pending' && entry.expiresAt <= now) entry.status = 'expired';
     return {
       id: entry.id,
       status: entry.status,
@@ -204,83 +185,39 @@ export class PasskeyPushApprovals {
   listPendingForUser(username: string, now = Date.now()): PushApprovalPendingItem[] {
     const user = userKey(username);
     const out: PushApprovalPendingItem[] = [];
-    for (const entry of this.requests.values()) {
-      if (entry.username !== user) continue;
-      if (entry.status !== 'pending') continue;
-      if (entry.expiresAt <= now) {
-        entry.status = 'expired';
-        continue;
-      }
-      out.push({
-        id: entry.id,
-        deviceLabel: entry.deviceLabel,
-        ip: entry.ip,
-        createdAt: new Date(entry.createdAt).toISOString(),
-        expiresAt: new Date(entry.expiresAt).toISOString(),
-        choices: [...entry.choices] as [number, number, number],
-        challenge: entry.challenge,
-      });
+    for (const entry of this.requests.values(-Infinity)) {
+      if (entry.username !== user || entry.status !== 'pending') continue;
+      if (entry.expiresAt <= now) { entry.status = 'expired'; continue; }
+      out.push(this.toPendingItem(entry));
     }
     return out;
   }
 
   getPending(username: string, id: string, now = Date.now()): PushApprovalPendingInternal | null {
-    const entry = this.requests.get(id);
+    const entry = this.requests.get(id, -Infinity);
     if (!entry || entry.username !== userKey(username) || entry.status !== 'pending') return null;
-    if (entry.expiresAt <= now) {
-      entry.status = 'expired';
-      return null;
-    }
-    return {
-      id: entry.id,
-      deviceLabel: entry.deviceLabel,
-      ip: entry.ip,
-      createdAt: new Date(entry.createdAt).toISOString(),
-      expiresAt: new Date(entry.expiresAt).toISOString(),
-      choices: [...entry.choices] as [number, number, number],
-      challenge: entry.challenge,
-      numberMatch: entry.numberMatch,
-    };
+    if (entry.expiresAt <= now) { entry.status = 'expired'; return null; }
+    return { ...this.toPendingItem(entry), numberMatch: entry.numberMatch };
   }
 
-  approve(
-    username: string,
-    id: string,
-    pickedNumber: number,
-    approvalCode: string,
-    now = Date.now(),
-  ): PushApprovalActionResult {
-    const entry = this.requests.get(id);
-    if (!entry || entry.username !== userKey(username)) return { ok: false, status: 'not_found' };
-    if (entry.status !== 'pending') return { ok: false, status: entry.status };
-    if (entry.expiresAt <= now) {
-      entry.status = 'expired';
-      return { ok: false, status: 'expired' };
-    }
-    if (Number(pickedNumber) !== entry.numberMatch) {
-      entry.status = 'denied';
+  approve(username: string, id: string, pickedNumber: number, approvalCode: string, now = Date.now()): PushApprovalActionResult {
+    const res = this.resolvePending(username, id, now);
+    if ('fail' in res) return res.fail;
+    if (Number(pickedNumber) !== res.entry.numberMatch) {
+      res.entry.status = 'denied';
       return { ok: false, status: 'denied' };
     }
-    entry.status = 'approved';
-    entry.approvalCode = approvalCode;
+    res.entry.status = 'approved';
+    res.entry.approvalCode = approvalCode;
     return { ok: true, status: 'approved' };
   }
 
   deny(username: string, id: string, now = Date.now()): PushApprovalActionResult {
-    const entry = this.requests.get(id);
-    if (!entry || entry.username !== userKey(username)) return { ok: false, status: 'not_found' };
-    if (entry.status !== 'pending') return { ok: false, status: entry.status };
-    if (entry.expiresAt <= now) {
-      entry.status = 'expired';
-      return { ok: false, status: 'expired' };
-    }
-    entry.status = 'denied';
+    const res = this.resolvePending(username, id, now);
+    if ('fail' in res) return res.fail;
+    res.entry.status = 'denied';
     return { ok: true, status: 'denied' };
   }
 
-  sweep(now = Date.now()): void {
-    for (const [id, entry] of this.requests) {
-      if (entry.expiresAt <= now) this.requests.delete(id);
-    }
-  }
+  sweep(now = Date.now()): void { this.requests.sweep(now); }
 }

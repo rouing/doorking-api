@@ -18,7 +18,7 @@ import { DEFAULT_REDACT_FIELDS, EMAIL_ADDRESS_PATTERN, redactByField, redactByPa
 
 export { withContext as withLogContext };
 
-export const LOG_CATEGORY = 'doorking';
+const LOG_CATEGORY = 'doorking';
 export const LOG_FILE = 'server.jsonl';
 
 /**
@@ -83,7 +83,7 @@ function neverThrows<T extends Sink>(sink: T): T {
   return Object.assign(safe, syncDispose && { [Symbol.dispose]: syncDispose.bind(sink) }, asyncDispose && { [Symbol.asyncDispose]: asyncDispose.bind(sink) });
 }
 
-export interface LoggingOptions {
+interface LoggingOptions {
   logsDir: string;
   toConsole?: boolean; // false: the file only (tests)
   consoleLevel?: LogLevel;

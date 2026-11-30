@@ -800,5 +800,3 @@ export function createJobs(deps: ContextModule & EditingModule & MailModule & Pu
     broadcastRelayChange, prepareGateSend, publicJobFor, recordGateState, residentCounts, roleText, startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay, ...scheduler,
   };
 }
-
-export type JobsModule = ReturnType<typeof createJobs>;

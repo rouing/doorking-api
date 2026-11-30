@@ -8,13 +8,14 @@
 import crypto from 'node:crypto';
 import { all, one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { TtlMap } from './shared.ts';
 import { userKey } from './users.ts';
 
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const MAX_CHALLENGES = 1000;
 const MAX_KEYS_PER_USER = 10;
 
-export interface BiometricKeyInfo {
+interface BiometricKeyInfo {
   id: string;
   label: string;
   createdAt: string;
@@ -50,31 +51,20 @@ export function parseP256SpkiKey(publicKeySpkiBase64: unknown): { spkiBase64: st
 
 /** In-memory single-use challenge store (2-minute TTL, capped at 1000 entries) for hardware biometric step-up. */
 export class BiometricChallenges {
-  private readonly items = new Map<string, { username: string; keyId: string; expiresAt: number }>();
+  private readonly items = new TtlMap<{ username: string; keyId: string }>(CHALLENGE_TTL_MS, MAX_CHALLENGES);
 
-  sweep(now = Date.now()): void {
-    for (const [k, v] of this.items) if (v.expiresAt <= now) this.items.delete(k);
-  }
+  sweep(now = Date.now()): void { this.items.sweep(now); }
 
   issue(username: string, keyId: string, now = Date.now()): string {
-    this.sweep(now);
-    while (this.items.size >= MAX_CHALLENGES) {
-      const oldest = this.items.keys().next().value;
-      if (oldest === undefined) break;
-      this.items.delete(oldest);
-    }
     const challenge = crypto.randomBytes(32).toString('base64url');
-    this.items.set(challenge, { username: userKey(username), keyId, expiresAt: now + CHALLENGE_TTL_MS });
+    this.items.set(challenge, { username: userKey(username), keyId }, now);
     return challenge;
   }
 
   consume(challenge: unknown, username: string, keyId: string, now = Date.now()): boolean {
     const c = String(challenge ?? '').trim();
-    if (!c) return false;
-    const entry = this.items.get(c);
-    this.items.delete(c);
-    if (!entry || entry.expiresAt <= now) return false;
-    return entry.username === userKey(username) && entry.keyId === keyId;
+    const entry = c ? this.items.take(c, now) : undefined;
+    return Boolean(entry && entry.username === userKey(username) && entry.keyId === keyId);
   }
 }
 

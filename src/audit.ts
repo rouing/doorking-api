@@ -15,14 +15,14 @@ export type Patch =
   | { whole: true; before: string; after: string }
   | { whole?: undefined; runs: [number, string, string][] };
 
-export interface FieldChange { field: string; from: string; to: string }
+interface FieldChange { field: string; from: string; to: string }
 export interface RecordChange<L = string> { key: string; label: L; change: 'added' | 'removed' | 'changed'; fields: FieldChange[] }
 
 /**
  * A stored event: what listHistory returns plus the revert data (values; files on events before 2026-11-12; prefs)
  * and any other details.
  */
-export interface StoredEvent {
+interface StoredEvent {
   id: string;
   time: string;
   revertOf?: string;

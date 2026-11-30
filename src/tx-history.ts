@@ -11,7 +11,7 @@ import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { hasValidDate, orderRcvOut, parseRcvOut, recordTime, type RcvRecord } from './board-files.ts';
 import { minuteKey } from './camera-log.ts';
 
-export interface TxMerge { added: number; kept: number; gap: boolean }
+interface TxMerge { added: number; kept: number; gap: boolean }
 
 /**
  * Adds a pulled rcv_out.bin to the gate's history and records pulledAt as its last transactions pull. The pull starts

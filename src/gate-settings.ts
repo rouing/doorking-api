@@ -10,8 +10,8 @@ const HOLIDAY_OFFSET = 0x9c3;
 const HOLIDAY_ROWS = 32;
 
 /** maxLength: text types only, the most characters encode accepts. */
-export interface FieldType { size: number; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number }
-export interface GateSettingField {
+interface FieldType { size: number; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number }
+interface GateSettingField {
   key: string; group: string; name: string; offset: number; type: FieldType; editable?: boolean; secret?: boolean; note?: string;
 }
 export interface GateSetting {
@@ -37,12 +37,13 @@ function rawValue(v: string, size: number): Buffer | null {
 
 /** Field types: size in bytes, decode(bytes) -> string, encode(string) -> Buffer (throws when invalid). */
 const TYPES = {
-  text: (size: number): FieldType => ({
+  /** Space-padded text of `size` bytes, optionally capped at `max` usable input characters (e.g. marquee slot). */
+  text: (size: number, max = size): FieldType => ({
     size,
-    maxLength: size,
+    maxLength: max,
     decode: (buffer) => buffer.toString('latin1').trimEnd(),
     encode: (value) => {
-      if (value.length > size || !/^[\x20-\x7e]*$/.test(value)) throw new Error(`up to ${size} printable characters`);
+      if (value.length > max || !/^[\x20-\x7e]*$/.test(value)) throw new Error(`up to ${max} printable characters`);
       return Buffer.from(value.padEnd(size), 'latin1');
     },
   }),
@@ -179,20 +180,6 @@ const TYPES = {
       let byte = 0;
       for (let e = 0; e < 8; e++) if (value[e] === '1') byte |= 1 << e;
       return Buffer.from([byte]);
-    },
-  }),
-  /**
-   * Text stored in a `size`-byte space-padded slot but limited to `max` input characters (e.g. the
-   * single-line System Message: a 48-byte slot the gate only accepts 27 usable characters in; the gate
-   * needs the space padding to 48 bytes for its marquee scrolling).
-   */
-  textMax: (size: number, max: number): FieldType => ({
-    size,
-    maxLength: max,
-    decode: (buffer) => buffer.toString('latin1').trimEnd(),
-    encode: (value) => {
-      if (value.length > max || !/^[\x20-\x7e]*$/.test(value)) throw new Error(`up to ${max} printable characters`);
-      return Buffer.from(value.padEnd(size), 'latin1');
     },
   }),
   /** Elevator hold time: one byte of seconds, 0xFF = unset. */
@@ -432,8 +419,8 @@ const FIELDS: GateSettingField[] = [
   })),
   // Single-line mode: System Message (48-byte slot, 27 chars max, space-padded to 48 bytes because the gate
   // scrolls it as a marquee) and System Instruction (52 bytes).
-  { key: 'systemMessage', group: 'Display (single line)', name: 'System message', offset: 0x114, type: TYPES.textMax(48, 27), editable: true },
-  { key: 'systemInstruction', group: 'Display (single line)', name: 'System instruction', offset: 0x145, type: TYPES.textMax(52, 52), editable: true },
+  { key: 'systemMessage', group: 'Display (single line)', name: 'System message', offset: 0x114, type: TYPES.text(48, 27), editable: true },
+  { key: 'systemInstruction', group: 'Display (single line)', name: 'System instruction', offset: 0x145, type: TYPES.text(52), editable: true },
   ...Array.from({ length: HOLIDAY_ROWS }, (_, i) => ({
     key: `holiday${i + 1}`, group: 'Holidays', name: `Holiday row ${i + 1}`, offset: HOLIDAY_OFFSET + i * 2,
     type: TYPES.holiday, editable: true,

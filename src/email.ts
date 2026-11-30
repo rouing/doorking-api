@@ -9,12 +9,12 @@
  */
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import { all, decrypt, encrypt, one, run, transaction, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, processOutbox, run, transaction, type Store } from './db.ts';
 import { userKey } from './users.ts';
 import type { ServerConfig } from './config.ts';
 
-export type TokenKind = 'verify' | 'reset' | 'invite';
-export const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 72 };
+type TokenKind = 'verify' | 'reset' | 'invite';
+const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 72 };
 const RETRY_MINUTES = [1, 5, 15, 60, 240]; // after each failed try; then given up
 const BATCH = 20;
 
@@ -23,7 +23,7 @@ interface OutboxEmailRow {
   id: number; to_addr: string; subject: string; kind: string; status: string; attempts: number; error: string | null; created_at: string;
   sent_at: string | null;
 }
-export interface OutboxEmail { id: number; to: string; subject: string; kind: string; status: string; attempts: number; error: string | null; createdAt: string; sentAt: string | null }
+interface OutboxEmail { id: number; to: string; subject: string; kind: string; status: string; attempts: number; error: string | null; createdAt: string; sentAt: string | null }
 export interface Mailer { sendMail(message: { from: string; to: string; subject: string; text: string }): Promise<unknown> }
 
 const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
@@ -111,50 +111,22 @@ export async function queueEmail(store: Store, { to, subject, text, kind }: { to
 }
 
 /**
- * A failed send: tried again after wait minutes, or given up (wait undefined: the retries are used up).
- *
- * @param store - Database store handle.
- * @param id - Unique record identifier.
- * @param msg - Error or email message.
- * @param wait - `number | undefined` value.
- */
-async function recordFailure(store: Store, id: number, msg: string, wait: number | undefined): Promise<void> {
-  if (wait === undefined) {
-    await run(store, "UPDATE emails SET status = 'failed', attempts = attempts + 1, error = $2, body = NULL WHERE id = $1", [id, msg]);
-    return;
-  }
-  await run(store, `UPDATE emails SET attempts = attempts + 1, error = $2, next_try = now() + ($3 || ' minutes')::interval WHERE id = $1`,
-    [id, msg, String(wait)]);
-}
-
-/**
  * Sends the queued emails that are due. A failure is tried again after RETRY_MINUTES; after the last it is given up.
  * Returns the counts. log(message) gets each failure.
- *
- * @param store - Database store handle.
- * @param mailer - Configured SMTP mailer, or `null` when email is disabled.
- * @param from - `string` value.
- * @param [log] - Callback receiving progress or diagnostic messages.
- * @returns Promise resolving to `{ sent: number; failed: number }`.
  */
-export async function sendQueued(store: Store, mailer: Mailer, from: string, log: (message: string) => void = () => {}): Promise<{ sent: number; failed: number }> {
-  const out = { sent: 0, failed: 0 };
-  const due = await all<QueuedEmailRow>(store,
-    `SELECT id, to_addr, subject, body, attempts, kind FROM emails WHERE status = 'queued' AND next_try <= now() ORDER BY id LIMIT $1`, [BATCH]);
-  for (const email of due) {
-    try {
+export function sendQueued(store: Store, mailer: Mailer, from: string, log: (message: string) => void = () => {}): Promise<{ sent: number; failed: number }> {
+  return processOutbox<QueuedEmailRow>(store, {
+    table: 'emails',
+    payloadCol: 'body',
+    errorCol: 'error',
+    retryMinutes: RETRY_MINUTES,
+    batch: BATCH,
+    deliver: async (email) => {
       await mailer.sendMail({ from, to: email.to_addr, subject: email.subject, text: decrypt(store, email.body) });
-      await run(store, "UPDATE emails SET status = 'sent', attempts = attempts + 1, sent_at = now(), body = NULL, error = NULL WHERE id = $1", [email.id]);
-      out.sent++;
-    } catch (err) {
-      const msg = String((err as Error).message || err).slice(0, 300);
-      const wait = RETRY_MINUTES[email.attempts];
-      await recordFailure(store, email.id, msg, wait);
-      log(`Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${msg}`);
-      out.failed++;
-    }
-  }
-  return out;
+    },
+    onFailure: (email, msg, wait) =>
+      log(`Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${msg}`),
+  });
 }
 
 /**

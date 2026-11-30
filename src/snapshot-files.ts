@@ -4,9 +4,9 @@
  * Snapshot file names shared by the server (camera-log.ts, cameras.ts) and the page (web/ui/camera/snapshots.ts); no Node imports.
  */
 import type { CameraChannel, CameraSettings } from './types.ts';
+import { pad2 } from './shared.ts';
 
 export interface FrameJob { channel: number; off: number; file: string; video?: boolean }
-const pad = (value: number): string => String(value).padStart(2, '0');
 
 /**
  * Seconds into the minute of n frames, evenly spread: 3 -> [0, 20, 40].
@@ -66,6 +66,6 @@ export const frameJobs = (
 ): FrameJob[] => (cfg.mode === 'video'
   ? channelSubset.map(({ channel }) => ({ channel, off: 0, file: `ch${channel}.mp4`, video: true }))
   : channelSubset.flatMap(({ channel }) => [
-    ...frameOffsets(cfg.frames).map((second) => ({ channel, off: second, file: `ch${channel}-${pad(second)}.jpg` })),
-    ...frameOffsets(cfg.framesAfter || 0).map((second) => ({ channel, off: 60 + second, file: `ch${channel}-a${pad(second)}.jpg` })),
+    ...frameOffsets(cfg.frames).map((second) => ({ channel, off: second, file: `ch${channel}-${pad2(second)}.jpg` })),
+    ...frameOffsets(cfg.framesAfter || 0).map((second) => ({ channel, off: 60 + second, file: `ch${channel}-a${pad2(second)}.jpg` })),
   ]));

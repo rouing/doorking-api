@@ -12,7 +12,7 @@ import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { withLogContext as withContext } from '../src/logging.ts';
 import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData } from '../web/data.ts';
+import { loadData } from '../web/editing.ts';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 
 // What the tests read back from the database.

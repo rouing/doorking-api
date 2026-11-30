@@ -52,22 +52,20 @@ export function portalRoutes(modules: Modules): Route[] {
     return { prefs, portal, isAdmin, owned };
   }
 
-  /** Lightweight unit resolution for POST /buzz (single indexed `gate_residents` query instead of full `loadWorkingState`). */
-  async function resolveBuzzContext(gate: Gate, username: string, requestedCode?: string) {
+  /** Resolves one owned unit's credentials via indexed single-unit queries (no full working copy). */
+  async function resolveOwnedUnit(gate: Gate, username: string, requestedCode?: string) {
     const { prefs, portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
-    if (!owned.length) {
-      return { prefs, portal, isAdmin, unit: { directoryCode: 'ADMIN', name: username } };
-    }
+    const adminUnit = { directoryCode: 'ADMIN', name: username, entryCode: '', cards: [] as string[] };
+    if (!owned.length) return { prefs, portal, isAdmin, unit: adminUnit };
     const wantKey = requestedCode ? dk.noteKey(requestedCode) : '';
     if (wantKey && !owned.includes(wantKey)) {
       throw dk.httpError('You do not have access to that directory code.', 403);
     }
-    const targetCodes = wantKey ? [wantKey] : owned;
-    for (const codeKey of targetCodes) {
-      const found = await dk.getResidentSummary(store, gate.phoneNumber, codeKey);
+    for (const codeKey of wantKey ? [wantKey] : owned) {
+      const found = await dk.getResidentCredentials(store, gate.phoneNumber, codeKey);
       if (found) return { prefs, portal, isAdmin, unit: found };
     }
-    if (isAdmin) return { prefs, portal, isAdmin, unit: { directoryCode: 'ADMIN', name: username } };
+    if (isAdmin) return { prefs, portal, isAdmin, unit: adminUnit };
     throw dk.httpError('Your unit was not found in the gate directory.', 404);
   }
 
@@ -83,33 +81,30 @@ export function portalRoutes(modules: Modules): Route[] {
   async function resolveResidentContext(gate: Gate, username: string, requestedCode?: string) {
     const { prefs, portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
     const working = await dk.loadWorkingState(store, gate.phoneNumber);
+    const grantAccessDigit = working?.state.settings?.relay0ToneMomentary || '9';
+    const ownedSet = new Set(owned);
     const cardsByCode = new Map<string, string[]>();
     for (const c of working?.state.cards || []) {
       if (!c.directoryCode) continue;
       const k = dk.noteKey(c.directoryCode);
-      cardsByCode.set(k, [...(cardsByCode.get(k) || []), c.cardNumber]);
+      if (ownedSet.has(k)) cardsByCode.set(k, [...(cardsByCode.get(k) || []), c.cardNumber]);
     }
-    const rows: ResidentRow[] = (working?.state.residents || []).map((r) => ({
-      directoryCode: r.directoryCode,
-      type: r.type,
-      name: r.name,
-      hidden: r.hidden,
-      areaCode: r.areaCode,
-      areaCodeIndex: 0,
-      phone: r.phone,
-      entryCode: r.entryCode,
-      securityLevel: r.securityLevel ?? 1,
-      floor: r.floor ?? 0,
-      elevatorRef: r.elevatorRef ?? 0,
-      cards: cardsByCode.get(dk.noteKey(r.directoryCode)) || [],
-      note: '',
-      entryOffset: 0,
-      recordOffset: 0,
-    }));
-    const grantAccessDigit = working?.state.settings?.relay0ToneMomentary || '9';
-    const ownedRows = owned
-      .map((codeKey) => rows.find((r) => dk.noteKey(r.directoryCode) === codeKey))
-      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+    const residentByKey = new Map<string, NonNullable<typeof working>['state']['residents'][number]>();
+    for (const r of working?.state.residents || []) {
+      const k = dk.noteKey(r.directoryCode);
+      if (ownedSet.has(k) && !residentByKey.has(k)) residentByKey.set(k, r);
+    }
+    const ownedRows: ResidentRow[] = [];
+    for (const codeKey of owned) {
+      const r = residentByKey.get(codeKey);
+      if (!r) continue;
+      ownedRows.push({
+        directoryCode: r.directoryCode, type: r.type, name: r.name, hidden: r.hidden,
+        areaCode: r.areaCode, areaCodeIndex: 0, phone: r.phone, entryCode: r.entryCode,
+        securityLevel: r.securityLevel ?? 1, floor: r.floor ?? 0, elevatorRef: r.elevatorRef ?? 0,
+        cards: cardsByCode.get(dk.noteKey(r.directoryCode)) || [], note: '', entryOffset: 0, recordOffset: 0,
+      });
+    }
     if (!ownedRows.length) {
       if (!isAdmin) throw dk.httpError('Your unit was not found in the gate directory.', 404);
       const adminUnit: ResidentRow = {
@@ -125,22 +120,38 @@ export function portalRoutes(modules: Modules): Route[] {
     return { prefs, portal, list: { grantAccessDigit }, ownedRows, unit };
   }
 
-  /** Resolves one resident's directory code, entry code, and cards via indexed single-unit queries (no full working copy). */
-  async function resolveUnitCredentials(gate: Gate, username: string, requestedCode?: string) {
-    const { portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
-    if (!owned.length) {
-      return { portal, unit: { directoryCode: 'ADMIN', name: username, entryCode: '', cards: [] as string[] } };
+  /** Auto-sends a portal working-copy edit when enabled and idle; otherwise emails gate admins with next scheduled send ETA. */
+  async function maybeAutoSendOrAlert(
+    gate: Gate,
+    autoSend: boolean,
+    alertTitle: string,
+    alertBody: string,
+  ): Promise<{ syncing: boolean; nextSend: string | null }> {
+    const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+    let syncing = false;
+    if (autoSend && !busy(gate)) {
+      try {
+        const prepared = await prepareGateSend(gate);
+        if (!busy(gate)) {
+          void startSend(gate, prepared, {});
+          syncing = true;
+        }
+      } catch (err) {
+        logger('gate').warn`Gate ${gate.phoneNumber}: auto-send skipped: ${(err as Error).message}`;
+      }
     }
-    const wantKey = requestedCode ? dk.noteKey(requestedCode) : '';
-    if (wantKey && !owned.includes(wantKey)) {
-      throw dk.httpError('You do not have access to that directory code.', 403);
+    if (!syncing) {
+      const suffix = nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
+      await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`);
     }
-    for (const codeKey of wantKey ? [wantKey] : owned) {
-      const found = await dk.getResidentCredentials(store, gate.phoneNumber, codeKey);
-      if (found) return { portal, unit: found };
-    }
-    if (isAdmin) return { portal, unit: { directoryCode: 'ADMIN', name: username, entryCode: '', cards: [] as string[] } };
-    throw dk.httpError('Your unit was not found in the gate directory.', 404);
+    return { syncing, nextSend };
+  }
+
+  /** Attaches current working-copy resident display names to directory-code-keyed review items. */
+  async function withResidentNames<T extends { directoryCode: string }>(phone: string, itemsPromise: Promise<T[]>) {
+    const [items, working] = await Promise.all([itemsPromise, dk.loadWorkingState(store, phone)]);
+    const names = new Map((working?.state.residents || []).map((r) => [dk.noteKey(r.directoryCode), r.name]));
+    return items.map((item) => ({ ...item, residentName: names.get(dk.noteKey(item.directoryCode)) || '' }));
   }
 
   /** Fast single-minute ownership check for portal snapshot downloads without loading the full working copy or 2,000 rows. */
@@ -283,7 +294,7 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      const { prefs, portal, isAdmin, unit } = await resolveBuzzContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
       const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
@@ -367,23 +378,12 @@ export function portalRoutes(modules: Modules): Route[] {
           return out;
         });
       if (editReply[0] >= 300) return editReply;
-      const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
-      let syncing = false;
-      if (portal.autoSendReroll && !busy(gate)) {
-        try {
-          const prepared = await prepareGateSend(gate);
-          if (!busy(gate)) {
-            void startSend(gate, prepared, {});
-            syncing = true;
-          }
-        } catch (err) {
-          logger('gate').warn`Gate ${gate.phoneNumber}: auto-send after reroll skipped: ${(err as Error).message}`;
-        }
-      }
-      if (!syncing) {
-        await gateAlert(gate.phoneNumber, `Resident rerolled entry code (Unit ${unit.directoryCode})`,
-          `${unit.name || session.user} (directory code ${unit.directoryCode}) generated a new entry code in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`);
-      }
+      const { syncing, nextSend } = await maybeAutoSendOrAlert(
+        gate,
+        portal.autoSendReroll,
+        `Resident rerolled entry code (Unit ${unit.directoryCode})`,
+        `${unit.name || session.user} (directory code ${unit.directoryCode}) generated a new entry code in the working copy.`,
+      );
       await notifyResidentCodeChanged(gate.phoneNumber, unit.directoryCode, { synced: false, nextScheduledSend: syncing ? null : nextSend });
       return [200, { entryCode: nextCode, syncedToGate: syncing ? 'sending' : false, nextScheduledSend: nextSend, remainingToday }];
     })),
@@ -402,24 +402,12 @@ export function portalRoutes(modules: Modules): Route[] {
         (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, { hidden }, opts, ctx),
       );
       if (editReply[0] >= 300) return editReply;
-      const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
-      let syncing = false;
-      if (portal.autoSendVisibility && !busy(gate)) {
-        try {
-          const prepared = await prepareGateSend(gate);
-          if (!busy(gate)) {
-            void startSend(gate, prepared, {});
-            syncing = true;
-          }
-        } catch (err) {
-          logger('gate').warn`Gate ${gate.phoneNumber}: auto-send after visibility change skipped: ${(err as Error).message}`;
-        }
-      }
-      if (!syncing) {
-        const stateLabel = hidden ? 'hidden from' : 'shown in';
-        await gateAlert(gate.phoneNumber, `Resident updated directory visibility (Unit ${unit.directoryCode})`,
-          `${unit.name || session.user} (directory code ${unit.directoryCode}) set their unit to ${stateLabel} the entry-panel directory in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`);
-      }
+      const { syncing, nextSend } = await maybeAutoSendOrAlert(
+        gate,
+        portal.autoSendVisibility,
+        `Resident updated directory visibility (Unit ${unit.directoryCode})`,
+        `${unit.name || session.user} (directory code ${unit.directoryCode}) set their unit to ${hidden ? 'hidden from' : 'shown in'} the entry-panel directory in the working copy.`,
+      );
       return [200, { ok: true, hidden: Boolean(body.hidden), syncedToGate: syncing ? 'sending' : false, nextScheduledSend: nextSend }];
     })),
 
@@ -448,7 +436,7 @@ export function portalRoutes(modules: Modules): Route[] {
     // unauthorized minutes always return 403 instead of leaking neighbor gate times via 403 vs 404.
     webOnly(route('GET', `${P}/snapshots/:minute/:file`, 'gate-resident', async ({ session, gate, params, req, reply }) => {
       const code = String((req.query as Record<string, string | undefined>).code || '');
-      const { portal, unit } = await resolveUnitCredentials(gate, session.user, code);
+      const { portal, unit } = await resolveOwnedUnit(gate, session.user, code);
       if (!portal.showSnapshots) return [403, { error: 'Snapshots are not enabled for residents on this gate.' }];
       if (!await unitOwnsMinute(gate.phoneNumber, unit, params.minute)) {
         return [403, { error: 'That snapshot does not belong to your unit.' }];
@@ -524,28 +512,18 @@ export function portalRoutes(modules: Modules): Route[] {
     })),
 
     // Suspicious activity reports filed by residents.
-    webOnly(route('GET', `${G}/suspicious-reports`, 'gate', async ({ gate }) => {
-      const [reports, working] = await Promise.all([
-        dk.listSuspiciousReports(store, gate.phoneNumber),
-        dk.loadWorkingState(store, gate.phoneNumber),
-      ]);
-      const names = new Map((working?.state.residents || []).map((r) => [dk.noteKey(r.directoryCode), r.name]));
-      return [200, { reports: reports.map((r) => ({ ...r, residentName: names.get(dk.noteKey(r.directoryCode)) || '' })) }];
-    })),
+    webOnly(route('GET', `${G}/suspicious-reports`, 'gate', async ({ gate }) => [
+      200, { reports: await withResidentNames(gate.phoneNumber, dk.listSuspiciousReports(store, gate.phoneNumber)) },
+    ])),
     webOnly(route('POST', `${G}/suspicious-reports/:id/resolve`, 'gate-admin', async ({ session, gate, params, body }) => {
       const report = await dk.resolveSuspiciousReport(store, gate.phoneNumber, Number(params.id), session.user, String(body.reviewNote ?? ''));
       return [200, { report }];
     })),
 
     // Resident change requests queue + Approve (optionally auto-applying phone/hidden to working copy) / Reject.
-    webOnly(route('GET', `${G}/resident-requests`, 'gate', async ({ gate }) => {
-      const [requests, working] = await Promise.all([
-        dk.listResidentRequests(store, gate.phoneNumber),
-        dk.loadWorkingState(store, gate.phoneNumber),
-      ]);
-      const names = new Map((working?.state.residents || []).map((r) => [dk.noteKey(r.directoryCode), r.name]));
-      return [200, { requests: requests.map((r) => ({ ...r, residentName: names.get(dk.noteKey(r.directoryCode)) || '' })) }];
-    })),
+    webOnly(route('GET', `${G}/resident-requests`, 'gate', async ({ gate }) => [
+      200, { requests: await withResidentNames(gate.phoneNumber, dk.listResidentRequests(store, gate.phoneNumber)) },
+    ])),
     webOnly(route('POST', `${G}/resident-requests/:id/review`, 'gate-editor', async ({ session, gate, params, body }) => {
       const decision = body.decision === 'approved' ? 'approved' : body.decision === 'rejected' ? 'rejected' : '';
       if (!decision) return [400, { error: 'decision must be approved or rejected' }];

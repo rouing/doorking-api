@@ -13,7 +13,7 @@ import type { Gate, GateSseEvent, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
 
-export interface OpenSseOptions {
+interface OpenSseOptions {
   req: FastifyRequest;
   reply: FastifyReply;
   gate: Gate;
@@ -432,5 +432,3 @@ export function createAuth(deps: ContextModule) {
     ...(PUBLIC_HOST ? [`https://${PUBLIC_HOST}`] : [])]);
   return { approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp, newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures, sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession, strongUntil, stepUpUntil, markPasswordStepUp, clearPasswordStepUp, stepUpRefusal, reauthRefusal, meReply, relyingParty, SSO, SSO_LIST, providerOf, ssoFlows, ssoRedirect, NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE, ALLOWED_HOSTS, ALLOWED_ORIGINS };
 }
-
-export type AuthModule = ReturnType<typeof createAuth>;
