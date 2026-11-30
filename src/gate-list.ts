@@ -84,7 +84,7 @@ const fromRow = (store: Store, row: GateRow): GateRecord => ({
  * @returns Promise resolving to `GateRecord | null`.
  */
 export async function getGate(store: Store, phone: string): Promise<GateRecord | null> {
-  const row = await one<GateRow>(store, 'SELECT * FROM managed_gates WHERE phone = $1', [phoneDigits(phone)]);
+  const row = await one<GateRow>(store, 'SELECT * FROM managed_gates WHERE phone = $1 AND verified = true', [phoneDigits(phone)]);
   return row ? fromRow(store, row) : null;
 }
 
@@ -96,7 +96,77 @@ export async function getGate(store: Store, phone: string): Promise<GateRecord |
  * @returns Promise resolving to `true` when the condition holds.
  */
 export async function gateExists(store: Store, phone: string): Promise<boolean> {
-  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phoneDigits(phone)]));
+  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 AND verified = true', [phoneDigits(phone)]));
+}
+
+/**
+ * Stages a gate in `managed_gates` with `verified = false` (no `gate_access` row yet) so initial pull writes
+ * satisfy `managed_gates(phone)` foreign keys while the gate stays invisible to readers until `confirmGate`.
+ *
+ * @param store - Database store handle.
+ * @param gate - Candidate gate credentials and phone number.
+ * @param admin - Username of the user adding the gate.
+ * @throws HTTP 400 on invalid input, or 409 if the gate is already managed or currently being added.
+ */
+export async function beginAddGate(store: Store, gate: { phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown },
+  admin: string): Promise<void> {
+  const phone = checkPhone(gate.phoneNumber);
+  const code = checkMasterCode(gate.masterCode);
+  const { u: user, pw: password } = checkDksLogin(gate.dksUser, gate.dksPassword);
+  const now = new Date().toISOString();
+  const added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
+    VALUES ($1, $2, $3, $4, $5, $6, false) ON CONFLICT (phone) DO NOTHING`,
+  [phone, encrypt(store, code), user, encrypt(store, password), userKey(admin), now]);
+  if (!added) {
+    const existing = await one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
+    throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
+  }
+}
+
+/**
+ * Marks a staged (`verified = false`) gate as verified and grants `admin` role in one transaction.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number.
+ * @param admin - Username of the user who added the gate.
+ * @returns Promise resolving to the confirmed `GateRecord`.
+ * @throws HTTP 409 when no pending gate exists for `phone`.
+ */
+export async function confirmGate(store: Store, phone: string, admin: string): Promise<GateRecord> {
+  const phoneKey = checkPhone(phone);
+  const name = userKey(admin);
+  const now = new Date().toISOString();
+  await transaction(store, async (tx) => {
+    const updated = await run(tx, 'UPDATE managed_gates SET verified = true, added_at = $2 WHERE phone = $1 AND verified = false', [phoneKey, now]);
+    if (!updated) throw httpError('Gate add was cancelled or already completed.', 409);
+    await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
+      ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phoneKey, name, now]);
+  });
+  return (await getGate(store, phoneKey))!;
+}
+
+/**
+ * Deletes a staged (`verified = false`) gate row, cascading any staged prefs/board rows. Never touches verified gates.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number.
+ * @returns Promise resolving to `true` if a pending gate row was removed.
+ */
+export async function deletePendingGate(store: Store, phone: string): Promise<boolean> {
+  const phoneKey = phoneDigits(phone);
+  if (!phoneKey) return false;
+  return (await run(store, 'DELETE FROM managed_gates WHERE phone = $1 AND verified = false', [phoneKey])) > 0;
+}
+
+/**
+ * Deletes all abandoned staged (`verified = false`) gate rows (cascading staged child rows) and returns their phone numbers.
+ *
+ * @param store - Database store handle.
+ * @returns Promise resolving to the cleaned phone numbers.
+ */
+export async function cleanupPendingGates(store: Store): Promise<string[]> {
+  const rows = await all<{ phone: string }>(store, 'DELETE FROM managed_gates WHERE verified = false RETURNING phone');
+  return rows.map((row) => row.phone).sort();
 }
 
 /**
@@ -171,7 +241,7 @@ export async function accessOf(store: Store, phone: string, username: string): P
  */
 export async function userGates(store: Store, username: string): Promise<{ phoneNumber: string; role: GateRole; addedAt: string }[]> {
   return (await all<{ phone: string; role: GateRole; added_at: string }>(store, `SELECT a.phone, a.role, g.added_at FROM gate_access a
-    JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 ORDER BY g.added_at, a.phone`, [userKey(username)]))
+    JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 AND g.verified = true ORDER BY g.added_at, a.phone`, [userKey(username)]))
     .map((row) => ({ phoneNumber: row.phone, role: row.role, addedAt: row.added_at }));
 }
 
@@ -323,7 +393,7 @@ export async function adoptAdminlessGates(store: Store, username: string): Promi
   const name = userKey(username);
   const now = new Date().toISOString();
   return transaction(store, async (tx) => {
-    const phones = (await all<{ phone: string }>(tx, `SELECT phone FROM managed_gates g WHERE NOT EXISTS
+    const phones = (await all<{ phone: string }>(tx, `SELECT phone FROM managed_gates g WHERE g.verified = true AND NOT EXISTS
       (SELECT 1 FROM gate_access a WHERE a.phone = g.phone AND a.role = 'admin') ORDER BY phone FOR UPDATE`)).map((row) => row.phone);
     for (const phone of phones) {
       await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)

@@ -138,8 +138,16 @@ function syntheticGate() {
 
 // The working copy of PHONE: pulled files are the synthetic gate; edits go through the app's edit functions.
 const PHONE = '5550100';
-const pullInto = (store, files = syntheticGate()) => dk.applyPull(store, PHONE,
-  { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards });
+async function seedGate(store, phone = PHONE) {
+  await dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
+    VALUES ($1, $2, 'dksuser', $3, 'test', $4, true) ON CONFLICT (phone) DO NOTHING`,
+  [dk.phoneDigits(phone), dk.encrypt(store, ''), dk.encrypt(store, 'dks-secret'), T1]);
+}
+const pullInto = async (store, files = syntheticGate()) => {
+  await seedGate(store, PHONE);
+  return dk.applyPull(store, PHONE,
+    { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards });
+};
 function withPull(fn) {
   return withStore(async (store, dir) => { await pullInto(store); await fn(store, dir); });
 }
@@ -521,10 +529,15 @@ test('addMissingValues adds setting rows, extra bytes and sizes stored since the
 }));
 
 test('importGateFiles and migrateWorkingFiles move the files kept on disk into the database once', withStore(async (store, dir) => {
+  await seedGate(store, PHONE);
   const root = path.join(dir, 'DOWNLOADED');
   const g = path.join(root, PHONE);
   fs.mkdirSync(path.join(g, 'cache', 'base'), { recursive: true });
   fs.mkdirSync(path.join(g, 'snapshots'), { recursive: true });
+  // Stray on-disk folder not in managed_gates must be skipped without violating the gate_files FK.
+  const stray = path.join(root, '5559999');
+  fs.mkdirSync(stray, { recursive: true });
+  fs.writeFileSync(path.join(stray, 'names.bin'), Buffer.alloc(64));
   const gate = syntheticGate();
   const edited = dk.applyResidentEdit(gate, { directoryCode: '101', name: 'Edited, Unsent' });
   for (const [k, n] of [['names', 'names.bin'], ['phone', 'phone.bin'], ['cards', 'cards.bin']]) {
@@ -615,6 +628,7 @@ test('buildFiles writes read-only settings and extra bytes from their stored val
 });
 
 test('checkPull records the rebuild check next to the round-trip check', withStore(async (store) => {
+  await seedGate(store, PHONE);
   const gate = fullGate();
   const check = await dk.checkPull(store, PHONE, gate, new Date(T1), { masterCode: '1209' });
   assert.deepStrictEqual([check.ok, check.rebuild.ok, check.carried], [true, true, ['masterCode']]);
@@ -726,6 +740,7 @@ test('reverting a values patch goes through the same save check as an edit', wit
 }));
 
 test('checkPull records the round-trip check of a pull', withStore(async (store) => {
+  await seedGate(store, PHONE);
   assert.strictEqual((await dk.checkPull(store, PHONE, syntheticGate(), new Date(T1))).ok, true);
   const state = await getGateState(store, PHONE);
   assert.deepStrictEqual([state.pulledAt, state.roundTripOk, state.problems], [T1, true, []]);
@@ -813,6 +828,7 @@ test('resident notes are kept per gate and directory code, ignoring leading zero
 const rcv = (...minutes) => Buffer.concat(minutes.map((m) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${m}`), 0x02, 0x30, 0x39, 0, 0xff, 0xff])));
 
 test('transaction history keeps events that leave the gate buffer and adds only new ones', withStore(async (store) => {
+  await seedGate(store, PHONE);
   const at = new Date(2026, 9, 21);
   assert.deepStrictEqual(await dk.mergeTransactions(store, '555-0100', rcv(10, 11, 12), at), { added: 3, kept: 0, gap: false });
   assert.deepStrictEqual(await dk.mergeTransactions(store, '5550100', rcv(11, 12, 13, 14), at), { added: 2, kept: 2, gap: false });
@@ -839,6 +855,8 @@ test('transaction history keeps events that leave the gate buffer and adds only 
 }));
 
 test('rcv_out.bin is not kept: a pull skips it, and the stored ones are merged once and deleted', withStore(async (store) => {
+  await seedGate(store, PHONE);
+  await seedGate(store, '5550199');
   await dk.applyPull(store, PHONE, { 'rcv_out.bin': rcv(10, 11), 'names.bin': syntheticGate().names });
   const kept = (await store.db.query('SELECT copy, name FROM gate_files')).rows.map((r) => `${r.copy}/${r.name}`);
   assert.deepStrictEqual(kept, ['base/names.bin']);
@@ -1345,7 +1363,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     [store.schema]);
   assert.deepStrictEqual(legacy, []);
 
-  // Re-running schema.sql on an older DB with legacy tables and missing FKs drops the legacy tables and adds all 13 FKs.
+  // Re-running schema.sql on an older DB with legacy tables and missing FKs drops the legacy tables and adds all 23 managed_gates FKs (36 total).
   await store.db.query('CREATE TABLE gates (x INT); CREATE TABLE credentials (x INT); CREATE TABLE sign_ins (x INT);');
   await store.db.query(`
     ALTER TABLE schedules DROP CONSTRAINT schedules_phone_fkey;
@@ -1361,8 +1379,22 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     ALTER TABLE notes DROP CONSTRAINT notes_phone_fkey;
     ALTER TABLE history DROP CONSTRAINT history_phone_fkey;
     ALTER TABLE snapshots DROP CONSTRAINT snapshots_phone_fkey;
+    ALTER TABLE prefs DROP CONSTRAINT prefs_phone_fkey;
+    ALTER TABLE tx_history DROP CONSTRAINT tx_history_phone_fkey;
+    ALTER TABLE tx_pulls DROP CONSTRAINT tx_pulls_phone_fkey;
+    ALTER TABLE gate_files DROP CONSTRAINT gate_files_phone_fkey;
+    ALTER TABLE gate_residents DROP CONSTRAINT gate_residents_phone_fkey;
+    ALTER TABLE gate_cards DROP CONSTRAINT gate_cards_phone_fkey;
+    ALTER TABLE gate_settings DROP CONSTRAINT gate_settings_phone_fkey;
+    ALTER TABLE gate_state DROP CONSTRAINT gate_state_phone_fkey;
+    ALTER TABLE gate_working DROP CONSTRAINT gate_working_phone_fkey;
+    ALTER TABLE gate_pull_archive DROP CONSTRAINT gate_pull_archive_phone_fkey;
   `);
   await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  const fkCount = (await dk.one<{ n: number }>(store,
+    `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+     WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
+  assert.strictEqual(fkCount, 36, 'expected 36 total foreign keys in schema');
   const legacyAfter = await dk.all(store,
     "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
     [store.schema]);
@@ -1378,7 +1410,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   assert.strictEqual(await dk.accessOf(store, '5550100', 'owner'), 'admin');
   assert.strictEqual(await dk.accessOf(store, '5550111', 'owner'), 'admin');
 
-  // Foreign key enforcement rejects writes referencing an unregistered gate across all 13 tables.
+  // Foreign key enforcement rejects writes referencing an unregistered gate across all 23 tables.
   await assert.rejects(() => dk.saveSchedule(store, '5559999', 'owner', { days: [1], time: '09:00', actions: ['transactions'] }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM), (err) => err.code === '23503');
@@ -1405,8 +1437,25 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
     (err) => err.code === '23503');
   await assert.rejects(() => dk.recordSnapshot(store, '5559999', '20261019-0956', { status: 'done', files: ['ch1-00.jpg'] }),
     (err) => err.code === '23503');
+  await assert.rejects(() => dk.setPrefs(store, '5559999', { relayLabels: { 0: 'Gate' } }), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO tx_history (phone, seq, raw, year, added_at)
+    VALUES ('5559999', 1, '00', 2026, $1)`, [T1]), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO tx_pulls (phone, pulled_at)
+    VALUES ('5559999', $1)`, [T1]), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO gate_files (phone, copy, name, data, saved_at)
+    VALUES ('5559999', 'base', 'names.bin', $1, $2)`, [Buffer.alloc(4), T1]), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO gate_residents (phone, seq, directory_code, type, name, hidden, area_code, phone_number, entry_code)
+    VALUES ('5559999', 0, '101', 'Resident', 'X', false, '', '', '')`), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO gate_cards (phone, slot, card_number)
+    VALUES ('5559999', 0, '00001')`), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO gate_settings (phone, key, grp, name, value)
+    VALUES ('5559999', 'talkTime', 'System', 'Talk time', '1:00')`), (err) => err.code === '23503');
+  await assert.rejects(() => dk.checkPull(store, '5559999', syntheticGate(), new Date(T1)), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
+    VALUES ('5559999', 3, 255, '[]', 'ffffff', true, $1)`, [T1]), (err) => err.code === '23503');
+  await assert.rejects(() => dk.archivePull(store, '5559999', syntheticGate(), { actor: 'owner' }), (err) => err.code === '23503');
 
-  // Populate all 13 referencing tables for 5550100 (and a control schedule for 5550111).
+  // Populate all 23 referencing tables for 5550100 (and a control schedule for 5550111).
   await dk.saveSchedule(store, '5550100', 'owner', { days: [1], time: '09:00', actions: ['transactions'] });
   await dk.saveSchedule(store, '5550111', 'owner', { days: [2], time: '10:00', actions: ['transactions'] });
   await dk.saveCameraSettings(store, '5550100', 'owner', CAM);
@@ -1424,11 +1473,19 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   await dk.setNote(store, '5550100', '101', 'note', 'owner');
   await dk.addEvent(store, '5550100', { user: 'owner', action: 'pull', summary: 'Pulled' });
   await dk.recordSnapshot(store, '5550100', '20261019-0956', { status: 'done', files: ['ch1-00.jpg'] });
+  const syn = syntheticGate();
+  await dk.setPrefs(store, '5550100', { relayLabels: { 0: 'Front' } });
+  await dk.mergeTransactions(store, '5550100', rcv(10, 11), new Date(T1));
+  await dk.checkPull(store, '5550100', syn, new Date(T1), { masterCode: '1234' });
+  await dk.applyPull(store, '5550100', { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
+  await dk.archivePull(store, '5550100', syn, { actor: 'owner' });
 
-  // Deleting the gate from managed_gates cascades to all 12 child tables and nulls sessions.gate.
+  // Deleting the gate from managed_gates cascades to all 22 child tables and nulls sessions.gate.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
   for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
-    'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots']) {
+    'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
+    'prefs', 'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings',
+    'gate_state', 'gate_working', 'gate_pull_archive']) {
     const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);
     assert.strictEqual(rows.length, 0, `${table} should cascade delete`);
   }
@@ -1437,6 +1494,54 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, leg
   assert.strictEqual(sessAfter.gate, null, 'sessions.gate must be set to NULL on gate delete');
   // Sibling gate rows remain untouched.
   assert.strictEqual((await dk.listSchedules(store, '5550111')).length, 1);
+}));
+
+test('pending gates (verified = false): invisible to readers and cleaned up without touching verified gates', withStore(async (store) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'bob', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  await dk.setPrefs(store, GATE_A.phoneNumber, { relayLabels: { 0: 'Verified' } });
+
+  // Stage a pending gate and attach staged prefs + board data.
+  const pendingPhone = '5550188';
+  await dk.beginAddGate(store, { ...GATE_A, phoneNumber: pendingPhone }, 'alice');
+  await dk.setPrefs(store, pendingPhone, { gateConfig: { siteName: 'Pending' } });
+  const syn = syntheticGate();
+  await dk.applyPull(store, pendingPhone, { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
+
+  // Duplicate add attempts return specific 409 messages for verified vs pending.
+  await assert.rejects(() => dk.beginAddGate(store, GATE_A, 'alice'), (err) => err.status === 409 && err.message === dk.ALREADY_ADDED);
+  await assert.rejects(() => dk.beginAddGate(store, { ...GATE_A, phoneNumber: pendingPhone }, 'alice'),
+    (err) => err.status === 409 && /already being added/i.test(err.message));
+
+  // Pending gate is invisible to all readers, even if a gate_access row were present.
+  assert.strictEqual(await dk.getGate(store, pendingPhone), null);
+  assert.strictEqual(await dk.gateExists(store, pendingPhone), false);
+  assert.deepStrictEqual((await dk.userGates(store, 'alice')).map((g) => g.phoneNumber), [GATE_A.phoneNumber]);
+  assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'bob'), []);
+  const ssoProvider = {
+    id: 'okta', name: 'Okta', issuer: 'https://example.okta.com', clientId: 'cid', clientSecret: '',
+    allowedDomains: [], autoCreate: false, passwords: true, maxAgeHours: 0, strongAcrs: [],
+    roleMap: { claim: 'groups', map: { admins: { '*': 'admin', [pendingPhone]: 'admin' } } },
+  };
+  await dk.syncSsoGateRoles(store, ssoProvider, 'bob', ['admins']);
+  assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'bob'), 'admin');
+  assert.strictEqual(await dk.accessOf(store, pendingPhone, 'bob'), null);
+  // Even with a manual gate_access row, userGates hides unverified gates.
+  await store.db.query(`INSERT INTO gate_access (phone, username, role, granted_by, granted_at)
+    VALUES ($1, 'alice', 'admin', 'alice', $2)`, [pendingPhone, T1]);
+  assert.deepStrictEqual((await dk.userGates(store, 'alice')).map((g) => g.phoneNumber), [GATE_A.phoneNumber]);
+
+  // deletePendingGate never touches verified gates; cleanupPendingGates removes only pending rows and cascades children.
+  assert.strictEqual(await dk.deletePendingGate(store, GATE_A.phoneNumber), false);
+  assert.strictEqual(await dk.gateExists(store, GATE_A.phoneNumber), true);
+  assert.deepStrictEqual(await dk.cleanupPendingGates(store), [pendingPhone]);
+  assert.deepStrictEqual(await dk.cleanupPendingGates(store), []);
+  assert.deepStrictEqual(await dk.getPrefs(store, pendingPhone), {});
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_files WHERE phone = $1', [pendingPhone])).length, 0);
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_residents WHERE phone = $1', [pendingPhone])).length, 0);
+  assert.strictEqual(await dk.gateExists(store, GATE_A.phoneNumber), true);
+  assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).relayLabels['0'], 'Verified');
 }));
 
 test('schema indexes: unique constraints, FK/query indexes, and dropped resident_portal_email', withStore(async (store) => {
@@ -2134,7 +2239,7 @@ const freePort = () => new Promise((resolve) => {
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
 function withServer(fn, configExtra = {}) {
   return withDir(async (dir) => {
-    const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [] };
+    const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null };
     const fake = http.createServer((req, res) => {
       const action = req.headers.soapaction || '';
       if (/\/CheckLogin"$/.test(action)) return res.end('<CheckLoginResult>OK</CheckLoginResult>');
@@ -2148,6 +2253,26 @@ function withServer(fn, configExtra = {}) {
           res.end('<SetRelaysResult>OK</SetRelaysResult>');
         });
         return;
+      }
+      if (dks.residentFiles) {
+        if (/\/StartSessionSeries30"$/.test(action)) {
+          setTimeout(() => res.end('<StartSessionSeries30Result>sess-1</StartSessionSeries30Result>'), dks.holdMs);
+          return;
+        }
+        if (/\/ReceiveResidentData"$/.test(action)) return res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>');
+        if (/\/GetSessionStatus"$/.test(action)) return res.end('<GetSessionStatusResult>Session Complete: Success</GetSessionStatusResult>');
+        if (/\/GetDataFile"$/.test(action)) {
+          let body = '';
+          req.on('data', (chunk) => { body += chunk; });
+          req.on('end', () => {
+            const match = /<fileType>([^<]+)<\/fileType>/.exec(body);
+            const buf = match && dks.residentFiles[match[1]];
+            if (!buf) { res.statusCode = 404; res.end('missing'); return; }
+            res.end(`<GetDataFileResult>${dk.encodeFileText(buf)}</GetDataFileResult>`);
+          });
+          return;
+        }
+        if (/\/EndSession"$/.test(action)) return res.end('<EndSessionResult>OK</EndSessionResult>');
       }
       setTimeout(() => { res.statusCode = 500; res.end('fake DKS Cloud: no'); }, dks.holdMs);
     });
@@ -2177,7 +2302,12 @@ function withServer(fn, configExtra = {}) {
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
     try {
-      await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: { hold: (ms) => { dks.holdMs = ms; }, relays: () => dks.relays, setRelaysCalls: dks.setRelaysCalls } });
+      await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
+        hold: (ms) => { dks.holdMs = ms; },
+        relays: () => dks.relays,
+        setRelaysCalls: dks.setRelaysCalls,
+        setResidentFiles: (files) => { dks.residentFiles = files; },
+      } });
     } finally {
       await app.stop('test');
       await dropStore(await dk.openStore(storeOptions));
@@ -2626,6 +2756,63 @@ test('server: two gates added at once on the same DKS login: one starts, the oth
   const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
   const replies = await Promise.all([add('5550111'), add('5550122')]);
   assert.deepStrictEqual(replies.map((reply) => reply.status).sort(), [202, 409]);
+}));
+
+test('server: POST /api/gates failed add cleans up pending row + prefs before reporting failed, allowing immediate retry', withServer(async ({ store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  const cookie = await signIn(call, 'alice', PW);
+  dks.hold(100);
+  const body = { phoneNumber: '5550177', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Retry Site' } };
+  assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
+
+  // While running, the staged row is invisible to GET /api/gates.
+  assert.deepStrictEqual((await call('GET', '/api/gates', { cookie })).body.gates, []);
+
+  // Poll GET /api/gate-add until it leaves 'running'; the very first non-running reply must already have cleaned up.
+  let job;
+  for (;;) {
+    job = (await call('GET', '/api/gate-add', { cookie })).body.job;
+    if (job.state !== 'running') break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.strictEqual(job.state, 'failed');
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM managed_gates WHERE phone = $1', ['5550177'])).length, 0);
+  assert.deepStrictEqual(await dk.getPrefs(store, '5550177'), {});
+
+  // Immediate retry succeeds cleanly with 202.
+  assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
+  while ((await call('GET', '/api/gate-add', { cookie })).body.job?.state === 'running') {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM managed_gates WHERE phone = $1', ['5550177'])).length, 0);
+}));
+
+test('server: POST /api/gates successful add passes FKs, confirms verified = true, grants admin, and is immediately visible on done', withServer(async ({ store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  const cookie = await signIn(call, 'alice', PW);
+  const syn = syntheticGate();
+  dks.setResidentFiles({ 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
+  dks.hold(80);
+  const body = { phoneNumber: '5550188', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Oak Ridge' } };
+  assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
+
+  let job;
+  for (;;) {
+    job = (await call('GET', '/api/gate-add', { cookie })).body.job;
+    if (job.state !== 'running') break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.strictEqual(job.state, 'done', JSON.stringify(job));
+  assert.ok(job.finishedAt);
+
+  // Immediately visible to GET /api/gates and readers, with verified = true, admin role, and staged prefs + working data preserved.
+  const list = await call('GET', '/api/gates', { cookie });
+  assert.strictEqual(list.status, 200);
+  assert.deepStrictEqual(list.body.gates.map((g) => [g.phoneNumber, g.role]), [['5550188', 'admin']]);
+  assert.strictEqual((await dk.one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', ['5550188']))!.verified, true);
+  assert.strictEqual((await dk.getPrefs(store, '5550188')).gateConfig.siteName, 'Oak Ridge');
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_residents WHERE phone = $1', ['5550188'])).length, 3);
+  assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_pull_archive WHERE phone = $1', ['5550188'])).length, 1);
 }));
 
 test('server: scheduled transfers queue per DKS account', withServer(async ({ app, store, call, dks }) => {

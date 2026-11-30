@@ -15,6 +15,8 @@ import { logger } from '../src/logging.ts';
 export async function runStartupMigrations(modules: Modules): Promise<void> {
   const { ROOT, store } = modules.context;
   const { recordGateState } = modules.jobs;
+  const abandoned = await dk.cleanupPendingGates(store);
+  if (abandoned.length) logger('server').info`Cleaned up ${abandoned.length} abandoned pending gate add(s): ${abandoned.join(', ')}`;
   /** Once: emails saved before confirmation links existed must be confirmed. */
   const unconfirmed = await dk.unconfirmOldEmails(store);
   if (unconfirmed) logger('server').info`${unconfirmed} account email(s) now need confirming (User Settings)`;

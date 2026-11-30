@@ -52,8 +52,9 @@ export function gatesRoutes(modules: Modules): Route[] {
     route('GET', '/api/gates', 'user', async ({ session }) => [200, { gates: await Promise.all((await dk.userGates(store, session.user)).map(gateInfo)) }]),
 
     // Adds a gate: { phoneNumber, masterCode, dksUser, dksPassword, gateConfig }. Refused (409) when it is managed here
-    // already. The DKS login is checked first, then a residents pull with these values runs; only when it succeeds is
-    // the gate saved, with the user as its admin. Progress: GET /api/gate-add.
+    // already or currently being added. The DKS login is checked first, then a pending (verified = false) row is staged
+    // and a residents pull runs; on success it is confirmed (verified = true) with the user as admin, and on failure the
+    // pending row (and staged child rows) is deleted. Progress: GET /api/gate-add.
     route('POST', '/api/gates', 'user', async ({ session, body }) => {
       const phoneNumber = dk.checkPhone(body.phoneNumber);
       const masterCode = dk.checkMasterCode(body.masterCode);
@@ -66,11 +67,19 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (accountBusy(adding)) return [409, { error: 'A gate connection is running with this DKS login. Try again when it finishes.' }];
       const refused = await dksLoginRefusal(dksUser, dksPassword);
       if (refused) return refused;
-      if (await dk.gateExists(store, phoneNumber)) return [409, { error: dk.ALREADY_ADDED }];
+      await dk.beginAddGate(store, { phoneNumber, masterCode, dksUser, dksPassword }, session.user);
       // Checked and claimed with nothing in between, so two adds at once can't both start.
-      if (accountBusy(adding) || currentJob(phoneNumber).state === 'running') return [409, { error: 'Try again in a moment.' }];
+      if (accountBusy(adding) || currentJob(phoneNumber).state === 'running') {
+        await dk.deletePendingGate(store, phoneNumber);
+        return [409, { error: 'Try again in a moment.' }];
+      }
       logger('gates').info`${session.user} is adding gate ${phoneNumber}`;
-      startPull(adding, 'residents', { adding: true }, { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) });
+      try {
+        startPull(adding, 'residents', { adding: true }, { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) });
+      } catch (err) {
+        await dk.deletePendingGate(store, phoneNumber);
+        throw err;
+      }
       return [202, { ok: true }];
     }),
 

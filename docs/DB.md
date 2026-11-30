@@ -171,8 +171,9 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `dks_user` | TEXT | the gate's DKS Cloud user ('' = not set yet) |
 | `dks_password` | TEXT | its password, **encrypted** ('' = not set yet) |
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
+| `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
 
-A row is added only after a successful residents pull with these values.
+`POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
 
 ### `gate_access`: who may use each gate (`src/gate-list.ts`)
 
@@ -206,7 +207,7 @@ Revoking deletes the row.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT, primary key | gate |
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `data` | JSONB | `{ gateConfig?, relayLabels?, deviceAssociation?, features?, tracker? }` (see `PUT /prefs` in [API.md](API.md)) |
 
 ### `history`: what happened on each gate (`src/audit.ts`)
@@ -292,7 +293,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `seq` | INTEGER | order within the gate, oldest first |
 | `raw` | TEXT | the 10-byte `rcv_out.bin` record as hex (layout in [BITMAP.md](BITMAP.md)) |
 | `year` | INTEGER | year worked out when the record was first saved (the gate stores no year) |
@@ -307,14 +308,14 @@ one at start, adding only events not yet saved, and deleted it).
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | gate (primary key) |
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `pulled_at` | TIMESTAMPTZ | the last transactions pull, also when it added nothing (an older time never replaces a newer one); the Transactions page's "downloaded" time |
 
 ### `gate_files`: the gate's board files (`src/gate-cache.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `copy` | TEXT | `base`: the latest residents pull, i.e. what the gate holds. Until 2026-11-13 a newer pull waited as `pulled` until Reset to gate (`migratePulledCopies` applies any left as a pull, then deletes them); `working` was the working copy as files until 2026-11-12 (`migrateWorkingFiles` converts any left) |
 | `name` | TEXT | `names.bin`, `phone.bin`, `cards.bin` (`rcv_out.bin` isn't kept; see `tx_history`) |
 | `data` | BYTEA | the file, **encrypted** (12-byte IV, 16-byte tag, ciphertext) |
@@ -341,11 +342,11 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 
 | Table | Columns |
 |---|---|
-| `gate_residents` | `phone`, `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`). Primary key (`phone`, `seq`) |
-| `gate_cards` | `phone`, `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
-| `gate_settings` | `phone`, `key` (as in `src/gate-settings.ts`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps) are stored and written back too; users can't change them. The master code is left out (it is in `managed_gates`). Primary key (`phone`, `key`) |
-| `gate_working` | `phone` (primary key), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` file lengths) |
-| `gate_state` | the checks of the latest pull: `phone` (primary key), `pulled_at`, `checked_at`, `round_trip_ok`, `problems` (JSONB: `[{ file, bytes, offsets, settings?, error? }]`), `rebuild_ok`, `rebuild_problems` (the rebuild check, same shape; null for pulls checked before 2026-11-13) |
+| `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`). Primary key (`phone`, `seq`) |
+| `gate_cards` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
+| `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps) are stored and written back too; users can't change them. The master code is left out (it is in `managed_gates`). Primary key (`phone`, `key`) |
+| `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` file lengths) |
+| `gate_state` | the checks of the latest pull: `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `pulled_at`, `checked_at`, `round_trip_ok`, `problems` (JSONB: `[{ file, bytes, offsets, settings?, error? }]`), `rebuild_ok`, `rebuild_problems` (the rebuild check, same shape; null for pulls checked before 2026-11-13) |
 
 At start, `addMissingValues` (`src/gate-cache.ts`) adds what a working copy saved before the app stored it (setting
 rows, `extra`, `sizes`), decoded from its files, and keeps everything else; otherwise the next edit would show them in
@@ -395,7 +396,7 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | BIGINT, primary key, identity | archive entry id |
-| `phone` | TEXT | gate (`gate_pull_archive_phone` index on `(phone, id DESC)`) |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `gate_pull_archive_phone` on `(phone, id DESC)` |
 | `pulled_at`, `actor`, `hash` | TIMESTAMPTZ, TEXT, TEXT | pull timestamp, user/schedule actor, content hash |
 | `residents_count`, `cards_count` | INTEGER | summary counts at pull time |
 | `names_bin`, `phone_bin`, `cards_bin` | BYTEA | **encrypted** board files |
@@ -426,11 +427,13 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`, `webhook_deliveries`, `webhooks`,
 `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `managed_gates`
 (deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
-`NULL` for any open sessions on that gate. Deleting the `managed_gates` row also cascades automatically to `gate_access`,
-`api_keys`, `schedules`, `cameras`, `snapshots`, `notes`, `history`, `resident_portal`, `portal_events`,
-`resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `relay_timers`, and `webhooks` (`ON DELETE CASCADE`)
-and clears `sessions.gate` (`ON DELETE SET NULL`). The server then deletes `media/<phone>/` (camera pictures). Accounts and
-`meta` are not about one gate and are kept.
+`NULL` for any open sessions on that gate. Because 100% of gate-owned tables carry `REFERENCES managed_gates(phone) ON DELETE CASCADE`
+(and `webhook_deliveries` cascades from `webhooks`), deleting the `managed_gates` row alone also cascades across every
+gate-scoped table (`gate_access`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
+`tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`,
+`gate_pull_archive`, `webhooks`, `webhook_deliveries`, `resident_portal`, `portal_events`, `resident_code_rerolls`,
+`resident_requests`, and `suspicious_reports`) and clears `sessions.gate` (`ON DELETE SET NULL`). The server then deletes
+`media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
 ## Schema changes
 
@@ -439,11 +442,13 @@ start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section
 (`IF NOT EXISTS` / guarded `DO $$ ... END $$`), so running it again only adds or upgrades what's missing. A new column goes in
 its `CREATE TABLE` (new databases) and in an `ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones).
 The upgrade block also drops the retired legacy `gates`, `credentials`, and `sign_ins` tables (`DROP TABLE IF EXISTS gates,
-credentials, sign_ins;`, while `meta` remains), drops the unused `resident_portal_email` index, and ensures the foreign keys
-referencing `managed_gates(phone)` (`schedules`, `cameras`, `snapshots`, `notes`, `history`, `resident_portal`,
-`portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `relay_timers`, and `webhooks` with
-`ON DELETE CASCADE`, plus `sessions.gate` with `ON DELETE SET NULL` — bringing total enforced SQL foreign keys in
-`sql/schema.sql` to 26) as well as uniqueness and query indexes
+credentials, sign_ins;`, while `meta` remains), drops the unused `resident_portal_email` index, adds `managed_gates.verified`
+(`BOOLEAN NOT NULL DEFAULT true`), and ensures the foreign keys referencing `managed_gates(phone)` across 100% of gate-owned
+tables (`prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`,
+`gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`,
+`webhooks`, `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, and `suspicious_reports` with
+`ON DELETE CASCADE`, in addition to `gate_access` and `api_keys`, plus `sessions.gate` with `ON DELETE SET NULL` — bringing
+total enforced SQL foreign keys in `sql/schema.sql` to 36) as well as uniqueness and query indexes
 (`users` `LOWER(email)` and `webauthn_id`, `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
 `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`, `snapshots(phone)`, and
 `gate_cards(phone, directory_code, slot)`) are present on existing databases.

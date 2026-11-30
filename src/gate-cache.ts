@@ -691,6 +691,7 @@ export async function importGateFiles(store: Store, root: string): Promise<Recor
   const moved: Record<string, number> = {};
   const gates = fs.existsSync(root) ? fs.readdirSync(root).filter((entry) => /^\d+$/.test(entry)) : [];
   for (const phone of gates) {
+    if (!await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phone])) continue;
     const dir = path.join(root, phone);
     const sources: [Copy, string, string][] = [];
     for (const name of PULLED_FILES) {

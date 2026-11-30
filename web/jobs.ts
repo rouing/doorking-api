@@ -231,14 +231,23 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       log(`Starting ${info.scheduled ? 'scheduled ' : ''}${what === 'send' ? 'send' : `${what} pull`} by ${gate.actor}: ${JSON.stringify(dk.maskRequest(request, gate.user))}`);
       await run(log, request);
     })()
-      .then(() => { job.state = 'done'; })
-      .catch((err) => { log(`Error: ${err.message}`); job.state = 'failed'; job.error = err.message; })
-      .then(async () => {
+      .then(() => null as Error | null, (err: Error) => { log(`Error: ${err.message}`); return err; })
+      .then(async (pullErr) => {
+        let added = true;
+        if (info.adding) {
+          added = await finishAdding(gate, job, pullErr, log);
+          job.state = added ? 'done' : 'failed';
+        } else if (pullErr) {
+          job.error = pullErr.message;
+          job.state = 'failed';
+        } else {
+          job.state = 'done';
+        }
         const finishedAt = new Date();
         job.finishedAt = finishedAt;
         emitJobUpdate();
         logger('gate').info`Gate ${gate.phoneNumber}: ${what} ${info.scheduled ? '(scheduled) ' : ''}${job.state} after ${Math.round((finishedAt.getTime() - startedAt.getTime()) / 1000)} s`;
-        if (info.adding && !await finishAdding(gate, job, log)) return job;
+        if (info.adding && !added) return job;
         void sendGateSyncPush(gate.phoneNumber, 'job_done');
         if (what === 'send' && job.state === 'failed' && !info.scheduled) {
           await gateAlert(gate.phoneNumber, 'Send to gate failed', `Started by ${gate.actor}. Error: ${job.error}`).catch(logged('email', 'Gate alert not sent'));
@@ -272,26 +281,35 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     });
   }
   /**
-   * The first pull of a gate being added: on success the gate is saved with its DKS login and master code, and the
-   * person adding it becomes its admin. On failure everything stored for that phone number (its gate configuration
-   * and anything the pull left) is removed. Returns false when the gate was not added (nothing goes in its History).
+   * The first pull of a gate being added: on success the staged row is confirmed (`verified = true`) and the person
+   * adding it becomes its admin. On failure (or if confirmation fails) the staged pending row is deleted (cascading
+   * its staged prefs/board rows without touching any verified gate). Runs before `job.state` leaves `'running'`.
+   * Returns false when the gate was not added (nothing goes in its History).
    *
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @param job - `JobState` value.
+   * @param pullErr - Error from the pull, or `null` on pull success.
    * @param log - Callback receiving progress or diagnostic messages.
-   * @returns Promise resolving to `true` when the condition holds.
+   * @returns Promise resolving to `true` when the gate was confirmed.
    */
-  async function finishAdding(gate: Gate, job: JobState, log: (line: string) => void): Promise<boolean> {
-    try {
-      if (job.state === 'done') {
-        await dk.registerGate(store, gate, gate.actor);
+  async function finishAdding(gate: Gate, job: JobState, pullErr: Error | null, log: (line: string) => void): Promise<boolean> {
+    if (!pullErr) {
+      try {
+        await dk.confirmGate(store, gate.phoneNumber, gate.actor);
         log(`Gate added; ${gate.actor} is its admin`);
         logger('gates').info`${gate.actor} added gate ${gate.phoneNumber}`;
         return true;
+      } catch (err) {
+        job.error = (err as Error).message;
+        log(`Error: ${job.error}`);
       }
-    } catch (err) { job.state = 'failed'; job.error = (err as Error).message; log(`Error: ${job.error}`); }
-    if (!await dk.gateExists(store, gate.phoneNumber)) {
-      try { await dk.deleteGateData(store, gate.phoneNumber); } catch (err) { logger('gates').error`Cleanup after a failed add of ${gate.phoneNumber}: ${(err as Error).message}`; }
+    } else {
+      job.error = pullErr.message;
+    }
+    try {
+      await dk.deletePendingGate(store, gate.phoneNumber);
+    } catch (err) {
+      logger('gates').error`Cleanup after a failed add of ${gate.phoneNumber}: ${(err as Error).message}`;
     }
     logger('gates').warn`${gate.actor} could not add gate ${gate.phoneNumber}: ${job.error}`;
     return false;

@@ -647,7 +647,7 @@ const ROLE_RANK: Record<GateRole, number> = { resident: 0, readonly: 1, editor: 
 export async function syncSsoGateRoles(store: Store, provider: SsoProvider, username: string, groups: string[]): Promise<void> {
   if (!provider.roleMap || !groups.length) return;
   const desired = new Map<string, GateRole>();
-  const allGates = (await all<{ phone: string }>(store, 'SELECT phone FROM managed_gates')).map((row) => row.phone);
+  const allGates = (await all<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE verified = true')).map((row) => row.phone);
   const gateSet = new Set(allGates);
   for (const group of groups) {
     const rules = provider.roleMap.map[group];
