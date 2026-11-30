@@ -61,10 +61,7 @@ case-insensitively). Times are `TIMESTAMPTZ`; the app reads and writes them as I
 | `key` | TEXT, primary key | name |
 | `value` | TEXT | value |
 
-Keys: `debugLogs` (no longer used: the server log is always on), `jsonImported` (time the pre-database JSON files were
-imported; the import code was removed 2026-11-13), `gatesVerifiedBackfill` (time gates were marked connected from history, once;
-removed 2026-11-13), `localAccountsMigrated` (time the move from DKS sign-in to local accounts ran, once), `emailsUnconfirmed`
-(time earlier saved emails were made pending, once).
+Keys: `emailsUnconfirmed` (time earlier saved emails were made pending, once), `gateFilesImported` (time on-disk board files were imported into `gate_files`, once), and `vapid` (auto-generated encrypted Web Push VAPID key pair when not set in `config.json`). Legacy migration markers (`debugLogs`, `jsonImported`, `gatesVerifiedBackfill`, `localAccountsMigrated`) may also remain in older databases; the retired `gates`, `credentials`, and `sign_ins` tables have been dropped.
 
 ### `users`: local accounts (`src/users.ts`)
 
@@ -105,10 +102,10 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 
 | Column | Type | Meaning |
 |---|---|---|
-| `token_hash` | TEXT, primary key | SHA-256 of the `sid` cookie's or `dks_<hex>` bearer token (the token itself is not stored) |
-| `username` | TEXT | references `users` (deleted with it) |
+| `token_hash` | TEXT, primary key | SHA-256 of the `sid` cookie or `dks_<hex>` bearer value (the raw value is not stored) |
+| `username` | TEXT | references `users` (`ON DELETE CASCADE`) |
 | `created_at`, `last_seen` | TIMESTAMPTZ | `last_seen` is written at most once a minute; idle sessions are deleted |
-| `gate` | TEXT, null | the gate the page has open |
+| `gate` | TEXT, null | the gate the page has open; references `managed_gates(phone)` (`ON DELETE SET NULL`) |
 | `strong_at` | TIMESTAMPTZ, null | the last passkey, hardware biometric, or MFA SSO confirmation (sign-in or step-up); the sensitive actions need one within `security.stepUpMinutes` |
 | `client` | TEXT | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`) or `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`) |
 | `mcp_grant` | JSONB, null | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions |
@@ -175,15 +172,15 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `dks_password` | TEXT | its password, **encrypted** ('' = not set yet) |
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 
-A row is added only after a successful residents pull with these values (or by the 2026-11-13 migration).
+A row is added only after a successful residents pull with these values.
 
 ### `gate_access`: who may use each gate (`src/gate-list.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT | references `managed_gates` |
-| `username` | TEXT | references `users` |
-| `role` | TEXT | `admin` or `readonly` |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
+| `username` | TEXT | references `users` (`ON DELETE CASCADE`) |
+| `role` | TEXT | `admin`, `editor`, `readonly`, or `resident` |
 | `granted_by`, `granted_at` | TEXT, TIMESTAMPTZ | who gave access, when |
 
 Primary key (`phone`, `username`); index on `username`. Changes that would leave a gate without an admin are
@@ -194,27 +191,16 @@ refused (the gate's row is locked while admins are counted).
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | TEXT, primary key | 12 hex digits, also part of the key (`dkg_<id>_<secret>`) |
-| `phone` | TEXT | references `managed_gates` (deleted with it) |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `name` | TEXT | label, e.g. "Home Assistant" |
-| `role` | TEXT | `admin` or `readonly` |
+| `role` | TEXT | `admin`, `editor`, or `readonly` |
 | `secret_hash` | TEXT | SHA-256 of the whole key (hex); the key itself is never stored |
 | `created_by`, `created_at` | TEXT, TIMESTAMPTZ | the admin who created it (recorded only; the key doesn't depend on them), when |
 | `expires_at` | TIMESTAMPTZ, null | null = never |
 | `last_used_at` | TIMESTAMPTZ, null | written at most once a minute |
+| `scopes` | JSONB, null | optional array of fine-grained permission scopes restricting the key |
 
 Revoking deletes the row.
-
-### `gates`: each DKS user's gate list (until 2026-11-13; kept, no longer used)
-
-| Column | Type | Meaning |
-|---|---|---|
-| `username` | TEXT | DKS user, lower case |
-| `phone` | TEXT | gate system phone number |
-| `master_code` | TEXT | 4-digit master code, **encrypted** |
-| `added_at` | TIMESTAMPTZ | when the user added the gate |
-| `verified_at` | TIMESTAMPTZ, null | when this user last connected successfully (pull or send) with this master code; null = not connected. Cleared when the master code changes |
-
-Primary key (`username`, `phone`); index `gates_phone` on `phone`.
 
 ### `prefs`: per-gate preferences (`src/prefs.ts`)
 
@@ -249,23 +235,12 @@ revertOf? }`.
 - `prefs`: `{ before, after }`, the preference keys the change touched.
 - `revertOf`: the id of the event a revert undid.
 
-### `credentials`: saved DKS passwords for scheduled transfers (until 2026-11-13; kept, no longer used)
-
-| Column | Type | Meaning |
-|---|---|---|
-| `username` | TEXT, primary key | DKS user, lower case |
-| `login` | TEXT | the user name as typed (sent to DKS Cloud) |
-| `password` | TEXT | DKS password, **encrypted** |
-| `saved_at` | TIMESTAMPTZ | when it was saved |
-
-The 2026-11-13 migration copied each gate's saved login into `managed_gates`. Schedules now use the gate's DKS login.
-
 ### `schedules`: scheduled transfers (`src/schedules.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | TEXT, primary key | random 16-hex-digit id |
-| `phone` | TEXT | gate |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `schedules_phone` |
 | `username` | TEXT | who last saved it ("Saved by"); entries run with the gate's DKS login |
 | `data` | JSONB | `{ days: [0-6, Sun = 0], time: "HH:MM", actions: ["send"\|"residents"\|"transactions"\|"snapshots"], enabled }` |
 | `created_at` | TIMESTAMPTZ | when it was created |
@@ -278,7 +253,7 @@ The 2026-11-13 migration copied each gate's saved login into `managed_gates`. Sc
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT, primary key | gate |
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `data` | JSONB | `{ enabled, serial, username, channels: [{ channel, name, relays? }], clockOffset, mode, frames, framesAfter, clipTries, events, backfillHours, keepDays }` (`keepDays`: 15, 30, 60, 90; 0 or missing = forever; `relays`: optional array of gate relay numbers `0`–`18` associated with that camera channel) |
 | `password` | TEXT | recorder password, **encrypted** |
 | `saved_by` | TEXT | user who saved them |
@@ -403,22 +378,69 @@ recorded (`rebuild_problems`) and logged but doesn't lock editing. What can't pa
 in unused phone records that aren't `FF`, a directory code digit count outside 1-4, and a gate whose `names.bin`
 length isn't 64000/63104 with an empty directory (the layout is told from the length then).
 
+### `relay_timers`: timed hold-open auto-release (`src/relay-timers.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
+| `relay` | INTEGER | relay number (`0`–`18`) |
+| `release_at` | TIMESTAMPTZ | when the timer should release the relay |
+| `set_by`, `created_at` | TEXT, TIMESTAMPTZ | user who started the timer, when |
+| `attempts`, `last_error` | INTEGER, TEXT null | release attempts and the latest error |
+
+Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
+
+### `gate_pull_archive`: point-in-time pull snapshots (`src/pull-archive.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | BIGINT, primary key, identity | archive entry id |
+| `phone` | TEXT | gate (`gate_pull_archive_phone` index on `(phone, id DESC)`) |
+| `pulled_at`, `actor`, `hash` | TIMESTAMPTZ, TEXT, TEXT | pull timestamp, user/schedule actor, content hash |
+| `residents_count`, `cards_count` | INTEGER | summary counts at pull time |
+| `names_bin`, `phone_bin`, `cards_bin` | BYTEA | **encrypted** board files |
+
+### `webhooks` and `webhook_deliveries`: outbound signed webhooks (`src/webhooks.ts`)
+
+| Table | Columns |
+|---|---|
+| `webhooks` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `name`, `url`, `secret` (**encrypted**), `events` (JSONB), `enabled`, `created_by`, `created_at` |
+| `webhook_deliveries` | `id` (primary key, identity), `webhook_id` (references `webhooks` `ON DELETE CASCADE`), `phone`, `event`, `payload`, `status` (`queued`\|`sent`\|`failed`), `attempts`, `next_try`, `last_status`, `last_error`, `created_at`, `sent_at` |
+
+### `resident_portal`, `resident_requests`, `portal_events`, `resident_code_rerolls`, `suspicious_reports`, `login_audit`: Resident Self-Service Portal (`src/portal.ts`)
+
+| Table | Columns |
+|---|---|
+| `resident_portal` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `code` (directory code without leading zeros), `email`, `enabled`, `username` (references `users` `ON DELETE SET NULL`), `updated_by`, `updated_at`. Primary key (`phone`, `code`) |
+| `resident_requests` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username` (references `users` `ON DELETE CASCADE`), `kind`, `payload` (JSONB), `note`, `status` (`pending`\|`approved`\|`rejected`), `created_at`, `reviewed_by`, `reviewed_at`, `review_note` |
+| `portal_events` | `id` (primary key), `phone`, `directory_code`, `username`, `relay`, `event_type`, `access`, `ts`, `result`, `error` (merged on read into transactions without modifying `tx_history`) |
+| `resident_code_rerolls` | `id` (primary key), `phone`, `directory_code`, `username`, `old_code`, `new_code`, `synced_at`, `created_at` |
+| `suspicious_reports` | `id` (primary key), `phone`, `directory_code`, `username`, `tx_source`, `tx_key`, `tx_ts`, `tx_summary`, `note`, `status`, `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Unique (`phone`, `directory_code`, `tx_source`, `tx_key`) |
+| `login_audit` | `id` (primary key), `username`, `identifier`, `role`, `method`, `outcome`, `reason`, `ip`, `user_agent`, `created_at` |
+
 ## Deleting a gate's data
 
 **System Settings → Delete stored gate data** (`POST /api/gates/{phone}/delete-data`) runs `deleteGateData` in
-`src/gate-list.ts`: in one transaction it deletes the gate's rows from `gate_access`, `api_keys`, `managed_gates`, `gates`,
-`prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`,
-`gate_cards`, `gate_settings`, `gate_state` and `gate_working`, and closes it in open sessions. The server then
-deletes `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
+`src/gate-list.ts`: in one transaction it deletes the gate's rows from `gate_access`, `api_keys`, `prefs`, `history`,
+`schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`,
+`gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`, `webhook_deliveries`, `webhooks`,
+`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `managed_gates`
+(deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
+`NULL` for any open sessions on that gate. Deleting the `managed_gates` row also cascades automatically to `gate_access`,
+`api_keys`, `schedules`, `cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and `webhooks` (`ON DELETE CASCADE`)
+and clears `sessions.gate` (`ON DELETE SET NULL`). The server then deletes `media/<phone>/` (camera pictures). Accounts and
+`meta` are not about one gate and are kept.
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (tables and indexes; no rows). `openStore` runs it on every start, and
-`node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every statement is `… IF NOT EXISTS`, so
-running it again only adds what's missing. A new column goes in its `CREATE TABLE` (new databases) and in an
-`ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones). Nothing is ever dropped; the
-`gates` and `credentials` tables from before local accounts stay for older databases' migration (older databases also
-keep an unused `sign_ins` table; new ones don't create it).
+`sql/schema.sql` is the only copy of the schema (tables, indexes, and constraints; no rows). `openStore` runs it on every
+start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every statement is idempotent
+(`IF NOT EXISTS` / guarded `DO $$ ... END $$`), so running it again only adds or upgrades what's missing. A new column goes in
+its `CREATE TABLE` (new databases) and in an `ALTER TABLE … ADD COLUMN IF NOT EXISTS` at the end of the file (existing ones).
+The upgrade block also drops the retired legacy `gates`, `credentials`, and `sign_ins` tables (`DROP TABLE IF EXISTS gates,
+credentials, sign_ins;`, while `meta` remains) and ensures the foreign keys referencing `managed_gates(phone)` (`schedules`,
+`cameras`, `resident_portal`, `resident_requests`, `relay_timers`, and `webhooks` with `ON DELETE CASCADE`, plus `sessions.gate`
+with `ON DELETE SET NULL`) are present on existing databases.
 A test checks that the tables made match the file's `CREATE TABLE`s.
 
 ## Looking inside

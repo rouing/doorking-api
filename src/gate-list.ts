@@ -7,7 +7,7 @@
  * Roles: 'admin' (everything, including the gate's users and login) and 'readonly' (view, pull, cameras). A gate
  * always keeps at least one admin.
  */
-import { all, encrypt, decrypt, getMeta, one, run, setMeta, transaction, phoneDigits } from './db.ts';
+import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import { userKey } from './users.ts';
 import type { GateRole, GateUser } from './types.ts';
@@ -24,8 +24,6 @@ interface GateUserRow {
   username: string; email: string | null; pending_email: string | null; phone: string | null; invited: boolean; role: GateRole;
   granted_by: string; granted_at: string; last_sign_in: string | null;
 }
-/** A gate from before local accounts, with the DKS login saved for its schedules (migrateToLocalAccounts). */
-interface LegacyGateRow { username: string; phone: string; master_code: string; added_at: string; login: string | null; password: string | null }
 interface GateRow { phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string }
 
 export const ALREADY_ADDED = 'This gate is already managed here. Ask one of its gate admins to add you to it.';
@@ -336,37 +334,6 @@ export async function adoptAdminlessGates(store: Store, username: string): Promi
 }
 
 /**
- * One-time move from DKS sign-in (2026-11-13): each gate some DKS user had connected to (table gates) becomes a
- * managed gate, with that user's master code and, when they saved a password for schedules (table credentials),
- * that DKS login. Gates without a saved password get an empty DKS login, to be set in System Settings. Nobody has
- * access yet: the first local account adopts them (adoptAdminlessGates). Returns the phones added (and those
- * without a login), or null when it already ran.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `{ gates: string[]; noLogin: string[] } | null`.
- */
-export async function migrateToLocalAccounts(store: Store): Promise<{ gates: string[]; noLogin: string[] } | null> {
-  if (await getMeta(store, 'localAccountsMigrated')) return null;
-  const out = { gates: [] as string[], noLogin: [] as string[] };
-  await transaction(store, async (tx) => {
-    const rows = await all<LegacyGateRow>(tx,
-      `SELECT g.username, g.phone, g.master_code, g.added_at, c.login, c.password FROM gates g
-        LEFT JOIN credentials c ON c.username = g.username WHERE g.verified_at IS NOT NULL
-        ORDER BY (c.password IS NULL), g.verified_at DESC`);
-    for (const row of rows) {
-      if (out.gates.includes(row.phone)) continue;
-      await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
-        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (phone) DO NOTHING`,
-      [row.phone, row.master_code, row.login || '', row.password || '', row.username, row.added_at]);
-      out.gates.push(row.phone);
-      if (!row.password) out.noLogin.push(row.phone);
-    }
-    await setMeta(tx, 'localAccountsMigrated', new Date().toISOString());
-  });
-  return out;
-}
-
-/**
  * True when the user has no staff role (`admin`, `editor`, or `readonly`) on any gate (i.e., resident-only account).
  *
  * @param store - Database store handle.
@@ -382,12 +349,14 @@ export async function isResidentOnlyUser(store: Store, username: string): Promis
 }
 
 /**
- * Tables with rows about one gate, keyed by its phone number (see db.ts). gates is the pre-2026-11-13 per-user list.
+ * Tables with rows about one gate, keyed by its phone number (see db.ts). Child tables referencing
+ * managed_gates come before managed_gates so each table reports its own deleted row count.
  */
-const GATE_TABLES = ['gate_access', 'api_keys', 'managed_gates', 'gates', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
+const GATE_TABLES = ['gate_access', 'api_keys', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
   'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings', 'gate_state', 'gate_working',
   'relay_timers', 'gate_pull_archive', 'webhook_deliveries', 'webhooks',
-  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports'];
+  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports',
+  'managed_gates'];
 
 /**
  * Deletes every row about the gate, in one transaction: the gate itself, everyone's access to it and its API keys, prefs,

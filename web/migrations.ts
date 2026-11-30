@@ -18,13 +18,6 @@ export async function runStartupMigrations(modules: Modules): Promise<void> {
   /** Once: emails saved before confirmation links existed must be confirmed. */
   const unconfirmed = await dk.unconfirmOldEmails(store);
   if (unconfirmed) logger('server').info`${unconfirmed} account email(s) now need confirming (User Settings)`;
-  /** Once: gates from the DKS sign-in era become managed gates; the first local account becomes their admin. */
-  const migrated = await dk.migrateToLocalAccounts(store);
-  if (migrated && migrated.gates.length) {
-    const note = `Moved ${migrated.gates.length} gate(s) to local accounts${migrated.noLogin.length
-      ? `; set the DKS login in System Settings for ${migrated.noLogin.join(', ')}` : ''}`;
-    logger('server').info`${note}`;
-  }
   /**
    * Once: the board files kept on disk before gate_files move into the database (then their tables are filled).
    */

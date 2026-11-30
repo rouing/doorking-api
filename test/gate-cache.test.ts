@@ -1030,6 +1030,7 @@ test('sessions: stored hashed, found by token, ended when idle, open gate kept',
   assert.ok(row.token_hash !== tok);
   const sess = await dk.findSession(store, tok, 60000);
   assert.deepStrictEqual([sess.username, sess.gate], ['jane', null]);
+  await dk.registerGate(store, GATE_A, 'jane');
   await dk.setSessionGate(store, sess.tokenHash, '5550100');
   assert.strictEqual((await dk.findSession(store, tok, 60000)).gate, '5550100');
   await store.db.query("UPDATE sessions SET last_seen = now() - interval '2 hours'");
@@ -1329,23 +1330,80 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
   assert.strictEqual(spec.components.securitySchemes.apiKey.scheme, 'bearer');
 });
 
-test('moving from DKS sign-in: gates with a saved DKS login, adopted by the first account', withStore(async (store) => {
+test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null, legacy tables dropped)', withStore(async (store) => {
+  // Legacy pre-local-account tables must not exist on fresh schemas.
+  const legacy = await dk.all(store,
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
+    [store.schema]);
+  assert.deepStrictEqual(legacy, []);
+
+  // Re-running schema.sql on an older DB with legacy tables and missing FKs drops the legacy tables and adds all 7 FKs.
+  await store.db.query('CREATE TABLE gates (x INT); CREATE TABLE credentials (x INT); CREATE TABLE sign_ins (x INT);');
+  await store.db.query(`
+    ALTER TABLE schedules DROP CONSTRAINT schedules_phone_fkey;
+    ALTER TABLE cameras DROP CONSTRAINT cameras_phone_fkey;
+    ALTER TABLE sessions DROP CONSTRAINT sessions_gate_fkey;
+    ALTER TABLE resident_portal DROP CONSTRAINT resident_portal_phone_fkey;
+    ALTER TABLE resident_requests DROP CONSTRAINT resident_requests_phone_fkey;
+    ALTER TABLE relay_timers DROP CONSTRAINT relay_timers_phone_fkey;
+    ALTER TABLE webhooks DROP CONSTRAINT webhooks_phone_fkey;
+  `);
+  await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  const legacyAfter = await dk.all(store,
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
+    [store.schema]);
+  assert.deepStrictEqual(legacyAfter, []);
+
+  // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
-  await store.db.query(`INSERT INTO gates (username, phone, master_code, added_at, verified_at) VALUES
-    ('dks1', '5550100', $1, $3, $3), ('dks2', '5550100', $2, $3, $3), ('dks2', '5550111', $2, $3, $3), ('dks3', '5550122', $2, $3, NULL)`,
-  [enc('1234'), enc('9999'), T1]);
-  await store.db.query('INSERT INTO credentials (username, login, password, saved_at) VALUES ($1, $2, $3, $4)', ['dks1', 'DKS1', enc('pw1'), T1]);
-  assert.deepStrictEqual(await dk.migrateToLocalAccounts(store), { gates: ['5550100', '5550111'], noLogin: ['5550111'] });
-  assert.strictEqual(await dk.migrateToLocalAccounts(store), null);
-  const a = await dk.getGate(store, '5550100');
-  assert.deepStrictEqual([a.masterCode, a.dksUser, a.dksPassword], ['1234', 'DKS1', 'pw1']); // the entry with a saved login wins
-  const b = await dk.getGate(store, '5550111');
-  assert.deepStrictEqual([b.masterCode, b.dksUser, b.dksPassword], ['9999', '', '']);
-  assert.strictEqual(await dk.getGate(store, '5550122'), null); // never connected
-  await dk.createUser(store, { username: 'owner', password: PW, createdBy: 'setup', mustChangePassword: false });
+  await store.db.query(`INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at) VALUES
+    ('5550100', $1, 'DKS1', $2, 'setup', $3), ('5550111', $1, 'DKS2', $2, 'setup', $3)`, [enc('1234'), enc('pw1'), T1]);
+  await dk.createUser(store, { username: 'owner', password: 'test-owner-pass-1', createdBy: 'setup', mustChangePassword: false });
   assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'owner'), ['5550100', '5550111']);
   assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'owner'), []);
+  assert.strictEqual(await dk.accessOf(store, '5550100', 'owner'), 'admin');
   assert.strictEqual(await dk.accessOf(store, '5550111', 'owner'), 'admin');
+
+  // Foreign key enforcement rejects writes referencing an unregistered gate across all 7 tables.
+  await assert.rejects(() => dk.saveSchedule(store, '5559999', 'owner', { days: [1], time: '09:00', actions: ['transactions'] }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM), (err) => err.code === '23503');
+  const tokCheck = await dk.createSession(store, 'owner');
+  const sessCheck = await dk.findSession(store, tokCheck, 60_000);
+  await assert.rejects(() => dk.setSessionGate(store, sessCheck.tokenHash, '5559999'), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(`INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
+    VALUES ('5559999', '101', 'r@example.com', true, 'owner', 'owner', $1)`, [T1]), (err) => err.code === '23503');
+  await assert.rejects(() => dk.createResidentRequest(store, { phone: '5559999', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.setRelayTimer(store, '5559999', 1, new Date(Date.now() + 60_000), 'owner'),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.createWebhook(store, '5559999', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true),
+    (err) => err.code === '23503');
+
+  // Populate all 7 referencing tables for 5550100 (and a control schedule for 5550111).
+  await dk.saveSchedule(store, '5550100', 'owner', { days: [1], time: '09:00', actions: ['transactions'] });
+  await dk.saveSchedule(store, '5550111', 'owner', { days: [2], time: '10:00', actions: ['transactions'] });
+  await dk.saveCameraSettings(store, '5550100', 'owner', CAM);
+  const tok = await dk.createSession(store, 'owner');
+  const sess = await dk.findSession(store, tok, 60_000);
+  await dk.setSessionGate(store, sess.tokenHash, '5550100');
+  await store.db.query(`INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
+    VALUES ('5550100', '101', 'r@example.com', true, 'owner', 'owner', $1)`, [T1]);
+  await dk.createResidentRequest(store, { phone: '5550100', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' });
+  await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
+  await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
+
+  // Deleting the gate from managed_gates cascades to all 6 child tables and nulls sessions.gate.
+  await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
+  for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks']) {
+    const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);
+    assert.strictEqual(rows.length, 0, `${table} should cascade delete`);
+  }
+  const sessAfter = await dk.findSession(store, tok, 60_000);
+  assert.ok(sessAfter, 'session row must remain after gate deletion');
+  assert.strictEqual(sessAfter.gate, null, 'sessions.gate must be set to NULL on gate delete');
+  // Sibling gate rows remain untouched.
+  assert.strictEqual((await dk.listSchedules(store, '5550111')).length, 1);
 }));
 
 test('config: defaults, file, environment and flags, checked values and private files', withDir(async (dir) => {
@@ -1436,6 +1494,8 @@ test('schedules: validation, due times and missed runs', withStore(async (store)
   assert.strictEqual(dk.scheduleIsDue({ ...s, lastDue: new Date(2026, 8, 1).toISOString() }, now), true);
   assert.strictEqual(dk.scheduleIsDue({ ...s, enabled: false }, now), false);
 
+  await dk.createUser(store, { username: 'user1', password: 'user1-password-123', createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   const saved = await dk.saveSchedule(store, '555-0100', 'u1', { days: [1], time: '09:30', actions: ['transactions'] });
   assert.strictEqual(saved.phoneNumber, '5550100');
   assert.strictEqual(dk.scheduleIsDue(saved), false); // a new entry waits for its next time
@@ -1473,6 +1533,8 @@ test('cameras: settings validation, encrypted password, blank password keeps the
   });
   assert.strictEqual(dk.normalizeCameraSettings({ ...CAM, keepDays: '30' }).keepDays, 30);
   assert.throws(() => dk.normalizeCameraSettings({ ...CAM, keepDays: 7 }), /Keep pictures/);
+  await dk.createUser(store, { username: 'user1', password: 'user1-password-123', createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   await assert.rejects(() => dk.saveCameraSettings(store, '5550100', 'u1', { ...CAM, password: '' }), /password is required/);
   const saved = await dk.saveCameraSettings(store, '555-0100', 'u1', CAM);
   assert.strictEqual(saved.password, undefined);
@@ -1625,6 +1687,8 @@ test('cameras: runSnapshots grabs each channel and frame with the clock offset',
   const ts = new Date(2026, 9, 19, 9, 56, 0).getTime();
   const rows = [{ ts, access: 'Admit' }, { ts: ts + 60000, access: 'Admit' }];
   assert.strictEqual(await dk.runSnapshots(store, runner, '5550100', dir, rows), null); // no settings
+  await dk.createUser(store, { username: 'user1', password: 'user1-password-123', createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'user1');
   await dk.saveCameraSettings(store, '5550100', 'u1', { ...CAM, frames: 2, clockOffset: 5 });
   const progress = [];
   const out = await dk.runSnapshots(store, runner, '5550100', dir, rows.slice(0, 1),
@@ -2159,6 +2223,8 @@ test('webhooks: SSRF URL blocking, HMAC-SHA256 signing, delivery, retry backoff,
     });
   });
   await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
+  await dk.createUser(store, { username: 'alice', password: 'alice-password-123', createdBy: 't' });
+  await dk.registerGate(store, GATE_A, 'alice');
   try {
     const url = `http://127.0.0.1:${receiver.address().port}/hook`;
     const { webhook, secret } = await dk.createWebhook(store, PHONE, { name: 'HA', url, events: ['relay.changed'] }, 'alice', true);

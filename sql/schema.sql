@@ -13,23 +13,25 @@
 -- the CREATE TABLE (new databases) and add an ALTER TABLE ... ADD COLUMN IF NOT EXISTS at the end (older ones).
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
--- gates, credentials: from before local accounts (2026-11-13); read once by the migration to managed gates and
--- kept so older databases upgrade cleanly. (Older databases also have an unused sign_ins table, never dropped.)
-CREATE TABLE IF NOT EXISTS gates (username TEXT NOT NULL, phone TEXT NOT NULL, master_code TEXT NOT NULL,
-  added_at TIMESTAMPTZ NOT NULL, verified_at TIMESTAMPTZ, PRIMARY KEY (username, phone));
-CREATE INDEX IF NOT EXISTS gates_phone ON gates (phone);
+CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, email TEXT UNIQUE,
+  dark BOOLEAN NOT NULL, must_change BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, created_by TEXT NOT NULL,
+  last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
+  notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
+  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb);
+CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
+  dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS prefs (phone TEXT PRIMARY KEY, data JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS history (seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE,
   phone TEXT NOT NULL, data JSONB NOT NULL);
 CREATE INDEX IF NOT EXISTS history_phone ON history (phone, seq);
-CREATE TABLE IF NOT EXISTS credentials (username TEXT PRIMARY KEY, login TEXT NOT NULL, password TEXT NOT NULL,
-  saved_at TIMESTAMPTZ NOT NULL);
-CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, phone TEXT NOT NULL, username TEXT NOT NULL,
-  data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_due TIMESTAMPTZ, last_run TIMESTAMPTZ, last_result TEXT,
-  last_error TEXT);
+CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT schedules_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  username TEXT NOT NULL, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_due TIMESTAMPTZ, last_run TIMESTAMPTZ,
+  last_result TEXT, last_error TEXT);
 CREATE INDEX IF NOT EXISTS schedules_phone ON schedules (phone);
-CREATE TABLE IF NOT EXISTS cameras (phone TEXT PRIMARY KEY, data JSONB NOT NULL, password TEXT NOT NULL,
-  saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE IF NOT EXISTS cameras (
+  phone TEXT PRIMARY KEY CONSTRAINT cameras_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  data JSONB NOT NULL, password TEXT NOT NULL, saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots (phone TEXT NOT NULL, minute TEXT NOT NULL, status TEXT NOT NULL,
   files JSONB NOT NULL, error TEXT, attempts INTEGER NOT NULL, at TIMESTAMPTZ NOT NULL, shifts JSONB,
   video_attempts INTEGER NOT NULL DEFAULT 0, short JSONB, PRIMARY KEY (phone, minute));
@@ -54,17 +56,11 @@ CREATE TABLE IF NOT EXISTS gate_state (phone TEXT PRIMARY KEY, pulled_at TIMESTA
 CREATE TABLE IF NOT EXISTS gate_working (phone TEXT PRIMARY KEY, dir_digits INTEGER NOT NULL, area_code_mode INTEGER NOT NULL,
   area_codes JSONB NOT NULL, middle_pointer TEXT NOT NULL, base_ok BOOLEAN NOT NULL, saved_at TIMESTAMPTZ NOT NULL, extra JSONB,
   sizes JSONB, conflicts JSONB NOT NULL DEFAULT '[]');
-CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, email TEXT UNIQUE,
-  dark BOOLEAN NOT NULL, must_change BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, created_by TEXT NOT NULL,
-  last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
-  notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
-  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL, gate TEXT, strong_at TIMESTAMPTZ,
-  client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB);
+  created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
+  gate TEXT CONSTRAINT sessions_gate_fkey REFERENCES managed_gates(phone) ON DELETE SET NULL,
+  strong_at TIMESTAMPTZ, client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB);
 CREATE INDEX IF NOT EXISTS sessions_username ON sessions (username);
-CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
-  dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS gate_access (phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly', 'resident')),
   granted_by TEXT NOT NULL, granted_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, username));
@@ -87,7 +83,9 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, username TEX
   endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS push_subscriptions_username ON push_subscriptions (username);
-CREATE TABLE IF NOT EXISTS resident_portal (phone TEXT NOT NULL, code TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
+CREATE TABLE IF NOT EXISTS resident_portal (
+  phone TEXT NOT NULL CONSTRAINT resident_portal_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  code TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
   enabled BOOLEAN NOT NULL DEFAULT FALSE, username TEXT REFERENCES users ON DELETE SET NULL, updated_by TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, code));
 CREATE INDEX IF NOT EXISTS resident_portal_username ON resident_portal (username);
@@ -100,7 +98,9 @@ CREATE INDEX IF NOT EXISTS portal_events_unit_ts ON portal_events (phone, direct
 CREATE TABLE IF NOT EXISTS resident_code_rerolls (id BIGSERIAL PRIMARY KEY, phone TEXT NOT NULL, directory_code TEXT NOT NULL,
   username TEXT NOT NULL, old_code TEXT NOT NULL, new_code TEXT NOT NULL, synced_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS resident_code_rerolls_unit ON resident_code_rerolls (phone, directory_code, created_at DESC);
-CREATE TABLE IF NOT EXISTS resident_requests (id BIGSERIAL PRIMARY KEY, phone TEXT NOT NULL, directory_code TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS resident_requests (id BIGSERIAL PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT resident_requests_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  directory_code TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, kind TEXT NOT NULL, payload JSONB NOT NULL,
   note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL,
   reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT);
@@ -124,7 +124,9 @@ CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMAR
   kind TEXT NOT NULL, body TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
-CREATE TABLE IF NOT EXISTS relay_timers (phone TEXT NOT NULL, relay INTEGER NOT NULL, release_at TIMESTAMPTZ NOT NULL,
+CREATE TABLE IF NOT EXISTS relay_timers (
+  phone TEXT NOT NULL CONSTRAINT relay_timers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  relay INTEGER NOT NULL, release_at TIMESTAMPTZ NOT NULL,
   set_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   PRIMARY KEY (phone, relay));
 CREATE INDEX IF NOT EXISTS relay_timers_due ON relay_timers (release_at);
@@ -133,7 +135,9 @@ CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDEN
   residents_count INTEGER NOT NULL, cards_count INTEGER NOT NULL,
   names_bin BYTEA NOT NULL, phone_bin BYTEA NOT NULL, cards_bin BYTEA NOT NULL);
 CREATE INDEX IF NOT EXISTS gate_pull_archive_phone ON gate_pull_archive (phone, id DESC);
-CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY, phone TEXT NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL CONSTRAINT webhooks_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  name TEXT NOT NULL, url TEXT NOT NULL,
   secret TEXT NOT NULL, events JSONB NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS webhooks_phone ON webhooks (phone);
@@ -170,9 +174,31 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client TEXT NOT NULL DEFAULT 'web'
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_grant JSONB;
 ALTER TABLE user_identities ADD COLUMN IF NOT EXISTS last_claims JSONB;
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scopes JSONB;
+DROP TABLE IF EXISTS gates, credentials, sign_ins;
 DO $$ BEGIN
   ALTER TABLE gate_access DROP CONSTRAINT IF EXISTS gate_access_role_check;
   ALTER TABLE gate_access ADD CONSTRAINT gate_access_role_check CHECK (role IN ('admin', 'editor', 'readonly', 'resident'));
   ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
   ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK (role IN ('admin', 'editor', 'readonly'));
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'schedules'::regclass AND contype = 'f' AND conname = 'schedules_phone_fkey') THEN
+    ALTER TABLE schedules ADD CONSTRAINT schedules_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'cameras'::regclass AND contype = 'f' AND conname = 'cameras_phone_fkey') THEN
+    ALTER TABLE cameras ADD CONSTRAINT cameras_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'sessions'::regclass AND contype = 'f' AND conname = 'sessions_gate_fkey') THEN
+    ALTER TABLE sessions ADD CONSTRAINT sessions_gate_fkey FOREIGN KEY (gate) REFERENCES managed_gates(phone) ON DELETE SET NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_portal'::regclass AND contype = 'f' AND conname = 'resident_portal_phone_fkey') THEN
+    ALTER TABLE resident_portal ADD CONSTRAINT resident_portal_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'resident_requests'::regclass AND contype = 'f' AND conname = 'resident_requests_phone_fkey') THEN
+    ALTER TABLE resident_requests ADD CONSTRAINT resident_requests_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'relay_timers'::regclass AND contype = 'f' AND conname = 'relay_timers_phone_fkey') THEN
+    ALTER TABLE relay_timers ADD CONSTRAINT relay_timers_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'webhooks'::regclass AND contype = 'f' AND conname = 'webhooks_phone_fkey') THEN
+    ALTER TABLE webhooks ADD CONSTRAINT webhooks_phone_fkey FOREIGN KEY (phone) REFERENCES managed_gates(phone) ON DELETE CASCADE;
+  END IF;
 END $$;
