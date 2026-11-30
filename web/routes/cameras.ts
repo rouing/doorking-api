@@ -18,6 +18,8 @@ export function camerasRoutes(modules: Modules): Route[] {
   const { cameras, store } = modules.context;
   const { cameraTransactions } = modules.editing;
   const { forgetSnapRun, queueSnapshots, refreshSnapshot, saveCameras, sendMedia, snapRunOf, snapshotWorkFor, stopSnapshots } = modules.snapshots;
+  // At most one active live MJPEG stream per (gate, session) so channel/quality switches never leave ghost ffmpeg streams holding the P2P bridge.
+  const activeLive = new Map<string, { abort: AbortController; done: Promise<void> }>();
   return [
     // Camera settings for this gate (shared by every account that manages it). The password is never returned;
     // PUT with a blank password keeps the saved one. Body: { enabled, serial, username, password,
@@ -50,9 +52,22 @@ export function camerasRoutes(modules: Modules): Route[] {
       const channel = Number(params.channel);
       if (!cfg.channels.some((saved) => saved.channel === channel)) return [404, { error: 'Not a saved channel' }];
       const sub = (req.query as Record<string, string | undefined>).quality !== 'high';
+      const streamKey = `${gate.phoneNumber}:${session.tokenHash}`;
+      const prev = activeLive.get(streamKey);
+      if (prev) {
+        prev.abort.abort();
+        await Promise.race([prev.done, new Promise((r) => setTimeout(r, 2000))]);
+      }
       const abort = new AbortController();
+      let markDone!: () => void;
+      const done = new Promise<void>((resolve) => { markDone = resolve; });
+      const entry = { abort, done };
+      activeLive.set(streamKey, entry);
       const raw = reply.raw;
-      raw.on('close', () => abort.abort());
+      const onDisconnect = () => abort.abort();
+      req.raw.on('aborted', onDisconnect);
+      req.raw.on('close', onDisconnect);
+      raw.on('close', onDisconnect);
       const name = `Gate ${gate.phoneNumber}: live view of channel ${channel} (${sub ? 'low' : 'high'})`;
       const started = Date.now();
       logger('camera').info`${name} opened by ${session.user}`;
@@ -69,6 +84,12 @@ export function camerasRoutes(modules: Modules): Route[] {
       } catch (err) {
         if (!hijacked && !abort.signal.aborted) return [502, { error: (err as Error).message }];
         logger('camera').error`${name} failed: ${(err as Error).message}`;
+      } finally {
+        req.raw.off('aborted', onDisconnect);
+        req.raw.off('close', onDisconnect);
+        raw.off('close', onDisconnect);
+        if (activeLive.get(streamKey) === entry) activeLive.delete(streamKey);
+        markDone();
       }
       logger('camera').info`${name} ended after ${Math.round((Date.now() - started) / 1000)} s${abort.signal.aborted ? ' (closed in the browser)' : ''}`;
       if (!hijacked) reply.hijack();
