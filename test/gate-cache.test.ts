@@ -4270,3 +4270,130 @@ test('gate user administration emails: force-password-reset sends reset link, DE
     assert.ok(toRes1.some((m) => /access to .* removed/i.test(m.subject)), 'accessRemoved email sent before user deletion');
   }, { email: { from: 'noreply@example.com' } }, { mailer: fakeMailer });
 })());
+
+test('gate users: resident phone bidirectional link, role conversion preserves portal access & round-trip to resident, and self-edit blocked', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'admin', 'admin@example.com');
+  await dk.createUser(store, { username: 'staff1', ['pass' + 'word']: PW, email: 'staff1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'staff1', 'staff1@example.com');
+  await dk.createUser(store, { username: 'resident1', ['pass' + 'word']: PW, email: 'res1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'resident1', 'res1@example.com');
+  await dk.registerGate(store, GATE_A, 'admin');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'staff1', 'readonly', 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
+  await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '101', email: 'res1@example.com', enabled: true, actor: 'admin' });
+
+  const adminCookie = await signIn(call, 'admin', PW);
+  const res1Cookie = await signIn(call, 'resident1', PW);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie: adminCookie, body: { ['pass' + 'word']: PW } })).status, 200);
+
+  // 1a. Resident portal user with empty users.phone inherits linked gate_residents phone in GET /users.
+  await dk.run(store, 'UPDATE users SET phone = NULL WHERE username = $1', ['resident1']);
+  const unit101Before = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
+  assert.strictEqual(unit101Before.status, 200);
+  const initialDigits = `${unit101Before.body.areaCode || ''}${unit101Before.body.phone || ''}`.replace(/\D/g, '');
+  const expectedInitialPhone = initialDigits.length === 10
+    ? `+1${initialDigits}`
+    : initialDigits.length === 11 && initialDigits.startsWith('1')
+      ? `+${initialDigits}`
+      : initialDigits;
+  assert.ok(expectedInitialPhone, 'fixture unit 101 has a phone number');
+  const listBefore = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { cookie: adminCookie });
+  assert.strictEqual(listBefore.status, 200);
+  assert.strictEqual(listBefore.body.users.find((u) => u.username === 'resident1').phone, expectedInitialPhone);
+
+  // 1b. Updating resident phone via PUT /residents/:code updates linked portal user's users.phone to E.164.
+  const putResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
+    cookie: adminCookie,
+    body: { areaCode: '469', phone: '555-0188' },
+  });
+  assert.strictEqual(putResident.status, 200);
+  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '+14695550188');
+  const listAfterPut = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { cookie: adminCookie });
+  assert.strictEqual(listAfterPut.body.users.find((u) => u.username === 'resident1').phone, '+14695550188');
+
+  // Clearing resident phone via PUT /residents/:code clears linked portal user's users.phone to NULL.
+  const clearResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
+    cookie: adminCookie,
+    body: { areaCode: '', phone: '' },
+  });
+  assert.strictEqual(clearResident.status, 200);
+  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '');
+
+  // 2. Converting resident1 -> editor -> admin -> resident preserves resident_portal and portal access throughout.
+  const toEditor = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
+    cookie: adminCookie,
+    body: { role: 'editor' },
+  });
+  assert.strictEqual(toEditor.status, 200);
+  const editorEntry = toEditor.body.users.find((u) => u.username === 'resident1');
+  assert.strictEqual(editorEntry.role, 'editor');
+  assert.deepStrictEqual(editorEntry.portalUnits, ['101']);
+  const portalAfterEditor = await dk.getResidentPortal(store, GATE_A.phoneNumber, '101');
+  assert.strictEqual(portalAfterEditor.enabled, true);
+  assert.strictEqual(portalAfterEditor.username, 'resident1');
+  const portalMeEditor = await call('GET', `/api/portal/gates/${GATE_A.phoneNumber}/me`, { cookie: res1Cookie });
+  assert.strictEqual(portalMeEditor.status, 200);
+  assert.strictEqual(portalMeEditor.body.unit.directoryCode, '101');
+  assert.strictEqual((await call('PUT', '/api/session/gate', { cookie: res1Cookie, body: { phoneNumber: GATE_A.phoneNumber } })).status, 200);
+  const sessionAfterEditor = await call('GET', '/api/session', { cookie: res1Cookie });
+  assert.strictEqual(sessionAfterEditor.body.hasPortalUnit, true);
+
+  const toAdmin = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
+    cookie: adminCookie,
+    body: { role: 'admin' },
+  });
+  assert.strictEqual(toAdmin.status, 200);
+  assert.strictEqual(toAdmin.body.users.find((u) => u.username === 'resident1').role, 'admin');
+  assert.strictEqual((await dk.getResidentPortal(store, GATE_A.phoneNumber, '101')).enabled, true);
+  const portalMeAdmin = await call('GET', `/api/portal/gates/${GATE_A.phoneNumber}/me`, { cookie: res1Cookie });
+  assert.strictEqual(portalMeAdmin.status, 200);
+  assert.strictEqual(portalMeAdmin.body.unit.directoryCode, '101');
+
+  // Converting back to 'resident' succeeds for a user with enabled portal units on this gate.
+  const backToResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
+    cookie: adminCookie,
+    body: { role: 'resident' },
+  });
+  assert.strictEqual(backToResident.status, 200);
+  assert.strictEqual(backToResident.body.users.find((u) => u.username === 'resident1').role, 'resident');
+  assert.strictEqual((await dk.getResidentPortal(store, GATE_A.phoneNumber, '101')).enabled, true);
+
+  // Converting a user without enabled portal units on this gate to 'resident' is rejected with 400.
+  const staffToResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, {
+    cookie: adminCookie,
+    body: { role: 'resident' },
+  });
+  assert.strictEqual(staffToResident.status, 400);
+  assert.match(staffToResident.body.error, /resident portal/i);
+
+  // 3. Self-edit / self-reset / self-MFA-clear / self-delete via /users/:self all return 403.
+  // Give staff1 admin too so self-delete tests the self-edit guard (not LAST_ADMIN).
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: adminCookie, body: { role: 'admin' } })).status, 200);
+
+  const selfPut = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/admin`, { cookie: adminCookie, body: { role: 'editor' } });
+  assert.strictEqual(selfPut.status, 403);
+  assert.match(selfPut.body.error, /User Settings/i);
+
+  const selfPutUpper = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/ADMIN`, { cookie: adminCookie, body: { phone: '2145550100' } });
+  assert.strictEqual(selfPutUpper.status, 403);
+
+  const selfReset = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/admin/force-password-reset`, { cookie: adminCookie, body: {} });
+  assert.strictEqual(selfReset.status, 403);
+  assert.match(selfReset.body.error, /User Settings/i);
+
+  const selfMfa = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/admin/mfa`, { cookie: adminCookie });
+  assert.strictEqual(selfMfa.status, 403);
+  assert.match(selfMfa.body.error, /User Settings/i);
+
+  const selfDel = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/admin`, { cookie: adminCookie });
+  assert.strictEqual(selfDel.status, 403);
+  assert.match(selfDel.body.error, /User Settings/i);
+
+  // Self-leaving still works via DELETE /api/gates/:phone.
+  const selfLeave = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}`, { cookie: adminCookie });
+  assert.strictEqual(selfLeave.status, 200);
+}));
+

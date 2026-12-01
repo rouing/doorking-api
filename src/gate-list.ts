@@ -9,6 +9,7 @@
  */
 import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
+import { noteKey } from './notes.ts';
 import { deleteUserCompletely, userKey } from './users.ts';
 import type { GateRole, GateUser } from './types.ts';
 import { httpError } from './errors.ts';
@@ -245,6 +246,15 @@ export async function userGates(store: Store, username: string): Promise<{ phone
     .map((row) => ({ phoneNumber: row.phone, role: row.role, addedAt: row.added_at }));
 }
 
+function formatResidentPhone(areaCode: string, phoneNumber: string): string {
+  if (!phoneNumber.trim()) return '';
+  const digits = `${areaCode}${phoneNumber}`.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return digits;
+}
+
 /**
  * Everyone with access to the gate, admins first.
  *
@@ -262,6 +272,7 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
   const passkeyByUser = new Map<string, number>();
   const biometricByUser = new Map<string, number>();
   const portalUnitsByUser = new Map<string, string[]>();
+  const residentPhoneByCode = new Map<string, string>();
   if (usernames.length) {
     const [ids, passkeys, biometrics, portals] = await Promise.all([
       all<{ username: string; provider: string }>(store,
@@ -285,15 +296,39 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
       list.push(row.code);
       portalUnitsByUser.set(row.username, list);
     }
+    const portalCodes = [...new Set(portals.map((row) => row.code))];
+    if (portalCodes.length) {
+      const residentRows = await all<{ directory_code: string; area_code: string; phone_number: string }>(store,
+        `SELECT directory_code, area_code, phone_number FROM gate_residents
+          WHERE phone = $1
+            AND (
+              directory_code = ANY($2::text[])
+              OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = ANY($2::text[])
+            )
+          ORDER BY seq`,
+        [phoneKey, portalCodes]);
+      for (const res of residentRows) {
+        const formatted = formatResidentPhone(res.area_code || '', res.phone_number || '');
+        if (!formatted) continue;
+        const key = noteKey(res.directory_code);
+        if (key && !residentPhoneByCode.has(key)) residentPhoneByCode.set(key, formatted);
+      }
+    }
   }
-  return rows.map((row) => ({
-    username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', invited: row.invited, role: row.role,
-    grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
-    ssoProviders: ssoByUser.get(row.username) || [],
-    passkeyCount: passkeyByUser.get(row.username) ?? 0,
-    biometricKeyCount: biometricByUser.get(row.username) ?? 0,
-    portalUnits: portalUnitsByUser.get(row.username) || [],
-  }));
+  return rows.map((row) => {
+    const portalUnits = portalUnitsByUser.get(row.username) || [];
+    const linkedPhone = !row.phone
+      ? portalUnits.map((code) => residentPhoneByCode.get(code) || '').find(Boolean) || ''
+      : '';
+    return {
+      username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || linkedPhone, invited: row.invited, role: row.role,
+      grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
+      ssoProviders: ssoByUser.get(row.username) || [],
+      passkeyCount: passkeyByUser.get(row.username) ?? 0,
+      biometricKeyCount: biometricByUser.get(row.username) ?? 0,
+      portalUnits,
+    };
+  });
 }
 
 /**
@@ -364,20 +399,29 @@ const lockedAdmins = async (tx: Store, phone: string) => {
 };
 
 /**
- * Set role.
+ * Set role. Preserves any existing `resident_portal` bindings when converting between `resident` and staff roles.
+ * Assigning `'resident'` requires the user to already have an enabled `resident_portal` unit on this gate.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param username - Local account username.
- * @param role - Gate access role (`admin` or `readonly`).
+ * @param role - Gate access role (`admin`, `editor`, `readonly`, or `resident` for linked portal users).
  */
 export async function setRole(store: Store, phone: string, username: string, role: unknown): Promise<void> {
   const phoneKey = phoneDigits(phone);
   const name = userKey(username);
-  const checkedRole = checkRole(role);
+  const checkedRole: GateRole = role === 'resident' ? 'resident' : checkRole(role);
   await transaction(store, async (tx) => {
     const admins = await lockedAdmins(tx, phoneKey);
     if (checkedRole !== 'admin' && admins.length === 1 && admins[0] === name) throw httpError(LAST_ADMIN, 409);
+    if (checkedRole === 'resident') {
+      const hasPortal = Boolean(await one(tx,
+        'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE LIMIT 1',
+        [phoneKey, name]));
+      if (!hasPortal) {
+        throw httpError('Role "resident" is only available for users with an enabled resident portal unit on this gate.', 400);
+      }
+    }
     if (!await run(tx, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [phoneKey, name, checkedRole])) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }

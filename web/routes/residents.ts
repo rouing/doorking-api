@@ -258,18 +258,59 @@ export function residentsRoutes(modules: Modules): Route[] {
       const opts = await editOpts(gate);
       let wantCode = params.code;
       let prevEntryCode = '';
+      let prevAreaCode = '';
+      let prevPhone = '';
+      let afterAreaCode = '';
+      let afterPhone = '';
+      let sawAfterRow = false;
       const out = await withHistory(session, gate,
         { summary: `Edited directory code ${params.code}` }, async (ctx) => {
           if ('name' in body) dk.checkName(body.name);
           if (ctx.before) {
             wantCode = params.code.padStart(dk.namesDirDigits(ctx.before.names), '0');
-            prevEntryCode = dk.residentRows(ctx.before).rows.find((r) => r.directoryCode === wantCode)?.entryCode ?? '';
+            const prevRow = dk.residentRows(ctx.before).rows.find((r) => r.directoryCode === wantCode);
+            prevEntryCode = prevRow?.entryCode ?? '';
+            prevAreaCode = prevRow?.areaCode ?? '';
+            prevPhone = prevRow?.phone ?? '';
           }
           const { email: _email, portalEnabled: _portal, ...fields } = body;
-          return editResidentInCache(gate.phoneNumber, params.code, fields, opts, ctx);
+          const reply = await editResidentInCache(gate.phoneNumber, params.code, fields, opts, ctx);
+          if (reply[0] < 300 && ctx.after) {
+            wantCode = params.code.padStart(dk.namesDirDigits(ctx.after.names), '0');
+            const afterRow = dk.residentRows(ctx.after).rows.find((r) => r.directoryCode === wantCode);
+            if (afterRow) {
+              sawAfterRow = true;
+              afterAreaCode = afterRow.areaCode;
+              afterPhone = afterRow.phone;
+            }
+          }
+          return reply;
         });
       if (out[0] < 300) {
         const portal = await applyPortalUpdate(gate.phoneNumber, wantCode, body, session.user);
+        if (sawAfterRow && (body.phone !== undefined || body.areaCode !== undefined)) {
+          try {
+            const portalRec = portal ? portal.record : await dk.getResidentPortal(store, gate.phoneNumber, wantCode);
+            if (portalRec?.enabled && portalRec.username) {
+              const prevDigits = prevPhone.trim() ? `${prevAreaCode}${prevPhone}`.replace(/\D/g, '') : '';
+              const nextDigits = afterPhone.trim() ? `${afterAreaCode}${afterPhone}`.replace(/\D/g, '') : '';
+              if (nextDigits !== prevDigits) {
+                if (!nextDigits) {
+                  await dk.run(store, 'UPDATE users SET phone = NULL WHERE username = $1', [portalRec.username]);
+                } else {
+                  const normalized = dk.checkUserPhone(nextDigits);
+                  await dk.run(store, 'UPDATE users SET phone = $2 WHERE username = $1', [portalRec.username, normalized || null]);
+                }
+              } else if (nextDigits) {
+                const normalized = dk.checkUserPhone(nextDigits);
+                if (normalized) {
+                  await dk.run(store, "UPDATE users SET phone = $2 WHERE username = $1 AND (phone IS NULL OR phone = '')",
+                    [portalRec.username, normalized]);
+                }
+              }
+            }
+          } catch { /* best-effort sync to linked portal user */ }
+        }
         if (body.entryCode !== undefined && String(body.entryCode).trim() !== prevEntryCode) {
           const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
           await notifyResidentCodeChanged(gate.phoneNumber, wantCode, { synced: false, nextScheduledSend: nextSend })

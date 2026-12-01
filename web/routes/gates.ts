@@ -9,6 +9,8 @@ import { G, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 
+const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
+
 /**
  * Gates routes.
  *
@@ -250,6 +252,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('PUT', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params, body }) => {
       const target = dk.userKey(params.username);
+      if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
       if (!await dk.accessOf(store, gate.phoneNumber, target)) {
         return [404, { error: `"${target}" has no access to this gate` }];
       }
@@ -259,7 +262,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!hasRole && !hasEmail && !hasPhone) {
         return [400, { error: 'Provide at least one field to update (role, email, or phone).' }];
       }
-      const nextRole = hasRole ? dk.checkRole(body.role) : null;
+      const nextRole: dk.GateRole | null = hasRole ? (body.role === 'resident' ? 'resident' : dk.checkRole(body.role)) : null;
       const nextEmail = hasEmail ? dk.checkEmail(body.email) : '';
       const nextPhone = hasPhone ? dk.checkUserPhone(body.phone) : '';
       if (hasEmail && !nextEmail) {
@@ -284,9 +287,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const changes: string[] = [];
       if (nextRole) {
         const name = await gateName(gate.phoneNumber);
-        if (target !== session.user) {
-          await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)));
-        }
+        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)));
         changes.push(`role to ${roleText(nextRole)}`);
       }
       if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
@@ -303,6 +304,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('POST', `${G}/users/:username/force-password-reset`, 'gate-admin', async ({ session, gate, params, body }) => {
       const target = dk.userKey(params.username);
+      if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
       const targetUser = await dk.getUser(store, target);
       if (!targetUser || !await dk.accessOf(store, gate.phoneNumber, target)) {
         return [404, { error: `"${target}" has no access to this gate` }];
@@ -335,6 +337,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('DELETE', `${G}/users/:username/mfa`, 'gate-admin', async ({ session, gate, params }) => {
       const target = dk.userKey(params.username);
+      if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
       const targetUser = await dk.getUser(store, target);
       if (!targetUser || !await dk.accessOf(store, gate.phoneNumber, target)) {
         return [404, { error: `"${target}" has no access to this gate` }];
@@ -353,11 +356,12 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('DELETE', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params }) => {
       const target = dk.userKey(params.username);
+      if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
       const targetUser = await dk.getUser(store, target);
       const { portalDeactivated, userDeleted } = await dk.revokeAccess(store, gate.phoneNumber, target);
       gateEvents.closeForUser(target, userDeleted ? undefined : gate.phoneNumber);
       const name = await gateName(gate.phoneNumber);
-      if (targetUser && target !== session.user && targetUser.email && targetUser.notifyAccess) {
+      if (targetUser && targetUser.email && targetUser.notifyAccess) {
         await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name), 'access');
       }
       const suffix = userDeleted ? ' (portal deactivated and portal user removed)'
