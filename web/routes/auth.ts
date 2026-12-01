@@ -479,7 +479,8 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           return reply.redirect(redirectUrl, 302);
         }
         reply.setCookie('sid', await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req) }), sessionCookieOpts(req));
-        const returnTo = String(req.cookies?.dk_return_to || '');
+        const rawReturnTo = String(req.cookies?.dk_return_to || '');
+        const returnTo = (() => { try { return decodeURIComponent(rawReturnTo); } catch { return rawReturnTo; } })();
         if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {
           reply.clearCookie('dk_return_to', { path: '/' });
           // Break the cross-site redirect chain from the IdP with a same-origin HTML hop so
