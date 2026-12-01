@@ -52,7 +52,7 @@ export function camerasRoutes(modules: Modules): Route[] {
       const channel = Number(params.channel);
       if (!cfg.channels.some((saved) => saved.channel === channel)) return [404, { error: 'Not a saved channel' }];
       const sub = (req.query as Record<string, string | undefined>).quality !== 'high';
-      const streamKey = `${gate.phoneNumber}:${session.tokenHash}`;
+      const streamKey = `${gate.phoneNumber}:${session.tokenHash || session.apiKey?.id || session.user}`;
       const prev = activeLive.get(streamKey);
       if (prev) {
         prev.abort.abort();

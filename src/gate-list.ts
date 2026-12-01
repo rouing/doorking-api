@@ -9,7 +9,7 @@
  */
 import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
-import { userKey } from './users.ts';
+import { deleteUserCompletely, userKey } from './users.ts';
 import type { GateRole, GateUser } from './types.ts';
 import { httpError } from './errors.ts';
 
@@ -253,23 +253,46 @@ export async function userGates(store: Store, username: string): Promise<{ phone
  * @returns Promise resolving to `GateUser[]`.
  */
 export async function gateUsers(store: Store, phone: string): Promise<GateUser[]> {
+  const phoneKey = phoneDigits(phone);
   const rows = await all<GateUserRow>(store,
     `SELECT a.username, u.email, u.pending_email, u.phone, u.password_hash = '!' AS invited, a.role, a.granted_by, a.granted_at, u.last_sign_in
-      FROM gate_access a JOIN users u ON u.username = a.username WHERE a.phone = $1 ORDER BY a.role, a.username`, [phoneDigits(phone)]);
+      FROM gate_access a JOIN users u ON u.username = a.username WHERE a.phone = $1 ORDER BY a.role, a.username`, [phoneKey]);
   const usernames = rows.map((row) => row.username);
   const ssoByUser = new Map<string, string[]>();
+  const passkeyByUser = new Map<string, number>();
+  const biometricByUser = new Map<string, number>();
+  const portalUnitsByUser = new Map<string, string[]>();
   if (usernames.length) {
-    const ids = await all<{ username: string; provider: string }>(store,
-      'SELECT username, provider FROM user_identities WHERE username = ANY($1::text[]) ORDER BY provider', [usernames]);
+    const [ids, passkeys, biometrics, portals] = await Promise.all([
+      all<{ username: string; provider: string }>(store,
+        'SELECT username, provider FROM user_identities WHERE username = ANY($1::text[]) ORDER BY provider', [usernames]),
+      all<{ username: string; n: number }>(store,
+        'SELECT username, COUNT(*)::int AS n FROM passkeys WHERE username = ANY($1::text[]) GROUP BY username', [usernames]),
+      all<{ username: string; n: number }>(store,
+        'SELECT username, COUNT(*)::int AS n FROM biometric_keys WHERE username = ANY($1::text[]) GROUP BY username', [usernames]),
+      all<{ username: string; code: string }>(store,
+        'SELECT username, code FROM resident_portal WHERE phone = $1 AND enabled = TRUE AND username = ANY($2::text[]) ORDER BY code', [phoneKey, usernames]),
+    ]);
     for (const id of ids) {
       const list = ssoByUser.get(id.username) || [];
       if (!list.includes(id.provider)) list.push(id.provider);
       ssoByUser.set(id.username, list);
     }
+    for (const row of passkeys) passkeyByUser.set(row.username, Number(row.n) || 0);
+    for (const row of biometrics) biometricByUser.set(row.username, Number(row.n) || 0);
+    for (const row of portals) {
+      const list = portalUnitsByUser.get(row.username) || [];
+      list.push(row.code);
+      portalUnitsByUser.set(row.username, list);
+    }
   }
   return rows.map((row) => ({
     username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', invited: row.invited, role: row.role,
-    grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in, ssoProviders: ssoByUser.get(row.username) || [],
+    grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
+    ssoProviders: ssoByUser.get(row.username) || [],
+    passkeyCount: passkeyByUser.get(row.username) ?? 0,
+    biometricKeyCount: biometricByUser.get(row.username) ?? 0,
+    portalUnits: portalUnitsByUser.get(row.username) || [],
   }));
 }
 
@@ -368,16 +391,34 @@ export async function setRole(store: Store, phone: string, username: string, rol
  * @param phone - Gate system phone number (digits or formatted).
  * @param username - Local account username.
  */
-export async function revokeAccess(store: Store, phone: string, username: string): Promise<void> {
+export async function revokeAccess(
+  store: Store,
+  phone: string,
+  username: string,
+): Promise<{ portalDeactivated: boolean; userDeleted: boolean }> {
   const phoneKey = phoneDigits(phone);
   const name = userKey(username);
-  await transaction(store, async (tx) => {
+  return transaction(store, async (tx) => {
     const admins = await lockedAdmins(tx, phoneKey);
     if (admins.length === 1 && admins[0] === name) throw httpError(LAST_ADMIN, 409);
+    const accessRow = await one<{ role: GateRole }>(tx, 'SELECT role FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name]);
+    const prevRole = accessRow?.role ?? null;
+    const hadPortal = Boolean(await one(tx, 'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 LIMIT 1', [phoneKey, name]));
     if (!await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name])) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
-    await run(tx, 'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2', [phoneKey, name]);
+    const portalCleared = await run(tx, 'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2', [phoneKey, name]);
+    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [name, phoneKey]);
+    let userDeleted = false;
+    if (prevRole === 'resident' || hadPortal || portalCleared > 0) {
+      const anyAccess = await one(tx, 'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1', [name]);
+      const anyPortal = await one(tx, 'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE LIMIT 1', [name]);
+      if (!anyAccess && !anyPortal) {
+        await deleteUserCompletely(tx, name);
+        userDeleted = true;
+      }
+    }
+    return { portalDeactivated: portalCleared > 0, userDeleted };
   });
 }
 

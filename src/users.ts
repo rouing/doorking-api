@@ -184,7 +184,7 @@ export async function getUser(store: Store, username: string): Promise<User | nu
 }
 
 const emailTaken = async (store: Store, email: string, except = '') =>
-  Boolean(email && await one(store, 'SELECT 1 AS x FROM users WHERE email = $1 AND username <> $2', [email, except]));
+  Boolean(email && await one(store, 'SELECT 1 AS x FROM users WHERE LOWER(email) = $1 AND username <> $2', [email, except]));
 
 /**
  * Drops the "choose a new password" requirement (the account can't use a password: a linked provider turns them off).
@@ -566,6 +566,83 @@ export async function updateUserSettings(store: Store, username: string, { email
     const user = await getUser(tx, name);
     if (!user) throw httpError(`No user "${name}"`, 404);
     return user;
+  });
+}
+
+/**
+ * Admin update of a user's contact details (confirmed email and/or E.164 phone).
+ * Sets `email` directly and clears `pending_email`; rejects duplicate emails with 409 and unknown users with 404.
+ */
+export async function adminUpdateUserContact(
+  store: Store,
+  { username, email, phone }: { username: string; email?: unknown; phone?: unknown },
+): Promise<User> {
+  const name = userKey(username);
+  return transaction(store, async (tx) => {
+    const current = await getUser(tx, name);
+    if (!current) throw httpError(`No user "${name}"`, 404);
+    if (email !== undefined) {
+      const cleaned = checkEmail(email);
+      if (cleaned && await emailTaken(tx, cleaned, name)) {
+        throw httpError('That email address is already used by another account', 409);
+      }
+      await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [name, cleaned || null]);
+      if (cleaned !== current.email) {
+        await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind IN ('reset', 'verify')", [name]);
+      }
+    }
+    if (phone !== undefined) {
+      const normalized = checkUserPhone(phone);
+      await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [name, normalized || null]);
+    }
+    return (await getUser(tx, name))!;
+  });
+}
+
+/**
+ * Forces a password reset for `username` and revokes all active sessions.
+ * When `tempPassword` is a non-empty string, sets it as a temporary password requiring change on next sign-in.
+ */
+export async function forcePasswordReset(
+  store: Store,
+  username: string,
+  tempPassword?: unknown,
+): Promise<{ sessionsRevoked: number }> {
+  const name = userKey(username);
+  const hasTemp = tempPassword !== undefined && tempPassword !== null && tempPassword !== '';
+  if (hasTemp && typeof tempPassword !== 'string') throw httpError('Password must be a string');
+  if (hasTemp) {
+    checkPassword(tempPassword);
+    return transaction(store, async (tx) => {
+      const before = Number((await one<{ n: number }>(tx, 'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1', [name]))?.n || 0);
+      await setPassword(tx, name, tempPassword, { mustChange: true });
+      return { sessionsRevoked: before };
+    });
+  }
+  return transaction(store, async (tx) => {
+    const updated = await run(tx, 'UPDATE users SET must_change = true, reset_at = now() WHERE username = $1', [name]);
+    if (!updated) throw httpError(`No user "${name}"`, 404);
+    const sessionsRevoked = await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
+    return { sessionsRevoked };
+  });
+}
+
+/**
+ * Removes all registered passkeys and hardware biometric keys for `username` and clears session strong step-up state.
+ */
+export async function clearUserMfa(
+  store: Store,
+  username: string,
+): Promise<{ passkeysRemoved: number; biometricKeysRemoved: number }> {
+  const name = userKey(username);
+  return transaction(store, async (tx) => {
+    if (!await one(tx, 'SELECT 1 AS x FROM users WHERE username = $1', [name])) {
+      throw httpError(`No user "${name}"`, 404);
+    }
+    const passkeysRemoved = await run(tx, 'DELETE FROM passkeys WHERE username = $1', [name]);
+    const biometricKeysRemoved = await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
+    await run(tx, 'UPDATE sessions SET strong_at = NULL WHERE username = $1', [name]);
+    return { passkeysRemoved, biometricKeysRemoved };
   });
 }
 

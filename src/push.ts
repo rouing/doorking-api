@@ -31,9 +31,20 @@ type DeviceTable = 'push_subscriptions' | 'fcm_tokens';
 type DeviceDelivery = { ok: true } | { ok: false; remove?: boolean; error: string };
 interface PushSubRow extends DeviceRow { endpoint: string; p256dh: string; auth: string }
 
+const MAX_DEVICES_PER_USER = 20;
+
 export const toDeviceInfo = (row: DeviceRow): PushSubscriptionInfo => ({
   id: row.id, label: row.label, createdAt: row.created_at, lastUsedAt: row.last_used_at,
 });
+
+// Enforces a per-user device cap (`MAX_DEVICES_PER_USER`), keeping `keepId` and evicting the oldest excess rows.
+export async function pruneUserDevices(store: Store, table: DeviceTable, username: string, keepId: string): Promise<void> {
+  await run(store, `DELETE FROM ${table} WHERE id IN (
+    SELECT id FROM ${table} WHERE username = $1 AND id <> $2
+    ORDER BY created_at DESC, id DESC
+    OFFSET $3
+  )`, [userKey(username), keepId, MAX_DEVICES_PER_USER - 1]);
+}
 
 // Lists a user's registered push/FCM devices from `table`, newest first.
 export async function listUserDevices(store: Store, table: DeviceTable, username: string): Promise<PushSubscriptionInfo[]> {
@@ -47,7 +58,7 @@ export async function deleteUserDevice(store: Store, table: DeviceTable, altCol:
   return (await run(store, `DELETE FROM ${table} WHERE username = $1 AND (id = $2 OR ${altCol} = $2)`, [userKey(username), target])) > 0;
 }
 
-// Delivers a notification across all registered devices of `usernames`, updating `last_used_at` and pruning stale rows.
+// Delivers a notification across all registered devices of `usernames` in parallel, updating `last_used_at` and pruning stale rows.
 export async function deliverToUserDevices<Row extends DeviceRow>(
   store: Store, table: DeviceTable, usernames: string[],
   deliverFn: (row: Row) => Promise<DeviceDelivery>, log: (msg: string) => void = () => {}, label = 'Push',
@@ -55,13 +66,28 @@ export async function deliverToUserDevices<Row extends DeviceRow>(
   const out = { sent: 0, failed: 0, removed: 0 };
   const unique = [...new Set(usernames.map(userKey).filter(Boolean))];
   if (!unique.length) return out;
-  for (const row of await all<Row>(store, `SELECT * FROM ${table} WHERE username = ANY($1::text[])`, [unique])) {
-    let result: DeviceDelivery;
-    try { result = await deliverFn(row); } catch (err) { result = { ok: false, error: (err as Error).message }; }
-    if (result.ok) { await run(store, `UPDATE ${table} SET last_used_at = $2 WHERE id = $1`, [row.id, new Date().toISOString()]); out.sent++; continue; }
-    if (result.remove) { await run(store, `DELETE FROM ${table} WHERE id = $1`, [row.id]); out.removed++; continue; }
+  const rows = await all<Row>(store, `SELECT * FROM ${table} WHERE username = ANY($1::text[])`, [unique]);
+  if (!rows.length) return out;
+  const settled = await Promise.allSettled(rows.map(async (row) => {
+    try { return { row, result: await deliverFn(row) }; } catch (err) {
+      return { row, result: { ok: false, error: (err as Error).message } as DeviceDelivery };
+    }
+  }));
+  const sentIds: string[] = [];
+  const removeIds: string[] = [];
+  for (const item of settled) {
+    if (item.status !== 'fulfilled') { out.failed++; continue; }
+    const { row, result } = item.value;
+    if (result.ok) { sentIds.push(row.id); out.sent++; continue; }
+    if (result.remove) { removeIds.push(row.id); out.removed++; continue; }
     out.failed++;
     log(`${label} to ${row.username} (${row.label}) failed: ${result.error}`);
+  }
+  if (sentIds.length) {
+    await run(store, `UPDATE ${table} SET last_used_at = $2 WHERE id = ANY($1::text[])`, [sentIds, new Date().toISOString()]);
+  }
+  if (removeIds.length) {
+    await run(store, `DELETE FROM ${table} WHERE id = ANY($1::text[])`, [removeIds]);
   }
   return out;
 }
@@ -133,6 +159,7 @@ export async function savePushSubscription(
     auth = excluded.auth, label = excluded.label`,
   [id, name, endpoint, p256dh, auth, label, now]);
   const row = (await one<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE endpoint = $1', [endpoint]))!;
+  await pruneUserDevices(store, 'push_subscriptions', name, row.id);
   return toDeviceInfo(row);
 }
 
@@ -161,6 +188,7 @@ export async function sendPushToUsers(
   const options: webpush.RequestOptions = {
     vapidDetails: { subject: vapid.subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
     TTL: 3600,
+    timeout: 10_000,
   };
   const deliver = sendFn || (async (sub, data, opts) => {
     await assertPublicHostname(sub.endpoint);

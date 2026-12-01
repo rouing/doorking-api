@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
-import { deleteUserDevice, deliverToUserDevices, listUserDevices, toDeviceInfo, type PushPayload } from './push.ts';
+import { deleteUserDevice, deliverToUserDevices, listUserDevices, pruneUserDevices, toDeviceInfo, type PushPayload } from './push.ts';
 import type { PushSubscriptionInfo } from './types.ts';
 
 interface FcmTokenRow {
@@ -208,6 +208,7 @@ export async function saveFcmToken(
     ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label`,
   [id, name, token, label, now]);
   const row = (await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]))!;
+  await pruneUserDevices(store, 'fcm_tokens', name, row.id);
   return toDeviceInfo(row);
 }
 

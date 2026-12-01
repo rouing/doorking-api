@@ -609,10 +609,10 @@ export async function recordCodeReroll(
   [phoneDigits(entry.phone), noteKey(entry.directoryCode), userKey(entry.username), entry.oldCode, entry.newCode, new Date().toISOString()]);
 }
 
-/** Marks any pending rerolls for `phone` as synced once a gate Send completes. */
-export async function markRerollsSynced(store: Store, phone: string): Promise<void> {
-  await run(store, 'UPDATE resident_code_rerolls SET synced_at = $2 WHERE phone = $1 AND synced_at IS NULL',
-    [phoneDigits(phone), new Date().toISOString()]);
+/** Marks any pending rerolls for `phone` created on or before `cutoff` (default now) as synced once a gate Send completes. */
+export async function markRerollsSynced(store: Store, phone: string, cutoff: Date = new Date()): Promise<void> {
+  await run(store, 'UPDATE resident_code_rerolls SET synced_at = $2 WHERE phone = $1 AND synced_at IS NULL AND created_at <= $3',
+    [phoneDigits(phone), new Date().toISOString(), cutoff.toISOString()]);
 }
 
 /** True if this unit has an entry-code reroll saved in the working copy waiting for a Send to gate. */

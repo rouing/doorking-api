@@ -18,7 +18,7 @@ import type { SnapshotsModule } from './snapshots.ts';
 import type { WebhooksModule } from './webhooks.ts';
 import { logger, withLogContext } from '../src/logging.ts';
 
-type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & { counts: number[] };
+type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & { counts: number[]; preparedAt?: Date };
 
 /**
  * The gate connections and what limits them: the current or last connection of each gate, one connection at a time
@@ -428,8 +428,9 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @returns Promise resolving to `PreparedSend`.
    */
   async function prepareGateSend(gate: Gate): Promise<PreparedSend> {
+    const preparedAt = new Date();
     await refuseDuplicates(gate.phoneNumber);
-    return { ...await dk.prepareSend(store, gate.phoneNumber), counts: await residentCounts(gate.phoneNumber) };
+    return { ...await dk.prepareSend(store, gate.phoneNumber), counts: await residentCounts(gate.phoneNumber), preparedAt };
   }
   /**
    * Sends the working copy, then pulls residents again to check the gate now holds what was sent.
@@ -444,6 +445,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @returns Promise resolving to `JobState`.
    */
   function startSend(gate: Gate, prepared: PreparedSend, info: JobInfo = {}): Promise<JobState> {
+    const cutoff = prepared.preparedAt ?? new Date();
     return startJob(gate, 'send', () => sessionRequest(gate, 'send', { residentCounts: prepared.counts }), async (log, request) => {
       const pullRequest = await sessionRequest(gate, 'residents');
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
@@ -460,7 +462,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const later = await serial(gate.phoneNumber, () => dk.acceptSentPull(store, gate.phoneNumber, files, prepared.files));
       const board = boardOf(files);
       if (board) await dk.archivePull(store, gate.phoneNumber, board, { actor: gate.actor }).catch(logged('gate', 'Pull archive failed'));
-      await dk.markRerollsSynced(store, gate.phoneNumber).catch(logged('gate', 'Could not mark rerolls synced'));
+      await dk.markRerollsSynced(store, gate.phoneNumber, cutoff).catch(logged('gate', 'Could not mark rerolls synced'));
       // Notify any portal-enabled resident whose entryCode changed in this send (Push hides the digits).
       if (beforeCache) {
         try {

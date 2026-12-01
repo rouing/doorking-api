@@ -46,6 +46,15 @@ export function docsRoutes(modules: Modules): Route[] {
   tryItOutEnabled: false, displayRequestDuration: true, defaultModelsExpandDepth: 0 });`;
   const noCacheFile = (reply: FastifyReply, file: string, dir: string, type: string) =>
     reply.header('Cache-Control', 'no-cache').type(type).sendFile(file, dir, { cacheControl: false });
+  const renderedDocs = new Map<string, { mtimeMs: number; html: string }>();
+  function cachedHelpPage(file: string, title?: string): string {
+    const mtimeMs = fs.statSync(file).mtimeMs;
+    const hit = renderedDocs.get(file);
+    if (hit && hit.mtimeMs === mtimeMs) return hit.html;
+    const html = helpPage(fs.readFileSync(file, 'utf8'), title);
+    renderedDocs.set(file, { mtimeMs, html });
+    return html;
+  }
   return [
     // Health & API version metadata (public, no gate data).
     route('GET', '/api/health', 'public', async () => {
@@ -86,9 +95,9 @@ export function docsRoutes(modules: Modules): Route[] {
       return noCacheFile(reply, path.basename(apkPath), path.dirname(apkPath), 'application/vnd.android.package-archive');
     })),
 
-    // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, read on each request so edits show at once. Public: no gate data.
-    route('GET', '/help', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(helpPage(fs.readFileSync(MANUAL, 'utf8')))),
-    route('GET', '/privacy', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(helpPage(fs.readFileSync(PRIVACY, 'utf8'), 'Privacy Policy · DoorKing Gate Manager'))),
+    // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, cached by mtime so edits show at once. Public: no gate data.
+    route('GET', '/help', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(cachedHelpPage(MANUAL))),
+    route('GET', '/privacy', 'public', ({ reply }) => reply.type('text/html; charset=utf-8').send(cachedHelpPage(PRIVACY, 'Privacy Policy · DoorKing Gate Manager'))),
 
     // The API-key routes as OpenAPI (public: it holds no data) and the browsable docs page.
     route('GET', '/api/openapi.json', 'public', ({ reply }) => noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8')),

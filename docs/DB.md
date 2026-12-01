@@ -299,7 +299,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 | `year` | INTEGER | year worked out when the record was first saved (the gate stores no year) |
 | `added_at` | TIMESTAMPTZ | when the pull that added it ran |
 
-Primary key (`phone`, `seq`). Each transactions pull adds only the records after the part already saved, in one
+Primary key (`phone`, `seq`); index `tx_history_phone_year` on (`phone`, `year`, `raw text_pattern_ops`). Each transactions pull adds only the records after the part already saved, in one
 transaction that holds a per-gate lock (`pg_advisory_xact_lock`), so two merges for a gate can't interleave. The
 pulled `rcv_out.bin` itself isn't kept.
 
@@ -449,7 +449,7 @@ All 37 tables and 36 foreign keys are declared directly in the `CREATE TABLE` de
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
 (partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`
-(partial index where non-null), `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
+(partial index where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables made match the file's `CREATE TABLE`s.
 

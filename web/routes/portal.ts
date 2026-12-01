@@ -26,7 +26,7 @@ export function portalRoutes(modules: Modules): Route[] {
   const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
-  const { accountOf, busy, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
+  const { accountBusy, accountOf, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
 
   // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
@@ -129,10 +129,10 @@ export function portalRoutes(modules: Modules): Route[] {
   ): Promise<{ syncing: boolean; nextSend: string | null }> {
     const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
     let syncing = false;
-    if (autoSend && !busy(gate)) {
+    if (autoSend && !accountBusy(gate)) {
       try {
         const prepared = await prepareGateSend(gate);
-        if (!busy(gate)) {
+        if (!accountBusy(gate)) {
           void startSend(gate, prepared, {});
           syncing = true;
         }
@@ -352,7 +352,7 @@ export function portalRoutes(modules: Modules): Route[] {
     })),
 
     // "Reroll my gate code": serialized inside `withHistory` so concurrent double-taps cannot bypass the daily cap
-    // or collide on generated codes, and re-checks `busy(gate)` immediately before `startSend`.
+    // or collide on generated codes, and re-checks `accountBusy(gate)` immediately before `startSend`.
     webOnly(route('POST', `${P}/reroll-code`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];

@@ -46,6 +46,13 @@ export function relaysRoutes(modules: Modules): Route[] {
         desired[key] = body[key];
       }
       if (!Object.keys(desired).length) return [400, { error: 'No relay states given' }];
+      if (session.mcpGrant) {
+        const granted = new Set(session.mcpGrant.relays[gate.phoneNumber] || []);
+        const unauthorized = Object.keys(desired).map(Number).filter((r) => !granted.has(r));
+        if (unauthorized.length) {
+          return [403, { error: `This AI client was not authorized to control relay ${unauthorized.join(', ')}.` }];
+        }
+      }
       const releaseAt = dk.parseHoldDuration({ holdMinutes: body.holdMinutes, releaseAt: body.releaseAt });
       const labels: Record<string, string | undefined> = prefs.relayLabels || {};
       const untilText = releaseAt ? ` (auto-release ${releaseAt.toLocaleTimeString('en-US')})` : '';

@@ -5892,7 +5892,8 @@
         "tags": [
           "Gate Admin"
         ],
-        "summary": "Change a user role on this gate",
+        "summary": "Update a gate user's role, email, or phone",
+        "description": "Updates a user's gate role (`admin`, `editor`, or `readonly`), email address, and/or phone number. At least one field must be provided. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -5912,10 +5913,12 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "minProperties": 1,
                 "properties": {
                   "role": {
                     "type": "string",
@@ -5924,6 +5927,12 @@
                       "editor",
                       "readonly"
                     ]
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string"
                   }
                 }
               }
@@ -5937,16 +5946,35 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": [
+                    "users"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "warning": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -5955,6 +5983,7 @@
           "Gate Admin"
         ],
         "summary": "Remove a user from this gate",
+        "description": "Revokes a user's access to this gate. Removing a resident also deactivates their portal access (`resident_portal.enabled = false`) and deletes the portal user account if no other gate access remains, without deleting the resident directory entry. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -5980,7 +6009,23 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": [
+                    "users"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "portalDeactivated": {
+                      "type": "boolean"
+                    },
+                    "userDeleted": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -5990,6 +6035,167 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/users/{username}/force-password-reset": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Force a password reset for a gate user",
+        "description": "Forces a password reset for a user on this gate, revoking their active sessions and either setting a temporary password (`mustChangePassword = true`) or sending a password reset email. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/username"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "users",
+                    "resetEmailSent",
+                    "sessionsRevoked"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "resetEmailSent": {
+                      "type": "boolean"
+                    },
+                    "sessionsRevoked": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "warning": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/users/{username}/mfa": {
+      "delete": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Reset all passkeys and biometric keys for a gate user",
+        "description": "Removes all registered passkeys and hardware biometric keys for a user on this gate. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/username"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "users",
+                    "passkeysRemoved",
+                    "biometricKeysRemoved"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "passkeysRemoved": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "biometricKeysRemoved": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -8617,6 +8823,7 @@
           "role": {
             "enum": [
               "admin",
+              "editor",
               "readonly"
             ]
           },
@@ -8637,6 +8844,23 @@
                 "type": "null"
               }
             ]
+          },
+          "passkeyCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of registered passkeys for this user."
+          },
+          "biometricKeyCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of registered hardware biometric keys for this user."
+          },
+          "portalUnits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Enabled resident portal directory codes linked to this user on this gate."
           }
         }
       },

@@ -17,9 +17,9 @@ import { logger } from '../../src/logging.ts';
  */
 export function gatesRoutes(modules: Modules): Route[] {
   const { APP, asGate, client, gateEvents, gateFor, gateInfo, mailer, NO_EMAIL, objectField, store } = modules.context;
-  const { openSseStream } = modules.auth;
-  const { accessEmail, gateName, sendInvite, sendVerification } = modules.mail;
-  const { gateConfigFrom } = modules.editing;
+  const { openSseStream, overLimit, clearFailures } = modules.auth;
+  const { accessEmail, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
+  const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
   const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
   /**
@@ -35,6 +35,50 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [502, { error: `DKS Cloud: ${(err as Error).message}` }];
     }
     return reply === 'OK' ? null : [400, { error: `DKS Cloud refused that DKS user and password: ${reply || 'no reply'}` }];
+  }
+
+  // Best-effort sync of a user's updated E.164 phone into their enabled resident portal unit(s) on this gate.
+  async function syncPortalUnitPhonesForUser(
+    session: Parameters<typeof withHistory>[0],
+    gate: Gate,
+    targetUsername: string,
+    e164Phone: string,
+  ): Promise<string> {
+    const nanp = dk.parseNanpPhone(e164Phone);
+    if (!nanp) return '';
+    const ownedCodes = await dk.ownedPortalUnits(store, gate.phoneNumber, targetUsername);
+    if (!ownedCodes.length) return '';
+    const warnings: string[] = [];
+    try {
+      const working = await dk.loadWorkingState(store, gate.phoneNumber);
+      const residents = working?.state.residents || [];
+      const opts = await editOpts(gate);
+      for (const codeKey of ownedCodes) {
+        const unit = residents.find((resident) => dk.noteKey(resident.directoryCode) === codeKey);
+        if (!unit) continue;
+        const areaCode = unit.areaCode || '';
+        const currentDigits = `${areaCode}${unit.phone || ''}`.replace(/\D/g, '');
+        const keepLeadingOne = /^1\d{3}$/.test(areaCode) && areaCode.slice(1) === nanp.areaCode;
+        const nextFields = keepLeadingOne ? { areaCode, phone: nanp.phone } : nanp;
+        const targetDigits = `${nextFields.areaCode}${nextFields.phone}`;
+        if (currentDigits === targetDigits) continue;
+        const editReply = await withHistory(
+          session,
+          gate,
+          { summary: `Updated call-box phone for ${targetUsername} (unit ${unit.directoryCode})` },
+          (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, nextFields, opts, ctx),
+        );
+        if (editReply[0] >= 300) {
+          const msg = String((editReply[1] as { error?: unknown })?.error || 'Could not update gate directory');
+          warnings.push(`Unit ${unit.directoryCode}: ${msg}`);
+        }
+      }
+    } catch (err) {
+      const msg = (err as Error).message || 'Could not update gate directory';
+      logger('gates').warn`Gate ${gate.phoneNumber}: phone sync for ${targetUsername} failed: ${msg}`;
+      warnings.push(msg);
+    }
+    return warnings.length ? `Saved, but call-box phone could not be synced to linked unit(s) (${warnings.join('; ')}).` : '';
   }
 
   return [
@@ -56,6 +100,12 @@ export function gatesRoutes(modules: Modules): Route[] {
     // and a residents pull runs; on success it is confirmed (verified = true) with the user as admin, and on failure the
     // pending row (and staged child rows) is deleted. Progress: GET /api/gate-add.
     route('POST', '/api/gates', 'user', async ({ session, body }) => {
+      if (await dk.isResidentOnlyUser(store, session.user)) {
+        return [403, { error: 'Staff access is required to add a gate.' }];
+      }
+      if (await overLimit(`add-gate:${session.user}`, 5)) {
+        return [429, { error: 'Too many gate-add attempts. Try again in a few minutes.' }];
+      }
       const phoneNumber = dk.checkPhone(body.phoneNumber);
       const masterCode = dk.checkMasterCode(body.masterCode);
       const dksUser = String(body.dksUser || '').trim();
@@ -199,21 +249,122 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
     })),
     webOnly(route('PUT', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params, body }) => {
-      const role = dk.checkRole(body.role);
-      await dk.setRole(store, gate.phoneNumber, params.username, role);
-      const name = await gateName(gate.phoneNumber);
-      if (dk.userKey(params.username) !== session.user) await accessEmail(dk.userKey(params.username), (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(role)));
-      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Changed ${dk.userKey(params.username)} to ${roleText(role)}` });
-      return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
+      const target = dk.userKey(params.username);
+      if (!await dk.accessOf(store, gate.phoneNumber, target)) {
+        return [404, { error: `"${target}" has no access to this gate` }];
+      }
+      const hasRole = body.role !== undefined;
+      const hasEmail = body.email !== undefined;
+      const hasPhone = body.phone !== undefined;
+      if (!hasRole && !hasEmail && !hasPhone) {
+        return [400, { error: 'Provide at least one field to update (role, email, or phone).' }];
+      }
+      const nextRole = hasRole ? dk.checkRole(body.role) : null;
+      const nextEmail = hasEmail ? dk.checkEmail(body.email) : '';
+      const nextPhone = hasPhone ? dk.checkUserPhone(body.phone) : '';
+      if (hasEmail && !nextEmail) {
+        const portalUnits = await dk.ownedPortalUnits(store, gate.phoneNumber, target);
+        if (portalUnits.length > 0) {
+          return [400, { error: 'Cannot clear email while resident portal access is enabled for this user.' }];
+        }
+      }
+      await dk.transaction(store, async (tx) => {
+        if (nextRole) await dk.setRole(tx, gate.phoneNumber, target, nextRole);
+        if (hasEmail || hasPhone) {
+          await dk.adminUpdateUserContact(tx, {
+            username: target,
+            ...(hasEmail && { email: body.email }),
+            ...(hasPhone && { phone: body.phone }),
+          });
+        }
+        if (hasEmail) {
+          await dk.run(tx, 'UPDATE resident_portal SET email = $3 WHERE phone = $1 AND username = $2', [gate.phoneNumber, target, nextEmail]);
+        }
+      });
+      const changes: string[] = [];
+      if (nextRole) {
+        const name = await gateName(gate.phoneNumber);
+        if (target !== session.user) {
+          await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)));
+        }
+        changes.push(`role to ${roleText(nextRole)}`);
+      }
+      if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
+      if (hasPhone) changes.push(nextPhone ? 'phone' : 'cleared phone');
+      const warning = hasPhone && nextPhone
+        ? await syncPortalUnitPhonesForUser(session, gate, target, nextPhone)
+        : '';
+      const summary = nextRole && !hasEmail && !hasPhone
+        ? `Changed ${target} to ${roleText(nextRole)}`
+        : `Updated ${target} (${changes.join(', ')})`;
+      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary });
+      logger('gates').info`${session.user} updated user ${target} on gate ${gate.phoneNumber} (${changes.join(', ')})`;
+      return [200, { users: await dk.gateUsers(store, gate.phoneNumber), ...(warning ? { warning } : {}) }];
+    })),
+    webOnly(route('POST', `${G}/users/:username/force-password-reset`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const target = dk.userKey(params.username);
+      const targetUser = await dk.getUser(store, target);
+      if (!targetUser || !await dk.accessOf(store, gate.phoneNumber, target)) {
+        return [404, { error: `"${target}" has no access to this gate` }];
+      }
+      const hasTemp = body.password !== undefined && body.password !== null && body.password !== '';
+      if (hasTemp && typeof body.password !== 'string') {
+        return [400, { error: 'Password must be a string' }];
+      }
+      const tempPassword = hasTemp ? dk.checkPassword(body.password) : undefined;
+      const { sessionsRevoked } = await dk.forcePasswordReset(store, target, tempPassword);
+      await clearFailures(target);
+      gateEvents.closeForUser(target);
+      let resetEmailSent = false;
+      let warning = '';
+      if (!tempPassword && mailer && targetUser.email && !targetUser.invited) {
+        try {
+          const resetToken = await dk.createToken(store, 'reset', target);
+          await mailOrFail(targetUser.email, dk.messages.reset(APP, target, resetToken), 'reset');
+          resetEmailSent = true;
+        } catch (err) {
+          warning = `Password reset was enforced, but the reset email could not be sent (${(err as Error).message}).`;
+        }
+      }
+      const summary = tempPassword
+        ? `Set a temporary password for ${target} (must change on next sign-in)`
+        : `Forced password reset for ${target}${resetEmailSent ? ' (reset email sent)' : ''}`;
+      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary });
+      logger('gates').info`${session.user} forced password reset for ${target} on gate ${gate.phoneNumber} (tempPassword=${Boolean(tempPassword)}, sessionsRevoked=${sessionsRevoked}, resetEmailSent=${resetEmailSent})`;
+      return [200, { users: await dk.gateUsers(store, gate.phoneNumber), resetEmailSent, sessionsRevoked, ...(warning ? { warning } : {}) }];
+    })),
+    webOnly(route('DELETE', `${G}/users/:username/mfa`, 'gate-admin', async ({ session, gate, params }) => {
+      const target = dk.userKey(params.username);
+      const targetUser = await dk.getUser(store, target);
+      if (!targetUser || !await dk.accessOf(store, gate.phoneNumber, target)) {
+        return [404, { error: `"${target}" has no access to this gate` }];
+      }
+      const { passkeysRemoved, biometricKeysRemoved } = await dk.clearUserMfa(store, target);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'access',
+        summary: `Cleared passkeys (${passkeysRemoved}) and biometric keys (${biometricKeysRemoved}) for ${target}`,
+      });
+      logger('gates').info`${session.user} cleared MFA for ${target} on gate ${gate.phoneNumber} (passkeys=${passkeysRemoved}, biometricKeys=${biometricKeysRemoved})`;
+      if (mailer && targetUser.email) {
+        await securityAlert(target, `Your passkeys and biometric keys were cleared by gate admin ${session.user}`);
+      }
+      return [200, { users: await dk.gateUsers(store, gate.phoneNumber), passkeysRemoved, biometricKeysRemoved }];
     })),
     webOnly(route('DELETE', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params }) => {
-      await dk.revokeAccess(store, gate.phoneNumber, params.username);
-      gateEvents.closeForUser(params.username, gate.phoneNumber);
+      const target = dk.userKey(params.username);
+      const targetUser = await dk.getUser(store, target);
+      const { portalDeactivated, userDeleted } = await dk.revokeAccess(store, gate.phoneNumber, target);
+      gateEvents.closeForUser(target, userDeleted ? undefined : gate.phoneNumber);
       const name = await gateName(gate.phoneNumber);
-      if (dk.userKey(params.username) !== session.user) await accessEmail(dk.userKey(params.username), (user) => dk.messages.accessRemoved(user.username, session.user, name));
-      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Removed ${dk.userKey(params.username)} from the gate` });
-      logger('gates').info`${session.user} removed ${dk.userKey(params.username)} from gate ${gate.phoneNumber}`;
-      return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
+      if (targetUser && target !== session.user && targetUser.email && targetUser.notifyAccess) {
+        await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name), 'access');
+      }
+      const suffix = userDeleted ? ' (portal deactivated and portal user removed)'
+        : portalDeactivated ? ' (portal deactivated)' : '';
+      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Removed ${target} from the gate${suffix}` });
+      logger('gates').info`${session.user} removed ${target} from gate ${gate.phoneNumber} (portalDeactivated=${portalDeactivated}, userDeleted=${userDeleted})`;
+      return [200, { users: await dk.gateUsers(store, gate.phoneNumber), portalDeactivated, userDeleted }];
     })),
 
     // API keys of this gate (admins, web only): GET the list (never the keys); POST { name, role, expiresDays (0 never,
@@ -228,6 +379,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('DELETE', `${G}/api-keys/:id`, 'gate-admin', async ({ session, gate, params }) => {
       const name = await dk.revokeApiKey(store, gate.phoneNumber, params.id);
+      gateEvents.closeForUser(`api-id:${params.id}`, gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'apikey', summary: `Revoked API key "${name}"` });
       logger('api').info`Gate ${gate.phoneNumber}: API key ${params.id} "${name}" revoked by ${session.user}`;
       return [200, { apiKeys: await dk.listApiKeys(store, gate.phoneNumber) }];

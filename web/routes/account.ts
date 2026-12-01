@@ -79,7 +79,7 @@ export function accountRoutes(modules: Modules): Route[] {
     if (!owned.length) return [];
     const byGate = new Map<string, string[]>();
     for (const row of owned) byGate.set(row.phone, [...(byGate.get(row.phone) || []), row.code]);
-    const out: Array<{ gatePhone: string; directoryCode: string; phone: string }> = [];
+    const out: Array<{ gatePhone: string; directoryCode: string; phone: string; areaCode: string }> = [];
     for (const [gatePhone, codes] of byGate) {
       const rec = await dk.getGate(store, gatePhone);
       if (!rec) continue;
@@ -90,8 +90,9 @@ export function accountRoutes(modules: Modules): Route[] {
       for (const codeKey of codes) {
         const unit = residents.find((r) => dk.noteKey(r.directoryCode) === codeKey);
         if (!unit) continue;
-        const digits = `${unit.areaCode || ''}${unit.phone || ''}`.replace(/\D/g, '');
-        out.push({ gatePhone, directoryCode: unit.directoryCode, phone: digits });
+        const areaCode = unit.areaCode || '';
+        const digits = `${areaCode}${unit.phone || ''}`.replace(/\D/g, '');
+        out.push({ gatePhone, directoryCode: unit.directoryCode, phone: digits, areaCode });
       }
     }
     return out;
@@ -101,40 +102,56 @@ export function accountRoutes(modules: Modules): Route[] {
   async function syncLinkedUnitPhones(
     session: Parameters<typeof withHistory>[0],
     e164Phone: string,
-  ): Promise<{ updatedUnits: string[]; nextScheduledSend: string | null } | undefined> {
+  ): Promise<{ sync?: { updatedUnits: string[]; nextScheduledSend: string | null }; warnings: string[] }> {
     const nanp = dk.parseNanpPhone(e164Phone);
     const linked = nanp ? await linkedResidentUnits(session.user) : [];
-    if (!nanp || !linked.length) return undefined;
+    if (!nanp || !linked.length) return { warnings: [] };
     const updatedUnits: string[] = [];
     const nextSends: string[] = [];
+    const warnings: string[] = [];
     const byGate = new Map<string, typeof linked>();
     for (const item of linked) byGate.set(item.gatePhone, [...(byGate.get(item.gatePhone) || []), item]);
-    const targetDigits = `${nanp.areaCode}${nanp.phone}`;
     for (const [gatePhone, units] of byGate) {
-      const rec = await dk.getGate(store, gatePhone);
-      if (!rec) continue;
-      const gate = asGate(rec, 'resident', session.user);
-      const opts = await editOpts(gate);
-      for (const unit of units) {
-        if (unit.phone === targetDigits) continue;
-        const editReply = await withHistory(
-          session,
-          gate,
-          { summary: `Resident ${session.user} (unit ${unit.directoryCode}) updated call-box phone number` },
-          (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, nanp, opts, ctx),
-        );
-        if (editReply[0] >= 300) continue;
-        updatedUnits.push(unit.directoryCode);
-        const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
-        if (nextSend) nextSends.push(nextSend);
-        await gateAlert(
-          gate.phoneNumber,
-          `Resident updated call-box phone (Unit ${unit.directoryCode})`,
-          `${session.user} (directory code ${unit.directoryCode}) updated their call-box phone number to ${dk.fmtPhone(targetDigits)} in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`,
-        ).catch(logged('gate', `Gate ${gate.phoneNumber}: phone-update admin alert failed`));
+      try {
+        const rec = await dk.getGate(store, gatePhone);
+        if (!rec) continue;
+        const gate = asGate(rec, 'resident', session.user);
+        const opts = await editOpts(gate);
+        for (const unit of units) {
+          const keepLeadingOne = /^1\d{3}$/.test(unit.areaCode) && unit.areaCode.slice(1) === nanp.areaCode;
+          const nextFields = keepLeadingOne ? { areaCode: unit.areaCode, phone: nanp.phone } : nanp;
+          const targetDigits = `${nextFields.areaCode}${nextFields.phone}`;
+          if (unit.phone === targetDigits) continue;
+          const editReply = await withHistory(
+            session,
+            gate,
+            { summary: `Resident ${session.user} (unit ${unit.directoryCode}) updated call-box phone number` },
+            (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, nextFields, opts, ctx),
+          );
+          if (editReply[0] >= 300) {
+            const msg = String((editReply[1] as { error?: unknown })?.error || 'Could not update gate directory');
+            warnings.push(`Unit ${unit.directoryCode}: ${msg}`);
+            continue;
+          }
+          updatedUnits.push(unit.directoryCode);
+          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+          if (nextSend) nextSends.push(nextSend);
+          await gateAlert(
+            gate.phoneNumber,
+            `Resident updated call-box phone (Unit ${unit.directoryCode})`,
+            `${session.user} (directory code ${unit.directoryCode}) updated their call-box phone number to ${dk.fmtPhone(targetDigits)} in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`,
+          ).catch(logged('gate', `Gate ${gate.phoneNumber}: phone-update admin alert failed`));
+        }
+      } catch (err) {
+        const msg = (err as Error).message || 'Could not update gate directory';
+        logger('gate').warn`Gate ${gatePhone}: resident phone sync for ${session.user} failed: ${msg}`;
+        warnings.push(`Gate ${gatePhone}: ${msg}`);
       }
     }
-    return updatedUnits.length ? { updatedUnits, nextScheduledSend: nextSends.sort()[0] || null } : undefined;
+    return {
+      sync: updatedUnits.length ? { updatedUnits, nextScheduledSend: nextSends.sort()[0] || null } : undefined,
+      warnings,
+    };
   }
 
   /** Resolves all buzz-openable relays per gate accessible to `username`, with each relay's current hidden state. */
@@ -176,7 +193,8 @@ export function accountRoutes(modules: Modules): Route[] {
         ? linkedUnits.map((u) => u.phone).find(Boolean) || ''
         : '';
       const displayPhone = base.phone || (fallbackPhone.length === 10 ? `+1${fallbackPhone}` : fallbackPhone);
-      return [200, { ...base, phone: displayPhone, portalRelays, ...(linkedUnits.length && { linkedUnits }) }];
+      const publicLinkedUnits = linkedUnits.map(({ gatePhone, directoryCode, phone }) => ({ gatePhone, directoryCode, phone }));
+      return [200, { ...base, phone: displayPhone, portalRelays, ...(publicLinkedUnits.length && { linkedUnits: publicLinkedUnits }) }];
     }),
     // { email?, phone?, dark?, notifyAccess?, notifyAlerts?, hiddenRelays? }. A new email waits for its confirmation link (sent to it); the
     // old confirmed address is told about the change. For residents with portal units, updating phone also updates their
@@ -196,17 +214,24 @@ export function accountRoutes(modules: Modules): Route[] {
         notifyAlerts: body.notifyAlerts,
         hiddenRelays: body.hiddenRelays,
       });
-      let warning = '';
+      const warnings: string[] = [];
       if (user.pendingEmail && user.pendingEmail !== was.pendingEmail) {
         // The new address is saved (waiting) either way; a failed confirmation email is reported, not refused.
-        try { await sendVerification(user.username); } catch { warning = 'Saved, but the confirmation email couldn\'t be sent. Use Send the link again.'; }
+        let emailWarning = '';
+        try { await sendVerification(user.username); } catch { emailWarning = 'Saved, but the confirmation email couldn\'t be sent. Use Send the link again.'; }
+        if (emailWarning) warnings.push(emailWarning);
         if (user.email) await mailTo(user.email, dk.messages.emailChanged(user.username, user.pendingEmail), 'security');
-        logger('session')[!mailer || warning ? 'warn' : 'info']`${user.username} asked to change their email (confirmation ${!mailer ? 'not sent: email is off' : warning ? 'not queued' : 'sent'})`;
+        logger('session')[!mailer || emailWarning ? 'warn' : 'info']`${user.username} asked to change their email (confirmation ${!mailer ? 'not sent: email is off' : emailWarning ? 'not queued' : 'sent'})`;
       }
 
-      const gatePhoneSync = body.phone !== undefined && user.phone
+      const phoneSyncResult = body.phone !== undefined && user.phone
         ? await syncLinkedUnitPhones(session, user.phone)
-        : undefined;
+        : { sync: undefined, warnings: [] };
+      const gatePhoneSync = phoneSyncResult.sync;
+      if (phoneSyncResult.warnings.length) {
+        warnings.push(`Saved, but your call-box phone could not be synced to all gates (${phoneSyncResult.warnings.join('; ')}).`);
+      }
+      const warning = warnings.join(' ');
 
       return [200, { ...meReply(user), ...(warning && { warning }), ...(gatePhoneSync && { gatePhoneSync }) }];
     }),
@@ -404,7 +429,12 @@ export function accountRoutes(modules: Modules): Route[] {
       await dk.deletePushSubscription(store, session.user, params.id);
       return [200, { subscriptions: await dk.listPushSubscriptions(store, session.user) }];
     }),
-    route('POST', '/api/me/push/test', 'user', async ({ session }) => [200, await modules.push.sendTestPush(session.user)]),
+    route('POST', '/api/me/push/test', 'user', async ({ session }) => {
+      if (await overLimit(`push-test:${session.user}`, 5)) {
+        return [429, { error: 'Too many test notifications sent. Try again in a few minutes.' }];
+      }
+      return [200, await modules.push.sendTestPush(session.user)];
+    }),
 
     // Android Firebase Cloud Messaging (FCM) device tokens for the signed-in user.
     route('GET', '/api/me/fcm', 'user', async ({ session }) => [200, await fcmReply(session.user)]),
@@ -420,7 +450,12 @@ export function accountRoutes(modules: Modules): Route[] {
       await dk.deleteFcmToken(store, session.user, params.id);
       return [200, await fcmReply(session.user)];
     }),
-    route('POST', '/api/me/fcm/test', 'user', async ({ session }) => [200, await modules.push.sendTestFcm(session.user)]),
+    route('POST', '/api/me/fcm/test', 'user', async ({ session }) => {
+      if (await overLimit(`push-test:${session.user}`, 5)) {
+        return [429, { error: 'Too many test notifications sent. Try again in a few minutes.' }];
+      }
+      return [200, await modules.push.sendTestFcm(session.user)];
+    }),
 
     // Device-bound Android Keystore ECDSA P-256 public keys for hardware-backed biometric step-up.
     route('GET', '/api/me/biometric-keys', 'user', async ({ session }) => [200, {

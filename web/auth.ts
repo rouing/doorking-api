@@ -418,7 +418,7 @@ export function createAuth(deps: ContextModule) {
     };
     unsubscribe = gateEvents.subscribe(opts.gate.phoneNumber, (ev) => opts.onEvent(ev, writeEvent), {
       account: opts.account,
-      user: opts.session.user,
+      user: opts.session.apiKey ? `api-id:${opts.session.apiKey.id}` : opts.session.user,
       close: cleanup,
     });
     opts.req.raw.on('close', cleanup);

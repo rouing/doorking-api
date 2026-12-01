@@ -523,12 +523,23 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
       ...(Object.keys(patches).length ? filesWithPatchesUndone(workingCopyOf(before), patches) : {}),
     };
     const prefs = entry.prefs ? await prefsUndo(gate, entry.prefs as PrefsChange) : null;
-    if (Object.keys(restored).length) await dk.writeCacheFiles(store, gate.phoneNumber, restored);
-    if (prefs) {
-      await dk.setPrefs(store, gate.phoneNumber, Object.fromEntries(Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined])));
+    if (gate.role !== 'admin' && prefs) {
+      const touchesAdminOnly = (['requireStrongAdmin', 'residentPortal'] as const).some(
+        (key) => !same(prefs.before[key], prefs.after[key]),
+      );
+      if (touchesAdminOnly) {
+        throw dk.httpError('Admin access is required to revert security or portal preferences.', 403);
+      }
     }
-    const event = await logChange(session, gate, { action: 'revert', revertOf: id, summary: `Reverted: ${entry.summary}` }, before, prefs);
-    return [200, { id: event && event.id, cache: await dk.cacheStatus(store, gate.phoneNumber) }];
+    const { event, cache } = await dk.transaction(store, async (tx) => {
+      if (Object.keys(restored).length) await dk.writeCacheFiles(tx, gate.phoneNumber, restored);
+      if (prefs) {
+        await dk.setPrefs(tx, gate.phoneNumber, Object.fromEntries(Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined])));
+      }
+      const ev = await logChange(session, gate, { action: 'revert', revertOf: id, summary: `Reverted: ${entry.summary}` }, before, prefs, undefined, tx);
+      return { event: ev, cache: await dk.cacheStatus(tx, gate.phoneNumber) };
+    });
+    return [200, { id: event && event.id, cache }];
   }
   /**
    * Saves (or, blank, clears) the local note of a directory code and records the change in history.

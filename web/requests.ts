@@ -17,7 +17,7 @@ import type { Modules } from './modules.ts';
 import { logger, withLogContext } from '../src/logging.ts';
 
 const P = '/api/portal/gates/:phone';
-const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'GET /api/gates']);
+const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'DELETE /api/session', 'GET /api/gates']);
 const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
   'doorking:read': new Set([
     `GET ${G}`,
@@ -82,8 +82,9 @@ const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps
  * API keys are excluded because they are already scoped to one gate and role.
  */
 const STEP_UP = [
-  `POST ${G}/send`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
+  `POST ${G}/send`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `DELETE ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
   `PUT ${G}/login`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
+  `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
   `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
@@ -382,11 +383,11 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
           if (gate && route.scope === 'gate-editor' && gate.role === 'readonly') return sendReply(reply, [403, { error: 'Editor or admin access is required for this change.' }], req, pathname);
           const gateRequiresStrong = req.method !== 'GET' && gate && gate.role === 'admin'
             && (route.scope === 'gate-admin' || route.scope === 'gate-editor')
-            && !session!.apiKey && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
+            && !session!.apiKey && !session!.mcpGrant && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
           if (gateRequiresStrong && !strongUntil(session!)) {
             return sendReply(reply, await stepUpRefusal(session!, '', { requireStrong: true }), req, pathname);
           }
-          if (route.stepUp && !session!.apiKey && !stepUpUntil(session!)) {
+          if (route.stepUp && !session!.apiKey && !session!.mcpGrant && !stepUpUntil(session!)) {
             return sendReply(reply, await stepUpRefusal(session!), req, pathname);
           }
           const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;

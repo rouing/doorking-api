@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS tx_history (
   phone TEXT NOT NULL CONSTRAINT tx_history_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   seq INTEGER NOT NULL, raw TEXT NOT NULL,
   year INTEGER NOT NULL, added_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, seq));
+CREATE INDEX IF NOT EXISTS tx_history_phone_year ON tx_history (phone, year, raw text_pattern_ops);
 CREATE TABLE IF NOT EXISTS tx_pulls (
   phone TEXT PRIMARY KEY CONSTRAINT tx_pulls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   pulled_at TIMESTAMPTZ NOT NULL);

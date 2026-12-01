@@ -2092,7 +2092,7 @@ const freePort = () => new Promise((resolve) => {
 // Runs fn({ app, store, call, media, dks }) with a started Application. dks.hold(ms): DKS Cloud requests (a local fake)
 // answer 500 after ms (CheckLogin answers OK at once). call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
-function withServer(fn, configExtra = {}) {
+function withServer(fn, configExtra = {}, { mailer = null } = {}) {
   return withDir(async (dir) => {
     const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null };
     const fake = http.createServer((req, res) => {
@@ -2112,6 +2112,18 @@ function withServer(fn, configExtra = {}) {
       if (dks.residentFiles) {
         if (/\/StartSessionSeries30"$/.test(action)) {
           setTimeout(() => res.end('<StartSessionSeries30Result>sess-1</StartSessionSeries30Result>'), dks.holdMs);
+          return;
+        }
+        if (/\/SendResidentData"$/.test(action)) {
+          let body = '';
+          req.on('data', (chunk) => { body += chunk; });
+          req.on('end', () => {
+            for (const f of ['names', 'phone', 'cards']) {
+              const m = new RegExp(`<${f}_bin>([^<]+)</${f}_bin>`).exec(body);
+              if (m) dks.residentFiles[`${f}.bin`] = dk.decodeFileText(m[1]);
+            }
+            res.end('<SendResidentDataResult>OK</SendResidentDataResult>');
+          });
           return;
         }
         if (/\/ReceiveResidentData"$/.test(action)) return res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>');
@@ -2138,7 +2150,7 @@ function withServer(fn, configExtra = {}) {
       dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
-    const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer: null, storeOptions });
+    const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, storeOptions });
     const logLines = console.log;
     console.log = () => {}; // the start-up lines
     try { await app.start(); } finally { console.log = logLines; }
@@ -3560,15 +3572,61 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual((await call('GET', '/api/me', { key: readTok })).status, 403, 'mcpGrant blocked from /api/me');
   assert.strictEqual((await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { key: readTok })).status, 403, 'mcpGrant blocked from /users');
 
-  // Minting with doorking:physical allows PUT /relays, while still blocking /api/me/*.
-  const mintedPhys = await call('POST', '/api/session/mint-bearer', {
+  // Minting doorking:physical or doorking:stage requires step-up (403); doorking:read does not.
+  const unsteppedPhys = await call('POST', '/api/session/mint-bearer', {
     cookie: adminCookie,
-    body: { clientName: 'OpsBot', scopes: ['doorking:read', 'doorking:physical'] },
+    body: { clientName: 'BlockedBot', scopes: ['doorking:read', 'doorking:physical'] },
+  });
+  assert.strictEqual(unsteppedPhys.status, 403);
+  assert.strictEqual(unsteppedPhys.body.stepUp, true);
+
+  const unsteppedStage = await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'BlockedStageBot', scopes: ['doorking:read', 'doorking:stage'] },
+  });
+  assert.strictEqual(unsteppedStage.status, 403);
+  assert.strictEqual(unsteppedStage.body.stepUp, true);
+
+  // Step up a separate password session (keeping adminCookie un-stepped-up for passkey checks below).
+  const steppedCookie = await signIn(call, 'admin', PW);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie: steppedCookie, body: { ['pass' + 'word']: PW } })).status, 200);
+
+  // Minting doorking:physical with empty relays ({}) denies PUT /relays (403).
+  const mintedNoRelays = await call('POST', '/api/session/mint-bearer', {
+    cookie: steppedCookie,
+    body: { clientName: 'NoRelayBot', scopes: ['doorking:read', 'doorking:physical'], relays: {} },
+  });
+  assert.strictEqual(mintedNoRelays.status, 200);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: mintedNoRelays.body.token, body: { '0': false } })).status, 403, 'mcpGrant with empty relays denied PUT /relays');
+
+  // Minting with explicit per-relay grant allows only granted relays (200), denies ungranted relays (403),
+  // allows POST /send without extra route.stepUp (202), and still blocks /api/me/*.
+  const mintedPhys = await call('POST', '/api/session/mint-bearer', {
+    cookie: steppedCookie,
+    body: { clientName: 'OpsBot', scopes: ['doorking:read', 'doorking:stage', 'doorking:physical'], relays: { [GATE_A.phoneNumber]: [0] } },
   });
   assert.strictEqual(mintedPhys.status, 200);
   assert.ok(mintedPhys.body.mcpGrant.scopes.includes('doorking:physical'));
   assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: mintedPhys.body.token, body: { '0': false } })).status, 200);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: mintedPhys.body.token, body: { '1': false } })).status, 403, 'ungranted relay denied on PUT /relays');
   assert.strictEqual((await call('GET', '/api/me', { key: mintedPhys.body.token })).status, 403);
+
+  // Stage an edit and POST /send with the MCP token (exempt from route.stepUp once minted after step-up).
+  const synForSend = syntheticGate();
+  dks.setResidentFiles({ 'names.bin': synForSend.names, 'phone.bin': synForSend.phone, 'cards.bin': synForSend.cards });
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { key: mintedPhys.body.token, body: { name: 'MCP Edited' } })).status, 200);
+  const mcpSend = await call('POST', `/api/gates/${GATE_A.phoneNumber}/send`, { key: mintedPhys.body.token, body: { confirm: true } });
+  assert.strictEqual(mcpSend.status, 202, 'doorking:physical MCP token succeeds on POST /send');
+  for (let i = 0; i < 60; i++) {
+    const j = await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { key: mintedPhys.body.token });
+    if (j.body.state !== 'running') { assert.strictEqual(j.body.state, 'done'); break; }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  dks.setResidentFiles(null);
+
+  // DELETE /api/session is allowed for MCP bearer tokens (for OAuth /revoke) and revokes the token.
+  assert.strictEqual((await call('DELETE', '/api/session', { key: readTok })).status, 200, 'MCP bearer token can call DELETE /api/session');
+  assert.strictEqual((await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents`, { key: readTok })).status, 401, 'revoked MCP bearer token is rejected');
 
   // 2. Password step-up boundary: once a user has a passkey, password step-up is refused (403)
   //    and stepUpRefusal reports canUsePassword: false.
@@ -3597,6 +3655,34 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual(refusedStepUp.body.hasPasskey, true);
   assert.strictEqual(refusedStepUp.body.canUsePassword, false);
 
+  // Passkey user requesting doorking:physical or doorking:stage on mint-bearer requires passkey step-up; doorking:read stays seamless.
+  const pkPhysRefused = await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'PkBot', scopes: ['doorking:read', 'doorking:physical'] },
+  });
+  assert.strictEqual(pkPhysRefused.status, 403);
+  assert.strictEqual(pkPhysRefused.body.stepUp, true);
+  assert.strictEqual(pkPhysRefused.body.hasPasskey, true);
+  assert.strictEqual(pkPhysRefused.body.canUsePassword, false);
+
+  const pkStageRefused = await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'PkStageBot', scopes: ['doorking:stage'] },
+  });
+  assert.strictEqual(pkStageRefused.status, 403);
+  assert.strictEqual(pkStageRefused.body.stepUp, true);
+
+  assert.strictEqual((await call('POST', '/api/session/mint-bearer', {
+    cookie: adminCookie,
+    body: { clientName: 'PkReadBot', scopes: ['doorking:read'] },
+  })).status, 200);
+
+  // DELETE /schedules/:id requires step-up (403 without step-up, 200 with strong session).
+  const sch = await dk.saveSchedule(store, GATE_A.phoneNumber, 'admin', { days: [1], time: '04:00', actions: ['residents'], enabled: true });
+  const delSchRefused = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/schedules/${sch.id}`, { cookie: adminCookie });
+  assert.strictEqual(delSchRefused.status, 403);
+  assert.strictEqual(delSchRefused.body.stepUp, true);
+
   // 3. Biometric key delete requires strong step-up (403 { stepUp: true, canUsePassword: false })
   //    and succeeds after hardware biometric step-up.
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -3609,6 +3695,7 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
     body: { keyId: 'pixel-key-1', publicKeySpki: spki, label: 'Pixel' },
   });
   assert.strictEqual(regBio.status, 201);
+  assert.strictEqual((await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/schedules/${sch.id}`, { cookie: strongCookie })).status, 200);
 
   const delRefused = await call('DELETE', '/api/me/biometric-keys/pixel-key-1', { cookie: adminCookie });
   assert.strictEqual(delRefused.status, 403);
@@ -3859,3 +3946,327 @@ test('buildAccessAudit reports dormantCards and dormantCodes even when owner is 
     'dormantCodes includes 101 entryCode even though 101 used card 00504, and excludes active 5678',
   );
 }));
+
+test('audit fixes: editor blocked from reverting admin-only prefs, resident blocked from POST /api/gates, and in-flight Send preserves later reroll', withServer(async ({ store, call, dks }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'editor1', ['pass' + 'word']: PW, email: 'ed@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'resident1', ['pass' + 'word']: PW, email: 'res1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'resident1', 'res1@example.com');
+  await dk.registerGate(store, GATE_A, 'admin');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'editor1', 'editor', 'admin');
+  const syn = syntheticGate();
+  await pullInto(store, syn);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+
+  const adminCookie = await signIn(call, 'admin', PW);
+  const editorCookie = await signIn(call, 'editor1', PW);
+
+  // (a) Admin changes requireStrongAdmin and residentPortal -> editor cannot revert either (403).
+  const setStrong = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { requireStrongAdmin: true },
+  });
+  assert.strictEqual(setStrong.status, 200);
+  const hist1 = (await call('GET', `/api/gates/${GATE_A.phoneNumber}/history`, { cookie: adminCookie })).body.events;
+  const strongEventId = hist1[0].id;
+
+  const edRevertStrong = await call('POST', `/api/gates/${GATE_A.phoneNumber}/history/${strongEventId}/revert`, { cookie: editorCookie, body: {} });
+  assert.strictEqual(edRevertStrong.status, 403, 'editor cannot revert requireStrongAdmin');
+  assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).requireStrongAdmin, true);
+
+  // Admin can revert requireStrongAdmin (requires strong session while requireStrongAdmin is true).
+  const strongSid = await dk.createSession(store, 'admin', { strong: true });
+  const strongCookie = `sid=${strongSid}`;
+  const adminRevertStrong = await call('POST', `/api/gates/${GATE_A.phoneNumber}/history/${strongEventId}/revert`, { cookie: strongCookie, body: {} });
+  assert.strictEqual(adminRevertStrong.status, 200);
+  assert.ok(!(await dk.getPrefs(store, GATE_A.phoneNumber)).requireStrongAdmin);
+
+  const setPortal = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { residentPortal: { enabled: true, maxRerollsPerDay: 5, autoSendReroll: false } },
+  });
+  assert.strictEqual(setPortal.status, 200);
+  const hist2 = (await call('GET', `/api/gates/${GATE_A.phoneNumber}/history`, { cookie: adminCookie })).body.events;
+  const portalEventId = hist2[0].id;
+  const edRevertPortal = await call('POST', `/api/gates/${GATE_A.phoneNumber}/history/${portalEventId}/revert`, { cookie: editorCookie, body: {} });
+  assert.strictEqual(edRevertPortal.status, 403, 'editor cannot revert residentPortal');
+  assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal.enabled, true);
+
+  // (d) Resident-only user calling POST /api/gates is rejected with 403.
+  await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '101', email: 'res1@example.com', enabled: true, actor: 'admin' });
+  const resCookie = await signIn(call, 'resident1', PW);
+  const resAddGate = await call('POST', '/api/gates', {
+    cookie: resCookie,
+    body: { phoneNumber: '5550199', masterCode: '1234', dksUser: 'u', dksPassword: 'p' },
+  });
+  assert.strictEqual(resAddGate.status, 403, 'resident-only account cannot add a gate');
+
+  // (e) Resident rerolling code during an in-flight Send is NOT marked synced while earlier reroll IS marked synced.
+  const reroll1 = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/reroll-code`, { cookie: resCookie, body: {} });
+  assert.strictEqual(reroll1.status, 200);
+  assert.strictEqual(await dk.hasPendingReroll(store, GATE_A.phoneNumber, '101'), true);
+
+  dks.setResidentFiles({ 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
+  dks.hold(250);
+  const sendStart = await call('POST', `/api/gates/${GATE_A.phoneNumber}/send`, { cookie: strongCookie, body: { confirm: true } });
+  assert.strictEqual(sendStart.status, 202);
+
+  await new Promise((r) => setTimeout(r, 50));
+  const reroll2 = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/reroll-code`, { cookie: resCookie, body: {} });
+  assert.strictEqual(reroll2.status, 200);
+  assert.notStrictEqual(reroll2.body.entryCode, reroll1.body.entryCode);
+
+  for (let i = 0; i < 80; i++) {
+    const j = await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { cookie: strongCookie });
+    if (j.body.state !== 'running') { assert.strictEqual(j.body.state, 'done', JSON.stringify(j.body)); break; }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  const rerollRows = await dk.all<{ id: number; new_code: string; synced_at: string | null }>(
+    store,
+    'SELECT id, new_code, synced_at FROM resident_code_rerolls WHERE phone = $1 ORDER BY id ASC',
+    [GATE_A.phoneNumber],
+  );
+  assert.strictEqual(rerollRows.length, 2);
+  assert.ok(rerollRows[0].synced_at !== null, 'reroll before Send was marked synced');
+  assert.strictEqual(rerollRows[1].synced_at, null, 'reroll during in-flight Send stays unsynced');
+  assert.strictEqual(await dk.hasPendingReroll(store, GATE_A.phoneNumber, '101'), true);
+}));
+
+test('gate user administration: enriched GET /users, PUT contact/role, force-password-reset, DELETE mfa, and resident portal delete cleanup', withServer(async ({ app, store, call }) => {
+  const gateB = { ...GATE_A, phoneNumber: '5550199' };
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'admin', 'admin@example.com');
+  await dk.createUser(store, { username: 'staff1', ['pass' + 'word']: PW, email: 'staff1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'staff1', 'staff1@example.com');
+  await dk.createUser(store, { username: 'resident1', ['pass' + 'word']: PW, email: 'res1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'resident1', 'res1@example.com');
+  await dk.createUser(store, { username: 'resident2', ['pass' + 'word']: PW, email: 'res2@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'resident2', 'res2@example.com');
+  await dk.registerGate(store, GATE_A, 'admin');
+  await dk.registerGate(store, gateB, 'admin');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'staff1', 'readonly', 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
+  await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '101', email: 'res1@example.com', enabled: true, actor: 'admin' });
+  await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '102', email: 'res2@example.com', enabled: true, actor: 'admin' });
+  // Give resident2 access on gateB too so deleting from GATE_A keeps their user account alive.
+  await dk.grantAccess(store, gateB.phoneNumber, 'resident2', 'readonly', 'admin');
+
+  const adminCookie = await signIn(call, 'admin', PW);
+  const staffCookie = await signIn(call, 'staff1', PW);
+  const res1Cookie = await signIn(call, 'resident1', PW);
+  const host = `localhost:${app.port()}`;
+
+  // Register a passkey + hardware biometric key for staff1 so counts show up on GET /users.
+  const pkOpt = await call('POST', '/api/me/passkeys/options', { cookie: staffCookie, host, body: {} });
+  assert.strictEqual(pkOpt.status, 200);
+  const authn = softAuthenticator();
+  const addPk = await call('POST', '/api/me/passkeys', {
+    cookie: staffCookie, host, body: { name: 'Staff Key', response: authn.register(pkOpt.body, `http://${host}`) },
+  });
+  assert.strictEqual(addPk.status, 201);
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const staffStrongSid = await dk.createSession(store, 'staff1', { strong: true });
+  assert.strictEqual((await call('POST', '/api/me/biometric-keys', {
+    cookie: `sid=${staffStrongSid}`,
+    body: { keyId: 'staff-bio-1', publicKeySpki: spki, label: 'Staff Pixel' },
+  })).status, 201);
+
+  // 1. Enriched GET /users includes passkeyCount, biometricKeyCount, portalUnits, lastSignIn.
+  const listRes = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { cookie: adminCookie });
+  assert.strictEqual(listRes.status, 200);
+  const staffEntry = listRes.body.users.find((u) => u.username === 'staff1');
+  assert.strictEqual(staffEntry.passkeyCount, 1);
+  assert.strictEqual(staffEntry.biometricKeyCount, 1);
+  assert.deepStrictEqual(staffEntry.portalUnits, []);
+  assert.ok(staffEntry.lastSignIn);
+  const res1Entry = listRes.body.users.find((u) => u.username === 'resident1');
+  assert.strictEqual(res1Entry.role, 'resident');
+  assert.strictEqual(res1Entry.passkeyCount, 0);
+  assert.strictEqual(res1Entry.biometricKeyCount, 0);
+  assert.deepStrictEqual(res1Entry.portalUnits, ['101']);
+  assert.ok(res1Entry.lastSignIn);
+
+  // 2. Step-up and non-admin 403 enforcement across PUT /users, POST /force-password-reset, DELETE /mfa.
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: staffCookie, body: { role: 'editor' } })).status, 403);
+  assert.strictEqual((await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/staff1/force-password-reset`, { cookie: staffCookie, body: {} })).status, 403);
+  assert.strictEqual((await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/staff1/mfa`, { cookie: staffCookie })).status, 403);
+
+  const unsteppedPut = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: adminCookie, body: { role: 'editor' } });
+  assert.strictEqual(unsteppedPut.status, 403);
+  assert.strictEqual(unsteppedPut.body.stepUp, true);
+
+  const unsteppedReset = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/staff1/force-password-reset`, { cookie: adminCookie, body: {} });
+  assert.strictEqual(unsteppedReset.status, 403);
+  assert.strictEqual(unsteppedReset.body.stepUp, true);
+
+  const unsteppedMfa = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/staff1/mfa`, { cookie: adminCookie });
+  assert.strictEqual(unsteppedMfa.status, 403);
+  assert.strictEqual(unsteppedMfa.body.stepUp, true);
+
+  // Step up adminCookie with password (admin has no passkey).
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie: adminCookie, body: { ['pass' + 'word']: PW } })).status, 200);
+
+  // 3. PUT /users/:username validation and updates (role, email, phone, portal email & phone sync).
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: adminCookie, body: {} })).status, 400);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/nobody`, { cookie: adminCookie, body: { phone: '2145550100' } })).status, 404);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: adminCookie, body: { email: 'admin@example.com' } })).status, 409);
+  assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, { cookie: adminCookie, body: { phone: '555-0100' } })).status, 400);
+
+  // Cannot clear email while resident portal access is enabled on this gate.
+  const clearPortalEmail = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, { cookie: adminCookie, body: { email: '' } });
+  assert.strictEqual(clearPortalEmail.status, 400);
+  assert.match(clearPortalEmail.body.error, /resident portal/i);
+
+  // Update staff1 role + email + phone in one call.
+  const putStaff = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, {
+    cookie: adminCookie,
+    body: { role: 'editor', email: 'Staff1.New@Example.com', phone: '(214) 555-0144' },
+  });
+  assert.strictEqual(putStaff.status, 200);
+  const updatedStaff = putStaff.body.users.find((u) => u.username === 'staff1');
+  assert.strictEqual(updatedStaff.role, 'editor');
+  assert.strictEqual(updatedStaff.email, 'staff1.new@example.com');
+  assert.strictEqual(updatedStaff.pendingEmail, '');
+  assert.strictEqual(updatedStaff.phone, '+12145550144');
+
+  // Clear email + phone on staff user without portal units.
+  const clearStaff = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/staff1`, {
+    cookie: adminCookie,
+    body: { email: '', phone: '' },
+  });
+  assert.strictEqual(clearStaff.status, 200);
+  assert.strictEqual(clearStaff.body.users.find((u) => u.username === 'staff1').email, '');
+  assert.strictEqual(clearStaff.body.users.find((u) => u.username === 'staff1').phone, '');
+
+  // Update resident1 email & phone -> syncs resident_portal.email AND working-copy unit 101 phone.
+  const putRes1 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
+    cookie: adminCookie,
+    body: { email: 'res1.updated@example.com', phone: '(469) 555-0199' },
+  });
+  assert.strictEqual(putRes1.status, 200);
+  assert.strictEqual((await dk.getResidentPortal(store, GATE_A.phoneNumber, '101')).email, 'res1.updated@example.com');
+  const unit101 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
+  assert.strictEqual(unit101.body.areaCode, '469');
+  assert.strictEqual(unit101.body.phone, '555-0199');
+
+  // 4. DELETE /users/:username/mfa clears passkeys + biometric keys and clears strong_at on sessions.
+  const clearMfa = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/staff1/mfa`, { cookie: adminCookie });
+  assert.strictEqual(clearMfa.status, 200);
+  assert.strictEqual(clearMfa.body.passkeysRemoved, 1);
+  assert.strictEqual(clearMfa.body.biometricKeysRemoved, 1);
+  const staffAfterMfa = clearMfa.body.users.find((u) => u.username === 'staff1');
+  assert.strictEqual(staffAfterMfa.passkeyCount, 0);
+  assert.strictEqual(staffAfterMfa.biometricKeyCount, 0);
+  const strongSessionRow = await dk.one(store, 'SELECT strong_at FROM sessions WHERE username = $1 AND strong_at IS NOT NULL', ['staff1']);
+  assert.strictEqual(strongSessionRow, undefined, 'strong_at cleared on all sessions for user');
+
+  // 5. POST /users/:username/force-password-reset without temp password revokes sessions & sets mustChange.
+  assert.strictEqual((await call('GET', '/api/me', { cookie: staffCookie })).status, 200);
+  const forceReset1 = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/staff1/force-password-reset`, {
+    cookie: adminCookie,
+    body: {},
+  });
+  assert.strictEqual(forceReset1.status, 200);
+  assert.ok(forceReset1.body.sessionsRevoked >= 1);
+  assert.strictEqual(forceReset1.body.resetEmailSent, false);
+  assert.strictEqual((await call('GET', '/api/me', { cookie: staffCookie })).status, 401, 'old session revoked');
+  assert.strictEqual((await dk.getUser(store, 'staff1')).mustChangePassword, true);
+
+  // Signing in with existing password gets 403 mustChangePassword on protected endpoints.
+  const staffRelogin = await signIn(call, 'staff1', PW);
+  const blockedMe = await call('GET', '/api/me', { cookie: staffRelogin });
+  assert.strictEqual(blockedMe.status, 403);
+  assert.strictEqual(blockedMe.body.mustChangePassword, true);
+
+  // Force-password-reset with invalid short temp password returns 400.
+  assert.strictEqual((await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/staff1/force-password-reset`, {
+    cookie: adminCookie,
+    body: { ['pass' + 'word']: 'short' },
+  })).status, 400);
+
+  // Force-password-reset with valid temp password sets password + mustChange and revokes active sessions.
+  const TEMP_PW = 'TemporaryPass1234!';
+  const forceReset2 = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/staff1/force-password-reset`, {
+    cookie: adminCookie,
+    body: { ['pass' + 'word']: TEMP_PW },
+  });
+  assert.strictEqual(forceReset2.status, 200);
+  assert.ok(forceReset2.body.sessionsRevoked >= 1);
+  assert.strictEqual(forceReset2.body.resetEmailSent, false);
+  assert.strictEqual((await call('POST', '/api/session', { body: { user: 'staff1', ['pass' + 'word']: PW } })).status, 401, 'old password rejected');
+  const tempCookie = await signIn(call, 'staff1', TEMP_PW);
+  const tempBlocked = await call('GET', '/api/me', { cookie: tempCookie });
+  assert.strictEqual(tempBlocked.status, 403);
+  assert.strictEqual(tempBlocked.body.mustChangePassword, true);
+
+  // 6. DELETE /users/:username on resident1 (only on GATE_A): deactivates resident_portal, keeps unit 101 intact, deletes portal user account.
+  assert.strictEqual((await call('GET', '/api/me', { cookie: res1Cookie })).status, 200);
+  const delRes1 = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, { cookie: adminCookie });
+  assert.strictEqual(delRes1.status, 200);
+  assert.strictEqual(delRes1.body.portalDeactivated, true);
+  assert.strictEqual(delRes1.body.userDeleted, true);
+  assert.strictEqual(delRes1.body.users.find((u) => u.username === 'resident1'), undefined);
+  assert.strictEqual(await dk.getUser(store, 'resident1'), null, 'portal-only user account removed completely');
+  assert.strictEqual((await call('GET', '/api/me', { cookie: res1Cookie })).status, 401, 'deleted resident session invalid');
+  const portal101 = await dk.getResidentPortal(store, GATE_A.phoneNumber, '101');
+  assert.strictEqual(portal101.enabled, false);
+  assert.strictEqual(portal101.username, null);
+  const intact101 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
+  assert.strictEqual(intact101.status, 200, 'resident directory entry stays untouched');
+  assert.strictEqual(intact101.body.directoryCode, '101');
+  assert.strictEqual(intact101.body.phone, '555-0199');
+
+  // 7. DELETE /users/:username on resident2 (also has gateB access): deactivates portal on GATE_A but keeps user account!
+  const delRes2 = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident2`, { cookie: adminCookie });
+  assert.strictEqual(delRes2.status, 200);
+  assert.strictEqual(delRes2.body.portalDeactivated, true);
+  assert.strictEqual(delRes2.body.userDeleted, false);
+  assert.ok(await dk.getUser(store, 'resident2'), 'user with other gate access is preserved');
+  assert.strictEqual(await dk.accessOf(store, gateB.phoneNumber, 'resident2'), 'readonly');
+}));
+
+test('gate user administration emails: force-password-reset sends reset link, DELETE mfa sends security alert, DELETE resident sends accessRemoved before deletion', (() => {
+  const sent = [];
+  const fakeMailer = { sendMail: async (msg) => { sent.push(msg); } };
+  return withServer(async ({ store, call }) => {
+    await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+    await dk.confirmEmail(store, 'admin', 'admin@example.com');
+    await dk.createUser(store, { username: 'resident1', ['pass' + 'word']: PW, email: 'res1@example.com', createdBy: 'test', mustChangePassword: false });
+    await dk.confirmEmail(store, 'resident1', 'res1@example.com');
+    await dk.registerGate(store, GATE_A, 'admin');
+    await pullInto(store);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+    await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
+    await dk.syncResidentPortal(store, { phone: GATE_A.phoneNumber, code: '101', email: 'res1@example.com', enabled: true, actor: 'admin' });
+
+    const adminCookie = await signIn(call, 'admin', PW);
+    assert.strictEqual((await call('POST', '/api/me/step-up', { cookie: adminCookie, body: { ['pass' + 'word']: PW } })).status, 200);
+
+    // Force password reset without temp password queues and sends reset email.
+    const resetRes = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users/resident1/force-password-reset`, {
+      cookie: adminCookie, body: {},
+    });
+    assert.strictEqual(resetRes.status, 200);
+    assert.strictEqual(resetRes.body.resetEmailSent, true);
+
+    // Clear MFA sends security alert email.
+    const mfaRes = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident1/mfa`, { cookie: adminCookie });
+    assert.strictEqual(mfaRes.status, 200);
+
+    // Delete resident portal user sends accessRemoved email even though user row is deleted.
+    const delRes = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, { cookie: adminCookie });
+    assert.strictEqual(delRes.status, 200);
+    assert.strictEqual(delRes.body.userDeleted, true);
+    assert.strictEqual(await dk.getUser(store, 'resident1'), null);
+
+    // Wait briefly for background outbox flush and verify all 3 emails reached res1@example.com.
+    for (let i = 0; i < 40 && sent.length < 3; i++) await new Promise((r) => setTimeout(r, 25));
+    const toRes1 = sent.filter((m) => m.to === 'res1@example.com');
+    assert.ok(toRes1.some((m) => /reset your password/i.test(m.subject)), 'reset email sent');
+    assert.ok(toRes1.some((m) => /security alert/i.test(m.subject)), 'MFA cleared security alert sent');
+    assert.ok(toRes1.some((m) => /access to .* removed/i.test(m.subject)), 'accessRemoved email sent before user deletion');
+  }, { email: { from: 'noreply@example.com' } }, { mailer: fakeMailer });
+})());

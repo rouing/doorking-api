@@ -42,7 +42,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { config, defaults, gateEvents, gateInfo, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
     clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, oneSetupAtATime, passwordOff,
-    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, strongUntil,
+    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, stepUpRefusal, stepUpUntil, strongUntil,
   } = modules.auth;
   /**
    * The first account (see POST /api/setup).
@@ -169,6 +169,9 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         return s === 'doorking:read' || s === 'doorking:portal';
       });
       const scopes = allowedScopes.length ? [...new Set(allowedScopes)] : ['doorking:read'];
+      if (scopes.includes('doorking:physical') || scopes.includes('doorking:stage')) {
+        if (!stepUpUntil(session)) return await stepUpRefusal(session);
+      }
 
       // Intersect requested per-gate relay grants strictly with what this user is authorized to open.
       const gates = await dk.userGates(store, session.user);

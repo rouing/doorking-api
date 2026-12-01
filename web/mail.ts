@@ -204,7 +204,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   const mailIdle = () => sending ?? Promise.resolve();
   return {
-    mailIdle, sendEmails, mailTo, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendVerification,
+    mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendVerification,
     notifyResidentCodeChanged, sendPortalBoundEmail, notifyResidentRequestReviewed,
   };
 }

@@ -147,6 +147,9 @@ export interface GateInfo { phoneNumber: string; siteName: string; addedAt: stri
 export interface GateUser {
   username: string; email: string; pendingEmail: string; phone: string; invited: boolean; role: GateRole; grantedBy: string; grantedAt: string; lastSignIn: string | null;
   ssoProviders?: string[];
+  passkeyCount?: number;
+  biometricKeyCount?: number;
+  portalUnits?: string[];
 }
 export type ApiKeyScope =
   | 'gate:read'
