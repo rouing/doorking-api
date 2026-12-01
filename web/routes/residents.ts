@@ -144,6 +144,7 @@ export function residentsRoutes(modules: Modules): Route[] {
       const isVendor = body.vendor === true || String(body.type ?? '').toLowerCase() === 'vendor';
       if (!isVendor && body.email !== undefined) dk.checkEmail(body.email);
       const opts = await editOpts(gate);
+      let createdCode = String(body.directoryCode ?? '').trim();
       const out = await withHistory(session, gate,
         { summary: `Added ${isVendor ? 'vendor' : 'resident'} ${body.directoryCode}` }, async (ctx) => {
           dk.checkName(body.name);
@@ -152,10 +153,17 @@ export function residentsRoutes(modules: Modules): Route[] {
           const [, saved] = await applyToCache(gate.phoneNumber, (bufs) => dk.tidyBoard(
             dk.applyShownRule(dk.addEntry(bufs, { ...fields, vendor: isVendor }, opts), String(body.directoryCode ?? ''), { preserveHidden }),
           ), ctx);
+          if (!createdCode && ctx.after) {
+            const populated = (bufs: BoardBuffers) =>
+              dk.residentRows(bufs).rows.filter((r) => r.name || r.phone || r.entryCode || r.cards.length);
+            const beforeCodes = new Set(ctx.before ? populated(ctx.before).map((r) => r.directoryCode) : []);
+            const added = populated(ctx.after).find((r) => !beforeCodes.has(r.directoryCode));
+            if (added) createdCode = added.directoryCode;
+          }
           return [201, saved];
         });
-      if (out[0] < 300 && !isVendor) {
-        const portal = await applyPortalUpdate(gate.phoneNumber, String(body.directoryCode ?? ''), body, session.user);
+      if (out[0] < 300 && !isVendor && createdCode) {
+        const portal = await applyPortalUpdate(gate.phoneNumber, createdCode, body, session.user);
         if (portal) return [out[0], { ...(out[1] as object), portal }];
       }
       return out;

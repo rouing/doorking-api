@@ -257,17 +257,17 @@ export function normalizeResidentPortalPrefs(raw: unknown): ResidentPortalPrefs 
 /** Loads all resident portal bindings for `phone`, keyed by `noteKey(code)`. */
 export async function getResidentPortals(store: Store, phone: string): Promise<Record<string, ResidentPortalRecord>> {
   const rows = await all<PortalRow>(store, `
-    SELECT p.phone, p.code, p.email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
+    SELECT p.phone, p.code, COALESCE(NULLIF(p.email, ''), NULLIF(u.email, ''), NULLIF(u.pending_email, ''), '') AS email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
     FROM resident_portal p
     LEFT JOIN users u ON u.username = p.username
     WHERE p.phone = $1`, [phoneDigits(phone)]);
-  return Object.fromEntries(rows.map((row) => [row.code, fromPortalRow(row)]));
+  return Object.fromEntries(rows.map((row) => [noteKey(row.code), fromPortalRow(row)]));
 }
 
 /** Loads one resident portal record for `(phone, code)` or `null`. */
 export async function getResidentPortal(store: Store, phone: string, code: string): Promise<ResidentPortalRecord | null> {
   const row = await one<PortalRow>(store, `
-    SELECT p.phone, p.code, p.email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
+    SELECT p.phone, p.code, COALESCE(NULLIF(p.email, ''), NULLIF(u.email, ''), NULLIF(u.pending_email, ''), '') AS email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
     FROM resident_portal p
     LEFT JOIN users u ON u.username = p.username
     WHERE p.phone = $1 AND p.code = $2`, [phoneDigits(phone), noteKey(code)]);
@@ -436,13 +436,29 @@ export async function hasPortalEventInWindow(
 export async function listPortalEvents(
   store: Store,
   phone: string,
-  { codes, limit = 500 }: { codes?: string[]; limit?: number } = {},
+  { codes, limit = 500, before, after }: { codes?: string[]; limit?: number; before?: string; after?: string } = {},
 ): Promise<PortalEvent[]> {
   const phoneKey = phoneDigits(phone);
-  const rows = codes && codes.length
-    ? await all<PortalEventRow>(store, 'SELECT * FROM portal_events WHERE phone = $1 AND directory_code = ANY($2::text[]) ORDER BY ts DESC LIMIT $3',
-      [phoneKey, codes, limit])
-    : await all<PortalEventRow>(store, 'SELECT * FROM portal_events WHERE phone = $1 ORDER BY ts DESC LIMIT $2', [phoneKey, limit]);
+  const clauses = ['phone = $1'];
+  const params: unknown[] = [phoneKey];
+  if (codes && codes.length) {
+    params.push(codes);
+    clauses.push(`directory_code = ANY($${params.length}::text[])`);
+  }
+  if (after) {
+    params.push(after);
+    clauses.push(`ts >= $${params.length}`);
+  }
+  if (before) {
+    params.push(before);
+    clauses.push(`ts <= $${params.length}`);
+  }
+  params.push(limit);
+  const rows = await all<PortalEventRow>(
+    store,
+    `SELECT * FROM portal_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC LIMIT $${params.length}`,
+    params,
+  );
   return rows.map(fromPortalEventRow);
 }
 
@@ -480,20 +496,60 @@ export function portalEventToTxRow(
   };
 }
 
-const PORTAL_HOLD_MATCH_WINDOW_MS = 90_000;
+export const PORTAL_HOLD_MATCH_WINDOW_MS = 180_000;
+const PORTAL_HOLD_MAX_DURATION_MS = 120_000;
 
 function isPortalOpenRow(row: TransactionRow): boolean {
   return row.source?.toLowerCase() === 'portal' || row.eventType.toLowerCase() === 'portal open';
 }
 
-function relaysCompatible(a: string, b: string): boolean {
-  const na = a.trim().toLowerCase();
-  const nb = b.trim().toLowerCase();
-  return !na || !nb || na === nb;
+function isHoldBeginRow(row: TransactionRow): boolean {
+  const evType = row.eventType.trim().toLowerCase();
+  if (evType === 'hold begin') return true;
+  return evType === 'system' && row.access.trim().toLowerCase() === 'hold';
 }
 
-function withinPortalWindow(portal: TransactionRow, candidate: TransactionRow): boolean {
-  if (!relaysCompatible(portal.relay, candidate.relay)) return false;
+function isHoldEndRow(row: TransactionRow): boolean {
+  const evType = row.eventType.trim().toLowerCase();
+  if (evType === 'hold end') return true;
+  return evType === 'system' && row.access.trim().toLowerCase() === 'rels';
+}
+
+function buildRelayLabelMap(relayLabels?: Partial<Record<string, string>>): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!relayLabels) return map;
+  for (const [key, name] of Object.entries(relayLabels)) {
+    const trimmedKey = key.trim();
+    const trimmedName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+    if (!trimmedKey || !trimmedName) continue;
+    const canonicalKey = /^\d{1,2}$/.test(trimmedKey) ? String(Number(trimmedKey)) : trimmedKey.toLowerCase();
+    map.set(trimmedName, canonicalKey);
+  }
+  return map;
+}
+
+function canonicalRelayKey(label: string, relayLabelMap: Map<string, string>): string {
+  const norm = label.trim().toLowerCase();
+  if (!norm) return '';
+  const custom = relayLabelMap.get(norm);
+  if (custom !== undefined) return custom;
+  if (norm === 'relay 0') return '0';
+  if (norm === 'entry' || norm === 'relay 1') return '1';
+  if (norm === 'exit' || norm === 'relay 2') return '2';
+  const relayMatch = /^relay(?:\s+code)?\s+(\d{1,2})$/i.exec(norm);
+  if (relayMatch) return String(Number(relayMatch[1]));
+  if (/^\d{1,2}$/.test(norm)) return String(Number(norm));
+  return norm;
+}
+
+function relaysCompatible(a: string, b: string, relayLabelMap: Map<string, string>): boolean {
+  const ka = canonicalRelayKey(a, relayLabelMap);
+  const kb = canonicalRelayKey(b, relayLabelMap);
+  return !ka || !kb || ka === kb;
+}
+
+function withinPortalWindow(portal: TransactionRow, candidate: TransactionRow, relayLabelMap: Map<string, string>): boolean {
+  if (!relaysCompatible(portal.relay, candidate.relay, relayLabelMap)) return false;
   if (portal.ts > 0 && candidate.ts > 0) {
     return Math.abs(portal.ts - candidate.ts) <= PORTAL_HOLD_MATCH_WINDOW_MS;
   }
@@ -520,41 +576,61 @@ function indexHoldRow(buckets: HoldBuckets, row: TransactionRow, idx: number): v
 }
 
 /**
- * Hides paired `Hold Begin` + `Hold End` rows generated by a `Portal Open` momentary buzz when both match the
- * portal event's 90-second window (or minute when `ts <= 0`) and compatible relay. Runs in O(N) via 90s buckets.
+ * Hides paired `Hold Begin` + `Hold End` (and `System` `Hold` + `Rels`) rows generated by a `Portal Open` momentary
+ * buzz when both match the portal event's 3-minute window (or minute when `ts <= 0`), resolve to a compatible
+ * canonical relay, and have a short hold duration (`<= 120s`). Optional `extraPortalRows` act as match anchors across
+ * page boundaries without being inserted into the returned array. Runs in O(N) via 3-minute buckets.
  */
-export function hidePortalHoldNoise(rows: TransactionRow[]): TransactionRow[] {
-  if (!rows.some(isPortalOpenRow)) return rows;
-
-  const portalIndices: number[] = [];
+export function hidePortalHoldNoise(
+  rows: TransactionRow[],
+  relayLabels?: Partial<Record<string, string>>,
+  extraPortalRows?: TransactionRow[],
+): TransactionRow[] {
+  const portalAnchors: TransactionRow[] = [];
+  const seenPortalKeys = new Set<string>();
   const begins: HoldBuckets = { byBucket: new Map(), noTsByMinute: new Map(), allByMinute: new Map() };
   const ends: HoldBuckets = { byBucket: new Map(), noTsByMinute: new Map(), allByMinute: new Map() };
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    if (isPortalOpenRow(row)) { portalIndices.push(i); continue; }
-    const evType = row.eventType.toLowerCase();
-    if (evType === 'hold begin') { indexHoldRow(begins, row, i); continue; }
-    if (evType === 'hold end') indexHoldRow(ends, row, i);
+    if (isPortalOpenRow(row)) {
+      portalAnchors.push(row);
+      if (row.txKey) seenPortalKeys.add(row.txKey);
+      continue;
+    }
+    if (isHoldBeginRow(row)) { indexHoldRow(begins, row, i); continue; }
+    if (isHoldEndRow(row)) indexHoldRow(ends, row, i);
   }
+  if (extraPortalRows) {
+    for (let i = 0; i < extraPortalRows.length; i++) {
+      const row = extraPortalRows[i];
+      if (!isPortalOpenRow(row)) continue;
+      if (row.txKey && seenPortalKeys.has(row.txKey)) continue;
+      portalAnchors.push(row);
+      if (row.txKey) seenPortalKeys.add(row.txKey);
+    }
+  }
+  if (!portalAnchors.length) return rows;
 
+  const relayLabelMap = buildRelayLabelMap(relayLabels);
   const hidden = new Uint8Array(rows.length);
   let hiddenCount = 0;
 
-  const findFirstMatch = (
+  const collectMatches = (
     portal: TransactionRow,
     buckets: HoldBuckets,
     extraPredicate: (idx: number) => boolean,
-  ): number => {
-    let best = Number.MAX_SAFE_INTEGER;
+  ): number[] => {
+    const matched: number[] = [];
+    const seen = new Set<number>();
     const scanList = (list: number[] | undefined) => {
       if (!list) return;
       for (let k = 0; k < list.length; k++) {
         const idx = list[k];
-        if (idx >= best) break; // lists are inserted in ascending index order
-        if (!hidden[idx] && withinPortalWindow(portal, rows[idx]) && extraPredicate(idx)) {
-          best = idx;
-          break;
+        if (hidden[idx] || seen.has(idx)) continue;
+        if (withinPortalWindow(portal, rows[idx], relayLabelMap) && extraPredicate(idx)) {
+          seen.add(idx);
+          matched.push(idx);
         }
       }
     };
@@ -564,26 +640,37 @@ export function hidePortalHoldNoise(rows: TransactionRow[]): TransactionRow[] {
       scanList(buckets.byBucket.get(bucket));
       scanList(buckets.byBucket.get(bucket + 1));
       if (portal.minute.trim()) scanList(buckets.noTsByMinute.get(portal.minute));
-      return best === Number.MAX_SAFE_INTEGER ? -1 : best;
+    } else if (portal.minute.trim()) {
+      scanList(buckets.allByMinute.get(portal.minute));
     }
-    if (portal.minute.trim()) scanList(buckets.allByMinute.get(portal.minute));
-    return best === Number.MAX_SAFE_INTEGER ? -1 : best;
+    if (matched.length > 1) {
+      matched.sort((a, b) => {
+        const da = portal.ts > 0 && rows[a].ts > 0 ? Math.abs(rows[a].ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        const db = portal.ts > 0 && rows[b].ts > 0 ? Math.abs(rows[b].ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        return da !== db ? da - db : a - b;
+      });
+    }
+    return matched;
   };
 
-  for (const portalIdx of portalIndices) {
-    const portal = rows[portalIdx];
-    const beginIdx = findFirstMatch(portal, begins, () => true);
-    if (beginIdx < 0) continue;
-    const beginTs = rows[beginIdx].ts;
-    const endIdx = findFirstMatch(
-      portal,
-      ends,
-      (idx) => beginTs <= 0 || rows[idx].ts <= 0 || Math.abs(rows[idx].ts - beginTs) <= PORTAL_HOLD_MATCH_WINDOW_MS,
-    );
-    if (endIdx < 0) continue;
-    hidden[beginIdx] = 1;
-    hidden[endIdx] = 1;
-    hiddenCount += 2;
+  for (const portal of portalAnchors) {
+    const beginCandidates = collectMatches(portal, begins, () => true);
+    if (!beginCandidates.length) continue;
+    for (const beginIdx of beginCandidates) {
+      const beginRow = rows[beginIdx];
+      const beginTs = beginRow.ts;
+      const endCandidates = collectMatches(
+        portal,
+        ends,
+        (idx) => relaysCompatible(beginRow.relay, rows[idx].relay, relayLabelMap)
+          && (beginTs <= 0 || rows[idx].ts <= 0 || Math.abs(rows[idx].ts - beginTs) <= PORTAL_HOLD_MAX_DURATION_MS),
+      );
+      if (!endCandidates.length) continue;
+      hidden[beginIdx] = 1;
+      hidden[endCandidates[0]] = 1;
+      hiddenCount += 2;
+      break;
+    }
   }
 
   if (hiddenCount === 0) return rows;

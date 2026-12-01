@@ -3815,6 +3815,143 @@ test('hidePortalHoldNoise hides paired Hold Begin/Hold End within 90s of Portal 
   assert.strictEqual(types.filter((t) => t === 'Hold End').length, 1, 'only the earlier unrelated Hold End remains');
 }));
 
+test('hidePortalHoldNoise handles custom relayLabels, Entry/Exit defaults, System Hold/Rels, ±3m clock drift, long-hold preservation, and paginated gateData', withServer(async ({ store, call }) => {
+  const mkRow = (over) => ({
+    ts: 0, minute: '20261124-1200', date: '2026-11-24', time: '12:00 PM',
+    eventType: 'Cards', number: null, lookup: null, name: '', access: 'Admit',
+    relay: 'Entry', apb: '', directoryCode: '', camera: true, raw: '',
+    ...over,
+  });
+  const baseTs = 180_000 * 1000;
+
+  // 1. Custom relayLabels ({ '0': 'North Gate', '1': 'South Gate' }) hides hardware Relay 0 & Entry Hold Begin/End pairs.
+  const customLabels = { '0': 'North Gate', '1': 'South Gate' };
+  const customRows = [
+    mkRow({ ts: baseTs + 120_000, eventType: 'Hold End', access: 'Rels', relay: 'Relay 0' }),
+    mkRow({ ts: baseTs + 115_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Relay 0' }),
+    mkRow({ ts: baseTs, eventType: 'Portal Open', source: 'portal', relay: 'North Gate', txKey: 'portal:1' }),
+    mkRow({ ts: baseTs - 120_000, eventType: 'Hold End', access: 'Rels', relay: 'Entry' }),
+    mkRow({ ts: baseTs - 125_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Entry' }),
+    mkRow({ ts: baseTs - 10_000, eventType: 'Portal Open', source: 'portal', relay: 'South Gate', txKey: 'portal:2' }),
+    // Unrelated Exit (Relay 2) hold must remain visible.
+    mkRow({ ts: baseTs + 5_000, eventType: 'Hold End', access: 'Rels', relay: 'Exit' }),
+    mkRow({ ts: baseTs, eventType: 'Hold Begin', access: 'Hold', relay: 'Exit' }),
+  ];
+  const customFiltered = dk.hidePortalHoldNoise(customRows, customLabels);
+  assert.strictEqual(customFiltered.filter((r) => r.eventType === 'Portal Open').length, 2);
+  assert.strictEqual(customFiltered.filter((r) => r.relay === 'Relay 0').length, 0, 'Relay 0 hold pair hidden for North Gate');
+  assert.strictEqual(customFiltered.filter((r) => r.relay === 'Entry').length, 0, 'Entry hold pair hidden for South Gate');
+  assert.strictEqual(customFiltered.filter((r) => r.relay === 'Exit').length, 2, 'unrelated Exit hold pair preserved');
+
+  // 2. Default Entry (Relay 1) and Exit (Relay 2) hardware holds match Portal Open on Relay 1 / Relay 2 without custom labels.
+  const defaultRelayRows = [
+    mkRow({ ts: baseTs + 10_000, eventType: 'Hold End', access: 'Rels', relay: 'Entry' }),
+    mkRow({ ts: baseTs + 5_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Entry' }),
+    mkRow({ ts: baseTs, eventType: 'Portal Open', source: 'portal', relay: 'Relay 1', txKey: 'portal:3' }),
+    mkRow({ ts: baseTs + 12_000, eventType: 'Hold End', access: 'Rels', relay: 'Exit' }),
+    mkRow({ ts: baseTs + 6_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Exit' }),
+    mkRow({ ts: baseTs + 1_000, eventType: 'Portal Open', source: 'portal', relay: 'Relay 2', txKey: 'portal:4' }),
+  ];
+  const defaultRelayFiltered = dk.hidePortalHoldNoise(defaultRelayRows);
+  assert.strictEqual(defaultRelayFiltered.length, 2, 'both Entry (Relay 1) and Exit (Relay 2) hold pairs hidden');
+  assert.ok(defaultRelayFiltered.every((r) => r.eventType === 'Portal Open'));
+
+  // 3. System Hold / System Rels within ±3m are hidden, while real 15-minute and 4-minute holds are preserved.
+  const sysRows = [
+    mkRow({ ts: baseTs + 150_000, eventType: 'System', access: 'Rels', relay: 'Entry' }),
+    mkRow({ ts: baseTs + 140_000, eventType: 'System', access: 'Hold', relay: 'Entry' }),
+    mkRow({ ts: baseTs, eventType: 'Portal Open', source: 'portal', relay: 'Relay 1', txKey: 'portal:5' }),
+    // 15-minute manual hold starting near a Portal Open -> NOT hidden.
+    mkRow({ ts: baseTs - 990_000, eventType: 'Hold End', access: 'Rels', relay: 'Relay 0' }),
+    mkRow({ ts: baseTs - 1_890_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Relay 0' }),
+    mkRow({ ts: baseTs - 1_895_000, eventType: 'Portal Open', source: 'portal', relay: 'Relay 0', txKey: 'portal:6' }),
+    // 4-minute hold straddling a Portal Open (both within ±3m, but 240s > 120s max duration) -> NOT hidden.
+    mkRow({ ts: baseTs - 3_000_000 + 120_000, eventType: 'Hold End', access: 'Rels', relay: 'Exit' }),
+    mkRow({ ts: baseTs - 3_000_000, eventType: 'Portal Open', source: 'portal', relay: 'Relay 2', txKey: 'portal:7' }),
+    mkRow({ ts: baseTs - 3_000_000 - 120_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Exit' }),
+  ];
+  const sysFiltered = dk.hidePortalHoldNoise(sysRows);
+  assert.strictEqual(sysFiltered.filter((r) => r.eventType === 'System').length, 0, 'System Hold/Rels pair within 3m hidden');
+  assert.strictEqual(sysFiltered.filter((r) => r.relay === 'Relay 0' && r.eventType !== 'Portal Open').length, 2, '15m hold pair preserved');
+  assert.strictEqual(sysFiltered.filter((r) => r.relay === 'Exit').length, 2, '4m straddling hold pair preserved');
+
+  // 3b. extraPortalRows anchors hide boundary holds without inserting the extra portal row.
+  const boundaryOnly = [
+    mkRow({ ts: baseTs - 90_000, eventType: 'Hold End', access: 'Rels', relay: 'Relay 0' }),
+    mkRow({ ts: baseTs - 95_000, eventType: 'Hold Begin', access: 'Hold', relay: 'Relay 0' }),
+  ];
+  const anchor = [mkRow({ ts: baseTs, eventType: 'Portal Open', source: 'portal', relay: 'North Gate', txKey: 'portal:anchor' })];
+  assert.deepStrictEqual(dk.hidePortalHoldNoise(boundaryOnly, customLabels, anchor), []);
+
+  // 4. Integration via GET /api/gates/:phone/data: retroactive pull with ±2m clock drift on both page 1 and ?before=... older pages.
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { relayLabels: customLabels });
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  const bcd = (n) => parseInt(String(n), 16);
+  const anchorDate = new Date();
+  anchorDate.setHours(12, 30, 0, 0);
+  const atMin = (offsetMin, extraSec = 0) => new Date(anchorDate.getTime() + offsetMin * 60_000 + extraSec * 1000);
+  const makeRec = (dt, type, relayFlag = 0x12, cardNum = 0) => {
+    const h = dt.getHours() % 12 || 12;
+    return Buffer.from([
+      bcd(dt.getMonth() + 1), bcd(dt.getDate()),
+      bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | 0x40, bcd(dt.getMinutes()),
+      type, (cardNum >> 8) & 0xff, cardNum & 0xff, relayFlag, 0xff, 0xff,
+    ]);
+  };
+
+  // Record Portal Open events FIRST (before transactions are pulled later):
+  // - Older page buzz on Relay 1 (South Gate) at -20m (panel clock 2m slow -> hw System Hold/Rels at -22m).
+  // - Cross-page boundary buzz on Relay 0 (North Gate) at -9m (appears on page 1 since page 1 oldest hw is -10m;
+  //   panel clock 2m slow -> hw Hold Begin/End at -11m lands on page 2!).
+  // - Recent page 1 buzz on Relay 0 (North Gate) at 0m (panel clock 2m fast -> hw Hold Begin/End at +2m).
+  await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 1, result: 'done', ts: atMin(-20, 15),
+  });
+  await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 0, result: 'done', ts: atMin(-9, 30),
+  });
+  await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 0, result: 'done', ts: atMin(0, 10),
+  });
+
+  // Pull/merge hardware transactions LATER (oldest -> newest):
+  // Older page (4 hw rows: -22m System Hold/Rels on Entry [flag 0x00], -11m Hold Begin/End on Relay 0 [flag 0x12])
+  // Page 1 (4 hw rows: -10m Card, +2m Hold Begin/End on Relay 0 [flag 0x12], +4m Card)
+  const hwBuf = Buffer.concat([
+    makeRec(atMin(-22), 0x07, 0x00), // System Hold on Entry (Relay 1), 2m behind Portal Open at -20m
+    makeRec(atMin(-22), 0x08, 0x00), // System Rels on Entry (Relay 1)
+    makeRec(atMin(-11), 0x0b, 0x12), // Hold Begin on Relay 0, 1.5m behind boundary Portal Open at -9m30s
+    makeRec(atMin(-11), 0x0c, 0x12), // Hold End on Relay 0
+    makeRec(atMin(-10), 0x02, 0x12, 1001), // Card on page 1 oldest boundary (-10m)
+    makeRec(atMin(2), 0x0b, 0x12), // Hold Begin on Relay 0, 2m ahead of Portal Open at 0m10s
+    makeRec(atMin(2), 0x0c, 0x12), // Hold End on Relay 0
+    makeRec(atMin(4), 0x02, 0x12, 1002), // Card on page 1 newest (+4m)
+  ]);
+  await dk.mergeTransactions(store, GATE_A.phoneNumber, hwBuf, atMin(5));
+
+  // Page 1 (?limit=4): shows the 2 Cards + 2 Portal Opens (0m10s and -9m30s), hides +2m Hold Begin/End!
+  const page1 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?limit=4`, { cookie: adminCookie });
+  assert.strictEqual(page1.status, 200);
+  assert.ok(page1.body.transactions.next != null, 'page 1 has next cursor');
+  const p1Rows = page1.body.transactions.rows;
+  assert.strictEqual(p1Rows.filter((r) => r.eventType === 'Portal Open').length, 2, 'page 1 has both Portal Opens >= -10m');
+  assert.strictEqual(p1Rows.filter((r) => r.eventType === 'Hold Begin' || r.eventType === 'Hold End').length, 0, 'page 1 hides +2m drifted Hold Begin/End on North Gate');
+
+  // Page 2 (?limit=4&before=<next>): shows the -20m South Gate Portal Open, hides -22m System Hold/Rels AND -11m boundary Hold Begin/End, with NO duplicate Portal Opens!
+  const page2 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?limit=4&before=${page1.body.transactions.next}`, { cookie: adminCookie });
+  assert.strictEqual(page2.status, 200);
+  const p2Rows = page2.body.transactions.rows;
+  assert.strictEqual(p2Rows.filter((r) => r.eventType === 'Portal Open').length, 1, 'page 2 merges only its own older Portal Open (no boundary duplicate)');
+  assert.strictEqual(p2Rows.find((r) => r.eventType === 'Portal Open').relay, 'South Gate');
+  assert.strictEqual(p2Rows.filter((r) => r.eventType === 'System').length, 0, 'page 2 hides -2m drifted System Hold/Rels on Entry/South Gate');
+  assert.strictEqual(p2Rows.filter((r) => r.eventType === 'Hold Begin' || r.eventType === 'Hold End').length, 0, 'page 2 hides -11m Hold Begin/End using boundary Portal Open anchor from page 1');
+}));
+
 test('resident portal visibility toggle + autoSendVisibility preference persistence and auto-send', withServer(async ({ store, call, dks }) => {
   await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'admin');
@@ -4395,5 +4532,142 @@ test('gate users: resident phone bidirectional link, role conversion preserves p
   // Self-leaving still works via DELETE /api/gates/:phone.
   const selfLeave = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}`, { cookie: adminCookie });
   assert.strictEqual(selfLeave.status, 200);
+}));
+
+test('disabling Tracker clears tracker flags/prevTimes and restores relay1Time/relay2Time in working copy', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  // Enable Tracker 1 & 2 with saved strike times and zero out relay1Time/relay2Time in the working copy.
+  const enablePrefs = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { tracker: { enabled: true, tracker1: true, tracker2: true, prevTime1: '7', prevTime2: '12' } },
+  });
+  assert.strictEqual(enablePrefs.status, 200);
+  assert.deepStrictEqual(enablePrefs.body.tracker, {
+    enabled: true, tracker1: true, tracker2: true, prevTime1: '7', prevTime2: '12',
+  });
+
+  const zeroRelays = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/settings`, {
+    cookie: adminCookie,
+    body: { relay1Time: '0', relay2Time: '0' },
+  });
+  assert.strictEqual(zeroRelays.status, 200);
+
+  const beforeDisable = await call('GET', `/api/gates/${GATE_A.phoneNumber}/settings`, { cookie: adminCookie });
+  assert.strictEqual(beforeDisable.body.fields.find((f) => f.key === 'relay1Time').value, '0');
+  assert.strictEqual(beforeDisable.body.fields.find((f) => f.key === 'relay2Time').value, '0');
+
+  // Disabling Tracker even with tracker1/tracker2 still true in the payload clears them & restores strike times.
+  const disablePrefs = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: adminCookie,
+    body: { tracker: { enabled: false, tracker1: true, tracker2: true } },
+  });
+  assert.strictEqual(disablePrefs.status, 200);
+  assert.strictEqual(disablePrefs.body.tracker.enabled, false);
+  assert.strictEqual(disablePrefs.body.tracker.tracker1, false);
+  assert.strictEqual(disablePrefs.body.tracker.tracker2, false);
+  assert.strictEqual(disablePrefs.body.tracker.prevTime1, undefined);
+  assert.strictEqual(disablePrefs.body.tracker.prevTime2, undefined);
+
+  const persistedPrefs = await call('GET', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie: adminCookie });
+  assert.strictEqual(persistedPrefs.status, 200);
+  assert.strictEqual(persistedPrefs.body.tracker.enabled, false);
+  assert.strictEqual(persistedPrefs.body.tracker.tracker1, false);
+  assert.strictEqual(persistedPrefs.body.tracker.tracker2, false);
+  assert.strictEqual(persistedPrefs.body.tracker.prevTime1, undefined);
+  assert.strictEqual(persistedPrefs.body.tracker.prevTime2, undefined);
+
+  const afterDisable = await call('GET', `/api/gates/${GATE_A.phoneNumber}/settings`, { cookie: adminCookie });
+  assert.strictEqual(afterDisable.status, 200);
+  assert.strictEqual(afterDisable.body.fields.find((f) => f.key === 'relay1Time').value, '7');
+  assert.strictEqual(afterDisable.body.fields.find((f) => f.key === 'relay2Time').value, '12');
+}));
+
+test('POST /api/gates/:phone/share resolves users by username, confirmed email, or pending invite email', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, email: 'alice@example.com', createdBy: 'admin', mustChangePassword: false });
+  await dk.adminUpdateUserContact(store, { username: 'alice', email: 'alice@example.com' });
+  await dk.createUser(store, { username: 'bob', email: 'bob.pending@example.com', createdBy: 'admin', invite: true });
+  await dk.createUser(store, { username: 'carol', ['pass' + 'word']: PW, createdBy: 'admin', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  const adminCookie = await signIn(call, 'admin', PW);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie: adminCookie, body: { ['pass' + 'word']: PW } })).status, 200);
+
+  // Share by confirmed email (mixed case) via `username` field.
+  const shareConfirmed = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
+    cookie: adminCookie,
+    body: { username: 'ALICE@Example.COM', role: 'editor' },
+  });
+  assert.strictEqual(shareConfirmed.status, 200);
+  const aliceRow = shareConfirmed.body.users.find((u) => u.username === 'alice');
+  assert.ok(aliceRow, 'returns resolved username alice');
+  assert.strictEqual(aliceRow.role, 'editor');
+
+  // Share by pending invite email (mixed case) via `email` field.
+  const sharePending = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
+    cookie: adminCookie,
+    body: { email: 'Bob.Pending@EXAMPLE.com', role: 'readonly' },
+  });
+  assert.strictEqual(sharePending.status, 200);
+  const bobRow = sharePending.body.users.find((u) => u.username === 'bob');
+  assert.ok(bobRow, 'returns resolved username bob');
+  assert.strictEqual(bobRow.role, 'readonly');
+
+  // Share by username directly.
+  const shareUsername = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
+    cookie: adminCookie,
+    body: { username: 'carol', role: 'readonly' },
+  });
+  assert.strictEqual(shareUsername.status, 200);
+  assert.strictEqual(shareUsername.body.users.find((u) => u.username === 'carol').role, 'readonly');
+
+  // Duplicate share by email returns 409; unknown email returns 404.
+  const dupShare = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
+    cookie: adminCookie,
+    body: { identifier: 'alice@example.com', role: 'readonly' },
+  });
+  assert.strictEqual(dupShare.status, 409);
+
+  const missingShare = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
+    cookie: adminCookie,
+    body: { email: 'nobody@example.com', role: 'readonly' },
+  });
+  assert.strictEqual(missingShare.status, 404);
+}));
+
+test('editing resident to add email + portalEnabled returns email, portalEnabled, and portalInvited before invite acceptance', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  const editRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
+    cookie: adminCookie,
+    body: { email: 'pending.resident@unit.test', portalEnabled: true },
+  });
+  assert.strictEqual(editRes.status, 200);
+  assert.ok(editRes.body.portal.inviteUsername, 'creates pending invite account');
+
+  // Before the resident accepts the invite, GET /residents must expose email, portalEnabled, and portalInvited.
+  const list1 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents`, { cookie: adminCookie });
+  assert.strictEqual(list1.status, 200);
+  const row1 = list1.body.rows.find((r) => r.directoryCode === '101');
+  assert.strictEqual(row1.email, 'pending.resident@unit.test');
+  assert.strictEqual(row1.portalEnabled, true);
+  assert.strictEqual(row1.portalInvited, true);
+
+  // Even if resident_portal.email is blank, COALESCE falls back to users.pending_email.
+  await dk.run(store, "UPDATE resident_portal SET email = '' WHERE phone = $1 AND code = $2", [GATE_A.phoneNumber, '101']);
+  const list2 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents`, { cookie: adminCookie });
+  assert.strictEqual(list2.status, 200);
+  const row2 = list2.body.rows.find((r) => r.directoryCode === '101');
+  assert.strictEqual(row2.email, 'pending.resident@unit.test');
+  assert.strictEqual(row2.portalEnabled, true);
+  assert.strictEqual(row2.portalInvited, true);
 }));
 

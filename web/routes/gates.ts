@@ -243,11 +243,12 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('POST', `${G}/share`, 'gate-admin', async ({ session, gate, body }) => {
       const role = dk.checkRole(body.role || 'readonly');
-      await dk.grantAccess(store, gate.phoneNumber, String(body.username ?? ''), role, session.user);
+      const rawTarget = String(body.username ?? body.identifier ?? body.email ?? '');
+      const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
       const name = await gateName(gate.phoneNumber);
-      await accessEmail(dk.userKey(body.username), (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role)));
-      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Shared the gate with ${dk.userKey(body.username)} (${roleText(role)})` });
-      logger('gates').info`${session.user} shared gate ${gate.phoneNumber} with ${dk.userKey(body.username)} (${role})`;
+      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role)));
+      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Shared the gate with ${target} (${roleText(role)})` });
+      logger('gates').info`${session.user} shared gate ${gate.phoneNumber} with ${target} (${role})`;
       return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
     })),
     webOnly(route('PUT', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params, body }) => {

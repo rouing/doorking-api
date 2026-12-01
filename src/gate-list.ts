@@ -363,20 +363,26 @@ export async function fcmGateRecipients(store: Store, phone: string): Promise<st
 }
 
 /**
- * Shares the gate with an existing user. 404 when there is no such user, 409 when they already have access.
+ * Shares the gate with an existing user (matched by username, confirmed email, or pending email).
+ * 404 when there is no such user, 409 when they already have access.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @param username - Local account username.
- * @param role - Gate access role (`admin` or `readonly`).
+ * @param username - Local account username or email address.
+ * @param role - Gate access role (`admin`, `editor`, or `readonly`).
  * @param by - Username of the user performing the action.
- * @throws HTTP 400/404 error on invalid input or conflict.
+ * @returns Promise resolving to the matched account's canonical username.
+ * @throws HTTP 400/404/409 error on invalid input or conflict.
  */
-export async function grantAccess(store: Store, phone: string, username: string, role: unknown, by: string): Promise<void> {
+export async function grantAccess(store: Store, phone: string, username: string, role: unknown, by: string): Promise<string> {
   const phoneKey = phoneDigits(phone);
-  const name = userKey(username);
+  const lookup = userKey(username);
   const checkedRole = checkRole(role);
-  if (!await one(store, 'SELECT 1 AS x FROM users WHERE username = $1', [name])) throw httpError(`There is no user "${name}"`, 404);
+  const found = lookup ? await one<{ username: string }>(store,
+    'SELECT username FROM users WHERE username = $1 OR LOWER(email) = $1 OR LOWER(pending_email) = $1 LIMIT 1',
+    [lookup]) : null;
+  if (!found) throw httpError(`There is no user "${lookup}"`, 404);
+  const name = found.username;
   const added = await run(store, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (phone, username) DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by, granted_at = excluded.granted_at
     WHERE gate_access.role = 'resident'`, [phoneKey, name, checkedRole, userKey(by), new Date().toISOString()]);
@@ -384,6 +390,7 @@ export async function grantAccess(store: Store, phone: string, username: string,
     const existing = await accessOf(store, phoneKey, name);
     throw httpError(`"${name}" already has access to this gate (${existing === 'admin' ? 'admin' : existing === 'editor' ? 'editor' : 'read only'})`, 409);
   }
+  return name;
 }
 
 /**

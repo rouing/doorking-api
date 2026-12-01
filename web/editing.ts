@@ -131,22 +131,69 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @returns Promise resolving to the operation result.
    */
   const gateData = async (phone: string, page: { before?: number; limit: number }) => {
-    const [prefs, tx, pulledAt, working, portalEvents] = await Promise.all([
+    const [prefs, tx, pulledAt, working, prevBoundaryRow] = await Promise.all([
       prefsOf(phone), dk.readTransactionPage(store, phone, page),
       dk.txPulledAt(store, phone), dk.loadWorkingState(store, phone),
-      page.before ? Promise.resolve([]) : dk.listPortalEvents(store, phone, { limit: Math.min(200, page.limit) }),
+      page.before != null
+        ? dk.one<{ raw: string; year: number }>(
+          store,
+          'SELECT raw, year FROM tx_history WHERE phone = $1 AND seq >= $2 ORDER BY seq ASC LIMIT 1',
+          [dk.phoneDigits(phone), page.before],
+        )
+        : Promise.resolve(null),
     ]);
     const data = loadData(pulledAt, working && working.state, prefs.deviceAssociation, tx.records);
+    const hwRows = data.transactions?.rows || [];
+    const apbEnabled = Boolean(working?.state.settings?.apbMode && working.state.settings.apbMode !== 'Off');
+    const portalWindow = dk.PORTAL_HOLD_MATCH_WINDOW_MS;
+
+    // Partition portal events cleanly across pages ([oldestHwTs, upperBound)) with no duplicates or gaps,
+    // while fetching ±portalWindow boundary events as match anchors for hidePortalHoldNoise.
+    let upperBound = Infinity;
+    if (prevBoundaryRow) {
+      const parsed = dk.parseRcvOut(Buffer.from(prevBoundaryRow.raw, 'hex'))[0];
+      if (parsed) {
+        parsed.year = prevBoundaryRow.year;
+        if (dk.hasValidDate(parsed)) upperBound = dk.recordTime(parsed);
+      }
+    }
+    const oldestHwTs = tx.next != null && hwRows.length ? hwRows[hwRows.length - 1].ts : -Infinity;
+    const hwTimestamps = hwRows.map((r) => r.ts).filter((ts) => ts > 0);
+    const minHwTs = hwTimestamps.length ? Math.min(...hwTimestamps) : Infinity;
+    const maxHwTs = hwTimestamps.length ? Math.max(...hwTimestamps) : -Infinity;
+
+    const shouldLoadPortal = page.before == null || hwRows.length > 0;
+    const portalLimit = Math.min(500, Math.max(200, page.limit));
+    const afterTs = tx.next != null && Number.isFinite(minHwTs) ? Math.min(oldestHwTs, minHwTs) - portalWindow : undefined;
+    const beforeTs = page.before != null
+      ? (Number.isFinite(upperBound) ? Math.max(maxHwTs, upperBound) : maxHwTs) + portalWindow
+      : undefined;
+    const portalEvents = shouldLoadPortal
+      ? await dk.listPortalEvents(store, phone, {
+        limit: portalLimit,
+        ...(afterTs !== undefined && Number.isFinite(afterTs) ? { after: new Date(afterTs).toISOString() } : {}),
+        ...(beforeTs !== undefined && Number.isFinite(beforeTs) ? { before: new Date(beforeTs).toISOString() } : {}),
+      })
+      : [];
+
     const nameByCode = new Map((working?.state.residents || []).map((r) => [dk.noteKey(r.directoryCode), r.name]));
     const synthetic = portalEvents.map((ev) => dk.portalEventToTxRow(ev, nameByCode, prefs.relayLabels));
-    const apbEnabled = Boolean(working?.state.settings?.apbMode && working.state.settings.apbMode !== 'Off');
     if (!data.transactions && !synthetic.length) return { transactions: null, apbEnabled };
-    const hwRows = data.transactions?.rows || [];
-    // Only merge portal events within (or newer than) this hardware page's window so we never truncate
-    // hardware rows and drop them across `next` cursor boundaries.
-    const oldestHwTs = tx.next != null && hwRows.length ? hwRows[hwRows.length - 1].ts : -Infinity;
-    const inPagePortal = synthetic.filter((ev) => ev.ts >= oldestHwTs);
-    const rows = dk.hidePortalHoldNoise([...hwRows, ...inPagePortal].sort((a, b) => b.ts - a.ts));
+
+    const inPagePortal: TransactionRow[] = [];
+    const boundaryPortal: TransactionRow[] = [];
+    for (const ev of synthetic) {
+      if (ev.ts >= oldestHwTs && ev.ts < upperBound) {
+        inPagePortal.push(ev);
+      } else {
+        boundaryPortal.push(ev);
+      }
+    }
+    const rows = dk.hidePortalHoldNoise(
+      [...hwRows, ...inPagePortal].sort((a, b) => b.ts - a.ts),
+      prefs.relayLabels,
+      boundaryPortal,
+    );
     const updated = data.transactions?.updated || (inPagePortal[0] ? new Date(inPagePortal[0].ts).toISOString() : new Date().toISOString());
     return { transactions: { updated, rows, next: tx.next }, apbEnabled };
   };
@@ -625,10 +672,23 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const features = objectField(body, 'features');
     if (features) prefs.features = { floors: features.floors !== false, elevators: features.elevators !== false };
     const tracker = objectField(body, 'tracker');
+    let restoreRelayTimes: Record<string, string> | null = null;
     if (tracker) {
+      const enabled = tracker.enabled === true;
       const time = (value: unknown) => (/^\d{1,3}$/.test(String(value)) && Number(value) <= 255 ? String(Number(value)) : undefined);
-      prefs.tracker = { enabled: tracker.enabled === true, tracker1: tracker.tracker1 === true, tracker2: tracker.tracker2 === true,
-        prevTime1: time(tracker.prevTime1), prevTime2: time(tracker.prevTime2) };
+      if (!enabled) {
+        const restore: Record<string, string> = {};
+        if (was.tracker?.tracker1 && was.tracker.prevTime1) restore.relay1Time = was.tracker.prevTime1;
+        if (was.tracker?.tracker2 && was.tracker.prevTime2) restore.relay2Time = was.tracker.prevTime2;
+        if (Object.keys(restore).length) restoreRelayTimes = restore;
+      }
+      prefs.tracker = {
+        enabled,
+        tracker1: enabled && tracker.tracker1 === true,
+        tracker2: enabled && tracker.tracker2 === true,
+        prevTime1: enabled ? time(tracker.prevTime1) : undefined,
+        prevTime2: enabled ? time(tracker.prevTime2) : undefined,
+      };
     }
     /**
      * Only the relays given change (the Relays page saves one name at a time). Relays 0-2 always; Tracker relays
@@ -651,7 +711,15 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       undo = await applyAreaCodeSetting(gate.phoneNumber, prefs.gateConfig.areaCodes || defaults.areaCodes);
     }
     try {
-      return [200, await dk.setPrefs(store, gate.phoneNumber, prefs)];
+      const saved = await dk.setPrefs(store, gate.phoneNumber, prefs);
+      if (restoreRelayTimes) {
+        await (async () => {
+          const names = await dk.readCacheFile(store, gate.phoneNumber, 'names.bin');
+          const { buffer, changed } = dk.applyGateSettings(names.data, restoreRelayTimes);
+          if (changed.length) await dk.writeCacheFile(store, gate.phoneNumber, 'names.bin', buffer);
+        })().catch(logged('change', `Gate ${gate.phoneNumber}: tracker relay strike time restore skipped`));
+      }
+      return [200, saved];
     } catch (err) { // the prefs weren't saved: put the working copy back, so it matches the saved Area codes setting
       if (undo) {
         await dk.saveCacheFiles(store, gate.phoneNumber, { 'names.bin': undo.names, 'phone.bin': undo.phone, 'cards.bin': undo.cards })
