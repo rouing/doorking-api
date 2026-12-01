@@ -62,6 +62,7 @@ export async function deleteUserDevice(store: Store, table: DeviceTable, altCol:
 export async function deliverToUserDevices<Row extends DeviceRow>(
   store: Store, table: DeviceTable, usernames: string[],
   deliverFn: (row: Row) => Promise<DeviceDelivery>, log: (msg: string) => void = () => {}, label = 'Push',
+  onRemoved?: (rows: Row[]) => Promise<void>,
 ): Promise<{ sent: number; failed: number; removed: number }> {
   const out = { sent: 0, failed: 0, removed: 0 };
   const unique = [...new Set(usernames.map(userKey).filter(Boolean))];
@@ -74,20 +75,21 @@ export async function deliverToUserDevices<Row extends DeviceRow>(
     }
   }));
   const sentIds: string[] = [];
-  const removeIds: string[] = [];
+  const removedRows: Row[] = [];
   for (const item of settled) {
     if (item.status !== 'fulfilled') { out.failed++; continue; }
     const { row, result } = item.value;
     if (result.ok) { sentIds.push(row.id); out.sent++; continue; }
-    if (result.remove) { removeIds.push(row.id); out.removed++; continue; }
+    if (result.remove) { removedRows.push(row); out.removed++; continue; }
     out.failed++;
     log(`${label} to ${row.username} (${row.label}) failed: ${result.error}`);
   }
   if (sentIds.length) {
     await run(store, `UPDATE ${table} SET last_used_at = $2 WHERE id = ANY($1::text[])`, [sentIds, new Date().toISOString()]);
   }
-  if (removeIds.length) {
-    await run(store, `DELETE FROM ${table} WHERE id = ANY($1::text[])`, [removeIds]);
+  if (removedRows.length) {
+    await run(store, `DELETE FROM ${table} WHERE id = ANY($1::text[])`, [removedRows.map((r) => r.id)]);
+    if (onRemoved) await onRemoved(removedRows);
   }
   return out;
 }

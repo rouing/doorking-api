@@ -189,6 +189,10 @@ export function createAuth(deps: ContextModule) {
       for (const user of await dk.sweepSessions(store, IDLE_MS, MAX_AGE_MS, NATIVE_IDLE_MS, NATIVE_MAX_AGE_MS)) {
         logger('session').info`${user} signed out (idle or signed in too long ago)`;
       }
+      const staleKeys = await dk.sweepStaleBiometricKeys(store, NATIVE_IDLE_MS);
+      if (staleKeys > 0) {
+        logger('session').info`Removed ${staleKeys} stale unlinked biometric key(s)`;
+      }
     } catch (err) { logger('session').error`Session sweep failed: ${(err as Error).message}`; }
     const now = Date.now();
     for (const [hash, at] of passwordStepUpAt) if (at + STEP_UP_MS <= now) passwordStepUpAt.delete(hash);

@@ -439,7 +439,7 @@ export function accountRoutes(modules: Modules): Route[] {
     // Android Firebase Cloud Messaging (FCM) device tokens for the signed-in user.
     route('GET', '/api/me/fcm', 'user', async ({ session }) => [200, await fcmReply(session.user)]),
     route('POST', '/api/me/fcm', 'user', async ({ session, body }) => {
-      await dk.saveFcmToken(store, session.user, body);
+      await dk.saveFcmToken(store, session.user, body, session.tokenHash || null);
       return [200, await fcmReply(session.user)];
     }),
     route('POST', '/api/me/fcm/unregister', 'user', async ({ session, body }) => {
@@ -468,6 +468,7 @@ export function accountRoutes(modules: Modules): Route[] {
         keyId: body.keyId,
         publicKeySpki: body.publicKeySpki,
         label: body.label,
+        sessionHash: session.tokenHash || null,
       });
       logger('session').info`${session.user} registered hardware biometric key (${key.label})`;
       await securityAlert(session.user, `A biometric key ("${key.label}") was added`);

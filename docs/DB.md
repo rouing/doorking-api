@@ -150,17 +150,25 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | TEXT, primary key | client-supplied or UUID key identifier |
-| `username` | TEXT | references `users` (deleted with it) |
+| `username` | TEXT | references `users` (`ON DELETE CASCADE`) |
 | `public_key_spki` | TEXT, unique | base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key generated inside Android Keystore / StrongBox |
 | `label` | TEXT | device label (default `'Android'`) |
 | `created_at`, `last_used_at` | TIMESTAMPTZ (null) | when registered and last used to sign a step-up or push passkey approval challenge |
+| `session_hash` | TEXT, null | references `sessions(token_hash)` (`ON DELETE CASCADE`); partial index `biometric_keys_session_hash` (`WHERE session_hash IS NOT NULL`) |
 
-### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`)
+### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`, `src/fcm.ts`)
 
 | Table | Columns |
 |---|---|
-| `push_subscriptions` | `id` (primary key), `username` (references `users`), `endpoint` (unique), `p256dh`, `auth`, `label`, `created_at`, `last_used_at` |
-| `fcm_tokens` | `id` (primary key), `username` (references `users`), `token` (unique Firebase Cloud Messaging registration token), `label`, `created_at`, `last_used_at` |
+| `push_subscriptions` | `id` (primary key), `username` (references `users` `ON DELETE CASCADE`), `endpoint` (unique), `p256dh`, `auth`, `label`, `created_at`, `last_used_at` |
+| `fcm_tokens` | `id` (primary key), `username` (references `users` `ON DELETE CASCADE`), `token` (unique Firebase Cloud Messaging registration token), `label`, `created_at`, `last_used_at`, `session_hash` (nullable `TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE`, partial index `fcm_tokens_session_hash` `WHERE session_hash IS NOT NULL`) |
+
+**Automatic native uninstall and expiry cleanup:**
+- Linking `fcm_tokens.session_hash` and `biometric_keys.session_hash` to `sessions(token_hash) ON DELETE CASCADE` ties each Android device's push registration and hardware biometric key to its native session.
+- When FCM delivery reports `UNREGISTERED` (app uninstalled or data cleared), `sendFcmToUsers` deletes the linked `client = 'native'` row from `sessions`, which cascades to both `fcm_tokens` and `biometric_keys`.
+- Native session expiry or explicit sign-out (`DELETE FROM sessions`) likewise cascades and removes the device's `fcm_tokens` and `biometric_keys` rows.
+- `sweepStaleBiometricKeys` prunes legacy unlinked keys (`session_hash IS NULL`) whose `COALESCE(last_used_at, created_at)` is older than `security.nativeSessionIdleDays`.
+- `push_subscriptions` (Web Push) is intentionally **not** linked to 12-hour web session deletion so desktop and installed PWA Web Push notifications persist across web idle timeouts and are pruned when the push service returns HTTP `404` or `410`.
 
 ### `managed_gates`: the gates this server manages (`src/gate-list.ts`)
 
@@ -431,12 +439,12 @@ gate-scoped table (`gate_access`, `api_keys`, `prefs`, `history`, `schedules`, `
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 36 foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 38 foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All 37 tables and 36 foreign keys are declared directly in the `CREATE TABLE` definitions:
+All 37 tables and 38 foreign keys are declared directly in the `CREATE TABLE` definitions:
 - **24 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
   `gate_state`, `gate_working`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
@@ -446,10 +454,13 @@ All 37 tables and 36 foreign keys are declared directly in the `CREATE TABLE` de
 - **9 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
   `user_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
 - **1 user-scoped `ON DELETE SET NULL` foreign key** referencing `users(username)`: `resident_portal(username)`.
+- **2 session-scoped `ON DELETE CASCADE` foreign keys** referencing `sessions(token_hash)`: `fcm_tokens(session_hash)` and
+  `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`
-(partial index where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
+`fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
+(partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables made match the file's `CREATE TABLE`s.
 

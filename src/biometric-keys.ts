@@ -29,6 +29,7 @@ interface BiometricKeyRow {
   label: string;
   created_at: string;
   last_used_at: string | null;
+  session_hash?: string | null;
 }
 
 /** Validates a base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key and returns a `crypto.KeyObject`. */
@@ -71,13 +72,14 @@ export class BiometricChallenges {
 export async function registerBiometricKey(
   store: Store,
   username: string,
-  params: { keyId?: unknown; publicKeySpki?: unknown; label?: unknown },
+  params: { keyId?: unknown; publicKeySpki?: unknown; label?: unknown; sessionHash?: string | null },
 ): Promise<BiometricKeyInfo> {
   const user = userKey(username);
   const { spkiBase64 } = parseP256SpkiKey(params.publicKeySpki);
   const keyId = String(params.keyId ?? '').trim() || crypto.randomUUID();
   if (!/^[A-Za-z0-9._-]{8,128}$/.test(keyId)) throw httpError('Invalid biometric key ID');
   const label = String(params.label ?? 'Android').trim().slice(0, 80) || 'Android';
+  const hash = params.sessionHash ? String(params.sessionHash).trim() || null : null;
   const existing = await one<BiometricKeyRow>(store, 'SELECT * FROM biometric_keys WHERE id = $1', [keyId]);
   if (existing && existing.username !== user) throw httpError('Biometric key ID conflict', 409);
   if (!existing) {
@@ -90,11 +92,21 @@ export async function registerBiometricKey(
   }
   const now = new Date().toISOString();
   await run(store, `
-    INSERT INTO biometric_keys (id, username, public_key_spki, label, created_at)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (id) DO UPDATE SET public_key_spki = excluded.public_key_spki, label = excluded.label
-  `, [keyId, user, spkiBase64, label, now]);
+    INSERT INTO biometric_keys (id, username, public_key_spki, label, created_at, session_hash)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (id) DO UPDATE SET public_key_spki = excluded.public_key_spki, label = excluded.label,
+      session_hash = COALESCE(excluded.session_hash, biometric_keys.session_hash)
+  `, [keyId, user, spkiBase64, label, now, hash]);
   return { id: keyId, label, createdAt: existing?.created_at || now, lastUsedAt: existing?.last_used_at || null };
+}
+
+export async function sweepStaleBiometricKeys(store: Store, idleMs: number): Promise<number> {
+  const cutoff = new Date(Date.now() - idleMs).toISOString();
+  return run(
+    store,
+    'DELETE FROM biometric_keys WHERE session_hash IS NULL AND COALESCE(last_used_at, created_at) < $1',
+    [cutoff],
+  );
 }
 
 export async function listBiometricKeys(store: Store, username: string): Promise<BiometricKeyInfo[]> {

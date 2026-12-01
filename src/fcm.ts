@@ -20,6 +20,7 @@ interface FcmTokenRow {
   label: string;
   created_at: string;
   last_used_at: string | null;
+  session_hash?: string | null;
 }
 
 interface ServiceAccountJson {
@@ -194,6 +195,7 @@ export async function saveFcmToken(
   store: Store,
   username: string,
   body: { token?: unknown; label?: unknown },
+  sessionHash: string | null = null,
 ): Promise<PushSubscriptionInfo> {
   const token = String(body.token ?? '').trim();
   if (token.length < 20 || token.length > 512 || /\s/.test(token)) {
@@ -201,12 +203,14 @@ export async function saveFcmToken(
   }
   const label = String(body.label ?? '').trim().slice(0, 60) || 'Android';
   const name = userKey(username);
+  const hash = sessionHash ? String(sessionHash).trim() || null : null;
   const id = crypto.randomBytes(8).toString('hex');
   const now = new Date().toISOString();
-  await run(store, `INSERT INTO fcm_tokens (id, username, token, label, created_at)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label`,
-  [id, name, token, label, now]);
+  await run(store, `INSERT INTO fcm_tokens (id, username, token, label, created_at, session_hash)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label,
+      session_hash = COALESCE(excluded.session_hash, fcm_tokens.session_hash)`,
+  [id, name, token, label, now, hash]);
   const row = (await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]))!;
   await pruneUserDevices(store, 'fcm_tokens', name, row.id);
   return toDeviceInfo(row);
@@ -225,7 +229,8 @@ export function deleteFcmToken(store: Store, username: string, idOrToken: string
 }
 
 /**
- * Sends an FCM notification to all registered Android devices of `usernames`, pruning unregistered tokens.
+ * Sends an FCM notification to all registered Android devices of `usernames`, pruning unregistered tokens
+ * and cascading linked native sessions so uninstalled installs also drop their hardware biometric keys.
  */
 export async function sendFcmToUsers(
   store: Store,
@@ -238,5 +243,16 @@ export async function sendFcmToUsers(
   return deliverToUserDevices<FcmTokenRow>(store, 'fcm_tokens', usernames, async (row) => {
     const res = await sender.send(row.token, payload);
     return res.ok ? res : { ok: false, remove: res.unregistered, error: res.error };
-  }, log, 'FCM push');
+  }, log, 'FCM push', async (removedRows) => {
+    const hashes = [...new Set(removedRows.map((r) => r.session_hash).filter((h): h is string => Boolean(h)))];
+    if (!hashes.length) return;
+    const deleted = await run(
+      store,
+      `DELETE FROM sessions WHERE token_hash = ANY($1::text[]) AND client = 'native'`,
+      [hashes],
+    );
+    if (deleted > 0) {
+      log(`FCM push: removed ${deleted} native session(s) for unregistered device(s)`);
+    }
+  });
 }

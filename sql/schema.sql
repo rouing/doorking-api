@@ -186,9 +186,15 @@ CREATE INDEX IF NOT EXISTS webhook_deliveries_due ON webhook_deliveries (status,
 CREATE INDEX IF NOT EXISTS webhook_deliveries_webhook ON webhook_deliveries (webhook_id);
 CREATE INDEX IF NOT EXISTS webhook_deliveries_phone_id ON webhook_deliveries (phone, id DESC);
 CREATE TABLE IF NOT EXISTS fcm_tokens (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  token TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
+  token TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
+  session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
+ALTER TABLE fcm_tokens ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS fcm_tokens_username ON fcm_tokens (username);
+CREATE INDEX IF NOT EXISTS fcm_tokens_session_hash ON fcm_tokens (session_hash) WHERE session_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS biometric_keys (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  public_key_spki TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
+  public_key_spki TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
+  session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
+ALTER TABLE biometric_keys ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS biometric_keys_username ON biometric_keys (username);
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_keys (public_key_spki);
+CREATE INDEX IF NOT EXISTS biometric_keys_session_hash ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;

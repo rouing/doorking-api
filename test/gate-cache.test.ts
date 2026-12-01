@@ -1251,7 +1251,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
 });
 
 test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', withStore(async (store) => {
-  // Legacy pre-local-account tables must not exist on fresh schemas, and all 36 FKs must be present inline.
+  // Legacy pre-local-account tables must not exist on fresh schemas, and all 38 FKs must be present inline.
   const legacy = await dk.all(store,
     "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
     [store.schema]);
@@ -1259,7 +1259,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 36, 'expected 36 total foreign keys in schema');
+  assert.strictEqual(fkCount, 38, 'expected 38 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1411,6 +1411,8 @@ test('schema indexes: unique constraints and FK/query indexes', withStore(async 
     'users_webauthn_id_uniq',
     'api_keys_secret_hash_uniq',
     'biometric_keys_public_key_uniq',
+    'fcm_tokens_session_hash',
+    'biometric_keys_session_hash',
     'sessions_gate',
     'webhook_deliveries_webhook',
     'webhook_deliveries_phone_id',
@@ -4669,5 +4671,123 @@ test('editing resident to add email + portalEnabled returns email, portalEnabled
   assert.strictEqual(row2.email, 'pending.resident@unit.test');
   assert.strictEqual(row2.portalEnabled, true);
   assert.strictEqual(row2.portalInvited, true);
+}));
+
+test('native device cleanup: FCM UNREGISTERED cascade, session expiry cascade, and sweepStaleBiometricKeys', withStore(async (store) => {
+  const newSpki = () =>
+    crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const sha256 = (tok) => crypto.createHash('sha256').update(tok).digest('hex');
+
+  // Verify idempotent upgrade migration on existing tables that lack session_hash.
+  await store.db.query('ALTER TABLE fcm_tokens DROP COLUMN session_hash');
+  await store.db.query('ALTER TABLE biometric_keys DROP COLUMN session_hash');
+  await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  const fkCounts = await dk.all(store, `
+    SELECT conrelid::regclass::text AS tbl, COUNT(*)::int AS n
+    FROM pg_constraint
+    WHERE contype = 'f' AND connamespace = $1::regnamespace AND confrelid = ($1 || '.sessions')::regclass
+    GROUP BY conrelid
+  `, [store.schema]);
+  assert.strictEqual(fkCounts.length, 2, 'both fcm_tokens and biometric_keys have FK to sessions');
+  for (const row of fkCounts) assert.strictEqual(row.n, 1, `no duplicate FK on ${row.tbl}`);
+
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+
+  // Create two native sessions and one web session with a Web Push subscription.
+  const tokA = await dk.createSession(store, 'alice', { client: 'native' });
+  const hashA = sha256(tokA);
+  const tokB = await dk.createSession(store, 'alice', { client: 'native' });
+  const hashB = sha256(tokB);
+  const tokWeb = await dk.createSession(store, 'alice', { client: 'web' });
+  const hashWeb = sha256(tokWeb);
+
+  const fcmTokenA = 'fcm-token-device-a-1234567890abcdef';
+  const fcmTokenB = 'fcm-token-device-b-1234567890abcdef';
+  await dk.saveFcmToken(store, 'alice', { token: fcmTokenA, label: 'Pixel A' }, hashA);
+  await dk.saveFcmToken(store, 'alice', { token: fcmTokenB, label: 'Pixel B' }, hashB);
+  // Re-registering without sessionHash preserves the existing session_hash.
+  await dk.saveFcmToken(store, 'alice', { token: fcmTokenA, label: 'Pixel A Renamed' });
+  const fcmARow = await dk.one(store, 'SELECT session_hash FROM fcm_tokens WHERE token = $1', [fcmTokenA]);
+  assert.strictEqual(fcmARow.session_hash, hashA);
+
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-device-a', publicKeySpki: newSpki(), label: 'Pixel A', sessionHash: hashA });
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-device-b', publicKeySpki: newSpki(), label: 'Pixel B', sessionHash: hashB });
+  // Re-registering without sessionHash preserves the existing session_hash.
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-device-a', publicKeySpki: newSpki(), label: 'Pixel A Updated' });
+  const bioARow = await dk.one(store, 'SELECT session_hash FROM biometric_keys WHERE id = $1', ['bio-device-a']);
+  assert.strictEqual(bioARow.session_hash, hashA);
+
+  // Web Push subscription is NOT linked to web sessions and must survive web session deletion.
+  await dk.savePushSubscription(store, 'alice', {
+    endpoint: 'https://push.example.com/sub/web-1',
+    keys: { p256dh: 'A'.repeat(40), auth: 'B'.repeat(20) },
+    label: 'Desktop Chrome',
+  });
+  await dk.deleteSession(store, hashWeb);
+  assert.strictEqual((await dk.listPushSubscriptions(store, 'alice')).length, 1, 'Web Push survives web session deletion');
+
+  // (a) Simulating FCM UNREGISTERED for Device A deletes FCM token A, biometric key A, AND native session A,
+  // while leaving Device B's session, FCM token, and biometric key untouched.
+  const logs = [];
+  const fakeSender = {
+    projectId: 'test-project',
+    async send(token) {
+      if (token === fcmTokenA) return { ok: false, unregistered: true, error: 'UNREGISTERED' };
+      return { ok: true };
+    },
+  };
+  const sendRes = await dk.sendFcmToUsers(store, fakeSender, ['alice'], { title: 'Test', body: 'Hello' }, { log: (m) => logs.push(m) });
+  assert.deepStrictEqual(sendRes, { sent: 1, failed: 0, removed: 1 });
+  assert.ok(logs.some((m) => m.includes('1 native session')), 'logs cascaded native session removal');
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM sessions WHERE token_hash = $1', [hashA]), undefined, 'Device A native session deleted');
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM fcm_tokens WHERE token = $1', [fcmTokenA]), undefined, 'Device A FCM token deleted');
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM biometric_keys WHERE id = $1', ['bio-device-a']), undefined, 'Device A biometric key cascaded');
+  assert.ok(await dk.one(store, 'SELECT 1 FROM sessions WHERE token_hash = $1', [hashB]), 'Device B native session intact');
+  assert.ok(await dk.one(store, 'SELECT 1 FROM fcm_tokens WHERE token = $1', [fcmTokenB]), 'Device B FCM token intact');
+  assert.ok(await dk.one(store, 'SELECT 1 FROM biometric_keys WHERE id = $1', ['bio-device-b']), 'Device B biometric key intact');
+
+  // (b) Native session deletion (sign-out and sweepSessions expiry) cascades linked fcm_tokens and biometric_keys,
+  // leaving another active native device untouched.
+  const tokC = await dk.createSession(store, 'alice', { client: 'native' });
+  const hashC = sha256(tokC);
+  const fcmTokenC = 'fcm-token-device-c-1234567890abcdef';
+  await dk.saveFcmToken(store, 'alice', { token: fcmTokenC, label: 'Pixel C' }, hashC);
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-device-c', publicKeySpki: newSpki(), label: 'Pixel C', sessionHash: hashC });
+
+  // Expire Device B's native session via sweepSessions while keeping Device C active.
+  const oldTime = new Date(Date.now() - 100 * 86400_000).toISOString();
+  await dk.run(store, 'UPDATE sessions SET last_seen = $2 WHERE token_hash = $1', [hashB, oldTime]);
+  const sweptUsers = await dk.sweepSessions(store, 12 * 3600_000, 7 * 86400_000, 90 * 86400_000, 365 * 86400_000);
+  assert.deepStrictEqual(sweptUsers, ['alice']);
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM sessions WHERE token_hash = $1', [hashB]), undefined);
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM fcm_tokens WHERE token = $1', [fcmTokenB]), undefined, 'Device B FCM cascaded on expiry');
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM biometric_keys WHERE id = $1', ['bio-device-b']), undefined, 'Device B bio key cascaded on expiry');
+  assert.ok(await dk.one(store, 'SELECT 1 FROM fcm_tokens WHERE token = $1', [fcmTokenC]), 'Device C FCM intact');
+  assert.ok(await dk.one(store, 'SELECT 1 FROM biometric_keys WHERE id = $1', ['bio-device-c']), 'Device C bio key intact');
+
+  // Sign-out (deleteSession) also cascades Device C.
+  await dk.deleteSession(store, hashC);
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM fcm_tokens WHERE token = $1', [fcmTokenC]), undefined, 'Device C FCM cascaded on sign-out');
+  assert.strictEqual(await dk.one(store, 'SELECT 1 FROM biometric_keys WHERE id = $1', ['bio-device-c']), undefined, 'Device C bio key cascaded on sign-out');
+
+  // (c) sweepStaleBiometricKeys deletes only old unlinked keys (session_hash IS NULL) while keeping
+  // recent unlinked keys, recently used unlinked keys, and session-linked keys.
+  const tokD = await dk.createSession(store, 'alice', { client: 'native' });
+  const hashD = sha256(tokD);
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-old-unlinked', publicKeySpki: newSpki(), label: 'Old Unlinked' });
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-old-used-recently', publicKeySpki: newSpki(), label: 'Old Used Recently' });
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-recent-unlinked', publicKeySpki: newSpki(), label: 'Recent Unlinked' });
+  await dk.registerBiometricKey(store, 'alice', { keyId: 'bio-old-linked', publicKeySpki: newSpki(), label: 'Old Linked', sessionHash: hashD });
+
+  await dk.run(store, 'UPDATE biometric_keys SET created_at = $2 WHERE id IN ($1, $3, $4)',
+    ['bio-old-unlinked', oldTime, 'bio-old-used-recently', 'bio-old-linked']);
+  await dk.run(store, 'UPDATE biometric_keys SET last_used_at = $2 WHERE id = $1',
+    ['bio-old-used-recently', new Date().toISOString()]);
+
+  const removedStale = await dk.sweepStaleBiometricKeys(store, 90 * 86400_000);
+  assert.strictEqual(removedStale, 1);
+  const remainingIds = (await dk.listBiometricKeys(store, 'alice')).map((k) => k.id).sort();
+  assert.deepStrictEqual(remainingIds, ['bio-old-linked', 'bio-old-used-recently', 'bio-recent-unlinked']);
 }));
 
