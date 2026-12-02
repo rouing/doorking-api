@@ -4791,3 +4791,68 @@ test('native device cleanup: FCM UNREGISTERED cascade, session expiry cascade, a
   assert.deepStrictEqual(remainingIds, ['bio-old-linked', 'bio-old-used-recently', 'bio-recent-unlinked']);
 }));
 
+test('TransactionRow includes numeric relays array for hardware tx_history and portalEventToTxRow', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'admin');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const adminCookie = await signIn(call, 'admin', PW);
+
+  const ev0 = await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 0, result: 'done',
+    ts: new Date(2026, 10, 23, 9, 5, 0),
+  });
+  const ev2 = await dk.recordPortalEvent(store, {
+    phone: GATE_A.phoneNumber, directoryCode: '101', username: 'admin', relay: 2, result: 'done',
+    ts: new Date(2026, 10, 23, 9, 6, 0),
+  });
+  assert.deepStrictEqual(dk.portalEventToTxRow(ev0, new Map()).relays, [0]);
+  assert.deepStrictEqual(dk.portalEventToTxRow(ev2, new Map()).relays, [2]);
+
+  const bcd = (n) => parseInt(String(n), 16);
+  const makeRec = (dt, type, b5, b6, flags, admit = true) => {
+    const h = dt.getHours() % 12 || 12;
+    return Buffer.from([
+      bcd(dt.getMonth() + 1), bcd(dt.getDate()),
+      bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | (admit ? 0x40 : 0), bcd(dt.getMinutes()),
+      type, b5, b6, flags, 0xff, 0xff,
+    ]);
+  };
+  const makeCardRec = (dt, cardNum, flags) => {
+    const buf = makeRec(dt, 0x02, 0, 0, flags, true);
+    buf.writeUInt16BE(cardNum, 5);
+    return buf;
+  };
+  const base = new Date();
+  base.setSeconds(0, 0);
+  const t1 = new Date(base.getTime() - 4 * 60_000);
+  const t2 = new Date(base.getTime() - 3 * 60_000);
+  const t3 = new Date(base.getTime() - 2 * 60_000);
+  const t4 = new Date(base.getTime() - 1 * 60_000);
+  await dk.mergeTransactions(store, GATE_A.phoneNumber, Buffer.concat([
+    makeCardRec(t1, 1001, 0x12),                  // Card -> Relay 0
+    makeCardRec(t2, 1002, 0x00),                  // Card -> Relay 1
+    makeCardRec(t3, 1003, 0xfc),                  // Card -> Relays 0 & 1
+    makeRec(t4, 0x01, 0x12, 0x34, 0x12, false),   // Denied Entry Code -> []
+  ]), base);
+
+  const dataRes = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data`, { cookie: adminCookie });
+  assert.strictEqual(dataRes.status, 200);
+  const rows = dataRes.body.transactions.rows;
+  const hwRows = rows.filter((r) => r.raw);
+  assert.ok(hwRows.length >= 4, 'expected hardware rows in /data');
+  for (const r of hwRows) {
+    assert.deepStrictEqual(r.relays, dk.decodeRcvRelayNumbers({ raw: r.raw }));
+  }
+  const byNum = new Map(hwRows.map((r) => [r.number, r]));
+  assert.deepStrictEqual(byNum.get('01001').relays, [0]);
+  assert.deepStrictEqual(byNum.get('01002').relays, [1]);
+  assert.deepStrictEqual(byNum.get('01003').relays, [0, 1]);
+  assert.deepStrictEqual(byNum.get('1234').relays, []);
+
+  const portalRows = rows.filter((r) => r.source === 'portal');
+  assert.strictEqual(portalRows.length, 2);
+  assert.deepStrictEqual(portalRows.map((r) => r.relays).sort((a, b) => a[0] - b[0]), [[0], [2]]);
+}));
+
+

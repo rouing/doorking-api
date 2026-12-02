@@ -487,6 +487,7 @@ export function portalEventToTxRow(
     name: nameByCode.get(noteKey(ev.directoryCode)) || ev.username,
     access: ev.access,
     relay: relayLabel,
+    relays: [ev.relay],
     apb: '',
     directoryCode: ev.directoryCode,
     camera: true,

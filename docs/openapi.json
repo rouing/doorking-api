@@ -8526,6 +8526,12 @@
           "relay": {
             "type": "string"
           },
+          "relays": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
           "apb": {
             "type": "string"
           },

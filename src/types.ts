@@ -98,6 +98,7 @@ export interface TransactionRow {
   name: string;
   access: string;
   relay: string;
+  relays?: number[];
   apb: string;
   directoryCode: string;
   camera: boolean; // camera footage can apply (never for gate data transfers, hold-open events or other gate commands)

@@ -57,6 +57,7 @@ export function loadData(
         name: who ? who.name : event.lookup === 'card' && values ? 'Unknown' : event.name,
         access: event.access,
         relay: event.relay,
+        relays: dk.decodeRcvRelayNumbers(record),
         apb: event.apb,
         directoryCode: who ? who.directoryCode : '',
         camera: dk.footageApplies(event),
