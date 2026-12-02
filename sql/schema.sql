@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT 
   dark BOOLEAN NOT NULL, must_change BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, created_by TEXT NOT NULL,
   last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
   notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
-  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, reset_at TIMESTAMPTZ);
+  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, alert_prefs JSONB, reset_at TIMESTAMPTZ);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS alert_prefs JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
@@ -157,9 +158,13 @@ CREATE TABLE IF NOT EXISTS email_tokens (token_hash TEXT PRIMARY KEY, kind TEXT 
   expires_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS email_tokens_username ON email_tokens (username, kind);
 CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, to_addr TEXT NOT NULL, subject TEXT NOT NULL,
-  kind TEXT NOT NULL, body TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
+  kind TEXT NOT NULL, gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
+  body TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
+ALTER TABLE emails ADD COLUMN IF NOT EXISTS gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL;
+ALTER TABLE emails ADD COLUMN IF NOT EXISTS category TEXT;
 CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
+CREATE INDEX IF NOT EXISTS emails_gate_phone_id ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS relay_timers (
   phone TEXT NOT NULL CONSTRAINT relay_timers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   relay INTEGER NOT NULL, release_at TIMESTAMPTZ NOT NULL,

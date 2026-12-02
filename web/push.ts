@@ -78,16 +78,18 @@ export function createPush(deps: ContextModule) {
   }
 
   /**
-   * Sends a push notification (Web Push + Android FCM) to all gate admins of `phone` with `notify_alerts` enabled.
-   * Never throws (errors are logged).
+   * Sends a push notification (Web Push + Android FCM) to all gate admins of `phone` with push alerts enabled
+   * for `category` (or any category when omitted). Returns the number of devices sent to; never throws.
    */
-  async function pushGateAlert(phone: string, title: string, body: string): Promise<void> {
+  async function pushGateAlert(phone: string, title: string, body: string, category?: dk.AlertCategory): Promise<number> {
     try {
-      const admins = await dk.pushAlertRecipients(store, phone);
-      if (!admins.length) return;
-      await deliverPush(admins, { title, body, url: '/', tag: `gate-${dk.phoneDigits(phone)}` });
+      const admins = await dk.pushAlertRecipients(store, phone, category);
+      if (!admins.length) return 0;
+      const result = await deliverPush(admins, { title, body, url: '/', tag: `gate-${dk.phoneDigits(phone)}` });
+      return result.sent;
     } catch (err) {
       logger('server').warn`Push gate alert failed: ${(err as Error).message}`;
+      return 0;
     }
   }
 

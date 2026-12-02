@@ -18,9 +18,9 @@ const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use U
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { APP, asGate, client, gateEvents, gateFor, gateInfo, mailer, NO_EMAIL, objectField, store } = modules.context;
+  const { APP, asGate, client, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, store } = modules.context;
   const { openSseStream, overLimit, clearFailures } = modules.auth;
-  const { accessEmail, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
+  const { accessEmail, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
   const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
@@ -196,6 +196,12 @@ export function gatesRoutes(modules: Modules): Route[] {
         await dk.updateGateLogin(store, gate.phoneNumber, { dksUser, dksPassword });
         await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'login', summary: 'Changed the gate\'s DKS login' });
         logger('gates').info`${session.user} changed the DKS login of gate ${gate.phoneNumber}`;
+        await gateAlert(
+          gate.phoneNumber,
+          'Gate DKS login changed',
+          `${session.user} changed the gate's DKS login.`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
         return [200, { dksUser, dksPasswordSet: true, changed: true }];
       }
       const trial: Gate = { ...gate, masterCode, dksUser, dksPassword, user: dksUser, password: dksPassword };
@@ -224,6 +230,12 @@ export function gatesRoutes(modules: Modules): Route[] {
         return created;
       });
       logger('gates').info`${session.user} ${invite ? 'invited' : 'created'} user ${user.username} with ${role} access to gate ${gate.phoneNumber}`;
+      await gateAlert(
+        gate.phoneNumber,
+        `Gate user ${invite ? 'invited' : 'added'}`,
+        `${session.user} ${invite ? 'invited' : 'created'} user ${user.username} (${roleText(role)}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
       try {
         await (invite ? sendInvite(user.username, session.user, gate.phoneNumber) : sendVerification(user.username));
       } catch (err) {
@@ -246,9 +258,15 @@ export function gatesRoutes(modules: Modules): Route[] {
       const rawTarget = String(body.username ?? body.identifier ?? body.email ?? '');
       const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
       const name = await gateName(gate.phoneNumber);
-      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role)));
+      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role)), gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Shared the gate with ${target} (${roleText(role)})` });
       logger('gates').info`${session.user} shared gate ${gate.phoneNumber} with ${target} (${role})`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate user added',
+        `${session.user} shared the gate with ${target} (${roleText(role)}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
       return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
     })),
     webOnly(route('PUT', `${G}/users/:username`, 'gate-admin', async ({ session, gate, params, body }) => {
@@ -288,7 +306,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const changes: string[] = [];
       if (nextRole) {
         const name = await gateName(gate.phoneNumber);
-        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)));
+        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)), gate.phoneNumber);
         changes.push(`role to ${roleText(nextRole)}`);
       }
       if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
@@ -301,6 +319,12 @@ export function gatesRoutes(modules: Modules): Route[] {
         : `Updated ${target} (${changes.join(', ')})`;
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary });
       logger('gates').info`${session.user} updated user ${target} on gate ${gate.phoneNumber} (${changes.join(', ')})`;
+      await gateAlert(
+        gate.phoneNumber,
+        nextRole ? 'Gate user role changed' : 'Gate user updated',
+        `${session.user}: ${summary}.`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
       return [200, { users: await dk.gateUsers(store, gate.phoneNumber), ...(warning ? { warning } : {}) }];
     })),
     webOnly(route('POST', `${G}/users/:username/force-password-reset`, 'gate-admin', async ({ session, gate, params, body }) => {
@@ -323,7 +347,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!tempPassword && mailer && targetUser.email && !targetUser.invited) {
         try {
           const resetToken = await dk.createToken(store, 'reset', target);
-          await mailOrFail(targetUser.email, dk.messages.reset(APP, target, resetToken), 'reset');
+          await mailOrFail(targetUser.email, dk.messages.reset(APP, target, resetToken), 'reset', { gatePhone: gate.phoneNumber });
           resetEmailSent = true;
         } catch (err) {
           warning = `Password reset was enforced, but the reset email could not be sent (${(err as Error).message}).`;
@@ -363,12 +387,18 @@ export function gatesRoutes(modules: Modules): Route[] {
       gateEvents.closeForUser(target, userDeleted ? undefined : gate.phoneNumber);
       const name = await gateName(gate.phoneNumber);
       if (targetUser && targetUser.email && targetUser.notifyAccess) {
-        await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name), 'access');
+        await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name), 'access', { gatePhone: gate.phoneNumber });
       }
       const suffix = userDeleted ? ' (portal deactivated and portal user removed)'
         : portalDeactivated ? ' (portal deactivated)' : '';
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Removed ${target} from the gate${suffix}` });
       logger('gates').info`${session.user} removed ${target} from gate ${gate.phoneNumber} (portalDeactivated=${portalDeactivated}, userDeleted=${userDeleted})`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate user removed',
+        `${session.user} removed ${target} from the gate${suffix}.`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
       return [200, { users: await dk.gateUsers(store, gate.phoneNumber), portalDeactivated, userDeleted }];
     })),
 
@@ -388,6 +418,33 @@ export function gatesRoutes(modules: Modules): Route[] {
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'apikey', summary: `Revoked API key "${name}"` });
       logger('api').info`Gate ${gate.phoneNumber}: API key ${params.id} "${name}" revoked by ${session.user}`;
       return [200, { apiKeys: await dk.listApiKeys(store, gate.phoneNumber) }];
+    })),
+
+    // Gate-scoped test alert (sends email + push according to current user prefs and gate extra recipients).
+    webOnly(route('POST', `${G}/alerts/test`, 'gate-admin', async ({ session, gate, body }) => {
+      let category: dk.AlertCategory = 'gateFailures';
+      if (body.category !== undefined && body.category !== null && body.category !== '') {
+        const rawCat = String(body.category).trim();
+        if (!dk.ALERT_CATEGORIES.includes(rawCat as dk.AlertCategory)) {
+          return [400, { error: `Unknown alert category "${rawCat}"` }];
+        }
+        category = rawCat as dk.AlertCategory;
+      }
+      const { emailed, pushed } = await gateAlert(
+        gate.phoneNumber,
+        'Test gate alert',
+        `Test alert triggered by ${session.user}.`,
+        category,
+      );
+      return [200, { ok: true, emailed, pushed }];
+    })),
+
+    // Gate-scoped email delivery log (outbox entries attributed to this gate).
+    webOnly(route('GET', `${G}/emails`, 'gate-admin', async ({ gate, req }) => {
+      const qLimit = (req.query as Record<string, string | undefined>).limit;
+      const parsed = qLimit !== undefined && qLimit !== '' ? Number(qLimit) : NaN;
+      const limit = Number.isFinite(parsed) ? Math.min(100, Math.max(1, Math.trunc(parsed))) : 50;
+      return [200, { emailEnabled: Boolean(mailer), emails: await dk.listEmails(store, { phone: gate.phoneNumber, limit }) }];
     })),
   ];
 }

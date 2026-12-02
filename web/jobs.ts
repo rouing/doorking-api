@@ -250,7 +250,15 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         if (info.adding && !added) return job;
         void sendGateSyncPush(gate.phoneNumber, 'job_done');
         if (what === 'send' && job.state === 'failed' && !info.scheduled) {
-          await gateAlert(gate.phoneNumber, 'Send to gate failed', `Started by ${gate.actor}. Error: ${job.error}`).catch(logged('email', 'Gate alert not sent'));
+          await gateAlert(gate.phoneNumber, 'Send to gate failed', `Started by ${gate.actor}. Error: ${job.error}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
+        }
+        if (what === 'send' && job.state === 'done') {
+          await gateAlert(
+            gate.phoneNumber,
+            'Changes sent to gate',
+            `${info.scheduled ? 'Scheduled send' : 'Send to gate'} completed by ${gate.actor}.`,
+            'adminAudit',
+          ).catch(logged('email', 'Admin audit alert not sent'));
         }
         if (what === 'send') emitWebhook(gate.phoneNumber, job.state === 'done' ? 'send.completed' : 'send.failed', { actor: gate.actor, scheduled: Boolean(info.scheduled), error: job.error || null });
         else if (job.state === 'done') emitWebhook(gate.phoneNumber, 'pull.completed', { what, actor: gate.actor, scheduled: Boolean(info.scheduled) });
@@ -277,6 +285,12 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         log('New master code saved');
         await dk.addEvent(store, gate.phoneNumber, { user: gate.actor, action: 'login', summary: 'Changed the gate\'s master code' });
         logger('gates').info`${gate.actor} changed the master code of gate ${gate.phoneNumber}`;
+        await gateAlert(
+          gate.phoneNumber,
+          'Gate master code changed',
+          `${gate.actor} changed the gate's master code.`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
       },
     });
   }
@@ -403,6 +417,34 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         const merged = await dk.mergeTransactions(store, gate.phoneNumber, files['rcv_out.bin']);
         log(`Transaction history: ${merged.added} new event${merged.added === 1 ? '' : 's'}, ${merged.kept} already saved`);
         if (merged.gap) log('No overlap with the saved history: events may be missing since the last pull, or the gate\'s buffer was cleared');
+        try {
+          const alertSettings = dk.normalizeGateAlertSettings((await prefsOf(gate.phoneNumber)).alerts);
+          const rule = alertSettings.repeatedDenied;
+          if (rule.enabled) {
+            const metaKey = `alert:denied:${dk.phoneDigits(gate.phoneNumber)}`;
+            const storedTs = await dk.getMeta(store, metaKey);
+            const now = Date.now();
+            const afterTs = storedTs !== null && Number.isFinite(Number(storedTs))
+              ? Number(storedTs)
+              : now - rule.windowMinutes * 60_000;
+            if (storedTs === null) {
+              await dk.setMeta(store, metaKey, String(afterTs));
+            }
+            const { records } = await dk.readTransactionPage(store, gate.phoneNumber, { limit: 500 });
+            const burst = dk.detectRepeatedDeniedCodes(records, rule, afterTs);
+            if (burst) {
+              await dk.setMeta(store, metaKey, String(burst.lastTs));
+              await gateAlert(
+                gate.phoneNumber,
+                'Repeated denied entry codes',
+                `${burst.count} denied entry code attempts within ${rule.windowMinutes} minutes (latest at ${new Date(burst.lastTs).toLocaleString('en-US')}).`,
+                'repeatedDenied',
+              ).catch(logged('email', 'Repeated denied alert not sent'));
+            }
+          }
+        } catch (err) {
+          logger('gate').warn`Gate ${gate.phoneNumber}: repeated-denied check failed: ${(err as Error).message}`;
+        }
       }
       if (what === 'residents') {
         log(await recordGateState(gate.phoneNumber, boardOf(files), gate.masterCode));
@@ -657,7 +699,7 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
       timerBackoff.set(key, { nextTryAt: Date.now() + delayMs, failures });
       logger('gate').error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
       if (attempts === 3) {
-        await gateAlert(gate.phoneNumber, `Auto-release of ${label} failed`, `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message}`).catch(logged('email', 'Gate alert not sent'));
+        await gateAlert(gate.phoneNumber, `Auto-release of ${label} failed`, `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
       }
     } finally {
       runningTimers.delete(key);
@@ -771,7 +813,7 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
   async function recordScheduleOutcome(sch: Schedule, errors: string[], notes: string[]): Promise<void> {
     logger('schedule')[errors.length ? 'error' : 'info']`Gate ${sch.phoneNumber}: schedule ${sch.id} ${errors.length ? `failed: ${errors.join('; ')}` : 'done'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
     if (errors.length) {
-      await gateAlert(sch.phoneNumber, 'Scheduled transfer failed', `Schedule ${sch.days.map((day) => DAY_NAMES[day]).join(' ')} ${sch.time} (${sch.actions.join(', ')}).\nErrors: ${errors.join('; ')}`).catch(logged('email', 'Gate alert not sent'));
+      await gateAlert(sch.phoneNumber, 'Scheduled transfer failed', `Schedule ${sch.days.map((day) => DAY_NAMES[day]).join(' ')} ${sch.time} (${sch.actions.join(', ')}).\nErrors: ${errors.join('; ')}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
     }
     try {
       await dk.updateScheduleRun(store, sch.id, {

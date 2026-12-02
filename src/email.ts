@@ -9,9 +9,12 @@
  */
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import { all, decrypt, encrypt, one, processOutbox, run, transaction, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, transaction, type Store } from './db.ts';
 import { userKey } from './users.ts';
 import type { ServerConfig } from './config.ts';
+import type { OutboxEmailInfo } from './types.ts';
+
+export type { OutboxEmailInfo };
 
 type TokenKind = 'verify' | 'reset' | 'invite';
 const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 72 };
@@ -20,10 +23,9 @@ const BATCH = 20;
 
 interface QueuedEmailRow { id: number; to_addr: string; subject: string; body: string; attempts: number; kind: string }
 interface OutboxEmailRow {
-  id: number; to_addr: string; subject: string; kind: string; status: string; attempts: number; error: string | null; created_at: string;
+  id: number | string; to_addr: string; subject: string; kind: string; category: string | null; status: string; attempts: number; error: string | null; created_at: string;
   sent_at: string | null;
 }
-interface OutboxEmail { id: number; to: string; subject: string; kind: string; status: string; attempts: number; error: string | null; createdAt: string; sentAt: string | null }
 export interface Mailer { sendMail(message: { from: string; to: string; subject: string; text: string }): Promise<unknown> }
 
 const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
@@ -104,10 +106,20 @@ export async function deleteExpiredTokens(store: Store): Promise<number> {
  * @param options.kind - What it is, for the log.
  * @returns Promise resolving to `number`.
  */
-export async function queueEmail(store: Store, { to, subject, text, kind }: { to: string; subject: string; text: string; kind: string }): Promise<number> {
-  const row = await one<{ id: number }>(store, `INSERT INTO emails (to_addr, subject, kind, body, status, attempts, next_try, created_at)
-    VALUES ($1, $2, $3, $4, 'queued', 0, now(), now()) RETURNING id`, [to, subject, kind, encrypt(store, text)]);
-  return row!.id;
+export async function queueEmail(
+  store: Store,
+  { to, subject, text, kind, gatePhone = null, category = null }: {
+    to: string; subject: string; text: string; kind: string; gatePhone?: string | null; category?: string | null;
+  },
+): Promise<number> {
+  const phoneKey = gatePhone ? phoneDigits(gatePhone) || null : null;
+  const row = await one<{ id: number }>(
+    store,
+    `INSERT INTO emails (to_addr, subject, kind, gate_phone, category, body, status, attempts, next_try, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'queued', 0, now(), now()) RETURNING id`,
+    [to, subject, kind, phoneKey, category || null, encrypt(store, text)],
+  );
+  return Number(row!.id);
 }
 
 /**
@@ -130,16 +142,42 @@ export function sendQueued(store: Store, mailer: Mailer, from: string, log: (mes
 }
 
 /**
- * The most recent emails (without bodies), newest first.
+ * The most recent emails (without bodies), newest first. Accepts a numeric limit (all emails) or `{ phone?, limit? }`
+ * to filter by gate.
  *
  * @param store - Database store handle.
- * @param [limit] - Maximum number of rows to return.
- * @returns Promise resolving to `OutboxEmail[]`.
+ * @param [opts] - Maximum number of rows, or filter options `{ phone?, limit? }`.
+ * @returns Promise resolving to `OutboxEmailInfo[]`.
  */
-export async function listEmails(store: Store, limit = 100): Promise<OutboxEmail[]> {
-  return (await all<OutboxEmailRow>(store,
-    `SELECT id, to_addr, subject, kind, status, attempts, error, created_at, sent_at FROM emails ORDER BY id DESC LIMIT $1`, [limit]))
-    .map((row) => ({ id: row.id, to: row.to_addr, subject: row.subject, kind: row.kind, status: row.status, attempts: row.attempts, error: row.error, createdAt: row.created_at, sentAt: row.sent_at }));
+export async function listEmails(store: Store, opts: number | { phone?: string; limit?: number } = 100): Promise<OutboxEmailInfo[]> {
+  const isNumber = typeof opts === 'number';
+  const limit = Math.min(200, Math.max(1, Math.trunc(isNumber ? opts : (opts.limit ?? 50))));
+  const phoneKey = !isNumber && opts.phone ? phoneDigits(opts.phone) : '';
+  const rows = phoneKey
+    ? await all<OutboxEmailRow>(
+      store,
+      `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
+       FROM emails WHERE gate_phone = $1 ORDER BY id DESC LIMIT $2`,
+      [phoneKey, limit],
+    )
+    : await all<OutboxEmailRow>(
+      store,
+      `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
+       FROM emails ORDER BY id DESC LIMIT $1`,
+      [limit],
+    );
+  return rows.map((row) => ({
+    id: Number(row.id),
+    to: row.to_addr,
+    subject: row.subject,
+    kind: row.kind,
+    category: row.category ?? null,
+    status: row.status,
+    attempts: row.attempts,
+    error: row.error,
+    createdAt: row.created_at,
+    sentAt: row.sent_at,
+  }));
 }
 
 /**

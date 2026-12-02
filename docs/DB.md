@@ -78,6 +78,7 @@ Stores active server-wide application metadata: `vapidPublicKey` (base64url P-25
 | `phone` | TEXT, null | the user's phone number in E.164 (`+12145550100`); optional, not unique, not verified; shown to admins of their gates |
 | `pending_email` | TEXT, null | an address waiting for its confirmation link (not unique; `email` holds only confirmed addresses since 2026-11-13) |
 | `notify_access`, `notify_alerts` | BOOLEAN | the user's email notifications: gate access changes; gate alerts as an admin |
+| `alert_prefs` | JSONB, null | per-category `{ email, push }` toggles for `gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, and `adminAudit` (`adminAudit` defaults to `{ email: false, push: false }`; the other 5 default to `notify_alerts`) |
 | `reset_at` | TIMESTAMPTZ | the last password reset by email link (a sign-in after it may change passkeys for `security.stepUpMinutes`) |
 | `hidden_relays` | JSONB | per-gate array of relay numbers (`0`–`18`) the user has hidden from their Resident Portal / Buzz Me In buttons (`{ "<phone>": [1, 2] }`, default `{}`) |
 
@@ -126,6 +127,8 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 |---|---|---|
 | `id` | BIGINT, identity | |
 | `to_addr`, `subject`, `kind` | TEXT | `kind`: `verify`, `reset`, `invite`, `access`, `security` or `alert` |
+| `gate_phone` | TEXT, null | references `managed_gates(phone)` (`ON DELETE SET NULL`); partial index `emails_gate_phone_id` on `(gate_phone, id DESC)` (`WHERE gate_phone IS NOT NULL`) |
+| `category` | TEXT, null | alert category when `kind = 'alert'` (`gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, or `adminAudit`) |
 | `body` | TEXT, null | the text, **encrypted**; set to null once sent or given up |
 | `status` | TEXT | `queued`, `sent` or `failed` (after 6 tries: waits of 1, 5, 15, 60 and 240 minutes) |
 | `attempts`, `next_try`, `error` | INTEGER, TIMESTAMPTZ, TEXT | delivery tries, when the next one is due, the last SMTP error |
@@ -216,7 +219,7 @@ Revoking deletes the row.
 | Column | Type | Meaning |
 |---|---|---|
 | `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
-| `data` | JSONB | `{ gateConfig?, relayLabels?, deviceAssociation?, features?, tracker? }` (see `PUT /prefs` in [API.md](API.md)) |
+| `data` | JSONB | `{ gateConfig?, relayLabels?, deviceAssociation?, features?, tracker?, alerts? }` (see `PUT /prefs` in [API.md](API.md)) |
 
 ### `history`: what happened on each gate (`src/audit.ts`)
 
@@ -434,22 +437,22 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 gate-scoped table (`gate_access`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
 `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`,
 `gate_pull_archive`, `webhooks`, `webhook_deliveries`, `resident_portal`, `portal_events`, `resident_code_rerolls`,
-`resident_requests`, and `suspicious_reports`) and clears `sessions.gate` (`ON DELETE SET NULL`). The server then deletes
+`resident_requests`, and `suspicious_reports`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 38 foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 39 foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All 37 tables and 38 foreign keys are declared directly in the `CREATE TABLE` definitions:
+All 37 tables and 39 foreign keys are declared directly in the `CREATE TABLE` definitions:
 - **24 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
   `gate_state`, `gate_working`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
   `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, and `suspicious_reports`.
-- **1 gate-scoped `ON DELETE SET NULL` foreign key** referencing `managed_gates(phone)`: `sessions(gate)`.
+- **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
 - **9 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
   `user_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
@@ -459,7 +462,7 @@ All 37 tables and 38 foreign keys are declared directly in the `CREATE TABLE` de
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
 (partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
-`fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
+`emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables made match the file's `CREATE TABLE`s.

@@ -1394,6 +1394,145 @@
         "x-auth": "apikey"
       }
     },
+    "/api/gates/{phone}/alerts/test": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Send a test gate alert (email and push) for a specific alert category",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "category": {
+                    "$ref": "#/components/schemas/AlertCategory"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Test alert sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "emailed",
+                    "pushed"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "emailed": {
+                      "type": "integer"
+                    },
+                    "pushed": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/emails": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "List recent outbox emails attributed to this gate",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/emailLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gate email delivery log.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "emailEnabled",
+                    "emails"
+                  ],
+                  "properties": {
+                    "emailEnabled": {
+                      "type": "boolean"
+                    },
+                    "emails": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OutboxEmailInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/history": {
       "get": {
         "tags": [
@@ -4451,6 +4590,9 @@
                     "notifyAlerts": {
                       "type": "boolean"
                     },
+                    "alertPrefs": {
+                      "$ref": "#/components/schemas/AlertPrefs"
+                    },
                     "hiddenRelays": {
                       "type": "object",
                       "additionalProperties": {
@@ -4557,6 +4699,21 @@
                   "notifyAlerts": {
                     "type": "boolean"
                   },
+                  "alertPrefs": {
+                    "type": "object",
+                    "description": "Partial or full per-category email and push alert preferences.",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "email": {
+                          "type": "boolean"
+                        },
+                        "push": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
                   "hiddenRelays": {
                     "type": "object",
                     "additionalProperties": {
@@ -4601,6 +4758,9 @@
                     },
                     "notifyAlerts": {
                       "type": "boolean"
+                    },
+                    "alertPrefs": {
+                      "$ref": "#/components/schemas/AlertPrefs"
                     },
                     "hiddenRelays": {
                       "type": "object",
@@ -7831,6 +7991,18 @@
         },
         "description": "Transactions in the page."
       },
+      "emailLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 50
+        },
+        "description": "Maximum number of gate outbox emails to return."
+      },
       "txBefore": {
         "name": "before",
         "in": "query",
@@ -8679,6 +8851,9 @@
           },
           "residentPortal": {
             "$ref": "#/components/schemas/ResidentPortalPrefs"
+          },
+          "alerts": {
+            "$ref": "#/components/schemas/GateAlertSettings"
           }
         }
       },
@@ -9513,6 +9688,9 @@
           "notifyAlerts": {
             "type": "boolean"
           },
+          "alertPrefs": {
+            "$ref": "#/components/schemas/AlertPrefs"
+          },
           "mustChangePassword": {
             "type": "boolean"
           },
@@ -10151,6 +10329,185 @@
           },
           "showSnapshots": {
             "type": "boolean"
+          }
+        }
+      },
+      "AlertCategory": {
+        "type": "string",
+        "enum": [
+          "gateFailures",
+          "suspiciousReports",
+          "residentRequests",
+          "residentChanges",
+          "repeatedDenied",
+          "adminAudit"
+        ]
+      },
+      "AlertChannelPref": {
+        "type": "object",
+        "required": [
+          "email",
+          "push"
+        ],
+        "properties": {
+          "email": {
+            "type": "boolean"
+          },
+          "push": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AlertPrefs": {
+        "type": "object",
+        "required": [
+          "gateFailures",
+          "suspiciousReports",
+          "residentRequests",
+          "residentChanges",
+          "repeatedDenied",
+          "adminAudit"
+        ],
+        "properties": {
+          "gateFailures": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          },
+          "suspiciousReports": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          },
+          "residentRequests": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          },
+          "residentChanges": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          },
+          "repeatedDenied": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          },
+          "adminAudit": {
+            "$ref": "#/components/schemas/AlertChannelPref"
+          }
+        }
+      },
+      "AlertExtraRecipient": {
+        "type": "object",
+        "required": [
+          "email",
+          "categories"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/AlertCategory"
+            }
+          }
+        }
+      },
+      "RepeatedDeniedRule": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "threshold",
+          "windowMinutes"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "threshold": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 20
+          },
+          "windowMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120
+          }
+        }
+      },
+      "GateAlertSettings": {
+        "type": "object",
+        "required": [
+          "extraRecipients",
+          "repeatedDenied"
+        ],
+        "properties": {
+          "extraRecipients": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/AlertExtraRecipient"
+            }
+          },
+          "repeatedDenied": {
+            "$ref": "#/components/schemas/RepeatedDeniedRule"
+          }
+        }
+      },
+      "OutboxEmailInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "to",
+          "subject",
+          "kind",
+          "status",
+          "attempts",
+          "error",
+          "createdAt",
+          "sentAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       }

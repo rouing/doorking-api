@@ -9,9 +9,43 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
-import { all, one, run, transaction, type Store } from './db.ts';
+import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { PASSWORD_MIN } from './shared.ts';
+import type { AlertCategory, AlertChannelPref, AlertPrefs } from './types.ts';
+
+export type { AlertCategory, AlertChannelPref, AlertPrefs };
+
+export const ALERT_CATEGORIES: readonly AlertCategory[] = [
+  'gateFailures',
+  'suspiciousReports',
+  'residentRequests',
+  'residentChanges',
+  'repeatedDenied',
+  'adminAudit',
+] as const;
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+/**
+ * Normalizes per-category email/push alert preferences.
+ * When a category is omitted: `adminAudit` defaults to `{ email: false, push: false }`;
+ * all other 5 categories default to `{ email: notifyAlerts, push: notifyAlerts }`.
+ */
+export function normalizeAlertPrefs(raw: unknown, notifyAlerts: boolean): AlertPrefs {
+  const src = isPlainObject(raw) ? raw : {};
+  const fallback = Boolean(notifyAlerts);
+  const out = {} as AlertPrefs;
+  for (const cat of ALERT_CATEGORIES) {
+    const def = cat === 'adminAudit' ? false : fallback;
+    const entry = isPlainObject(src[cat]) ? src[cat] : null;
+    out[cat] = {
+      email: typeof entry?.email === 'boolean' ? entry.email : def,
+      push: typeof entry?.push === 'boolean' ? entry.push : def,
+    };
+  }
+  return out;
+}
 
 const PASSWORD_MAX = 200;
 const SCRYPT = { N: 32768, r: 8, p: 1, keylen: 64 };
@@ -25,12 +59,12 @@ const scrypt = promisify(crypto.scrypt) as (password: string, salt: Buffer, len:
  */
 export interface User {
   username: string; email: string; pendingEmail: string; phone: string; dark: boolean; mustChangePassword: boolean; notifyAccess: boolean;
-  notifyAlerts: boolean; hiddenRelays: Record<string, number[]>; invited: boolean; hasPassword: boolean; createdAt: string; createdBy: string; lastSignIn: string | null; signIns: number;
+  notifyAlerts: boolean; alertPrefs: AlertPrefs; hiddenRelays: Record<string, number[]>; invited: boolean; hasPassword: boolean; createdAt: string; createdBy: string; lastSignIn: string | null; signIns: number;
   resetAt: string | null; // the last password reset by email link
 }
 interface UserRow {
   username: string; password_hash: string; email: string | null; pending_email: string | null; phone: string | null; dark: boolean; must_change: boolean;
-  notify_access: boolean; notify_alerts: boolean; hidden_relays?: Record<string, unknown> | null; created_at: string; created_by: string; last_sign_in: string | null; sign_ins: number;
+  notify_access: boolean; notify_alerts: boolean; alert_prefs?: unknown; hidden_relays?: Record<string, unknown> | null; created_at: string; created_by: string; last_sign_in: string | null; sign_ins: number;
   reset_at: string | null;
 }
 /**
@@ -62,7 +96,8 @@ function normalizeGateRelayMap(raw: unknown): Record<string, number[]> {
 export const userKey = (user: unknown): string => String(user || '').trim().toLowerCase();
 const fromRow = (row: UserRow): User => ({
   username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', dark: row.dark, mustChangePassword: row.must_change,
-  notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, hiddenRelays: normalizeGateRelayMap(row.hidden_relays),
+  notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, alertPrefs: normalizeAlertPrefs(row.alert_prefs, row.notify_alerts),
+  hiddenRelays: normalizeGateRelayMap(row.hidden_relays),
   invited: row.password_hash === NO_PASSWORD, hasPassword: hasPasswordHash(row.password_hash), createdAt: row.created_at, createdBy: row.created_by, lastSignIn: row.last_sign_in, signIns: row.sign_ins,
   resetAt: row.reset_at ? new Date(row.reset_at).toISOString() : null,
 });
@@ -346,15 +381,27 @@ export async function userForReset(store: Store, identifier: unknown): Promise<U
 }
 
 /**
- * The accounts that should get this gate's alerts: its admins with a confirmed email and alerts on.
+ * The accounts that should get this gate's email alerts: its admins with a confirmed email and email alerts on
+ * for `category` (or any category when `category` is omitted).
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
+ * @param [category] - Specific alert category to filter by.
  * @returns Promise resolving to `{ username: string; email: string }[]`.
  */
-export async function alertRecipients(store: Store, phone: string): Promise<{ username: string; email: string }[]> {
-  return all(store, `SELECT u.username, u.email FROM gate_access a JOIN users u ON u.username = a.username
-    WHERE a.phone = $1 AND a.role = 'admin' AND u.email IS NOT NULL AND u.notify_alerts`, [phone]);
+export async function alertRecipients(store: Store, phone: string, category?: AlertCategory): Promise<{ username: string; email: string }[]> {
+  const rows = await all<{ username: string; email: string; notify_alerts: boolean; alert_prefs: unknown }>(
+    store,
+    `SELECT u.username, u.email, u.notify_alerts, u.alert_prefs FROM gate_access a JOIN users u ON u.username = a.username
+      WHERE a.phone = $1 AND a.role = 'admin' AND u.email IS NOT NULL`,
+    [phoneDigits(phone)],
+  );
+  return rows
+    .filter((row) => {
+      const prefs = normalizeAlertPrefs(row.alert_prefs, row.notify_alerts);
+      return category ? prefs[category].email : ALERT_CATEGORIES.some((cat) => prefs[cat].email);
+    })
+    .map(({ username, email }) => ({ username, email }));
 }
 
 /**
@@ -550,22 +597,45 @@ async function setOwnEmail(store: Store, name: string, mail: string): Promise<vo
  * @returns Promise resolving to `User`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
-export async function updateUserSettings(store: Store, username: string, { email, dark, phone, notifyAccess, notifyAlerts, hiddenRelays }:
-  { email?: unknown; dark?: unknown; phone?: unknown; notifyAccess?: unknown; notifyAlerts?: unknown; hiddenRelays?: unknown }): Promise<User> {
+export async function updateUserSettings(store: Store, username: string, { email, dark, phone, notifyAccess, notifyAlerts, alertPrefs, hiddenRelays }:
+  { email?: unknown; dark?: unknown; phone?: unknown; notifyAccess?: unknown; notifyAlerts?: unknown; alertPrefs?: unknown; hiddenRelays?: unknown }): Promise<User> {
   const name = userKey(username);
   return transaction(store, async (tx) => {
+    const currentRow = await one<UserRow>(tx, 'SELECT * FROM users WHERE username = $1 FOR UPDATE', [name]);
+    if (!currentRow) throw httpError(`No user "${name}"`, 404);
     if (phone !== undefined) await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [name, checkUserPhone(phone) || null]);
     if (email !== undefined) await setOwnEmail(tx, name, checkEmail(email));
     if (dark !== undefined) await run(tx, 'UPDATE users SET dark = $2 WHERE username = $1', [name, dark === true]);
     if (notifyAccess !== undefined) await run(tx, 'UPDATE users SET notify_access = $2 WHERE username = $1', [name, notifyAccess !== false]);
-    if (notifyAlerts !== undefined) await run(tx, 'UPDATE users SET notify_alerts = $2 WHERE username = $1', [name, notifyAlerts !== false]);
+    if (alertPrefs !== undefined) {
+      if (!isPlainObject(alertPrefs)) throw httpError('alertPrefs must be an object');
+      const cur = normalizeAlertPrefs(currentRow.alert_prefs, currentRow.notify_alerts);
+      const merged = { ...cur } as AlertPrefs;
+      for (const cat of ALERT_CATEGORIES) {
+        if (alertPrefs[cat] === undefined) continue;
+        if (!isPlainObject(alertPrefs[cat])) throw httpError(`alertPrefs.${cat} must be an object`);
+        const entry = alertPrefs[cat] as Record<string, unknown>;
+        merged[cat] = {
+          email: typeof entry.email === 'boolean' ? entry.email : cur[cat].email,
+          push: typeof entry.push === 'boolean' ? entry.push : cur[cat].push,
+        };
+      }
+      const anyEnabled = Object.values(merged).some((p) => p.email || p.push);
+      await run(tx, 'UPDATE users SET alert_prefs = $2::jsonb, notify_alerts = $3 WHERE username = $1', [name, JSON.stringify(merged), anyEnabled]);
+    } else if (notifyAlerts !== undefined) {
+      const val = notifyAlerts !== false;
+      const nextPrefs = {} as AlertPrefs;
+      for (const cat of ALERT_CATEGORIES) {
+        const enabled = cat === 'adminAudit' ? false : val;
+        nextPrefs[cat] = { email: enabled, push: enabled };
+      }
+      await run(tx, 'UPDATE users SET notify_alerts = $2, alert_prefs = $3::jsonb WHERE username = $1', [name, val, JSON.stringify(nextPrefs)]);
+    }
     if (hiddenRelays !== undefined) {
       const normalized = normalizeGateRelayMap(hiddenRelays);
       await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [name, JSON.stringify(normalized)]);
     }
-    const user = await getUser(tx, name);
-    if (!user) throw httpError(`No user "${name}"`, 404);
-    return user;
+    return (await getUser(tx, name))!;
   });
 }
 

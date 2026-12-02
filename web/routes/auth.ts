@@ -94,7 +94,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const strongAt = strongUntil(session);
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
-        notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
+        notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, alertPrefs: user.alertPrefs, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
         sso: isResidentOnly ? [] : SSO_LIST, hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
         hasPasskey: (await dk.listPasskeys(store, user.username)).length > 0, stepUpMinutes: config.security.stepUpMinutes,
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,

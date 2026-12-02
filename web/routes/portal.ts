@@ -126,6 +126,7 @@ export function portalRoutes(modules: Modules): Route[] {
     autoSend: boolean,
     alertTitle: string,
     alertBody: string,
+    category: dk.AlertCategory = 'residentChanges',
   ): Promise<{ syncing: boolean; nextSend: string | null }> {
     const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
     let syncing = false;
@@ -142,7 +143,7 @@ export function portalRoutes(modules: Modules): Route[] {
     }
     if (!syncing) {
       const suffix = nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
-      await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`);
+      await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`, category);
     }
     return { syncing, nextSend };
   }
@@ -461,7 +462,8 @@ export function portalRoutes(modules: Modules): Route[] {
       });
       if (created) {
         await gateAlert(gate.phoneNumber, `Suspicious activity reported (Unit ${unit.directoryCode})`,
-          `${unit.name || session.user} flagged: ${txSummary}.${report.note ? `\nResident note: ${report.note}` : ''}`);
+          `${unit.name || session.user} flagged: ${txSummary}.${report.note ? `\nResident note: ${report.note}` : ''}`,
+          'suspiciousReports');
         emitWebhook(gate.phoneNumber, 'suspicious.reported', { directoryCode: unit.directoryCode, username: session.user, report });
       }
       return [created ? 201 : 200, { report, created }];
@@ -483,7 +485,8 @@ export function portalRoutes(modules: Modules): Route[] {
         kind: body.kind, payload: body.payload, note: body.note,
       });
       await gateAlert(gate.phoneNumber, `Resident request from Unit ${unit.directoryCode}`,
-        `${unit.name || session.user} submitted a "${request.kind}" request.${request.note ? `\nNote: ${request.note}` : ''}`);
+        `${unit.name || session.user} submitted a "${request.kind}" request.${request.note ? `\nNote: ${request.note}` : ''}`,
+        'residentRequests');
       return [201, { request }];
     })),
 

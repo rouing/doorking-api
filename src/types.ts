@@ -43,6 +43,51 @@ export interface ResidentPortalPrefs {
   requirePasskeyForBuzz: boolean;
 }
 
+export type AlertCategory =
+  | 'gateFailures'
+  | 'suspiciousReports'
+  | 'residentRequests'
+  | 'residentChanges'
+  | 'repeatedDenied'
+  | 'adminAudit';
+
+export interface AlertChannelPref {
+  email: boolean;
+  push: boolean;
+}
+
+export type AlertPrefs = Record<AlertCategory, AlertChannelPref>;
+
+export interface AlertExtraRecipient {
+  email: string;
+  label?: string;
+  categories: AlertCategory[];
+}
+
+export interface RepeatedDeniedRule {
+  enabled: boolean;
+  threshold: number;
+  windowMinutes: number;
+}
+
+export interface GateAlertSettings {
+  extraRecipients: AlertExtraRecipient[];
+  repeatedDenied: RepeatedDeniedRule;
+}
+
+export interface OutboxEmailInfo {
+  id: number;
+  to: string;
+  subject: string;
+  kind: string;
+  category?: string | null;
+  status: string;
+  attempts: number;
+  error: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
 export interface GatePrefs {
   relayLabels?: Partial<Record<string, string>>; // '0'-'18'
   deviceAssociation?: DeviceRange[];
@@ -55,6 +100,8 @@ export interface GatePrefs {
   requireStrongAdmin?: boolean;
   /** Opt-in Resident Self-Service Portal settings for this gate. */
   residentPortal?: Partial<ResidentPortalPrefs>;
+  /** Per-gate alert routing (extra email recipients and repeated denied-code detection). */
+  alerts?: GateAlertSettings;
 }
 
 /**

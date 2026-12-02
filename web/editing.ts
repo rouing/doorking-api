@@ -385,7 +385,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
   const { WORK_FILES, workingBuffers } = working;
   const PREF_LABELS: Record<string, string> = { relayLabels: 'Relay names', deviceAssociation: 'Device Association', gateConfig: 'Gate configuration',
     features: 'Floors and elevators shown', tracker: 'Tracker', adminPhone: 'Building manager phone', requireStrongAdmin: 'Require strong admin sign-in',
-    residentPortal: 'Resident portal' };
+    residentPortal: 'Resident portal', alerts: 'Gate alerts' };
   const MAX_DETAILS = 200;
   /**
    * What changed between two working copies, for the history page: residents/vendors by directory code and
@@ -572,11 +572,11 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     };
     const prefs = entry.prefs ? await prefsUndo(gate, entry.prefs as PrefsChange) : null;
     if (gate.role !== 'admin' && prefs) {
-      const touchesAdminOnly = (['requireStrongAdmin', 'residentPortal'] as const).some(
+      const touchesAdminOnly = (['requireStrongAdmin', 'residentPortal', 'alerts'] as const).some(
         (key) => !same(prefs.before[key], prefs.after[key]),
       );
       if (touchesAdminOnly) {
-        throw dk.httpError('Admin access is required to revert security or portal preferences.', 403);
+        throw dk.httpError('Admin access is required to revert security, alert, or portal preferences.', 403);
       }
     }
     const { event, cache } = await dk.transaction(store, async (tx) => {
@@ -669,6 +669,17 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     if (body.residentPortal !== undefined) {
       if (gate.role !== 'admin') throw dk.httpError('Only a gate admin can change Resident Portal settings.', 403);
       prefs.residentPortal = dk.normalizeResidentPortalPrefs({ ...(was.residentPortal || {}), ...(objectField(body, 'residentPortal') || {}) });
+    }
+    if (body.alerts !== undefined) {
+      if (gate.role !== 'admin') throw dk.httpError('Only a gate admin can change gate alert settings.', 403);
+      const rawAlerts = objectField(body, 'alerts');
+      if (!rawAlerts) throw dk.httpError('Gate alert settings must be an object');
+      const existingAlerts = dk.normalizeGateAlertSettings(was.alerts);
+      const mergedAlerts: Record<string, unknown> = { ...existingAlerts, ...rawAlerts };
+      if (rawAlerts.repeatedDenied && typeof rawAlerts.repeatedDenied === 'object' && !Array.isArray(rawAlerts.repeatedDenied)) {
+        mergedAlerts.repeatedDenied = { ...existingAlerts.repeatedDenied, ...(rawAlerts.repeatedDenied as Record<string, unknown>) };
+      }
+      prefs.alerts = dk.normalizeGateAlertSettings(mergedAlerts);
     }
     const features = objectField(body, 'features');
     if (features) prefs.features = { floors: features.floors !== false, elevators: features.elevators !== false };

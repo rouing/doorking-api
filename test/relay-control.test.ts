@@ -119,7 +119,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
     defaults: {},
     emitWebhook: () => {},
     GATE_CONFIG_KEYS: [],
-    gateAlert: async () => {},
+    gateAlert: async () => ({ emailed: 0, pushed: 0 }),
     gateEvents,
     logged: () => () => {},
     notifyResidentCodeChanged: async () => {},

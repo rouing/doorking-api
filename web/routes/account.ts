@@ -140,6 +140,7 @@ export function accountRoutes(modules: Modules): Route[] {
             gate.phoneNumber,
             `Resident updated call-box phone (Unit ${unit.directoryCode})`,
             `${session.user} (directory code ${unit.directoryCode}) updated their call-box phone number to ${dk.fmtPhone(targetDigits)} in the working copy.${nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.'}`,
+            'residentChanges',
           ).catch(logged('gate', `Gate ${gate.phoneNumber}: phone-update admin alert failed`));
         }
       } catch (err) {
@@ -212,6 +213,7 @@ export function accountRoutes(modules: Modules): Route[] {
         phone: body.phone,
         notifyAccess: body.notifyAccess,
         notifyAlerts: body.notifyAlerts,
+        alertPrefs: body.alertPrefs,
         hiddenRelays: body.hiddenRelays,
       });
       const warnings: string[] = [];

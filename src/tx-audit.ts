@@ -9,7 +9,7 @@ import { minuteKey, listSnapshots } from './camera-log.ts';
 import { loadWorkingState, type WorkingState } from './gate-state.ts';
 import { readTransactionPage } from './tx-history.ts';
 import type { Store } from './db.ts';
-import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, SnapshotMinute, UnknownCardActivity } from './types.ts';
+import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, RepeatedDeniedRule, SnapshotMinute, UnknownCardActivity } from './types.ts';
 
 const DAY_MS = 86400000;
 
@@ -288,4 +288,40 @@ export async function buildAccessAudit(
       byDay,
     },
   };
+}
+
+/**
+ * Detects a burst of denied Entry Code attempts occurring after `afterTs` that meets `rule.threshold`
+ * within a sliding window of `rule.windowMinutes`. Returns the latest qualifying burst, or `null`.
+ */
+export function detectRepeatedDeniedCodes(
+  records: RcvRecord[],
+  rule: RepeatedDeniedRule,
+  afterTs: number,
+): { count: number; firstTs: number; lastTs: number } | null {
+  if (!rule.enabled) return null;
+  const threshold = Math.max(2, Math.trunc(rule.threshold));
+  const windowMs = Math.max(1, Math.trunc(rule.windowMinutes)) * 60_000;
+  const timestamps: number[] = [];
+  for (const rec of records) {
+    if (!hasValidDate(rec) || !rec.year) continue;
+    const ts = recordTime(rec);
+    if (ts <= afterTs) continue;
+    const ev = decodeRcvEvent(rec);
+    if (ev.eventType === 'Entry Code' && ev.access === 'Deny') {
+      timestamps.push(ts);
+    }
+  }
+  if (timestamps.length < threshold) return null;
+  timestamps.sort((a, b) => a - b);
+  let left = 0;
+  let latest: { count: number; firstTs: number; lastTs: number } | null = null;
+  for (let right = 0; right < timestamps.length; right++) {
+    while (timestamps[right] - timestamps[left] > windowMs) left++;
+    const count = right - left + 1;
+    if (count >= threshold) {
+      latest = { count, firstTs: timestamps[left], lastTs: timestamps[right] };
+    }
+  }
+  return latest;
 }

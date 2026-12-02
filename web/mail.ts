@@ -15,7 +15,7 @@ import { logger, logMessages } from '../src/logging.ts';
  * @returns Operation result.
  */
 export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushGateAlert' | 'pushUserNotice'>>) {
-  const { APP, config, mailer, pushGateAlert, pushUserNotice, siteNameOf, store } = deps;
+  const { APP, config, mailer, prefsOf, pushGateAlert, pushUserNotice, siteNameOf, store } = deps;
   let sending: Promise<unknown> | null = null;
   function sendEmails(): void {
     if (!mailer || sending) return;
@@ -29,9 +29,20 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    * @param to - Recipient email address.
    * @param msg - Error or email message.
    * @param kind - Item or operation kind.
+   * @param [opts] - Optional gate phone and alert category for outbox attribution.
+   * @returns Promise resolving to `true` when queued.
    */
-  async function mailTo(to: string, msg: { subject: string; text: string }, kind: string): Promise<void> {
-    await mailOrFail(to, msg, kind).catch(() => {});
+  async function mailTo(
+    to: string,
+    msg: { subject: string; text: string },
+    kind: string,
+    opts?: { gatePhone?: string | null; category?: string | null },
+  ): Promise<boolean> {
+    try {
+      return await mailOrFail(to, msg, kind, opts);
+    } catch {
+      return false;
+    }
   }
   /**
    * The same, but a failure to queue is also thrown (502): for links the user is told were sent (invitations, email
@@ -40,11 +51,21 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    * @param to - Recipient email address.
    * @param msg - Error or email message.
    * @param kind - Item or operation kind.
+   * @param [opts] - Optional gate phone and alert category for outbox attribution.
    * @throws HTTP 502 error on invalid input or conflict.
    */
-  async function mailOrFail(to: string, msg: { subject: string; text: string }, kind: string): Promise<void> {
-    if (!mailer || !to) return;
-    try { await dk.queueEmail(store, { to, ...msg, kind }); sendEmails(); } catch (err) {
+  async function mailOrFail(
+    to: string,
+    msg: { subject: string; text: string },
+    kind: string,
+    opts?: { gatePhone?: string | null; category?: string | null },
+  ): Promise<boolean> {
+    if (!mailer || !to) return false;
+    try {
+      await dk.queueEmail(store, { to, ...msg, kind, gatePhone: opts?.gatePhone ?? null, category: opts?.category ?? null });
+      sendEmails();
+      return true;
+    } catch (err) {
       const why = (err as Error).message;
       logger('email').warn`Not queued (${kind}): ${why}`;
       throw dk.httpError(`The email couldn't be sent (${why}). Try again later.`, 502);
@@ -65,27 +86,62 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    *
    * @param username - Local account username.
    * @param msg - Error or email message.
+   * @param [gatePhone] - Optional gate phone for gate-scoped outbox attribution.
    */
-  async function accessEmail(username: string, msg: (user: dk.User) => { subject: string; text: string }): Promise<void> {
+  async function accessEmail(
+    username: string,
+    msg: (user: dk.User) => { subject: string; text: string },
+    gatePhone?: string | null,
+  ): Promise<void> {
     const user = await dk.getUser(store, username);
-    if (user && user.email && user.notifyAccess) await mailTo(user.email, msg(user), 'access');
+    if (user && user.email && user.notifyAccess) await mailTo(user.email, msg(user), 'access', { gatePhone });
   }
   const gateName = async (phone: string) => (await siteNameOf(phone)) || `the gate ${phone}`;
   /**
-   * A gate alert to the gate's admins who have alerts on.
+   * A gate alert to the gate's admins (filtered by category email/push prefs) and matching per-gate extra email recipients.
    *
    * @param phone - Gate system phone number (digits or formatted).
-   * @param what - Transfer kind (`residents`, `transactions`, `send`, or `snapshots`).
-   * @param detail - `string` value.
+   * @param what - Short summary / title of the alert.
+   * @param detail - Detailed message text.
+   * @param [category] - Alert category (defaults to `'gateFailures'`).
    */
-  async function gateAlert(phone: string, what: string, detail: string): Promise<void> {
+  async function gateAlert(
+    phone: string,
+    what: string,
+    detail: string,
+    category: dk.AlertCategory = 'gateFailures',
+  ): Promise<{ emailed: number; pushed: number }> {
     const name = await gateName(phone);
+    let emailed = 0;
     if (mailer) {
-      for (const recipient of await dk.alertRecipients(store, phone)) await mailTo(recipient.email, dk.messages.gateAlert(APP, recipient.username, name, what, detail), 'alert');
+      const [admins, prefs] = await Promise.all([
+        dk.alertRecipients(store, phone, category),
+        prefsOf(phone),
+      ]);
+      const alertSettings = dk.normalizeGateAlertSettings(prefs.alerts);
+      const seen = new Set<string>();
+      const recipients: { email: string; displayName: string }[] = [];
+      for (const admin of admins) {
+        const key = admin.email.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        recipients.push({ email: admin.email, displayName: admin.username });
+      }
+      for (const extra of alertSettings.extraRecipients) {
+        if (!extra.categories.includes(category)) continue;
+        const key = extra.email.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        recipients.push({ email: extra.email, displayName: extra.label || extra.email });
+      }
+      for (const recipient of recipients) {
+        if (await mailTo(recipient.email, dk.messages.gateAlert(APP, recipient.displayName, name, what, detail), 'alert', { gatePhone: phone, category })) {
+          emailed++;
+        }
+      }
     }
-    if (pushGateAlert) {
-      await pushGateAlert(phone, `${name}: ${what}`, detail);
-    }
+    const pushed = pushGateAlert ? await pushGateAlert(phone, `${name}: ${what}`, detail, category) : 0;
+    return { emailed, pushed };
   }
   /**
    * Sends a new invitation link to the invited user's email (from `by`, for gate `phone`).
@@ -98,7 +154,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     const user = await dk.getUser(store, username);
     if (!user || !user.pendingEmail) return;
     const token = await dk.createToken(store, 'invite', user.username, user.pendingEmail);
-    await mailOrFail(user.pendingEmail, dk.messages.invite(APP, user.username, by, await gateName(phone), token), 'invite');
+    await mailOrFail(user.pendingEmail, dk.messages.invite(APP, user.username, by, await gateName(phone), token), 'invite', { gatePhone: phone });
   }
   /**
    * Sends a tailored Resident Portal invitation link explaining email sign-in and iOS/Android PWA install steps.
@@ -111,7 +167,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     const user = await dk.getUser(store, username);
     if (!user || !user.pendingEmail) return;
     const token = await dk.createToken(store, 'invite', user.username, user.pendingEmail);
-    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(APP, user.pendingEmail, await gateName(phone), directoryCode, token), 'invite');
+    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(APP, user.pendingEmail, await gateName(phone), directoryCode, token), 'invite', { gatePhone: phone });
   }
   /**
    * Sends the confirmation link for the user's pending email.
@@ -151,7 +207,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
       await mailTo(target.email, {
         subject: `${name}: Your gate entry code was updated`,
         text: `Hi ${target.username},\n\n${timing}\n\nOpen DoorKing Gate Manager: ${APP || '/'}\n`,
-      }, 'access');
+      }, 'access', { gatePhone: phone });
     }
   }
 
@@ -169,7 +225,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     await mailTo(user.email, {
       subject: `${name}: Resident Portal access enabled`,
       text: `Hi ${user.username},\n\nResident Portal access for ${name} (Directory Code ${directoryCode}) has been linked to your existing account. Sign in with your existing password or passkey at ${APP || '/'}.\n`,
-    }, 'access');
+    }, 'access', { gatePhone: phone });
   }
 
   /**
@@ -193,7 +249,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     if (pushUserNotice) await pushUserNotice(username, `${name}: Request ${decision}`, body, `req-${dk.phoneDigits(phone)}`);
     const user = await dk.getUser(store, username);
     if (mailer && user?.email) {
-      await mailTo(user.email, { subject: `${name}: Request ${decision}`, text: `Hi ${user.username},\n\n${body}\n\n${APP || '/'}\n` }, 'access');
+      await mailTo(user.email, { subject: `${name}: Request ${decision}`, text: `Hi ${user.username},\n\n${body}\n\n${APP || '/'}\n` }, 'access', { gatePhone: phone });
     }
   }
 

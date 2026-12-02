@@ -6,8 +6,96 @@
  * physical gate shares the same labels. Stored in the database's prefs table (see db.ts), one JSON row per gate.
  */
 import { one, phoneDigits, transaction, type Store } from './db.ts';
-import type { DeviceRange, GatePrefs } from './types.ts';
+import type { AlertCategory, AlertExtraRecipient, DeviceRange, GateAlertSettings, GatePrefs, RepeatedDeniedRule } from './types.ts';
+import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
+
+export type { AlertExtraRecipient, GateAlertSettings, RepeatedDeniedRule };
+
+const ALERT_CATEGORY_SET = new Set<string>(ALERT_CATEGORIES);
+const MAX_EXTRA_RECIPIENTS = 10;
+const EXTRA_LABEL_MAX = 60;
+
+export const DEFAULT_GATE_ALERT_SETTINGS: GateAlertSettings = {
+  extraRecipients: [],
+  repeatedDenied: { enabled: true, threshold: 3, windowMinutes: 10 },
+};
+
+/**
+ * Validates and normalizes per-gate alert settings (`extraRecipients` and `repeatedDenied`).
+ *
+ * @param raw - Unvalidated gate alert settings object (or null/undefined for defaults).
+ * @returns Normalized `GateAlertSettings`.
+ * @throws HTTP 400 error on invalid recipient emails, categories, or threshold/window bounds.
+ */
+export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
+  if (raw === undefined || raw === null) {
+    return { extraRecipients: [], repeatedDenied: { ...DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied } };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw httpError('Gate alert settings must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const extraRecipients: AlertExtraRecipient[] = [];
+  if (obj.extraRecipients !== undefined) {
+    if (!Array.isArray(obj.extraRecipients)) throw httpError('extraRecipients must be a list');
+    if (obj.extraRecipients.length > MAX_EXTRA_RECIPIENTS) {
+      throw httpError(`At most ${MAX_EXTRA_RECIPIENTS} extra alert recipients are allowed`);
+    }
+    const byEmail = new Map<string, AlertExtraRecipient>();
+    for (const [index, item] of obj.extraRecipients.entries()) {
+      const rowNum = index + 1;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw httpError(`Recipient ${rowNum} must be an object`);
+      }
+      const rec = item as Record<string, unknown>;
+      const email = checkEmail(rec.email);
+      if (!email) throw httpError(`Recipient ${rowNum}: enter a valid email address`);
+      const label = rec.label !== undefined && rec.label !== null
+        ? String(rec.label).trim().slice(0, EXTRA_LABEL_MAX)
+        : '';
+      if (!Array.isArray(rec.categories) || rec.categories.length === 0) {
+        throw httpError(`Recipient ${email}: select at least one alert category`);
+      }
+      const categories: AlertCategory[] = [];
+      for (const c of rec.categories) {
+        const cat = String(c ?? '').trim();
+        if (!ALERT_CATEGORY_SET.has(cat)) throw httpError(`Unknown alert category "${cat}"`);
+        if (!categories.includes(cat as AlertCategory)) categories.push(cat as AlertCategory);
+      }
+      const existing = byEmail.get(email);
+      if (existing) {
+        for (const cat of categories) if (!existing.categories.includes(cat)) existing.categories.push(cat);
+        if (!existing.label && label) existing.label = label;
+      } else {
+        const normalized: AlertExtraRecipient = { email, ...(label ? { label } : {}), categories };
+        byEmail.set(email, normalized);
+        extraRecipients.push(normalized);
+      }
+    }
+  }
+
+  let repeatedDenied: RepeatedDeniedRule = { ...DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied };
+  if (obj.repeatedDenied !== undefined) {
+    if (!obj.repeatedDenied || typeof obj.repeatedDenied !== 'object' || Array.isArray(obj.repeatedDenied)) {
+      throw httpError('repeatedDenied must be an object');
+    }
+    const rd = obj.repeatedDenied as Record<string, unknown>;
+    const enabled = typeof rd.enabled === 'boolean' ? rd.enabled : DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.enabled;
+    const threshold = rd.threshold === undefined ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.threshold : Number(rd.threshold);
+    if (!Number.isInteger(threshold) || threshold < 2 || threshold > 20) {
+      throw httpError('Repeated denied threshold must be an integer between 2 and 20');
+    }
+    const windowMinutes = rd.windowMinutes === undefined ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.windowMinutes : Number(rd.windowMinutes);
+    if (!Number.isInteger(windowMinutes) || windowMinutes < 1 || windowMinutes > 120) {
+      throw httpError('Repeated denied window must be an integer between 1 and 120 minutes');
+    }
+    repeatedDenied = { enabled, threshold, windowMinutes };
+  }
+
+  return { extraRecipients, repeatedDenied };
+}
 
 /**
  * Rows are keyed by the phone number's digits, so "214-555-0100" and "2145550100" share preferences.

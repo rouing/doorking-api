@@ -17,7 +17,8 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function workingCopyRoutes(modules: Modules): Route[] {
-  const { prefsOf, serial, store } = modules.context;
+  const { logged, prefsOf, serial, store } = modules.context;
+  const { gateAlert } = modules.mail;
   const {
     changeDetails, commandRelays, gateSettings, logChange, pick, PREF_LABELS, revertEvent, same, savePrefs, saveSettings,
     sendFile, withHistory, workingBuffers
@@ -29,8 +30,18 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     route('GET', `${G}/settings`, 'gate', ({ gate }) => gateSettings(gate.phoneNumber)),
     route('PUT', `${G}/settings`, 'gate-editor', async ({ session, gate, body }) => {
       const cmd = await commandRelays(gate.phoneNumber);
-      return withHistory(session, gate, { summary: 'Changed gate settings' },
+      const out = await withHistory(session, gate, { summary: 'Changed gate settings' },
         (ctx) => saveSettings(gate, body, cmd, ctx.tx));
+      if (out[0] < 300) {
+        const changed = ((out[1] as { changed?: string[] })?.changed || []).join(', ');
+        await gateAlert(
+          gate.phoneNumber,
+          'Gate board settings changed',
+          `${session.user} updated gate board settings${changed ? ` (${changed})` : ''}.`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
+      }
+      return out;
     }),
 
     // The working copy: status (with the conflicts to decide), reset to the gate (drops unsent changes), deciding a
@@ -43,8 +54,11 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       async (ctx) => [200, await dk.resolveConflict(ctx.tx, gate.phoneNumber, { kind: body.kind, key: body.key, choice: body.choice })])),
     route('GET', `${G}/files/:name`, 'gate-admin', ({ gate, params, reply }) => sendFile(reply, gate.phoneNumber, params.name)),
 
-    // Gate-scoped local preferences (relay labels, Device Association, gate config), keyed by phone number.
-    route('GET', `${G}/prefs`, 'gate', async ({ gate }) => [200, await prefsOf(gate.phoneNumber)]),
+    // Gate-scoped local preferences (relay labels, Device Association, gate config, alert settings), keyed by phone number.
+    route('GET', `${G}/prefs`, 'gate', async ({ gate }) => {
+      const saved = await prefsOf(gate.phoneNumber);
+      return [200, { ...saved, alerts: dk.normalizeGateAlertSettings(saved.alerts) }];
+    }),
 
     // Changing the area-code setting also converts the working copy; both are one history entry.
     route('PUT', `${G}/prefs`, 'gate-editor', ({ session, gate, body }) => serial(gate.phoneNumber, async () => {
@@ -58,6 +72,15 @@ export function workingCopyRoutes(modules: Modules): Route[] {
         const prefs = keys.length ? { before: pick(was, keys), after: pick(merged, keys) } : null;
         const summary = `Changed ${keys.map((k) => PREF_LABELS[k]).join(', ') || PREF_LABELS.gateConfig}`;
         await logChange(session, gate, { summary }, before, prefs);
+        if (keys.includes('gateConfig')) {
+          await gateAlert(
+            gate.phoneNumber,
+            'Gate configuration changed',
+            `${session.user} updated gate configuration.`,
+            'adminAudit',
+          ).catch(logged('email', 'Admin audit alert not sent'));
+        }
+        return [out[0], { ...(out[1] as GatePrefs), alerts: dk.normalizeGateAlertSettings((out[1] as GatePrefs).alerts) }];
       }
       return out;
     })),

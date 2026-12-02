@@ -1251,7 +1251,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
 });
 
 test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', withStore(async (store) => {
-  // Legacy pre-local-account tables must not exist on fresh schemas, and all 38 FKs must be present inline.
+  // Legacy pre-local-account tables must not exist on fresh schemas, and all 39 FKs must be present inline.
   const legacy = await dk.all(store,
     "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
     [store.schema]);
@@ -1259,7 +1259,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 38, 'expected 38 total foreign keys in schema');
+  assert.strictEqual(fkCount, 39, 'expected 39 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1315,6 +1315,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => store.db.query(`INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
     VALUES ('5559999', 3, 255, '[]', 'ffffff', true, $1)`, [T1]), (err) => err.code === '23503');
   await assert.rejects(() => dk.archivePull(store, '5559999', syntheticGate(), { actor: 'owner' }), (err) => err.code === '23503');
+  await assert.rejects(() => dk.queueEmail(store, { to: 'a@example.com', subject: 'Hi', text: 'x', kind: 'alert', gatePhone: '5559999', category: 'gateFailures' }),
+    (err) => err.code === '23503');
 
   // Populate all 23 referencing tables for 5550100 (and a control schedule for 5550111).
   await dk.saveSchedule(store, '5550100', 'owner', { days: [1], time: '09:00', actions: ['transactions'] });
@@ -1340,8 +1342,9 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.checkPull(store, '5550100', syn, new Date(T1), { masterCode: '1234' });
   await dk.applyPull(store, '5550100', { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
   await dk.archivePull(store, '5550100', syn, { actor: 'owner' });
+  const gateEmailId = await dk.queueEmail(store, { to: 'owner@example.com', subject: 'Gate alert', text: 'x', kind: 'alert', gatePhone: '5550100', category: 'gateFailures' });
 
-  // Deleting the gate from managed_gates cascades to all 22 child tables and nulls sessions.gate.
+  // Deleting the gate from managed_gates cascades to all 22 child tables and nulls sessions.gate and emails.gate_phone.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
   for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
     'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
@@ -1353,6 +1356,9 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const sessAfter = await dk.findSession(store, tok, 60_000);
   assert.ok(sessAfter, 'session row must remain after gate deletion');
   assert.strictEqual(sessAfter.gate, null, 'sessions.gate must be set to NULL on gate delete');
+  const emailAfter = await dk.one<{ gate_phone: string | null }>(store, 'SELECT gate_phone FROM emails WHERE id = $1', [gateEmailId]);
+  assert.ok(emailAfter, 'emails row must remain after gate deletion');
+  assert.strictEqual(emailAfter.gate_phone, null, 'emails.gate_phone must be set to NULL on gate delete');
   // Sibling gate rows remain untouched.
   assert.strictEqual((await dk.listSchedules(store, '5550111')).length, 1);
 }));
@@ -1419,13 +1425,14 @@ test('schema indexes: unique constraints and FK/query indexes', withStore(async 
     'resident_requests_username',
     'snapshots_phone_active',
     'gate_cards_phone_code',
+    'emails_gate_phone_id',
   ];
   const getIndexes = async () => new Set(
     (await dk.all<{ indexname: string }>(store, 'SELECT indexname FROM pg_indexes WHERE schemaname = $1', [store.schema]))
       .map((r) => r.indexname),
   );
 
-  // Fresh schema has all 10 expected indexes and does not have the retired resident_portal_email index.
+  // Fresh schema has all 11 expected indexes and does not have the retired resident_portal_email index.
   const freshIndexes = await getIndexes();
   assert.strictEqual(freshIndexes.has('resident_portal_email'), false, 'resident_portal_email must be absent on fresh schema');
   for (const name of expectedIndexes) {
@@ -4854,5 +4861,267 @@ test('TransactionRow includes numeric relays array for hardware tx_history and p
   assert.strictEqual(portalRows.length, 2);
   assert.deepStrictEqual(portalRows.map((r) => r.relays).sort((a, b) => a[0] - b[0]), [[0], [2]]);
 }));
+
+test('normalizeAlertPrefs, normalizeGateAlertSettings, and detectRepeatedDeniedCodes unit behavior', () => {
+  // 1. normalizeAlertPrefs defaults: adminAudit off by default, other 5 mirror notifyAlerts.
+  const defOn = dk.normalizeAlertPrefs(null, true);
+  assert.deepStrictEqual(defOn.adminAudit, { email: false, push: false });
+  for (const cat of dk.ALERT_CATEGORIES.filter((c) => c !== 'adminAudit')) {
+    assert.deepStrictEqual(defOn[cat], { email: true, push: true });
+  }
+  const defOff = dk.normalizeAlertPrefs(undefined, false);
+  for (const cat of dk.ALERT_CATEGORIES) {
+    assert.deepStrictEqual(defOff[cat], { email: false, push: false });
+  }
+  const partial = dk.normalizeAlertPrefs({ gateFailures: { email: false }, adminAudit: { push: true }, bogus: { email: true } }, true);
+  assert.deepStrictEqual(partial.gateFailures, { email: false, push: true });
+  assert.deepStrictEqual(partial.adminAudit, { email: false, push: true });
+  assert.deepStrictEqual(partial.repeatedDenied, { email: true, push: true });
+
+  // 2. normalizeGateAlertSettings validation, deduping, and defaults.
+  assert.deepStrictEqual(dk.normalizeGateAlertSettings(null), dk.DEFAULT_GATE_ALERT_SETTINGS);
+  const norm = dk.normalizeGateAlertSettings({
+    extraRecipients: [
+      { email: 'Security@Example.COM', label: '  Front Desk  ', categories: ['gateFailures', 'repeatedDenied', 'gateFailures'] },
+      { email: 'security@example.com', label: 'Duplicate', categories: ['adminAudit'] },
+    ],
+    repeatedDenied: { enabled: true, threshold: 5, windowMinutes: 15 },
+  });
+  assert.strictEqual(norm.extraRecipients.length, 1);
+  assert.deepStrictEqual(norm.extraRecipients[0], {
+    email: 'security@example.com',
+    label: 'Front Desk',
+    categories: ['gateFailures', 'repeatedDenied', 'adminAudit'],
+  });
+  assert.deepStrictEqual(norm.repeatedDenied, { enabled: true, threshold: 5, windowMinutes: 15 });
+  assert.throws(() => dk.normalizeGateAlertSettings({ extraRecipients: [{ email: 'bad-email', categories: ['gateFailures'] }] }), /email address/i);
+  assert.throws(() => dk.normalizeGateAlertSettings({ extraRecipients: [{ email: 'a@b.com', categories: [] }] }), /at least one/i);
+  assert.throws(() => dk.normalizeGateAlertSettings({
+    extraRecipients: Array.from({ length: 11 }, (_, i) => ({ email: `u${i}@example.com`, categories: ['gateFailures'] })),
+  }), /at most 10/i);
+  assert.throws(() => dk.normalizeGateAlertSettings({ repeatedDenied: { enabled: true, threshold: 1, windowMinutes: 10 } }), /threshold/i);
+  assert.throws(() => dk.normalizeGateAlertSettings({ repeatedDenied: { enabled: true, threshold: 3, windowMinutes: 200 } }), /window/i);
+
+  // 3. detectRepeatedDeniedCodes sliding window & deduplication.
+  const bcd = (n: number) => parseInt(String(n), 16);
+  const makeRec = (dt: Date, type: number, admit: boolean) => {
+    const h = dt.getHours() % 12 || 12;
+    const buf = Buffer.from([
+      bcd(dt.getMonth() + 1), bcd(dt.getDate()),
+      bcd(h) | (dt.getHours() >= 12 ? 0x20 : 0) | (admit ? 0x40 : 0), bcd(dt.getMinutes()),
+      type, 0x12, 0x34, 0x12, 0xff, 0xff,
+    ]);
+    return {
+      raw: buf.toString('hex'),
+      year: dt.getFullYear(),
+      month: dt.getMonth() + 1,
+      day: dt.getDate(),
+      hour: h,
+      minute: dt.getMinutes(),
+      pm: dt.getHours() >= 12,
+      seq: 0,
+    };
+  };
+  const base = new Date(2026, 5, 10, 12, 0, 0);
+  const at = (mins: number) => new Date(base.getTime() + mins * 60_000);
+  const rule = { enabled: true, threshold: 3, windowMinutes: 10 };
+
+  // Below threshold (only 2 denied entry codes; admits and card denials ignored).
+  assert.strictEqual(dk.detectRepeatedDeniedCodes([
+    makeRec(at(0), 0x01, false),
+    makeRec(at(1), 0x01, true),   // Admit ignored
+    makeRec(at(2), 0x02, false),  // Card deny ignored
+    makeRec(at(3), 0x01, false),
+  ], rule, 0), null);
+
+  // Outside window (spread over 25 mins, never 3 within 10 mins).
+  assert.strictEqual(dk.detectRepeatedDeniedCodes([
+    makeRec(at(0), 0x01, false),
+    makeRec(at(8), 0x01, false),
+    makeRec(at(19), 0x01, false),
+  ], rule, 0), null);
+
+  // Qualifying burst of 3 within 10 mins.
+  const burst = dk.detectRepeatedDeniedCodes([
+    makeRec(at(0), 0x01, false),
+    makeRec(at(4), 0x01, false),
+    makeRec(at(9), 0x01, false),
+  ], rule, 0);
+  assert.deepStrictEqual(burst, { count: 3, firstTs: at(0).getTime(), lastTs: at(9).getTime() });
+
+  // Deduplication: once afterTs = burst.lastTs, the same burst does not re-trigger.
+  assert.strictEqual(dk.detectRepeatedDeniedCodes([
+    makeRec(at(0), 0x01, false),
+    makeRec(at(4), 0x01, false),
+    makeRec(at(9), 0x01, false),
+  ], rule, burst!.lastTs), null);
+
+  // Disabled rule returns null.
+  assert.strictEqual(dk.detectRepeatedDeniedCodes([
+    makeRec(at(0), 0x01, false),
+    makeRec(at(1), 0x01, false),
+    makeRec(at(2), 0x01, false),
+  ], { ...rule, enabled: false }, 0), null);
+});
+
+test('customizable alerts: /api/me alertPrefs, gate prefs alerts, category routing, adminAudit, test alert & gate email log', withServer(async ({ store, call }) => {
+  const gateB = { ...GATE_A, phoneNumber: '5550111' };
+  await dk.createUser(store, { username: 'admin1', ['pass' + 'word']: PW, email: 'admin1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'admin1', 'admin1@example.com');
+  await dk.createUser(store, { username: 'admin2', ['pass' + 'word']: PW, email: 'admin2@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'admin2', 'admin2@example.com');
+  await dk.createUser(store, { username: 'editor1', ['pass' + 'word']: PW, email: 'editor1@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.confirmEmail(store, 'editor1', 'editor1@example.com');
+  await dk.registerGate(store, GATE_A, 'admin1');
+  await dk.registerGate(store, gateB, 'admin1');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'admin2', 'admin', 'admin1');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'editor1', 'editor', 'admin1');
+  await dk.saveFcmToken(store, 'admin1', { token: 'fcm-test-token-admin1-0000000000000001', label: 'Admin1 Pixel' });
+  await dk.saveFcmToken(store, 'admin2', { token: 'fcm-test-token-admin2-0000000000000002', label: 'Admin2 Pixel' });
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+
+  const admin1Cookie = await signIn(call, 'admin1', PW);
+  const admin2Cookie = await signIn(call, 'admin2', PW);
+  const editorCookie = await signIn(call, 'editor1', PW);
+
+  // 1. GET /api/me returns default alertPrefs (adminAudit off, others on).
+  const me0 = await call('GET', '/api/me', { cookie: admin1Cookie });
+  assert.strictEqual(me0.status, 200);
+  assert.strictEqual(me0.body.notifyAlerts, true);
+  assert.deepStrictEqual(me0.body.alertPrefs.adminAudit, { email: false, push: false });
+  assert.deepStrictEqual(me0.body.alertPrefs.gateFailures, { email: true, push: true });
+
+  // 2. Partial PUT /api/me merges alertPrefs and keeps notifyAlerts in sync.
+  const me1 = await call('PUT', '/api/me', {
+    cookie: admin1Cookie,
+    body: { alertPrefs: { adminAudit: { email: true, push: false }, gateFailures: { email: false, push: true } } },
+  });
+  assert.strictEqual(me1.status, 200);
+  assert.strictEqual(me1.body.notifyAlerts, true);
+  assert.deepStrictEqual(me1.body.alertPrefs.adminAudit, { email: true, push: false });
+  assert.deepStrictEqual(me1.body.alertPrefs.gateFailures, { email: false, push: true });
+  assert.deepStrictEqual(me1.body.alertPrefs.repeatedDenied, { email: true, push: true });
+
+  // 3. Legacy notifyAlerts toggle on admin2 updates alertPrefs cleanly.
+  const offRes = await call('PUT', '/api/me', { cookie: admin2Cookie, body: { notifyAlerts: false } });
+  assert.strictEqual(offRes.status, 200);
+  assert.strictEqual(offRes.body.notifyAlerts, false);
+  for (const cat of dk.ALERT_CATEGORIES) {
+    assert.deepStrictEqual(offRes.body.alertPrefs[cat], { email: false, push: false });
+  }
+  const onRes = await call('PUT', '/api/me', { cookie: admin2Cookie, body: { notifyAlerts: true } });
+  assert.strictEqual(onRes.status, 200);
+  assert.strictEqual(onRes.body.notifyAlerts, true);
+  assert.deepStrictEqual(onRes.body.alertPrefs.adminAudit, { email: false, push: false });
+  assert.deepStrictEqual(onRes.body.alertPrefs.gateFailures, { email: true, push: true });
+
+  // Verify alertRecipients & pushAlertRecipients filter per category & channel.
+  assert.deepStrictEqual(
+    (await dk.alertRecipients(store, GATE_A.phoneNumber, 'gateFailures')).map((r) => r.username),
+    ['admin2'], // admin1 turned gateFailures email off
+  );
+  assert.deepStrictEqual(
+    (await dk.pushAlertRecipients(store, GATE_A.phoneNumber, 'gateFailures')).sort(),
+    ['admin1', 'admin2'], // admin1 still has gateFailures push on
+  );
+  assert.deepStrictEqual(
+    (await dk.alertRecipients(store, GATE_A.phoneNumber, 'adminAudit')).map((r) => r.username),
+    ['admin1'],
+  );
+  assert.deepStrictEqual(
+    await dk.pushAlertRecipients(store, GATE_A.phoneNumber, 'adminAudit'),
+    [], // admin1 has adminAudit push=false, admin2 has push=false
+  );
+
+  // 4. GET/PUT /api/gates/:phone/prefs alerts (gate-admin only).
+  const p0 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie: admin1Cookie });
+  assert.strictEqual(p0.status, 200);
+  assert.deepStrictEqual(p0.body.alerts, dk.DEFAULT_GATE_ALERT_SETTINGS);
+
+  const editorDenied = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: editorCookie,
+    body: { alerts: { repeatedDenied: { enabled: false } } },
+  });
+  assert.strictEqual(editorDenied.status, 403);
+
+  const p1 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: admin1Cookie,
+    body: {
+      alerts: {
+        extraRecipients: [
+          { email: 'ops@example.com', label: 'Ops Team', categories: ['gateFailures', 'adminAudit'] },
+          { email: 'admin2@example.com', label: 'Dup Admin', categories: ['gateFailures'] }, // should dedupe against admin2
+        ],
+        repeatedDenied: { enabled: true, threshold: 4, windowMinutes: 15 },
+      },
+    },
+  });
+  assert.strictEqual(p1.status, 200);
+  assert.strictEqual(p1.body.alerts.extraRecipients.length, 2);
+  assert.deepStrictEqual(p1.body.alerts.repeatedDenied, { enabled: true, threshold: 4, windowMinutes: 15 });
+
+  // 5. POST /api/gates/:phone/alerts/test validates category, routes with dedupe, and logs to gate outbox.
+  const badTest = await call('POST', `/api/gates/${GATE_A.phoneNumber}/alerts/test`, {
+    cookie: admin1Cookie,
+    body: { category: 'nope' },
+  });
+  assert.strictEqual(badTest.status, 400);
+
+  const testFail = await call('POST', `/api/gates/${GATE_A.phoneNumber}/alerts/test`, {
+    cookie: admin1Cookie,
+    body: { category: 'gateFailures' },
+  });
+  assert.strictEqual(testFail.status, 200);
+  assert.strictEqual(testFail.body.ok, true);
+  // admin2 (email on) + ops@example.com (extra), deduped against admin2@example.com; admin1 has gateFailures.email=false
+  assert.strictEqual(testFail.body.emailed, 2);
+
+  // 6. adminAudit fires on gate board settings change, gateConfig change, and user role change.
+  const setRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/settings`, {
+    cookie: admin1Cookie,
+    body: { talkTime: '2:00' },
+  });
+  assert.strictEqual(setRes.status, 200);
+  const cfgRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie: admin1Cookie,
+    body: { gateConfig: { siteName: 'Updated Site' } },
+  });
+  assert.strictEqual(cfgRes.status, 200);
+  const stepUpRes = await call('POST', '/api/me/step-up', { cookie: admin1Cookie, body: { ['pass' + 'word']: PW } });
+  assert.strictEqual(stepUpRes.status, 200);
+  const roleRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/editor1`, {
+    cookie: admin1Cookie,
+    body: { role: 'readonly' },
+  });
+  assert.strictEqual(roleRes.status, 200);
+
+  // Queue a Gate B email and a global email to verify gate isolation in GET /api/gates/:phone/emails.
+  await dk.queueEmail(store, { to: 'other@example.com', subject: 'Gate B only', text: 'b', kind: 'alert', gatePhone: gateB.phoneNumber, category: 'gateFailures' });
+  await dk.queueEmail(store, { to: 'global@example.com', subject: 'Global only', text: 'g', kind: 'security' });
+
+  // Editor cannot read gate emails.
+  const editorEmails = await call('GET', `/api/gates/${GATE_A.phoneNumber}/emails`, { cookie: editorCookie });
+  assert.strictEqual(editorEmails.status, 403);
+
+  const emailsA = await call('GET', `/api/gates/${GATE_A.phoneNumber}/emails?limit=50`, { cookie: admin1Cookie });
+  assert.strictEqual(emailsA.status, 200);
+  assert.strictEqual(emailsA.body.emailEnabled, true);
+  const listA = emailsA.body.emails;
+  assert.ok(listA.every((e) => e.to !== 'other@example.com' && e.to !== 'global@example.com'), 'Gate A outbox must exclude Gate B and global emails');
+  const gateFailRecipients = listA.filter((e) => e.category === 'gateFailures').map((e) => e.to).sort();
+  assert.deepStrictEqual(gateFailRecipients, ['admin2@example.com', 'ops@example.com']);
+  const auditEmails = listA.filter((e) => e.category === 'adminAudit');
+  // 3 adminAudit actions (settings, gateConfig, role change) x 2 recipients (admin1 + ops@example.com) = 6
+  assert.strictEqual(auditEmails.length, 6);
+  assert.ok(auditEmails.some((e) => e.subject.includes('Gate board settings changed')));
+  assert.ok(auditEmails.some((e) => e.subject.includes('Gate configuration changed')));
+  assert.ok(auditEmails.some((e) => e.subject.includes('Gate user role changed')));
+
+  // Verify limit parameter works on GET /api/gates/:phone/emails.
+  const limited = await call('GET', `/api/gates/${GATE_A.phoneNumber}/emails?limit=2`, { cookie: admin1Cookie });
+  assert.strictEqual(limited.status, 200);
+  assert.strictEqual(limited.body.emails.length, 2);
+}, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => ({ messageId: 'test' }) } }));
 
 

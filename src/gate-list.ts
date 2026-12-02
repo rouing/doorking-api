@@ -10,7 +10,7 @@
 import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
-import { deleteUserCompletely, userKey } from './users.ts';
+import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
 import type { GateRole, GateUser } from './types.ts';
 import { httpError } from './errors.ts';
 
@@ -332,22 +332,29 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
 }
 
 /**
- * Gate admins who should receive Web Push gate alerts (`notify_alerts = true` and at least one push subscription).
+ * Gate admins who should receive Web Push / FCM gate alerts (push alerts enabled for `category`, or any category
+ * when omitted, and at least one push subscription or FCM token).
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
+ * @param [category] - Specific alert category to filter by.
  * @returns Promise resolving to admin usernames.
  */
-export async function pushAlertRecipients(store: Store, phone: string): Promise<string[]> {
-  const rows = await all<{ username: string }>(store,
-    `SELECT DISTINCT a.username FROM gate_access a
+export async function pushAlertRecipients(store: Store, phone: string, category?: AlertCategory): Promise<string[]> {
+  const rows = await all<{ username: string; notify_alerts: boolean; alert_prefs: unknown }>(store,
+    `SELECT DISTINCT a.username, u.notify_alerts, u.alert_prefs FROM gate_access a
       JOIN users u ON u.username = a.username
-      WHERE a.phone = $1 AND a.role = 'admin' AND u.notify_alerts
+      WHERE a.phone = $1 AND a.role = 'admin'
         AND (
           EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.username = a.username)
           OR EXISTS (SELECT 1 FROM fcm_tokens f WHERE f.username = a.username)
         )`, [phoneDigits(phone)]);
-  return rows.map((row) => row.username);
+  return rows
+    .filter((row) => {
+      const prefs = normalizeAlertPrefs(row.alert_prefs, row.notify_alerts);
+      return category ? prefs[category].push : ALERT_CATEGORIES.some((cat) => prefs[cat].push);
+    })
+    .map((row) => row.username);
 }
 
 /**
