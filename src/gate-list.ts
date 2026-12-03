@@ -11,7 +11,7 @@ import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.
 import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
 import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
-import type { GateRole, GateUser } from './types.ts';
+import type { GateRole, GateUser, SsoAccessMode } from './types.ts';
 import { httpError } from './errors.ts';
 
 export type { GateRole, GateUser };
@@ -24,6 +24,7 @@ export interface GateRecord {
 interface GateUserRow {
   username: string; email: string | null; pending_email: string | null; phone: string | null; invited: boolean; role: GateRole;
   granted_by: string; granted_at: string; last_sign_in: string | null;
+  sso_provider_id: string | null; sso_mode: SsoAccessMode;
 }
 interface GateRow { phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string }
 
@@ -265,7 +266,8 @@ function formatResidentPhone(areaCode: string, phoneNumber: string): string {
 export async function gateUsers(store: Store, phone: string): Promise<GateUser[]> {
   const phoneKey = phoneDigits(phone);
   const rows = await all<GateUserRow>(store,
-    `SELECT a.username, u.email, u.pending_email, u.phone, u.password_hash = '!' AS invited, a.role, a.granted_by, a.granted_at, u.last_sign_in
+    `SELECT a.username, u.email, u.pending_email, u.phone, u.password_hash = '!' AS invited, a.role, a.granted_by, a.granted_at, u.last_sign_in,
+        a.sso_provider_id, a.sso_mode
       FROM gate_access a JOIN users u ON u.username = a.username WHERE a.phone = $1 ORDER BY a.role, a.username`, [phoneKey]);
   const usernames = rows.map((row) => row.username);
   const ssoByUser = new Map<string, string[]>();
@@ -324,6 +326,8 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
       username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || linkedPhone, invited: row.invited, role: row.role,
       grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
       ssoProviders: ssoByUser.get(row.username) || [],
+      ssoProviderId: row.sso_provider_id ?? null,
+      ssoMode: (row.sso_mode || 'off') as SsoAccessMode,
       passkeyCount: passkeyByUser.get(row.username) ?? 0,
       biometricKeyCount: biometricByUser.get(row.username) ?? 0,
       portalUnits,
@@ -436,7 +440,10 @@ export async function setRole(store: Store, phone: string, username: string, rol
         throw httpError('Role "resident" is only available for users with an enabled resident portal unit on this gate.', 400);
       }
     }
-    if (!await run(tx, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [phoneKey, name, checkedRole])) {
+    const updated = checkedRole === 'resident'
+      ? await run(tx, "UPDATE gate_access SET role = $3, sso_provider_id = NULL, sso_mode = 'off' WHERE phone = $1 AND username = $2", [phoneKey, name, checkedRole])
+      : await run(tx, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [phoneKey, name, checkedRole]);
+    if (!updated) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
   });
@@ -521,10 +528,10 @@ export async function isResidentOnlyUser(store: Store, username: string): Promis
  * Tables with rows about one gate, keyed by its phone number (see db.ts). Child tables referencing
  * managed_gates come before managed_gates so each table reports its own deleted row count.
  */
-const GATE_TABLES = ['gate_access', 'api_keys', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
+const GATE_TABLES = ['gate_access', 'gate_sso_providers', 'api_keys', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
   'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings', 'gate_state', 'gate_working',
   'relay_timers', 'gate_pull_archive', 'webhook_deliveries', 'webhooks',
-  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports',
+  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports', 'gate_logos',
   'managed_gates'];
 
 /**
@@ -542,6 +549,9 @@ export async function deleteGateData(store: Store, phoneNumber: string): Promise
   if (!phoneKey) throw httpError('Gate phone number required');
   const removed: Record<string, number> = {};
   await transaction(store, async (tx) => {
+    removed.user_identities = await run(tx,
+      'DELETE FROM user_identities WHERE provider IN (SELECT id FROM gate_sso_providers WHERE phone = $1)',
+      [phoneKey]);
     for (const table of GATE_TABLES) removed[table] = await run(tx, `DELETE FROM ${table} WHERE phone = $1`, [phoneKey]);
     await run(tx, 'UPDATE sessions SET gate = NULL WHERE gate = $1', [phoneKey]);
   });

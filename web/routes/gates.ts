@@ -3,13 +3,26 @@
  *
  * Gates a user can open: adding, leaving, DKS login, gate users and API keys.
  */
+import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { Modules } from '../modules.ts';
-import { G, type Route, route, webOnly } from '../routing.ts';
+import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 
 const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
+const LOGO_BODY_LIMIT = 750 * 1024;
+const LogoModeSchema = z.enum(['with_name', 'replace_name'], { message: 'Logo display mode must be "with_name" or "replace_name"' });
+const LogoUploadBodySchema = z.object({
+  data: z.string({ message: 'Logo image data is required' }).min(1, 'Logo image data is required'),
+  contentType: z.enum(['image/png', 'image/jpeg', 'image/webp'], { message: 'Logo must be a PNG, JPEG, or WebP image' }),
+  logoMode: LogoModeSchema.optional(),
+  slug: z.string().nullable().optional(),
+});
+const LogoSettingsBodySchema = z.object({
+  logoMode: LogoModeSchema.optional(),
+  slug: z.string().nullable().optional(),
+});
 
 /**
  * Gates routes.
@@ -18,8 +31,8 @@ const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use U
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { APP, asGate, client, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, store } = modules.context;
-  const { openSseStream, overLimit, clearFailures } = modules.auth;
+  const { APP, asGate, client, config, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, siteNameOf, store } = modules.context;
+  const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUri, openSseStream, overLimit, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
@@ -95,7 +108,11 @@ export function gatesRoutes(modules: Modules): Route[] {
     route('DELETE', '/api/session/gate', 'user', async ({ session }) => { await dk.setSessionGate(store, session.tokenHash, null); return [200, { ok: true }]; }),
 
     // The gates the signed-in user may open, with their role (never master codes or DKS logins).
-    route('GET', '/api/gates', 'user', async ({ session }) => [200, { gates: await Promise.all((await dk.userGates(store, session.user)).map(gateInfo)) }]),
+    route('GET', '/api/gates', 'user', async ({ session }) => {
+      const list = await dk.userGates(store, session.user);
+      const logos = await dk.getGateLogoMetaMap(store, list.map((g) => g.phoneNumber));
+      return [200, { gates: await Promise.all(list.map((g) => gateInfo(g, logos.get(g.phoneNumber) ?? null))) }];
+    }),
 
     // Adds a gate: { phoneNumber, masterCode, dksUser, dksPassword, gateConfig }. Refused (409) when it is managed here
     // already or currently being added. The DKS login is checked first, then a pending (verified = false) row is staged
@@ -223,9 +240,19 @@ export function gatesRoutes(modules: Modules): Route[] {
        * confirmation link to the email, if one is given).
        */
       const invite = Boolean(mailer && body.email && !body.password);
+      const hasExplicitSso = body.ssoMode !== undefined || body.ssoProviderId !== undefined;
       const user = await dk.transaction(store, async (tx) => {
         const created = await dk.createUser(tx, { username: body.username, password: body.password, email: body.email, createdBy: session.user, invite });
         await dk.grantAccess(tx, gate.phoneNumber, created.username, role, session.user);
+        if (hasExplicitSso) {
+          const ssoMode = body.ssoMode !== undefined ? body.ssoMode as dk.SsoMode : (body.ssoProviderId ? 'optional' : 'off');
+          await dk.setUserGateSso(tx, gate.phoneNumber, created.username, {
+            ssoMode,
+            ssoProviderId: body.ssoProviderId === undefined ? null : (body.ssoProviderId as string | null),
+          });
+        } else {
+          await dk.assignDefaultGateSso(tx, gate.phoneNumber, created.username);
+        }
         await dk.addEvent(tx, gate.phoneNumber, { user: session.user, action: 'access', summary: `${invite ? 'Invited' : 'Created'} user ${created.username} (${roleText(role)})` });
         return created;
       });
@@ -257,8 +284,8 @@ export function gatesRoutes(modules: Modules): Route[] {
       const role = dk.checkRole(body.role || 'readonly');
       const rawTarget = String(body.username ?? body.identifier ?? body.email ?? '');
       const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
-      const name = await gateName(gate.phoneNumber);
-      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role)), gate.phoneNumber);
+      const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
+      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role), { brandName: site || undefined }), gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Shared the gate with ${target} (${roleText(role)})` });
       logger('gates').info`${session.user} shared gate ${gate.phoneNumber} with ${target} (${role})`;
       await gateAlert(
@@ -278,8 +305,9 @@ export function gatesRoutes(modules: Modules): Route[] {
       const hasRole = body.role !== undefined;
       const hasEmail = body.email !== undefined;
       const hasPhone = body.phone !== undefined;
-      if (!hasRole && !hasEmail && !hasPhone) {
-        return [400, { error: 'Provide at least one field to update (role, email, or phone).' }];
+      const hasSso = body.ssoMode !== undefined || body.ssoProviderId !== undefined;
+      if (!hasRole && !hasEmail && !hasPhone && !hasSso) {
+        return [400, { error: 'Provide at least one field to update (role, email, phone, or SSO settings).' }];
       }
       const nextRole: dk.GateRole | null = hasRole ? (body.role === 'resident' ? 'resident' : dk.checkRole(body.role)) : null;
       const nextEmail = hasEmail ? dk.checkEmail(body.email) : '';
@@ -290,8 +318,24 @@ export function gatesRoutes(modules: Modules): Route[] {
           return [400, { error: 'Cannot clear email while resident portal access is enabled for this user.' }];
         }
       }
+      let nextSsoMode: dk.SsoMode | null = null;
+      if (hasSso) {
+        if (body.ssoMode !== undefined) {
+          nextSsoMode = body.ssoMode as dk.SsoMode;
+        } else if (body.ssoProviderId === null || body.ssoProviderId === '') {
+          nextSsoMode = 'off';
+        } else {
+          return [400, { error: 'ssoMode is required when setting ssoProviderId' }];
+        }
+      }
       await dk.transaction(store, async (tx) => {
         if (nextRole) await dk.setRole(tx, gate.phoneNumber, target, nextRole);
+        if (hasSso && nextSsoMode !== null) {
+          await dk.setUserGateSso(tx, gate.phoneNumber, target, {
+            ssoMode: nextSsoMode,
+            ssoProviderId: body.ssoProviderId === undefined ? null : (body.ssoProviderId as string | null),
+          });
+        }
         if (hasEmail || hasPhone) {
           await dk.adminUpdateUserContact(tx, {
             username: target,
@@ -305,16 +349,17 @@ export function gatesRoutes(modules: Modules): Route[] {
       });
       const changes: string[] = [];
       if (nextRole) {
-        const name = await gateName(gate.phoneNumber);
-        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole)), gate.phoneNumber);
+        const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
+        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole), { brandName: site || undefined }), gate.phoneNumber);
         changes.push(`role to ${roleText(nextRole)}`);
       }
       if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
       if (hasPhone) changes.push(nextPhone ? 'phone' : 'cleared phone');
+      if (hasSso && nextSsoMode !== null) changes.push(`SSO to ${nextSsoMode}`);
       const warning = hasPhone && nextPhone
         ? await syncPortalUnitPhonesForUser(session, gate, target, nextPhone)
         : '';
-      const summary = nextRole && !hasEmail && !hasPhone
+      const summary = nextRole && !hasEmail && !hasPhone && !hasSso
         ? `Changed ${target} to ${roleText(nextRole)}`
         : `Updated ${target} (${changes.join(', ')})`;
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary });
@@ -385,9 +430,9 @@ export function gatesRoutes(modules: Modules): Route[] {
       const targetUser = await dk.getUser(store, target);
       const { portalDeactivated, userDeleted } = await dk.revokeAccess(store, gate.phoneNumber, target);
       gateEvents.closeForUser(target, userDeleted ? undefined : gate.phoneNumber);
-      const name = await gateName(gate.phoneNumber);
+      const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
       if (targetUser && targetUser.email && targetUser.notifyAccess) {
-        await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name), 'access', { gatePhone: gate.phoneNumber });
+        await mailTo(targetUser.email, dk.messages.accessRemoved(targetUser.username, session.user, name, { brandName: site || undefined }), 'access', { gatePhone: gate.phoneNumber });
       }
       const suffix = userDeleted ? ' (portal deactivated and portal user removed)'
         : portalDeactivated ? ' (portal deactivated)' : '';
@@ -446,5 +491,196 @@ export function gatesRoutes(modules: Modules): Route[] {
       const limit = Number.isFinite(parsed) ? Math.min(100, Math.max(1, Math.trunc(parsed))) : 50;
       return [200, { emailEnabled: Boolean(mailer), emails: await dk.listEmails(store, { phone: gate.phoneNumber, limit }) }];
     })),
+
+    // Per-gate custom logo branding (gate-admin, step-up required for mutations) + public immutable token delivery.
+    webOnly(route('PUT', `${G}/logo`, 'gate-admin', async ({ session, gate, body }) => {
+      const input = parseInput(LogoUploadBodySchema, body);
+      const rawBytes = dk.decodeLogoBase64(input.data);
+      const validated = dk.validateLogoBinary(rawBytes, input.contentType);
+      const normalized = await dk.normalizeLogoToPng(rawBytes, validated.mime, config.cameras.ffmpeg || undefined);
+      const meta = await dk.upsertGateLogo(store, gate.phoneNumber, {
+        mime: normalized.mime,
+        bytes: normalized.bytes,
+        ...(input.logoMode !== undefined && { logoMode: input.logoMode }),
+        ...(input.slug !== undefined && { slug: input.slug }),
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'logo.upload',
+        summary: `Updated gate logo (${meta.logoMode}${meta.slug ? `, slug "${meta.slug}"` : ''})`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: logo uploaded by ${session.user} (${normalized.mime}, ${normalized.bytes.length} bytes)`;
+      return [200, { ok: true, logoUrl: meta.logoUrl, logoMode: meta.logoMode, logoSlug: meta.slug }];
+    }, { bodyLimit: LOGO_BODY_LIMIT })),
+
+    webOnly(route('PUT', `${G}/logo/settings`, 'gate-admin', async ({ session, gate, body }) => {
+      const input = parseInput(LogoSettingsBodySchema, body);
+      const meta = await dk.updateGateLogoSettings(store, gate.phoneNumber, {
+        ...(input.logoMode !== undefined && { logoMode: input.logoMode }),
+        ...(input.slug !== undefined && { slug: input.slug }),
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'logo.settings',
+        summary: `Updated gate branding settings (${meta.logoMode}${meta.slug ? `, slug "${meta.slug}"` : ''})`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: branding settings updated by ${session.user}`;
+      return [200, { ok: true, logoUrl: meta.logoUrl, logoMode: meta.logoMode, logoSlug: meta.slug }];
+    })),
+
+    webOnly(route('DELETE', `${G}/logo`, 'gate-admin', async ({ session, gate }) => {
+      await dk.deleteGateLogo(store, gate.phoneNumber);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'logo.delete',
+        summary: 'Removed gate logo',
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: logo removed by ${session.user}`;
+      return [200, { ok: true }];
+    })),
+
+    // Per-gate OAuth / OIDC SSO providers (staff & admin ONLY; resident portal accounts never use SSO).
+    route('GET', `${G}/sso`, 'gate-admin', async ({ gate, req }) => {
+      const providers = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((provider) => ({
+        ...provider,
+        redirectUri: gateSsoRedirectUri(req, provider.id),
+      }));
+      const globalProviders = config.sso.providers.map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        issuer: provider.issuer,
+        allowedDomains: provider.allowedDomains,
+      }));
+      return [200, { providers, globalProviders, callbackBaseUrl: gateSsoCallbackBaseUrl(req) }];
+    }),
+
+    webOnly(route('POST', `${G}/sso`, 'gate-admin', async ({ session, gate, req, body }) => {
+      const created = await dk.createGateSsoProvider(store, gate.phoneNumber, body);
+      await reloadSso();
+      ssoFlows.invalidate(created.id);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'sso.create',
+        summary: `Added SSO provider "${created.name}" (${created.id})`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: SSO provider ${created.id} "${created.name}" created by ${session.user}`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate SSO provider added',
+        `${session.user} added SSO provider "${created.name}" (${created.id}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [201, { provider: { ...created, redirectUri: gateSsoRedirectUri(req, created.id) } }];
+    })),
+
+    webOnly(route('PUT', `${G}/sso/:id`, 'gate-admin', async ({ session, gate, req, params, body }) => {
+      const updated = await dk.updateGateSsoProvider(store, gate.phoneNumber, params.id, body, allSsoProviders());
+      await reloadSso();
+      ssoFlows.invalidate(updated.id);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'sso.update',
+        summary: `Updated SSO provider "${updated.name}" (${updated.id})`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: SSO provider ${updated.id} "${updated.name}" updated by ${session.user}`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate SSO provider updated',
+        `${session.user} updated SSO provider "${updated.name}" (${updated.id}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, { provider: { ...updated, redirectUri: gateSsoRedirectUri(req, updated.id) } }];
+    })),
+
+    webOnly(route('DELETE', `${G}/sso/:id`, 'gate-admin', async ({ session, gate, params }) => {
+      const { name, affectedUsers } = await dk.deleteGateSsoProvider(store, gate.phoneNumber, params.id, allSsoProviders());
+      await reloadSso();
+      ssoFlows.invalidate(params.id);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'sso.delete',
+        summary: `Deleted SSO provider "${name}" (${params.id})`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: SSO provider ${params.id} "${name}" deleted by ${session.user} (affectedUsers=${affectedUsers})`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate SSO provider deleted',
+        `${session.user} deleted SSO provider "${name}" (${params.id}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, { ok: true, affectedUsers }];
+    })),
+
+    webOnly(route('POST', `${G}/sso/:id/test`, 'gate-admin', async ({ session, gate, params }) => {
+      if (!dk.GATE_SSO_ID_RE.test(params.id)) return [400, { error: 'Invalid SSO provider ID' }];
+      const runtimeProvider = await dk.getGateSsoProviderRuntime(store, gate.phoneNumber, params.id);
+      if (!runtimeProvider) return [404, { error: 'SSO provider not found' }];
+      let diag: dk.GateSsoDiscoveryDiagnostics;
+      try {
+        diag = await dk.testGateSsoDiscovery(runtimeProvider, ssoFlows.discoveryTestOptions());
+      } catch (err) {
+        const msg = (err as Error).message || 'OIDC discovery test failed';
+        logger('gates').warn`Gate ${gate.phoneNumber}: OIDC discovery test failed for ${params.id} "${runtimeProvider.name}" by ${session.user}: ${msg}`;
+        return [200, { ok: false, error: msg }];
+      }
+      const testedAt = await dk.markGateSsoTested(store, gate.phoneNumber, params.id);
+      await reloadSso();
+      ssoFlows.invalidate(params.id);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'sso.test',
+        summary: `Tested OIDC discovery for "${runtimeProvider.name}" (${params.id}, ${diag.jwksKeyCount} JWKS key(s))`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: OIDC discovery tested for ${params.id} "${runtimeProvider.name}" by ${session.user} (jwksKeyCount=${diag.jwksKeyCount})`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate SSO discovery tested',
+        `${session.user} tested OIDC discovery for "${runtimeProvider.name}" (${params.id}).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, {
+        ok: true,
+        issuerMatch: true,
+        issuer: diag.issuer,
+        authorizationEndpoint: diag.authorizationEndpoint,
+        tokenEndpoint: diag.tokenEndpoint,
+        jwksUri: diag.jwksUri,
+        jwksCount: diag.jwksKeyCount,
+        supportsAuthTime: diag.supportsAuthTime,
+        testedAt,
+      }];
+    })),
+
+    webOnly(route('POST', `${G}/sso/:id/apply-all`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const { ssoMode } = parseInput(dk.GateSsoApplyAllSchema, body);
+      const { updatedCount, providerName } = await dk.applyGateSsoToAllStaff(store, gate.phoneNumber, params.id, ssoMode);
+      await reloadSso();
+      ssoFlows.invalidate(params.id);
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'sso.apply_all',
+        summary: `Applied SSO provider "${providerName}" (${ssoMode}) to ${updatedCount} staff user(s)`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: SSO provider ${params.id} "${providerName}" applied (${ssoMode}) to ${updatedCount} staff user(s) by ${session.user}`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate SSO applied to staff',
+        `${session.user} set SSO provider "${providerName}" (${ssoMode}) for ${updatedCount} staff user(s).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, { ok: true, updatedCount, users: await dk.gateUsers(store, gate.phoneNumber) }];
+    })),
+
+    route('GET', '/api/branding/:token', 'public', async ({ params, reply }) => {
+      const logo = await dk.getGateLogoByToken(store, params.token);
+      if (!logo) return [404, { error: 'Not found' }];
+      return reply
+        .type(logo.mime)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Cross-Origin-Resource-Policy', 'same-origin')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
+        .header('Cache-Control', 'public, max-age=31536000, immutable')
+        .send(logo.bytes);
+    }),
   ];
 }

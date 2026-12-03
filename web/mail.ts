@@ -34,7 +34,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   async function mailTo(
     to: string,
-    msg: { subject: string; text: string },
+    msg: { subject: string; text: string; html?: string },
     kind: string,
     opts?: { gatePhone?: string | null; category?: string | null },
   ): Promise<boolean> {
@@ -56,7 +56,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   async function mailOrFail(
     to: string,
-    msg: { subject: string; text: string },
+    msg: { subject: string; text: string; html?: string },
     kind: string,
     opts?: { gatePhone?: string | null; category?: string | null },
   ): Promise<boolean> {
@@ -90,13 +90,14 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   async function accessEmail(
     username: string,
-    msg: (user: dk.User) => { subject: string; text: string },
+    msg: (user: dk.User) => { subject: string; text: string; html?: string },
     gatePhone?: string | null,
   ): Promise<void> {
     const user = await dk.getUser(store, username);
     if (user && user.email && user.notifyAccess) await mailTo(user.email, msg(user), 'access', { gatePhone });
   }
   const gateName = async (phone: string) => (await siteNameOf(phone)) || `the gate ${phone}`;
+  const brandNameOf = async (phone: string): Promise<string | undefined> => (await siteNameOf(phone)) || undefined;
   /**
    * A gate alert to the gate's admins (filtered by category email/push prefs) and matching per-gate extra email recipients.
    *
@@ -134,8 +135,9 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
         seen.add(key);
         recipients.push({ email: extra.email, displayName: extra.label || extra.email });
       }
+      const brandName = await brandNameOf(phone);
       for (const recipient of recipients) {
-        if (await mailTo(recipient.email, dk.messages.gateAlert(APP, recipient.displayName, name, what, detail), 'alert', { gatePhone: phone, category })) {
+        if (await mailTo(recipient.email, dk.messages.gateAlert(APP, recipient.displayName, name, what, detail, { brandName }), 'alert', { gatePhone: phone, category })) {
           emailed++;
         }
       }
@@ -153,8 +155,9 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
   async function sendInvite(username: string, by: string, phone: string): Promise<void> {
     const user = await dk.getUser(store, username);
     if (!user || !user.pendingEmail) return;
-    const token = await dk.createToken(store, 'invite', user.username, user.pendingEmail);
-    await mailOrFail(user.pendingEmail, dk.messages.invite(APP, user.username, by, await gateName(phone), token), 'invite', { gatePhone: phone });
+    const token = await dk.createToken(store, 'invite', user.username, dk.encodeInviteData({ email: user.pendingEmail, phone, kind: 'staff' }));
+    const [name, brandName] = await Promise.all([gateName(phone), brandNameOf(phone)]);
+    await mailOrFail(user.pendingEmail, dk.messages.invite(APP, user.username, by, name, token, { brandName }), 'invite', { gatePhone: phone });
   }
   /**
    * Sends a tailored Resident Portal invitation link explaining email sign-in and iOS/Android PWA install steps.
@@ -166,8 +169,40 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
   async function sendResidentInvite(username: string, phone: string, directoryCode: string): Promise<void> {
     const user = await dk.getUser(store, username);
     if (!user || !user.pendingEmail) return;
-    const token = await dk.createToken(store, 'invite', user.username, user.pendingEmail);
-    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(APP, user.pendingEmail, await gateName(phone), directoryCode, token), 'invite', { gatePhone: phone });
+    const token = await dk.createToken(store, 'invite', user.username, dk.encodeInviteData({ email: user.pendingEmail, phone, kind: 'resident' }));
+    const [name, brandName] = await Promise.all([gateName(phone), brandNameOf(phone)]);
+    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(APP, user.pendingEmail, name, directoryCode, token, { brandName }), 'invite', { gatePhone: phone });
+  }
+  /**
+   * Sends a non-throwing post-signup welcome email with app download links and quick-start instructions.
+   *
+   * @param username - Newly activated local account username.
+   * @param [opts] - Optional gate phone and whether the user is a Resident Portal account.
+   */
+  async function sendWelcome(username: string, opts?: { phone?: string; isResident?: boolean }): Promise<void> {
+    if (!mailer) return;
+    try {
+      const user = await dk.getUser(store, username);
+      if (!user || !user.email) return;
+      const requestedPhone = opts?.phone ? dk.phoneDigits(opts.phone) : '';
+      const gateRecord = requestedPhone ? await dk.getGate(store, requestedPhone) : null;
+      const gate = gateRecord ? await gateName(gateRecord.phoneNumber) : 'DoorKing Gate Manager';
+      const brandName = gateRecord ? await brandNameOf(gateRecord.phoneNumber) : undefined;
+      const publicApps: dk.AppLinks = {
+        androidPlayUrl: config.apps.androidPlayUrl,
+        androidDownloadUrl: config.android.apkPath ? '/download' : '',
+        windowsStoreUrl: config.apps.windowsStoreUrl,
+        windowsDownloadUrl: config.apps.windowsDownloadUrl,
+      };
+      await mailTo(
+        user.email,
+        dk.messages.welcome(APP, user.username, gate, publicApps, { isResident: opts?.isResident, brandName }),
+        'welcome',
+        { gatePhone: gateRecord?.phoneNumber ?? null },
+      );
+    } catch (err) {
+      logger('email').warn`Welcome email skipped for ${username}: ${(err as Error).message}`;
+    }
   }
   /**
    * Sends the confirmation link for the user's pending email.
@@ -260,7 +295,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   const mailIdle = () => sending ?? Promise.resolve();
   return {
-    mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendVerification,
+    mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendWelcome, sendVerification,
     notifyResidentCodeChanged, sendPortalBoundEmail, notifyResidentRequestReviewed,
   };
 }

@@ -44,6 +44,7 @@ export class Application {
     const routes = createRoutes(modules);
     markStepUp(routes);
     await runStartupMigrations(modules);
+    await modules.auth.reloadSso();
     await this.offerFirstSetup(modules);
     this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
     await this.fastify.listen({ port: modules.context.PORT, host: modules.context.HOST });
@@ -116,8 +117,9 @@ export class Application {
   }
 
   private announce(modules: Modules): void {
-    const { config, PUBLIC_HOST, ROOT } = modules.context;
-    console.log(`DoorKing REST API: http://localhost:${this.port()}${PUBLIC_HOST ? ` and https://${PUBLIC_HOST}` : ''}  (config ${config.file || 'none, defaults'}, media in ${ROOT})`);
+    const { config, PUBLIC_HOSTS, ROOT } = modules.context;
+    const publicText = PUBLIC_HOSTS.length ? ` and ${PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ')}` : '';
+    console.log(`DoorKing REST API: http://localhost:${this.port()}${publicText}  (config ${config.file || 'none, defaults'}, media in ${ROOT})`);
     logger('server').info`Started on port ${this.port()}: ${JSON.stringify(dk.maskedConfig(config))}`;
   }
 

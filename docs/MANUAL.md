@@ -66,10 +66,15 @@ Open the app in your browser at the address you were given (for example **https:
   the password manager that filled in your password, the first time only. It shows in **User Settings → Passkeys** as
   "Saved after sign-in", and you get the usual email that a passkey was added. Remove it there if you don't want it.
 - **Sign in with your work account** (for example **Sign in with Microsoft** or **Sign in with Google**), if the server
-  is set up for it: click the button and sign in at Microsoft or Google; you come straight back, signed in. It works
+  or your gate is set up for it: on the sign-in page, type your username or work email first—if your gate uses
+  email-first single sign-on discovery, the matching **Sign in with …** button appears automatically (and hides the
+  password box when your gate admin requires SSO)—or click a visible provider button directly. Single sign-on is
+  strictly for gate staff and admins (never Resident Portal accounts). It works
   once your work account is linked to your account here: through an invitation, by your work email if your
   organization is set up for that, or with **Link** in [User Settings](#user-settings). If it says there's no account
   for you, ask a gate admin to invite you.
+- **Custom gate branding:** when a gate admin uploads a logo for your gate, the sign-in page shows that logo (automatic when the server manages one gate, when you open `/?gate=<slug>`, or as soon as you enter your username or email).
+- **Opening links in the native app:** invitation and welcome emails include an **Open in DoorKing App** launcher link (`/open-app` / `/go`) and direct `doorking://` universal app links (`doorking://invite?server=...`, `doorking://signin?server=...`) alongside links to install the Android app (Google Play or direct APK) and Windows desktop app.
 - **Remember user** keeps only your username in this browser, never your password.
 - You are signed out after **30 minutes** without activity, or when you click **Sign out**.
 - After 5 wrong passwords in a row, sign-in for that username is paused for 15 minutes.
@@ -359,7 +364,20 @@ before it's saved; a new master code is checked by pulling the residents with it
 None of them is ever shown again.
 
 ### Gate users
-See [Gate users and roles](#gate-users-and-roles).
+See [Gate users and roles](#gate-users-and-roles). When per-gate single sign-on is configured below, you can also set each staff member's **SSO mode** (**Off**, **Optional**, or **Required**) and assigned provider here (Resident Portal accounts never use SSO).
+
+### Branding & logo
+Upload a custom **PNG, JPEG, or WebP** logo for this gate (up to 512 KB, automatically scaled to `<= 256×256` PNG; SVG is not accepted):
+- **Display mode**: show the logo **Beside gate name** (`with_name`) or **Replace gate name** (`replace_name`) in the top bar, sign-in card, and outgoing gate emails.
+- **Branding URL slug**: optional short name (such as `maple-court`) so `https://gate.example.com/?gate=maple-court` shows this gate's logo and sign-in options before anyone types their username.
+
+### Single sign-on (SSO)
+Gate admins can configure up to 10 OpenID Connect (OIDC) providers (Microsoft Entra ID, Google Workspace, Okta, Auth0, Keycloak, Authentik, …) scoped ** strictly to staff and admins of this gate**:
+- Each provider gets a unique redirect URI (`https://gate.example.com/api/sso/g-<8-hex>/callback`) to register in your identity provider.
+- **Test discovery** checks `<issuer>/.well-known/openid-configuration` and its signing keys (`jwks_uri`) and records when it passed.
+- **Show on sign-in page** defaults to off so the provider is revealed only after a staff member types their username or work email (email-first discovery).
+- **Apply to all staff** sets every non-resident user on this gate to **Optional** or **Required** SSO. Requiring SSO demands a passing **Test discovery** and at least one gate admin already linked to that provider so admins cannot lock themselves out. Disabling or deleting a provider is also refused if it would leave any linked staff member with no remaining way to sign in.
+- **Multi-gate isolation**: a per-gate SSO provider only grants, maps roles for, or enforces password rules on this gate—never on other gates managed by the same server.
 
 ### API keys
 For connecting other systems or scripts (for example home automation) to this gate without a username and password.

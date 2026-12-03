@@ -206,13 +206,14 @@ export function portalRoutes(modules: Modules): Route[] {
       const { prefs, portal, list, ownedRows, unit } = await resolveResidentContext(gate, session.user, code);
       const devices = prefs.deviceAssociation || dk.DEFAULT_DEVICE_ASSOCIATION;
       const labels = prefs.relayLabels || {};
-      const [usedToday, pendingSend, nextSend, portalRec, siteName, userRec] = await Promise.all([
+      const [usedToday, pendingSend, nextSend, portalRec, siteName, userRec, logoMeta] = await Promise.all([
         dk.countRerollsToday(store, gate.phoneNumber, unit.directoryCode),
         dk.hasPendingReroll(store, gate.phoneNumber, unit.directoryCode),
         dk.nextScheduledSend(store, gate.phoneNumber),
         dk.getResidentPortal(store, gate.phoneNumber, unit.directoryCode),
         siteNameOf(gate.phoneNumber),
         dk.getUser(store, session.user),
+        dk.getGateLogoMeta(store, gate.phoneNumber),
       ]);
       const isAdmin = gate.role === 'admin';
       const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
@@ -224,13 +225,19 @@ export function portalRoutes(modules: Modules): Route[] {
       const hiddenSet = new Set(hiddenRelays);
       const allBuzzRelayLabels = allowedRelays.map((relay) => ({ relay, name: labels[String(relay)] || `Relay ${relay}` }));
       const visibleBuzzRelayLabels = allBuzzRelayLabels.filter((item) => !hiddenSet.has(item.relay));
+      const logoUrl = logoMeta?.logoUrl ?? null;
+      const logoMode = logoMeta?.logoMode ?? 'with_name';
       const reply: PortalMeReply = {
         gate: {
           phoneNumber: gate.phoneNumber,
           siteName: siteName || `Gate ${gate.phoneNumber}`,
           adminPhone: prefs.adminPhone || '',
           grantAccessDigit: list.grantAccessDigit || '9',
+          logoUrl,
+          logoMode,
         },
+        logoUrl,
+        logoMode,
         units: ownedRows.map((r) => ({ directoryCode: r.directoryCode, name: r.name })),
         unit: {
           directoryCode: unit.directoryCode,

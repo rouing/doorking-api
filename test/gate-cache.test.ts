@@ -1251,7 +1251,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
 });
 
 test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', withStore(async (store) => {
-  // Legacy pre-local-account tables must not exist on fresh schemas, and all 39 FKs must be present inline.
+  // Legacy pre-local-account tables must not exist on fresh schemas, and all 40 FKs must be present inline.
   const legacy = await dk.all(store,
     "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name IN ('gates', 'credentials', 'sign_ins')",
     [store.schema]);
@@ -1259,7 +1259,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 39, 'expected 39 total foreign keys in schema');
+  assert.strictEqual(fkCount, 42, 'expected 42 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1288,6 +1288,14 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
     (err) => err.code === '23503');
   await assert.rejects(() => dk.recordPortalEvent(store, { phone: '5559999', directoryCode: '101', username: 'owner', relay: 0, result: 'done' }),
     (err) => err.code === '23503');
+  await assert.rejects(() => dk.upsertGateLogo(store, '5559999', { mime: 'image/png', bytes: Buffer.from([1, 2, 3]) }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.createGateSsoProvider(store, '5559999', {
+    name: 'Unregistered Gate SSO', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
+  }), (err) => err.code === '23503');
+  await assert.rejects(() => store.db.query(
+    "UPDATE gate_access SET sso_provider_id = 'g-deadbeef', sso_mode = 'optional' WHERE phone = '5550100' AND username = 'owner'",
+  ), (err) => err.code === '23503');
   await assert.rejects(() => dk.recordCodeReroll(store, { phone: '5559999', directoryCode: '101', username: 'owner', oldCode: '1111', newCode: '2222' }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.reportSuspiciousActivity(store, { phone: '5559999', directoryCode: '101', username: 'owner', txSource: 'gate', txKey: 'k1', txTs: T1, txSummary: 'Test' }),
@@ -1330,6 +1338,19 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.createResidentRequest(store, { phone: '5550100', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' });
   await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
   await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
+  const ssoProv = await dk.createGateSsoProvider(store, '5550100', {
+    name: 'Gate SSO FK', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
+  });
+  await dk.setUserGateSso(store, '5550100', 'owner', { ssoMode: 'optional', ssoProviderId: ssoProv.id });
+  // Deleting a gate_sso_providers row directly sets gate_access.sso_provider_id to NULL via FK ON DELETE SET NULL.
+  const tempProv = await dk.createGateSsoProvider(store, '5550111', {
+    name: 'Temp SSO FK', issuer: 'https://idp2.example.com', clientId: 'cid2', clientSecret: 'sec2',
+  });
+  await dk.setUserGateSso(store, '5550111', 'owner', { ssoMode: 'optional', ssoProviderId: tempProv.id });
+  await store.db.query('DELETE FROM gate_sso_providers WHERE id = $1', [tempProv.id]);
+  const afterNull = await dk.one<{ sso_provider_id: string | null }>(store,
+    "SELECT sso_provider_id FROM gate_access WHERE phone = '5550111' AND username = 'owner'");
+  assert.strictEqual(afterNull!.sso_provider_id, null, 'gate_access.sso_provider_id ON DELETE SET NULL');
   await dk.recordPortalEvent(store, { phone: '5550100', directoryCode: '101', username: 'owner', relay: 0, result: 'done' });
   await dk.recordCodeReroll(store, { phone: '5550100', directoryCode: '101', username: 'owner', oldCode: '1111', newCode: '2222' });
   await dk.reportSuspiciousActivity(store, { phone: '5550100', directoryCode: '101', username: 'owner', txSource: 'gate', txKey: 'k1', txTs: T1, txSummary: 'Test' });
@@ -1344,10 +1365,10 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.archivePull(store, '5550100', syn, { actor: 'owner' });
   const gateEmailId = await dk.queueEmail(store, { to: 'owner@example.com', subject: 'Gate alert', text: 'x', kind: 'alert', gatePhone: '5550100', category: 'gateFailures' });
 
-  // Deleting the gate from managed_gates cascades to all 22 child tables and nulls sessions.gate and emails.gate_phone.
+  // Deleting the gate from managed_gates cascades to all child tables (including gate_sso_providers) and nulls sessions.gate and emails.gate_phone.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
   for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
-    'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
+    'gate_sso_providers', 'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
     'prefs', 'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings',
     'gate_state', 'gate_working', 'gate_pull_archive']) {
     const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);

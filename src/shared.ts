@@ -93,6 +93,16 @@ export class TtlMap<V> {
   }
   has(key: string, now = Date.now()): boolean { return this.get(key, now) !== undefined; }
   delete(key: string): boolean { return this.items.delete(key); }
+  deleteWhere(predicate: (value: V, key: string) => boolean): number {
+    let removed = 0;
+    for (const [key, entry] of this.items) {
+      if (predicate(entry.value, key)) {
+        this.items.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
   *values(now = Date.now()): IterableIterator<V> {
     for (const [key, entry] of this.items) if (entry.expiresAt <= now) this.items.delete(key); else yield entry.value;
   }

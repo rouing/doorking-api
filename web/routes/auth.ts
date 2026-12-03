@@ -4,11 +4,16 @@
  * Sign-in: password, first account, email links, passkeys, step-up and single sign-on.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import * as dk from '../../index.ts';
-import { type Route, route } from '../routing.ts';
+import { parseInput, type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 import type { Body, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
+
+const AuthLookupBodySchema = z.object({
+  identifier: z.string({ message: 'Identifier is required' }).trim().min(1, 'Identifier is required').max(254, 'Identifier is too long'),
+});
 
 type AuditLogin = (req: FastifyRequest, entry: Omit<Parameters<typeof dk.recordLoginAudit>[1], 'ip' | 'userAgent'>) => Promise<void>;
 
@@ -41,8 +46,8 @@ export function authRoutes(modules: Modules): Route[] {
 function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { config, defaults, gateEvents, gateInfo, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
-    clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, oneSetupAtATime, passwordOff,
-    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, SSO_LIST, stepUpRefusal, stepUpUntil, strongUntil,
+    allSsoProviders, clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, loginSsoList, oneSetupAtATime, passwordOff,
+    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, stepUpRefusal, stepUpUntil, strongUntil,
   } = modules.auth;
   /**
    * The first account (see POST /api/setup).
@@ -67,16 +72,56 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     return [201, { ok: true, gates: adopted.length, ...sessionTokenFor(req, tok) }];
   }
 
+  const publicAppsInfo = () => ({
+    androidPlayUrl: config.apps.androidPlayUrl,
+    androidDownloadUrl: config.android.apkPath ? '/download' : '',
+    windowsStoreUrl: config.apps.windowsStoreUrl,
+    windowsDownloadUrl: config.apps.windowsDownloadUrl,
+  });
+
+  const resolveSessionBranding = async (req: FastifyRequest): Promise<{ branding: dk.GateBranding | null; gatePhone: string | null }> => {
+    const rawGate = (req.query as Record<string, unknown> | undefined)?.gate;
+    if (typeof rawGate === 'string') {
+      const slug = rawGate.trim().toLowerCase();
+      if (dk.SLUG_RE.test(slug)) {
+        const [branding, gatePhone] = await Promise.all([
+          dk.getGateBrandingBySlug(store, slug),
+          dk.getGatePhoneBySlug(store, slug),
+        ]);
+        return { branding, gatePhone };
+      }
+    }
+    return { branding: await dk.getSingleGateBranding(store), gatePhone: null };
+  };
+
   return [
     // Session: sign in with a local account; the sid cookie authenticates every later call. setup: no account exists
     // yet (POST /api/setup creates the first one).
-    route('GET', '/api/session', 'public', async ({ session }) => {
-      if (!session) return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: SSO_LIST, ...(await dk.userCount(store) === 0 && { setup: true }) }];
+    route('GET', '/api/session', 'public', async ({ session, req }) => {
+      const apps = publicAppsInfo();
+      if (!session) {
+        const { branding, gatePhone } = await resolveSessionBranding(req);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone), apps, branding, ...(await dk.userCount(store) === 0 && { setup: true }) }];
+      }
       const user = await dk.getUser(store, session.user);
-      if (!user) return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: SSO_LIST }];
+      if (!user) {
+        const { branding, gatePhone } = await resolveSessionBranding(req);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone), apps, branding }];
+      }
       const open = session.gate ? await dk.accessOf(store, session.gate, session.user) : null;
       const rec = open && session.gate ? await dk.getGate(store, session.gate) : null;
       const isResidentOnly = await dk.isResidentOnlyUser(store, user.username);
+      let ssoForUser: dk.SsoProviderInfo[] = [];
+      if (!isResidentOnly) {
+        const staffPhones = new Set(
+          (await dk.userGates(store, user.username))
+            .filter((g) => g.role !== 'resident')
+            .map((g) => dk.phoneDigits(g.phoneNumber)),
+        );
+        ssoForUser = allSsoProviders()
+          .filter((p) => !p.scopePhone || staffPhones.has(dk.phoneDigits(p.scopePhone)))
+          .map(dk.toPublicSsoInfo);
+      }
       let hasPortalUnit = false;
       let effectivePhone = user.phone;
       if (rec && open) {
@@ -95,12 +140,41 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const strongAt = strongUntil(session);
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
         notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, alertPrefs: user.alertPrefs, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
-        sso: isResidentOnly ? [] : SSO_LIST, hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
+        sso: ssoForUser, apps, branding: null, hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
         hasPasskey: (await dk.listPasskeys(store, user.username)).length > 0, stepUpMinutes: config.security.stepUpMinutes,
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
         isResidentOnly, hasPortalUnit,
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
         gate: rec && open ? await gateInfo({ ...rec, role: open }) : null, defaults, holidayList: dk.FIXED_HOLIDAYS }];
+    }),
+
+    // Pre-login dynamic branding & staff-only SSO discovery: always returns 200 { branding, providers, ssoRequired }.
+    route('POST', '/api/auth/lookup', 'public', async ({ body, req }) => {
+      const { identifier } = parseInput(AuthLookupBodySchema, body);
+      const ip = clientIp(req);
+      const allowed = await countTry([
+        [`lookup-ip:${ip}`, 30],
+        [`lookup-id:${identifier.toLowerCase()}`, 15],
+      ]);
+      if (!allowed) return [429, { error: 'Too many requests. Wait a moment and try again.' }];
+      const [branding, { providers, ssoRequired }] = await Promise.all([
+        dk.getUserSingleGateBranding(store, identifier),
+        dk.discoverStaffSso(store, identifier, allSsoProviders()),
+      ]);
+      return [200, { branding, providers, ssoRequired }];
+    }),
+
+    // Dedicated staff-only pre-auth SSO discovery endpoint (residents always receive providers: [], ssoRequired: false).
+    route('POST', '/api/sso/discover', 'public', async ({ body, req }) => {
+      const { identifier } = parseInput(AuthLookupBodySchema, body);
+      const ip = clientIp(req);
+      const allowed = await countTry([
+        [`sso-discover-ip:${ip}`, 30],
+        [`sso-discover-id:${identifier.toLowerCase()}`, 15],
+      ]);
+      if (!allowed) return [429, { error: 'Too many requests. Wait a moment and try again.' }];
+      const { providers, ssoRequired } = await dk.discoverStaffSso(store, identifier, allSsoProviders());
+      return [200, { providers, ssoRequired }];
     }),
 
     route('POST', '/api/session', 'public', async ({ body, req, reply }) => {
@@ -125,7 +199,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (!account) {
         await recordPasswordAudit('failed', 'Wrong username/email or password');
         logger('session').warn`Sign-in for ${matched?.username || 'an unknown username'} refused: wrong username or password (${ip})`;
-        return [401, { error: `Wrong username or password${SSO_LIST.length ? '. Accounts that sign in with a work account use its button.' : ''}` }];
+        return [401, { error: `Wrong username or password${allSsoProviders().length ? '. Accounts that sign in with a work account use its button.' : ''}` }];
       }
       await takeBack();
       await clearFailedSignIn(rateKey, ip);
@@ -216,7 +290,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { APP, gateEvents, mailer, NO_EMAIL, store } = modules.context;
   const { clearFailures, clientIp, overLimit, passwordOff, PER_ADDRESS, RESET_PER_ACCOUNT, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
-  const { mailTo, securityAlert } = modules.mail;
+  const { mailTo, securityAlert, sendWelcome } = modules.mail;
   return [
     // Email links (public: they work without being signed in). verify { token }: confirms the address. Password reset:
     // request { identifier } (username or confirmed email; the reply is the same whether or not it exists), then
@@ -265,18 +339,22 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     route('POST', '/api/invite/check', 'public', async ({ body }) => {
       const token = await dk.peekToken(store, 'invite', body.token);
       if (!token) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
+      const parsed = dk.parseInviteData(token.data);
       const user = await dk.getUser(store, token.username);
-      const isResident = await dk.isResidentOnlyUser(store, token.username);
-      return [200, { username: token.username, email: user?.pendingEmail || user?.email || '', isResident }];
+      const isResident = parsed.kind === 'resident' || await dk.isResidentOnlyUser(store, token.username);
+      return [200, { username: token.username, email: parsed.email || user?.pendingEmail || user?.email || '', isResident }];
     }),
     route('POST', '/api/invite', 'public', async ({ req, reply, body }) => {
       dk.checkPassword(body.password);
       const token = await dk.useToken(store, 'invite', body.token);
       if (!token) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
-      const user = await dk.acceptInvite(store, token.username, body.password);
+      const parsed = dk.parseInviteData(token.data);
+      const user = await dk.acceptInvite(store, token.username, body.password, parsed.email);
       await dk.recordSignIn(store, user.username);
       const tok = await dk.createSession(store, user.username, { client: sessionClientFor(req) });
       await auditLogin(req, { username: user.username, identifier: user.email || user.username, method: 'invite', outcome: 'success' });
+      const isResident = parsed.kind === 'resident' || await dk.isResidentOnlyUser(store, user.username);
+      await sendWelcome(user.username, { phone: parsed.phone, isResident });
       logger('session').info`${user.username} accepted their invitation and signed in`;
       reply.setCookie('sid', tok, sessionCookieOpts(req));
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
@@ -381,7 +459,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     clientIp, confirmOwnPassword, NO_SSO_SITE, overLimit, PER_ADDRESS, providerOf,
     sessionClientFor, sessionCookieOpts, sessionTokenFor, ssoCookieOpts, ssoFlows, ssoRedirect
   } = modules.auth;
-  const { securityAlert } = modules.mail;
+  const { securityAlert, sendWelcome } = modules.mail;
   return [
     // Single sign-on (src/sso.ts). Start { provider, invite? } -> { url }: the provider's address to open; the response
     // sets the cookie tying the attempt to this browser. With an invitation link's token, the invitation is accepted
@@ -412,7 +490,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
-      if (!dk.isGoogleProvider(provider)) return [400, { error: `${provider.name} is not a Google sign-in provider` }];
+      if (!dk.isNativeGoogleAllowed(provider)) return [400, { error: `${provider.name} does not allow native Google ID token sign-in` }];
       const nonce = ssoFlows.issueGoogleNonce(provider.id);
       return [200, {
         nonce,
@@ -424,6 +502,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
+      if (!dk.isNativeGoogleAllowed(provider)) return [400, { error: `${provider.name} does not allow native Google ID token sign-in` }];
       const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
       const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
       if (!idToken || !nonce) return [400, { error: 'idToken and nonce are required' }];
@@ -432,6 +511,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         const done = await dk.completeSso(store, provider, result);
         logger('session').info`${done.username}: ${provider.name} Google ID token sign-in (${done.outcome})`;
         if (done.outcome === 'linked') await securityAlert(done.username, `Sign-in with ${provider.name} was linked to your account`);
+        if (done.outcome === 'invite-accepted') await sendWelcome(done.username, { phone: done.invitePhone, isResident: false });
         await auditLogin(req, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success' });
         const tok = await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req) });
         reply.setCookie('sid', tok, sessionCookieOpts(req));
@@ -449,6 +529,12 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
+      if (provider.scopePhone) {
+        const roleOnGate = await dk.accessOf(store, provider.scopePhone, session.user);
+        if (!roleOnGate || roleOnGate === 'resident') {
+          return [403, { error: 'You must be a staff member or admin of this gate to link its SSO provider.' }];
+        }
+      }
       const redirectUri = ssoRedirect(req, provider);
       if (!redirectUri) return [400, { error: NO_SSO_SITE }];
       const refused = await confirmOwnPassword(session.user, body.password);
@@ -470,6 +556,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         const done = await dk.completeSso(store, provider, result);
         logger('session').info`${done.username}: ${provider.name} single sign-on (${done.outcome})`;
         if (done.outcome === 'linked') await securityAlert(done.username, `Sign-in with ${provider.name} was linked to your account`);
+        if (done.outcome === 'invite-accepted') await sendWelcome(done.username, { phone: done.invitePhone, isResident: false });
         if (result.mode === 'link') return reply.redirect('/#sso=linked', 302);
         await auditLogin(req, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success' });
         if (result.native && result.nativeVerifierHash) {

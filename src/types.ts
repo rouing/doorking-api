@@ -186,8 +186,27 @@ export interface SendChange {
  * GET /api/gates (master codes are never sent). siteName is '' until the user has connected to the gate.
  * admin: everything including sends, relays, users and DKS login; editor: working-copy edits only; readonly: view, pull and cameras.
  */
+export type LogoMode = 'with_name' | 'replace_name';
+
+export interface GateBranding {
+  siteName: string;
+  logoUrl: string;
+  logoMode: LogoMode;
+  slug: string | null;
+}
+
 export type GateRole = 'admin' | 'editor' | 'readonly' | 'resident';
-export interface GateInfo { phoneNumber: string; siteName: string; addedAt: string; role: GateRole }
+export interface GateInfo {
+  phoneNumber: string;
+  siteName: string;
+  addedAt: string;
+  role: GateRole;
+  logoUrl: string | null;
+  logoMode: LogoMode;
+  logoSlug: string | null;
+}
+export type SsoAccessMode = 'off' | 'optional' | 'required';
+
 /**
  * Someone with access to a gate (G/users, History).
  * email: confirmed; pendingEmail: waiting for its confirmation link; invited: hasn't accepted their invitation yet.
@@ -195,6 +214,8 @@ export interface GateInfo { phoneNumber: string; siteName: string; addedAt: stri
 export interface GateUser {
   username: string; email: string; pendingEmail: string; phone: string; invited: boolean; role: GateRole; grantedBy: string; grantedAt: string; lastSignIn: string | null;
   ssoProviders?: string[];
+  ssoProviderId?: string | null;
+  ssoMode?: SsoAccessMode;
   passkeyCount?: number;
   biometricKeyCount?: number;
   portalUnits?: string[];
@@ -516,7 +537,16 @@ export interface LoginAuditEntry {
 
 /** GET /api/portal/gates/:phone/me response. */
 export interface PortalMeReply {
-  gate: { phoneNumber: string; siteName: string; adminPhone: string; grantAccessDigit: string };
+  gate: {
+    phoneNumber: string;
+    siteName: string;
+    adminPhone: string;
+    grantAccessDigit: string;
+    logoUrl: string | null;
+    logoMode: LogoMode;
+  };
+  logoUrl: string | null;
+  logoMode: LogoMode;
   units: { directoryCode: string; name: string }[];
   unit: {
     directoryCode: string;

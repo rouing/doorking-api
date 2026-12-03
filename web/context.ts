@@ -41,6 +41,7 @@ export interface SnapRun {
 /** What the server is built from (created by web/server.ts, the entry point). */
 export interface Services {
   config: dk.ServerConfig; store: dk.Store; cameras: ReturnType<typeof dk.createCameraRunner>; mailer: dk.Mailer | null;
+  ssoFlowsOptions?: dk.SsoFlowsOptions;
 }
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
@@ -203,6 +204,8 @@ export function createContext(deps: Services) {
    * Public name served by an HTTPS reverse proxy (Caddy) in front of this server, e.g. gate.example.com. Empty = local only.
    */
   const PUBLIC_HOST = config.server.publicHost;
+  /** All configured public hostnames (primary `publicHost` plus `extraPublicHosts`). */
+  const PUBLIC_HOSTS = [PUBLIC_HOST, ...config.server.extraPublicHosts].filter(Boolean);
   const ROOT = config.paths.media; // one folder per gate: media/<phone digits>
   const store = deps.store;
   const IDLE_MS = config.security.sessionIdleMinutes * 60000;
@@ -277,9 +280,24 @@ export function createContext(deps: Services) {
     return units.length ? portal.buzzRelays : [];
   }
   const siteNameOf = async (phone: string): Promise<string> => ((await prefsOf(phone)).gateConfig || {}).siteName || '';
-  const gateInfo = async (gate: { phoneNumber: string; role: GateRole; addedAt: string }) => ({
-    phoneNumber: gate.phoneNumber, siteName: await siteNameOf(gate.phoneNumber), addedAt: gate.addedAt, role: gate.role,
-  });
+  const gateInfo = async (
+    gate: { phoneNumber: string; role: GateRole; addedAt: string },
+    logo?: dk.GateLogoMeta | null,
+  ) => {
+    const [siteName, resolvedLogo] = await Promise.all([
+      siteNameOf(gate.phoneNumber),
+      logo === undefined ? dk.getGateLogoMeta(store, gate.phoneNumber) : Promise.resolve(logo),
+    ]);
+    return {
+      phoneNumber: gate.phoneNumber,
+      siteName,
+      addedAt: gate.addedAt,
+      role: gate.role,
+      logoUrl: resolvedLogo?.logoUrl ?? null,
+      logoMode: resolvedLogo?.logoMode ?? 'with_name',
+      logoSlug: resolvedLogo?.slug ?? null,
+    };
+  };
   /**
    * Runs fn after the gate's earlier queued work: changes to a gate's working copy and prefs run one at a time, so
    * each History entry holds exactly its own change.
@@ -294,7 +312,8 @@ export function createContext(deps: Services) {
   const gateEvents = createGateEventBus();
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  const ssoFlowsOptions = deps.ssoFlowsOptions;
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

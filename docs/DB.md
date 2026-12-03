@@ -44,7 +44,7 @@ app's data and can run while the server runs.
 
 ## Encryption
 
-Master codes, gates' DKS passwords, camera recorder passwords and the gate files are encrypted with **AES-256-GCM** using the key.
+Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO `client_secret` values (`gate_sso_providers.client_secret`), outbound webhook secrets, queued email bodies, and the gate files are encrypted with **AES-256-GCM** using the key.
 An encrypted value is stored as text: `v1:<iv>:<tag>:<ciphertext>` (base64 parts, a new random 12-byte IV each
 time). Everything else in the database is plain text.
 
@@ -86,11 +86,11 @@ Stores active server-wide application metadata: `vapidPublicKey` (base64url P-25
 accepted through single sign-on that has no password (it can set one with a reset link, if allowed). Nothing matches
 either.
 
-### `user_identities`: single sign-on accounts linked to users (`src/sso.ts`)
+### `user_identities`: single sign-on accounts linked to users (`src/sso.ts`, `src/gate-sso.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
-| `provider` | TEXT | the provider's `id` in `config.json` (`sso.providers`) |
+| `provider` | TEXT | the provider's `id` in `config.json` (`sso.providers`) or per-gate `gate_sso_providers.id` (`g-<8-hex>`) |
 | `subject` | TEXT | the provider's permanent ID for the person (the ID token's `sub`) |
 | `username` | TEXT | the account (deleted with it) |
 | `email` | TEXT | the address the provider gave at the last sign-in (for display; matching uses the link) |
@@ -98,6 +98,43 @@ either.
 | `last_claims` | JSONB, null | claims from the last ID token (for `roleMap` evaluation) |
 
 Primary key (`provider`, `subject`): an identity belongs to one account; an account may have several.
+
+### `gate_sso_providers`: per-gate OAuth / OIDC SSO providers for staff & admins (`src/gate-sso.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT, primary key | opaque provider ID (`g-<8-hex>`, e.g. `g-a1b2c3d4`) used in `/api/sso/<id>/callback` |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `gate_sso_providers_phone_idx` |
+| `name` | TEXT | display label shown on the sign-in button |
+| `issuer` | TEXT | `https://` OIDC issuer URL (validated via `validateOidcIssuerUrl`; tenantless Entra `/common`, `/organizations`, and `/consumers` are rejected) |
+| `client_id` | TEXT | OIDC relying-party `client_id` |
+| `client_secret` | TEXT | OIDC `client_secret`, **encrypted** with `doorking.key` (never returned in API responses) |
+| `allowed_domains` | JSONB | array of lower-case email domains (`["example.com"]`, default `[]`) |
+| `auto_create` | BOOLEAN, default `false` | auto-provision a staff account on this gate when a user from `allowed_domains` signs in |
+| `role_map` | JSONB, default `{}` | `{ claim?: string, map: { "<group>": "admin"\|"editor"\|"readonly" } }` scoped strictly to `phone` (wildcard `"*"` forbidden) |
+| `strong_acrs` | JSONB, default `[]` | ID token `acr` values treated as strong MFA for `sessions.strong_at` step-up |
+| `max_age_hours` | DOUBLE PRECISION, default `0` | maximum authentication age in hours (`0` = no limit) |
+| `passwords` | BOOLEAN, default `true` | `false` disables local password sign-in for staff linked to this provider on this gate |
+| `default_for_new` | BOOLEAN, default `false` | when `true`, new staff accounts created on `phone` automatically receive `sso_mode = 'optional'` with this provider (at most one per gate) |
+| `show_on_login` | BOOLEAN, default `false` | `false` keeps the provider hidden until NinjaRMM-style email-first lookup (`POST /api/auth/lookup` or `POST /api/sso/discover`); `true` shows it on the gate's sign-in page |
+| `native_google` | BOOLEAN, default `false` | whether native Android Google Credential Manager ID-token sign-in is enabled for this provider |
+| `enabled` | BOOLEAN, default `true` | whether the provider is active in the runtime SSO registry |
+| `tested_at` | TIMESTAMPTZ, null | when `POST /api/gates/:phone/sso/:id/test` last verified OIDC discovery and JWKS keys; cleared if `issuer` or `client_id` changes |
+| `created_at`, `updated_at` | TIMESTAMPTZ | creation and last-update timestamps |
+
+### `gate_logos`: per-gate custom branding & logos (`src/branding.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
+| `token` | TEXT, unique | opaque 32-hex cache-busting token rotated on every logo upload (served at `GET /api/branding/:token`) |
+| `slug` | TEXT, unique, null | optional public branding URL slug (`[a-z0-9][a-z0-9-]{0,63}`, partial index `gate_logos_slug_idx` `WHERE slug IS NOT NULL`) for `?gate=<slug>` sign-in branding |
+| `mime` | TEXT | validated image MIME type (`image/png`, `image/jpeg`, or `image/webp`; SVG rejected; normalized to `<= 256x256` PNG via `ffmpeg` when available) |
+| `bytes` | BYTEA | validated raster image binary (`<= 512 KB` input cap, `<= 256x256` normalized output) |
+| `logo_mode` | TEXT, default `'with_name'` | `'with_name'` (logo beside `siteName`) or `'replace_name'` (logo replaces header text); `CHECK (logo_mode IN ('with_name', 'replace_name'))` |
+| `updated_at` | TIMESTAMPTZ | when the logo or branding settings were last updated |
+
+`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos` (and `prefs.gateConfig.siteName`) to return `logoUrl` (`/api/branding/<token>`), `logoMode`, and `logoSlug` alongside each gate (`brand_name`/`siteName`, `brand_slug`, `brand_logo`, `brand_logo_mime`, `brand_logo_updated_at`). Outgoing gate-scoped HTML emails embed the gate's PNG/JPEG logo inline (`cid:gate-logo`).
 
 ### `sessions`: sign-in sessions (`src/users.ts`)
 
@@ -186,16 +223,18 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 
 `POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
 
-### `gate_access`: who may use each gate (`src/gate-list.ts`)
+### `gate_access`: who may use each gate (`src/gate-list.ts`, `src/gate-sso.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `username` | TEXT | references `users` (`ON DELETE CASCADE`) |
-| `role` | TEXT | `admin`, `editor`, `readonly`, or `resident` |
+| `role` | TEXT | `admin`, `editor`, `readonly`, or `resident` (`CHECK (role IN ('admin', 'editor', 'readonly', 'resident'))`) |
 | `granted_by`, `granted_at` | TEXT, TIMESTAMPTZ | who gave access, when |
+| `sso_provider_id` | TEXT, null | references `gate_sso_providers(id)` (`ON DELETE SET NULL`); assigned per-gate OIDC provider for this staff user |
+| `sso_mode` | TEXT, default `'off'` | `'off'`, `'optional'`, or `'required'` (`CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required'))`) |
 
-Primary key (`phone`, `username`); index on `username`. Changes that would leave a gate without an admin are
+Primary key (`phone`, `username`); index on `username`. Enforces `CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident')` so Resident Portal accounts can never be assigned SSO at the database layer. Changes that would leave a gate without an admin are
 refused (the gate's row is locked while admins are counted).
 
 ### `api_keys`: API keys, one gate each (`src/api-keys.ts`)
@@ -427,32 +466,33 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 ## Deleting a gate's data
 
 **System Settings → Delete stored gate data** (`POST /api/gates/{phone}/delete-data`) runs `deleteGateData` in
-`src/gate-list.ts`: in one transaction it deletes the gate's rows from `gate_access`, `api_keys`, `prefs`, `history`,
+`src/gate-list.ts`: in one transaction it deletes any `user_identities` linked to the gate's `gate_sso_providers`, then deletes the gate's rows from `gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`,
 `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`,
 `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`, `webhook_deliveries`, `webhooks`,
-`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `managed_gates`
+`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, and `managed_gates`
 (deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
 `NULL` for any open sessions on that gate. Because 100% of gate-owned tables carry `REFERENCES managed_gates(phone) ON DELETE CASCADE`
 (and `webhook_deliveries` cascades from `webhooks`), deleting the `managed_gates` row alone also cascades across every
-gate-scoped table (`gate_access`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
+gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
 `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`,
 `gate_pull_archive`, `webhooks`, `webhook_deliveries`, `resident_portal`, `portal_events`, `resident_code_rerolls`,
-`resident_requests`, and `suspicious_reports`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
+`resident_requests`, `suspicious_reports`, and `gate_logos`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (37 tables, indexes, and 39 foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (39 tables in `sql/schema.sql`—38 application tables plus `meta`—indexes, and 42 enforced foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All 37 tables and 39 foreign keys are declared directly in the `CREATE TABLE` definitions:
-- **24 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
+All tables and 42 foreign keys are declared in `sql/schema.sql`:
+- **26 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
-  `gate_state`, `gate_working`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
-  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, and `suspicious_reports`.
+  `gate_state`, `gate_working`, `gate_sso_providers`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
+  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `gate_logos`.
 - **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
+- **1 gate-SSO `ON DELETE SET NULL` foreign key** referencing `gate_sso_providers(id)`: `gate_access(sso_provider_id)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
 - **9 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
   `user_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
@@ -461,11 +501,11 @@ All 37 tables and 39 foreign keys are declared directly in the `CREATE TABLE` de
   `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `sessions(gate)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables made match the file's `CREATE TABLE`s.
+A test checks that the tables and 42 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

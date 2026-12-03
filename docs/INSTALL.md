@@ -120,7 +120,9 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | Setting | Default | Meaning |
 |---|---|---|
 | `server.port` | `8080` | HTTP port (the server listens on `127.0.0.1` only) |
-| `server.publicHost` | `""` | public name served by an HTTPS reverse proxy (section 6a); the server also accepts that host and `https://` origins, and marks its cookie `Secure` there |
+| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
+| `server.extraPublicHosts` | `[]` | additional public hostnames (for example `["old.example.com", "new.example.com"]` during zero-downtime domain migrations; env override `EXTRA_PUBLIC_HOSTS=old.example.com,new.example.com`). Accepted for `Host`/`Origin` validation, multi-RP/multi-origin WebAuthn passkeys, Android `/.well-known/assetlinks.json`, and host-aware OIDC SSO callback URLs |
+| `server.trustProxy` | `false` | trust `X-Forwarded-For` / `X-Forwarded-Proto` from a reverse proxy (env override `TRUST_PROXY=true`) |
 | `paths.media` | `media` | camera pictures folder (one folder per gate) |
 | `paths.logs` | `logs` | folder for the server log (`server.jsonl`) |
 | `paths.keyFile` | `doorking.key` | the encryption key (created when missing; must be chmod 600) |
@@ -139,13 +141,17 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `email.host`, `.port`, `.security` | `""`, `587`, `starttls` | SMTP server for account emails and gate alerts; empty host = email off. `security`: `starttls` (port 587), `tls` (465) or `none` |
 | `email.user`, `.password` | `""` | SMTP login (for Amazon SES: the SMTP credentials, not your AWS keys) |
 | `email.from` | | sender, e.g. `DoorKing Gate Manager <gate@yourdomain.com>`; required when `email.host` is set |
-| `email.appUrl` | `https://<server.publicHost>` | the address links in emails open |
-| `sso.providers` | `[]` | single sign-on providers (Entra ID, Google Workspace, …): `id`, `name`, `issuer`, `clientId`, `clientSecret`, `allowedDomains`, `autoCreate`, `passwords`, `maxAgeHours`; see section 6b |
+| `email.appUrl` | `https://<server.publicHost>` | the address links in emails open (invitations and welcome emails also include `/open-app` (`/go`) launcher links and `doorking://invite?server=...` / `doorking://signin?server=...` universal app links) |
+| `android.packageName`, `.sha256CertFingerprints`, `.apkPath` | `""`, `[]`, `""` | optional Android Digital Asset Links (`GET /.well-known/assetlinks.json`), native WebAuthn `android:apk-key-hash:` origins, and self-hosted APK file path served at `/download` and `/api/download` |
+| `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
+| `apps.windowsStoreUrl` | `""` | optional Microsoft Store URL for the Windows desktop app (`https://` required when non-empty; env override `WINDOWS_STORE_URL`) |
+| `apps.windowsDownloadUrl` | `"https://github.com/rouing/doorking-win/releases/latest"` | Windows installer download URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `WINDOWS_DOWNLOAD_URL`) |
+| `sso.providers` | `[]` | global single sign-on providers (Entra ID, Google Workspace, …): `id`, `name`, `issuer`, `clientId`, `clientSecret`, `allowedDomains`, `autoCreate`, `passwords`, `maxAgeHours`, `strongAcrs`, `roleMap`; per-gate staff SSO providers can also be managed in the UI under **System Settings → Single sign-on (SSO)** (`gate_sso_providers` table); see section 6b |
 | `gateDefaults.*` | `GATE_DEFAULTS` in `src/gate-pull.ts` | gate-match defaults (`siteName`, `memorySize`, `areaCodes`, `modelNumber`, `antiPassBack`, `interface1816`, `dialDelay`), used when a gate's Gate configuration leaves a value empty |
 
-**Overrides**, highest first: command-line flags (`--port`, `--public-host`, `--media`, `--logs`, `--site-name`,
-`--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`PORT`,
-`PUBLIC_HOST`, `DATABASE_URL`, `DKS_URL`), then `config.json`, then the defaults. `--config <file>` (or
+**Overrides**, highest first: command-line flags (`--host`, `--port`, `--public-host`, `--media`, `--logs`, `--key-file`, `--site-name`,
+`--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`HOST`, `PORT`,
+`PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, `TRUST_PROXY`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
 `DOORKING_CONFIG`) reads another config file.
 
 The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`, then the command-line flags,
@@ -275,7 +281,7 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    `flush_interval -1` passes the live camera stream through unbuffered. `cert_issuer acme` uses Let's Encrypt only
    (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback).
 3. `sudo systemctl reload caddy`, then set `"publicHost": "gate.example.com"` in `config.json`'s `server` section
-   and restart the server.
+   and restart the server. When migrating between two domains with zero downtime (for example `old.example.com` and `new.example.com`), list both in your Caddy site block (`gate.example.com, old.example.com`) and set `"extraPublicHosts": ["old.example.com"]` (or `EXTRA_PUBLIC_HOSTS=old.example.com`): both hostnames will serve `/.well-known/assetlinks.json`, accept WebAuthn passkeys registered on their respective RP ID, and complete OIDC callbacks on the hostname where the user started sign-in (register both callback URLs in your OIDC provider).
 4. Open `https://gate.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
    retries by itself (`journalctl -u caddy`); HTTP already redirects to HTTPS.
 
@@ -349,6 +355,14 @@ Check with `node cli.ts sso-check`: it contacts each provider and prints the red
 address above (authorization code flow; the app uses PKCE and sends the secret in the request body,
 `client_secret_post`), and use its issuer: for example `https://<org>.okta.com`, `https://<tenant>.auth0.com/` (with
 the slash), `https://<host>/realms/<realm>` (Keycloak), `https://<host>/application/o/<slug>/` (Authentik).
+
+**Per-gate staff SSO (`gate_sso_providers`)**: instead of server-wide `config.json` providers, gate admins can add
+per-gate OIDC providers directly in the web UI under **System Settings → Single sign-on (SSO)** (stored in
+`gate_sso_providers` with AES-256-GCM encrypted `client_secret` and opaque `g-<8-hex>` callback IDs:
+`https://<publicHost>/api/sso/g-<8-hex>/callback`). Per-gate providers apply strictly to staff and admins of that gate
+(never Resident Portal accounts), support SSRF-hardened DNS-pinned discovery testing (`POST /api/gates/:phone/sso/:id/test`),
+default to email-first discovery (`show_on_login: false` via `POST /api/auth/lookup` and `POST /api/sso/discover`), and
+enforce multi-tenant isolation so one gate's IdP can never grant or block access on another gate.
 
 ## 7. Update
 

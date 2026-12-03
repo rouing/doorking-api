@@ -1533,6 +1533,592 @@
         }
       }
     },
+    "/api/gates/{phone}/sso": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "List per-gate staff SSO providers",
+        "description": "Returns configured per-gate OIDC SSO providers for this gate (staff/admin only). Client secrets are never returned.",
+        "x-auth": "apikey",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configured SSO providers for the gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateSsoListReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Create a per-gate staff SSO provider",
+        "description": "Creates an OIDC SSO provider scoped exclusively to this gate's staff/admin accounts. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateSsoCreateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created SSO provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "provider"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "$ref": "#/components/schemas/GateSsoProvider"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/sso/{id}": {
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Update a per-gate staff SSO provider",
+        "description": "Updates settings for a per-gate SSO provider. Omit or leave clientSecret empty to preserve the existing encrypted secret. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateSsoUpdateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated SSO provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "provider"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "$ref": "#/components/schemas/GateSsoProvider"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Delete a per-gate staff SSO provider",
+        "description": "Deletes a per-gate SSO provider, resets gate_access assignments, and unlinks identities after confirming no linked user would lose their last sign-in method. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "affectedUsers"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "affectedUsers": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/sso/{id}/test": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Test OIDC discovery and JWKS reachability for a per-gate SSO provider",
+        "description": "Fetches the provider's /.well-known/openid-configuration and jwks_uri through SSRF-guarded HTTPS fetches and records testedAt on success. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discovery test result (ok: true with endpoint diagnostics, or ok: false with error message).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateSsoTestReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/sso/{id}/apply-all": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Bulk-assign a per-gate SSO provider to all non-resident gate staff",
+        "description": "Sets sso_provider_id and sso_mode (optional or required) for all non-resident staff/admin accounts on this gate. Requiring SSO demands a prior successful discovery test and at least one gate admin already linked to the provider. Admin-only, web-only, and step-up protected.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateSsoApplyAllBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated staff SSO mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateSsoApplyAllReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/logo": {
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Upload or replace a gate's custom logo",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoUploadBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logo saved and opaque branding token rotated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "description": "Logo image exceeds the 512 KB limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Remove a gate's custom logo",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Logo deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/logo/settings": {
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Update a gate's logo display mode and sign-in URL slug",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoSettingsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Branding settings updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/branding/{token}": {
+      "get": {
+        "tags": [
+          "Auth & Session"
+        ],
+        "summary": "Serve a gate custom logo by opaque immutable token",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/brandingToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gate logo binary with immutable cache headers.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/history": {
       "get": {
         "tags": [
@@ -2944,6 +3530,96 @@
         }
       }
     },
+    "/api/auth/lookup": {
+      "post": {
+        "tags": [
+          "Auth & Session"
+        ],
+        "summary": "Resolve dynamic sign-in branding and staff-only SSO options for a username or email",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthLookupBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Always returns 200. Resident-only accounts always receive empty providers and ssoRequired: false.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLookupReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "description": "Rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sso/discover": {
+      "post": {
+        "tags": [
+          "Auth & Session"
+        ],
+        "summary": "Discover staff-only SSO providers for a username or email before login",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthLookupBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching enabled staff SSO providers. Resident-only accounts always receive providers: [] and ssoRequired: false.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoDiscoverReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "description": "Rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/session": {
       "get": {
         "tags": [
@@ -2952,6 +3628,11 @@
         "summary": "Get current session state",
         "x-auth": "public",
         "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/brandingGateSlug"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -6052,8 +6733,8 @@
         "tags": [
           "Gate Admin"
         ],
-        "summary": "Update a gate user's role, email, or phone",
-        "description": "Updates a user's gate role (`admin`, `editor`, or `readonly`), email address, and/or phone number. At least one field must be provided. Admin-only, web-only, and step-up protected.",
+        "summary": "Update a gate user's role, email, phone, or SSO settings",
+        "description": "Updates a user's gate role (`admin`, `editor`, `readonly`, or `resident`), email address, phone number, and/or staff-only SSO settings (`ssoMode`, `ssoProviderId`). At least one field must be provided. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -6077,24 +6758,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "minProperties": 1,
-                "properties": {
-                  "role": {
-                    "type": "string",
-                    "enum": [
-                      "admin",
-                      "editor",
-                      "readonly"
-                    ]
-                  },
-                  "email": {
-                    "type": "string"
-                  },
-                  "phone": {
-                    "type": "string"
-                  }
-                }
+                "$ref": "#/components/schemas/UpdateGateUserBody"
               }
             }
           }
@@ -7891,6 +8555,26 @@
       }
     },
     "parameters": {
+      "brandingToken": {
+        "name": "token",
+        "in": "path",
+        "required": true,
+        "description": "Opaque 32-character hexadecimal token identifying a gate logo asset.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "brandingGateSlug": {
+        "name": "gate",
+        "in": "query",
+        "required": false,
+        "description": "Optional gate branding URL slug to resolve sign-in branding.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        }
+      },
       "biometricKeyId": {
         "name": "biometricKeyId",
         "in": "query",
@@ -8165,6 +8849,607 @@
           "error"
         ]
       },
+      "LogoMode": {
+        "type": "string",
+        "enum": [
+          "with_name",
+          "replace_name"
+        ]
+      },
+      "GateBranding": {
+        "type": "object",
+        "required": [
+          "siteName",
+          "logoUrl",
+          "logoMode",
+          "slug"
+        ],
+        "properties": {
+          "siteName": {
+            "type": "string"
+          },
+          "logoUrl": {
+            "type": "string"
+          },
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LogoUploadBody": {
+        "type": "object",
+        "required": [
+          "data",
+          "contentType"
+        ],
+        "properties": {
+          "data": {
+            "type": "string",
+            "description": "Base64-encoded PNG, JPEG, or WebP logo (decoded <= 512 KB)."
+          },
+          "contentType": {
+            "type": "string",
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/webp"
+            ]
+          },
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          }
+        }
+      },
+      "LogoSettingsBody": {
+        "type": "object",
+        "properties": {
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          }
+        }
+      },
+      "LogoReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "logoUrl",
+          "logoMode",
+          "logoSlug"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "logoUrl": {
+            "type": "string"
+          },
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
+          },
+          "logoSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AuthLookupBody": {
+        "type": "object",
+        "required": [
+          "identifier"
+        ],
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 254
+          }
+        }
+      },
+      "AuthLookupReply": {
+        "type": "object",
+        "required": [
+          "branding",
+          "providers",
+          "ssoRequired"
+        ],
+        "properties": {
+          "branding": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GateBranding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoProviderInfo"
+            }
+          },
+          "ssoRequired": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SsoDiscoverReply": {
+        "type": "object",
+        "required": [
+          "providers",
+          "ssoRequired"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoProviderInfo"
+            }
+          },
+          "ssoRequired": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GateSsoRoleMap": {
+        "type": "object",
+        "properties": {
+          "claim": {
+            "type": "string"
+          },
+          "map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "admin",
+                "editor",
+                "readonly"
+              ]
+            }
+          }
+        }
+      },
+      "GateSsoProvider": {
+        "type": "object",
+        "required": [
+          "id",
+          "phone",
+          "name",
+          "issuer",
+          "clientId",
+          "hasClientSecret",
+          "allowedDomains",
+          "autoCreate",
+          "roleMap",
+          "strongAcrs",
+          "maxAgeHours",
+          "passwords",
+          "defaultForNew",
+          "showOnLogin",
+          "nativeGoogle",
+          "enabled",
+          "testedAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^g-[0-9a-f]{8}$"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "hasClientSecret": {
+            "type": "boolean"
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "autoCreate": {
+            "type": "boolean"
+          },
+          "roleMap": {
+            "$ref": "#/components/schemas/GateSsoRoleMap"
+          },
+          "strongAcrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxAgeHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 720
+          },
+          "passwords": {
+            "type": "boolean"
+          },
+          "defaultForNew": {
+            "type": "boolean"
+          },
+          "showOnLogin": {
+            "type": "boolean"
+          },
+          "nativeGoogle": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "testedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "redirectUri": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "GlobalSsoProviderSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "issuer",
+          "allowedDomains"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri"
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GateSsoListReply": {
+        "type": "object",
+        "required": [
+          "providers",
+          "globalProviders",
+          "callbackBaseUrl"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateSsoProvider"
+            }
+          },
+          "globalProviders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GlobalSsoProviderSummary"
+            }
+          },
+          "callbackBaseUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "GateSsoCreateBody": {
+        "type": "object",
+        "required": [
+          "name",
+          "issuer",
+          "clientId",
+          "clientSecret"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri"
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "clientSecret": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "autoCreate": {
+            "type": "boolean"
+          },
+          "roleMap": {
+            "$ref": "#/components/schemas/GateSsoRoleMap"
+          },
+          "strongAcrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxAgeHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 720
+          },
+          "passwords": {
+            "type": "boolean"
+          },
+          "defaultForNew": {
+            "type": "boolean"
+          },
+          "showOnLogin": {
+            "type": "boolean"
+          },
+          "nativeGoogle": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GateSsoUpdateBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri"
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "clientSecret": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "autoCreate": {
+            "type": "boolean"
+          },
+          "roleMap": {
+            "$ref": "#/components/schemas/GateSsoRoleMap"
+          },
+          "strongAcrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxAgeHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 720
+          },
+          "passwords": {
+            "type": "boolean"
+          },
+          "defaultForNew": {
+            "type": "boolean"
+          },
+          "showOnLogin": {
+            "type": "boolean"
+          },
+          "nativeGoogle": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GateSsoTestReply": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "issuerMatch": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "authorizationEndpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "tokenEndpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "jwksUri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "jwksCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "supportsAuthTime": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "testedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "GateSsoApplyAllBody": {
+        "type": "object",
+        "required": [
+          "ssoMode"
+        ],
+        "properties": {
+          "ssoMode": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "required"
+            ]
+          }
+        }
+      },
+      "GateSsoApplyAllReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "updatedCount",
+          "users"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "updatedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateUser"
+            }
+          }
+        }
+      },
+      "UpdateGateUserBody": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "editor",
+              "readonly",
+              "resident"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "ssoMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "optional",
+              "required"
+            ]
+          },
+          "ssoProviderId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^g-[0-9a-f]{8}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "GateInfo": {
         "type": "object",
         "properties": {
@@ -8181,7 +9466,24 @@
           "role": {
             "enum": [
               "admin",
-              "readonly"
+              "editor",
+              "readonly",
+              "resident"
+            ]
+          },
+          "logoUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
+          },
+          "logoSlug": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -9005,7 +10307,8 @@
             "enum": [
               "admin",
               "editor",
-              "readonly"
+              "readonly",
+              "resident"
             ]
           },
           "grantedBy": {
@@ -9025,6 +10328,27 @@
                 "type": "null"
               }
             ]
+          },
+          "ssoProviderId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^g-[0-9a-f]{8}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Assigned per-gate SSO provider ID for staff/admin users (always null for residents)."
+          },
+          "ssoMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "optional",
+              "required"
+            ],
+            "description": "Per-gate SSO enforcement mode for this user (always 'off' for residents)."
           },
           "passkeyCount": {
             "type": "integer",
@@ -9644,12 +10968,36 @@
           }
         }
       },
+      "AppsInfo": {
+        "type": "object",
+        "required": [
+          "androidPlayUrl",
+          "androidDownloadUrl",
+          "windowsStoreUrl",
+          "windowsDownloadUrl"
+        ],
+        "properties": {
+          "androidPlayUrl": {
+            "type": "string"
+          },
+          "androidDownloadUrl": {
+            "type": "string"
+          },
+          "windowsStoreUrl": {
+            "type": "string"
+          },
+          "windowsDownloadUrl": {
+            "type": "string"
+          }
+        }
+      },
       "SessionReply": {
         "type": "object",
         "required": [
           "loggedIn",
           "emailEnabled",
-          "sso"
+          "sso",
+          "apps"
         ],
         "properties": {
           "loggedIn": {
@@ -9666,6 +11014,19 @@
             "items": {
               "$ref": "#/components/schemas/SsoProviderInfo"
             }
+          },
+          "apps": {
+            "$ref": "#/components/schemas/AppsInfo"
+          },
+          "branding": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GateBranding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "user": {
             "type": "string"
@@ -9994,6 +11355,15 @@
           "gate": {
             "type": "object",
             "additionalProperties": true
+          },
+          "logoUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoMode": {
+            "$ref": "#/components/schemas/LogoMode"
           },
           "units": {
             "type": "array",

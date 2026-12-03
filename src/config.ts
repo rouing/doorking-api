@@ -26,21 +26,33 @@ interface DatabaseConfig {
  * to this provider can't sign in with a password. maxAgeHours: refuse sign-ins whose authentication at the provider
  * (auth_time) is older than this (0 = no limit).
  */
-interface SsoRoleMap {
+export type StaffGateRole = 'admin' | 'editor' | 'readonly';
+export interface SsoRoleMap {
   /** ID token claim holding group/role names (default `'groups'`). */
   claim?: string;
-  /** Group/role name -> `{ "<gatePhone or *>": "admin" | "editor" | "readonly" }`. */
-  map: Record<string, Record<string, 'admin' | 'editor' | 'readonly'>>;
+  /**
+   * Global providers: group/role name -> `{ "<gatePhone or *>": "admin" | "editor" | "readonly" }`.
+   * Gate-scoped providers (`scopePhone` set): group/role name -> `"admin" | "editor" | "readonly"` (applies ONLY to `scopePhone`).
+   */
+  map: Record<string, StaffGateRole | Record<string, StaffGateRole>>;
 }
 export interface SsoProvider {
   id: string; name: string; issuer: string; clientId: string; clientSecret: string;
   allowedDomains: string[]; autoCreate: boolean; passwords: boolean; maxAgeHours: number;
   strongAcrs?: string[];
   roleMap?: SsoRoleMap;
+  /** Undefined/null for global `config.json` providers; gate phone digits for per-gate DB providers. */
+  scopePhone?: string | null;
+  /** Whether to show on the unauthenticated login page (default true for global, false for gate). */
+  showOnLogin?: boolean;
+  /** Whether native Google ID token / Credential Manager sign-in is enabled (default true for global Google, false for gate). */
+  nativeGoogle?: boolean;
+  /** Gate provider only: auto-assign as optional SSO when creating new staff users on this gate. */
+  defaultForNew?: boolean;
 }
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
-  server: { host: string; port: number; publicHost: string; trustProxy: boolean };
+  server: { host: string; port: number; publicHost: string; extraPublicHosts: string[]; trustProxy: boolean };
   paths: { media: string; logs: string; keyFile: string }; // absolute
   database: DatabaseConfig;
   dks: { url: string };
@@ -57,6 +69,8 @@ export interface ServerConfig {
   push: { vapidPublicKey: string; vapidPrivateKey: string; subject: string; fcmServiceAccountPath: string };
   /** Optional native Android app verification (`/.well-known/assetlinks.json`, WebAuthn `android:apk-key-hash:` origins, and `/download` APK path). */
   android: { packageName: string; sha256CertFingerprints: string[]; apkPath: string };
+  /** Optional public app store and download URLs surfaced on `/api/session` and in welcome emails. */
+  apps: { androidPlayUrl: string; windowsStoreUrl: string; windowsDownloadUrl: string };
   sso: { providers: SsoProvider[] };
   gateDefaults: typeof GATE_DEFAULTS;
 }
@@ -131,6 +145,7 @@ const ConfigSchema = z.strictObject({
     host: textField('127.0.0.1'),
     port: intRange(1, 65535, 8080),
     publicHost: textField(''),
+    extraPublicHosts: z.array(textField('')).default([]),
     trustProxy: z.boolean({ error: 'must be true or false' }).default(false),
   }, objError).prefault({}),
   paths: z.strictObject({
@@ -193,6 +208,11 @@ const ConfigSchema = z.strictObject({
       { error: 'must be a list of SHA-256 certificate fingerprints' },
     ).default([]),
     apkPath: textField(''),
+  }, objError).prefault({}),
+  apps: z.strictObject({
+    androidPlayUrl: textField('https://play.google.com/store/apps/details?id=com.doorking.gate'),
+    windowsStoreUrl: textField(''),
+    windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
   }, objError).prefault({}),
   sso: SsoSectionSchema,
   gateDefaults: z.strictObject({
@@ -272,7 +292,13 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['HOST', '--host', (s, v) => { s.server.host = v; }, true],
   ['PORT', '--port', (s, v, k) => { s.server.port = parsePort(v, k); }],
   ['PUBLIC_HOST', '--public-host', (s, v) => { s.server.publicHost = v; }, true],
+  ['EXTRA_PUBLIC_HOSTS', null, (s, v) => {
+    s.server.extraPublicHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  }, true],
   ['TRUST_PROXY', null, (s, v, k) => { s.server.trustProxy = parseBool(v, k); }, true],
+  ['ANDROID_PLAY_URL', null, (s, v) => { s.apps.androidPlayUrl = v; }, true],
+  ['WINDOWS_STORE_URL', null, (s, v) => { s.apps.windowsStoreUrl = v; }, true],
+  ['WINDOWS_DOWNLOAD_URL', null, (s, v) => { s.apps.windowsDownloadUrl = v; }, true],
   ['MEDIA_DIR', '--media', (s, v) => { s.paths.media = v; }],
   ['LOGS_DIR', '--logs', (s, v) => { s.paths.logs = v; }],
   ['KEY_FILE', '--key-file', (s, v) => { s.paths.keyFile = v; }],
@@ -304,6 +330,26 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
   sections.server.host = String(sections.server.host).trim();
   if (!sections.server.host) fail(`${configFile}: "server.host" must not be empty`);
   sections.server.publicHost = String(sections.server.publicHost).trim().toLowerCase();
+  const seenHosts = new Set<string>(sections.server.publicHost ? [sections.server.publicHost] : []);
+  const extraHosts: string[] = [];
+  for (const host of sections.server.extraPublicHosts) {
+    const normalized = String(host).trim().toLowerCase();
+    if (!normalized || seenHosts.has(normalized)) continue;
+    seenHosts.add(normalized);
+    extraHosts.push(normalized);
+  }
+  sections.server.extraPublicHosts = extraHosts;
+  for (const key of ['androidPlayUrl', 'windowsStoreUrl', 'windowsDownloadUrl'] as const) {
+    const value = String(sections.apps[key]).trim();
+    if (value) {
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(value); } catch { fail(`${configFile}: "apps.${key}" must be an https:// URL`); }
+      if (parsedUrl.protocol !== 'https:' || !value.startsWith('https://')) {
+        fail(`${configFile}: "apps.${key}" must be an https:// URL`);
+      }
+    }
+    sections.apps[key] = value;
+  }
   for (const key of ['media', 'logs', 'keyFile'] as const) sections.paths[key] = path.resolve(dir, sections.paths[key]);
   if (!['starttls', 'tls', 'none'].includes(sections.email.security)) fail(`${configFile}: "email.security" must be starttls, tls or none`);
   if (sections.email.host && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$|<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>$/.test(sections.email.from)) {

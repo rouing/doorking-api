@@ -17,8 +17,8 @@ import { logger } from '../../src/logging.ts';
 export function accountRoutes(modules: Modules): Route[] {
   const { asGate, gateEvents, logged, mailer, NO_EMAIL, permittedRelaysForUser, prefsOf, siteNameOf, store } = modules.context;
   const {
-    approvals, clientIp, confirmOwnPassword, meReply, NO_PASSKEY_SITE, overLimit, passwordOff, providerOf, pushApprovals,
-    reauthNeed, reauthRefusal, relyingParty, RESET_PER_ACCOUNT, SSO, stepUpRefusal, strongUntil,
+    allSsoProviders, approvals, clientIp, confirmOwnPassword, meReply, NO_PASSKEY_SITE, overLimit, passwordOff, providerOf, pushApprovals,
+    reauthNeed, reauthRefusal, relyingParty, RESET_PER_ACCOUNT, stepUpRefusal, strongUntil,
   } = modules.auth;
   const { editOpts, editResidentInCache, withHistory } = modules.editing;
   const { gateAlert, mailTo, securityAlert, sendVerification } = modules.mail;
@@ -398,7 +398,7 @@ export function accountRoutes(modules: Modules): Route[] {
     route('DELETE', '/api/me/passkeys/:id', 'user', async ({ session, params }) => {
       const refused = await reauthRefusal(session, 'remove-passkey');
       if (refused) return refused;
-      if (!await dk.signInLeftWithoutPasskey(store, session.user, params.id, SSO)) {
+      if (!await dk.signInLeftWithoutPasskey(store, session.user, params.id, allSsoProviders())) {
         return [409, { error: 'This is your only way to sign in. Set a password, add another passkey or link another account first.' }];
       }
       const name = await dk.removePasskey(store, session.user, params.id);
@@ -409,13 +409,13 @@ export function accountRoutes(modules: Modules): Route[] {
 
     // The signed-in account's linked sign-ins: { identities: [{ provider, providerName, subject, email, linkedAt,
     // lastUsedAt }] }; DELETE unlinks one (refused when it is the only way left to sign in).
-    route('GET', '/api/me/sso', 'user', async ({ session }) => [200, { identities: await dk.listIdentities(store, session.user, SSO) }]),
+    route('GET', '/api/me/sso', 'user', async ({ session }) => [200, { identities: await dk.listIdentities(store, session.user, allSsoProviders()) }]),
     route('DELETE', '/api/me/sso/:provider/:subject', 'user', async ({ session, params }) => {
-      await dk.unlinkIdentity(store, session.user, { provider: params.provider, subject: params.subject }, SSO);
+      await dk.unlinkIdentity(store, session.user, { provider: params.provider, subject: params.subject }, allSsoProviders());
       const name = providerOf(params.provider)?.name || params.provider;
       await securityAlert(session.user, `Sign-in with ${name} was unlinked from your account`);
       logger('session').info`${session.user} unlinked a ${name} sign-in`;
-      return [200, { identities: await dk.listIdentities(store, session.user, SSO) }];
+      return [200, { identities: await dk.listIdentities(store, session.user, allSsoProviders()) }];
     }),
 
     // Web Push subscriptions for the signed-in user (installed PWA / browser alerts).

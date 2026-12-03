@@ -31,7 +31,9 @@ interface OpenSseOptions {
  * @returns Operation result.
  */
 export function createAuth(deps: ContextModule) {
-  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOST, SIGN_IN_WINDOW_MS, STEP_UP_MS, store } = deps;
+  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, ssoFlowsOptions, store } = deps;
+  const PUBLIC_HOST_SET = new Set(PUBLIC_HOSTS);
+  const publicSitesText = PUBLIC_HOSTS.length ? PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ') : 'this site\'s public name';
   /** Rate limiters per point cap, window = SIGN_IN_WINDOW_MS (rate-limiter-flexible). */
   const windowSec = Math.max(1, Math.ceil(SIGN_IN_WINDOW_MS / 1000));
   const limiters = new Map<number, RateLimiterMemory>();
@@ -282,9 +284,9 @@ export function createAuth(deps: ContextModule) {
   const androidOrigins = config.android.sha256CertFingerprints.map((fp) => dk.androidApkKeyHashOrigin(fp));
   function relyingParty(req: FastifyRequest): dk.RelyingParty | null {
     const host = (req.headers.host || '').toLowerCase();
-    if (PUBLIC_HOST && host === PUBLIC_HOST) {
-      const webOrigin = `https://${PUBLIC_HOST}`;
-      return { rpID: PUBLIC_HOST, origin: androidOrigins.length ? [webOrigin, ...androidOrigins] : webOrigin, challenges };
+    if (PUBLIC_HOST_SET.has(host)) {
+      const webOrigin = `https://${host}`;
+      return { rpID: host, origin: androidOrigins.length ? [webOrigin, ...androidOrigins] : webOrigin, challenges };
     }
     if (host === `localhost:${PORT}`) {
       const webOrigin = `http://localhost:${PORT}`;
@@ -292,18 +294,37 @@ export function createAuth(deps: ContextModule) {
     }
     return null;
   }
-  /** Single sign-on providers (config.json sso.providers; src/sso.ts). */
-  const SSO = config.sso.providers;
-  const ssoFlows = new dk.SsoFlows(); // this server's sign-ins in progress
-  const SSO_LIST = SSO.map((provider) => ({
-    id: provider.id,
-    name: provider.name,
-    ...(dk.isGoogleProvider(provider) && {
-      googleClientId: provider.clientId,
-      ...(provider.allowedDomains.length === 1 && { hostedDomain: provider.allowedDomains[0] }),
-    }),
+  /**
+   * Synchronous in-memory SSO registry combining global `config.json` providers and enabled per-gate DB providers.
+   * Refreshed at startup (`reloadSso`) and immediately on every gate SSO mutation.
+   */
+  const globalSsoProviders: dk.SsoProvider[] = config.sso.providers.map((provider) => ({
+    ...provider,
+    scopePhone: null,
+    showOnLogin: true,
+    nativeGoogle: true,
   }));
-  const providerOf = (id: unknown) => SSO.find((provider) => provider.id === id);
+  let ssoProviders: dk.SsoProvider[] = [...globalSsoProviders];
+  let ssoById = new Map<string, dk.SsoProvider>(ssoProviders.map((provider) => [provider.id, provider]));
+  const ssoFlows = new dk.SsoFlows(ssoFlowsOptions); // this server's sign-ins in progress
+  async function reloadSso(): Promise<void> {
+    const gateProviders = await dk.loadAllEnabledGateSsoProviders(store);
+    const merged = [...globalSsoProviders, ...gateProviders];
+    ssoProviders = merged;
+    ssoById = new Map(merged.map((provider) => [provider.id, provider]));
+  }
+  const allSsoProviders = (): dk.SsoProvider[] => ssoProviders;
+  const providerOf = (id: unknown): dk.SsoProvider | undefined => (typeof id === 'string' ? ssoById.get(id) : undefined);
+  function loginSsoList(gatePhone?: string | null): dk.SsoProviderInfo[] {
+    const targetPhone = gatePhone ? dk.phoneDigits(gatePhone) : '';
+    return ssoProviders
+      .filter((provider) => {
+        if (!provider.scopePhone) return provider.showOnLogin !== false;
+        if (provider.showOnLogin === true) return true;
+        return Boolean(targetPhone && dk.phoneDigits(provider.scopePhone) === targetPhone);
+      })
+      .map((provider) => dk.toPublicSsoInfo(provider));
+  }
   /**
    * Where a provider sends the browser back: like passkeys, the public name over HTTPS, or localhost on the server.
    *
@@ -316,8 +337,22 @@ export function createAuth(deps: ContextModule) {
     const webOrigin = rp ? (Array.isArray(rp.origin) ? rp.origin[0] : rp.origin) : null;
     return webOrigin ? `${webOrigin}/api/sso/${provider.id}/callback` : null;
   };
-  const NO_SSO_SITE = `Single sign-on works only at ${PUBLIC_HOST ? `https://${PUBLIC_HOST}` : 'this site\'s public name'} or http://localhost:${PORT}`;
-  const isPublic = (req: FastifyRequest) => Boolean(PUBLIC_HOST) && (req.headers.host || '').toLowerCase() === PUBLIC_HOST;
+  /** Public origin for Gate SSO admin callback URLs (prefers public HTTPS host, falls back to PUBLIC_HOST or localhost). */
+  const gateSsoOrigin = (req: FastifyRequest): string => {
+    const host = (req.headers.host || '').toLowerCase();
+    if (PUBLIC_HOST_SET.has(host)) return `https://${host}`;
+    if (PUBLIC_HOSTS[0]) return `https://${PUBLIC_HOSTS[0]}`;
+    const rp = relyingParty(req);
+    const webOrigin = rp ? (Array.isArray(rp.origin) ? rp.origin[0] : rp.origin) : null;
+    return webOrigin || `http://localhost:${PORT}`;
+  };
+  /** Base SSO callback URL displayed in Gate SSO admin DTOs (`${publicOrigin}/api/sso`). */
+  const gateSsoCallbackBaseUrl = (req: FastifyRequest): string => `${gateSsoOrigin(req)}/api/sso`;
+  /** Redirect URI displayed in Gate SSO admin DTOs (prefers public HTTPS host, falls back to PUBLIC_HOST or localhost). */
+  const gateSsoRedirectUri = (req: FastifyRequest, providerId: string): string =>
+    `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`;
+  const NO_SSO_SITE = `Single sign-on works only at ${publicSitesText} or http://localhost:${PORT}`;
+  const isPublic = (req: FastifyRequest) => PUBLIC_HOST_SET.has((req.headers.host || '').toLowerCase());
   /**
    * Cookie options for @fastify/cookie: session cookie is SameSite=Strict; SSO binding cookie is SameSite=Lax (cross-site callback).
    *
@@ -357,7 +392,7 @@ export function createAuth(deps: ContextModule) {
    * @returns Promise resolving to `string | null`.
    */
   async function passwordOff(username: string): Promise<string | null> {
-    const by = await dk.passwordBlockers(store, username, SSO);
+    const by = await dk.passwordBlockers(store, username, allSsoProviders());
     return by.length ? `Your account signs in with ${by.join(' or ')}; password sign-in is turned off for it` : null;
   }
   /** Re-verifies an open SSE client's cookie/native session or API key and gate access. */
@@ -430,9 +465,9 @@ export function createAuth(deps: ContextModule) {
     return undefined;
   }
 
-  const NO_PASSKEY_SITE = `Passkeys work only at ${PUBLIC_HOST ? `https://${PUBLIC_HOST}` : 'this site\'s public name'} or http://localhost:${PORT}`;
-  const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, ...(PUBLIC_HOST ? [PUBLIC_HOST] : [])]);
+  const NO_PASSKEY_SITE = `Passkeys work only at ${publicSitesText} or http://localhost:${PORT}`;
+  const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, ...PUBLIC_HOSTS]);
   const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`,
-    ...(PUBLIC_HOST ? [`https://${PUBLIC_HOST}`] : [])]);
-  return { approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp, newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures, sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession, strongUntil, stepUpUntil, markPasswordStepUp, clearPasswordStepUp, stepUpRefusal, reauthRefusal, meReply, relyingParty, SSO, SSO_LIST, providerOf, ssoFlows, ssoRedirect, NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE, ALLOWED_HOSTS, ALLOWED_ORIGINS };
+    ...PUBLIC_HOSTS.map((h) => `https://${h}`)]);
+  return { get SSO() { return allSsoProviders(); }, approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp, newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures, sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession, strongUntil, stepUpUntil, markPasswordStepUp, clearPasswordStepUp, stepUpRefusal, reauthRefusal, meReply, relyingParty, isPublic, reloadSso, allSsoProviders, loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE, ALLOWED_HOSTS, ALLOWED_ORIGINS };
 }

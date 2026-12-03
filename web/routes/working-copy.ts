@@ -130,7 +130,10 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       if (snapshotWorkFor(gate.phoneNumber)) return [409, { error: 'Wait for the camera pictures to finish updating' }];
       if (scheduleRunningFor(gate.phoneNumber)) return [409, { error: 'Wait for the scheduled transfer to finish' }];
       dropQueuedSchedules(gate.phoneNumber);
+      const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
       const removed = await dk.deleteGateData(store, gate.phoneNumber);
+      await modules.auth.reloadSso();
+      for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);
       forgetSnapRun(gate.phoneNumber);
       forgetJob(gate.phoneNumber);
       let files = '';

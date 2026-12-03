@@ -91,9 +91,45 @@ CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT 
   strong_at TIMESTAMPTZ, client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB);
 CREATE INDEX IF NOT EXISTS sessions_username ON sessions (username);
 CREATE INDEX IF NOT EXISTS sessions_gate ON sessions (gate) WHERE gate IS NOT NULL;
+CREATE TABLE IF NOT EXISTS gate_sso_providers (
+  id              TEXT PRIMARY KEY,
+  phone           TEXT NOT NULL CONSTRAINT gate_sso_providers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  issuer          TEXT NOT NULL,
+  client_id       TEXT NOT NULL,
+  client_secret   TEXT NOT NULL,
+  allowed_domains JSONB NOT NULL DEFAULT '[]'::jsonb,
+  auto_create     BOOLEAN NOT NULL DEFAULT false,
+  role_map        JSONB NOT NULL DEFAULT '{}'::jsonb,
+  strong_acrs     JSONB NOT NULL DEFAULT '[]'::jsonb,
+  max_age_hours   DOUBLE PRECISION NOT NULL DEFAULT 0,
+  passwords       BOOLEAN NOT NULL DEFAULT true,
+  default_for_new BOOLEAN NOT NULL DEFAULT false,
+  show_on_login   BOOLEAN NOT NULL DEFAULT false,
+  native_google   BOOLEAN NOT NULL DEFAULT false,
+  enabled         BOOLEAN NOT NULL DEFAULT true,
+  tested_at       TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS gate_sso_providers_phone_idx ON gate_sso_providers (phone);
 CREATE TABLE IF NOT EXISTS gate_access (phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly', 'resident')),
-  granted_by TEXT NOT NULL, granted_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, username));
+  granted_by TEXT NOT NULL, granted_at TIMESTAMPTZ NOT NULL,
+  sso_provider_id TEXT CONSTRAINT gate_access_sso_provider_id_fkey REFERENCES gate_sso_providers(id) ON DELETE SET NULL,
+  sso_mode TEXT NOT NULL DEFAULT 'off' CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required')),
+  CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident'),
+  PRIMARY KEY (phone, username));
+ALTER TABLE gate_access ADD COLUMN IF NOT EXISTS sso_provider_id TEXT REFERENCES gate_sso_providers(id) ON DELETE SET NULL;
+ALTER TABLE gate_access ADD COLUMN IF NOT EXISTS sso_mode TEXT NOT NULL DEFAULT 'off';
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'gate_access_sso_mode_check' AND conrelid = 'gate_access'::regclass) THEN
+    ALTER TABLE gate_access ADD CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'gate_access_staff_sso_check' AND conrelid = 'gate_access'::regclass) THEN
+    ALTER TABLE gate_access ADD CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident');
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS gate_access_username ON gate_access (username);
 CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly')), secret_hash TEXT NOT NULL,
@@ -203,3 +239,13 @@ ALTER TABLE biometric_keys ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES
 CREATE INDEX IF NOT EXISTS biometric_keys_username ON biometric_keys (username);
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_keys (public_key_spki);
 CREATE INDEX IF NOT EXISTS biometric_keys_session_hash ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;
+CREATE TABLE IF NOT EXISTS gate_logos (
+  phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  token TEXT UNIQUE NOT NULL,
+  slug TEXT UNIQUE,
+  mime TEXT NOT NULL,
+  bytes BYTEA NOT NULL,
+  logo_mode TEXT NOT NULL DEFAULT 'with_name' CHECK (logo_mode IN ('with_name', 'replace_name')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS gate_logos_slug_idx ON gate_logos(slug) WHERE slug IS NOT NULL;

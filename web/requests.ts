@@ -86,6 +86,8 @@ const STEP_UP = [
   `PUT ${G}/login`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
   `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
   `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
+  `PUT ${G}/logo`, `PUT ${G}/logo/settings`, `DELETE ${G}/logo`,
+  `POST ${G}/sso`, `PUT ${G}/sso/:id`, `DELETE ${G}/sso/:id`, `POST ${G}/sso/:id/test`, `POST ${G}/sso/:id/apply-all`,
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
 ];

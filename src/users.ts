@@ -276,10 +276,10 @@ export async function createUser(store: Store, { username, password, email = '',
  * @param password - Plain-text password.
  * @returns Promise resolving to `User`.
  */
-export async function acceptInvite(store: Store, username: string, password: unknown): Promise<User> {
+export async function acceptInvite(store: Store, username: string, password: unknown, expectedEmail = ''): Promise<User> {
   const name = userKey(username);
   const hash = await hashPassword(checkPassword(password));
-  return takeInvite(store, name, hash);
+  return takeInvite(store, name, hash, expectedEmail);
 }
 /**
  * Sets the password hash of an invited account only while it still has none (one UPDATE, so of two acceptances at
@@ -288,15 +288,20 @@ export async function acceptInvite(store: Store, username: string, password: unk
  * @param store - Database store handle.
  * @param name - Display name or filename.
  * @param hash - `string` value.
+ * @param [expectedEmail] - Optional invited email from the token to verify against `pending_email`.
  * @returns Promise resolving to `User`.
  * @throws HTTP 409 error on invalid input or conflict.
  */
-async function takeInvite(store: Store, name: string, hash: string): Promise<User> {
-  const row = await one<{ pending_email: string | null }>(store,
-    'UPDATE users SET password_hash = $2, must_change = false WHERE username = $1 AND password_hash = $3 RETURNING pending_email', [name, hash, NO_PASSWORD]);
-  if (!row) throw httpError('This invitation was already used. Sign in instead.', 409);
-  if (row.pending_email) await confirmEmail(store, name, row.pending_email);
-  return (await getUser(store, name))!;
+async function takeInvite(store: Store, name: string, hash: string, expectedEmail = ''): Promise<User> {
+  return transaction(store, async (tx) => {
+    const row = await one<{ pending_email: string | null }>(tx,
+      'UPDATE users SET password_hash = $2, must_change = false WHERE username = $1 AND password_hash = $3 RETURNING pending_email', [name, hash, NO_PASSWORD]);
+    if (!row) throw httpError('This invitation was already used. Sign in instead.', 409);
+    const expected = userKey(expectedEmail);
+    const mail = row.pending_email && (!expected || expected === row.pending_email) ? row.pending_email : null;
+    if (mail && !(await emailTaken(tx, mail, name))) await confirmEmail(tx, name, mail);
+    return (await getUser(tx, name))!;
+  });
 }
 
 /**
@@ -305,10 +310,11 @@ async function takeInvite(store: Store, name: string, hash: string): Promise<Use
  *
  * @param store - Database store handle.
  * @param username - Local account username.
+ * @param [expectedEmail] - Optional invited email from the token to verify against `pending_email`.
  * @returns Promise resolving to `User`.
  */
-export async function acceptInviteWithSso(store: Store, username: string): Promise<User> {
-  return takeInvite(store, userKey(username), SSO_ONLY);
+export async function acceptInviteWithSso(store: Store, username: string, expectedEmail = ''): Promise<User> {
+  return takeInvite(store, userKey(username), SSO_ONLY, expectedEmail);
 }
 
 /**
