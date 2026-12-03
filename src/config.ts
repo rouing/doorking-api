@@ -278,6 +278,7 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['KEY_FILE', '--key-file', (s, v) => { s.paths.keyFile = v; }],
   ['DATABASE_URL', null, (s, v) => { s.database.url = v; }],
   ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
+  ['FFMPEG_PATH', null, (s, v) => { s.cameras.ffmpeg = v; }, true],
   [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
   [null, '--memory', (s, v) => { s.gateDefaults.memorySize = v; }],
   [null, '--area-codes', (s, v) => { s.gateDefaults.areaCodes = v; }],

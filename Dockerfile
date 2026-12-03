@@ -36,7 +36,8 @@ ENV NODE_ENV=production \
     TRUST_PROXY=true \
     MEDIA_DIR=/data/media \
     LOGS_DIR=/data/logs \
-    KEY_FILE=/data/doorking.key
+    KEY_FILE=/data/doorking.key \
+    FFMPEG_PATH=ffmpeg
 
 EXPOSE 8080
 VOLUME ["/data"]
