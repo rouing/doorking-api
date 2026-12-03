@@ -6,6 +6,7 @@
     <a href="https://github.com/rouing/doorking-api/actions/workflows/docker.yml"><img src="https://img.shields.io/github/actions/workflow/status/rouing/doorking-api/docker.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=GHCR%20build" alt="GHCR Build" /></a>
     <a href="https://github.com/rouing/doorking-api/tags"><img src="https://img.shields.io/github/v/tag/rouing/doorking-api?style=flat-square&label=version&color=0078D4" alt="Version" /></a>
     <a href="https://github.com/rouing/doorking-api"><img src="https://img.shields.io/github/languages/top/rouing/doorking-api?style=flat-square&logo=typescript&logoColor=white&color=3178C6" alt="Top Language" /></a>
+    <a href="https://github.com/rouing/doorking-api/commits/main"><img src="https://img.shields.io/github/last-commit/rouing/doorking-api?style=flat-square&color=555555" alt="Last Commit" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/rouing/doorking-api?style=flat-square&color=blue" alt="License: MIT" /></a>
   </p>
   <p>
@@ -13,8 +14,11 @@
     <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
     <img src="https://img.shields.io/badge/Fastify-5-000000?style=flat-square&logo=fastify&logoColor=white" alt="Fastify 5" />
     <img src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" alt="OpenAPI 3.1" />
+    <img src="https://img.shields.io/badge/Arch-ARM64%20%C2%B7%20x64-0078D4?style=flat-square" alt="Arch ARM64 · x64" />
   </p>
 </div>
+
+---
 
 ## About
 
