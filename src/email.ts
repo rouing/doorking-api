@@ -81,26 +81,23 @@ export function encodeInviteData(info: { email: string; phone?: string; kind?: '
 }
 
 /**
- * Parses `email_tokens.data` for an invite token. Backward compatible with legacy plain-email values.
+ * Parses JSON `email_tokens.data` for an invite token.
  *
- * @param raw - Stored `email_tokens.data` string.
- * @returns Normalized `{ email, phone, kind }`.
+ * @param raw - Stored `email_tokens.data` JSON string.
+ * @returns Normalized `{ email, phone, kind }` (empty defaults on invalid JSON).
  */
 export function parseInviteData(raw: string): InviteData {
-  const text = String(raw ?? '');
-  if (text.trimStart().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.email === 'string') {
-        return {
-          email: parsed.email.trim().toLowerCase(),
-          phone: typeof parsed.phone === 'string' ? phoneDigits(parsed.phone) : '',
-          kind: parsed.kind === 'resident' ? 'resident' : 'staff',
-        };
-      }
-    } catch { /* legacy plain email */ }
-  }
-  return { email: text, phone: '', kind: 'staff' };
+  try {
+    const parsed = JSON.parse(String(raw ?? '')) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.email === 'string') {
+      return {
+        email: parsed.email.trim().toLowerCase(),
+        phone: typeof parsed.phone === 'string' ? phoneDigits(parsed.phone) : '',
+        kind: parsed.kind === 'resident' ? 'resident' : 'staff',
+      };
+    }
+  } catch { /* invalid JSON */ }
+  return { email: '', phone: '', kind: 'staff' };
 }
 
 /**

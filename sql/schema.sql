@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT 
   last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
   notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
   hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, alert_prefs JSONB, reset_at TIMESTAMPTZ);
-ALTER TABLE users ADD COLUMN IF NOT EXISTS alert_prefs JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
@@ -120,16 +119,6 @@ CREATE TABLE IF NOT EXISTS gate_access (phone TEXT NOT NULL REFERENCES managed_g
   sso_mode TEXT NOT NULL DEFAULT 'off' CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required')),
   CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident'),
   PRIMARY KEY (phone, username));
-ALTER TABLE gate_access ADD COLUMN IF NOT EXISTS sso_provider_id TEXT REFERENCES gate_sso_providers(id) ON DELETE SET NULL;
-ALTER TABLE gate_access ADD COLUMN IF NOT EXISTS sso_mode TEXT NOT NULL DEFAULT 'off';
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'gate_access_sso_mode_check' AND conrelid = 'gate_access'::regclass) THEN
-    ALTER TABLE gate_access ADD CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'gate_access_staff_sso_check' AND conrelid = 'gate_access'::regclass) THEN
-    ALTER TABLE gate_access ADD CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident');
-  END IF;
-END $$;
 CREATE INDEX IF NOT EXISTS gate_access_username ON gate_access (username);
 CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly')), secret_hash TEXT NOT NULL,
@@ -197,8 +186,6 @@ CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMAR
   kind TEXT NOT NULL, gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
   body TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
-ALTER TABLE emails ADD COLUMN IF NOT EXISTS gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL;
-ALTER TABLE emails ADD COLUMN IF NOT EXISTS category TEXT;
 CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
 CREATE INDEX IF NOT EXISTS emails_gate_phone_id ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS relay_timers (
@@ -229,13 +216,11 @@ CREATE INDEX IF NOT EXISTS webhook_deliveries_phone_id ON webhook_deliveries (ph
 CREATE TABLE IF NOT EXISTS fcm_tokens (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   token TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
   session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
-ALTER TABLE fcm_tokens ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS fcm_tokens_username ON fcm_tokens (username);
 CREATE INDEX IF NOT EXISTS fcm_tokens_session_hash ON fcm_tokens (session_hash) WHERE session_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS biometric_keys (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   public_key_spki TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
   session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
-ALTER TABLE biometric_keys ADD COLUMN IF NOT EXISTS session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS biometric_keys_username ON biometric_keys (username);
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_keys (public_key_spki);
 CREATE INDEX IF NOT EXISTS biometric_keys_session_hash ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;

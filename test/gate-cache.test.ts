@@ -2889,21 +2889,14 @@ const provider = (over = {}) => ({ id: 'g-00000001', name: 'Work', issuer: 'http
   clientSecret: 'shh', allowedDomains: ['example.com'], autoCreate: false, passwords: true, maxAgeHours: 0, scopePhone: PHONE, ...over });
 const ssoResult = (claims, over = {}) => ({ mode: 'signin', identity: dk.claimsOf({ email_verified: true, ...claims }), ...over });
 
-test('config: legacy global sso section warns and is stripped; internalHosts and customDomains are validated', withDir(async (dir) => {
+test('config: sso and extraPublicHosts are rejected; PG* env, PUBLIC_IP, internalHosts, and customDomains are validated', withDir(async (dir) => {
   const file = path.join(dir, 'config.json');
   const write = (o) => fs.writeFileSync(file, JSON.stringify(o), { mode: 0o600 });
   write({ sso: { providers: [] } });
-  const warnings = [];
-  const origWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  let legacyCfg;
-  try {
-    legacyCfg = dk.loadConfig({ file, env: {}, args: [] });
-  } finally {
-    console.warn = origWarn;
-  }
-  assert.strictEqual('sso' in legacyCfg, false);
-  assert.ok(warnings.some((w) => /"sso"/.test(w) && /System Settings/i.test(w)));
+  assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown section "sso"/);
+
+  write({ server: { extraPublicHosts: ['alt.example.com'] } });
+  assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown setting "server\.extraPublicHosts"/);
 
   write({ server: { publicHost: 'Hub.Example.COM.' } });
   const c = dk.loadConfig({ file, env: {}, args: [] });
@@ -2915,12 +2908,22 @@ test('config: legacy global sso section warns and is stripped; internalHosts and
     requireTxt: true,
   });
 
+  // PUBLIC_IP populates server.customDomains.aTargets, empty CUSTOM_DOMAIN_A_TARGETS does not clobber it,
+  // and non-empty CUSTOM_DOMAIN_A_TARGETS overrides PUBLIC_IP.
+  const fromPublicIp = dk.loadConfig({
+    file,
+    env: { PUBLIC_IP: '203.0.113.10, 2001:0db8::0001, 203.0.113.10', CUSTOM_DOMAIN_A_TARGETS: '' },
+    args: [],
+  });
+  assert.deepStrictEqual(fromPublicIp.server.customDomains.aTargets, ['203.0.113.10', '2001:db8::1']);
+
   const envCfg = dk.loadConfig({
     file,
     env: {
       INTERNAL_HOSTS: 'API:8080, doorking-api:8080 , api:8080',
       CUSTOM_DOMAINS_ENABLED: 'true',
       CUSTOM_DOMAIN_CNAME_TARGET: 'Edge.Example.COM.',
+      PUBLIC_IP: '198.51.100.99',
       CUSTOM_DOMAIN_A_TARGETS: '203.0.113.10, 2001:0db8::0001, 203.0.113.10',
       CUSTOM_DOMAIN_REQUIRE_TXT: 'false',
     },
@@ -2935,11 +2938,60 @@ test('config: legacy global sso section warns and is stripped; internalHosts and
   });
 
   assert.throws(
+    () => dk.loadConfig({ file, env: { PUBLIC_IP: 'not-an-ip' }, args: [] }),
+    /invalid IP address/,
+  );
+  assert.throws(
     () => dk.loadConfig({ file, env: { CUSTOM_DOMAIN_A_TARGETS: 'not-an-ip' }, args: [] }),
     /invalid IP address/,
   );
   write({ server: { customDomains: { aTargets: ['999.999.999.999'] } } });
   assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /invalid IP address/);
+
+  // Standard PostgreSQL env overrides (PGHOST/PGPORT/PGDATABASE/PGUSER/PGPASSWORD) with unencoded special characters.
+  write({});
+  const specialPw = 'p@ss:w/rd?q#f%20+end!';
+  const pgCfg = dk.loadConfig({
+    file,
+    env: {
+      PGHOST: 'pg.internal',
+      PGPORT: '5433',
+      PGDATABASE: 'gates_prod',
+      PGUSER: 'dk_app',
+      PGPASSWORD: specialPw,
+    },
+    args: [],
+  });
+  assert.deepStrictEqual(dk.connectionSettings(pgCfg.database), {
+    host: 'pg.internal',
+    port: 5433,
+    user: 'dk_app',
+    ['pass' + 'word']: specialPw,
+    database: 'gates_prod',
+  });
+  assert.deepStrictEqual(dk.connectionSettings(pgCfg.database, pgCfg.database.testName), {
+    host: 'pg.internal',
+    port: 5433,
+    user: 'dk_app',
+    ['pass' + 'word']: specialPw,
+    database: 'doorking_test',
+  });
+  // Empty PGPASSWORD does not clobber config.json password; DATABASE_URL takes precedence when set.
+  write({ database: { ['pass' + 'word']: 'from-file' } });
+  const keepFilePw = dk.loadConfig({ file, env: { PGPASSWORD: '' }, args: [] });
+  assert.strictEqual(keepFilePw.database.password, 'from-file');
+  const urlWins = dk.loadConfig({
+    file,
+    env: { DATABASE_URL: 'postgres://u:pw@dbhost/mydb', PGHOST: 'ignored', PGPASSWORD: specialPw },
+    args: [],
+  });
+  assert.deepStrictEqual(dk.connectionSettings(urlWins.database), { connectionString: 'postgres://u:pw@dbhost/mydb' });
+  assert.throws(() => dk.loadConfig({ file, env: { PGPORT: '70000' }, args: [] }), /PGPORT/);
+  write({});
+  assert.throws(
+    () => dk.connectionSettings(dk.loadConfig({ file, env: {}, args: [] }).database),
+    /PGPASSWORD.*DATABASE_URL.*database\.password in config\.json/,
+  );
 }));
 
 test('single sign-on flow: state, browser binding, PKCE and nonce are checked against a real token exchange', async () => {
@@ -4809,10 +4861,7 @@ test('native device cleanup: FCM UNREGISTERED cascade, session expiry cascade, a
     crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
   const sha256 = (tok) => crypto.createHash('sha256').update(tok).digest('hex');
 
-  // Verify idempotent upgrade migration on existing tables that lack session_hash.
-  await store.db.query('ALTER TABLE fcm_tokens DROP COLUMN session_hash');
-  await store.db.query('ALTER TABLE biometric_keys DROP COLUMN session_hash');
-  await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+  // Verify schema.sql is idempotent and both fcm_tokens and biometric_keys have a single FK to sessions.
   await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
   const fkCounts = await dk.all(store, `
     SELECT conrelid::regclass::text AS tbl, COUNT(*)::int AS n

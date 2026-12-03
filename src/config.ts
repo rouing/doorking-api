@@ -56,7 +56,7 @@ export interface CustomDomainsConfig {
 }
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
-  server: { host: string; port: number; publicHost: string; extraPublicHosts: string[]; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
+  server: { host: string; port: number; publicHost: string; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
   paths: { media: string; logs: string; keyFile: string }; // absolute
   database: DatabaseConfig;
   dks: { url: string };
@@ -103,7 +103,6 @@ const ConfigSchema = z.strictObject({
     host: textField('127.0.0.1'),
     port: intRange(1, 65535, 8080),
     publicHost: textField(''),
-    extraPublicHosts: z.array(textField('')).default([]),
     internalHosts: z.array(textField('')).default([]),
     customDomains: CustomDomainsSchema,
     trustProxy: z.boolean({ error: 'must be true or false' }).default(false),
@@ -174,7 +173,6 @@ const ConfigSchema = z.strictObject({
     windowsStoreUrl: textField(''),
     windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
   }, objError).prefault({}),
-  sso: z.unknown().optional(),
   gateDefaults: z.strictObject({
     siteName: textField(GATE_DEFAULTS.siteName),
     memorySize: textField(GATE_DEFAULTS.memorySize),
@@ -216,7 +214,7 @@ export function checkPrivate(file: string): void {
 
 interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
 
-type ParsedSections = Omit<z.infer<typeof ConfigSchema>, 'sso'>;
+type ParsedSections = z.infer<typeof ConfigSchema>;
 
 const parsePort = (value: string, key: string): number => {
   const port = Number(value);
@@ -247,17 +245,17 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['HOST', '--host', (s, v) => { s.server.host = v; }, true],
   ['PORT', '--port', (s, v, k) => { s.server.port = parsePort(v, k); }],
   ['PUBLIC_HOST', '--public-host', (s, v) => { s.server.publicHost = v; }, true],
-  ['EXTRA_PUBLIC_HOSTS', null, (s, v) => {
-    s.server.extraPublicHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
-  }, true],
   ['INTERNAL_HOSTS', null, (s, v) => {
     s.server.internalHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
   }, true],
   ['CUSTOM_DOMAINS_ENABLED', null, (s, v, k) => { s.server.customDomains.enabled = parseBool(v, k); }],
   ['CUSTOM_DOMAIN_CNAME_TARGET', null, (s, v) => { s.server.customDomains.cnameTarget = v; }, true],
+  ['PUBLIC_IP', null, (s, v) => {
+    s.server.customDomains.aTargets = v.split(',').map((ip) => ip.trim()).filter(Boolean);
+  }],
   ['CUSTOM_DOMAIN_A_TARGETS', null, (s, v) => {
     s.server.customDomains.aTargets = v.split(',').map((ip) => ip.trim()).filter(Boolean);
-  }, true],
+  }],
   ['CUSTOM_DOMAIN_REQUIRE_TXT', null, (s, v, k) => { s.server.customDomains.requireTxt = parseBool(v, k); }],
   ['TRUST_PROXY', null, (s, v, k) => { s.server.trustProxy = parseBool(v, k); }, true],
   ['ANDROID_PLAY_URL', null, (s, v) => { s.apps.androidPlayUrl = v; }, true],
@@ -267,6 +265,11 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['LOGS_DIR', '--logs', (s, v) => { s.paths.logs = v; }],
   ['KEY_FILE', '--key-file', (s, v) => { s.paths.keyFile = v; }],
   ['DATABASE_URL', null, (s, v) => { s.database.url = v; }],
+  ['PGHOST', null, (s, v) => { s.database.host = v; }],
+  ['PGPORT', null, (s, v, k) => { s.database.port = parsePort(v, k); }],
+  ['PGDATABASE', null, (s, v) => { s.database.name = v; }],
+  ['PGUSER', null, (s, v) => { s.database.user = v; }],
+  ['PGPASSWORD', null, (s, v) => { s.database.password = v; }],
   ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
   ['FFMPEG_PATH', null, (s, v) => { s.cameras.ffmpeg = v; }, true],
   [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
@@ -294,15 +297,6 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
   sections.server.host = String(sections.server.host).trim();
   if (!sections.server.host) fail(`${configFile}: "server.host" must not be empty`);
   sections.server.publicHost = String(sections.server.publicHost).trim().toLowerCase();
-  const seenHosts = new Set<string>(sections.server.publicHost ? [sections.server.publicHost] : []);
-  const extraHosts: string[] = [];
-  for (const host of sections.server.extraPublicHosts) {
-    const normalized = String(host).trim().toLowerCase();
-    if (!normalized || seenHosts.has(normalized)) continue;
-    seenHosts.add(normalized);
-    extraHosts.push(normalized);
-  }
-  sections.server.extraPublicHosts = extraHosts;
   const seenInternal = new Set<string>();
   const internalHosts: string[] = [];
   for (const host of sections.server.internalHosts) {
@@ -372,10 +366,7 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
   const { raw, exists } = readRawConfigFile(configFile, Boolean(chosen));
   const parsed = ConfigSchema.safeParse(raw);
   if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
-  const { sso: legacySso, ...sections } = parsed.data;
-  if (legacySso !== undefined) {
-    console.warn(`Warning: ${configFile} contains a deprecated "sso" section which is ignored. Configure SSO providers per-gate in System Settings.`);
-  }
+  const sections = parsed.data;
   applyOverrides(sections, env, args);
   finalizeConfigSections(sections, configFile);
   return deepFreeze({ file: exists ? configFile : null, ...sections }) as ServerConfig;
@@ -396,7 +387,7 @@ export function connectionSettings(db: DatabaseConfig, name = db.name): { connec
     url.pathname = `/${name}`;
     return { connectionString: url.toString() };
   }
-  if (!db.password) fail('No database password: set database.password in config.json (or DATABASE_URL)');
+  if (!db.password) fail('No database password: set PGPASSWORD, DATABASE_URL, or database.password in config.json');
   return { host: db.host, port: db.port, user: db.user, password: db.password, database: name };
 }
 

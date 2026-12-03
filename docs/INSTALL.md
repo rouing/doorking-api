@@ -54,8 +54,10 @@ cp config.example.json config.json
 chmod 600 config.json
 ```
 The `database` section's other values are host `127.0.0.1`, port `5432`, database `doorking`, user `doorking` and,
-for the tests, database `doorking_test`. Instead of the separate values, `database.url` can hold a full
-`postgres://user:password@host:port/database` URL.
+for the tests, database `doorking_test`. These fields can also be overridden with discrete environment variables
+(`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`), which handle passwords containing special characters
+without URL-encoding. Instead of the separate values, `database.url` (or `DATABASE_URL` for an external/managed
+PostgreSQL instance) can hold a full `postgres://user:password@host:port/database` URL.
 
 Then let the CLI create the login and databases (it needs `npm install` from section 3 first):
 ```
@@ -120,19 +122,18 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | Setting | Default | Meaning |
 |---|---|---|
 | `server.port` | `8080` | HTTP port (the server listens on `127.0.0.1` only) |
-| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a, e.g. `hub.example.com`); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
-| `server.extraPublicHosts` | `[]` | additional public hostnames (for example `["old.example.com", "new.example.com"]` during zero-downtime domain migrations; env override `EXTRA_PUBLIC_HOSTS=old.example.com,new.example.com`). Accepted for `Host`/`Origin` validation, multi-RP/multi-origin WebAuthn passkeys, Android `/.well-known/assetlinks.json`, and host-aware OIDC SSO callback URLs |
+| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a, e.g. `hub.example.com`; env override `PUBLIC_HOST`); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
 | `server.internalHosts` | `[]` | internal container/service hostnames (for example `["api:8080"]`; env override `INTERNAL_HOSTS=api:8080`) allowed to call internal endpoints (`GET /internal/caddy/ask`, `GET /internal/allowed-hosts`) when no `X-Forwarded-For` header is present |
 | `server.customDomains.enabled` | `true` when `server.publicHost` is set, else `false` | enable per-gate custom domain bindings (`gate_domains` table and **System Settings → Custom Domain**; env override `CUSTOM_DOMAINS_ENABLED=true\|false`) |
-| `server.customDomains.cnameTarget` | `server.publicHost` | expected CNAME target hostname for per-gate custom domain DNS verification (env override `CUSTOM_DOMAIN_CNAME_TARGET=hub.example.com`) |
-| `server.customDomains.aTargets` | `[]` | expected IPv4/IPv6 addresses for apex/A/AAAA custom domain DNS verification (env override `CUSTOM_DOMAIN_A_TARGETS=203.0.113.10,2001:db8::10`) |
+| `server.customDomains.cnameTarget` | `server.publicHost` | expected CNAME target hostname for per-gate custom domain DNS verification (defaults to `PUBLIC_HOST`; optional env override `CUSTOM_DOMAIN_CNAME_TARGET=hub.example.com`) |
+| `server.customDomains.aTargets` | `[]` | expected IPv4/IPv6 addresses for apex/A/AAAA custom domain DNS verification (populated automatically from `PUBLIC_IP=203.0.113.10` on single-host setups, or overridden via comma-separated `CUSTOM_DOMAIN_A_TARGETS=203.0.113.10,2001:db8::10` for multi-IP/load-balanced deployments) |
 | `server.customDomains.requireTxt` | `true` | require `_doorking-verify.<domain>` TXT ownership verification (`doorking-verify=<token>`) before promoting a custom domain to `verified` (env override `CUSTOM_DOMAIN_REQUIRE_TXT=true\|false`) |
 | `server.trustProxy` | `false` | trust `X-Forwarded-For` / `X-Forwarded-Proto` from a reverse proxy (env override `TRUST_PROXY=true`) |
 | `paths.media` | `media` | camera pictures folder (one folder per gate) |
 | `paths.logs` | `logs` | folder for the server log (`server.jsonl`) |
 | `paths.keyFile` | `doorking.key` | the encryption key (created when missing; must be chmod 600) |
-| `database.host`, `.port`, `.name`, `.user`, `.password` | `127.0.0.1`, `5432`, `doorking`, `doorking`, none | the PostgreSQL login |
-| `database.url` | `""` | a full `postgres://` URL instead of the values above |
+| `database.host`, `.port`, `.name`, `.user`, `.password` | `127.0.0.1`, `5432`, `doorking`, `doorking`, none | the PostgreSQL login (env overrides `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`; supports any special characters without URL-encoding) |
+| `database.url` | `""` | a full `postgres://` URL instead of the values above (env override `DATABASE_URL` for external/managed PostgreSQL) |
 | `database.poolSize` | `5` | database connections |
 | `database.testName` | `doorking_test` | database the tests use (same login) |
 | `dks.url` | `https://dksdb.dksoftware.com/DkWebService.asmx` | DKS Cloud address |
@@ -153,11 +154,11 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `apps.windowsDownloadUrl` | `"https://github.com/rouing/doorking-win/releases/latest"` | Windows installer download URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `WINDOWS_DOWNLOAD_URL`) |
 | `gateDefaults.*` | `GATE_DEFAULTS` in `src/gate-pull.ts` | gate-match defaults (`siteName`, `memorySize`, `areaCodes`, `modelNumber`, `antiPassBack`, `interface1816`, `dialDelay`), used when a gate's Gate configuration leaves a value empty |
 
-*(Note: legacy global `sso` in `config.json` is retired and ignored with a startup warning; configure OpenID Connect SSO providers per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
+*(Note: OpenID Connect SSO providers are configured per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
 
 **Overrides**, highest first: command-line flags (`--host`, `--port`, `--public-host`, `--media`, `--logs`, `--key-file`, `--site-name`,
 `--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`HOST`, `PORT`,
-`PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
+`PUBLIC_HOST`, `PUBLIC_IP`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
 `DOORKING_CONFIG`) reads another config file.
 
 The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`, then the command-line flags,
@@ -303,9 +304,9 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    }
    ```
    `flush_interval -1` passes SSE event streams and live camera streams through unbuffered. `cert_issuer acme` uses Let's Encrypt only
-   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` inside `(doorking_app)` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
+   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST` or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` inside `(doorking_app)` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
 3. `sudo systemctl reload caddy`, then set `"publicHost": "hub.example.com"` in `config.json`'s `server` section
-   (plus optional `customDomains.cnameTarget` / `customDomains.aTargets`) and restart the server. When migrating between two hub domains with zero downtime (for example `old.example.com` and `hub.example.com`), list both in your Caddy site block (`hub.example.com, old.example.com`) and set `"extraPublicHosts": ["old.example.com"]` (or `EXTRA_PUBLIC_HOSTS=old.example.com`): both hostnames will serve `/.well-known/assetlinks.json`, accept WebAuthn passkeys registered on their respective RP ID, and complete OIDC callbacks on the hostname where the user started sign-in (register both callback URLs in your OIDC provider).
+   (plus `PUBLIC_IP` or `customDomains.aTargets` if gates will verify apex `A`/`AAAA` custom domains; `customDomains.cnameTarget` defaults to `publicHost`) and restart the server.
 4. Open `https://hub.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
    retries by itself (`journalctl -u caddy`); HTTP already redirects to HTTPS. To bind a dedicated custom domain (such as `community.example.org`) to a specific gate, open **System Settings → Custom Domain** on that gate, create the displayed `CNAME` (or `A`/`AAAA`) and `_doorking-verify` `TXT` records at your DNS provider, and click **Verify DNS**: once verified, visiting `https://community.example.org` automatically acquires its TLS certificate and scopes sign-in branding, SSO, and emails to that gate.
 
@@ -317,10 +318,10 @@ Optional: staff and admins of a gate can sign in with their work account ("Sign 
 account may do (`admin`, `editor`, or `readonly` per gate); the provider only proves who someone is. It needs the public HTTPS name
 (section 6a): the provider sends the browser back to `https://<host>/api/sso/g-<8-hex>/callback`.
 
-Configure providers per gate in the web UI, Android app, or Windows app under **System Settings → Single sign-on (SSO)** (stored in the `gate_sso_providers` table with AES-256-GCM encrypted `client_secret`; legacy global `sso` in `config.json` is retired and ignored):
+Configure providers per gate in the web UI, Android app, or Windows app under **System Settings → Single sign-on (SSO)** (stored in the `gate_sso_providers` table with AES-256-GCM encrypted `client_secret`):
 - **Provider name & preset**: display label on the sign-in button (`name`), with one-click presets for Google Workspace, Microsoft Entra ID, Okta, or Custom OIDC.
 - **Issuer URL (`issuer`)**: the provider's `https://` issuer, exactly as its discovery document gives it (`<issuer>/.well-known/openid-configuration`). Click **Test Discovery** (`POST /api/gates/:phone/sso/:id/test`) to verify the issuer and JWKS signing keys through the SSRF-hardened DNS-pinned fetcher.
-- **Redirect URIs (`redirectUris`)**: the SSO dialog lists the callback URLs to register in your identity provider—covering your primary `PUBLIC_HOST` (`https://hub.example.com/api/sso/g-<8-hex>/callback`), any `EXTRA_PUBLIC_HOSTS`, and the gate's verified custom domain (`https://community.example.org/api/sso/g-<8-hex>/callback`) with one-tap copy buttons.
+- **Redirect URIs (`redirectUris`)**: the SSO dialog lists the callback URLs to register in your identity provider—covering your primary `PUBLIC_HOST` (`https://hub.example.com/api/sso/g-<8-hex>/callback`) and the gate's verified custom domain (`https://community.example.org/api/sso/g-<8-hex>/callback`) with one-tap copy buttons.
 - **Allowed email domains (`allowedDomains`)**: email domains the provider vouches for. Only with these set can someone be matched to an account
   by email: an invitation waiting on their address is accepted, or the account with that confirmed email is linked.
   Without them, a provider account works only once linked (an invitation accepted with the provider, or **Link** in

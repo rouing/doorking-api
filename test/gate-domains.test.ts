@@ -149,7 +149,6 @@ function withServer(
       server: {
         port,
         publicHost: 'hub.example.com',
-        extraPublicHosts: ['alt.example.net'],
         internalHosts: opts.internalHosts ?? ['api:8080'],
         customDomains: {
           enabled: true,
@@ -572,7 +571,6 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         });
         assert.strictEqual(allowedRes.status, 200);
         assert.ok((allowedRes.body.hosts as string[]).includes('hub.example.com'));
-        assert.ok((allowedRes.body.hosts as string[]).includes('alt.example.net'));
         assert.ok((allowedRes.body.hosts as string[]).includes('gate.oakridge.org'));
         assert.strictEqual((allowedRes.body.hosts as string[]).includes('api:8080'), false, 'internalHosts excluded from public hosts');
         assert.deepStrictEqual(allowedRes.body.gateDomains, [{
@@ -759,7 +757,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
     )();
   });
 
-  test('5. F1: legacy config.json "sso" block warns, is stripped from ServerConfig, and does not crash startup', () => {
+  test('5. F1: legacy config.json "sso" and "server.extraPublicHosts" are strictly rejected', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cfg-f1-'));
     try {
       const file = path.join(dir, 'config.json');
@@ -767,23 +765,12 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         server: { publicHost: 'hub.example.com' },
         sso: { providers: [{ id: 'legacy', clientSecret: 'super-secret-legacy-value' }] },
       }), { mode: 0o600 });
+      assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown section "sso"/);
 
-      const warnings: string[] = [];
-      const origWarn = console.warn;
-      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
-      let loaded: dk.ServerConfig;
-      try {
-        loaded = dk.loadConfig({ file, env: {}, args: [] });
-      } finally {
-        console.warn = origWarn;
-      }
-
-      assert.strictEqual('sso' in (loaded as unknown as Record<string, unknown>), false, 'sso must be stripped from ServerConfig');
-      assert.strictEqual(loaded.server.publicHost, 'hub.example.com');
-      assert.strictEqual(warnings.length, 1);
-      assert.match(warnings[0], /"sso"/);
-      assert.match(warnings[0], /System Settings/i);
-      assert.strictEqual(warnings[0].includes('super-secret-legacy-value'), false, 'warning must never print secret values');
+      fs.writeFileSync(file, JSON.stringify({
+        server: { publicHost: 'hub.example.com', extraPublicHosts: ['alt.example.net'] },
+      }), { mode: 0o600 });
+      assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown setting "server\.extraPublicHosts"/);
 
       // Other unknown top-level sections remain strictly rejected.
       fs.writeFileSync(file, JSON.stringify({ unknownSection: {} }), { mode: 0o600 });
@@ -877,7 +864,6 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         server: {
           port,
           publicHost: 'hub.example.com',
-          extraPublicHosts: ['alt.example.net'],
           internalHosts: ['api:8080'],
           customDomains: {
             enabled: false,
@@ -930,7 +916,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         // /internal/allowed-hosts returns hub-only hosts and empty gateDomains.
         const allowed = await reqJson('GET', '/internal/allowed-hosts', { Host: 'api:8080' });
         assert.strictEqual(allowed.status, 200);
-        assert.deepStrictEqual(allowed.body.hosts, ['hub.example.com', 'alt.example.net']);
+        assert.deepStrictEqual(allowed.body.hosts, ['hub.example.com']);
         assert.deepStrictEqual(allowed.body.gateDomains, []);
       } finally {
         await app.stop('test');

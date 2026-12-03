@@ -91,32 +91,6 @@ function httpJson(
   });
 }
 
-test('config: extraPublicHosts normalization from file and EXTRA_PUBLIC_HOSTS env var', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cfg-hosts-'));
-  try {
-    const file = path.join(dir, 'config.json');
-    fs.writeFileSync(file, JSON.stringify({
-      server: {
-        publicHost: ' Gate1.Example.COM ',
-        extraPublicHosts: ['  GATE2.example.com ', '', 'gate1.example.com', 'gate2.example.com', 'gate3.example.com'],
-      },
-    }), { mode: 0o600 });
-
-    const fromFile = dk.loadConfig({ file, env: {}, args: [] });
-    assert.equal(fromFile.server.publicHost, 'gate1.example.com');
-    assert.deepEqual(fromFile.server.extraPublicHosts, ['gate2.example.com', 'gate3.example.com']);
-
-    const fromEnv = dk.loadConfig({
-      file,
-      env: { EXTRA_PUBLIC_HOSTS: ' Alpha.Example.org, , gate1.example.com , alpha.example.org , Beta.Example.org ' },
-      args: [],
-    });
-    assert.deepEqual(fromEnv.server.extraPublicHosts, ['alpha.example.org', 'beta.example.org']);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('config: apps defaults, env overrides, and strict HTTPS validation', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cfg-apps-'));
   try {
@@ -156,14 +130,13 @@ test('config: apps defaults, env overrides, and strict HTTPS validation', () => 
   }
 });
 
-test('dual-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, and ssoRedirect accept all public hosts', async () => {
+test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, and ssoRedirect accept configured publicHost', async () => {
   await withStore(async (store, dir) => {
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(file, JSON.stringify({
       server: {
         port: 8765,
         publicHost: 'primary.example.com',
-        extraPublicHosts: ['secondary.example.com', 'tertiary.example.org'],
       },
       android: {
         sha256CertFingerprints: ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'],
@@ -175,19 +148,16 @@ test('dual-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, an
     const ctx = createContext({ config, store, cameras: dk.createCameraRunner({}), mailer: null });
     const auth = createAuth(ctx);
 
-    assert.deepEqual(ctx.PUBLIC_HOSTS, ['primary.example.com', 'secondary.example.com', 'tertiary.example.org']);
+    assert.deepEqual(ctx.PUBLIC_HOSTS, ['primary.example.com']);
     assert.ok(auth.isAllowedHost('127.0.0.1:8765'));
     assert.ok(auth.isAllowedHost('localhost:8765'));
     assert.ok(auth.isAllowedHost('primary.example.com'));
-    assert.ok(auth.isAllowedHost('secondary.example.com'));
-    assert.ok(auth.isAllowedHost('tertiary.example.org'));
     assert.equal(auth.isAllowedHost('evil.example.net'), false);
 
     assert.ok(auth.isAllowedOrigin('http://127.0.0.1:8765'));
     assert.ok(auth.isAllowedOrigin('http://localhost:8765'));
     assert.ok(auth.isAllowedOrigin('https://primary.example.com'));
-    assert.ok(auth.isAllowedOrigin('https://secondary.example.com'));
-    assert.ok(auth.isAllowedOrigin('https://tertiary.example.org'));
+    assert.equal(auth.isAllowedOrigin('https://evil.example.net'), false);
 
     const reqFor = (host: string) => ({ headers: { host } } as unknown as FastifyRequest);
     const provider: dk.SsoProvider = {
@@ -203,7 +173,7 @@ test('dual-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, an
       scopePhone: '5550100',
     };
 
-    for (const host of ['primary.example.com', 'SECONDARY.example.com', 'tertiary.example.org']) {
+    for (const host of ['primary.example.com', 'PRIMARY.example.com']) {
       const lc = host.toLowerCase();
       const rp = auth.relyingParty(reqFor(host));
       assert.ok(rp);
@@ -388,16 +358,16 @@ test('HTML email escaping, invite CTA buttons, and welcome template rendering', 
   assert.ok(welcomeResident.html.includes('Add to Home Screen'));
 });
 
-test('encodeInviteData and parseInviteData handle JSON and legacy plain-email tokens', () => {
+test('encodeInviteData and parseInviteData handle JSON and malformed token payloads safely', () => {
   const staffJson = dk.encodeInviteData({ email: 'Alice@Example.COM', phone: '(555) 010-0', kind: 'staff' });
   assert.deepEqual(dk.parseInviteData(staffJson), { email: 'alice@example.com', phone: '5550100', kind: 'staff' });
 
   const residentJson = dk.encodeInviteData({ email: 'res@example.com', phone: '5550100', kind: 'resident' });
   assert.deepEqual(dk.parseInviteData(residentJson), { email: 'res@example.com', phone: '5550100', kind: 'resident' });
 
-  assert.deepEqual(dk.parseInviteData('legacy@example.com'), { email: 'legacy@example.com', phone: '', kind: 'staff' });
-  assert.deepEqual(dk.parseInviteData('{not-valid-json'), { email: '{not-valid-json', phone: '', kind: 'staff' });
-  assert.deepEqual(dk.parseInviteData('{"foo":"bar"}'), { email: '{"foo":"bar"}', phone: '', kind: 'staff' });
+  assert.deepEqual(dk.parseInviteData('plain@example.com'), { email: '', phone: '', kind: 'staff' });
+  assert.deepEqual(dk.parseInviteData('{not-valid-json'), { email: '', phone: '', kind: 'staff' });
+  assert.deepEqual(dk.parseInviteData('{"foo":"bar"}'), { email: '', phone: '', kind: 'staff' });
 });
 
 async function waitFor<T>(fn: () => T | undefined, timeoutMs = 2000): Promise<T> {
@@ -410,7 +380,7 @@ async function waitFor<T>(fn: () => T | undefined, timeoutMs = 2000): Promise<T>
   throw new Error('Timed out waiting for condition');
 }
 
-test('server E2E: dual-host /api/session apps info, invite acceptance sends welcome email, and legacy invite tokens still work', async () => {
+test('server E2E: /api/session apps info, invite acceptance sends welcome email, and resident invites work', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave1-srv-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   const port = await freePort();
@@ -421,7 +391,6 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
     server: {
       port,
       publicHost: 'gate1.example.com',
-      extraPublicHosts: ['gate2.example.com'],
     },
     android: { apkPath: apkFile },
     apps: {
@@ -447,19 +416,17 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
   const store = app.db();
 
   try {
-    // 1. Logged-out GET /api/session succeeds on both public hosts and exposes `apps`.
+    // 1. Logged-out GET /api/session succeeds on publicHost and exposes `apps`.
     const expectedApps = {
       androidPlayUrl: 'https://play.google.com/store/apps/details?id=com.doorking.gate',
       androidDownloadUrl: '/download',
       windowsStoreUrl: 'https://apps.microsoft.com/detail/doorking',
       windowsDownloadUrl: 'https://github.com/rouing/doorking-win/releases/latest',
     };
-    for (const host of ['gate1.example.com', 'gate2.example.com']) {
-      const res = await httpJson(port, 'GET', '/api/session', { host });
-      assert.equal(res.status, 200);
-      assert.equal(res.body.loggedIn, false);
-      assert.deepEqual(res.body.apps, expectedApps);
-    }
+    const res = await httpJson(port, 'GET', '/api/session', { host: 'gate1.example.com' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.loggedIn, false);
+    assert.deepEqual(res.body.apps, expectedApps);
 
     // Unknown Host is rejected.
     const badHost = await httpJson(port, 'GET', '/api/session', { host: 'rogue.example.net' });
@@ -477,36 +444,36 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
     await dk.grantAccess(store, '5550100', 'admin', 'admin', 'setup');
     await dk.setPrefs(store, '5550100', { gateConfig: { siteName: 'Cedar Entry' } });
 
-    // Sign in on the secondary host with matching Origin -> gets Secure cookie + apps on logged-in session.
+    // Sign in on the public host with matching Origin -> gets Secure cookie + apps on logged-in session.
     const signIn = await httpJson(port, 'POST', '/api/session', {
-      host: 'gate2.example.com',
-      origin: 'https://gate2.example.com',
+      host: 'gate1.example.com',
+      origin: 'https://gate1.example.com',
       body: { user: 'admin', password: 'correct horse battery' },
     });
     assert.equal(signIn.status, 200);
     const sidCookie = signIn.cookies.find((c) => c.startsWith('sid=')) || '';
-    assert.ok(sidCookie.includes('Secure'), 'secondary public host must set Secure cookie');
+    assert.ok(sidCookie.includes('Secure'), 'public host must set Secure cookie');
 
     const loggedInSession = await httpJson(port, 'GET', '/api/session', {
-      host: 'gate2.example.com',
+      host: 'gate1.example.com',
       cookie: sidCookie.split(';')[0],
     });
     assert.equal(loggedInSession.status, 200);
     assert.equal(loggedInSession.body.loggedIn, true);
     assert.deepEqual(loggedInSession.body.apps, expectedApps);
 
-    // 2. Step-up + invite staff user via real API route on secondary host -> multipart invite -> check -> accept -> welcome email.
+    // 2. Step-up + invite staff user via real API route -> multipart invite -> check -> accept -> welcome email.
     const stepUp = await httpJson(port, 'POST', '/api/me/step-up', {
-      host: 'gate2.example.com',
-      origin: 'https://gate2.example.com',
+      host: 'gate1.example.com',
+      origin: 'https://gate1.example.com',
       cookie: sidCookie.split(';')[0],
       body: { password: 'correct horse battery' },
     });
     assert.equal(stepUp.status, 200);
 
     const inviteRes = await httpJson(port, 'POST', '/api/gates/5550100/users', {
-      host: 'gate2.example.com',
-      origin: 'https://gate2.example.com',
+      host: 'gate1.example.com',
+      origin: 'https://gate1.example.com',
       cookie: sidCookie.split(';')[0],
       body: { username: 'alice', email: 'alice@example.com', role: 'readonly' },
     });
@@ -521,16 +488,16 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
     const staffTok = tokMatch[1];
 
     const check = await httpJson(port, 'POST', '/api/invite/check', {
-      host: 'gate2.example.com',
-      origin: 'https://gate2.example.com',
+      host: 'gate1.example.com',
+      origin: 'https://gate1.example.com',
       body: { token: staffTok },
     });
     assert.equal(check.status, 200);
     assert.deepEqual(check.body, { username: 'alice', email: 'alice@example.com', isResident: false });
 
     const accept = await httpJson(port, 'POST', '/api/invite', {
-      host: 'gate2.example.com',
-      origin: 'https://gate2.example.com',
+      host: 'gate1.example.com',
+      origin: 'https://gate1.example.com',
       body: { token: staffTok, password: 'my new secret pass' },
     });
     assert.equal(accept.status, 200);
@@ -540,28 +507,7 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
     assert.ok(welcome.html.includes('https://gate1.example.com/download'));
     assert.ok(welcome.html.includes('https://apps.microsoft.com/detail/doorking'));
 
-    // 3. Legacy plain-email invite token still works and triggers welcome email.
-    await dk.createUser(store, { username: 'legacyuser', email: 'legacy@example.com', createdBy: 'admin', invite: true });
-    const legacyTok = await dk.createToken(store, 'invite', 'legacyuser', 'legacy@example.com');
-    const checkLegacy = await httpJson(port, 'POST', '/api/invite/check', {
-      host: 'gate1.example.com',
-      origin: 'https://gate1.example.com',
-      body: { token: legacyTok },
-    });
-    assert.equal(checkLegacy.status, 200);
-    assert.deepEqual(checkLegacy.body, { username: 'legacyuser', email: 'legacy@example.com', isResident: false });
-
-    const acceptLegacy = await httpJson(port, 'POST', '/api/invite', {
-      host: 'gate1.example.com',
-      origin: 'https://gate1.example.com',
-      body: { token: legacyTok, password: 'another valid pass' },
-    });
-    assert.equal(acceptLegacy.status, 200);
-
-    const legacyWelcome = await waitFor(() => sent.find((m) => m.to === 'legacy@example.com' && m.subject.startsWith('Welcome to ')));
-    assert.ok(legacyWelcome.html && legacyWelcome.html.includes('Open Web App'));
-
-    // 4. Resident invite token sets isResident=true and sends Resident Portal welcome email.
+    // 3. Resident invite token sets isResident=true and sends Resident Portal welcome email.
     await dk.createUser(store, { username: 'resuser', email: 'resident@example.com', createdBy: 'admin', invite: true });
     await dk.grantAccess(store, '5550100', 'resuser', 'readonly', 'admin');
     const resTok = await dk.createToken(store, 'invite', 'resuser', dk.encodeInviteData({ email: 'resident@example.com', phone: '5550100', kind: 'resident' }));

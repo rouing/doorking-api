@@ -206,8 +206,8 @@ export function createContext(deps: Services) {
    * Public name served by an HTTPS reverse proxy (Caddy) in front of this server, e.g. gate.example.com. Empty = local only.
    */
   const PUBLIC_HOST = config.server.publicHost;
-  /** All configured public hostnames (primary `publicHost` plus `extraPublicHosts`). */
-  const PUBLIC_HOSTS = [PUBLIC_HOST, ...config.server.extraPublicHosts].filter(Boolean);
+  /** Configured primary public hostname as a single-element list (empty when running locally only). */
+  const PUBLIC_HOSTS = PUBLIC_HOST ? [PUBLIC_HOST] : [];
   const ROOT = config.paths.media; // one folder per gate: media/<phone digits>
   const store = deps.store;
   const IDLE_MS = config.security.sessionIdleMinutes * 60000;
