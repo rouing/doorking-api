@@ -1,19 +1,32 @@
-# DoorKing Gate Manager
+<div align="center">
+  <img src="docs/icon.png" alt="DoorKing Gate Manager" width="96" />
+  <h1>DoorKing Gate Manager — API</h1>
+  <p><em>Headless Fastify REST API, DKS Cloud sync engine, and PostgreSQL 18 backend for DoorKing telephone-entry gates.</em></p>
+  <p>
+    <a href="https://github.com/rouing/doorking-api/actions/workflows/docker.yml"><img src="https://img.shields.io/github/actions/workflow/status/rouing/doorking-api/docker.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=GHCR%20build" alt="GHCR Build" /></a>
+    <a href="https://github.com/rouing/doorking-api/tags"><img src="https://img.shields.io/github/v/tag/rouing/doorking-api?style=flat-square&label=version&color=0078D4" alt="Version" /></a>
+    <a href="https://github.com/rouing/doorking-api"><img src="https://img.shields.io/github/languages/top/rouing/doorking-api?style=flat-square" alt="Top Language" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/rouing/doorking-api?style=flat-square&color=blue" alt="License: MIT" /></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D24-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 24" />
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
+    <img src="https://img.shields.io/badge/Fastify-5-000000?style=flat-square&logo=fastify&logoColor=white" alt="Fastify 5" />
+    <img src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" alt="OpenAPI 3.1" />
+  </p>
+</div>
 
-A self-hosted web app that manages DoorKing telephone-entry gate systems through DKS Cloud, as a replacement for
-the discontinued DoorKing32 desktop app.
+## About
 
-It pulls residents and transactions from the gate, lets you edit residents, vendors and gate settings in a working
-copy, and sends the changes back. It can also control the gate's relays live and save camera pictures or video
-for each transaction from a Dahua or Amcrest recorder. It runs on Node.js 24 with PostgreSQL, has a React web page
-that works on phones and installs as an app, and a REST API for scripts.
+`doorking-api` is the headless backend for **DoorKing Gate Manager**, a self-hosted replacement for the discontinued DoorKing32 desktop software. It runs TypeScript directly on Node.js 24 with Fastify 5 and PostgreSQL 18, communicating with physical DoorKing telephone-entry controllers through DKS Cloud.
 
-> **Sending and relay control change the physical gate.** A relay set to Active holds the gate open until it is set
-> back to Inactive.
+It pulls residents and transactions from the gate, maintains a local working copy for editing residents, vendors, and board settings, and uploads only changed memory blocks back to the controller. It also drives live relay actions, captures Dahua/Amcrest P2P camera clips for gate events, and serves the REST API consumed by the [Web UI](https://github.com/rouing/doorking-webui), [MCP server](https://github.com/rouing/doorking-mcp), [Android app](https://github.com/rouing/doorking-android), and [Windows desktop client](https://github.com/rouing/doorking-win).
+
+> **Safety warning:** Sending working-copy changes and controlling relays affect the physical gate hardware. Setting a relay to **Active** holds the gate open until it is set back to **Inactive**.
 
 ## Screenshots
 
-The screenshots use made-up sample data (a demo gate "Maple Court HOA", fictional names and 555-01xx numbers).
+The screenshots below show the companion Web UI running against sample data (a fictional "Maple Court HOA" gate with `555-01xx` numbers).
 
 | Residents | Transactions |
 |---|---|
@@ -23,108 +36,159 @@ The screenshots use made-up sample data (a demo gate "Maple Court HOA", fictiona
 
 ## Features
 
-- **Residents and vendors**: directory codes, names, phone numbers, entry codes, cards, security levels, floors and
-  local notes. Duplicates are flagged, and a send is refused until they are fixed. Export in DoorKing's cloud CSV format.
-- **Gate settings**: display messages, relays, hold-open schedules, holidays, security levels, facility codes,
-  elevators and anti-passback.
-- **Working copy**: every edit stays here until **Send to gate**. A send uploads only the changed blocks, then pulls
-  the residents again to check that the gate holds them. Changes made at the gate in the meantime show as conflicts.
-- **Transactions**: the full history, kept after events roll out of the gate's buffer, with names, filters and
-  CSV download.
-- **Live relays & real-time events**: read the gate's relays and open or release them (including Tracker expansion relays), stream foreground Server-Sent Events (`GET /api/gates/:phone/events` and `GET /api/portal/gates/:phone/events` with 25s keepalives) for live `%` job progress and relay changes, and push coalesced normal-priority silent FCM `gate_sync` data updates (`collapse_key: gate-sync-<phone>`) on job completion, live relay changes, and buzz completion.
-- **Cameras**: pictures or 2-minute videos of each transaction from a Dahua/Amcrest recorder, reached by serial
-  number through Dahua's P2P cloud (no port forwarding), optional per-channel relay associations (`channels[].relays`) so each transaction only captures cameras covering the triggered entrance, and a live view.
-- **Scheduled transfers**: send, pull residents, pull transactions and get camera footage on set days and times.
-- **People, per-gate custom domains, SSO & branding**: local accounts, passkeys, push-notification passkey approval with 2-digit number matching and Android Keystore ECDSA P-256 biometric verification, per-gate custom domain bindings (`gate_domains` via `GET/PUT/DELETE /api/gates/:phone/domain` and `POST /api/gates/:phone/domain/verify` with CNAME/A/AAAA and `_doorking-verify` TXT ownership verification, zero-restart Caddy On-Demand TLS via `GET /internal/caddy/ask`, and dynamic MCP host sync via `GET /internal/allowed-hosts`), per-gate staff OpenID Connect single sign-on (`gate_sso_providers` with NinjaRMM-style email-first discovery via `POST /api/auth/lookup` and `POST /api/sso/discover`, SSRF-hardened DNS-pinned OIDC discovery, multi-domain `redirectUris`, per-user `sso_mode` `off`/`optional`/`required`, and multi-tenant gate isolation), per-gate custom logo and slug branding (`PUT /api/gates/:phone/logo`, `GET /api/branding/:token`, inline CID logos in gate emails), `doorking://` universal app links (`doorking://invite?server=...`, `doorking://signin?server=...`) with `/open-app` (`/go`) launcher redirects, admin/editor/read-only/resident roles per gate, email invitations, password resets, Web Push / FCM notifications, per-category Email & Push `alertPrefs`, and per-gate `alerts` settings (extra email recipients, repeated denied entry code threshold, admin audit alerts, and `POST /api/gates/:phone/alerts/test`).
-- **Resident Self-Service Portal & MCP**: fast non-blocking "Buzz Me In" momentary relay pulse (`POST /api/portal/gates/:phone/buzz`, responding in ~1.5–2.2s with `cooldownSeconds` while background release is guarded by `relay_timers`; includes admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, self-service change requests, and delegated MCP / AI client bearer credentials (`POST /api/session/mint-bearer`, manageable under Connected AI Clients).
-- **History**: who changed what, with before and after values, Revert, and a per-gate email delivery log (`GET /api/gates/:phone/emails`).
-- **Phones**: a phone layout with tab bar and cards, and installation as an app (PWA).
-- **REST API**: per-gate API keys, an OpenAPI 3.1 spec and a Swagger UI page.
+### Gate Synchronization & Hardware Control
+- **Residents & vendors:** Manage directory codes, names, phone numbers, entry codes, card numbers, security levels, elevator floors, and local notes. Duplicate codes or numbers are flagged immediately, and sends are blocked until duplicates are resolved. Supports DoorKing Cloud CSV export.
+- **Board settings:** Configure display messages, relay behavior, hold-open schedules, holidays, security levels, facility codes, elevators, and anti-passback rules.
+- **Safe working copy:** Edits remain staged in PostgreSQL until **Send to gate**. Sending uploads only modified memory blocks, then re-pulls the gate's residents to verify the board state and surface any concurrent on-device conflicts.
+- **Persistent transactions:** Retains full transaction history long after events roll out of the gate controller's internal buffer, complete with resident matching, filtering, and CSV export.
+- **Live relays & real-time events:** Read relay state and trigger momentary or hold-open relay actions (including Tracker expansion relays). Streams foreground Server-Sent Events (`GET /api/gates/:phone/events` and `GET /api/portal/gates/:phone/events` with 25s keepalives) for live `%` job progress and relay state changes, and dispatches coalesced normal-priority silent FCM `gate_sync` data pushes (`collapse_key: gate-sync-<phone>`) on job completion, relay changes, and buzz completion.
+- **Scheduled jobs:** Automate sends, resident pulls, transaction pulls, and camera clip downloads on recurring schedules.
+
+### Cameras & Media
+- **Dahua / Amcrest P2P integration:** Reaches recorders by serial number over Dahua's P2P cloud without port forwarding.
+- **Event snapshots & clips:** Automatically grabs still images or 2-minute video clips for gate transactions, with optional per-channel relay mapping (`channels[].relays`) so each event only records cameras covering the triggered entrance, plus on-demand live snapshots.
+
+### Multi-Tenant Domains, Identity & Branding
+- **Authentication & step-up security:** Local scrypt accounts, WebAuthn passkeys, push-notification passkey approval with 2-digit number matching, and Android Keystore ECDSA P-256 hardware biometric verification (`biometric_keys`).
+- **Per-gate custom domains (`gate_domains`):** Bind custom hostnames (`GET/PUT/DELETE /api/gates/:phone/domain` and `POST /api/gates/:phone/domain/verify`) with CNAME/A/AAAA and `_doorking-verify` TXT ownership checks, zero-restart Caddy On-Demand TLS validation (`GET /internal/caddy/ask`), and dynamic MCP host allowlisting (`GET /internal/allowed-hosts`).
+- **Per-gate OIDC Single Sign-On (`gate_sso_providers`):** Email-first discovery (`POST /api/auth/lookup` and `POST /api/sso/discover`), SSRF-hardened DNS-pinned OIDC discovery, multi-domain `redirectUris`, per-user `sso_mode` (`off` / `optional` / `required`), and strict per-gate tenant isolation.
+- **Custom branding & deep links:** Per-gate custom logos and slugs (`PUT /api/gates/:phone/logo`, `GET /api/branding/:token`), inline CID logos in outbound emails, and `doorking://` universal app links (`doorking://invite?server=...`, `doorking://signin?server=...`) with `/open-app` (`/go`) launcher redirects.
+- **Role-based access:** Per-gate `admin`, `editor`, `read-only`, and `resident` roles, email invitations, password resets, and full audit history with field-level before/after diffs and one-click revert.
+
+### Outbound Email & Notifications
+- **Per-gate outbound email (`gate_email_settings`):** Each gate can send mail through the shared platform SMTP server or its own Bring-Your-Own (BYO) SMTP server (`GET/PUT/DELETE /api/gates/:phone/email-settings`). Per-gate SMTP credentials are encrypted at rest with AES-256-GCM, sent over a DNS-pinned SSRF-safe transport, support custom `fromName` and `replyTo` headers, and include a live verification endpoint (`POST /api/gates/:phone/email-settings/test`) and delivery log (`GET /api/gates/:phone/emails`).
+- **Push & email alerts:** Web Push and FCM notifications, per-user Email & Push `alertPrefs`, and per-gate `alerts` rules (extra recipients, repeated denied entry code thresholds, admin audit alerts, and `POST /api/gates/:phone/alerts/test`).
+
+### Resident Portal, MCP & REST API
+- **Resident Self-Service Portal:** Fast non-blocking "Buzz Me In" momentary relay pulse (`POST /api/portal/gates/:phone/buzz`, returning in ~1.5–2.2s with `cooldownSeconds` while background release is guarded by `relay_timers`; supports admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, and self-service directory change requests.
+- **Delegated AI / MCP access:** Mint scoped, revocable bearer tokens (`POST /api/session/mint-bearer`) with per-gate and per-relay permissions, manageable under Connected AI Clients.
+- **OpenAPI 3.1 & Swagger UI:** Per-gate API keys, interactive Swagger UI at `/api/docs`, and machine-readable specification at `/api/openapi.json`.
 
 ## Requirements
 
-- Node.js 24 or later
-- PostgreSQL 14 or later
-- A DKS Cloud account, and for each gate its system phone number and 4-digit master code
-- ffmpeg, only for cameras
+- **Node.js** `>= 24` (executes TypeScript natively; no build step required)
+- **PostgreSQL** `18` (14+ supported)
+- **DKS Cloud account** with each gate's 10-digit system phone number and 4-digit master code
+- **ffmpeg** (optional; required only for Dahua/Amcrest camera snapshots and video clips)
 
-Windows and Linux are both supported. [INSTALL.md](docs/INSTALL.md) has the details.
+Both Linux and Windows are supported. For a turnkey production deployment combining the API, Web UI, MCP server, PostgreSQL 18, and Caddy reverse proxy, use **[`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)**.
 
-## Quick start
+## Installation & Quick Start
+
+### Option A: Turnkey Docker Stack (Recommended)
+
+See **[`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)** to launch the complete stack (`api` + `web-ui` + `mcp` + `db` + `proxy`) with Docker Compose.
+
+### Option B: Standalone Headless API Server
 
 ```sh
-git clone https://github.com/rouing/doorking-webui.git
-cd doorking-webui
-cp config.example.json config.json   # set database.password to a long random password
+git clone https://github.com/rouing/doorking-api.git
+cd doorking-api
+cp config.example.json config.json   # set database.password to a strong random secret
 chmod 600 config.json
 npm install
-node cli.ts db-setup                 # asks for a PostgreSQL admin URL; creates the login, database and schema
-npm run build
-npm start
+node cli.ts db-setup                 # prompts for a PostgreSQL admin URL; creates role, DB, and schema
+npm start                            # starts Fastify on 127.0.0.1:8080 (node web/server.ts)
 ```
 
-Open <http://localhost:8080>. To create the first account, enter the one-time **setup code** the server printed in
-its console when it started. Then add a gate with its system phone number, master code and DKS login. The gate is
-added only after a residents pull with those values works.
+On first startup with no users, the server prints a one-time **setup code** to the console. Use that setup code (or run `node cli.ts create-admin`) to create your initial administrator account, then add a gate with its system phone number, master code, and DKS Cloud credentials.
 
-For running it as a service, public access over HTTPS (needed for passkeys and installing the app), single
-sign-on, email, updates and backups, see [INSTALL.md](docs/INSTALL.md).
+### Configuration & Environment Variables
+
+Settings live in `config.json` (see [INSTALL.md](docs/INSTALL.md) for every field). For container and service deployments, database and network settings can also be supplied via environment variables:
+
+| Variable | Description |
+|---|---|
+| `DATABASE_URL` | Full PostgreSQL connection string (overrides `database.*` in `config.json`) |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Discrete PostgreSQL connection parameters |
+| `PUBLIC_HOST` | Canonical public hostname (e.g., `gate.example.com`) for WebAuthn, OIDC, and links |
+| `PUBLIC_IP` | Public IPv4/IPv6 address (e.g., `203.0.113.10`) verified by Caddy On-Demand TLS when matching custom domains |
 
 ## Usage
 
-- **Web page**: everything is done from the gate's pages. The [user guide](docs/MANUAL.md) is also in the app under
-  **Help**.
-- **REST API**: create a key under System Settings → API keys and send it as `Authorization: Bearer <key>`.
-  ```sh
-  curl -H "Authorization: Bearer $KEY" http://localhost:8080/api/gates/5550100/residents
-  ```
-  Routes are in [API.md](docs/API.md); the spec is at `/api/openapi.json` and Swagger UI at `/api/docs`.
-- **Command-line tool**: `node cli.ts` lists its commands: `create-admin`, `reset-password`, `grant`, `test-email`,
-  `sso-check`, `emails`, DKS Cloud pulls, and readers for DoorKing's local files.
+### REST API
+
+Create a per-gate API key under **System Settings → API Keys** (or mint a session bearer token) and pass it in the `Authorization` header:
+
+```sh
+curl -H "Authorization: Bearer $KEY" http://localhost:8080/api/gates/5550100/residents
+```
+
+- **Interactive docs:** `http://localhost:8080/api/docs`
+- **OpenAPI 3.1 JSON:** `http://localhost:8080/api/openapi.json`
+- **Reference guide:** [docs/API.md](docs/API.md)
+
+### Command-Line Interface (`cli.ts`)
+
+Run `node cli.ts --help` to inspect administrative and diagnostic commands:
+
+```sh
+node cli.ts create-admin     # create an administrator account
+node cli.ts reset-password   # reset a user's password
+node cli.ts grant            # grant gate access roles to a user
+node cli.ts test-email       # send a test email using current SMTP settings
+node cli.ts sso-check        # validate a gate's OIDC provider configuration
+node cli.ts emails           # inspect outbound email delivery history
+```
 
 ## Documentation
 
-| File | For | Contents |
+| Document | Audience | Contents |
 |---|---|---|
-| [INSTALL.md](docs/INSTALL.md) | whoever sets it up | requirements, install, `config.json` settings, running as a service, HTTPS, single sign-on, updates, backups, troubleshooting |
-| [MANUAL.md](docs/MANUAL.md) | users | the user guide, in plain language |
-| [API.md](docs/API.md) | scripts | the REST API |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | developers | how it works: sign-in, the pages, data storage, cameras, logging, data flow, security, project layout |
-| [DB.md](docs/DB.md) | developers | the database, encryption and every table |
-| [BITMAP.md](docs/BITMAP.md) | developers | which bytes of the gate's board files hold which setting |
-
-## Development
-
-```sh
-npm run dev         # the page with hot reload on :5173; /api goes to the server on :8080
-npm run typecheck   # server and page
-npm test            # node --test; needs the doorking_test database (node cli.ts db-setup --test-db)
-```
-
-The server runs its TypeScript directly on Node 24, so it has no build step. Only the page is built (Vite).
-[ARCHITECTURE.md](docs/ARCHITECTURE.md#project-layout) describes every folder and file.
+| [docs/INSTALL.md](docs/INSTALL.md) | Administrators | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
+| [docs/MANUAL.md](docs/MANUAL.md) | Operators & Residents | Plain-language user guide (also served in-app under **Help**) |
+| [docs/API.md](docs/API.md) | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Contributors | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure |
+| [docs/DB.md](docs/DB.md) | Contributors | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference |
+| [docs/BITMAP.md](docs/BITMAP.md) | Hardware Developers | Byte-level layout of DoorKing controller memory blocks |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Users & Administrators | Privacy policy, telemetry opt-in details, and data retention |
+| [docs/openapi.json](docs/openapi.json) | Tooling & Codegen | Complete OpenAPI 3.1 specification |
 
 ## Security
 
-- The server listens on `127.0.0.1` only. Public access goes through an HTTPS reverse proxy such as Caddy.
-- DKS logins, master codes, recorder passwords and the gate files are encrypted with AES-256-GCM in the database.
-  The key is `doorking.key`, beside `config.json`. Keep both private: with the database they reveal the master codes.
-- Passwords are scrypt hashes. Sessions and API keys are stored only as SHA-256 hashes. Failed sign-ins are rate
-  limited.
-- Sending to the gate, managing users, API keys and the gate's login need a recent passkey, hardware biometric key (`biometric_keys`), or MFA SSO confirmation.
+- **Local-only listener:** Fastify binds to `127.0.0.1` by default; public traffic terminates at an HTTPS reverse proxy such as Caddy.
+- **Encryption at rest:** DKS Cloud credentials, gate master codes, camera passwords, per-gate SMTP passwords, and raw board snapshots are encrypted in PostgreSQL with AES-256-GCM using `doorking.key`. Keep `doorking.key` and `config.json` mode `0600` and backed up separately from database dumps.
+- **Hashed credentials:** User passwords use `scrypt`; session tokens and API keys are stored strictly as SHA-256 digests. Authentication endpoints enforce per-IP and per-account rate limits.
+- **Step-up verification:** Sensitive actions—sending changes to a gate, managing users or API keys, and editing DKS credentials—require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session.
+- **SSRF protection:** Outbound OIDC discovery and per-gate SMTP connections resolve and pin DNS records while rejecting private, loopback, and link-local IP ranges.
 
-The details are in [ARCHITECTURE.md](docs/ARCHITECTURE.md#security).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 
-## Roadmap
+## Related Repositories
 
-- Push notifications to the installed app for failed sends and scheduled transfers, next to the email alerts.
+| Repository | Description |
+|---|---|
+| [`rouing/doorking-api`](https://github.com/rouing/doorking-api) | Headless Fastify 5 REST API, DKS Cloud sync engine, and PostgreSQL 18 backend (this repository) |
+| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui) | React 19 + Material UI v9 Progressive Web App for administrators and residents |
+| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp) | Model Context Protocol (MCP) server for AI assistants (Streamable HTTP, stdio, OAuth 2.1 + PKCE) |
+| [`rouing/doorking-android`](https://github.com/rouing/doorking-android) | Native Kotlin / Jetpack Compose Android app with Material 3 Expressive UI, Glance widgets, and Android Auto |
+| [`rouing/doorking-win`](https://github.com/rouing/doorking-win) | Native Windows 11 desktop client built with WinUI 3 / Windows App SDK |
+| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker) | Turnkey production Docker Compose stack pulling prebuilt GHCR images |
+| [`rouing/doorking-docker-dev`](https://github.com/rouing/doorking-docker-dev) | Multi-repo local development Docker Compose workspace |
+
+## Contributing
+
+Contributions, bug reports, and pull requests are welcome.
+
+### Development Setup
+
+The API server runs TypeScript directly on Node.js 24 without a compilation step:
+
+```sh
+node cli.ts db-setup --test-db   # create the doorking_test database once
+npm run typecheck                # run tsc -p tsconfig.json
+npm test                         # run the node --test suite against doorking_test
+npm start                        # start the API server on http://127.0.0.1:8080
+```
+
+Before opening a pull request:
+1. Run `npm run typecheck` and `npm test` and confirm both pass.
+2. Update `docs/openapi.json` and `docs/API.md` if you add or modify any `/api/*` route, parameter, or response schema.
 
 ## Disclaimer
 
-This is an independent project. It is not affiliated with, endorsed by or supported by DoorKing, Inc. DoorKing,
-DKS and DoorKing32 are names of DoorKing, Inc., used here only to say what the app works with. The repository
-contains none of DoorKing's software or documentation.
+This is an independent open-source project and is not affiliated with, endorsed by, or supported by DoorKing, Inc. "DoorKing", "DKS", and "DoorKing32" are trademarks of DoorKing, Inc., referenced solely to describe hardware compatibility. This repository contains no proprietary DoorKing software or documentation.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).
