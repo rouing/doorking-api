@@ -116,7 +116,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `max_age_hours` | DOUBLE PRECISION, default `0` | maximum authentication age in hours (`0` = no limit) |
 | `passwords` | BOOLEAN, default `true` | `false` disables local password sign-in for staff linked to this provider on this gate |
 | `default_for_new` | BOOLEAN, default `false` | when `true`, new staff accounts created on `phone` automatically receive `sso_mode = 'optional'` with this provider (at most one per gate) |
-| `show_on_login` | BOOLEAN, default `false` | `false` keeps the provider hidden until NinjaRMM-style email-first lookup (`POST /api/auth/lookup` or `POST /api/sso/discover`); `true` shows it on the gate's sign-in page |
+| `show_on_login` | BOOLEAN, default `false` | `true` shows the provider button immediately on this gate's branded `?gate=<slug>` URL (`false` keeps it hidden until email-first lookup). Bare hub sign-in is always email-first (never exposes gate SSO before lookup); verified custom domains always show this gate's enabled SSO providers |
 | `native_google` | BOOLEAN, default `false` | whether native Android Google Credential Manager ID-token sign-in is enabled for this provider |
 | `enabled` | BOOLEAN, default `true` | whether the provider is active in the runtime SSO registry |
 | `tested_at` | TIMESTAMPTZ, null | when `POST /api/gates/:phone/sso/:id/test` last verified OIDC discovery and JWKS keys; cleared if `issuer` or `client_id` changes |

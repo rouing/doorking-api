@@ -9341,7 +9341,8 @@
             "type": "boolean"
           },
           "showOnLogin": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "When true, shows the SSO button immediately on this gate's branded ?gate=<slug> sign-in URL. Bare hub sign-in is always email-first (never shows gate SSO buttons before lookup); verified custom domains always show this gate's enabled SSO providers."
           },
           "nativeGoogle": {
             "type": "boolean"
@@ -9650,7 +9651,8 @@
             "type": "boolean"
           },
           "showOnLogin": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "When true, shows the SSO button immediately on this gate's branded ?gate=<slug> sign-in URL. Bare hub sign-in is always email-first (never shows gate SSO buttons before lookup); verified custom domains always show this gate's enabled SSO providers."
           },
           "nativeGoogle": {
             "type": "boolean"
@@ -9711,7 +9713,8 @@
             "type": "boolean"
           },
           "showOnLogin": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "When true, shows the SSO button immediately on this gate's branded ?gate=<slug> sign-in URL. Bare hub sign-in is always email-first (never shows gate SSO buttons before lookup); verified custom domains always show this gate's enabled SSO providers."
           },
           "nativeGoogle": {
             "type": "boolean"

@@ -776,16 +776,14 @@ export async function discoverStaffSso(
       }
     }
 
-    // 1c. Staff-gate providers matching the user's confirmed email domain.
+    // 1c. Enabled providers on the user's staff gates with no domain restriction or matching their confirmed email domain.
     const confirmedEmail = (user.email || '').trim().toLowerCase();
     const atIdx = confirmedEmail.indexOf('@');
-    if (atIdx > 0) {
-      const domain = confirmedEmail.slice(atIdx + 1);
-      for (const provider of allProviders) {
-        if (!provider.allowedDomains.includes(domain)) continue;
-        if (staffPhones.has(phoneDigits(provider.scopePhone))) {
-          matched.set(provider.id, provider);
-        }
+    const domain = atIdx > 0 ? confirmedEmail.slice(atIdx + 1) : '';
+    for (const provider of allProviders) {
+      if (!staffPhones.has(phoneDigits(provider.scopePhone))) continue;
+      if (provider.allowedDomains.length === 0 || (domain && provider.allowedDomains.includes(domain))) {
+        matched.set(provider.id, provider);
       }
     }
 

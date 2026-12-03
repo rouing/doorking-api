@@ -689,19 +689,49 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(putReset.status, 200);
       assert.strictEqual((putReset.body.provider as Record<string, unknown>).testedAt, null);
 
-      // GET /api/session unauthenticated WITHOUT ?gate= hides gate provider when showOnLogin=false.
-      const sessGeneric = await call('GET', '/api/session');
-      assert.strictEqual(sessGeneric.status, 200);
-      const ssoGeneric = sessGeneric.body.sso as Array<Record<string, unknown>>;
-      assert.strictEqual(ssoGeneric.length, 0);
+      // GET /api/session unauthenticated WITHOUT ?gate= returns [] when showOnLogin=false.
+      const sessGenericHidden = await call('GET', '/api/session');
+      assert.strictEqual(sessGenericHidden.status, 200);
+      assert.deepStrictEqual(sessGenericHidden.body.sso, []);
 
-      // GET /api/session unauthenticated WITH ?gate=oak-ridge includes Gate P provider WITHOUT googleClientId (nativeGoogle=false)!
+      // GET /api/session?gate=oak-ridge ALSO hides Gate P provider when showOnLogin=false.
+      const sessSlugHidden = await call('GET', '/api/session?gate=oak-ridge');
+      assert.strictEqual(sessSlugHidden.status, 200);
+      assert.deepStrictEqual(sessSlugHidden.body.sso, [], 'gate provider must be hidden on ?gate=<slug> when showOnLogin=false');
+
+      // Enable showOnLogin=true: bare GET /api/session STILL returns [] (generic hub is always email-first),
+      // while ?gate=oak-ridge shows Gate P provider WITHOUT googleClientId (nativeGoogle=false)!
+      const putShowOnLogin = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+        cookie: adminCookie,
+        body: { showOnLogin: true },
+      });
+      assert.strictEqual(putShowOnLogin.status, 200);
+      assert.strictEqual((putShowOnLogin.body.provider as Record<string, unknown>).showOnLogin, true);
+
+      const sessGenericVisible = await call('GET', '/api/session');
+      assert.strictEqual(sessGenericVisible.status, 200);
+      assert.deepStrictEqual(
+        sessGenericVisible.body.sso,
+        [],
+        'bare generic hub GET /api/session must always return [] even when showOnLogin=true',
+      );
+
       const sessSlug = await call('GET', '/api/session?gate=oak-ridge');
       assert.strictEqual(sessSlug.status, 200);
       const ssoSlug = sessSlug.body.sso as Array<Record<string, unknown>>;
       const gateBtn = ssoSlug.find((p) => p.id === created.id);
-      assert.ok(gateBtn, 'gate provider shown when ?gate=<slug> matches');
+      assert.ok(gateBtn, 'gate provider shown when ?gate=<slug> matches and showOnLogin=true');
       assert.strictEqual('googleClientId' in gateBtn!, false, 'nativeGoogle=false must omit googleClientId');
+
+      // Turn showOnLogin back to false: ?gate=oak-ridge hides it again.
+      const putHideAgain = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+        cookie: adminCookie,
+        body: { showOnLogin: false },
+      });
+      assert.strictEqual(putHideAgain.status, 200);
+      const sessSlugHiddenAgain = await call('GET', '/api/session?gate=oak-ridge');
+      assert.strictEqual(sessSlugHiddenAgain.status, 200);
+      assert.deepStrictEqual(sessSlugHiddenAgain.body.sso, []);
 
       // POST /api/sso/google-nonce and /api/sso/google-id-token reject gate Google provider when nativeGoogle=false!
       const nonceDenied = await call('POST', '/api/sso/google-nonce', { body: { provider: created.id } });
@@ -1006,4 +1036,78 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       },
     )();
   });
+
+  test('9. discoverStaffSso step 1c matches empty allowedDomains for gate staff only, never unknown identifiers or residents', withStore(async (store) => {
+    await seedTwoGates(store);
+
+    // Gate P has an unrestricted-domain provider (allowedDomains: []) and a restricted-domain provider.
+    const openProv = await dk.createGateSsoProvider(store, GATE_P.phoneNumber, {
+      name: 'Oak Ridge Open OIDC',
+      issuer: 'https://open-oidc.example.com',
+      clientId: 'open-cid',
+      clientSecret: 'open-sec',
+      allowedDomains: [],
+      defaultForNew: false,
+    });
+    const restrictedProv = await dk.createGateSsoProvider(store, GATE_P.phoneNumber, {
+      name: 'Oak Ridge Restricted OIDC',
+      issuer: 'https://restricted-oidc.example.com',
+      clientId: 'res-cid',
+      clientSecret: 'res-sec',
+      allowedDomains: ['corp.oakridge.example'],
+      defaultForNew: false,
+    });
+
+    // Staff on Gate P with NO confirmed email and NO explicit gate_access.sso_provider_id.
+    await dk.createUser(store, { username: 'staffnoemail', password: 'Password1234!', createdBy: 'adminp', mustChangePassword: false });
+    await dk.grantAccess(store, GATE_P.phoneNumber, 'staffnoemail', 'editor', 'adminp');
+
+    // Staff on Gate P with a non-matching email domain (gmail.example) and no explicit SSO assignment.
+    await dk.createUser(store, { username: 'staffgmail', password: 'Password1234!', email: 'staffgmail@gmail.example', createdBy: 'adminp', mustChangePassword: false });
+    await dk.run(store, "UPDATE users SET email = 'staffgmail@gmail.example', pending_email = NULL WHERE username = 'staffgmail'");
+    await dk.grantAccess(store, GATE_P.phoneNumber, 'staffgmail', 'editor', 'adminp');
+
+    // Staff on Gate P with a matching restricted email domain.
+    await dk.createUser(store, { username: 'staffcorp', password: 'Password1234!', email: 'staffcorp@corp.oakridge.example', createdBy: 'adminp', mustChangePassword: false });
+    await dk.run(store, "UPDATE users SET email = 'staffcorp@corp.oakridge.example', pending_email = NULL WHERE username = 'staffcorp'");
+    await dk.grantAccess(store, GATE_P.phoneNumber, 'staffcorp', 'editor', 'adminp');
+
+    // Resident-only user on Gate P.
+    await dk.createUser(store, { username: 'resonly', password: 'Password1234!', email: 'resonly@corp.oakridge.example', createdBy: 'adminp', mustChangePassword: false });
+    await dk.run(store, "UPDATE users SET email = 'resonly@corp.oakridge.example', pending_email = NULL WHERE username = 'resonly'");
+    await grantResidentRole(store, GATE_P.phoneNumber, 'resonly');
+
+    const allProviders = await dk.loadAllEnabledGateSsoProviders(store);
+
+    // Matched staff without email discovers the open (allowedDomains: []) provider on their gate, not the restricted one.
+    const noEmailRes = await dk.discoverStaffSso(store, 'staffnoemail', allProviders);
+    assert.deepStrictEqual(noEmailRes.providers.map((p) => p.id), [openProv.id]);
+    assert.strictEqual(noEmailRes.ssoRequired, false);
+
+    // Matched staff with unrelated email domain discovers the open provider on their gate, not the restricted one.
+    const gmailRes = await dk.discoverStaffSso(store, 'staffgmail@gmail.example', allProviders);
+    assert.deepStrictEqual(gmailRes.providers.map((p) => p.id), [openProv.id]);
+    assert.strictEqual(gmailRes.ssoRequired, false);
+
+    // Matched staff with matching corporate domain discovers BOTH the open and restricted providers on their gate.
+    const corpRes = await dk.discoverStaffSso(store, 'staffcorp@corp.oakridge.example', allProviders);
+    assert.deepStrictEqual(new Set(corpRes.providers.map((p) => p.id)), new Set([openProv.id, restrictedProv.id]));
+
+    // Staff on Gate Q (different gate) NEVER discovers Gate P's open or restricted providers.
+    const otherGateRes = await dk.discoverStaffSso(store, 'adminq', allProviders);
+    assert.deepStrictEqual(otherGateRes, { providers: [], ssoRequired: false });
+
+    // Resident-only user on Gate P ALWAYS gets empty providers.
+    const residentRes = await dk.discoverStaffSso(store, 'resonly@corp.oakridge.example', allProviders);
+    assert.deepStrictEqual(residentRes, { providers: [], ssoRequired: false });
+
+    // Unknown email identifier NEVER matches an allowedDomains: [] provider (step 2 stays strictly allowedDomains.includes(domain)).
+    const unknownOther = await dk.discoverStaffSso(store, 'stranger@somewhere.example', allProviders);
+    assert.deepStrictEqual(unknownOther, { providers: [], ssoRequired: false });
+
+    // Unknown email matching restrictedProv.allowedDomains ONLY matches restrictedProv (not openProv).
+    const unknownCorp = await dk.discoverStaffSso(store, 'stranger@corp.oakridge.example', allProviders);
+    assert.deepStrictEqual(unknownCorp.providers.map((p) => p.id), [restrictedProv.id]);
+    assert.strictEqual(unknownCorp.ssoRequired, false);
+  }));
 });

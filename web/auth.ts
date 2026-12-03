@@ -407,13 +407,9 @@ export function createAuth(deps: ContextModule) {
   const providerOf = (id: unknown): dk.SsoProvider | undefined => (typeof id === 'string' ? ssoById.get(id) : undefined);
   function loginSsoList(gatePhone?: string | null, { hostBound = false }: { hostBound?: boolean } = {}): dk.SsoProviderInfo[] {
     const targetPhone = gatePhone ? dk.phoneDigits(gatePhone) : '';
-    if (hostBound && targetPhone) {
-      return ssoProviders
-        .filter((provider) => dk.phoneDigits(provider.scopePhone) === targetPhone)
-        .map((provider) => dk.toPublicSsoInfo(provider));
-    }
+    if (!targetPhone) return [];
     return ssoProviders
-      .filter((provider) => provider.showOnLogin === true || Boolean(targetPhone && dk.phoneDigits(provider.scopePhone) === targetPhone))
+      .filter((provider) => dk.phoneDigits(provider.scopePhone) === targetPhone && (hostBound || provider.showOnLogin === true))
       .map((provider) => dk.toPublicSsoInfo(provider));
   }
   /**

@@ -593,10 +593,18 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(dtoA.redirectUri, `https://gate.oakridge.org/api/sso/${provAId}/callback`);
 
         // Host-based Sign-In auto-branding & strict custom-domain SSO isolation:
-        // On hub.example.com: shows provB (showOnLogin=true), hides provA (showOnLogin=false).
+        // On bare hub.example.com: NEVER expose any gate's SSO buttons before email lookup, even when provB has showOnLogin=true.
         const hubSession = await call('GET', '/api/session', { headers: { Host: 'hub.example.com' } });
         assert.strictEqual(hubSession.status, 200);
-        assert.deepStrictEqual((hubSession.body.sso as Array<{ id: string }>).map((p) => p.id), [provBId]);
+        assert.deepStrictEqual((hubSession.body.sso as Array<{ id: string }>).map((p) => p.id), []);
+
+        // On hub.example.com: email-first lookup with adminb@pinecrest.org dynamically reveals provB.
+        const hubLookupB = await call('POST', '/api/auth/lookup', {
+          headers: { Host: 'hub.example.com', Origin: 'https://hub.example.com' },
+          body: { identifier: 'adminb@pinecrest.org' },
+        });
+        assert.strictEqual(hubLookupB.status, 200);
+        assert.deepStrictEqual((hubLookupB.body.providers as Array<{ id: string }>).map((p) => p.id), [provBId]);
 
         // On gate.oakridge.org: auto-brands as Gate A and exposes ONLY provA (NEVER provB)!
         const customSession = await call('GET', '/api/session', { headers: { Host: 'gate.oakridge.org' } });
@@ -1051,8 +1059,8 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(publicQueryDomain.body.branding, null, 'public ?domain= must be ignored');
         assert.deepStrictEqual(
           (publicQueryDomain.body.sso as Array<{ id: string }>).map((p) => p.id),
-          [provBId],
-          'public ?domain= must not switch SSO list to Gate A',
+          [],
+          'public ?domain= must not switch SSO list to Gate A or expose gate SSO on generic hub',
         );
 
         // F4: Request on internal Host WITH X-Forwarded-For is NOT internal -> ignores ?domain=.
@@ -1063,7 +1071,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(proxiedQueryDomain.body.branding, null, 'proxied ?domain= must be ignored');
         assert.deepStrictEqual(
           (proxiedQueryDomain.body.sso as Array<{ id: string }>).map((p) => p.id),
-          [provBId],
+          [],
         );
 
         // F4: Genuine internal request (Host: api:8080, no X-Forwarded-*, loopback remote) honors ?domain=.
