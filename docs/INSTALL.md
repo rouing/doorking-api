@@ -143,9 +143,9 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `schedules.checkSeconds` | `30` | how often scheduled transfers are checked |
 | `cameras.ffmpeg` | `""` | the ffmpeg program: a path (relative to `config.json`'s folder, e.g. `tools/bin/ffmpeg-linux-x64`), or a name looked up on the PATH (`ffmpeg`); empty = the copy in `tools/bin` if there is one, else `ffmpeg` on the PATH |
 | `cameras.tidyMinutes` | `60` | how often old snapshots and leftover pieces are cleaned up |
-| `email.host`, `.port`, `.security` | `""`, `587`, `starttls` | SMTP server for account emails and gate alerts; empty host = email off. `security`: `starttls` (port 587), `tls` (465) or `none` |
-| `email.user`, `.password` | `""` | SMTP login (for Amazon SES: the SMTP credentials, not your AWS keys) |
-| `email.from` | | sender, e.g. `DoorKing Gate Manager <gate@yourdomain.com>`; required when `email.host` is set |
+| `email.host`, `.port`, `.security` | `""`, `587`, `starttls` | platform-wide SMTP server for account-level emails (email verification, self-service password reset, account security alerts) and the default sender for gate emails; empty host = platform email off (individual gates can still send gate-scoped emails when configured with **Custom SMTP** in **System Settings → Email & Gate Alerts**). `security`: `starttls` (port 587), `tls` (465) or `none` |
+| `email.user`, `.password` | `""` | platform SMTP login |
+| `email.from` | | platform sender, e.g. `DoorKing Gate Manager <gate@yourdomain.com>`; required when `email.host` is set |
 | `email.appUrl` | `https://<server.publicHost>` | the address links in emails open (invitations and welcome emails also include `/open-app` (`/go`) launcher links and `doorking://invite?server=...` / `doorking://signin?server=...` universal app links) |
 | `android.packageName`, `.sha256CertFingerprints`, `.apkPath` | `""`, `[]`, `""` | optional Android Digital Asset Links (`GET /.well-known/assetlinks.json`), native WebAuthn `android:apk-key-hash:` origins, and self-hosted APK file path served at `/download` and `/api/download` |
 | `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
@@ -187,10 +187,14 @@ going to the server on port 8080), `npm run typecheck`, `npm test`.
 
 Repeat step 3 for each gate.
 
-**Email** (optional, but needed for password resets, email invitations, confirming addresses and alerts): fill in the
+**Email** (optional, but needed for self-service password resets, confirming account email addresses, and account security alerts, as well as the default sender for gate invitations and alerts): fill in the
 `email` section, restart, and check it with `node cli.ts test-email you@yourdomain.com` (it shows the SMTP error,
 if any). Send from a domain you control and set up its SPF and DKIM records as your mail provider describes, or the
 emails may land in spam. `node cli.ts emails` lists recent emails and their delivery status.
+
+Each gate can also customize its own outbound gate emails under **System Settings → Email & Gate Alerts** (`gate_email_settings` table; requires passkey/biometric step-up):
+- **Platform Default**: uses the server's `email` settings in `config.json` with an optional per-gate **From display name** and **Reply-To** address.
+- **Custom SMTP (BYO SMTP)**: sends that gate's invitations, welcome messages, access notices, resident portal notifications, and gate alerts through the gate's own SMTP server on port `25`, `465`, `587`, or `2525` (`smtps`, `starttls`, or `auto`). The SMTP password is encrypted at rest with `doorking.key` (AES-256-GCM), outbound connections pin the DNS-resolved public unicast IP (blocking private/loopback/internal hosts and DNS rebinding), changing the SMTP host/port/security/username requires re-entering the password, and **Send Test Email** verifies delivery to the signed-in admin's verified account email. Account-wide platform emails (email confirmation, self-service password reset, and account security alerts) always use the global `email` configuration in `config.json`.
 
 **Account commands** (for whoever runs the server; they use `config.json`'s database and ask for the password, so it
 never appears on the command line):

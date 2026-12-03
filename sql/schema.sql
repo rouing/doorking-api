@@ -263,3 +263,18 @@ CREATE TABLE IF NOT EXISTS gate_domains (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS gate_domains_verified_domain_uniq
   ON gate_domains (LOWER(domain)) WHERE status = 'verified';
+CREATE TABLE IF NOT EXISTS gate_email_settings (
+  phone         TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  mode          TEXT NOT NULL DEFAULT 'default' CHECK (mode IN ('default', 'smtp')),
+  from_name     TEXT NOT NULL DEFAULT '',
+  reply_to      TEXT NOT NULL DEFAULT '',
+  smtp_host     TEXT NOT NULL DEFAULT '',
+  smtp_port     INTEGER NOT NULL DEFAULT 587,
+  smtp_security TEXT NOT NULL DEFAULT 'starttls' CHECK (smtp_security IN ('smtps', 'starttls', 'auto')),
+  smtp_user     TEXT NOT NULL DEFAULT '',
+  smtp_password TEXT NOT NULL DEFAULT '',
+  from_address  TEXT NOT NULL DEFAULT '',
+  tested_at     TIMESTAMPTZ,
+  updated_by    TEXT NOT NULL DEFAULT '',
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);

@@ -19,15 +19,30 @@ export function createMail(
     & Partial<Pick<PushModule, 'pushGateAlert' | 'pushUserNotice'>>
     & { verifiedDomainOf?: (phone: string) => string | null },
 ) {
-  const { APP, config, mailer, prefsOf, pushGateAlert, pushUserNotice, siteNameOf, store, verifiedDomainOf } = deps;
+  const { APP, config, gateEmailOptions, mailer, prefsOf, pushGateAlert, pushUserNotice, siteNameOf, store, verifiedDomainOf } = deps;
   const appUrlForGate = (phone: string): string => {
     const domain = verifiedDomainOf?.(phone);
     return domain ? `https://${domain}` : APP;
   };
+  /**
+   * Returns `true` when outbound email can be delivered for `phone` (either via the global platform mailer or via a
+   * per-gate BYO SMTP configuration). Account-wide flows pass `null`/`undefined` and strictly require the global mailer.
+   *
+   * @param [phone] - Optional gate phone number.
+   * @returns Promise resolving to whether outbound delivery is available.
+   */
+  async function canSendForGate(phone?: string | null): Promise<boolean> {
+    if (mailer) return true;
+    if (!phone) return false;
+    return dk.hasGateSmtp(store, phone);
+  }
   let sending: Promise<unknown> | null = null;
   function sendEmails(): void {
-    if (!mailer || sending) return;
-    sending = dk.sendQueued(store, mailer, config.email.from, logMessages('email'))
+    if (sending) return;
+    sending = (async () => {
+      if (!mailer && !(await dk.hasAnyGateSmtp(store))) return;
+      await dk.sendQueued(store, mailer, config.email.from, logMessages('email'), gateEmailOptions);
+    })()
       .catch((err) => logger('email').error`Outbox failed: ${(err as Error).message}`)
       .finally(() => { sending = null; });
   }
@@ -68,9 +83,10 @@ export function createMail(
     kind: string,
     opts?: { gatePhone?: string | null; category?: string | null },
   ): Promise<boolean> {
-    if (!mailer || !to) return false;
+    const gatePhone = opts?.gatePhone ?? null;
+    if (!to || !(await canSendForGate(gatePhone))) return false;
     try {
-      await dk.queueEmail(store, { to, ...msg, kind, gatePhone: opts?.gatePhone ?? null, category: opts?.category ?? null });
+      await dk.queueEmail(store, { to, ...msg, kind, gatePhone, category: opts?.category ?? null });
       sendEmails();
       return true;
     } catch (err) {
@@ -122,7 +138,7 @@ export function createMail(
   ): Promise<{ emailed: number; pushed: number }> {
     const name = await gateName(phone);
     let emailed = 0;
-    if (mailer) {
+    if (await canSendForGate(phone)) {
       const [admins, prefs] = await Promise.all([
         dk.alertRecipients(store, phone, category),
         prefsOf(phone),
@@ -189,11 +205,11 @@ export function createMail(
    * @param [opts] - Optional gate phone and whether the user is a Resident Portal account.
    */
   async function sendWelcome(username: string, opts?: { phone?: string; isResident?: boolean }): Promise<void> {
-    if (!mailer) return;
+    const requestedPhone = opts?.phone ? dk.phoneDigits(opts.phone) : '';
+    if (!(await canSendForGate(requestedPhone || null))) return;
     try {
       const user = await dk.getUser(store, username);
       if (!user || !user.email) return;
-      const requestedPhone = opts?.phone ? dk.phoneDigits(opts.phone) : '';
       const gateRecord = requestedPhone ? await dk.getGate(store, requestedPhone) : null;
       const gate = gateRecord ? await gateName(gateRecord.phoneNumber) : 'DoorKing Gate Manager';
       const brandName = gateRecord ? await brandNameOf(gateRecord.phoneNumber) : undefined;
@@ -248,7 +264,7 @@ export function createMail(
     if (pushUserNotice) {
       await pushUserNotice(target.username, `${name}: Gate code updated`, timing, `code-${dk.phoneDigits(phone)}-${directoryCode}`);
     }
-    if (mailer && target.email) {
+    if (target.email && (await canSendForGate(phone))) {
       const gateAppUrl = appUrlForGate(phone);
       await mailTo(target.email, {
         subject: `${name}: Your gate entry code was updated`,
@@ -266,7 +282,7 @@ export function createMail(
    */
   async function sendPortalBoundEmail(username: string, phone: string, directoryCode: string): Promise<void> {
     const user = await dk.getUser(store, username);
-    if (!user || !user.email || !mailer) return;
+    if (!user || !user.email || !(await canSendForGate(phone))) return;
     const name = await gateName(phone);
     const gateAppUrl = appUrlForGate(phone);
     await mailTo(user.email, {
@@ -295,7 +311,7 @@ export function createMail(
     const body = `Your request (${summary}) was ${decision}.${reviewNote ? ` Note: ${reviewNote}` : ''}`;
     if (pushUserNotice) await pushUserNotice(username, `${name}: Request ${decision}`, body, `req-${dk.phoneDigits(phone)}`);
     const user = await dk.getUser(store, username);
-    if (mailer && user?.email) {
+    if (user?.email && (await canSendForGate(phone))) {
       const gateAppUrl = appUrlForGate(phone);
       await mailTo(user.email, { subject: `${name}: Request ${decision}`, text: `Hi ${user.username},\n\n${body}\n\n${gateAppUrl || '/'}\n` }, 'access', { gatePhone: phone });
     }
@@ -308,7 +324,7 @@ export function createMail(
    */
   const mailIdle = () => sending ?? Promise.resolve();
   return {
-    appUrlForGate, mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendWelcome, sendVerification,
+    appUrlForGate, canSendForGate, mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendWelcome, sendVerification,
     notifyResidentCodeChanged, sendPortalBoundEmail, notifyResidentRequestReviewed,
   };
 }

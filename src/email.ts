@@ -11,6 +11,14 @@ import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, transaction, type Store } from './db.ts';
 import { getGateLogoByPhone } from './branding.ts';
+import {
+  extractEmailAddress,
+  formatFromHeader,
+  getGateEmailSettingsRuntime,
+  sendViaGateSmtp,
+  type GateEmailOptions,
+  type GateEmailRuntimeConfig,
+} from './gate-email.ts';
 import { userKey } from './users.ts';
 import type { ServerConfig } from './config.ts';
 import type { LogoMode, OutboxEmailInfo } from './types.ts';
@@ -49,6 +57,7 @@ export interface InviteData {
 export interface Mailer {
   sendMail(message: {
     from: string;
+    replyTo?: string;
     to: string;
     subject: string;
     text: string;
@@ -223,7 +232,13 @@ export async function queueEmail(
  * Sends the queued emails that are due. A failure is tried again after RETRY_MINUTES; after the last it is given up.
  * Returns the counts. log(message) gets each failure.
  */
-export function sendQueued(store: Store, mailer: Mailer, from: string, log: (message: string) => void = () => {}): Promise<{ sent: number; failed: number }> {
+export function sendQueued(
+  store: Store,
+  mailer: Mailer | null,
+  from: string,
+  log: (message: string) => void = () => {},
+  opts?: GateEmailOptions,
+): Promise<{ sent: number; failed: number }> {
   return processOutbox<QueuedEmailRow>(store, {
     table: 'emails',
     payloadCol: 'body',
@@ -234,27 +249,58 @@ export function sendQueued(store: Store, mailer: Mailer, from: string, log: (mes
       const payload = decodeEmailPayload(decrypt(store, email.body));
       let html = payload.html;
       let attachments: EmailAttachment[] | undefined;
-      if (email.gate_phone && html && BRAND_HEADER_RE.test(html)) {
-        const logo = await getGateLogoByPhone(store, email.gate_phone);
-        if (logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
-          const siteRow = await one<{ site_name: string | null }>(
+      let siteName = '';
+      let gateEmail: GateEmailRuntimeConfig | null = null;
+      if (email.gate_phone) {
+        const [siteRow, loadedGateEmail] = await Promise.all([
+          one<{ site_name: string | null }>(
             store,
             `SELECT COALESCE(data->'gateConfig'->>'siteName', '') AS site_name FROM prefs WHERE phone = $1`,
             [email.gate_phone],
-          );
-          const brandName = (siteRow?.site_name || '').trim() || 'DoorKing Gate Manager';
-          html = html.replace(BRAND_HEADER_RE, renderBrandHeader(brandName, 'gate-logo', logo.logoMode));
-          attachments = [{
-            filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
-            content: logo.bytes,
-            contentType: logo.mime,
-            cid: 'gate-logo',
-            contentDisposition: 'inline',
-          }];
+          ),
+          getGateEmailSettingsRuntime(store, email.gate_phone),
+        ]);
+        siteName = (siteRow?.site_name || '').replace(/[\x00-\x1f\x7f]/g, '').trim();
+        gateEmail = loadedGateEmail;
+        if (html && BRAND_HEADER_RE.test(html)) {
+          const logo = await getGateLogoByPhone(store, email.gate_phone);
+          if (logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
+            const brandName = siteName || 'DoorKing Gate Manager';
+            html = html.replace(BRAND_HEADER_RE, renderBrandHeader(brandName, 'gate-logo', logo.logoMode));
+            attachments = [{
+              filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
+              content: logo.bytes,
+              contentType: logo.mime,
+              cid: 'gate-logo',
+              contentDisposition: 'inline',
+            }];
+          }
         }
       }
+      if (gateEmail?.mode === 'smtp' && gateEmail.smtp) {
+        const fromHeader = formatFromHeader(
+          gateEmail.fromName || siteName || 'DoorKing Gate Manager',
+          gateEmail.smtp.fromAddress,
+        );
+        const deliverGate = opts?.sendGateSmtp ?? ((cfg, msg) => sendViaGateSmtp(cfg, msg, opts));
+        await deliverGate(gateEmail.smtp, {
+          from: fromHeader,
+          ...(gateEmail.replyTo && { replyTo: gateEmail.replyTo }),
+          to: email.to_addr,
+          subject: email.subject,
+          text: payload.text,
+          ...(html !== undefined && { html }),
+          ...(attachments && { attachments }),
+        });
+        return;
+      }
+      if (!mailer) throw new Error('Email is not configured on this server');
+      const platformAddr = extractEmailAddress(from);
+      const displayName = email.gate_phone ? (gateEmail?.fromName || siteName) : '';
+      const fromHeader = displayName && platformAddr ? formatFromHeader(displayName, platformAddr) : from;
       await mailer.sendMail({
-        from,
+        from: fromHeader,
+        ...(gateEmail?.replyTo && { replyTo: gateEmail.replyTo }),
         to: email.to_addr,
         subject: email.subject,
         text: payload.text,
@@ -315,7 +361,14 @@ export async function listEmails(store: Store, opts: number | { phone?: string; 
 export function createMailer(cfg: ServerConfig['email']): Mailer | null {
   if (!cfg.host) return null;
   return nodemailer.createTransport({
-    host: cfg.host, port: cfg.port, secure: cfg.security === 'tls', requireTLS: cfg.security === 'starttls', ignoreTLS: cfg.security === 'none',
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.security === 'tls',
+    requireTLS: cfg.security === 'starttls',
+    ignoreTLS: cfg.security === 'none',
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
     ...(cfg.user && { auth: { user: cfg.user, pass: cfg.password } }),
   });
 }

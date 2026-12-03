@@ -532,7 +532,7 @@ const GATE_TABLES = ['gate_access', 'gate_sso_providers', 'api_keys', 'prefs', '
   'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings', 'gate_state', 'gate_working',
   'relay_timers', 'gate_pull_archive', 'webhook_deliveries', 'webhooks',
   'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports', 'gate_logos', 'gate_domains',
-  'managed_gates'];
+  'gate_email_settings', 'managed_gates'];
 
 /**
  * Deletes every row about the gate, in one transaction: the gate itself, everyone's access to it and its API keys, prefs,

@@ -702,13 +702,21 @@ test('deleteGateData removes every row about one gate, all access to it, and not
   await dk.setPrefs(store, '5550111', { relayLabels: { 0: 'Other' } });
   await dk.setNote(store, '5550100', '101', 'note', 'user1');
   await dk.addEvent(store, '5550100', { user: 'user1', action: 'pull', summary: 'Pulled residents' });
+  const emailCtx = { enabled: true, from: 'noreply@example.com' };
+  await dk.upsertGateEmailSettings(store, '5550100', { mode: 'default', fromName: 'Gate A', replyTo: 'a@example.com' }, 'user1', emailCtx);
+  await dk.upsertGateEmailSettings(store, '5550111', { mode: 'default', fromName: 'Gate B', replyTo: 'b@example.com' }, 'user1', emailCtx);
   const removed = await dk.deleteGateData(store, '555-0100');
-  assert.deepStrictEqual([removed.managed_gates, removed.gate_access, removed.prefs, removed.notes, removed.history], [1, 2, 1, 1, 1]);
+  assert.deepStrictEqual(
+    [removed.managed_gates, removed.gate_access, removed.prefs, removed.notes, removed.history, removed.gate_email_settings],
+    [1, 2, 1, 1, 1, 1],
+  );
   assert.deepStrictEqual(await dk.userGates(store, 'user2'), []);
   assert.deepStrictEqual((await dk.userGates(store, 'user1')).map((g) => g.phoneNumber), ['5550111']);
   assert.strictEqual((await dk.findSession(store, tok, 60000)).gate, null);
   assert.deepStrictEqual(await dk.getPrefs(store, '5550100'), {});
   assert.strictEqual((await dk.getPrefs(store, '5550111')).relayLabels['0'], 'Other');
+  assert.strictEqual((await dk.getGateEmailSettings(store, '5550100', emailCtx)).fromName, '');
+  assert.strictEqual((await dk.getGateEmailSettings(store, '5550111', emailCtx)).fromName, 'Gate B');
   await assert.rejects(() => dk.deleteGateData(store, ''), /phone number required/);
 }));
 
@@ -1272,7 +1280,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 43, 'expected 43 total foreign keys in schema');
+  assert.strictEqual(fkCount, 44, 'expected 44 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1304,6 +1312,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => dk.upsertGateLogo(store, '5559999', { mime: 'image/png', bytes: Buffer.from([1, 2, 3]) }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.setGateDomain(store, '5559999', 'fk-missing.example.org', [], { enabled: true, cnameTarget: 'hub.example.com', aTargets: [], requireTxt: true }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.upsertGateEmailSettings(store, '5559999', { mode: 'default', fromName: 'FK Test' }, 'owner', { enabled: false, from: '' }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.createGateSsoProvider(store, '5559999', {
     name: 'Unregistered Gate SSO', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
@@ -1354,6 +1364,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
   await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
   await dk.setGateDomain(store, '5550100', 'fk-cascade.example.org', [], { enabled: true, cnameTarget: 'hub.example.com', aTargets: [], requireTxt: true });
+  await dk.upsertGateEmailSettings(store, '5550100', { mode: 'default', fromName: 'FK Gate', replyTo: 'fk@example.org' }, 'owner', { enabled: false, from: '' });
   const ssoProv = await dk.createGateSsoProvider(store, '5550100', {
     name: 'Gate SSO FK', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
   });
@@ -1384,7 +1395,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   // Deleting the gate from managed_gates cascades to all child tables (including gate_sso_providers) and nulls sessions.gate and emails.gate_phone.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
   for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
-    'gate_domains', 'gate_sso_providers', 'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
+    'gate_domains', 'gate_email_settings', 'gate_sso_providers', 'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
     'prefs', 'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings',
     'gate_state', 'gate_working', 'gate_pull_archive']) {
     const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);

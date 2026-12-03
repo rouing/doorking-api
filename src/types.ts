@@ -592,3 +592,41 @@ export interface WebhookDelivery {
   createdAt: string;
   sentAt: string | null;
 }
+
+/** Outbound email delivery mode configured for a gate. */
+export type GateEmailMode = 'default' | 'smtp';
+
+/** SMTP transport encryption mode for per-gate BYO SMTP. */
+export type GateSmtpSecurity = 'smtps' | 'starttls' | 'auto';
+
+/** Public SMTP configuration returned to gate admins (never includes the raw password). */
+export interface GateSmtpPublicInfo {
+  host: string;
+  port: number;
+  security: GateSmtpSecurity;
+  username: string;
+  hasPassword: boolean;
+  fromAddress: string;
+}
+
+/** Per-gate outbound email configuration returned by GET/PUT `/api/gates/:phone/email`. */
+export interface GateEmailSettingsInfo {
+  mode: GateEmailMode;
+  fromName: string;
+  replyTo: string;
+  smtp: GateSmtpPublicInfo | null;
+  testedAt: string | null;
+  updatedBy: string;
+  updatedAt: string | null;
+  platformEmailEnabled: boolean;
+  platformFromAddress: string;
+}
+
+/** Result of POST `/api/gates/:phone/email/test`. */
+export interface GateEmailTestResult {
+  ok: boolean;
+  mode: GateEmailMode;
+  sentTo?: string;
+  testedAt?: string;
+  error?: string;
+}

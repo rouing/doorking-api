@@ -43,6 +43,7 @@ export interface Services {
   config: dk.ServerConfig; store: dk.Store; cameras: ReturnType<typeof dk.createCameraRunner>; mailer: dk.Mailer | null;
   ssoFlowsOptions?: dk.SsoFlowsOptions;
   domainResolver?: dk.DomainDnsResolver;
+  gateEmailOptions?: dk.GateEmailOptions;
 }
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
@@ -315,7 +316,8 @@ export function createContext(deps: Services) {
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
   const ssoFlowsOptions = deps.ssoFlowsOptions;
   const domainResolver = deps.domainResolver;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, domainResolver, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  const gateEmailOptions = deps.gateEmailOptions;
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

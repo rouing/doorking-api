@@ -379,6 +379,17 @@ Gate admins can configure up to 10 OpenID Connect (OIDC) providers (Microsoft En
 - **Apply to all staff** sets every non-resident user on this gate to **Optional** or **Required** SSO. Requiring SSO demands a passing **Test discovery** and at least one gate admin already linked to that provider so admins cannot lock themselves out. Disabling or deleting a provider is also refused if it would leave any linked staff member with no remaining way to sign in.
 - **Multi-gate isolation**: a per-gate SSO provider only grants, maps roles for, or enforces password rules on this gate—never on other gates managed by the same server.
 
+### Outbound email & gate alerts
+Under **Email & Gate Alerts**, gate admins can control how outgoing gate-scoped emails (invitations, post-signup welcome messages, gate access notifications, admin-triggered password resets, Resident Portal notifications, and gate alerts) are sent for this gate:
+- **Platform Default**: sends through the server's global mail server (`config.json`), with an optional custom **From display name** (up to 100 characters, defaulting to the gate's site name) and **Reply-To address** (for example, your property manager or HOA board inbox).
+- **Custom SMTP (BYO SMTP)**: sends this gate's emails through your organization's own SMTP server (Google Workspace, Microsoft 365, Fastmail, Postmark, or your domain mail host):
+  - **Host & Port**: must be a public hostname or IP on port **25**, **465**, **587**, or **2525** (private/loopback/internal addresses and DNS rebinding are blocked automatically).
+  - **Security**: **STARTTLS** (port 587/2525), **SMTPS / Implicit TLS** (port 465), or **Auto**.
+  - **Credentials & From address**: the SMTP password is encrypted at rest with `doorking.key` (AES-256-GCM) and is never shown again. Leaving the password blank when saving keeps the stored password **only** if the SMTP host, port, security mode, and username are all unchanged; changing any of those requires re-entering the password so stored credentials can never be redirected to another host.
+  - **Send Test Email**: sends a test message to your own verified account email address and records when the configuration last passed.
+  - **Reset to Default**: removes the gate's custom email settings and returns to the platform default sender.
+- Account-wide platform emails—confirming a user's email address, self-service **Forgot your password?** links, and account security alerts (password, passkey, biometric key, or SSO changes)—always use the server's global mail settings in `config.json`.
+
 ### API keys
 For connecting other systems or scripts (for example home automation) to this gate without a username and password.
 - **Create API key:** give it a name (such as "Home Assistant"), a role (**Read only**: look and pull; **Admin**:

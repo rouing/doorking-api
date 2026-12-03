@@ -44,7 +44,7 @@ app's data and can run while the server runs.
 
 ## Encryption
 
-Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO `client_secret` values (`gate_sso_providers.client_secret`), outbound webhook secrets, queued email bodies, and the gate files are encrypted with **AES-256-GCM** using the key.
+Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO `client_secret` values (`gate_sso_providers.client_secret`), per-gate BYO SMTP passwords (`gate_email_settings.smtp_password`), outbound webhook secrets, queued email bodies, and the gate files are encrypted with **AES-256-GCM** using the key.
 An encrypted value is stored as text: `v1:<iv>:<tag>:<ciphertext>` (base64 parts, a new random 12-byte IV each
 time). Everything else in the database is plain text.
 
@@ -149,6 +149,26 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `last_checked_at` | TIMESTAMPTZ, null | when `POST /api/gates/:phone/domain/verify` last checked DNS |
 | `last_error` | TEXT, null | latest DNS verification failure message (`NULL` when verified) |
 | `created_at`, `updated_at` | TIMESTAMPTZ | when the domain claim was created and last updated (`sweepExpiredPendingDomains` prunes `pending` claims older than 7 days) |
+
+### `gate_email_settings`: per-gate outbound email settings (`src/gate-email.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
+| `mode` | TEXT, default `'default'` | `'default'` (uses the server's platform mailer from `config.json` with optional per-gate `from_name` and `reply_to`) or `'smtp'` (uses this gate's own BYO SMTP server); `CHECK (mode IN ('default', 'smtp'))` |
+| `from_name` | TEXT, default `''` | optional sender display name (up to 100 characters; falls back to the gate's `siteName` when blank) |
+| `reply_to` | TEXT, default `''` | optional `Reply-To` email address included on outgoing gate-scoped emails |
+| `smtp_host` | TEXT, default `''` | validated FQDN or public unicast IP for `mode = 'smtp'` (validated and DNS-resolved with IPv4-preferred IP pinning via `resolveSafeSmtpHost` to block SSRF, single-label internal hosts, and DNS rebinding) |
+| `smtp_port` | INTEGER, default `587` | allowed outbound SMTP port (`25`, `465`, `587`, or `2525`) |
+| `smtp_security` | TEXT, default `'starttls'` | `'smtps'` (implicit TLS, port 465), `'starttls'` (require STARTTLS, port 587/2525), or `'auto'` (opportunistic TLS); `CHECK (smtp_security IN ('smtps', 'starttls', 'auto'))` |
+| `smtp_user` | TEXT, default `''` | optional SMTP authentication username (up to 254 characters) |
+| `smtp_password` | TEXT, default `''` | SMTP authentication password, **encrypted** with `doorking.key` (AES-256-GCM; never returned in API responses, only `hasPassword: boolean`; preserved on update only when `smtp_host`, `smtp_port`, `smtp_security`, and `smtp_user` are all unchanged) |
+| `from_address` | TEXT, default `''` | bare sender email address required when `mode = 'smtp'` |
+| `tested_at` | TIMESTAMPTZ, null | when `POST /api/gates/:phone/email/test` last delivered a test email; cleared if any SMTP transport or `from_address` setting changes |
+| `updated_by` | TEXT, default `''` | username of the gate admin who last saved the settings |
+| `updated_at` | TIMESTAMPTZ, default `now()` | when the row was last updated |
+
+Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-signup welcome emails, gate access notifications, admin-initiated password resets, resident portal notifications, and gate alerts) use the gate's `gate_email_settings` row when present—allowing a gate with `mode = 'smtp'` to send email even when platform email in `config.json` is disabled. Account-wide platform emails (`gate_phone IS NULL`: self-service password reset, email address verification, and account security alerts) always use the server's platform mailer in `config.json`.
 
 ### `sessions`: sign-in sessions (`src/users.ts`)
 
@@ -483,28 +503,28 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 `src/gate-list.ts`: in one transaction it deletes any `user_identities` linked to the gate's `gate_sso_providers`, then deletes the gate's rows from `gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`,
 `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`,
 `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`, `webhook_deliveries`, `webhooks`,
-`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `managed_gates`
+`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, `gate_email_settings`, and `managed_gates`
 (deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
 `NULL` for any open sessions on that gate. Because 100% of gate-owned tables carry `REFERENCES managed_gates(phone) ON DELETE CASCADE`
 (and `webhook_deliveries` cascades from `webhooks`), deleting the `managed_gates` row alone also cascades across every
 gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
 `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`,
 `gate_pull_archive`, `webhooks`, `webhook_deliveries`, `resident_portal`, `portal_events`, `resident_code_rerolls`,
-`resident_requests`, `suspicious_reports`, `gate_logos`, and `gate_domains`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
+`resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (40 tables in `sql/schema.sql`—39 application tables plus `meta`—indexes, and 43 enforced foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (41 tables in `sql/schema.sql`—40 application tables plus `meta`—indexes, and 44 enforced foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All tables and 43 foreign keys are declared in `sql/schema.sql`:
-- **27 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
+All tables and 44 foreign keys are declared in `sql/schema.sql`:
+- **28 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
   `gate_state`, `gate_working`, `gate_sso_providers`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
-  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, and `gate_domains`.
+  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`.
 - **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
 - **1 gate-SSO `ON DELETE SET NULL` foreign key** referencing `gate_sso_providers(id)`: `gate_access(sso_provider_id)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
@@ -519,7 +539,7 @@ Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOW
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables and 43 foreign keys made match `sql/schema.sql`.
+A test checks that the tables and 44 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

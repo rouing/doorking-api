@@ -31,9 +31,10 @@ const LogoSettingsBodySchema = z.object({
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { asGate, client, config, domainResolver, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
+  const { asGate, client, config, domainResolver, gateEmailOptions, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
-  const { accessEmail, appUrlForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
+  const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
+  const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
   const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
@@ -239,7 +240,7 @@ export function gatesRoutes(modules: Modules): Route[] {
        * With an email (and email set up) and no password: an invitation link; otherwise a temporary password (and a
        * confirmation link to the email, if one is given).
        */
-      const invite = Boolean(mailer && body.email && !body.password);
+      const invite = Boolean((await canSendForGate(gate.phoneNumber)) && body.email && !body.password);
       const hasExplicitSso = body.ssoMode !== undefined || body.ssoProviderId !== undefined;
       const user = await dk.transaction(store, async (tx) => {
         const created = await dk.createUser(tx, { username: body.username, password: body.password, email: body.email, createdBy: session.user, invite });
@@ -273,7 +274,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     // Sends a user's invitation again (new link; the old one stops working).
     webOnly(route('POST', `${G}/users/:username/invite`, 'gate-admin', async ({ session, gate, params }) => {
-      if (!mailer) return [503, { error: NO_EMAIL }];
+      if (!(await canSendForGate(gate.phoneNumber))) return [503, { error: NO_EMAIL }];
       const user = await dk.getUser(store, params.username);
       if (!user || !await dk.accessOf(store, gate.phoneNumber, user.username)) return [404, { error: `"${dk.userKey(params.username)}" has no access to this gate` }];
       if (!user.invited) return [409, { error: `${user.username} has already accepted their invitation` }];
@@ -389,7 +390,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       gateEvents.closeForUser(target);
       let resetEmailSent = false;
       let warning = '';
-      if (!tempPassword && mailer && targetUser.email && !targetUser.invited) {
+      if (!tempPassword && targetUser.email && !targetUser.invited && (await canSendForGate(gate.phoneNumber))) {
         try {
           const resetToken = await dk.createToken(store, 'reset', target);
           await mailOrFail(targetUser.email, dk.messages.reset(appUrlForGate(gate.phoneNumber), target, resetToken), 'reset', { gatePhone: gate.phoneNumber });
@@ -489,7 +490,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const qLimit = (req.query as Record<string, string | undefined>).limit;
       const parsed = qLimit !== undefined && qLimit !== '' ? Number(qLimit) : NaN;
       const limit = Number.isFinite(parsed) ? Math.min(100, Math.max(1, Math.trunc(parsed))) : 50;
-      return [200, { emailEnabled: Boolean(mailer), emails: await dk.listEmails(store, { phone: gate.phoneNumber, limit }) }];
+      return [200, { emailEnabled: await canSendForGate(gate.phoneNumber), emails: await dk.listEmails(store, { phone: gate.phoneNumber, limit }) }];
     })),
 
     // Per-gate custom logo branding (gate-admin, step-up required for mutations) + public immutable token delivery.
@@ -752,6 +753,80 @@ export function gatesRoutes(modules: Modules): Route[] {
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
       return [200, { ok: true, updatedCount, users: await dk.gateUsers(store, gate.phoneNumber) }];
+    })),
+
+    // Per-gate outbound email settings (platform default + Reply-To, or per-gate BYO SMTP).
+    webOnly(route('GET', `${G}/email`, 'gate-admin', async ({ gate }) => [
+      200,
+      await dk.getGateEmailSettings(store, gate.phoneNumber, platformEmailCtx),
+    ])),
+
+    webOnly(route('PUT', `${G}/email`, 'gate-admin', async ({ session, gate, body }) => {
+      const saved = await dk.upsertGateEmailSettings(
+        store,
+        gate.phoneNumber,
+        body,
+        session.user,
+        platformEmailCtx,
+        gateEmailOptions,
+      );
+      const summary = saved.mode === 'smtp'
+        ? `Configured custom SMTP email (${saved.smtp?.host}:${saved.smtp?.port})`
+        : 'Updated gate email settings (platform default)';
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'email.update',
+        summary,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: email settings updated (mode=${saved.mode}) by ${session.user}`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Gate email settings updated',
+        `${session.user} ${saved.mode === 'smtp' ? `configured custom SMTP (${saved.smtp?.host}:${saved.smtp?.port})` : 'updated outbound email settings (platform default)'}.`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, saved];
+    })),
+
+    webOnly(route('DELETE', `${G}/email`, 'gate-admin', async ({ session, gate }) => {
+      const { deleted, email } = await dk.deleteGateEmailSettings(store, gate.phoneNumber, platformEmailCtx);
+      if (deleted) {
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: session.user,
+          action: 'email.delete',
+          summary: 'Reset gate email settings to platform default',
+        });
+        logger('gates').info`Gate ${gate.phoneNumber}: email settings reset to default by ${session.user}`;
+        await gateAlert(
+          gate.phoneNumber,
+          'Gate email settings reset',
+          `${session.user} reset outbound email settings to the platform default.`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
+      }
+      return [200, { ok: true, email }];
+    })),
+
+    webOnly(route('POST', `${G}/email/test`, 'gate-admin', async ({ session, gate }) => {
+      if (await overLimit(`email-test:${gate.phoneNumber}`, 5) || await overLimit(`email-test-user:${session.user}`, 5)) {
+        return [429, { error: 'Too many test emails sent. Wait a few minutes and try again.' }];
+      }
+      const user = await dk.getUser(store, session.user);
+      if (!user?.email) {
+        return [400, { error: 'Add and verify an email address on your account before sending a test email.' }];
+      }
+      const result = await dk.sendGateTestEmail(store, gate.phoneNumber, user.email, {
+        mailer,
+        platformFrom: config.email.from,
+        siteName: await siteNameOf(gate.phoneNumber),
+        ...gateEmailOptions,
+      });
+      if (result.ok) {
+        logger('gates').info`Gate ${gate.phoneNumber}: test email (${result.mode}) sent to ${user.email} by ${session.user}`;
+      } else {
+        logger('gates').warn`Gate ${gate.phoneNumber}: test email (${result.mode}) failed for ${session.user}: ${result.error}`;
+      }
+      return [200, result];
     })),
 
     route('GET', '/api/branding/:token', 'public', async ({ params, reply }) => {

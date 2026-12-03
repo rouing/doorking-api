@@ -22,6 +22,7 @@ export * from './src/shared.ts';
 export * from './src/sso.ts';
 export * from './src/gate-sso.ts';
 export * from './src/email.ts';
+export * from './src/gate-email.ts';
 export * from './src/audit.ts';
 export * from './src/schedules.ts';
 export * from './src/relay-timers.ts';

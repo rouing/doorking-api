@@ -1471,6 +1471,204 @@
         }
       }
     },
+    "/api/gates/{phone}/email": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Get per-gate outbound email settings",
+        "description": "Returns the gate's outbound email configuration (platform default with custom display name / Reply-To, or per-gate BYO SMTP). Stored SMTP passwords are never returned.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-gate outbound email configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateEmailSettingsInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Save per-gate outbound email settings",
+        "description": "Updates a gate's outbound email mode (`default` or `smtp`), From display name, Reply-To address, and optional BYO SMTP server settings. Validates SSRF/DNS safety and port allowlist (25, 465, 587, 2525) and requires re-entering the SMTP password when changing host or username.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateEmailSettingsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated per-gate outbound email configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateEmailSettingsInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Reset per-gate outbound email settings to platform default",
+        "description": "Deletes custom outbound email and BYO SMTP configuration for this gate and reverts to platform default settings.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-gate email settings reset to platform default.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateEmailDeleteReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/email/test": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Send a test email using the gate's saved outbound email configuration",
+        "description": "Sends a test email to the authenticated gate admin's own verified email address using the currently saved outbound email configuration (BYO SMTP or platform default). Rate-limited to 5 attempts per 15 minutes per gate and per user.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Test email result (includes sanitized error message if delivery failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateEmailTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/emails": {
       "get": {
         "tags": [
@@ -9809,6 +10007,233 @@
             "items": {
               "$ref": "#/components/schemas/GateUser"
             }
+          }
+        }
+      },
+      "GateSmtpPublicInfo": {
+        "type": "object",
+        "required": [
+          "host",
+          "port",
+          "security",
+          "username",
+          "hasPassword",
+          "fromAddress"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "enum": [
+              25,
+              465,
+              587,
+              2525
+            ]
+          },
+          "security": {
+            "type": "string",
+            "enum": [
+              "smtps",
+              "starttls",
+              "auto"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "fromAddress": {
+            "type": "string"
+          }
+        }
+      },
+      "GateEmailSettingsInfo": {
+        "type": "object",
+        "required": [
+          "mode",
+          "fromName",
+          "replyTo",
+          "smtp",
+          "testedAt",
+          "updatedBy",
+          "updatedAt",
+          "platformEmailEnabled",
+          "platformFromAddress"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "default",
+              "smtp"
+            ]
+          },
+          "fromName": {
+            "type": "string"
+          },
+          "replyTo": {
+            "type": "string"
+          },
+          "smtp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateSmtpPublicInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "testedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedBy": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "platformEmailEnabled": {
+            "type": "boolean"
+          },
+          "platformFromAddress": {
+            "type": "string"
+          }
+        }
+      },
+      "GateEmailSettingsInput": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "default",
+              "smtp"
+            ]
+          },
+          "fromName": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "replyTo": {
+            "type": "string"
+          },
+          "smtp": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "host",
+                  "port",
+                  "security",
+                  "fromAddress"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "enum": [
+                      25,
+                      465,
+                      587,
+                      2525
+                    ]
+                  },
+                  "security": {
+                    "type": "string",
+                    "enum": [
+                      "smtps",
+                      "starttls",
+                      "auto"
+                    ]
+                  },
+                  "username": {
+                    "type": "string",
+                    "maxLength": 254
+                  },
+                  "password": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "fromAddress": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "GateEmailDeleteReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "email"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "email": {
+            "$ref": "#/components/schemas/GateEmailSettingsInfo"
+          }
+        }
+      },
+      "GateEmailTestResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "mode"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "default",
+              "smtp"
+            ]
+          },
+          "sentTo": {
+            "type": "string"
+          },
+          "testedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": "string"
           }
         }
       },
