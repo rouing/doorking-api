@@ -133,6 +133,7 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
       const removed = await dk.deleteGateData(store, gate.phoneNumber);
       await modules.auth.reloadSso();
+      await modules.auth.reloadDomains();
       for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);
       forgetSnapRun(gate.phoneNumber);
       forgetJob(gate.phoneNumber);

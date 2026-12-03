@@ -641,10 +641,7 @@ export class SsoFlows {
   }
 
   getConfig(provider: SsoProvider, now = Date.now()): Promise<oidc.Configuration> {
-    const isGateScoped = Boolean(provider.scopePhone);
-    const allowLocal = isGateScoped
-      ? Boolean(this.opts.allowPrivateDiscoveryForTest)
-      : (Boolean(this.opts.allowPrivateDiscoveryForTest) || /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(provider.issuer));
+    const allowLocal = Boolean(this.opts.allowPrivateDiscoveryForTest);
     validateOidcIssuerUrl(provider.issuer, { allowLocal });
     const key = `${provider.id}|${provider.issuer}|${provider.clientId}|${provider.clientSecret}`;
     const cached = this.configs.get(key, now);
@@ -705,7 +702,7 @@ const isEntra = (provider: SsoProvider): boolean => new URL(provider.issuer).hos
 /** Whether native Google Credential Manager / ID token sign-in is allowed for `provider`. */
 export function isNativeGoogleAllowed(provider: SsoProvider): boolean {
   if (!isGoogleProvider(provider)) return false;
-  return provider.scopePhone ? provider.nativeGoogle === true : provider.nativeGoogle !== false;
+  return provider.nativeGoogle === true;
 }
 
 /** Public login-button metadata emitted by `/api/session`, `/api/auth/lookup`, and `/api/sso/discover`. */
@@ -1042,9 +1039,8 @@ export async function verifyGoogleIdToken(
  * @param [requireVerified] - Require explicit `emailVerified === true` (default: `Boolean(provider.scopePhone)`).
  * @returns `string` result.
  */
-function trustedEmail(provider: SsoProvider, id: SsoClaims, requireVerified = Boolean(provider.scopePhone)): string {
-  if (!id.email) return '';
-  if (requireVerified ? id.emailVerified !== true : id.emailVerified === false) return '';
+function trustedEmail(provider: SsoProvider, id: SsoClaims): string {
+  if (!id.email || id.emailVerified !== true) return '';
   if (!provider.allowedDomains.length) return id.email;
   if (!provider.allowedDomains.includes(id.email.split('@')[1])) return '';
   if (isGoogle(provider) && !provider.allowedDomains.includes(id.hd)) return '';
@@ -1059,11 +1055,11 @@ function trustedEmail(provider: SsoProvider, id: SsoClaims, requireVerified = Bo
  * @param [requireVerified] - Whether explicit `emailVerified === true` was required.
  * @returns `string` result.
  */
-function untrustedReason(provider: SsoProvider, id: SsoClaims, requireVerified = Boolean(provider.scopePhone)): string {
+function untrustedReason(provider: SsoProvider, id: SsoClaims): string {
   const ask = `Ask a gate admin to invite you, then accept the invitation with ${provider.name}; or sign in another way and link it in User Settings.`;
   if (!id.email) return `${provider.name} didn't give an email address, and this ${provider.name} account isn't linked to an account here. ${ask}`;
   if (id.emailVerified === false) return `${provider.name} says ${id.email} isn't verified, so it can't be matched to an account here. ${ask}`;
-  if (requireVerified && id.emailVerified !== true) {
+  if (id.emailVerified !== true) {
     return `${provider.name} didn't verify ${id.email} (email_verified is required), so it can't be matched to an account here. ${ask}`;
   }
   if (provider.allowedDomains.length && !provider.allowedDomains.includes(id.email.split('@')[1])) {
@@ -1115,14 +1111,12 @@ async function completeLink(store: Store, provider: SsoProvider, result: SsoResu
   const name = userKey(result.username);
   if (!name || !await getUser(store, name)) throw httpError('Sign in again, then link the account from User Settings', 401);
   await assertStaffSsoAllowed(store, name, 'Single sign-on is not available for Resident Portal accounts. Use your password or a passkey instead.');
-  if (provider.scopePhone) {
-    const scopePhone = phoneDigits(provider.scopePhone);
-    const access = await one<{ role: GateRole }>(store,
-      "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-      [scopePhone, name]);
-    if (!access) {
-      throw httpError('You must be a staff member or admin of this gate to link its SSO provider.', 403);
-    }
+  const scopePhone = phoneDigits(provider.scopePhone);
+  const access = await one<{ role: GateRole }>(store,
+    "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
+    [scopePhone, name]);
+  if (!access) {
+    throw httpError('You must be a staff member or admin of this gate to link its SSO provider.', 403);
   }
   checkTrusted(provider, result.identity);
   await link(store, provider, name, result.identity);
@@ -1139,23 +1133,18 @@ async function completeInvite(store: Store, provider: SsoProvider, result: SsoRe
   if (parsed.kind === 'resident') {
     throw httpError('Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.', 403);
   }
-  if (provider.scopePhone) {
-    const scopePhone = phoneDigits(provider.scopePhone);
-    if (!parsed.phone || phoneDigits(parsed.phone) !== scopePhone) {
-      throw httpError('This invitation is for a different gate and cannot be accepted with this sign-in provider.', 403);
-    }
+  const scopePhone = phoneDigits(provider.scopePhone);
+  if (!parsed.phone || phoneDigits(parsed.phone) !== scopePhone) {
+    throw httpError('This invitation is for a different gate and cannot be accepted with this sign-in provider.', 403);
   }
   const user = await getUser(store, token.username);
   if (!user || !user.invited) throw httpError('This invitation was already used. Sign in instead.', 409);
   await assertStaffSsoAllowed(store, user.username, 'Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.');
-  if (provider.scopePhone) {
-    const scopePhone = phoneDigits(provider.scopePhone);
-    const staffRow = await one<{ role: GateRole }>(store,
-      "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-      [scopePhone, user.username]);
-    if (!staffRow) {
-      throw httpError('This invitation does not grant staff access to this gate.', 403);
-    }
+  const staffRow = await one<{ role: GateRole }>(store,
+    "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
+    [scopePhone, user.username]);
+  if (!staffRow) {
+    throw httpError('This invitation does not grant staff access to this gate.', 403);
   }
   checkTrusted(provider, id);
   if (await linkedUser(store, provider.id, id.subject)) throw httpError(`This ${provider.name} account is already linked to another user`, 409);
@@ -1196,33 +1185,15 @@ const isStaffRole = (value: unknown): value is 'admin' | 'editor' | 'readonly' =
 export async function syncSsoGateRoles(store: Store, provider: SsoProvider, username: string, groups: string[]): Promise<void> {
   if (!provider.roleMap || !groups.length) return;
   const desired = new Map<string, 'admin' | 'editor' | 'readonly'>();
-  if (provider.scopePhone) {
-    const scopePhone = phoneDigits(provider.scopePhone);
-    const verifiedGate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true', [scopePhone]);
-    if (!verifiedGate) return;
-    for (const group of groups) {
-      if (group === '*') continue;
-      const mapped = provider.roleMap.map[group];
-      // Gate-scoped providers only accept flat staff roles; ignore nested objects, wildcards, or 'resident'.
-      if (!isStaffRole(mapped)) continue;
-      const prev = desired.get(scopePhone);
-      if (!prev || ROLE_RANK[mapped] > ROLE_RANK[prev]) desired.set(scopePhone, mapped);
-    }
-  } else {
-    const allGates = (await all<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE verified = true')).map((row) => row.phone);
-    const gateSet = new Set(allGates);
-    for (const group of groups) {
-      const rules = provider.roleMap.map[group];
-      if (!rules || typeof rules !== 'object') continue;
-      for (const [target, role] of Object.entries(rules)) {
-        if (!isStaffRole(role)) continue;
-        const phones = target === '*' ? allGates : [phoneDigits(target)].filter((p) => gateSet.has(p));
-        for (const phone of phones) {
-          const prev = desired.get(phone);
-          if (!prev || ROLE_RANK[role] > ROLE_RANK[prev]) desired.set(phone, role);
-        }
-      }
-    }
+  const scopePhone = phoneDigits(provider.scopePhone);
+  const verifiedGate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true', [scopePhone]);
+  if (!verifiedGate) return;
+  for (const group of groups) {
+    if (group === '*') continue;
+    const mapped = provider.roleMap.map[group];
+    if (!isStaffRole(mapped)) continue;
+    const prev = desired.get(scopePhone);
+    if (!prev || ROLE_RANK[mapped] > ROLE_RANK[prev]) desired.set(scopePhone, mapped);
   }
   if (!desired.size) return;
   const name = userKey(username);
@@ -1360,49 +1331,7 @@ export async function completeSso(store: Store, provider: SsoProvider, result: S
   };
   if (result.mode === 'link') return completeLink(store, provider, result);
   if (result.mode === 'invite') return completeInvite(store, provider, result, touch);
-  if (provider.scopePhone) return completeGateScopedSso(store, provider, id, touch);
-
-  // Global config.json provider flow (unchanged).
-  const linked = await linkedUser(store, provider.id, id.subject);
-  if (linked) {
-    await assertStaffSsoAllowed(store, linked, 'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.');
-    await touch(linked);
-    return { username: linked, outcome: 'signed-in' };
-  }
-  const email = trustedEmail(provider, id);
-  if (!email || !provider.allowedDomains.length) {
-    throw httpError(!email ? untrustedReason(provider, id) : `There is no account linked to this ${provider.name} account. Ask a gate admin to invite you, then accept the invitation with ${provider.name}; or sign in another way and link it in User Settings.`, 403);
-  }
-  const invited = await one<{ username: string }>(store, "SELECT username FROM users WHERE pending_email = $1 AND password_hash = '!'", [email]);
-  if (invited) {
-    await assertStaffSsoAllowed(store, invited.username, 'Single sign-on is not available for Resident Portal invitations. Use the invitation link to set your password.');
-    const inviteTokenRow = await one<{ data: string }>(store, "SELECT data FROM email_tokens WHERE username = $1 AND kind = 'invite' LIMIT 1", [invited.username]);
-    const parsed = inviteTokenRow ? parseInviteData(inviteTokenRow.data) : null;
-    await transaction(store, async (tx) => {
-      await acceptInviteWithSso(tx, invited.username, parsed?.email || '');
-      await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'invite'", [invited.username]);
-      await link(tx, provider, invited.username, id);
-    });
-    await touch(invited.username);
-    return { username: invited.username, outcome: 'invite-accepted', ...(parsed?.phone && { invitePhone: parsed.phone }) };
-  }
-  const owner = await one<{ username: string }>(store, 'SELECT username FROM users WHERE email = $1', [email]);
-  if (owner) {
-    await assertStaffSsoAllowed(store, owner.username, 'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.');
-    await link(store, provider, owner.username, id);
-    await touch(owner.username);
-    return { username: owner.username, outcome: 'linked' };
-  }
-  if (provider.autoCreate) {
-    const user = await transaction(store, async (tx) => {
-      const created = await createSsoUser(tx, { email, createdBy: `sso:${provider.id}` });
-      await link(tx, provider, created.username, id);
-      return created;
-    });
-    await touch(user.username);
-    return { username: user.username, outcome: 'created' };
-  }
-  throw httpError(`There is no account for ${email} here. Ask a gate admin to invite you.`, 403);
+  return completeGateScopedSso(store, provider, id, touch);
 }
 
 /**
@@ -1471,12 +1400,6 @@ export async function passwordBlockers(store: Store, username: string, providers
   // Resident-only accounts are never blocked from password sign-in by SSO.
   if (!staffGates.length && await isResidentOnlyUser(store, name)) return [];
 
-  // Global config.json providers with passwords: false linked to user.
-  const globalBlockers = providers
-    .filter((provider) => !provider.scopePhone && !provider.passwords && linkedIds.has(provider.id))
-    .map((provider) => provider.name);
-  if (globalBlockers.length) return globalBlockers;
-
   // Per-gate SSO: block passwords ONLY when every staff gate requires SSO.
   if (!staffGates.length) return [];
   const byId = new Map(providers.map((p) => [p.id, p]));
@@ -1485,12 +1408,12 @@ export async function passwordBlockers(store: Store, username: string, providers
     const reqForGate: SsoProvider[] = [];
     if (gate.sso_mode === 'required' && gate.sso_provider_id) {
       const assigned = byId.get(gate.sso_provider_id);
-      if (assigned && assigned.scopePhone && phoneDigits(assigned.scopePhone) === gate.phone) {
+      if (assigned && phoneDigits(assigned.scopePhone) === gate.phone) {
         reqForGate.push(assigned);
       }
     }
     for (const p of providers) {
-      if (p.scopePhone && phoneDigits(p.scopePhone) === gate.phone && !p.passwords && linkedIds.has(p.id)) {
+      if (phoneDigits(p.scopePhone) === gate.phone && !p.passwords && linkedIds.has(p.id)) {
         reqForGate.push(p);
       }
     }
@@ -1518,10 +1441,8 @@ export async function unlinkIdentity(store: Store, username: string, { provider,
   if (!rest.some((row) => row.provider === provider && row.subject === subject)) throw httpError('That sign-in is not linked to your account', 404);
   const others = rest.filter((row) => !(row.provider === provider && row.subject === subject));
   const user = (await getUser(store, name))!;
-  const globalPasswordsOff = new Set(providers.filter((configured) => !configured.scopePhone && !configured.passwords).map((configured) => configured.id));
-  let canPassword = user.hasPassword && !others.some((other) => globalPasswordsOff.has(other.provider));
+  let canPassword = user.hasPassword;
   if (canPassword) {
-    // Also check whether per-gate SSO would still block passwords even after removing this identity.
     const staffGates = await all<{ phone: string; sso_provider_id: string | null; sso_mode: string }>(store,
       `SELECT ga.phone, ga.sso_provider_id, ga.sso_mode
        FROM gate_access ga
@@ -1534,9 +1455,9 @@ export async function unlinkIdentity(store: Store, username: string, { provider,
       const allRequireSso = staffGates.every((gate) => {
         if (gate.sso_mode === 'required' && gate.sso_provider_id) {
           const assigned = byId.get(gate.sso_provider_id);
-          if (assigned && assigned.scopePhone && phoneDigits(assigned.scopePhone) === gate.phone) return true;
+          if (assigned && phoneDigits(assigned.scopePhone) === gate.phone) return true;
         }
-        return providers.some((p) => p.scopePhone && phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIds.has(p.id));
+        return providers.some((p) => phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIds.has(p.id));
       });
       if (allRequireSso) canPassword = false;
     }

@@ -730,6 +730,7 @@ export interface McpGrant {
   scopes: string[];
   relays: Record<string, number[]>;
   allowActivity: boolean;
+  origin?: string;
 }
 interface McpClientSessionInfo {
   id: string;
@@ -737,6 +738,7 @@ interface McpClientSessionInfo {
   scopes: string[];
   relays: Record<string, number[]>;
   allowActivity: boolean;
+  origin?: string;
   createdAt: string;
   lastSeen: string;
 }
@@ -744,7 +746,25 @@ interface SessionInfo { tokenHash: string; username: string; gate: string | null
 
 const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
 
-function parseMcpGrant(raw: unknown): McpGrant | null {
+/**
+ * Validates and normalizes an optional MCP OAuth origin (`https://...` or `http://localhost...` / `http://127.0.0.1...`,
+ * max 255 chars) using `new URL(v).origin`. Returns `undefined` when missing or invalid.
+ */
+export function normalizeMcpOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 255) return undefined;
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { return undefined; }
+  if (parsed.username || parsed.password || parsed.origin === 'null') return undefined;
+  const isHttps = parsed.protocol === 'https:';
+  const isLocalHttp = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (!isHttps && !isLocalHttp) return undefined;
+  const origin = parsed.origin.toLowerCase();
+  return origin.length <= 255 ? origin : undefined;
+}
+
+export function sanitizeMcpGrant(raw: unknown): McpGrant | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const clientName = String(obj.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
@@ -753,7 +773,14 @@ function parseMcpGrant(raw: unknown): McpGrant | null {
     : ['doorking:read'];
   const relays = normalizeGateRelayMap(obj.relays);
   const allowActivity = obj.allowActivity === true;
-  return { clientName, scopes: scopes.length ? scopes : ['doorking:read'], relays, allowActivity };
+  const origin = normalizeMcpOrigin(obj.origin);
+  return {
+    clientName,
+    scopes: scopes.length ? scopes : ['doorking:read'],
+    relays,
+    allowActivity,
+    ...(origin ? { origin } : {}),
+  };
 }
 
 const tokenHash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
@@ -770,14 +797,15 @@ const tokenHash = (token: string) => crypto.createHash('sha256').update(token).d
 export async function createSession(
   store: Store,
   username: string,
-  { strong = false, client = 'web', mcpGrant = null }: { strong?: boolean; client?: SessionClient; mcpGrant?: McpGrant | null } = {},
+  { strong = false, client = 'web', mcpGrant = null, gate = null }: { strong?: boolean; client?: SessionClient; mcpGrant?: McpGrant | null; gate?: string | null } = {},
 ): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date().toISOString();
+  const sanitizedGrant = mcpGrant ? sanitizeMcpGrant(mcpGrant) : null;
   await run(
     store,
-    'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb)',
-    [tokenHash(token), userKey(username), now, strong ? now : null, client, mcpGrant ? JSON.stringify(mcpGrant) : null],
+    'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb, $7)',
+    [tokenHash(token), userKey(username), now, strong ? now : null, client, sanitizedGrant ? JSON.stringify(sanitizedGrant) : null, gate ? phoneDigits(gate) : null],
   );
   return token;
 }
@@ -911,7 +939,7 @@ export async function findSession(
     strongAt: row.strong_at ? new Date(row.strong_at).getTime() : null,
     createdAt: new Date(row.created_at).getTime(),
     client,
-    mcpGrant: parseMcpGrant(row.mcp_grant),
+    mcpGrant: sanitizeMcpGrant(row.mcp_grant),
   };
 }
 
@@ -924,7 +952,7 @@ export async function listMcpSessions(store: Store, username: string): Promise<M
   );
   const out: McpClientSessionInfo[] = [];
   for (const row of rows) {
-    const grant = parseMcpGrant(row.mcp_grant);
+    const grant = sanitizeMcpGrant(row.mcp_grant);
     if (!grant) continue;
     out.push({
       id: row.token_hash.slice(0, 16),
@@ -932,6 +960,7 @@ export async function listMcpSessions(store: Store, username: string): Promise<M
       scopes: grant.scopes,
       relays: grant.relays,
       allowActivity: grant.allowActivity,
+      ...(grant.origin ? { origin: grant.origin } : {}),
       createdAt: new Date(row.created_at).toISOString(),
       lastSeen: new Date(row.last_seen).toISOString(),
     });

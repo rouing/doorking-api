@@ -90,7 +90,7 @@ either.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `provider` | TEXT | the provider's `id` in `config.json` (`sso.providers`) or per-gate `gate_sso_providers.id` (`g-<8-hex>`) |
+| `provider` | TEXT | the per-gate provider's `id` (`gate_sso_providers.id`, `g-<8-hex>`) |
 | `subject` | TEXT | the provider's permanent ID for the person (the ID token's `sub`) |
 | `username` | TEXT | the account (deleted with it) |
 | `email` | TEXT | the address the provider gave at the last sign-in (for display; matching uses the link) |
@@ -136,6 +136,20 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 
 `GET /api/gates` and `GET /api/gates/:phone` join `gate_logos` (and `prefs.gateConfig.siteName`) to return `logoUrl` (`/api/branding/<token>`), `logoMode`, and `logoSlug` alongside each gate (`brand_name`/`siteName`, `brand_slug`, `brand_logo`, `brand_logo_mime`, `brand_logo_updated_at`). Outgoing gate-scoped HTML emails embed the gate's PNG/JPEG logo inline (`cid:gate-logo`).
 
+### `gate_domains`: per-gate custom domain bindings (`src/domains.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
+| `domain` | TEXT | normalized lower-case ASCII FQDN (e.g. `community.example.org`); partial unique index `gate_domains_verified_domain_uniq` on `LOWER(domain)` `WHERE status = 'verified'` ensures at most one gate holds a verified domain while allowing pending claims before verification |
+| `verify_token` | TEXT | random 32-hex token used for `_doorking-verify.<domain>` DNS TXT ownership verification (`doorking-verify=<verify_token>`) |
+| `record_type` | TEXT, null | `'cname'` or `'a'` once verified (`NULL` while `pending`) |
+| `status` | TEXT, default `'pending'` | `'pending'` or `'verified'` |
+| `verified_at` | TIMESTAMPTZ, null | when DNS routing and TXT ownership checks succeeded and promoted the domain to `verified` |
+| `last_checked_at` | TIMESTAMPTZ, null | when `POST /api/gates/:phone/domain/verify` last checked DNS |
+| `last_error` | TEXT, null | latest DNS verification failure message (`NULL` when verified) |
+| `created_at`, `updated_at` | TIMESTAMPTZ | when the domain claim was created and last updated (`sweepExpiredPendingDomains` prunes `pending` claims older than 7 days) |
+
 ### `sessions`: sign-in sessions (`src/users.ts`)
 
 | Column | Type | Meaning |
@@ -146,7 +160,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `gate` | TEXT, null | the gate the page has open; references `managed_gates(phone)` (`ON DELETE SET NULL`), partial index on `gate` (`WHERE gate IS NOT NULL`) |
 | `strong_at` | TIMESTAMPTZ, null | the last passkey, hardware biometric, or MFA SSO confirmation (sign-in or step-up); the sensitive actions need one within `security.stepUpMinutes` |
 | `client` | TEXT | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`) or `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`) |
-| `mcp_grant` | JSONB, null | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions |
+| `mcp_grant` | JSONB, null | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity, origin? }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions |
 
 ### `email_tokens`: one-use links in emails (`src/email.ts`)
 
@@ -469,28 +483,28 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 `src/gate-list.ts`: in one transaction it deletes any `user_identities` linked to the gate's `gate_sso_providers`, then deletes the gate's rows from `gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`,
 `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`,
 `gate_settings`, `gate_state`, `gate_working`, `relay_timers`, `gate_pull_archive`, `webhook_deliveries`, `webhooks`,
-`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, and `managed_gates`
+`resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `managed_gates`
 (deleting child tables before `managed_gates` so each table reports its deleted row count), and sets `sessions.gate` to
 `NULL` for any open sessions on that gate. Because 100% of gate-owned tables carry `REFERENCES managed_gates(phone) ON DELETE CASCADE`
 (and `webhook_deliveries` cascades from `webhooks`), deleting the `managed_gates` row alone also cascades across every
 gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `history`, `schedules`, `cameras`, `snapshots`, `notes`, `tx_history`,
 `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `relay_timers`,
 `gate_pull_archive`, `webhooks`, `webhook_deliveries`, `resident_portal`, `portal_events`, `resident_code_rerolls`,
-`resident_requests`, `suspicious_reports`, and `gate_logos`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
+`resident_requests`, `suspicious_reports`, `gate_logos`, and `gate_domains`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (39 tables in `sql/schema.sql`—38 application tables plus `meta`—indexes, and 42 enforced foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (40 tables in `sql/schema.sql`—39 application tables plus `meta`—indexes, and 43 enforced foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All tables and 42 foreign keys are declared in `sql/schema.sql`:
-- **26 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
+All tables and 43 foreign keys are declared in `sql/schema.sql`:
+- **27 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
   `gate_state`, `gate_working`, `gate_sso_providers`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
-  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, and `gate_logos`.
+  `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, and `gate_domains`.
 - **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
 - **1 gate-SSO `ON DELETE SET NULL` foreign key** referencing `gate_sso_providers(id)`: `gate_access(sso_provider_id)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
@@ -501,11 +515,11 @@ All tables and 42 foreign keys are declared in `sql/schema.sql`:
   `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables and 42 foreign keys made match `sql/schema.sql`.
+A test checks that the tables and 43 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

@@ -14,8 +14,21 @@ import { Application } from '../web/app.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
-  const { database } = dk.loadConfig({ args: [] });
-  return dk.connectionSettings(database, database.testName);
+  try {
+    const { database } = dk.loadConfig({ args: [] });
+    return dk.connectionSettings(database, database.testName);
+  } catch {
+    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
+    try {
+      const f = path.join(tmp, 'config.json');
+      fs.writeFileSync(f, JSON.stringify({ database: raw.database || {} }), { mode: 0o600 });
+      const { database } = dk.loadConfig({ file: f, env: {}, args: [] });
+      return dk.connectionSettings(database, database.testName);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 }
 const TEST_DB = testConnection();
 const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1' };

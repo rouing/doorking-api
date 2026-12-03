@@ -52,6 +52,7 @@ export interface GateSsoProviderInfo {
   createdAt: string;
   updatedAt: string;
   redirectUri?: string;
+  redirectUris?: string[];
 }
 
 export interface GateSsoDiscoveryDiagnostics {
@@ -348,22 +349,16 @@ async function assertNoLockoutWithoutProvider(
     providerId: string;
     providerName: string;
     action: 'disable' | 'delete';
-    allProviders?: SsoProvider[];
   },
 ): Promise<void> {
-  const { phoneKey, providerId, providerName, action, allProviders } = opts;
+  const { phoneKey, providerId, providerName, action } = opts;
   const linkedUsers = await all<{ username: string }>(tx,
     'SELECT DISTINCT username FROM user_identities WHERE provider = $1 ORDER BY username',
     [providerId]);
   if (!linkedUsers.length) return;
 
-  const dbEnabledGateProviders = (await loadAllEnabledGateSsoProviders(tx)).filter((p) => p.id !== providerId);
-  const globalProviders = (allProviders ?? []).filter((p) => !p.scopePhone && p.id !== providerId);
-  const remainingProviders = [...globalProviders, ...dbEnabledGateProviders];
+  const remainingProviders = (await loadAllEnabledGateSsoProviders(tx)).filter((p) => p.id !== providerId);
   const remainingById = new Map(remainingProviders.map((p) => [p.id, p]));
-  const remainingGlobalPasswordsOff = new Set(
-    remainingProviders.filter((p) => !p.scopePhone && !p.passwords).map((p) => p.id),
-  );
 
   const lockedOut: string[] = [];
   for (const { username } of linkedUsers) {
@@ -386,11 +381,11 @@ async function assertNoLockoutWithoutProvider(
     const staffPhoneSet = new Set(staffGates.map((g) => g.phone));
     const otherActiveId = otherIdRows.some((r) => {
       const p = remainingById.get(r.provider);
-      return Boolean(p && (!p.scopePhone || staffPhoneSet.has(phoneDigits(p.scopePhone))));
+      return Boolean(p && staffPhoneSet.has(phoneDigits(p.scopePhone)));
     });
     if (otherActiveId) continue;
 
-    let canUsePassword = user.hasPassword && !otherIdRows.some((r) => remainingGlobalPasswordsOff.has(r.provider));
+    let canUsePassword = user.hasPassword;
     if (canUsePassword && staffGates.length > 0) {
       const otherIdSet = new Set(otherIdRows.map((r) => r.provider));
       const allBlocked = staffGates.every((gate) => {
@@ -398,10 +393,10 @@ async function assertNoLockoutWithoutProvider(
         const effProv = gate.phone === phoneKey && gate.sso_provider_id === providerId ? null : gate.sso_provider_id;
         if (effMode === 'required' && effProv) {
           const assigned = remainingById.get(effProv);
-          if (assigned && assigned.scopePhone && phoneDigits(assigned.scopePhone) === gate.phone) return true;
+          if (assigned && phoneDigits(assigned.scopePhone) === gate.phone) return true;
         }
         return remainingProviders.some(
-          (p) => p.scopePhone && phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIdSet.has(p.id),
+          (p) => phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIdSet.has(p.id),
         );
       });
       if (allBlocked) canUsePassword = false;
@@ -426,7 +421,7 @@ export async function updateGateSsoProvider(
   phone: string,
   id: string,
   rawInput: unknown,
-  allProviders?: SsoProvider[],
+  _allProviders?: SsoProvider[],
 ): Promise<GateSsoProviderInfo> {
   if (!GATE_SSO_ID_RE.test(id)) throw httpError('SSO provider not found', 404);
   const phoneKey = phoneDigits(phone);
@@ -464,7 +459,6 @@ export async function updateGateSsoProvider(
         providerId: id,
         providerName: existing.name,
         action: 'disable',
-        allProviders,
       });
     }
 
@@ -520,7 +514,7 @@ export async function deleteGateSsoProvider(
   store: Store,
   phone: string,
   id: string,
-  allProviders: SsoProvider[],
+  _allProviders?: SsoProvider[],
 ): Promise<{ name: string; affectedUsers: number }> {
   if (!GATE_SSO_ID_RE.test(id)) throw httpError('SSO provider not found', 404);
   const phoneKey = phoneDigits(phone);
@@ -535,7 +529,6 @@ export async function deleteGateSsoProvider(
       providerId: id,
       providerName: existing.name,
       action: 'delete',
-      allProviders,
     });
 
     const linkedRow = await one<{ n: number }>(tx,
@@ -766,7 +759,7 @@ export async function discoverStaffSso(
     for (const gate of staffGates) {
       if (gate.sso_provider_id && (gate.sso_mode === 'optional' || gate.sso_mode === 'required')) {
         const provider = byId.get(gate.sso_provider_id);
-        if (provider && (!provider.scopePhone || phoneDigits(provider.scopePhone) === gate.phone)) {
+        if (provider && phoneDigits(provider.scopePhone) === gate.phone) {
           matched.set(provider.id, provider);
         }
       }
@@ -778,19 +771,19 @@ export async function discoverStaffSso(
       [user.username]);
     for (const row of linked) {
       const provider = byId.get(row.provider);
-      if (provider && (!provider.scopePhone || staffPhones.has(phoneDigits(provider.scopePhone)))) {
+      if (provider && staffPhones.has(phoneDigits(provider.scopePhone))) {
         matched.set(provider.id, provider);
       }
     }
 
-    // 1c. Global or staff-gate providers matching the user's confirmed email domain.
+    // 1c. Staff-gate providers matching the user's confirmed email domain.
     const confirmedEmail = (user.email || '').trim().toLowerCase();
     const atIdx = confirmedEmail.indexOf('@');
     if (atIdx > 0) {
       const domain = confirmedEmail.slice(atIdx + 1);
       for (const provider of allProviders) {
         if (!provider.allowedDomains.includes(domain)) continue;
-        if (!provider.scopePhone || staffPhones.has(phoneDigits(provider.scopePhone))) {
+        if (staffPhones.has(phoneDigits(provider.scopePhone))) {
           matched.set(provider.id, provider);
         }
       }

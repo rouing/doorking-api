@@ -531,7 +531,7 @@ export async function isResidentOnlyUser(store: Store, username: string): Promis
 const GATE_TABLES = ['gate_access', 'gate_sso_providers', 'api_keys', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
   'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings', 'gate_state', 'gate_working',
   'relay_timers', 'gate_pull_archive', 'webhook_deliveries', 'webhooks',
-  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports', 'gate_logos',
+  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports', 'gate_logos', 'gate_domains',
   'managed_gates'];
 
 /**

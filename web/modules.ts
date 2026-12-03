@@ -36,7 +36,7 @@ export function createModules(services: Services) {
   const context = createContext(services);
   const auth = createAuth(context);
   const push = createPush(context);
-  const mail = createMail({ ...context, ...push });
+  const mail = createMail({ ...context, ...push, verifiedDomainOf: auth.verifiedDomainOf });
   const webhooks = createWebhooks(context);
   const editing = createEditing(context);
   const snapshots = createSnapshots({ ...context, ...editing });

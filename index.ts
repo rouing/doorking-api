@@ -34,6 +34,7 @@ export * from './src/biometric-keys.ts';
 export * from './src/resident-pdf.ts';
 export * from './src/portal.ts';
 export * from './src/branding.ts';
+export * from './src/domains.ts';
 export * from './src/camera-settings.ts';
 export * from './src/camera-log.ts';
 export * from './src/camera-runner.ts';

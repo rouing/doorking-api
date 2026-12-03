@@ -45,6 +45,10 @@ export class Application {
     markStepUp(routes);
     await runStartupMigrations(modules);
     await modules.auth.reloadSso();
+    await modules.auth.reloadDomains();
+    if (modules.context.config.server.customDomains.enabled && !modules.context.config.server.customDomains.requireTxt) {
+      logger('server').warn`Custom domain TXT ownership verification is disabled (CUSTOM_DOMAIN_REQUIRE_TXT=false); any gate admin can verify a domain pointing to this server without a _doorking-verify TXT record`;
+    }
     await this.offerFirstSetup(modules);
     this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
     await this.fastify.listen({ port: modules.context.PORT, host: modules.context.HOST });

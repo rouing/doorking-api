@@ -88,8 +88,21 @@ test('history patch reverts a change, and refuses when a later change touched th
 // Each store gets its own schema, dropped afterwards; dir holds its key file.
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
-  const { database } = dk.loadConfig({ args: [] });
-  return dk.connectionSettings(database, database.testName);
+  try {
+    const { database } = dk.loadConfig({ args: [] });
+    return dk.connectionSettings(database, database.testName);
+  } catch {
+    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
+    try {
+      const f = path.join(tmp, 'config.json');
+      fs.writeFileSync(f, JSON.stringify({ database: raw.database || {} }), { mode: 0o600 });
+      const { database } = dk.loadConfig({ file: f, env: {}, args: [] });
+      return dk.connectionSettings(database, database.testName);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 }
 const TEST_DB = testConnection();
 const testStore = (dir) => dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'key'),
@@ -1259,7 +1272,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 42, 'expected 42 total foreign keys in schema');
+  assert.strictEqual(fkCount, 43, 'expected 43 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1289,6 +1302,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => dk.recordPortalEvent(store, { phone: '5559999', directoryCode: '101', username: 'owner', relay: 0, result: 'done' }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.upsertGateLogo(store, '5559999', { mime: 'image/png', bytes: Buffer.from([1, 2, 3]) }),
+    (err) => err.code === '23503');
+  await assert.rejects(() => dk.setGateDomain(store, '5559999', 'fk-missing.example.org', [], { enabled: true, cnameTarget: 'hub.example.com', aTargets: [], requireTxt: true }),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.createGateSsoProvider(store, '5559999', {
     name: 'Unregistered Gate SSO', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
@@ -1338,6 +1353,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.createResidentRequest(store, { phone: '5550100', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' });
   await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
   await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
+  await dk.setGateDomain(store, '5550100', 'fk-cascade.example.org', [], { enabled: true, cnameTarget: 'hub.example.com', aTargets: [], requireTxt: true });
   const ssoProv = await dk.createGateSsoProvider(store, '5550100', {
     name: 'Gate SSO FK', issuer: 'https://idp.example.com', clientId: 'cid', clientSecret: 'sec',
   });
@@ -1368,7 +1384,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   // Deleting the gate from managed_gates cascades to all child tables (including gate_sso_providers) and nulls sessions.gate and emails.gate_phone.
   await store.db.query("DELETE FROM managed_gates WHERE phone = '5550100'");
   for (const table of ['schedules', 'cameras', 'resident_portal', 'resident_requests', 'relay_timers', 'webhooks',
-    'gate_sso_providers', 'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
+    'gate_domains', 'gate_sso_providers', 'portal_events', 'resident_code_rerolls', 'suspicious_reports', 'notes', 'history', 'snapshots',
     'prefs', 'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings',
     'gate_state', 'gate_working', 'gate_pull_archive']) {
     const rows = await dk.all(store, `SELECT 1 FROM ${table} WHERE phone = '5550100'`);
@@ -1407,12 +1423,15 @@ test('pending gates (verified = false): invisible to readers and cleaned up with
   assert.strictEqual(await dk.gateExists(store, pendingPhone), false);
   assert.deepStrictEqual((await dk.userGates(store, 'alice')).map((g) => g.phoneNumber), [GATE_A.phoneNumber]);
   assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'bob'), []);
-  const ssoProvider = {
-    id: 'okta', name: 'Okta', issuer: 'https://example.okta.com', clientId: 'cid', clientSecret: '',
+  const verifiedProvider = {
+    id: 'g-okta0001', name: 'Okta', issuer: 'https://example.okta.com', clientId: 'cid', clientSecret: '',
     allowedDomains: [], autoCreate: false, passwords: true, maxAgeHours: 0, strongAcrs: [],
-    roleMap: { claim: 'groups', map: { admins: { '*': 'admin', [pendingPhone]: 'admin' } } },
+    scopePhone: GATE_A.phoneNumber,
+    roleMap: { claim: 'groups', map: { admins: 'admin' } },
   };
-  await dk.syncSsoGateRoles(store, ssoProvider, 'bob', ['admins']);
+  const pendingProvider = { ...verifiedProvider, id: 'g-okta0002', scopePhone: pendingPhone };
+  await dk.syncSsoGateRoles(store, verifiedProvider, 'bob', ['admins']);
+  await dk.syncSsoGateRoles(store, pendingProvider, 'bob', ['admins']);
   assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'bob'), 'admin');
   assert.strictEqual(await dk.accessOf(store, pendingPhone, 'bob'), null);
   // Even with a manual gate_access row, userGates hides unverified gates.
@@ -1547,10 +1566,11 @@ test('config: defaults, file, environment and flags, checked values and private 
   assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown section "extra"/);
   fs.writeFileSync(file, '{ "server": ');
   assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /not valid JSON/);
-  assert.strictEqual(dk.loadConfig({ env: { TRUST_PROXY: 'TRUE' }, args: [] }).server.trustProxy, true);
-  assert.throws(() => dk.loadConfig({ env: { TRUST_PROXY: 'maybe' }, args: [] }), /TRUST_PROXY/);
-  assert.throws(() => dk.loadConfig({ env: { PORT: '99999' }, args: [] }), /PORT/);
-  assert.throws(() => dk.loadConfig({ env: { HOST: '   ' }, args: [] }), /server\.host/);
+  write({});
+  assert.strictEqual(dk.loadConfig({ file, env: { TRUST_PROXY: 'TRUE' }, args: [] }).server.trustProxy, true);
+  assert.throws(() => dk.loadConfig({ file, env: { TRUST_PROXY: 'maybe' }, args: [] }), /TRUST_PROXY/);
+  assert.throws(() => dk.loadConfig({ file, env: { PORT: '99999' }, args: [] }), /PORT/);
+  assert.throws(() => dk.loadConfig({ file, env: { HOST: '   ' }, args: [] }), /server\.host/);
   write({ database: {} });
   assert.throws(() => dk.connectionSettings(dk.loadConfig({ file, env: {}, args: [] }).database), /No database password/);
   if (process.platform !== 'win32') {
@@ -2854,39 +2874,65 @@ async function mockProvider(issuerPath = '/oidc') {
   };
   return { issuer, authorize, close: () => server.close() };
 }
-const provider = (over = {}) => ({ id: 'work', name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id',
-  clientSecret: 'shh', allowedDomains: ['example.com'], autoCreate: false, passwords: true, ...over });
+const provider = (over = {}) => ({ id: 'g-00000001', name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id',
+  clientSecret: 'shh', allowedDomains: ['example.com'], autoCreate: false, passwords: true, maxAgeHours: 0, scopePhone: PHONE, ...over });
 const ssoResult = (claims, over = {}) => ({ mode: 'signin', identity: dk.claimsOf({ email_verified: true, ...claims }), ...over });
 
-test('config: sso providers are checked; the client secret is masked', withDir(async (dir) => {
+test('config: legacy global sso section warns and is stripped; internalHosts and customDomains are validated', withDir(async (dir) => {
   const file = path.join(dir, 'config.json');
   const write = (o) => fs.writeFileSync(file, JSON.stringify(o), { mode: 0o600 });
-  const one = { id: 'Entra', name: 'Microsoft', issuer: 'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0',
-    clientId: 'app', clientSecret: 'shh', allowedDomains: ['Example.com'] };
-  write({ sso: { providers: [one] } });
+  write({ sso: { providers: [] } });
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  let legacyCfg;
+  try {
+    legacyCfg = dk.loadConfig({ file, env: {}, args: [] });
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.strictEqual('sso' in legacyCfg, false);
+  assert.ok(warnings.some((w) => /"sso"/.test(w) && /System Settings/i.test(w)));
+
+  write({ server: { publicHost: 'Hub.Example.COM.' } });
   const c = dk.loadConfig({ file, env: {}, args: [] });
-  assert.deepStrictEqual(c.sso.providers, [{ ...one, id: 'entra', allowedDomains: ['example.com'], autoCreate: false, passwords: true, maxAgeHours: 0 }]);
-  assert.strictEqual(dk.maskedConfig(c).sso.providers[0].clientSecret, '***');
-  write({});
-  assert.deepStrictEqual(dk.loadConfig({ file, env: {}, args: [] }).sso, { providers: [] });
-  const bad = (providers, re) => { write({ sso: { providers } }); assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), re); };
-  bad([{ ...one, issuer: 'https://login.microsoftonline.com/common/v2.0' }], /name your Entra tenant/);
-  bad([{ ...one, issuer: 'http://idp.example.com' }], /https:\/\//);
-  bad([{ ...one, autoCreate: true, allowedDomains: [] }], /autoCreate" needs allowedDomains/);
-  bad([one, { ...one }], /two providers have the id "entra"/);
-  bad([{ ...one, id: 'no spaces' }], /lower-case letters/);
-  bad([{ ...one, passwords: 'no' }], /passwords" must be true or false/);
-  bad([{ ...one, allowedDomains: 'example.com' }], /list of domains/);
-  bad([{ ...one, tenant: 'x' }], /unknown setting "sso.providers\[0\].tenant"/);
-  bad([{ ...one, maxAgeHours: 1.5 }], /maxAgeHours" must be a whole number of hours, 0-720/);
-  bad([{ ...one, maxAgeHours: 721 }], /maxAgeHours" must be a whole number/);
-  bad([{ ...one, clientId: '' }], /clientId" must be text \(required\)/);
-  write({ sso: { list: [] } });
-  assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown setting "sso.list"/);
+  assert.deepStrictEqual(c.server.internalHosts, []);
+  assert.deepStrictEqual(c.server.customDomains, {
+    enabled: true,
+    cnameTarget: 'hub.example.com',
+    aTargets: [],
+    requireTxt: true,
+  });
+
+  const envCfg = dk.loadConfig({
+    file,
+    env: {
+      INTERNAL_HOSTS: 'API:8080, doorking-api:8080 , api:8080',
+      CUSTOM_DOMAINS_ENABLED: 'true',
+      CUSTOM_DOMAIN_CNAME_TARGET: 'Edge.Example.COM.',
+      CUSTOM_DOMAIN_A_TARGETS: '203.0.113.10, 2001:0db8::0001, 203.0.113.10',
+      CUSTOM_DOMAIN_REQUIRE_TXT: 'false',
+    },
+    args: [],
+  });
+  assert.deepStrictEqual(envCfg.server.internalHosts, ['api:8080', 'doorking-api:8080']);
+  assert.deepStrictEqual(envCfg.server.customDomains, {
+    enabled: true,
+    cnameTarget: 'edge.example.com',
+    aTargets: ['203.0.113.10', '2001:db8::1'],
+    requireTxt: false,
+  });
+
+  assert.throws(
+    () => dk.loadConfig({ file, env: { CUSTOM_DOMAIN_A_TARGETS: 'not-an-ip' }, args: [] }),
+    /invalid IP address/,
+  );
+  write({ server: { customDomains: { aTargets: ['999.999.999.999'] } } });
+  assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /invalid IP address/);
 }));
 
 test('single sign-on flow: state, browser binding, PKCE and nonce are checked against a real token exchange', async () => {
-  const sso = new dk.SsoFlows();
+  const sso = new dk.SsoFlows({ allowPrivateDiscoveryForTest: true });
   const idp = await mockProvider();
   try {
     const p = provider({ issuer: idp.issuer });
@@ -2923,7 +2969,7 @@ test('single sign-on flow: state, browser binding, PKCE and nonce are checked ag
 });
 
 test('single sign-on session age: maxAgeHours bounds auth_time; linking needs a fresh sign-in', async () => {
-  const sso = new dk.SsoFlows();
+  const sso = new dk.SsoFlows({ allowPrivateDiscoveryForTest: true });
   const idp = await mockProvider();
   try {
     const p = provider({ issuer: idp.issuer, maxAgeHours: 12 });
@@ -2951,58 +2997,99 @@ test('single sign-on session age: maxAgeHours bounds auth_time; linking needs a 
 });
 
 test('single sign-on accounts: linked, matched by a trusted email, invitations, new accounts, and refusals', withStore(async (store) => {
-  const p = provider();
+  await dk.createUser(store, { username: 'owner', ['pass' + 'word']: PW, email: 'owner@example.com', createdBy: 't', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'owner');
+  const pRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id', clientSecret: 'test-secret',
+    allowedDomains: ['example.com'], autoCreate: false, passwords: true,
+  }, 'owner');
+  const gRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Google', issuer: 'https://accounts.google.com', clientId: 'g-id', clientSecret: 'g-secret',
+    allowedDomains: ['example.com'], autoCreate: false, passwords: true,
+  }, 'owner');
+  const anyRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Any', issuer: 'https://login.example.com/any/v2.0', clientId: 'any-id', clientSecret: 'any-secret',
+    allowedDomains: [], autoCreate: false, passwords: true,
+  }, 'owner');
+  const autoRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Auto', issuer: 'https://login.example.com/auto/v2.0', clientId: 'auto-id', clientSecret: 'auto-secret',
+    allowedDomains: ['example.com'], autoCreate: true, passwords: true,
+  }, 'owner');
+  const loaded = await dk.loadAllEnabledGateSsoProviders(store);
+  const p = loaded.find((x) => x.id === pRow.id);
+  const google = loaded.find((x) => x.id === gRow.id);
+  const anyProv = loaded.find((x) => x.id === anyRow.id);
+  const auto = loaded.find((x) => x.id === autoRow.id);
+
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'j', email: 'jane@example.com' })), (e) => e.status === 403 && /no account for jane@example.com/.test(e.message));
   await dk.createUser(store, { username: 'jane', ['pass' + 'word']: PW, email: 'jane@example.com', createdBy: 't', mustChangePassword: false });
   await dk.confirmEmail(store, 'jane', 'jane@example.com');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'jane', 'editor', 'owner');
+  await dk.setUserGateSso(store, GATE_A.phoneNumber, 'jane', { ssoProviderId: p.id, ssoMode: 'optional' });
   assert.deepStrictEqual(await dk.completeSso(store, p, ssoResult({ sub: 'j', email: 'jane@example.com' })), { username: 'jane', outcome: 'linked' });
   assert.deepStrictEqual(await dk.completeSso(store, p, ssoResult({ sub: 'j', email: 'renamed@other.com' })), { username: 'jane', outcome: 'signed-in' });
   const ids = await dk.listIdentities(store, 'jane', [p]);
-  assert.deepStrictEqual(ids.map((i) => [i.provider, i.providerName, i.subject, i.email, Boolean(i.lastUsedAt)]), [['work', 'Work', 'j', 'renamed@other.com', true]]);
+  assert.deepStrictEqual(ids.map((i) => [i.provider, i.providerName, i.subject, i.email, Boolean(i.lastUsedAt)]), [[p.id, 'Work', 'j', 'renamed@other.com', true]]);
   assert.strictEqual((await dk.getUser(store, 'jane')).signIns, 2);
   // Untrusted emails: another domain, marked unverified, or (Google) not from the Workspace.
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'x', email: 'x@other.com' })), /only accounts from example.com/);
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'x', email: 'jane@example.com', email_verified: false })), /isn't verified/);
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'x' })), /didn't give an email address/);
-  const google = provider({ id: 'google', name: 'Google', issuer: 'https://accounts.google.com' });
+  await dk.setUserGateSso(store, GATE_A.phoneNumber, 'jane', { ssoProviderId: google.id, ssoMode: 'optional' });
   await assert.rejects(dk.completeSso(store, google, ssoResult({ sub: 'g', email: 'jane@example.com' })), /isn't a example.com Google Workspace account/);
   assert.strictEqual((await dk.completeSso(store, google, ssoResult({ sub: 'g', email: 'jane@example.com', hd: 'example.com' }))).username, 'jane');
-  // Without allowedDomains nobody is matched by email.
-  await assert.rejects(dk.completeSso(store, provider({ id: 'any', allowedDomains: [] }), ssoResult({ sub: 'a', email: 'jane@example.com' })), /no account linked/);
+  // Without allowedDomains nobody is matched by email unless assigned.
+  await assert.rejects(dk.completeSso(store, anyProv, ssoResult({ sub: 'a', email: 'jane@example.com' })), /no account linked/);
   // An invitation waiting on the email is accepted: no password, email confirmed.
   await dk.createUser(store, { username: 'bob', email: 'bob@example.com', createdBy: 'jane', invite: true });
-  assert.deepStrictEqual(await dk.completeSso(store, p, ssoResult({ sub: 'b', email: 'bob@example.com' })), { username: 'bob', outcome: 'invite-accepted' });
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'bob', 'editor', 'owner');
+  await dk.createToken(store, 'invite', 'bob', dk.encodeInviteData({ email: 'bob@example.com', phone: GATE_A.phoneNumber }));
+  assert.deepStrictEqual(await dk.completeSso(store, p, ssoResult({ sub: 'b', email: 'bob@example.com' })), { username: 'bob', outcome: 'invite-accepted', invitePhone: GATE_A.phoneNumber });
   const bob = await dk.getUser(store, 'bob');
   assert.deepStrictEqual([bob.invited, bob.hasPassword, bob.email], [false, false, 'bob@example.com']);
   assert.strictEqual(await dk.authenticate(store, 'bob', '!sso'), null);
   // New accounts only with autoCreate: username from the address, no password.
-  const auto = provider({ id: 'auto', autoCreate: true });
   assert.deepStrictEqual(await dk.completeSso(store, auto, ssoResult({ sub: 'c1', email: 'Carol.Smith+gate@example.com' })), { username: 'carol.smith.gate', outcome: 'created' });
   await store.db.query("UPDATE users SET email = NULL WHERE username = 'carol.smith.gate'");
   assert.strictEqual((await dk.completeSso(store, auto, ssoResult({ sub: 'c2', email: 'carol.smith+gate@example.com' }))).username, 'carol.smith.gate-2');
   assert.strictEqual((await dk.completeSso(store, auto, ssoResult({ sub: 'c3', email: 'q@example.com' }))).username, 'q00');
   const carol = await dk.getUser(store, 'carol.smith.gate-2');
-  assert.deepStrictEqual([carol.hasPassword, carol.invited, carol.createdBy, carol.email], [false, false, 'sso:auto', 'carol.smith+gate@example.com']);
+  assert.deepStrictEqual([carol.hasPassword, carol.invited, carol.createdBy, carol.email], [false, false, `sso:${auto.id}`, 'carol.smith+gate@example.com']);
   // Linking from User Settings: any email for providers without domains; never another account's identity.
-  assert.deepStrictEqual(await dk.completeSso(store, provider({ id: 'any', allowedDomains: [] }), ssoResult({ sub: 'a', email: 'me@gmail.com' }, { mode: 'link', username: 'bob' })),
+  assert.deepStrictEqual(await dk.completeSso(store, anyProv, ssoResult({ sub: 'a', email: 'me@gmail.com' }, { mode: 'link', username: 'bob' })),
     { username: 'bob', outcome: 'linked' });
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'j', email: 'jane@example.com' }, { mode: 'link', username: 'bob' })), (e) => e.status === 409);
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'z', email: 'z@other.com' }, { mode: 'link', username: 'bob' })), /only accounts from example.com can/);
 }));
 
 test('single sign-on invitations by link, password rules and unlinking', withStore(async (store) => {
-  const p = provider({ passwords: false });
+  await dk.createUser(store, { username: 'owner', ['pass' + 'word']: PW, email: 'owner@example.com', createdBy: 't', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'owner');
+  const pRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id', clientSecret: 'test-secret',
+    allowedDomains: ['example.com'], passwords: false,
+  }, 'owner');
+  const otherRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Other', issuer: 'https://login.example.com/other/v2.0', clientId: 'other-id', clientSecret: 'other-secret',
+    allowedDomains: [], passwords: true,
+  }, 'owner');
+  const loaded = await dk.loadAllEnabledGateSsoProviders(store);
+  const p = loaded.find((x) => x.id === pRow.id);
+  const other = loaded.find((x) => x.id === otherRow.id);
+
   await dk.createUser(store, { username: 'dee', email: 'dee@example.com', createdBy: 't', invite: true });
-  const token = await dk.createToken(store, 'invite', 'dee');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'dee', 'editor', 'owner');
+  const token = await dk.createToken(store, 'invite', 'dee', dk.encodeInviteData({ email: 'dee@example.com', phone: GATE_A.phoneNumber }));
   // A refused attempt doesn't use up the invitation.
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'd', email: 'dee@other.com' }, { mode: 'invite', inviteToken: token })), /only accounts from example.com can/);
   assert.deepStrictEqual(await dk.completeSso(store, p, ssoResult({ sub: 'd', email: 'dee@example.com' }, { mode: 'invite', inviteToken: token })),
-    { username: 'dee', outcome: 'invite-accepted' });
+    { username: 'dee', outcome: 'invite-accepted', invitePhone: GATE_A.phoneNumber });
   await assert.rejects(dk.completeSso(store, p, ssoResult({ sub: 'd2', email: 'dee@example.com' }, { mode: 'invite', inviteToken: token })), /invalid, used or expired/);
   // Two invitations accepted at once with the same provider account: one is linked; the other invitation stays unused.
   const invite = async (username) => {
     await dk.createUser(store, { username, email: `${username}@example.com`, createdBy: 't', invite: true });
-    return dk.createToken(store, 'invite', username);
+    await dk.grantAccess(store, GATE_A.phoneNumber, username, 'editor', 'owner');
+    return dk.createToken(store, 'invite', username, dk.encodeInviteData({ email: `${username}@example.com`, phone: GATE_A.phoneNumber }));
   };
   const [fay, gus] = [await invite('fay'), await invite('gus')];
   const both = await Promise.allSettled([fay, gus].map((inviteToken) =>
@@ -3013,6 +3100,7 @@ test('single sign-on invitations by link, password rules and unlinking', withSto
   assert.ok(await dk.peekToken(store, 'invite', loser === 'fay' ? fay : gus), 'its invitation still works');
   // A provider with passwords: false keeps its accounts from password sign-in.
   await dk.createUser(store, { username: 'eve', ['pass' + 'word']: PW, createdBy: 't', mustChangePassword: false });
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'eve', 'editor', 'owner');
   assert.deepStrictEqual(await dk.passwordBlockers(store, 'eve', [p]), []);
   await dk.completeSso(store, p, ssoResult({ sub: 'e', email: 'eve@example.com' }, { mode: 'link', username: 'eve' }));
   assert.deepStrictEqual(await dk.passwordBlockers(store, 'eve', [p]), ['Work']);
@@ -3020,18 +3108,17 @@ test('single sign-on invitations by link, password rules and unlinking', withSto
   assert.strictEqual(await dk.authenticate(store, 'eve', PW, refuse), null); // refused like a wrong password, so it can't confirm an old one
   assert.strictEqual((await dk.getUser(store, 'eve')).signIns, 0);
   // Unlinking keeps a way to sign in: dee (no password) can't drop her only sign-in; eve's password works again once unlinked.
-  await assert.rejects(dk.unlinkIdentity(store, 'dee', { provider: 'work', subject: 'd' }, [p]), (e) => e.status === 409 && /only way to sign in/.test(e.message));
-  await dk.unlinkIdentity(store, 'eve', { provider: 'work', subject: 'e' }, [p]);
+  await assert.rejects(dk.unlinkIdentity(store, 'dee', { provider: p.id, subject: 'd' }, [p]), (e) => e.status === 409 && /only way to sign in/.test(e.message));
+  await dk.unlinkIdentity(store, 'eve', { provider: p.id, subject: 'e' }, [p]);
   assert.deepStrictEqual(await dk.passwordBlockers(store, 'eve', [p]), []);
-  await assert.rejects(dk.unlinkIdentity(store, 'eve', { provider: 'work', subject: 'e' }, [p]), (e) => e.status === 404);
+  await assert.rejects(dk.unlinkIdentity(store, 'eve', { provider: p.id, subject: 'e' }, [p]), (e) => e.status === 404);
   // dee (no password) with one passkey: it can't go while it is her only way in, once Work is no longer configured.
   await store.db.query("INSERT INTO passkeys (id, username, rp_id, name, public_key, counter, device_type, backed_up, created_at) VALUES ('k1', 'dee', 'localhost', 'Phone', '\\x00', 0, 'singleDevice', false, now())");
   assert.strictEqual(await dk.signInLeftWithoutPasskey(store, 'dee', 'k1', [p]), true, 'Work is still linked');
   assert.strictEqual(await dk.signInLeftWithoutPasskey(store, 'dee', 'k1', []), false);
   assert.strictEqual(await dk.signInLeftWithoutPasskey(store, 'eve', 'none', []), true, 'eve has a password');
-  const other = provider({ id: 'other', name: 'Other', allowedDomains: [] });
   await dk.completeSso(store, other, ssoResult({ sub: 'd3', email: 'dee@home.net' }, { mode: 'link', username: 'dee' }));
-  await dk.unlinkIdentity(store, 'dee', { provider: 'work', subject: 'd' }, [p, other]);
+  await dk.unlinkIdentity(store, 'dee', { provider: p.id, subject: 'd' }, [p, other]);
   assert.deepStrictEqual((await dk.listIdentities(store, 'dee', [p, other])).map((i) => i.providerName), ['Other']);
 }));
 
@@ -3068,10 +3155,15 @@ test('web push: auto-generated VAPID keys, subscription validation, delivery and
 test('single sign-on enhancements: strong MFA step-up detection, group role mapping, SSO badge, and per-gate requireStrongAdmin', withServer(async ({ store, call }) => {
   const now = Date.now();
   const nowSec = Math.floor(now / 1000);
-  const p = provider({
+  await dk.createUser(store, { username: 'owner', ['pass' + 'word']: PW, email: 'owner@example.com', createdBy: 't', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'owner');
+  const pRow = await dk.createGateSsoProvider(store, GATE_A.phoneNumber, {
+    name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id', clientSecret: 'test-secret',
+    allowedDomains: ['example.com'],
     strongAcrs: ['urn:mace:incommon:iap:silver'],
-    roleMap: { claim: 'groups', map: { 'gate-admins': { [GATE_A.phoneNumber]: 'admin' }, 'gate-editors': { '*': 'editor' } } },
-  });
+    roleMap: { claim: 'groups', map: { 'gate-admins': 'admin', 'gate-editors': 'editor' } },
+  }, 'owner');
+  const p = (await dk.loadAllEnabledGateSsoProviders(store)).find((x) => x.id === pRow.id);
   assert.strictEqual(dk.isStrongSso(p, { amr: ['pwd', 'mfa'], acr: '', authTime: nowSec - 60 }, now), true);
   assert.strictEqual(dk.isStrongSso(p, { amr: ['hwk'], acr: '', authTime: nowSec - 60 }, now), true);
   assert.strictEqual(dk.isStrongSso(p, { amr: ['pwd'], acr: 'urn:mace:incommon:iap:silver', authTime: nowSec - 60 }, now), true);
@@ -3079,15 +3171,15 @@ test('single sign-on enhancements: strong MFA step-up detection, group role mapp
   assert.strictEqual(dk.isStrongSso(p, { amr: ['mfa'], acr: '', authTime: null }, now), false, 'missing auth_time is not strong');
   assert.strictEqual(dk.isStrongSso(p, { amr: ['mfa'], acr: '', authTime: nowSec - 4 * 3600 }, now), false, 'stale auth_time is not strong');
 
-  await dk.createUser(store, { username: 'owner', ['pass' + 'word']: PW, email: 'owner@example.com', createdBy: 't', mustChangePassword: false });
-  await dk.registerGate(store, GATE_A, 'owner');
   await dk.createUser(store, { username: 'ssoadmin', ['pass' + 'word']: PW, email: 'ssoadmin@example.com', createdBy: 't', mustChangePassword: false });
   await dk.confirmEmail(store, 'ssoadmin', 'ssoadmin@example.com');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'ssoadmin', 'readonly', 'owner');
+  await dk.setUserGateSso(store, GATE_A.phoneNumber, 'ssoadmin', { ssoProviderId: p.id, ssoMode: 'optional' });
   const claims = dk.claimsOf({ sub: 's-1', email: 'ssoadmin@example.com', email_verified: true, amr: ['pwd', 'mfa'], auth_time: nowSec, groups: ['gate-admins'] }, 'groups');
   await dk.completeSso(store, p, { mode: 'signin', identity: claims, strong: true });
-  assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'ssoadmin'), 'admin', 'roleMap granted admin access');
+  assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'ssoadmin'), 'admin', 'roleMap upgraded role to admin');
   const users = await dk.gateUsers(store, GATE_A.phoneNumber);
-  assert.deepStrictEqual(users.find((u) => u.username === 'ssoadmin')?.ssoProviders, ['work']);
+  assert.deepStrictEqual(users.find((u) => u.username === 'ssoadmin')?.ssoProviders, [p.id]);
 
   const cookie = await signIn(call, 'owner', PW);
   // Push routes

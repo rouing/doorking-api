@@ -26,6 +26,7 @@ const PKG_VERSION: string = (() => {
  */
 export function docsRoutes(modules: Modules): Route[] {
   const { config, HERE, store } = modules.context;
+  const { allAllowedPublicHosts, isInternalRequest, isPublicHost, verifiedDomainsSnapshot } = modules.auth;
   const MANUAL = path.join(HERE, '..', 'docs', 'MANUAL.md');
   const PRIVACY = path.join(HERE, '..', 'docs', 'PRIVACY.md');
   /**
@@ -56,6 +57,21 @@ export function docsRoutes(modules: Modules): Route[] {
     return html;
   }
   return [
+    // Internal-only Caddy On-Demand TLS ask check (O(1) memory lookup, never publicly routed).
+    route('GET', '/internal/caddy/ask', 'public', ({ req, reply }) => {
+      if (!isInternalRequest(req)) return [403, { error: 'Forbidden' }];
+      const raw = (req.query as Record<string, unknown> | undefined)?.domain;
+      if (typeof raw !== 'string') return reply.code(403).type('text/plain').send('');
+      const domain = raw.trim().toLowerCase().replace(/\.+$/, '');
+      if (!domain || !isPublicHost(domain)) return reply.code(403).type('text/plain').send('');
+      return reply.code(200).type('text/plain').send('');
+    }),
+    // Internal-only snapshot of allowed public hosts and verified gate custom domains (used by doorking-mcp).
+    route('GET', '/internal/allowed-hosts', 'public', ({ req }) => {
+      if (!isInternalRequest(req)) return [403, { error: 'Forbidden' }];
+      return [200, { hosts: allAllowedPublicHosts(), gateDomains: verifiedDomainsSnapshot() }];
+    }),
+
     // Health & API version metadata (public, no gate data).
     route('GET', '/api/health', 'public', async () => {
       await store.db.query('SELECT 1');

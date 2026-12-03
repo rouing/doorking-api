@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import ipaddr from 'ipaddr.js';
 import { z } from 'zod';
 import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
@@ -30,29 +31,32 @@ export type StaffGateRole = 'admin' | 'editor' | 'readonly';
 export interface SsoRoleMap {
   /** ID token claim holding group/role names (default `'groups'`). */
   claim?: string;
-  /**
-   * Global providers: group/role name -> `{ "<gatePhone or *>": "admin" | "editor" | "readonly" }`.
-   * Gate-scoped providers (`scopePhone` set): group/role name -> `"admin" | "editor" | "readonly"` (applies ONLY to `scopePhone`).
-   */
-  map: Record<string, StaffGateRole | Record<string, StaffGateRole>>;
+  /** Group/role name -> `"admin" | "editor" | "readonly"` (applies ONLY to `scopePhone`). */
+  map: Record<string, StaffGateRole>;
 }
 export interface SsoProvider {
   id: string; name: string; issuer: string; clientId: string; clientSecret: string;
   allowedDomains: string[]; autoCreate: boolean; passwords: boolean; maxAgeHours: number;
   strongAcrs?: string[];
   roleMap?: SsoRoleMap;
-  /** Undefined/null for global `config.json` providers; gate phone digits for per-gate DB providers. */
-  scopePhone?: string | null;
-  /** Whether to show on the unauthenticated login page (default true for global, false for gate). */
+  /** Gate phone digits this per-gate DB SSO provider is scoped to. */
+  scopePhone: string;
+  /** Whether to show on the unauthenticated login page (default false). */
   showOnLogin?: boolean;
-  /** Whether native Google ID token / Credential Manager sign-in is enabled (default true for global Google, false for gate). */
+  /** Whether native Google ID token / Credential Manager sign-in is enabled (default false). */
   nativeGoogle?: boolean;
-  /** Gate provider only: auto-assign as optional SSO when creating new staff users on this gate. */
+  /** Auto-assign as optional SSO when creating new staff users on this gate. */
   defaultForNew?: boolean;
+}
+export interface CustomDomainsConfig {
+  enabled: boolean;
+  cnameTarget: string;
+  aTargets: string[];
+  requireTxt: boolean;
 }
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
-  server: { host: string; port: number; publicHost: string; extraPublicHosts: string[]; trustProxy: boolean };
+  server: { host: string; port: number; publicHost: string; extraPublicHosts: string[]; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
   paths: { media: string; logs: string; keyFile: string }; // absolute
   database: DatabaseConfig;
   dks: { url: string };
@@ -71,7 +75,6 @@ export interface ServerConfig {
   android: { packageName: string; sha256CertFingerprints: string[]; apkPath: string };
   /** Optional public app store and download URLs surfaced on `/api/session` and in welcome emails. */
   apps: { androidPlayUrl: string; windowsStoreUrl: string; windowsDownloadUrl: string };
-  sso: { providers: SsoProvider[] };
   gateDefaults: typeof GATE_DEFAULTS;
 }
 
@@ -79,10 +82,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 
 function fail(msg: string): never { throw new Error(msg); }
-const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
-
 const textField = (def: string) => z.string({ error: 'must be text (in quotes)' }).default(def);
-const requiredText = () => z.string({ error: 'must be text (required)' }).trim().min(1, { error: 'must be text (required)' });
 const intRange = (min: number, max: number, def: number) =>
   z.int({ error: `must be a whole number from ${min} to ${max}` })
     .min(min, { error: `must be a whole number from ${min} to ${max}` })
@@ -91,54 +91,12 @@ const intRange = (min: number, max: number, def: number) =>
 
 const objError = { error: 'must be an object' };
 
-const SsoProviderSchema = z.strictObject({
-  id: requiredText().transform((value) => value.toLowerCase()).refine((value) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(value), {
-    error: 'must be 1-32 lower-case letters, digits or dashes',
-  }),
-  name: requiredText(),
-  issuer: requiredText().superRefine((value, ctx) => {
-    let url: URL;
-    try { url = new URL(value); } catch { ctx.addIssue({ code: 'custom', message: 'must be a URL' }); return; }
-    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-      ctx.addIssue({ code: 'custom', message: 'must be an https:// URL' });
-      return;
-    }
-    if (url.hostname === 'login.microsoftonline.com' && /^\/(common|organizations|consumers)(\/|$)/i.test(url.pathname)) {
-      ctx.addIssue({ code: 'custom', message: 'must name your Entra tenant (https://login.microsoftonline.com/<tenant ID>/v2.0), not common, organizations or consumers' });
-    }
-  }),
-  clientId: requiredText(),
-  clientSecret: z.string({ error: 'must be text' }).trim().default(''),
-  allowedDomains: z.array(z.string().regex(DOMAIN_RE), { error: 'must be a list of domains such as ["example.com"]' })
-    .default([])
-    .transform((list) => list.map((domain) => domain.toLowerCase())),
-  autoCreate: z.boolean({ error: 'must be true or false' }).default(false),
-  passwords: z.boolean({ error: 'must be true or false' }).default(true),
-  maxAgeHours: z.int({ error: 'must be a whole number of hours, 0-720 (0 = no limit)' })
-    .min(0, { error: 'must be a whole number of hours, 0-720 (0 = no limit)' })
-    .max(720, { error: 'must be a whole number of hours, 0-720 (0 = no limit)' })
-    .default(0),
-  strongAcrs: z.array(z.string().min(1)).optional(),
-  roleMap: z.strictObject({
-    claim: z.string().min(1).optional(),
-    map: z.record(z.string(), z.record(z.string(), z.enum(['admin', 'editor', 'readonly']))),
-  }, objError).optional(),
-}, objError).superRefine((provider, ctx) => {
-  if (provider.autoCreate && !provider.allowedDomains.length) {
-    ctx.addIssue({ code: 'custom', path: ['autoCreate'], message: 'needs allowedDomains' });
-  }
-});
-
-const SsoSectionSchema = z.strictObject({
-  providers: z.array(SsoProviderSchema, { error: 'must be a list' }).default([]).superRefine((providers, ctx) => {
-    const seen = new Set<string>();
-    for (const provider of providers) {
-      if (seen.has(provider.id)) ctx.addIssue({ code: 'custom', message: `two providers have the id "${provider.id}"` });
-      seen.add(provider.id);
-    }
-  }),
-}, objError).default({ providers: [] });
+const CustomDomainsSchema = z.strictObject({
+  enabled: z.boolean({ error: 'must be true or false' }).optional(),
+  cnameTarget: textField(''),
+  aTargets: z.array(textField('')).default([]),
+  requireTxt: z.boolean({ error: 'must be true or false' }).default(true),
+}, objError).prefault({});
 
 const ConfigSchema = z.strictObject({
   server: z.strictObject({
@@ -146,6 +104,8 @@ const ConfigSchema = z.strictObject({
     port: intRange(1, 65535, 8080),
     publicHost: textField(''),
     extraPublicHosts: z.array(textField('')).default([]),
+    internalHosts: z.array(textField('')).default([]),
+    customDomains: CustomDomainsSchema,
     trustProxy: z.boolean({ error: 'must be true or false' }).default(false),
   }, objError).prefault({}),
   paths: z.strictObject({
@@ -214,7 +174,7 @@ const ConfigSchema = z.strictObject({
     windowsStoreUrl: textField(''),
     windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
   }, objError).prefault({}),
-  sso: SsoSectionSchema,
+  sso: z.unknown().optional(),
   gateDefaults: z.strictObject({
     siteName: textField(GATE_DEFAULTS.siteName),
     memorySize: textField(GATE_DEFAULTS.memorySize),
@@ -241,11 +201,6 @@ function formatConfigError(error: z.ZodError, where: string): string {
     const key = issue.keys[0];
     return at ? `${where}: unknown setting "${at}.${key}"` : `${where}: unknown section "${key}"`;
   }
-  if (issue.path.includes('allowedDomains')) {
-    const base = formatPath(issue.path.slice(0, issue.path.indexOf('allowedDomains') + 1));
-    return `${where}: "${base}" must be a list of domains such as ["example.com"]`;
-  }
-  if (issue.message.startsWith('two providers')) return `${where}: ${issue.message}`;
   return at ? `${where}: "${at}" ${issue.message}` : `${where}: ${issue.message}`;
 }
 
@@ -261,7 +216,7 @@ export function checkPrivate(file: string): void {
 
 interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
 
-type ParsedSections = z.infer<typeof ConfigSchema>;
+type ParsedSections = Omit<z.infer<typeof ConfigSchema>, 'sso'>;
 
 const parsePort = (value: string, key: string): number => {
   const port = Number(value);
@@ -295,6 +250,15 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['EXTRA_PUBLIC_HOSTS', null, (s, v) => {
     s.server.extraPublicHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
   }, true],
+  ['INTERNAL_HOSTS', null, (s, v) => {
+    s.server.internalHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  }, true],
+  ['CUSTOM_DOMAINS_ENABLED', null, (s, v, k) => { s.server.customDomains.enabled = parseBool(v, k); }],
+  ['CUSTOM_DOMAIN_CNAME_TARGET', null, (s, v) => { s.server.customDomains.cnameTarget = v; }, true],
+  ['CUSTOM_DOMAIN_A_TARGETS', null, (s, v) => {
+    s.server.customDomains.aTargets = v.split(',').map((ip) => ip.trim()).filter(Boolean);
+  }, true],
+  ['CUSTOM_DOMAIN_REQUIRE_TXT', null, (s, v, k) => { s.server.customDomains.requireTxt = parseBool(v, k); }],
   ['TRUST_PROXY', null, (s, v, k) => { s.server.trustProxy = parseBool(v, k); }, true],
   ['ANDROID_PLAY_URL', null, (s, v) => { s.apps.androidPlayUrl = v; }, true],
   ['WINDOWS_STORE_URL', null, (s, v) => { s.apps.windowsStoreUrl = v; }, true],
@@ -339,6 +303,32 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
     extraHosts.push(normalized);
   }
   sections.server.extraPublicHosts = extraHosts;
+  const seenInternal = new Set<string>();
+  const internalHosts: string[] = [];
+  for (const host of sections.server.internalHosts) {
+    const normalized = String(host).trim().toLowerCase();
+    if (!normalized || seenInternal.has(normalized)) continue;
+    seenInternal.add(normalized);
+    internalHosts.push(normalized);
+  }
+  sections.server.internalHosts = internalHosts;
+  const cd = sections.server.customDomains;
+  if (cd.enabled === undefined) cd.enabled = Boolean(sections.server.publicHost);
+  cd.cnameTarget = String(cd.cnameTarget || sections.server.publicHost).trim().toLowerCase().replace(/\.+$/, '');
+  const seenIps = new Set<string>();
+  const aTargets: string[] = [];
+  for (const rawIp of cd.aTargets) {
+    const trimmed = String(rawIp).trim();
+    if (!trimmed) continue;
+    if (!ipaddr.isValid(trimmed)) {
+      fail(`${configFile}: "server.customDomains.aTargets" contains invalid IP address "${trimmed}"`);
+    }
+    const normalizedIp = ipaddr.parse(trimmed).toString();
+    if (seenIps.has(normalizedIp)) continue;
+    seenIps.add(normalizedIp);
+    aTargets.push(normalizedIp);
+  }
+  cd.aTargets = aTargets;
   for (const key of ['androidPlayUrl', 'windowsStoreUrl', 'windowsDownloadUrl'] as const) {
     const value = String(sections.apps[key]).trim();
     if (value) {
@@ -382,10 +372,13 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
   const { raw, exists } = readRawConfigFile(configFile, Boolean(chosen));
   const parsed = ConfigSchema.safeParse(raw);
   if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
-  const sections = parsed.data;
+  const { sso: legacySso, ...sections } = parsed.data;
+  if (legacySso !== undefined) {
+    console.warn(`Warning: ${configFile} contains a deprecated "sso" section which is ignored. Configure SSO providers per-gate in System Settings.`);
+  }
   applyOverrides(sections, env, args);
   finalizeConfigSections(sections, configFile);
-  return deepFreeze({ file: exists ? configFile : null, ...sections });
+  return deepFreeze({ file: exists ? configFile : null, ...sections }) as ServerConfig;
 }
 
 /**
@@ -431,6 +424,5 @@ export function maskedConfig(config: ServerConfig): ServerConfig {
     database: { ...config.database, password: config.database.password ? '***' : '', url: config.database.url ? config.database.url.replace(/:[^:@/]*@/, ':***@') : '' },
     email: { ...config.email, password: config.email.password ? '***' : '' },
     push: { ...config.push, vapidPrivateKey: config.push.vapidPrivateKey ? '***' : '' },
-    sso: { providers: config.sso.providers.map((provider) => ({ ...provider, clientSecret: provider.clientSecret ? '***' : '' })) },
   };
 }

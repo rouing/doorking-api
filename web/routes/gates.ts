@@ -31,9 +31,9 @@ const LogoSettingsBodySchema = z.object({
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { APP, asGate, client, config, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, siteNameOf, store } = modules.context;
-  const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUri, openSseStream, overLimit, reloadSso, ssoFlows } = modules.auth;
-  const { accessEmail, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
+  const { asGate, client, config, domainResolver, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
+  const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
+  const { accessEmail, appUrlForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
   const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
@@ -285,7 +285,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const rawTarget = String(body.username ?? body.identifier ?? body.email ?? '');
       const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
       const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
-      await accessEmail(target, (user) => dk.messages.accessGranted(APP, user.username, session.user, name, roleText(role), { brandName: site || undefined }), gate.phoneNumber);
+      await accessEmail(target, (user) => dk.messages.accessGranted(appUrlForGate(gate.phoneNumber), user.username, session.user, name, roleText(role), { brandName: site || undefined }), gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'access', summary: `Shared the gate with ${target} (${roleText(role)})` });
       logger('gates').info`${session.user} shared gate ${gate.phoneNumber} with ${target} (${role})`;
       await gateAlert(
@@ -350,7 +350,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const changes: string[] = [];
       if (nextRole) {
         const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
-        await accessEmail(target, (user) => dk.messages.roleChanged(APP, user.username, session.user, name, roleText(nextRole), { brandName: site || undefined }), gate.phoneNumber);
+        await accessEmail(target, (user) => dk.messages.roleChanged(appUrlForGate(gate.phoneNumber), user.username, session.user, name, roleText(nextRole), { brandName: site || undefined }), gate.phoneNumber);
         changes.push(`role to ${roleText(nextRole)}`);
       }
       if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
@@ -392,7 +392,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!tempPassword && mailer && targetUser.email && !targetUser.invited) {
         try {
           const resetToken = await dk.createToken(store, 'reset', target);
-          await mailOrFail(targetUser.email, dk.messages.reset(APP, target, resetToken), 'reset', { gatePhone: gate.phoneNumber });
+          await mailOrFail(targetUser.email, dk.messages.reset(appUrlForGate(gate.phoneNumber), target, resetToken), 'reset', { gatePhone: gate.phoneNumber });
           resetEmailSent = true;
         } catch (err) {
           warning = `Password reset was enforced, but the reset email could not be sent (${(err as Error).message}).`;
@@ -504,6 +504,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         ...(input.logoMode !== undefined && { logoMode: input.logoMode }),
         ...(input.slug !== undefined && { slug: input.slug }),
       });
+      await reloadDomains();
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'logo.upload',
@@ -519,6 +520,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         ...(input.logoMode !== undefined && { logoMode: input.logoMode }),
         ...(input.slug !== undefined && { slug: input.slug }),
       });
+      await reloadDomains();
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'logo.settings',
@@ -530,6 +532,7 @@ export function gatesRoutes(modules: Modules): Route[] {
 
     webOnly(route('DELETE', `${G}/logo`, 'gate-admin', async ({ session, gate }) => {
       await dk.deleteGateLogo(store, gate.phoneNumber);
+      await reloadDomains();
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'logo.delete',
@@ -539,19 +542,97 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [200, { ok: true }];
     })),
 
+    // Per-gate custom domain binding (gate-admin, web-only; mutations require step-up).
+    webOnly(route('GET', `${G}/domain`, 'gate-admin', async ({ gate }) => [
+      200,
+      await dk.getGateDomain(store, gate.phoneNumber, config.server.customDomains),
+    ])),
+
+    webOnly(route('PUT', `${G}/domain`, 'gate-admin', async ({ session, gate, body }) => {
+      if (await overLimit(`domain-set:${gate.phoneNumber}`, 10)) {
+        return [429, { error: 'Too many custom domain updates. Wait a few minutes and try again.' }];
+      }
+      const reservedHosts = config.server.customDomains.cnameTarget
+        ? [...PUBLIC_HOSTS, config.server.customDomains.cnameTarget]
+        : PUBLIC_HOSTS;
+      const saved = await dk.setGateDomain(store, gate.phoneNumber, body.domain, reservedHosts, config.server.customDomains);
+      if (saved.domain?.status === 'verified') {
+        return [200, saved];
+      }
+      await reloadDomains();
+      const domainName = saved.domain?.domain || '';
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'domain.set',
+        summary: `Set custom domain "${domainName}" (pending DNS verification)`,
+      });
+      logger('gates').info`Gate ${gate.phoneNumber}: custom domain set to ${domainName} by ${session.user}`;
+      await gateAlert(
+        gate.phoneNumber,
+        'Custom domain updated',
+        `${session.user} configured custom domain "${domainName}" (pending DNS verification).`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      return [200, saved];
+    })),
+
+    webOnly(route('POST', `${G}/domain/verify`, 'gate-admin', async ({ session, gate }) => {
+      if (await overLimit(`domain-verify:${gate.phoneNumber}`, 10)) {
+        return [429, { error: 'Too many DNS verification attempts. Wait a few minutes and try again.' }];
+      }
+      const result = await dk.verifyGateDomain(store, gate.phoneNumber, config.server.customDomains, domainResolver);
+      await reloadDomains();
+      const domainName = result.domain?.domain || '';
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'domain.verify',
+        summary: result.ok
+          ? `Verified custom domain "${domainName}" (${result.domain?.recordType?.toUpperCase() || 'DNS'})`
+          : `Custom domain verification failed for "${domainName}": ${result.error || 'DNS mismatch'}`,
+      });
+      if (result.ok) {
+        logger('gates').info`Gate ${gate.phoneNumber}: custom domain ${domainName} verified by ${session.user} (${result.domain?.recordType})`;
+        await gateAlert(
+          gate.phoneNumber,
+          'Custom domain verified',
+          `${session.user} verified custom domain "${domainName}" (${result.domain?.recordType?.toUpperCase() || 'DNS'}).`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
+      } else {
+        logger('gates').warn`Gate ${gate.phoneNumber}: custom domain ${domainName} verification failed for ${session.user}: ${result.error}`;
+      }
+      return [200, result];
+    })),
+
+    webOnly(route('DELETE', `${G}/domain`, 'gate-admin', async ({ session, gate }) => {
+      const existing = await dk.getGateDomain(store, gate.phoneNumber, config.server.customDomains);
+      const removed = await dk.deleteGateDomain(store, gate.phoneNumber);
+      await reloadDomains();
+      if (removed) {
+        const domainName = existing.domain?.domain || '';
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: session.user,
+          action: 'domain.delete',
+          summary: `Removed custom domain "${domainName}"`,
+        });
+        logger('gates').info`Gate ${gate.phoneNumber}: custom domain ${domainName} removed by ${session.user}`;
+        await gateAlert(
+          gate.phoneNumber,
+          'Custom domain removed',
+          `${session.user} removed custom domain "${domainName}".`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
+      }
+      return [200, { ok: true }];
+    })),
+
     // Per-gate OAuth / OIDC SSO providers (staff & admin ONLY; resident portal accounts never use SSO).
     route('GET', `${G}/sso`, 'gate-admin', async ({ gate, req }) => {
-      const providers = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((provider) => ({
-        ...provider,
-        redirectUri: gateSsoRedirectUri(req, provider.id),
-      }));
-      const globalProviders = config.sso.providers.map((provider) => ({
-        id: provider.id,
-        name: provider.name,
-        issuer: provider.issuer,
-        allowedDomains: provider.allowedDomains,
-      }));
-      return [200, { providers, globalProviders, callbackBaseUrl: gateSsoCallbackBaseUrl(req) }];
+      const providers = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((provider) => {
+        const redirectUris = gateSsoRedirectUris(req, gate.phoneNumber, provider.id);
+        return { ...provider, redirectUri: redirectUris[0], redirectUris };
+      });
+      return [200, { providers, callbackBaseUrl: gateSsoCallbackBaseUrl(req) }];
     }),
 
     webOnly(route('POST', `${G}/sso`, 'gate-admin', async ({ session, gate, req, body }) => {
@@ -570,7 +651,8 @@ export function gatesRoutes(modules: Modules): Route[] {
         `${session.user} added SSO provider "${created.name}" (${created.id}).`,
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
-      return [201, { provider: { ...created, redirectUri: gateSsoRedirectUri(req, created.id) } }];
+      const redirectUris = gateSsoRedirectUris(req, gate.phoneNumber, created.id);
+      return [201, { provider: { ...created, redirectUri: redirectUris[0], redirectUris } }];
     })),
 
     webOnly(route('PUT', `${G}/sso/:id`, 'gate-admin', async ({ session, gate, req, params, body }) => {
@@ -589,7 +671,8 @@ export function gatesRoutes(modules: Modules): Route[] {
         `${session.user} updated SSO provider "${updated.name}" (${updated.id}).`,
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
-      return [200, { provider: { ...updated, redirectUri: gateSsoRedirectUri(req, updated.id) } }];
+      const redirectUris = gateSsoRedirectUris(req, gate.phoneNumber, updated.id);
+      return [200, { provider: { ...updated, redirectUri: redirectUris[0], redirectUris } }];
     })),
 
     webOnly(route('DELETE', `${G}/sso/:id`, 'gate-admin', async ({ session, gate, params }) => {

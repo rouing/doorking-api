@@ -4,6 +4,12 @@
     "port": 8080,
     "publicHost": "",
     "extraPublicHosts": [],
+    "internalHosts": [],
+    "customDomains": {
+      "cnameTarget": "",
+      "aTargets": [],
+      "requireTxt": true
+    },
     "trustProxy": false
   },
   "paths": {
@@ -63,9 +69,6 @@
     "androidPlayUrl": "https://play.google.com/store/apps/details?id=com.doorking.gate",
     "windowsStoreUrl": "",
     "windowsDownloadUrl": "https://github.com/rouing/doorking-win/releases/latest"
-  },
-  "sso": {
-    "providers": []
   },
   "gateDefaults": {
     "siteName": "Site",

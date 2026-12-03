@@ -166,15 +166,22 @@ program.command('test-email <address>')
   });
 
 program.command('sso-check')
-  .description('Contact each single sign-on provider in config.json and show its redirect address')
-  .action(async () => {
+  .description('Contact each enabled per-gate single sign-on provider and show its redirect address(es)')
+  .action(() => withDatabase(async (store) => {
     const cfg = serverConfig();
-    if (!cfg.sso.providers.length) throw new Error('No single sign-on providers in config.json (sso.providers)');
-    const origin = cfg.server.publicHost ? `https://${cfg.server.publicHost}` : `http://localhost:${cfg.server.port}`;
+    const providers = await dk.loadAllEnabledGateSsoProviders(store);
+    if (!providers.length) throw new Error('No enabled per-gate single sign-on providers configured');
+    const verifiedDomains = new Map((await dk.loadAllVerifiedGateDomains(store)).map((d) => [d.phone, d.domain]));
+    const hubOrigin = cfg.server.publicHost ? `https://${cfg.server.publicHost}` : `http://localhost:${cfg.server.port}`;
     let failed = 0;
-    for (const provider of cfg.sso.providers) {
-      console.log(`${provider.name} (${provider.id})`);
-      console.log(`  redirect address to register: ${origin}/api/sso/${provider.id}/callback`);
+    for (const provider of providers) {
+      const customDomain = verifiedDomains.get(provider.scopePhone);
+      const uris = [...new Set([
+        ...(customDomain ? [`https://${customDomain}/api/sso/${provider.id}/callback`] : []),
+        `${hubOrigin}/api/sso/${provider.id}/callback`,
+      ])];
+      console.log(`${provider.name} (${provider.id}, gate ${provider.scopePhone})`);
+      console.log(`  redirect address(es) to register: ${uris.join(', ')}`);
       try {
         const metadata = await dk.discoverProvider(new dk.SsoFlows(), provider);
         console.log(`  issuer ${metadata.issuer}\n  sign-in page ${metadata.authorization}\n  token endpoint ${metadata.token}`);
@@ -184,7 +191,7 @@ program.command('sso-check')
       console.log(`  allowed domains: ${provider.allowedDomains.join(', ') || 'none (invitations and linking only)'}; new accounts: ${provider.autoCreate ? 'yes' : 'no'}; passwords: ${provider.passwords ? 'allowed' : 'off'}`);
     }
     if (failed) process.exitCode = 1;
-  });
+  }));
 
 program.command('emails')
   .description('Show the last 20 emails in the outbox')

@@ -120,8 +120,13 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | Setting | Default | Meaning |
 |---|---|---|
 | `server.port` | `8080` | HTTP port (the server listens on `127.0.0.1` only) |
-| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
+| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a, e.g. `hub.example.com`); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
 | `server.extraPublicHosts` | `[]` | additional public hostnames (for example `["old.example.com", "new.example.com"]` during zero-downtime domain migrations; env override `EXTRA_PUBLIC_HOSTS=old.example.com,new.example.com`). Accepted for `Host`/`Origin` validation, multi-RP/multi-origin WebAuthn passkeys, Android `/.well-known/assetlinks.json`, and host-aware OIDC SSO callback URLs |
+| `server.internalHosts` | `[]` | internal container/service hostnames (for example `["api:8080"]`; env override `INTERNAL_HOSTS=api:8080`) allowed to call internal endpoints (`GET /internal/caddy/ask`, `GET /internal/allowed-hosts`) when no `X-Forwarded-For` header is present |
+| `server.customDomains.enabled` | `true` when `server.publicHost` is set, else `false` | enable per-gate custom domain bindings (`gate_domains` table and **System Settings → Custom Domain**; env override `CUSTOM_DOMAINS_ENABLED=true\|false`) |
+| `server.customDomains.cnameTarget` | `server.publicHost` | expected CNAME target hostname for per-gate custom domain DNS verification (env override `CUSTOM_DOMAIN_CNAME_TARGET=hub.example.com`) |
+| `server.customDomains.aTargets` | `[]` | expected IPv4/IPv6 addresses for apex/A/AAAA custom domain DNS verification (env override `CUSTOM_DOMAIN_A_TARGETS=203.0.113.10,2001:db8::10`) |
+| `server.customDomains.requireTxt` | `true` | require `_doorking-verify.<domain>` TXT ownership verification (`doorking-verify=<token>`) before promoting a custom domain to `verified` (env override `CUSTOM_DOMAIN_REQUIRE_TXT=true\|false`) |
 | `server.trustProxy` | `false` | trust `X-Forwarded-For` / `X-Forwarded-Proto` from a reverse proxy (env override `TRUST_PROXY=true`) |
 | `paths.media` | `media` | camera pictures folder (one folder per gate) |
 | `paths.logs` | `logs` | folder for the server log (`server.jsonl`) |
@@ -146,12 +151,13 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
 | `apps.windowsStoreUrl` | `""` | optional Microsoft Store URL for the Windows desktop app (`https://` required when non-empty; env override `WINDOWS_STORE_URL`) |
 | `apps.windowsDownloadUrl` | `"https://github.com/rouing/doorking-win/releases/latest"` | Windows installer download URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `WINDOWS_DOWNLOAD_URL`) |
-| `sso.providers` | `[]` | global single sign-on providers (Entra ID, Google Workspace, …): `id`, `name`, `issuer`, `clientId`, `clientSecret`, `allowedDomains`, `autoCreate`, `passwords`, `maxAgeHours`, `strongAcrs`, `roleMap`; per-gate staff SSO providers can also be managed in the UI under **System Settings → Single sign-on (SSO)** (`gate_sso_providers` table); see section 6b |
 | `gateDefaults.*` | `GATE_DEFAULTS` in `src/gate-pull.ts` | gate-match defaults (`siteName`, `memorySize`, `areaCodes`, `modelNumber`, `antiPassBack`, `interface1816`, `dialDelay`), used when a gate's Gate configuration leaves a value empty |
+
+*(Note: legacy global `sso` in `config.json` is retired and ignored with a startup warning; configure OpenID Connect SSO providers per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
 
 **Overrides**, highest first: command-line flags (`--host`, `--port`, `--public-host`, `--media`, `--logs`, `--key-file`, `--site-name`,
 `--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`HOST`, `PORT`,
-`PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, `TRUST_PROXY`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
+`PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
 `DOORKING_CONFIG`) reads another config file.
 
 The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`, then the command-line flags,
@@ -263,9 +269,12 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    {
    	default_bind <public-interface IP>
    	cert_issuer acme
+   	on_demand_tls {
+   		ask http://127.0.0.1:8080/internal/caddy/ask
+   	}
    }
 
-   gate.example.com {
+   (doorking_app) {
    	header {
    		Strict-Transport-Security "max-age=31536000"
    		X-Content-Type-Options nosniff
@@ -277,65 +286,53 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    		flush_interval -1
    	}
    }
-   ```
-   `flush_interval -1` passes the live camera stream through unbuffered. `cert_issuer acme` uses Let's Encrypt only
-   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback).
-3. `sudo systemctl reload caddy`, then set `"publicHost": "gate.example.com"` in `config.json`'s `server` section
-   and restart the server. When migrating between two domains with zero downtime (for example `old.example.com` and `new.example.com`), list both in your Caddy site block (`gate.example.com, old.example.com`) and set `"extraPublicHosts": ["old.example.com"]` (or `EXTRA_PUBLIC_HOSTS=old.example.com`): both hostnames will serve `/.well-known/assetlinks.json`, accept WebAuthn passkeys registered on their respective RP ID, and complete OIDC callbacks on the hostname where the user started sign-in (register both callback URLs in your OIDC provider).
-4. Open `https://gate.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
-   retries by itself (`journalctl -u caddy`); HTTP already redirects to HTTPS.
 
-Sessions stay in memory, so restarting either service signs everyone out.
+   hub.example.com {
+   	import doorking_app
+   }
+
+   https:// {
+   	tls {
+   		on_demand
+   	}
+   	import doorking_app
+   }
+   ```
+   `flush_interval -1` passes SSE event streams and live camera streams through unbuffered. `cert_issuer acme` uses Let's Encrypt only
+   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST`, `EXTRA_PUBLIC_HOSTS`, or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` inside `(doorking_app)` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
+3. `sudo systemctl reload caddy`, then set `"publicHost": "hub.example.com"` in `config.json`'s `server` section
+   (plus optional `customDomains.cnameTarget` / `customDomains.aTargets`) and restart the server. When migrating between two hub domains with zero downtime (for example `old.example.com` and `hub.example.com`), list both in your Caddy site block (`hub.example.com, old.example.com`) and set `"extraPublicHosts": ["old.example.com"]` (or `EXTRA_PUBLIC_HOSTS=old.example.com`): both hostnames will serve `/.well-known/assetlinks.json`, accept WebAuthn passkeys registered on their respective RP ID, and complete OIDC callbacks on the hostname where the user started sign-in (register both callback URLs in your OIDC provider).
+4. Open `https://hub.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
+   retries by itself (`journalctl -u caddy`); HTTP already redirects to HTTPS. To bind a dedicated custom domain (such as `community.example.org`) to a specific gate, open **System Settings → Custom Domain** on that gate, create the displayed `CNAME` (or `A`/`AAAA`) and `_doorking-verify` `TXT` records at your DNS provider, and click **Verify DNS**: once verified, visiting `https://community.example.org` automatically acquires its TLS certificate and scopes sign-in branding, SSO, and emails to that gate.
+
+Sessions survive a server restart in PostgreSQL.
 
 ## 6b. Single sign-on (Entra ID, Google Workspace, other OpenID Connect providers)
 
-Optional: people can then sign in with their work account ("Sign in with Microsoft"). The app still decides what each
-account may do (admin or read only per gate); the provider only proves who someone is. It needs the public HTTPS name
-(section 6a): the provider sends the browser back to `https://<server.publicHost>/api/sso/<id>/callback`.
+Optional: staff and admins of a gate can sign in with their work account ("Sign in with Microsoft", "Sign in with Google Workspace", Okta, or any OpenID Connect provider). The app still decides what each
+account may do (`admin`, `editor`, or `readonly` per gate); the provider only proves who someone is. It needs the public HTTPS name
+(section 6a): the provider sends the browser back to `https://<host>/api/sso/g-<8-hex>/callback`.
 
-Add each provider to `config.json` and restart:
-```json
-"sso": {
-  "providers": [
-    {
-      "id": "entra",
-      "name": "Microsoft",
-      "issuer": "https://login.microsoftonline.com/<tenant ID>/v2.0",
-      "clientId": "<application (client) ID>",
-      "clientSecret": "<client secret value>",
-      "allowedDomains": ["example.com"],
-      "autoCreate": false,
-      "passwords": true,
-      "maxAgeHours": 12
-    }
-  ]
-}
-```
-- `id`: short name in the redirect address (lower-case letters, digits, dashes); `name`: on the sign-in button.
-- `issuer`: the provider's issuer, exactly as its discovery document gives it (the app reads
-  `<issuer>/.well-known/openid-configuration`). Must be `https://`.
-- `allowedDomains`: email domains the provider vouches for. Only with these set can someone be matched to an account
+Configure providers per gate in the web UI, Android app, or Windows app under **System Settings → Single sign-on (SSO)** (stored in the `gate_sso_providers` table with AES-256-GCM encrypted `client_secret`; legacy global `sso` in `config.json` is retired and ignored):
+- **Provider name & preset**: display label on the sign-in button (`name`), with one-click presets for Google Workspace, Microsoft Entra ID, Okta, or Custom OIDC.
+- **Issuer URL (`issuer`)**: the provider's `https://` issuer, exactly as its discovery document gives it (`<issuer>/.well-known/openid-configuration`). Click **Test Discovery** (`POST /api/gates/:phone/sso/:id/test`) to verify the issuer and JWKS signing keys through the SSRF-hardened DNS-pinned fetcher.
+- **Redirect URIs (`redirectUris`)**: the SSO dialog lists the callback URLs to register in your identity provider—covering your primary `PUBLIC_HOST` (`https://hub.example.com/api/sso/g-<8-hex>/callback`), any `EXTRA_PUBLIC_HOSTS`, and the gate's verified custom domain (`https://community.example.org/api/sso/g-<8-hex>/callback`) with one-tap copy buttons.
+- **Allowed email domains (`allowedDomains`)**: email domains the provider vouches for. Only with these set can someone be matched to an account
   by email: an invitation waiting on their address is accepted, or the account with that confirmed email is linked.
   Without them, a provider account works only once linked (an invitation accepted with the provider, or **Link** in
   User Settings).
-- `autoCreate`: `true` gives people from `allowedDomains` without an account a new one (named after their address, no
-  password and **no gate access** until a gate admin grants it). Off by default: then they must be invited.
-- `maxAgeHours`: refuses a sign-in when the person last really signed in at the provider longer ago than this
-  (0 or left out = no limit). The app asks the provider for it (`max_age`) and checks the ID token's `auth_time`
-  claim itself; a provider that sends no `auth_time` is refused while this is set. Linking from User Settings always
-  needs a fresh sign-in at the provider, whatever this says. For Entra see step 4 below.
-- `passwords`: `false` stops accounts linked to this provider from signing in with a password (and from password
-  resets). Keep at least one admin account that can sign in without the provider, in case it is down.
-
-Check with `node cli.ts sso-check`: it contacts each provider and prints the redirect address to register there.
-
+- **Auto-create staff accounts (`autoCreate`)**: `true` gives people from `allowedDomains` without an account a new staff account on **this gate only** (`readonly` by default, or mapped via `roleMap`). Off by default: then they must be invited.
+- **Discovery & sign-in visibility (`showOnLogin`)**: `false` (default) keeps the provider hidden until NinjaRMM-style email-first lookup (`POST /api/auth/lookup` or `POST /api/sso/discover`) matches the user's email or username—unless the user is on the gate's verified custom domain, where that gate's enabled SSO providers can be used directly.
+- **Max auth age (`maxAgeHours`)**: refuses a sign-in when the person last authenticated at the provider longer ago than this
+  (0 = no limit). The app asks the provider for `max_age` and checks the ID token's `auth_time` claim; linking from User Settings always requires a fresh sign-in.
+- **Allow local passwords (`passwords`) & per-user SSO mode (`ssoMode`)**: `passwords: false` or per-user `ssoMode: "required"` (in **Gate Users** or via **Apply to all staff/admins**) requires staff on that gate to sign in through the provider. Lockout guards prevent disabling or deleting a provider when doing so would leave a linked user with zero sign-in methods.
 **Microsoft Entra ID** (Entra admin center → App registrations → New registration):
 1. Name it (e.g. "Gate Manager"), **Accounts in this organizational directory only (single tenant)**, redirect URI type
-   **Web**: `https://<server.publicHost>/api/sso/entra/callback`.
-2. From **Overview** copy the **Application (client) ID** (`clientId`) and the **Directory (tenant) ID** (in `issuer`).
-   The app refuses the `common`, `organizations` and `consumers` issuers, which would let any Microsoft account in.
+   **Web**: paste the `redirectUris` shown on the provider card in **System Settings → Single sign-on (SSO)** (e.g. `https://hub.example.com/api/sso/g-a1b2c3d4/callback` and `https://community.example.org/api/sso/g-a1b2c3d4/callback`).
+2. From **Overview** copy the **Application (client) ID** (`clientId`) and the **Directory (tenant) ID** into `issuer` (`https://login.microsoftonline.com/<tenant ID>/v2.0`).
+   The app refuses the tenantless `common`, `organizations`, and `consumers` issuers, which would let any Microsoft account in.
 3. **Certificates & secrets** → **New client secret**: copy its **Value** (`clientSecret`). Secrets expire (at most 2
-   years): put a new one in `config.json` before then.
+   years): paste a new secret into the provider in **System Settings → Single sign-on (SSO)** before then.
 4. **Token configuration** → **Add optional claim** → ID token → `auth_time` (needed for linking from User Settings
    and for `maxAgeHours`). Entra's handling of `max_age` isn't dependable, so the app asks Entra with `prompt=login`
    for fresh sign-ins only; to limit session age set a Conditional Access **sign-in frequency** on the app (Entra ID
@@ -345,24 +342,15 @@ Check with `node cli.ts sso-check`: it contacts each provider and prints the red
 
 **Google Workspace** (Google Cloud console, in a project of your Workspace organization → Google Auth Platform):
 1. **Audience**: user type **Internal** (only your Workspace's users).
-2. **Clients** → **Create client** → **Web application**, authorized redirect URI
-   `https://<server.publicHost>/api/sso/google/callback`; copy the client ID and secret.
-3. Use `"issuer": "https://accounts.google.com"`, `"id": "google"`, and your Workspace domain(s) in `allowedDomains`:
+2. **Clients** → **Create client** → **Web application**, authorized redirect URIs from the provider card in **System Settings → Single sign-on (SSO)**; copy the client ID and secret.
+3. Use `"issuer": "https://accounts.google.com"` and your Workspace domain(s) in `allowedDomains`:
    then only Workspace accounts of those domains are matched (Google's `hd` claim), not personal Google accounts made
    with a work address.
 
 **Other providers** (Okta, Auth0, Keycloak, Authentik, JumpCloud, …): register a web application with the redirect
-address above (authorization code flow; the app uses PKCE and sends the secret in the request body,
+URIs shown in **System Settings → Single sign-on (SSO)** (authorization code flow; the app uses PKCE and sends the secret in the request body,
 `client_secret_post`), and use its issuer: for example `https://<org>.okta.com`, `https://<tenant>.auth0.com/` (with
-the slash), `https://<host>/realms/<realm>` (Keycloak), `https://<host>/application/o/<slug>/` (Authentik).
-
-**Per-gate staff SSO (`gate_sso_providers`)**: instead of server-wide `config.json` providers, gate admins can add
-per-gate OIDC providers directly in the web UI under **System Settings → Single sign-on (SSO)** (stored in
-`gate_sso_providers` with AES-256-GCM encrypted `client_secret` and opaque `g-<8-hex>` callback IDs:
-`https://<publicHost>/api/sso/g-<8-hex>/callback`). Per-gate providers apply strictly to staff and admins of that gate
-(never Resident Portal accounts), support SSRF-hardened DNS-pinned discovery testing (`POST /api/gates/:phone/sso/:id/test`),
-default to email-first discovery (`show_on_login: false` via `POST /api/auth/lookup` and `POST /api/sso/discover`), and
-enforce multi-tenant isolation so one gate's IdP can never grant or block access on another gate.
+the slash), `https://<host>/realms/<realm>` (Keycloak), `https://<host>/application/o/<slug>/` (Authentik). Multi-tenant isolation guarantees that a per-gate SSO provider only ever grants or restricts staff access on its own gate (and never applies to Resident Portal accounts).
 
 ## 7. Update
 

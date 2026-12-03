@@ -14,8 +14,16 @@ import { logger, logMessages } from '../src/logging.ts';
  * @param deps - Injected module dependencies.
  * @returns Operation result.
  */
-export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushGateAlert' | 'pushUserNotice'>>) {
-  const { APP, config, mailer, prefsOf, pushGateAlert, pushUserNotice, siteNameOf, store } = deps;
+export function createMail(
+  deps: ContextModule
+    & Partial<Pick<PushModule, 'pushGateAlert' | 'pushUserNotice'>>
+    & { verifiedDomainOf?: (phone: string) => string | null },
+) {
+  const { APP, config, mailer, prefsOf, pushGateAlert, pushUserNotice, siteNameOf, store, verifiedDomainOf } = deps;
+  const appUrlForGate = (phone: string): string => {
+    const domain = verifiedDomainOf?.(phone);
+    return domain ? `https://${domain}` : APP;
+  };
   let sending: Promise<unknown> | null = null;
   function sendEmails(): void {
     if (!mailer || sending) return;
@@ -136,8 +144,9 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
         recipients.push({ email: extra.email, displayName: extra.label || extra.email });
       }
       const brandName = await brandNameOf(phone);
+      const gateAppUrl = appUrlForGate(phone);
       for (const recipient of recipients) {
-        if (await mailTo(recipient.email, dk.messages.gateAlert(APP, recipient.displayName, name, what, detail, { brandName }), 'alert', { gatePhone: phone, category })) {
+        if (await mailTo(recipient.email, dk.messages.gateAlert(gateAppUrl, recipient.displayName, name, what, detail, { brandName }), 'alert', { gatePhone: phone, category })) {
           emailed++;
         }
       }
@@ -157,7 +166,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     if (!user || !user.pendingEmail) return;
     const token = await dk.createToken(store, 'invite', user.username, dk.encodeInviteData({ email: user.pendingEmail, phone, kind: 'staff' }));
     const [name, brandName] = await Promise.all([gateName(phone), brandNameOf(phone)]);
-    await mailOrFail(user.pendingEmail, dk.messages.invite(APP, user.username, by, name, token, { brandName }), 'invite', { gatePhone: phone });
+    await mailOrFail(user.pendingEmail, dk.messages.invite(appUrlForGate(phone), user.username, by, name, token, { brandName }), 'invite', { gatePhone: phone });
   }
   /**
    * Sends a tailored Resident Portal invitation link explaining email sign-in and iOS/Android PWA install steps.
@@ -171,7 +180,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     if (!user || !user.pendingEmail) return;
     const token = await dk.createToken(store, 'invite', user.username, dk.encodeInviteData({ email: user.pendingEmail, phone, kind: 'resident' }));
     const [name, brandName] = await Promise.all([gateName(phone), brandNameOf(phone)]);
-    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(APP, user.pendingEmail, name, directoryCode, token, { brandName }), 'invite', { gatePhone: phone });
+    await mailOrFail(user.pendingEmail, dk.messages.residentInvite(appUrlForGate(phone), user.pendingEmail, name, directoryCode, token, { brandName }), 'invite', { gatePhone: phone });
   }
   /**
    * Sends a non-throwing post-signup welcome email with app download links and quick-start instructions.
@@ -188,6 +197,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
       const gateRecord = requestedPhone ? await dk.getGate(store, requestedPhone) : null;
       const gate = gateRecord ? await gateName(gateRecord.phoneNumber) : 'DoorKing Gate Manager';
       const brandName = gateRecord ? await brandNameOf(gateRecord.phoneNumber) : undefined;
+      const gateAppUrl = gateRecord ? appUrlForGate(gateRecord.phoneNumber) : APP;
       const publicApps: dk.AppLinks = {
         androidPlayUrl: config.apps.androidPlayUrl,
         androidDownloadUrl: config.android.apkPath ? '/download' : '',
@@ -196,7 +206,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
       };
       await mailTo(
         user.email,
-        dk.messages.welcome(APP, user.username, gate, publicApps, { isResident: opts?.isResident, brandName }),
+        dk.messages.welcome(gateAppUrl, user.username, gate, publicApps, { isResident: opts?.isResident, brandName }),
         'welcome',
         { gatePhone: gateRecord?.phoneNumber ?? null },
       );
@@ -239,9 +249,10 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
       await pushUserNotice(target.username, `${name}: Gate code updated`, timing, `code-${dk.phoneDigits(phone)}-${directoryCode}`);
     }
     if (mailer && target.email) {
+      const gateAppUrl = appUrlForGate(phone);
       await mailTo(target.email, {
         subject: `${name}: Your gate entry code was updated`,
-        text: `Hi ${target.username},\n\n${timing}\n\nOpen DoorKing Gate Manager: ${APP || '/'}\n`,
+        text: `Hi ${target.username},\n\n${timing}\n\nOpen DoorKing Gate Manager: ${gateAppUrl || '/'}\n`,
       }, 'access', { gatePhone: phone });
     }
   }
@@ -257,9 +268,10 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     const user = await dk.getUser(store, username);
     if (!user || !user.email || !mailer) return;
     const name = await gateName(phone);
+    const gateAppUrl = appUrlForGate(phone);
     await mailTo(user.email, {
       subject: `${name}: Resident Portal access enabled`,
-      text: `Hi ${user.username},\n\nResident Portal access for ${name} (Directory Code ${directoryCode}) has been linked to your existing account. Sign in with your existing password or passkey at ${APP || '/'}.\n`,
+      text: `Hi ${user.username},\n\nResident Portal access for ${name} (Directory Code ${directoryCode}) has been linked to your existing account. Sign in with your existing password or passkey at ${gateAppUrl || '/'}.\n`,
     }, 'access', { gatePhone: phone });
   }
 
@@ -284,7 +296,8 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
     if (pushUserNotice) await pushUserNotice(username, `${name}: Request ${decision}`, body, `req-${dk.phoneDigits(phone)}`);
     const user = await dk.getUser(store, username);
     if (mailer && user?.email) {
-      await mailTo(user.email, { subject: `${name}: Request ${decision}`, text: `Hi ${user.username},\n\n${body}\n\n${APP || '/'}\n` }, 'access', { gatePhone: phone });
+      const gateAppUrl = appUrlForGate(phone);
+      await mailTo(user.email, { subject: `${name}: Request ${decision}`, text: `Hi ${user.username},\n\n${body}\n\n${gateAppUrl || '/'}\n` }, 'access', { gatePhone: phone });
     }
   }
 
@@ -295,7 +308,7 @@ export function createMail(deps: ContextModule & Partial<Pick<PushModule, 'pushG
    */
   const mailIdle = () => sending ?? Promise.resolve();
   return {
-    mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendWelcome, sendVerification,
+    appUrlForGate, mailIdle, sendEmails, mailTo, mailOrFail, securityAlert, accessEmail, gateName, gateAlert, sendInvite, sendResidentInvite, sendWelcome, sendVerification,
     notifyResidentCodeChanged, sendPortalBoundEmail, notifyResidentRequestReviewed,
   };
 }

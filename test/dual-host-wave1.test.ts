@@ -16,8 +16,21 @@ import { createContext } from '../web/context.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
-  const { database } = dk.loadConfig({ args: [] });
-  return dk.connectionSettings(database, database.testName);
+  try {
+    const { database } = dk.loadConfig({ args: [] });
+    return dk.connectionSettings(database, database.testName);
+  } catch {
+    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
+    try {
+      const f = path.join(tmp, 'config.json');
+      fs.writeFileSync(f, JSON.stringify({ database: raw.database || {} }), { mode: 0o600 });
+      const { database } = dk.loadConfig({ file: f, env: {}, args: [] });
+      return dk.connectionSettings(database, database.testName);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 }
 const TEST_DB = testConnection();
 
@@ -143,7 +156,7 @@ test('config: apps defaults, env overrides, and strict HTTPS validation', () => 
   }
 });
 
-test('dual-host auth: ALLOWED_HOSTS, ALLOWED_ORIGINS, relyingParty, isPublic, and ssoRedirect accept all public hosts', async () => {
+test('dual-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, and ssoRedirect accept all public hosts', async () => {
   await withStore(async (store, dir) => {
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(file, JSON.stringify({
@@ -155,15 +168,6 @@ test('dual-host auth: ALLOWED_HOSTS, ALLOWED_ORIGINS, relyingParty, isPublic, an
       android: {
         sha256CertFingerprints: ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'],
       },
-      sso: {
-        providers: [{
-          id: 'google',
-          name: 'Google',
-          issuer: 'https://accounts.google.com',
-          clientId: 'client-id-123',
-          clientSecret: 'client-secret-123',
-        }],
-      },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }), { mode: 0o600 });
 
@@ -172,21 +176,32 @@ test('dual-host auth: ALLOWED_HOSTS, ALLOWED_ORIGINS, relyingParty, isPublic, an
     const auth = createAuth(ctx);
 
     assert.deepEqual(ctx.PUBLIC_HOSTS, ['primary.example.com', 'secondary.example.com', 'tertiary.example.org']);
-    assert.ok(auth.ALLOWED_HOSTS.has('127.0.0.1:8765'));
-    assert.ok(auth.ALLOWED_HOSTS.has('localhost:8765'));
-    assert.ok(auth.ALLOWED_HOSTS.has('primary.example.com'));
-    assert.ok(auth.ALLOWED_HOSTS.has('secondary.example.com'));
-    assert.ok(auth.ALLOWED_HOSTS.has('tertiary.example.org'));
-    assert.equal(auth.ALLOWED_HOSTS.has('evil.example.net'), false);
+    assert.ok(auth.isAllowedHost('127.0.0.1:8765'));
+    assert.ok(auth.isAllowedHost('localhost:8765'));
+    assert.ok(auth.isAllowedHost('primary.example.com'));
+    assert.ok(auth.isAllowedHost('secondary.example.com'));
+    assert.ok(auth.isAllowedHost('tertiary.example.org'));
+    assert.equal(auth.isAllowedHost('evil.example.net'), false);
 
-    assert.ok(auth.ALLOWED_ORIGINS.has('http://127.0.0.1:8765'));
-    assert.ok(auth.ALLOWED_ORIGINS.has('http://localhost:8765'));
-    assert.ok(auth.ALLOWED_ORIGINS.has('https://primary.example.com'));
-    assert.ok(auth.ALLOWED_ORIGINS.has('https://secondary.example.com'));
-    assert.ok(auth.ALLOWED_ORIGINS.has('https://tertiary.example.org'));
+    assert.ok(auth.isAllowedOrigin('http://127.0.0.1:8765'));
+    assert.ok(auth.isAllowedOrigin('http://localhost:8765'));
+    assert.ok(auth.isAllowedOrigin('https://primary.example.com'));
+    assert.ok(auth.isAllowedOrigin('https://secondary.example.com'));
+    assert.ok(auth.isAllowedOrigin('https://tertiary.example.org'));
 
     const reqFor = (host: string) => ({ headers: { host } } as unknown as FastifyRequest);
-    const provider = auth.SSO[0];
+    const provider: dk.SsoProvider = {
+      id: 'g-11112222',
+      name: 'Google',
+      issuer: 'https://accounts.google.com',
+      clientId: 'client-id-123',
+      clientSecret: 'test-client-secret',
+      allowedDomains: [],
+      autoCreate: false,
+      passwords: true,
+      maxAgeHours: 0,
+      scopePhone: '5550100',
+    };
 
     for (const host of ['primary.example.com', 'SECONDARY.example.com', 'tertiary.example.org']) {
       const lc = host.toLowerCase();
@@ -197,11 +212,11 @@ test('dual-host auth: ALLOWED_HOSTS, ALLOWED_ORIGINS, relyingParty, isPublic, an
       assert.equal(rp.origin[0], `https://${lc}`);
       assert.ok(rp.origin[1].startsWith('android:apk-key-hash:'));
       assert.equal(auth.isPublic(reqFor(host)), true);
-      assert.equal(auth.ssoRedirect(reqFor(host), provider), `https://${lc}/api/sso/google/callback`);
+      assert.equal(auth.ssoRedirect(reqFor(host), provider), `https://${lc}/api/sso/${provider.id}/callback`);
     }
 
     assert.equal(auth.isPublic(reqFor('localhost:8765')), false);
-    assert.equal(auth.ssoRedirect(reqFor('localhost:8765'), provider), 'http://localhost:8765/api/sso/google/callback');
+    assert.equal(auth.ssoRedirect(reqFor('localhost:8765'), provider), `http://localhost:8765/api/sso/${provider.id}/callback`);
     assert.equal(auth.relyingParty(reqFor('unknown.example.net')), null);
     assert.equal(auth.isPublic(reqFor('unknown.example.net')), false);
     assert.equal(auth.ssoRedirect(reqFor('unknown.example.net'), provider), null);
@@ -582,6 +597,7 @@ test('server E2E: dual-host /api/session apps info, invite acceptance sends welc
       autoCreate: false,
       passwords: true,
       maxAgeHours: 0,
+      scopePhone: '5550100',
     }, {
       mode: 'invite',
       inviteToken: ssoTok,

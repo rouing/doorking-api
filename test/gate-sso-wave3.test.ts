@@ -13,8 +13,21 @@ import { Application } from '../web/app.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
-  const { database } = dk.loadConfig({ args: [] });
-  return dk.connectionSettings(database, database.testName);
+  try {
+    const { database } = dk.loadConfig({ args: [] });
+    return dk.connectionSettings(database, database.testName);
+  } catch {
+    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
+    try {
+      const f = path.join(tmp, 'config.json');
+      fs.writeFileSync(f, JSON.stringify({ database: raw.database || {} }), { mode: 0o600 });
+      const { database } = dk.loadConfig({ file: f, env: {}, args: [] });
+      return dk.connectionSettings(database, database.testName);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 }
 
 const TEST_DB = testConnection();
@@ -58,7 +71,7 @@ function withStore(fn: (store: dk.Store) => Promise<void>) {
 }
 
 function withServer(
-  opts: { globalSso?: Array<Record<string, unknown>>; ssoFlowsOptions?: dk.SsoFlowsOptions },
+  opts: { ssoFlowsOptions?: dk.SsoFlowsOptions },
   fn: (ctx: {
     store: dk.Store;
     call: (
@@ -77,7 +90,6 @@ function withServer(
     fs.writeFileSync(file, JSON.stringify({
       server: { port, publicHost: 'gate.example.com' },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-      ...(opts.globalSso ? { sso: { providers: opts.globalSso } } : {}),
     }), { mode: 0o600 });
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const app = new Application({
@@ -603,17 +615,8 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     assert.strictEqual(await dk.one(store, 'SELECT 1 FROM user_identities WHERE provider = $1', [pDto2.id]), undefined);
   }));
 
-  test('6. Full HTTP API: CRUD, apply-all guardrails, nativeGoogle default=false vs global Google, staff-only lookup/discover, ?gate=<slug>, defaultForNew', withServer(
-    {
-      globalSso: [{
-        id: 'google-global',
-        name: 'Global Google',
-        issuer: 'https://accounts.google.com',
-        clientId: 'global-google-cid.apps.googleusercontent.com',
-        clientSecret: 'global-google-secret',
-        allowedDomains: ['global.example.com'],
-      }],
-    },
+  test('6. Full HTTP API: CRUD, apply-all guardrails, nativeGoogle default=false, staff-only lookup/discover, ?gate=<slug>, defaultForNew', withServer(
+    {},
     async ({ store, call, sessionCookieFor }) => {
       await seedTwoGates(store);
       const adminCookie = await sessionCookieFor('adminp', { strong: true });
@@ -658,18 +661,14 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(created.showOnLogin, false);
       assert.strictEqual(created.nativeGoogle, false);
       assert.strictEqual(created.redirectUri, `https://gate.example.com/api/sso/${created.id}/callback`);
+      assert.deepStrictEqual(created.redirectUris, [`https://gate.example.com/api/sso/${created.id}/callback`]);
 
-      // GET /api/gates/:phone/sso lists sanitized DTOs (no clientSecret), globalProviders, and callbackBaseUrl.
+      // GET /api/gates/:phone/sso lists sanitized DTOs (no clientSecret, no globalProviders) and callbackBaseUrl.
       const listRes = await call('GET', `/api/gates/${GATE_P.phoneNumber}/sso`, { cookie: adminCookie });
       assert.strictEqual(listRes.status, 200);
       assert.strictEqual((listRes.body.providers as unknown[]).length, 1);
       assert.strictEqual(listRes.body.callbackBaseUrl, 'https://gate.example.com/api/sso');
-      assert.deepStrictEqual(listRes.body.globalProviders, [{
-        id: 'google-global',
-        name: 'Global Google',
-        issuer: 'https://accounts.google.com',
-        allowedDomains: ['global.example.com'],
-      }]);
+      assert.strictEqual('globalProviders' in listRes.body, false);
 
       // PUT preserving blank clientSecret keeps existing secret and updates name without clearing testedAt.
       await dk.markGateSsoTested(store, GATE_P.phoneNumber, String(created.id));
@@ -690,14 +689,11 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(putReset.status, 200);
       assert.strictEqual((putReset.body.provider as Record<string, unknown>).testedAt, null);
 
-      // GET /api/session unauthenticated WITHOUT ?gate= shows global Google (with googleClientId), hides gate provider (showOnLogin=false).
+      // GET /api/session unauthenticated WITHOUT ?gate= hides gate provider when showOnLogin=false.
       const sessGeneric = await call('GET', '/api/session');
       assert.strictEqual(sessGeneric.status, 200);
       const ssoGeneric = sessGeneric.body.sso as Array<Record<string, unknown>>;
-      assert.strictEqual(ssoGeneric.length, 1);
-      assert.strictEqual(ssoGeneric[0].id, 'google-global');
-      assert.strictEqual(ssoGeneric[0].googleClientId, 'global-google-cid.apps.googleusercontent.com');
-      assert.strictEqual(ssoGeneric[0].hostedDomain, 'global.example.com');
+      assert.strictEqual(ssoGeneric.length, 0);
 
       // GET /api/session unauthenticated WITH ?gate=oak-ridge includes Gate P provider WITHOUT googleClientId (nativeGoogle=false)!
       const sessSlug = await call('GET', '/api/session?gate=oak-ridge');
@@ -866,15 +862,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       (e: Error & { status?: number }) => e.status === 403 && /email_verified/i.test(e.message),
       'gate-scoped provider must strictly require emailVerified === true',
     );
-    // Global config.json provider (scopePhone: null) keeps backward-compatible null email_verified matching.
-    const globalProv: dk.SsoProvider = {
-      id: 'global-okta', name: 'Global Okta', issuer: 'https://global.example.com',
-      clientId: 'cid', clientSecret: 'sec', allowedDomains: ['acme.com'],
-      autoCreate: false, passwords: true, maxAgeHours: 0, scopePhone: null,
-    };
-    const globalDone = await dk.completeSso(store, globalProv, makeSigninResult({ subject: 'sub-global-null', email: 'unverif@acme.com', emailVerified: null }));
-    assert.strictEqual(globalDone.username, 'unverif');
-    assert.strictEqual(globalDone.outcome, 'linked');
+    // All SSO providers are gate-scoped; emailVerified === true is always required.
 
     // 7c. PUT disabling (enabled: false) refuses lockout (409) naming the affected user when they have zero other sign-in methods.
     const ssoOnly = await dk.createSsoUser(store, { email: 'lockout@acme.com', createdBy: `sso:${pDto.id}` });

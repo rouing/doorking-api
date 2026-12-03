@@ -354,6 +354,13 @@ async function getGateBrandingByPhone(store: Store, phone: string): Promise<Gate
   return row ? toBranding(row) : null;
 }
 
+/** Resolves public sign-in branding for a verified gate phone number, or null when no logo is configured. */
+export async function getGateBranding(store: Store, phone: string): Promise<GateBranding | null> {
+  const key = phoneDigits(phone);
+  if (!key) return null;
+  return getGateBrandingByPhone(store, key);
+}
+
 /** Resolves the verified gate phone number matching a branding URL slug (`?gate=<slug>`), or null. */
 export async function getGatePhoneBySlug(store: Store, slug: string): Promise<string | null> {
   const key = String(slug || '').trim().toLowerCase();

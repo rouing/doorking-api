@@ -11,6 +11,7 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyStatic from '@fastify/static';
 import * as dk from '../index.ts';
+import { requestHost } from './auth.ts';
 import type { Body, Gate, Reply, Session } from './context.ts';
 import { G, type Route } from './routing.ts';
 import type { Modules } from './modules.ts';
@@ -87,6 +88,7 @@ const STEP_UP = [
   `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
   `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
   `PUT ${G}/logo`, `PUT ${G}/logo/settings`, `DELETE ${G}/logo`,
+  `PUT ${G}/domain`, `POST ${G}/domain/verify`, `DELETE ${G}/domain`,
   `POST ${G}/sso`, `PUT ${G}/sso/:id`, `DELETE ${G}/sso/:id`, `POST ${G}/sso/:id/test`, `POST ${G}/sso/:id/apply-all`,
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
@@ -158,9 +160,9 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
  */
 function registerGlobalHooks(
   fastify: FastifyInstance,
-  { allowedHosts, allowedOrigins, isStopping, requestIds }: {
-    allowedHosts: Set<string>;
-    allowedOrigins: Set<string>;
+  { isAllowedHost, isAllowedOrigin, isStopping, requestIds }: {
+    isAllowedHost: (host: string) => boolean;
+    isAllowedOrigin: (origin: string) => boolean;
     isStopping: () => boolean;
     requestIds: WeakMap<FastifyRequest, string>;
   },
@@ -176,9 +178,9 @@ function registerGlobalHooks(
     });
     if (!req.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
     if (isStopping()) return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
-    if (!allowedHosts.has((req.headers.host || '').toLowerCase())) return reply.code(403).send({ error: 'Forbidden host' });
+    if (!isAllowedHost(requestHost(req))) return reply.code(403).send({ error: 'Forbidden host' });
     const origin = req.headers.origin;
-    if (req.method !== 'GET' && origin && !allowedOrigins.has(origin.toLowerCase())) {
+    if (req.method !== 'GET' && origin && !isAllowedOrigin(origin)) {
       return reply.code(403).send({ error: 'Forbidden origin' });
     }
     if ((req.method === 'POST' || req.method === 'PUT') && !/^application\/json/.test(req.headers['content-type'] || '')) {
@@ -274,12 +276,12 @@ function sendReply(reply: FastifyReply, out: Reply, req: FastifyRequest, pathnam
  */
 export async function createFastifyServer(modules: Modules, routes: Route[], isStopping: () => boolean): Promise<FastifyInstance> {
   const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, store } = modules.context;
-  const { ALLOWED_HOSTS, ALLOWED_ORIGINS, currentSession, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
+  const { currentSession, isAllowedHost, isAllowedOrigin, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
   const fastify = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, routerOptions: { maxParamLength: 1400 }, exposeHeadRoutes: false });
 
   await registerPlugins(fastify);
-  registerGlobalHooks(fastify, { allowedHosts: ALLOWED_HOSTS, allowedOrigins: ALLOWED_ORIGINS, isStopping, requestIds });
+  registerGlobalHooks(fastify, { isAllowedHost, isAllowedOrigin, isStopping, requestIds });
 
   /**
    * Authenticates an `Authorization: Bearer <key>` request against the gate's API keys.

@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { CookieSerializeOptions } from '@fastify/cookie';
+import ipaddr from 'ipaddr.js';
 import { RateLimiterMemory } from 'rate-limiter-flexible';
 import * as dk from '../index.ts';
 import type { Gate, GateSseEvent, Reply, Session } from './context.ts';
@@ -25,6 +26,36 @@ interface OpenSseOptions {
 }
 
 /**
+ * Normalizes a `Host` header value: lowercases, strips trailing hostname dot and default `:80`/`:443` ports,
+ * preserves explicit non-default ports and bracketed IPv6 literals. Never reads `X-Forwarded-Host`.
+ */
+export function normalizeHostHeader(raw: unknown): string {
+  const trimmed = String(raw || '').trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']');
+    if (end === -1) return trimmed;
+    const hostPart = trimmed.slice(0, end + 1);
+    const rest = trimmed.slice(end + 1);
+    if (!rest || rest === ':80' || rest === ':443') return hostPart;
+    return `${hostPart}${rest}`;
+  }
+  const colon = trimmed.lastIndexOf(':');
+  if (colon > 0 && trimmed.indexOf(':') === colon) {
+    const hostname = trimmed.slice(0, colon).replace(/\.+$/, '');
+    const port = trimmed.slice(colon + 1);
+    if (port === '80' || port === '443') return hostname;
+    return `${hostname}:${port}`;
+  }
+  return trimmed.replace(/\.+$/, '');
+}
+
+/** Canonical request host derived strictly from `req.headers.host` (never `X-Forwarded-Host`). */
+export function requestHost(req: FastifyRequest): string {
+  return normalizeHostHeader(req.headers.host);
+}
+
+/**
  * Create auth.
  *
  * @param deps - Injected module dependencies.
@@ -33,7 +64,69 @@ interface OpenSseOptions {
 export function createAuth(deps: ContextModule) {
   const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, ssoFlowsOptions, store } = deps;
   const PUBLIC_HOST_SET = new Set(PUBLIC_HOSTS);
-  const publicSitesText = PUBLIC_HOSTS.length ? PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ') : 'this site\'s public name';
+  const INTERNAL_HOST_SET = new Set(config.server.internalHosts);
+  let domainToGate = new Map<string, { phone: string; slug: string | null }>();
+  let phoneToDomain = new Map<string, string>();
+  async function reloadDomains(): Promise<void> {
+    const verified = config.server.customDomains.enabled
+      ? await dk.loadAllVerifiedGateDomains(store)
+      : [];
+    const nextByDomain = new Map<string, { phone: string; slug: string | null }>();
+    const nextByPhone = new Map<string, string>();
+    for (const entry of verified) {
+      const domain = normalizeHostHeader(entry.domain);
+      const phone = dk.phoneDigits(entry.phone);
+      if (!domain || !phone) continue;
+      nextByDomain.set(domain, { phone, slug: entry.slug });
+      nextByPhone.set(phone, domain);
+    }
+    domainToGate = nextByDomain;
+    phoneToDomain = nextByPhone;
+  }
+  function isInternalRequest(req: FastifyRequest): boolean {
+    if (
+      req.headers['x-forwarded-for'] !== undefined
+      || req.headers['x-forwarded-proto'] !== undefined
+      || req.headers['x-forwarded-host'] !== undefined
+    ) return false;
+    const remote = req.socket.remoteAddress || '';
+    if (!remote) return false;
+    try {
+      if (ipaddr.process(remote).range() === 'unicast') return false;
+    } catch {
+      return false;
+    }
+    const host = requestHost(req);
+    return host === `127.0.0.1:${PORT}`
+      || host === `localhost:${PORT}`
+      || INTERNAL_HOST_SET.has(host);
+  }
+  const isPublicHost = (host: string): boolean => {
+    const h = normalizeHostHeader(host);
+    return PUBLIC_HOST_SET.has(h) || domainToGate.has(h);
+  };
+  const isAllowedHost = (host: string): boolean => {
+    const h = normalizeHostHeader(host);
+    return h === `127.0.0.1:${PORT}`
+      || h === `localhost:${PORT}`
+      || PUBLIC_HOST_SET.has(h)
+      || domainToGate.has(h)
+      || INTERNAL_HOST_SET.has(h);
+  };
+  const isAllowedOrigin = (origin: string): boolean => {
+    const lc = String(origin || '').trim().toLowerCase();
+    if (lc === `http://127.0.0.1:${PORT}` || lc === `http://localhost:${PORT}`) return true;
+    if (!lc.startsWith('https://')) return false;
+    const hostPart = lc.slice('https://'.length);
+    if (!hostPart || hostPart.includes('/')) return false;
+    return isPublicHost(normalizeHostHeader(hostPart));
+  };
+  const gatePhoneForHost = (host: string): string | null => domainToGate.get(normalizeHostHeader(host))?.phone ?? null;
+  const hostGatePhone = (req: FastifyRequest): string | null => gatePhoneForHost(requestHost(req));
+  const verifiedDomainOf = (phone: string): string | null => phoneToDomain.get(dk.phoneDigits(phone)) ?? null;
+  const allAllowedPublicHosts = (): string[] => [...new Set([...PUBLIC_HOSTS, ...domainToGate.keys()])];
+  const verifiedDomainsSnapshot = (): dk.VerifiedGateDomainEntry[] =>
+    [...domainToGate.entries()].map(([domain, info]) => ({ phone: info.phone, domain, slug: info.slug }));
   /** Rate limiters per point cap, window = SIGN_IN_WINDOW_MS (rate-limiter-flexible). */
   const windowSec = Math.max(1, Math.ceil(SIGN_IN_WINDOW_MS / 1000));
   const limiters = new Map<number, RateLimiterMemory>();
@@ -195,6 +288,10 @@ export function createAuth(deps: ContextModule) {
       if (staleKeys > 0) {
         logger('session').info`Removed ${staleKeys} stale unlinked biometric key(s)`;
       }
+      const expiredDomains = await dk.sweepExpiredPendingDomains(store);
+      if (expiredDomains > 0) {
+        logger('gates').info`Removed ${expiredDomains} expired pending custom domain(s)`;
+      }
     } catch (err) { logger('session').error`Session sweep failed: ${(err as Error).message}`; }
     const now = Date.now();
     for (const [hash, at] of passwordStepUpAt) if (at + STEP_UP_MS <= now) passwordStepUpAt.delete(hash);
@@ -283,8 +380,8 @@ export function createAuth(deps: ContextModule) {
   const biometricChallenges = new dk.BiometricChallenges(); // this server's hardware biometric step-up challenges
   const androidOrigins = config.android.sha256CertFingerprints.map((fp) => dk.androidApkKeyHashOrigin(fp));
   function relyingParty(req: FastifyRequest): dk.RelyingParty | null {
-    const host = (req.headers.host || '').toLowerCase();
-    if (PUBLIC_HOST_SET.has(host)) {
+    const host = requestHost(req);
+    if (isPublicHost(host)) {
       const webOrigin = `https://${host}`;
       return { rpID: host, origin: androidOrigins.length ? [webOrigin, ...androidOrigins] : webOrigin, challenges };
     }
@@ -295,38 +392,32 @@ export function createAuth(deps: ContextModule) {
     return null;
   }
   /**
-   * Synchronous in-memory SSO registry combining global `config.json` providers and enabled per-gate DB providers.
+   * Synchronous in-memory SSO registry holding all enabled per-gate DB providers.
    * Refreshed at startup (`reloadSso`) and immediately on every gate SSO mutation.
    */
-  const globalSsoProviders: dk.SsoProvider[] = config.sso.providers.map((provider) => ({
-    ...provider,
-    scopePhone: null,
-    showOnLogin: true,
-    nativeGoogle: true,
-  }));
-  let ssoProviders: dk.SsoProvider[] = [...globalSsoProviders];
-  let ssoById = new Map<string, dk.SsoProvider>(ssoProviders.map((provider) => [provider.id, provider]));
+  let ssoProviders: dk.SsoProvider[] = [];
+  let ssoById = new Map<string, dk.SsoProvider>();
   const ssoFlows = new dk.SsoFlows(ssoFlowsOptions); // this server's sign-ins in progress
   async function reloadSso(): Promise<void> {
     const gateProviders = await dk.loadAllEnabledGateSsoProviders(store);
-    const merged = [...globalSsoProviders, ...gateProviders];
-    ssoProviders = merged;
-    ssoById = new Map(merged.map((provider) => [provider.id, provider]));
+    ssoProviders = gateProviders;
+    ssoById = new Map(gateProviders.map((provider) => [provider.id, provider]));
   }
   const allSsoProviders = (): dk.SsoProvider[] => ssoProviders;
   const providerOf = (id: unknown): dk.SsoProvider | undefined => (typeof id === 'string' ? ssoById.get(id) : undefined);
-  function loginSsoList(gatePhone?: string | null): dk.SsoProviderInfo[] {
+  function loginSsoList(gatePhone?: string | null, { hostBound = false }: { hostBound?: boolean } = {}): dk.SsoProviderInfo[] {
     const targetPhone = gatePhone ? dk.phoneDigits(gatePhone) : '';
+    if (hostBound && targetPhone) {
+      return ssoProviders
+        .filter((provider) => dk.phoneDigits(provider.scopePhone) === targetPhone)
+        .map((provider) => dk.toPublicSsoInfo(provider));
+    }
     return ssoProviders
-      .filter((provider) => {
-        if (!provider.scopePhone) return provider.showOnLogin !== false;
-        if (provider.showOnLogin === true) return true;
-        return Boolean(targetPhone && dk.phoneDigits(provider.scopePhone) === targetPhone);
-      })
+      .filter((provider) => provider.showOnLogin === true || Boolean(targetPhone && dk.phoneDigits(provider.scopePhone) === targetPhone))
       .map((provider) => dk.toPublicSsoInfo(provider));
   }
   /**
-   * Where a provider sends the browser back: like passkeys, the public name over HTTPS, or localhost on the server.
+   * Where a provider sends the browser back: like passkeys, the public HTTPS host, or localhost on the server.
    *
    * @param req - Incoming Fastify request.
    * @param provider - Configured OpenID Connect SSO provider.
@@ -337,10 +428,10 @@ export function createAuth(deps: ContextModule) {
     const webOrigin = rp ? (Array.isArray(rp.origin) ? rp.origin[0] : rp.origin) : null;
     return webOrigin ? `${webOrigin}/api/sso/${provider.id}/callback` : null;
   };
-  /** Public origin for Gate SSO admin callback URLs (prefers public HTTPS host, falls back to PUBLIC_HOST or localhost). */
+  /** Public origin for Gate SSO admin callback URLs (prefers current public HTTPS host, falls back to PUBLIC_HOST or localhost). */
   const gateSsoOrigin = (req: FastifyRequest): string => {
-    const host = (req.headers.host || '').toLowerCase();
-    if (PUBLIC_HOST_SET.has(host)) return `https://${host}`;
+    const host = requestHost(req);
+    if (isPublicHost(host)) return `https://${host}`;
     if (PUBLIC_HOSTS[0]) return `https://${PUBLIC_HOSTS[0]}`;
     const rp = relyingParty(req);
     const webOrigin = rp ? (Array.isArray(rp.origin) ? rp.origin[0] : rp.origin) : null;
@@ -348,11 +439,27 @@ export function createAuth(deps: ContextModule) {
   };
   /** Base SSO callback URL displayed in Gate SSO admin DTOs (`${publicOrigin}/api/sso`). */
   const gateSsoCallbackBaseUrl = (req: FastifyRequest): string => `${gateSsoOrigin(req)}/api/sso`;
-  /** Redirect URI displayed in Gate SSO admin DTOs (prefers public HTTPS host, falls back to PUBLIC_HOST or localhost). */
-  const gateSsoRedirectUri = (req: FastifyRequest, providerId: string): string =>
-    `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`;
-  const NO_SSO_SITE = `Single sign-on works only at ${publicSitesText} or http://localhost:${PORT}`;
-  const isPublic = (req: FastifyRequest) => PUBLIC_HOST_SET.has((req.headers.host || '').toLowerCase());
+  /** Deduplicated callback URIs for a gate SSO provider (verified custom domain first if present, plus request/hub callback). */
+  function gateSsoRedirectUris(req: FastifyRequest, gatePhone: string, providerId: string): string[] {
+    const targetPhone = dk.phoneDigits(gatePhone);
+    const customDomain = verifiedDomainOf(targetPhone);
+    const reqOrigin = gateSsoOrigin(req);
+    const reqHostGate = hostGatePhone(req);
+    const includeReqOrigin = reqHostGate === null || reqHostGate === targetPhone;
+    const hubOrigin = PUBLIC_HOSTS[0] ? `https://${PUBLIC_HOSTS[0]}` : null;
+    const origins = [
+      ...(customDomain ? [`https://${customDomain}`] : []),
+      ...(includeReqOrigin ? [reqOrigin] : []),
+      ...(hubOrigin ? [hubOrigin] : []),
+    ];
+    if (!origins.length) origins.push(`http://localhost:${PORT}`);
+    return [...new Set(origins)].map((origin) => `${origin}/api/sso/${providerId}/callback`);
+  }
+  /** Redirect URI displayed in Gate SSO admin DTOs. */
+  const gateSsoRedirectUri = (req: FastifyRequest, providerId: string, gatePhone?: string): string =>
+    (gatePhone ? gateSsoRedirectUris(req, gatePhone, providerId)[0] : `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`);
+  const NO_SSO_SITE = `Single sign-on works only over HTTPS on a configured domain or at http://localhost:${PORT}`;
+  const isPublic = (req: FastifyRequest) => isPublicHost(requestHost(req));
   /**
    * Cookie options for @fastify/cookie: session cookie is SameSite=Strict; SSO binding cookie is SameSite=Lax (cross-site callback).
    *
@@ -465,9 +572,16 @@ export function createAuth(deps: ContextModule) {
     return undefined;
   }
 
-  const NO_PASSKEY_SITE = `Passkeys work only at ${publicSitesText} or http://localhost:${PORT}`;
-  const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, ...PUBLIC_HOSTS]);
-  const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`,
-    ...PUBLIC_HOSTS.map((h) => `https://${h}`)]);
-  return { get SSO() { return allSsoProviders(); }, approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp, newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures, sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession, strongUntil, stepUpUntil, markPasswordStepUp, clearPasswordStepUp, stepUpRefusal, reauthRefusal, meReply, relyingParty, isPublic, reloadSso, allSsoProviders, loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE, ALLOWED_HOSTS, ALLOWED_ORIGINS };
+  const NO_PASSKEY_SITE = `Passkeys work only over HTTPS on a configured domain or at http://localhost:${PORT}`;
+  return {
+    get SSO() { return allSsoProviders(); },
+    approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp,
+    newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures,
+    sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession,
+    strongUntil, stepUpUntil, markPasswordStepUp, clearPasswordStepUp, stepUpRefusal, reauthRefusal, meReply,
+    relyingParty, isPublic, reloadDomains, isInternalRequest, isPublicHost, isAllowedHost, isAllowedOrigin, gatePhoneForHost,
+    hostGatePhone, verifiedDomainOf, allAllowedPublicHosts, verifiedDomainsSnapshot, reloadSso, allSsoProviders,
+    loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, gateSsoRedirectUris,
+    NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE,
+  };
 }

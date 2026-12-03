@@ -6,6 +6,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import * as dk from '../../index.ts';
+import { requestHost } from '../auth.ts';
 import { parseInput, type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 import type { Body, Reply } from '../context.ts';
@@ -46,9 +47,15 @@ export function authRoutes(modules: Modules): Route[] {
 function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { config, defaults, gateEvents, gateInfo, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
-    allSsoProviders, clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, loginSsoList, oneSetupAtATime, passwordOff,
-    sessionClientFor, sessionCookieOpts, sessionTokenFor, setupCodeMatches, signInKeys, stepUpRefusal, stepUpUntil, strongUntil,
+    allSsoProviders, clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, gatePhoneForHost, hostGatePhone,
+    isAllowedOrigin, isInternalRequest, loginSsoList, oneSetupAtATime, passwordOff, sessionClientFor, sessionCookieOpts,
+    sessionTokenFor, setupCodeMatches, signInKeys, stepUpRefusal, stepUpUntil, strongUntil,
   } = modules.auth;
+  async function initialGateFor(req: FastifyRequest, username: string): Promise<string | null> {
+    const bound = hostGatePhone(req);
+    if (!bound) return null;
+    return (await dk.accessOf(store, bound, username)) ? bound : null;
+  }
   /**
    * The first account (see POST /api/setup).
    *
@@ -79,8 +86,24 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     windowsDownloadUrl: config.apps.windowsDownloadUrl,
   });
 
-  const resolveSessionBranding = async (req: FastifyRequest): Promise<{ branding: dk.GateBranding | null; gatePhone: string | null }> => {
-    const rawGate = (req.query as Record<string, unknown> | undefined)?.gate;
+  const resolveSessionBranding = async (
+    req: FastifyRequest,
+  ): Promise<{ branding: dk.GateBranding | null; gatePhone: string | null; hostBound: boolean }> => {
+    const boundPhone = hostGatePhone(req);
+    if (boundPhone) {
+      return { branding: await dk.getGateBranding(store, boundPhone), gatePhone: boundPhone, hostBound: true };
+    }
+    const query = req.query as Record<string, unknown> | undefined;
+    if (isInternalRequest(req)) {
+      const rawDomain = query?.domain;
+      if (typeof rawDomain === 'string' && rawDomain.trim()) {
+        const domPhone = gatePhoneForHost(rawDomain);
+        if (domPhone) {
+          return { branding: await dk.getGateBranding(store, domPhone), gatePhone: domPhone, hostBound: true };
+        }
+      }
+    }
+    const rawGate = query?.gate;
     if (typeof rawGate === 'string') {
       const slug = rawGate.trim().toLowerCase();
       if (dk.SLUG_RE.test(slug)) {
@@ -88,10 +111,10 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           dk.getGateBrandingBySlug(store, slug),
           dk.getGatePhoneBySlug(store, slug),
         ]);
-        return { branding, gatePhone };
+        return { branding, gatePhone, hostBound: false };
       }
     }
-    return { branding: await dk.getSingleGateBranding(store), gatePhone: null };
+    return { branding: await dk.getSingleGateBranding(store), gatePhone: null, hostBound: false };
   };
 
   return [
@@ -100,13 +123,13 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     route('GET', '/api/session', 'public', async ({ session, req }) => {
       const apps = publicAppsInfo();
       if (!session) {
-        const { branding, gatePhone } = await resolveSessionBranding(req);
-        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone), apps, branding, ...(await dk.userCount(store) === 0 && { setup: true }) }];
+        const { branding, gatePhone, hostBound } = await resolveSessionBranding(req);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), apps, branding, ...(await dk.userCount(store) === 0 && { setup: true }) }];
       }
       const user = await dk.getUser(store, session.user);
       if (!user) {
-        const { branding, gatePhone } = await resolveSessionBranding(req);
-        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone), apps, branding }];
+        const { branding, gatePhone, hostBound } = await resolveSessionBranding(req);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), apps, branding }];
       }
       const open = session.gate ? await dk.accessOf(store, session.gate, session.user) : null;
       const rec = open && session.gate ? await dk.getGate(store, session.gate) : null;
@@ -119,7 +142,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
             .map((g) => dk.phoneDigits(g.phoneNumber)),
         );
         ssoForUser = allSsoProviders()
-          .filter((p) => !p.scopePhone || staffPhones.has(dk.phoneDigits(p.scopePhone)))
+          .filter((p) => staffPhones.has(dk.phoneDigits(p.scopePhone)))
           .map(dk.toPublicSsoInfo);
       }
       let hasPortalUnit = false;
@@ -157,9 +180,13 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         [`lookup-id:${identifier.toLowerCase()}`, 15],
       ]);
       if (!allowed) return [429, { error: 'Too many requests. Wait a moment and try again.' }];
+      const boundPhone = hostGatePhone(req);
+      const candidateProviders = boundPhone
+        ? allSsoProviders().filter((p) => dk.phoneDigits(p.scopePhone) === dk.phoneDigits(boundPhone))
+        : allSsoProviders();
       const [branding, { providers, ssoRequired }] = await Promise.all([
-        dk.getUserSingleGateBranding(store, identifier),
-        dk.discoverStaffSso(store, identifier, allSsoProviders()),
+        boundPhone ? dk.getGateBranding(store, boundPhone) : dk.getUserSingleGateBranding(store, identifier),
+        dk.discoverStaffSso(store, identifier, candidateProviders),
       ]);
       return [200, { branding, providers, ssoRequired }];
     }),
@@ -173,7 +200,11 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         [`sso-discover-id:${identifier.toLowerCase()}`, 15],
       ]);
       if (!allowed) return [429, { error: 'Too many requests. Wait a moment and try again.' }];
-      const { providers, ssoRequired } = await dk.discoverStaffSso(store, identifier, allSsoProviders());
+      const boundPhone = hostGatePhone(req);
+      const candidateProviders = boundPhone
+        ? allSsoProviders().filter((p) => dk.phoneDigits(p.scopePhone) === dk.phoneDigits(boundPhone))
+        : allSsoProviders();
+      const { providers, ssoRequired } = await dk.discoverStaffSso(store, identifier, candidateProviders);
       return [200, { providers, ssoRequired }];
     }),
 
@@ -203,7 +234,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       await takeBack();
       await clearFailedSignIn(rateKey, ip);
-      const tok = await dk.createSession(store, account.username, { client: sessionClientFor(req) });
+      const tok = await dk.createSession(store, account.username, { client: sessionClientFor(req), gate: await initialGateFor(req, account.username) });
       await recordPasswordAudit('success', undefined, account);
       logger('session').info`${account.username} signed in`;
       reply.setCookie('sid', tok, sessionCookieOpts(req));
@@ -262,11 +293,25 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         if (granted.length) relays[g.phoneNumber] = granted;
       }
 
+      const rawGrantObj = (body.mcpGrant && typeof body.mcpGrant === 'object' && !Array.isArray(body.mcpGrant))
+        ? (body.mcpGrant as Record<string, unknown>)
+        : null;
+      const rawOrigin = body.origin !== undefined ? body.origin : rawGrantObj?.origin;
+      let origin: string | undefined;
+      if (rawOrigin !== undefined && rawOrigin !== null && rawOrigin !== '') {
+        const normalizedOrigin = dk.normalizeMcpOrigin(rawOrigin);
+        if (!normalizedOrigin || !isAllowedOrigin(normalizedOrigin)) {
+          return [400, { error: 'Origin is not an allowed origin for this server.' }];
+        }
+        origin = normalizedOrigin;
+      }
+
       const mcpGrant: dk.McpGrant = {
         clientName,
         scopes,
         relays,
         allowActivity: body.allowActivity === true,
+        ...(origin ? { origin } : {}),
       };
       const tok = await dk.createSession(store, session.user, { client: 'native', mcpGrant });
       logger('session').info`${session.user} minted delegated MCP bearer session for ${clientName} (scopes: ${scopes.join(',')})`;
@@ -289,8 +334,8 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
  */
 function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { APP, gateEvents, mailer, NO_EMAIL, store } = modules.context;
-  const { clearFailures, clientIp, overLimit, passwordOff, PER_ADDRESS, RESET_PER_ACCOUNT, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
-  const { mailTo, securityAlert, sendWelcome } = modules.mail;
+  const { clearFailures, clientIp, hostGatePhone, overLimit, passwordOff, PER_ADDRESS, RESET_PER_ACCOUNT, sessionClientFor, sessionCookieOpts, sessionTokenFor, verifiedDomainOf } = modules.auth;
+  const { appUrlForGate, mailTo, securityAlert, sendWelcome } = modules.mail;
   return [
     // Email links (public: they work without being signed in). verify { token }: confirms the address. Password reset:
     // request { identifier } (username or confirmed email; the reply is the same whether or not it exists), then
@@ -319,7 +364,17 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         logger('session').info`Password reset for "${id}": no account with a confirmed email`;
         return reply;
       }
-      await mailTo(user.email, dk.messages.reset(APP, user.username, await dk.createToken(store, 'reset', user.username)), 'reset');
+      const boundPhone = hostGatePhone(req);
+      let resetAppUrl = APP;
+      if (boundPhone) {
+        resetAppUrl = `https://${requestHost(req)}`;
+      } else {
+        const gates = await dk.userGates(store, user.username);
+        if (gates.length === 1 && verifiedDomainOf(gates[0].phoneNumber)) {
+          resetAppUrl = appUrlForGate(gates[0].phoneNumber);
+        }
+      }
+      await mailTo(user.email, dk.messages.reset(resetAppUrl, user.username, await dk.createToken(store, 'reset', user.username)), 'reset');
       logger('session').info`Password reset link sent to ${user.username}`;
       return reply;
     }),
@@ -351,7 +406,9 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const parsed = dk.parseInviteData(token.data);
       const user = await dk.acceptInvite(store, token.username, body.password, parsed.email);
       await dk.recordSignIn(store, user.username);
-      const tok = await dk.createSession(store, user.username, { client: sessionClientFor(req) });
+      const boundPhone = hostGatePhone(req);
+      const initialGate = boundPhone && await dk.accessOf(store, boundPhone, user.username) ? boundPhone : null;
+      const tok = await dk.createSession(store, user.username, { client: sessionClientFor(req), gate: initialGate });
       await auditLogin(req, { username: user.username, identifier: user.email || user.username, method: 'invite', outcome: 'success' });
       const isResident = parsed.kind === 'resident' || await dk.isResidentOnlyUser(store, user.username);
       await sendWelcome(user.username, { phone: parsed.phone, isResident });
@@ -370,7 +427,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
  */
 function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { STEP_UP_MS, store } = modules.context;
-  const { biometricChallenges, clientIp, confirmOwnPassword, markPasswordStepUp, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
+  const { biometricChallenges, clientIp, confirmOwnPassword, hostGatePhone, markPasswordStepUp, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   return [
     // Passkey sign-in: POST options (no username: the browser offers this site's passkeys, also in the username box's
     // suggestions), then POST session { response }; sets the sid cookie like a password sign-in. A passkey not
@@ -391,7 +448,9 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         throw err;
       }
       await dk.recordSignIn(store, username);
-      const tok = await dk.createSession(store, username, { strong: true, client: sessionClientFor(req) });
+      const boundPhone = hostGatePhone(req);
+      const initialGate = boundPhone && await dk.accessOf(store, boundPhone, username) ? boundPhone : null;
+      const tok = await dk.createSession(store, username, { strong: true, client: sessionClientFor(req), gate: initialGate });
       await auditLogin(req, { username, identifier: username, method: 'passkey', outcome: 'success' });
       logger('session').info`${username} signed in with a passkey`;
       reply.setCookie('sid', tok, sessionCookieOpts(req));
@@ -456,10 +515,22 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { STEP_UP_MS, store } = modules.context;
   const {
-    clientIp, confirmOwnPassword, NO_SSO_SITE, overLimit, PER_ADDRESS, providerOf,
+    clientIp, confirmOwnPassword, hostGatePhone, NO_SSO_SITE, overLimit, PER_ADDRESS, providerOf,
     sessionClientFor, sessionCookieOpts, sessionTokenFor, ssoCookieOpts, ssoFlows, ssoRedirect
   } = modules.auth;
   const { securityAlert, sendWelcome } = modules.mail;
+  function hostProviderRefusal(req: FastifyRequest, provider: dk.SsoProvider): Reply | null {
+    const bound = hostGatePhone(req);
+    if (bound && dk.phoneDigits(provider.scopePhone) !== dk.phoneDigits(bound)) {
+      return [403, { error: 'This sign-in provider is not available on this domain' }];
+    }
+    return null;
+  }
+  async function initialGateFor(req: FastifyRequest, username: string): Promise<string | null> {
+    const bound = hostGatePhone(req);
+    if (!bound) return null;
+    return (await dk.accessOf(store, bound, username)) ? bound : null;
+  }
   return [
     // Single sign-on (src/sso.ts). Start { provider, invite? } -> { url }: the provider's address to open; the response
     // sets the cookie tying the attempt to this browser. With an invitation link's token, the invitation is accepted
@@ -470,6 +541,8 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
+      const hostRefused = hostProviderRefusal(req, provider);
+      if (hostRefused) return hostRefused;
       const redirectUri = ssoRedirect(req, provider);
       if (!redirectUri) return [400, { error: NO_SSO_SITE }];
       const invite = body.invite ? String(body.invite) : undefined;
@@ -482,7 +555,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     }),
     route('POST', '/api/sso/native-exchange', 'public', async ({ req, reply, body }) => {
       const { username, strong } = dk.consumeNativeSsoCode(ssoFlows, body.code, body.verifier);
-      const tok = await dk.createSession(store, username, { strong, client: sessionClientFor(req) });
+      const tok = await dk.createSession(store, username, { strong, client: sessionClientFor(req), gate: await initialGateFor(req, username) });
       reply.setCookie('sid', tok, sessionCookieOpts(req));
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
     }),
@@ -490,6 +563,8 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
+      const hostRefused = hostProviderRefusal(req, provider);
+      if (hostRefused) return hostRefused;
       if (!dk.isNativeGoogleAllowed(provider)) return [400, { error: `${provider.name} does not allow native Google ID token sign-in` }];
       const nonce = ssoFlows.issueGoogleNonce(provider.id);
       return [200, {
@@ -502,6 +577,8 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
+      const hostRefused = hostProviderRefusal(req, provider);
+      if (hostRefused) return hostRefused;
       if (!dk.isNativeGoogleAllowed(provider)) return [400, { error: `${provider.name} does not allow native Google ID token sign-in` }];
       const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
       const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
@@ -513,7 +590,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         if (done.outcome === 'linked') await securityAlert(done.username, `Sign-in with ${provider.name} was linked to your account`);
         if (done.outcome === 'invite-accepted') await sendWelcome(done.username, { phone: done.invitePhone, isResident: false });
         await auditLogin(req, { username: done.username, identifier: result.identity.email || done.username, role: 'staff', method: `sso:${provider.id}`, outcome: 'success' });
-        const tok = await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req) });
+        const tok = await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req), gate: await initialGateFor(req, done.username) });
         reply.setCookie('sid', tok, sessionCookieOpts(req));
         return [200, { ok: true, ...sessionTokenFor(req, tok) }];
       } catch (caught) {
@@ -529,11 +606,11 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
-      if (provider.scopePhone) {
-        const roleOnGate = await dk.accessOf(store, provider.scopePhone, session.user);
-        if (!roleOnGate || roleOnGate === 'resident') {
-          return [403, { error: 'You must be a staff member or admin of this gate to link its SSO provider.' }];
-        }
+      const hostRefused = hostProviderRefusal(req, provider);
+      if (hostRefused) return hostRefused;
+      const roleOnGate = await dk.accessOf(store, provider.scopePhone, session.user);
+      if (!roleOnGate || roleOnGate === 'resident') {
+        return [403, { error: 'You must be a staff member or admin of this gate to link its SSO provider.' }];
       }
       const redirectUri = ssoRedirect(req, provider);
       if (!redirectUri) return [400, { error: NO_SSO_SITE }];
@@ -565,7 +642,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           ssoFlows.rememberNativeCallback(query.get('state') || '', redirectUrl);
           return reply.redirect(redirectUrl, 302);
         }
-        reply.setCookie('sid', await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req) }), sessionCookieOpts(req));
+        reply.setCookie('sid', await dk.createSession(store, done.username, { strong: result.strong, client: sessionClientFor(req), gate: await initialGateFor(req, done.username) }), sessionCookieOpts(req));
         const rawReturnTo = String(req.cookies?.dk_return_to || '');
         const returnTo = (() => { try { return decodeURIComponent(rawReturnTo); } catch { return rawReturnTo; } })();
         if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {

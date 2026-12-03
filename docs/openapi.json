@@ -2076,6 +2076,206 @@
         }
       }
     },
+    "/api/gates/{phone}/domain": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Get a gate's custom domain configuration and expected DNS records",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Custom domain configuration and expected DNS targets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateDomainReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Configure or update a gate's custom domain (pending DNS verification)",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateDomainSetBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Custom domain saved in pending verification state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateDomainReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Remove a gate's custom domain binding",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Custom domain removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/domain/verify": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Verify DNS records (CNAME or A/AAAA, and optional TXT) for a gate's custom domain",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "DNS verification result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateDomainVerifyReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
     "/api/branding/{token}": {
       "get": {
         "tags": [
@@ -3631,6 +3831,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/brandingGateSlug"
+          },
+          {
+            "$ref": "#/components/parameters/brandingDomain"
           }
         ],
         "responses": {
@@ -3764,6 +3967,12 @@
                   },
                   "allowActivity": {
                     "type": "boolean"
+                  },
+                  "origin": {
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 255,
+                    "description": "Optional allowed URI origin (https://... or http://localhost...) where the OAuth consent flow completed."
                   }
                 }
               }
@@ -3797,8 +4006,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -8575,6 +8790,15 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
         }
       },
+      "brandingDomain": {
+        "name": "domain",
+        "in": "query",
+        "required": false,
+        "description": "Optional verified gate custom domain hostname to resolve host-bound sign-in branding.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "biometricKeyId": {
         "name": "biometricKeyId",
         "in": "query",
@@ -8818,6 +9042,16 @@
       },
       "Conflict": {
         "description": "Conflict: a gate connection or snapshot run is running, duplicates, a revert refused, …",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Rate limit exceeded; retry later.",
         "content": {
           "application/json": {
             "schema": {
@@ -9137,33 +9371,205 @@
           "redirectUri": {
             "type": "string",
             "format": "uri"
+          },
+          "redirectUris": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
           }
         }
       },
-      "GlobalSsoProviderSummary": {
+      "GateDomainRecord": {
         "type": "object",
         "required": [
-          "id",
-          "name",
-          "issuer",
-          "allowedDomains"
+          "domain",
+          "status",
+          "recordType",
+          "verifiedAt",
+          "lastCheckedAt",
+          "lastError"
         ],
         "properties": {
-          "id": {
+          "domain": {
             "type": "string"
           },
-          "name": {
-            "type": "string"
-          },
-          "issuer": {
+          "status": {
             "type": "string",
-            "format": "uri"
+            "enum": [
+              "pending",
+              "verified"
+            ]
           },
-          "allowedDomains": {
+          "recordType": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cname",
+                  "a"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verifiedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastCheckedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "GateDomainExpected": {
+        "type": "object",
+        "required": [
+          "cnameTarget",
+          "aTargets",
+          "txtName",
+          "txtValue",
+          "requireTxt"
+        ],
+        "properties": {
+          "cnameTarget": {
+            "type": "string"
+          },
+          "aTargets": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "txtName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "txtValue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requireTxt": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GateDomainReply": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "domain",
+          "expected"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateDomainRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected": {
+            "$ref": "#/components/schemas/GateDomainExpected"
+          }
+        }
+      },
+      "GateDomainSetBody": {
+        "type": "object",
+        "required": [
+          "domain"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          }
+        }
+      },
+      "GateDomainVerifyReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "enabled",
+          "domain",
+          "expected"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateDomainRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected": {
+            "$ref": "#/components/schemas/GateDomainExpected"
           }
         }
       },
@@ -9171,7 +9577,6 @@
         "type": "object",
         "required": [
           "providers",
-          "globalProviders",
           "callbackBaseUrl"
         ],
         "properties": {
@@ -9179,12 +9584,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GateSsoProvider"
-            }
-          },
-          "globalProviders": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/GlobalSsoProviderSummary"
             }
           },
           "callbackBaseUrl": {
@@ -11570,6 +11969,11 @@
           },
           "allowActivity": {
             "type": "boolean"
+          },
+          "origin": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 255
           }
         }
       },
@@ -11609,6 +12013,11 @@
           },
           "allowActivity": {
             "type": "boolean"
+          },
+          "origin": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 255
           },
           "createdAt": {
             "type": "string",

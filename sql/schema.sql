@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, username TEXT NOT NULL
   rp_id TEXT NOT NULL, public_key BYTEA NOT NULL, counter BIGINT NOT NULL, transports JSONB, name TEXT NOT NULL,
   device_type TEXT NOT NULL, backed_up BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS passkeys_username ON passkeys (username);
--- Single sign-on: a provider identity (config.json sso.providers id + the provider's permanent subject) linked to an account.
+-- Single sign-on: a provider identity (gate_sso_providers id + the provider's permanent subject) linked to an account.
 CREATE TABLE IF NOT EXISTS user_identities (provider TEXT NOT NULL, subject TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, email TEXT NOT NULL, linked_at TIMESTAMPTZ NOT NULL,
   last_used_at TIMESTAMPTZ, last_claims JSONB, PRIMARY KEY (provider, subject));
@@ -249,3 +249,17 @@ CREATE TABLE IF NOT EXISTS gate_logos (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS gate_logos_slug_idx ON gate_logos(slug) WHERE slug IS NOT NULL;
+CREATE TABLE IF NOT EXISTS gate_domains (
+  phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  domain TEXT NOT NULL,
+  verify_token TEXT NOT NULL,
+  record_type TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  verified_at TIMESTAMPTZ,
+  last_checked_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gate_domains_verified_domain_uniq
+  ON gate_domains (LOWER(domain)) WHERE status = 'verified';

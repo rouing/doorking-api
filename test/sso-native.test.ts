@@ -14,6 +14,8 @@ function googleProvider(overrides = {}) {
     autoCreate: false,
     passwords: true,
     maxAgeHours: 0,
+    scopePhone: '5550100',
+    nativeGoogle: true,
     ...overrides,
   };
 }
@@ -96,10 +98,15 @@ test('verifyGoogleIdToken verifies RS256 and ES256 JWTs, enforces single-use non
   const rEs = await dk.verifyGoogleIdToken(sso, baseProvider, tEs, nEs, now, undefined, jwks);
   assert.equal(rEs.identity.subject, 'google-sub-123');
 
-  // 4. Rejects non-Google provider with 400.
+  // 4. Rejects non-Google provider or Google provider with nativeGoogle=false with 400.
   const entra = googleProvider({ id: 'entra', name: 'Entra', issuer: 'https://login.microsoftonline.com/common/v2.0' });
   await assert.rejects(
     dk.verifyGoogleIdToken(sso, entra, t1, 'any-nonce', now, undefined, jwks),
+    (e) => e.status === 400,
+  );
+  const webOnlyGoogle = googleProvider({ nativeGoogle: false });
+  await assert.rejects(
+    dk.verifyGoogleIdToken(sso, webOnlyGoogle, t1, 'any-nonce', now, undefined, jwks),
     (e) => e.status === 400,
   );
 
