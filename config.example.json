@@ -5,6 +5,7 @@
     "publicHost": "",
     "internalHosts": [],
     "customDomains": {
+      "enabled": true,
       "cnameTarget": "",
       "aTargets": [],
       "requireTxt": true
@@ -17,6 +18,7 @@
     "keyFile": "doorking.key"
   },
   "database": {
+    "url": "",
     "host": "127.0.0.1",
     "port": 5432,
     "name": "doorking",

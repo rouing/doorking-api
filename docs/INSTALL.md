@@ -3,6 +3,10 @@
 How to set up DoorKing Gate Manager on a new machine, move an existing install, keep it running, and update it.
 For using the app once it runs, see [MANUAL.md](MANUAL.md).
 
+`doorking-api` (this repository) is the headless Fastify REST API and DKS Cloud worker. In production it is paired with [`doorking-webui`](https://github.com/rouing/doorking-webui) (the static React/MUI SPA and PWA) and optionally [`doorking-mcp`](https://github.com/rouing/doorking-mcp) (the Model Context Protocol server for AI assistants) behind a same-origin HTTPS reverse proxy.
+
+> **Recommended fastest deployment:** Use [**`rouing/doorking-docker`**](https://github.com/rouing/doorking-docker) (prebuilt multi-arch GHCR images) or [**`rouing/doorking-docker-dev`**](https://github.com/rouing/doorking-docker-dev) (build from source with Git submodules) to bring up `api`, `web-ui`, `mcp`, PostgreSQL 18, and a Caddy 2 reverse proxy with a single `docker compose up -d`. The sections below cover bare-metal / VM installation and `config.json` reference.
+
 ## 1. Requirements
 
 | Need | Details |
@@ -28,7 +32,7 @@ layout is:
   media/           camera pictures per gate (everything else is in the database)
   research/        reference material only (not needed to run the app)
 ```
-When copying, leave out `node_modules/`, `web/dist/`, `logs/` and `media/` (they are created on the machine);
+When copying, leave out `node_modules/`, `logs/` and `media/` (they are created on the machine);
 `research/` is optional and not in the git repository. Keep `tools/` (ffmpeg and its licenses) if you use
 cameras. `.gitignore` keeps all of these, `config.json` and `doorking.key` out of git.
 
@@ -90,15 +94,23 @@ The server loads `sql/schema.sql` itself on every start (or by hand:
 For `psql`, `pg_dump` and `pg_restore`, keep the same login in `~/.pgpass` (mode 0600):
 `127.0.0.1:5432:doorking:doorking:<password>` (one line per database). Don't type the password on a command line.
 
-## 3. Build the web page
+## 3. Install dependencies (and build `web-ui` if self-hosting without Docker)
 
+In the `api` folder:
 ```
 npm install
-npm run build
 ```
-`npm install` downloads the database driver (`pg`) and the build tools (React, Vite, TypeScript) into
-`node_modules/`. `npm run build` writes the page to `web/dist/`. The server needs `pg` at runtime, so keep
-`node_modules/` (or run `npm install --omit=dev` on a machine that only runs the server).
+`npm install` downloads the runtime dependencies (`fastify`, `pg`, `zod`, …) and test/typecheck tools into
+`node_modules/`. Keep `node_modules/` (or run `npm install --omit=dev` on a machine that only runs the API server).
+
+Because `doorking-api` is a headless API server, also build [`doorking-webui`](https://github.com/rouing/doorking-webui)
+if you are serving the browser UI from the same host without Docker:
+```
+git clone https://github.com/rouing/doorking-webui.git
+cd doorking-webui
+npm ci && npm run build
+```
+Copy `doorking-webui/dist/` to `/var/www/doorking-web-ui` and serve it through Caddy or NGINX alongside `/api/*` (section 6a).
 
 ## 4. Start the server
 
@@ -107,7 +119,7 @@ node web/server.ts
 ```
 (or `npm start`). It prints:
 ```
-DoorKing web UI: http://localhost:8080  (config <root>\config.json, media in <root>\media)
+DoorKing REST API: http://localhost:8080  (config <root>/config.json, media in <root>/media)
 ```
 On the first start it creates the tables and the encryption key `doorking.key`. Stop it with **Ctrl+C**. Without a
 reachable database it prints "Database not available: …" and stops; a mistake in `config.json` prints
@@ -121,33 +133,38 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `server.port` | `8080` | HTTP port (the server listens on `127.0.0.1` only) |
-| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a, e.g. `hub.example.com`; env override `PUBLIC_HOST`); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
+| `server.host` | `"127.0.0.1"` | bind address (`127.0.0.1` for local reverse proxy; `0.0.0.0` inside a container; env override `HOST`, flag `--host`) |
+| `server.port` | `8080` | HTTP port (env override `PORT`, flag `--port`) |
+| `server.publicHost` | `""` | primary public hostname served by an HTTPS reverse proxy (section 6a, e.g. `gate.example.com`; env override `PUBLIC_HOST`, flag `--public-host`); used for outgoing email links and accepted for `Host`, `Origin`, WebAuthn RP ID, and OIDC callbacks |
 | `server.internalHosts` | `[]` | internal container/service hostnames (for example `["api:8080"]`; env override `INTERNAL_HOSTS=api:8080`) allowed to call internal endpoints (`GET /internal/caddy/ask`, `GET /internal/allowed-hosts`) when no `X-Forwarded-For` header is present |
 | `server.customDomains.enabled` | `true` when `server.publicHost` is set, else `false` | enable per-gate custom domain bindings (`gate_domains` table and **System Settings → Custom Domain**; env override `CUSTOM_DOMAINS_ENABLED=true\|false`) |
-| `server.customDomains.cnameTarget` | `server.publicHost` | expected CNAME target hostname for per-gate custom domain DNS verification (defaults to `PUBLIC_HOST`; optional env override `CUSTOM_DOMAIN_CNAME_TARGET=hub.example.com`) |
+| `server.customDomains.cnameTarget` | `server.publicHost` | expected CNAME target hostname for per-gate custom domain DNS verification (defaults to `PUBLIC_HOST`; optional env override `CUSTOM_DOMAIN_CNAME_TARGET=gate.example.com`) |
 | `server.customDomains.aTargets` | `[]` | expected IPv4/IPv6 addresses for apex/A/AAAA custom domain DNS verification (populated automatically from `PUBLIC_IP=203.0.113.10` on single-host setups, or overridden via comma-separated `CUSTOM_DOMAIN_A_TARGETS=203.0.113.10,2001:db8::10` for multi-IP/load-balanced deployments) |
 | `server.customDomains.requireTxt` | `true` | require `_doorking-verify.<domain>` TXT ownership verification (`doorking-verify=<token>`) before promoting a custom domain to `verified` (env override `CUSTOM_DOMAIN_REQUIRE_TXT=true\|false`) |
 | `server.trustProxy` | `false` | trust `X-Forwarded-For` / `X-Forwarded-Proto` from a reverse proxy (env override `TRUST_PROXY=true`) |
-| `paths.media` | `media` | camera pictures folder (one folder per gate) |
-| `paths.logs` | `logs` | folder for the server log (`server.jsonl`) |
-| `paths.keyFile` | `doorking.key` | the encryption key (created when missing; must be chmod 600) |
+| `paths.media` | `media` | camera pictures folder (one folder per gate; env override `MEDIA_DIR`, flag `--media`) |
+| `paths.logs` | `logs` | folder for the server log (`server.jsonl`; env override `LOGS_DIR`, flag `--logs`) |
+| `paths.keyFile` | `doorking.key` | the encryption key (created when missing; must be chmod 600; env override `KEY_FILE`, flag `--key-file`) |
+| `database.url` | `""` | a full `postgres://` URL instead of the separate values below (env override `DATABASE_URL` for external/managed PostgreSQL) |
 | `database.host`, `.port`, `.name`, `.user`, `.password` | `127.0.0.1`, `5432`, `doorking`, `doorking`, none | the PostgreSQL login (env overrides `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`; supports any special characters without URL-encoding) |
-| `database.url` | `""` | a full `postgres://` URL instead of the values above (env override `DATABASE_URL` for external/managed PostgreSQL) |
 | `database.poolSize` | `5` | database connections |
 | `database.testName` | `doorking_test` | database the tests use (same login) |
-| `dks.url` | `https://dksdb.dksoftware.com/DkWebService.asmx` | DKS Cloud address |
-| `security.sessionIdleMinutes` | `30` | sign-out after this long without activity |
-| `security.sessionMaxHours` | `168` | sign-out this long after signing in, even when active (7 days) |
-| `security.stepUpMinutes` | `180` | how long a passkey confirmation covers the sensitive changes (Send to gate, gate users, API keys, …); accounts without a passkey can't make them |
+| `dks.url` | `https://dksdb.dksoftware.com/DkWebService.asmx` | DKS Cloud address (env override `DKS_URL`) |
+| `security.sessionIdleMinutes` | `30` | browser session sign-out after this long without activity |
+| `security.sessionMaxHours` | `168` | browser session sign-out this long after signing in, even when active (7 days) |
+| `security.nativeSessionIdleDays` | `90` | native mobile/desktop bearer session idle timeout in days |
+| `security.nativeSessionMaxDays` | `365` | native mobile/desktop bearer session maximum lifetime in days |
+| `security.stepUpMinutes` | `180` | how long a passkey or hardware biometric confirmation covers the sensitive changes (Send to gate, gate users, API keys, …); accounts without a passkey/biometric key or MFA-verified OIDC session can't make them |
 | `security.maxFailedSignIns`, `.signInWindowMinutes` | `5`, `15` | after this many failed sign-ins within the window for a user name from one client address, it is refused there for the rest of it (an address is refused after 4 times as many, a user name from any address after 10 times). Behind Caddy on the same machine the client address comes from `X-Forwarded-For` |
 | `schedules.checkSeconds` | `30` | how often scheduled transfers are checked |
-| `cameras.ffmpeg` | `""` | the ffmpeg program: a path (relative to `config.json`'s folder, e.g. `tools/bin/ffmpeg-linux-x64`), or a name looked up on the PATH (`ffmpeg`); empty = the copy in `tools/bin` if there is one, else `ffmpeg` on the PATH |
+| `cameras.ffmpeg` | `""` | the ffmpeg program: a path (relative to `config.json`'s folder, e.g. `tools/bin/ffmpeg-linux-x64`), or a name looked up on the PATH (`ffmpeg`); empty = the copy in `tools/bin` if there is one, else `ffmpeg` on the PATH (env override `FFMPEG_PATH`) |
 | `cameras.tidyMinutes` | `60` | how often old snapshots and leftover pieces are cleaned up |
 | `email.host`, `.port`, `.security` | `""`, `587`, `starttls` | platform-wide SMTP server for account-level emails (email verification, self-service password reset, account security alerts) and the default sender for gate emails; empty host = platform email off (individual gates can still send gate-scoped emails when configured with **Custom SMTP** in **System Settings → Email & Gate Alerts**). `security`: `starttls` (port 587), `tls` (465) or `none` |
 | `email.user`, `.password` | `""` | platform SMTP login |
-| `email.from` | | platform sender, e.g. `DoorKing Gate Manager <gate@yourdomain.com>`; required when `email.host` is set |
-| `email.appUrl` | `https://<server.publicHost>` | the address links in emails open (invitations and welcome emails also include `/open-app` (`/go`) launcher links and `doorking://invite?server=...` / `doorking://signin?server=...` universal app links) |
+| `email.from` | `"DoorKing Gate Manager <gate@example.com>"` | platform sender, e.g. `DoorKing Gate Manager <gate@example.com>`; required when `email.host` is set |
+| `email.appUrl` | `https://<server.publicHost>` | the address links in emails open (invitations and welcome emails also include `/open-app` launcher links and `doorking://invite?server=...` / `doorking://signin?server=...` universal app links) |
+| `push.vapidPublicKey`, `.vapidPrivateKey`, `.subject` | `""`, `""`, `""` | optional Web Push VAPID public/private keys and `mailto:` or `https://` subject for browser push notifications |
+| `push.fcmServiceAccountPath` | `""` | optional path to a Firebase Service Account JSON file (must be chmod 600) for Android FCM HTTP v1 push notifications and silent `gate_sync` data pushes |
 | `android.packageName`, `.sha256CertFingerprints`, `.apkPath` | `""`, `[]`, `""` | optional Android Digital Asset Links (`GET /.well-known/assetlinks.json`), native WebAuthn `android:apk-key-hash:` origins, and self-hosted APK file path served at `/download` and `/api/download` |
 | `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
 | `apps.windowsStoreUrl` | `""` | optional Microsoft Store URL for the Windows desktop app (`https://` required when non-empty; env override `WINDOWS_STORE_URL`) |
@@ -165,8 +182,7 @@ The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`,
 then the gate's saved **System Settings → Gate configuration**. The `antiPassBack` default is `N`; set `Y` per
 gate if the gate uses anti-pass back.
 
-Other npm scripts: `npm run dev` (Vite dev server for the page on `http://localhost:5173`, with `/api`
-going to the server on port 8080), `npm run typecheck`, `npm test`.
+Other npm scripts in `api/`: `npm run typecheck`, `npm test`, `npm run gen:openapi`. (When developing `web-ui/` locally, `npm run dev` inside `web-ui/` starts the Vite dev server on `http://localhost:5173` and proxies `/api` to `http://127.0.0.1:8080`.)
 
 ## 5. First-time setup in the browser
 
@@ -215,8 +231,8 @@ account (step 2): it becomes admin of those gates.
 
 ## 6. Keep it running
 
-Scheduled transfers and automatic camera snapshots run only while the server runs. Sign-in sessions are kept in
-memory, so a restart signs everyone out.
+Scheduled transfers and automatic camera snapshots run only while the server runs. Sign-in sessions are stored in
+PostgreSQL (`sessions` table), so they survive a server restart.
 
 **Windows (Task Scheduler)**
 1. Open **Task Scheduler** → **Create Task**.
@@ -263,12 +279,12 @@ setup code from the server's console, so create it before (or right after) makin
 also work at `http://localhost:<port>` on the server itself, but not at `http://127.0.0.1` or another name.
 
 **Installing the page as an app** (Add to Home Screen / Install app) needs HTTPS too: browsers run its service
-worker only on HTTPS or `localhost`. Nothing to set up; `npm run build` makes the manifest, icons and worker.
+worker only on HTTPS or `localhost`. Nothing to set up; building `doorking-webui` makes the manifest, icons and worker.
 
-With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's Encrypt certificates itself:
+With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's Encrypt certificates itself (see also [`docs/config/Caddyfile`](config/Caddyfile) and [`docs/config/nginx.conf`](config/nginx.conf)):
 1. Create a DNS **A record** for the name pointing to the machine's public IP. Open ports **80 and 443** to the
    internet (cloud firewall / security group). Let's Encrypt checks the name over them.
-2. `/etc/caddy/Caddyfile` (replace the name; `default_bind` = the address that owns the public IP, or leave it
+2. `/etc/caddy/Caddyfile` (replace `gate.example.com`; `default_bind` = the address that owns the public IP, or leave it
    out to listen on every address):
    ```
    {
@@ -287,12 +303,30 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    		Referrer-Policy same-origin
    		-Server
    	}
-   	reverse_proxy 127.0.0.1:8080 {
-   		flush_interval -1
+
+   	@api path /api /api/* /.well-known/assetlinks.json /download /help /privacy
+   	handle @api {
+   		reverse_proxy 127.0.0.1:8080 {
+   			flush_interval -1
+   		}
+   	}
+
+   	# Optional: uncomment if running doorking-mcp on 127.0.0.1:8081
+   	# @mcp path /mcp /mcp/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/* /authorize /token /register /revoke /oauth/*
+   	# handle @mcp {
+   	# 	reverse_proxy 127.0.0.1:8081 {
+   	# 		flush_interval -1
+   	# 	}
+   	# }
+
+   	handle {
+   		root * /var/www/doorking-web-ui
+   		try_files {path} /index.html
+   		file_server
    	}
    }
 
-   hub.example.com {
+   gate.example.com {
    	import doorking_app
    }
 
@@ -304,13 +338,11 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    }
    ```
    `flush_interval -1` passes SSE event streams and live camera streams through unbuffered. `cert_issuer acme` uses Let's Encrypt only
-   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST` or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` inside `(doorking_app)` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
-3. `sudo systemctl reload caddy`, then set `"publicHost": "hub.example.com"` in `config.json`'s `server` section
+   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST` or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, uncomment the `@mcp` block to route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
+3. `sudo systemctl reload caddy`, then set `"publicHost": "gate.example.com"` and `"trustProxy": true` in `config.json`'s `server` section
    (plus `PUBLIC_IP` or `customDomains.aTargets` if gates will verify apex `A`/`AAAA` custom domains; `customDomains.cnameTarget` defaults to `publicHost`) and restart the server.
-4. Open `https://hub.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
+4. Open `https://gate.example.com`. Until DNS points to the machine, Caddy logs "could not get certificate" and
    retries by itself (`journalctl -u caddy`); HTTP already redirects to HTTPS. To bind a dedicated custom domain (such as `community.example.org`) to a specific gate, open **System Settings → Custom Domain** on that gate, create the displayed `CNAME` (or `A`/`AAAA`) and `_doorking-verify` `TXT` records at your DNS provider, and click **Verify DNS**: once verified, visiting `https://community.example.org` automatically acquires its TLS certificate and scopes sign-in branding, SSO, and emails to that gate.
-
-Sessions survive a server restart in PostgreSQL.
 
 ## 6b. Single sign-on (Entra ID, Google Workspace, other OpenID Connect providers)
 
@@ -359,10 +391,9 @@ the slash), `https://<host>/realms/<realm>` (Keycloak), `https://<host>/applicat
 
 ## 7. Update
 
-1. `git pull` (or replace the program files, keeping `config.json`, `doorking.key`, `logs/` and `media/`).
-2. `npm install` and `npm run build`.
-3. Restart the server (a rebuild of the page alone doesn't need a restart; open pages show "A new version of
-   this page is available" with **Reload** within a minute).
+1. `git pull` in `doorking-api` (or replace the program files, keeping `config.json`, `doorking.key`, `logs/` and `media/`).
+2. `npm install` and restart the API server (`sudo systemctl restart doorking`).
+3. If self-hosting `doorking-webui` without Docker, `git pull`, `npm ci && npm run build`, and copy `dist/` to `/var/www/doorking-web-ui` (an update to the static web UI alone doesn't require restarting the API server; open browser tabs detect the new service worker and prompt to reload). (With `doorking-docker`, simply run `docker compose pull && docker compose up -d`.)
 
 The database updates its own tables on start (see [DB.md](DB.md)); there is no separate migration step.
 
@@ -393,7 +424,6 @@ schemas in.
 | `node` prints a syntax error for `.ts` files | Node is older than 24. Install Node 24 or later. |
 | "Configuration error: …" on start | `config.json` has a mistake: the message names the setting. "can be read by other users": run `chmod 600` on the file it names. |
 | "Database not available: …" on start | PostgreSQL isn't running, `config.json`'s `database` settings are missing or wrong, or the login is refused. Check with `psql -h 127.0.0.1 -U doorking doorking`. |
-| The page says "The web page is not built yet" | Run `npm install` and `npm run build`, then reload. |
 | `EADDRINUSE` on start | Port 8080 is in use (often a server already running). Stop the other one, or start with `--port 8081`. |
 | `Forbidden host` | Open the page as `http://localhost:<port>` or `http://127.0.0.1:<port>`, or by the `server.publicHost` name through the proxy, not by machine name or IP. |
 | `Forbidden origin` on sign-in through the public name | `server.publicHost` isn't set to that name, or the page was opened over `http://` instead of `https://`. |

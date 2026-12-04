@@ -1,386 +1,313 @@
 # DoorKing Gate Manager: user guide
 
-DoorKing Gate Manager lets you look after your DoorKing telephone-entry gates from a web browser. It does the job of
-the old DoorKing32 program ("DoorKing Account Manager"): you can see and change residents, vendors, entry codes,
-cards and gate settings, read the list of who came and went, and open or hold the gate.
+DoorKing Gate Manager lets you look after your DoorKing telephone-entry gates from a web browser, Android, Wear OS, or Windows. It replaces the old DoorKing32 program ("DoorKing Account Manager"): you can view and edit residents, vendors, entry codes, cards, and gate settings, inspect gate activity and security insights, open or hold relays, and offer residents a self-service portal.
 
-It talks to your gates through **DKS Cloud**, DoorKing's online service. You sign in to this app with your own
-account; each gate's DKS Cloud login is saved once by its gate admin and used for everyone.
+It talks to your gates through **DKS Cloud**, DoorKing's online service. You sign in with your own account; each gate's DKS Cloud login is saved once by its gate admin and shared across authorized users.
 
-> **Only two things change the real gate straight away:** **Send to gate**, and the buttons under **Live relay
-> control** on the Relays page. Everything else is a change on this computer only, until you send it.
+> **Only three things change the physical gate right away:** **Send to gate**, the buttons under **Live relay control** on the **Live Relays** page, and a resident tapping **Open** (or auto-synced self-service actions) in the **Resident Portal**. Everything else edits the working copy on the server first, until you send it.
 
-Throughout the app, a small **?** next to a setting explains it in more detail: hold the mouse over it.
+Throughout the app, a small **?** next to a setting explains it in more detail: hover over it on a computer or tap it on a phone.
 
 ## Contents
 1. [Quick start](#1-quick-start)
 2. [Signing in](#2-signing-in)
-3. [Your gates](#3-your-gates) (also gate users, roles and User Settings)
+3. [Your gates, roles, and User Settings](#3-your-gates-roles-and-user-settings)
 4. [How changes reach the gate](#4-how-changes-reach-the-gate)
 5. [Getting data from the gate and sending changes](#5-getting-data-from-the-gate-and-sending-changes)
 6. [Residents and vendors](#6-residents-and-vendors)
-7. [Transactions](#7-transactions)
-8. [Gate settings pages](#8-gate-settings-pages)
+7. [Activity and Insights](#7-activity-and-insights)
+8. [Gate settings and Live Relays](#8-gate-settings-and-live-relays)
 9. [History](#9-history)
-10. [Scheduled transfers](#10-scheduled-transfers)
+10. [Schedules (scheduled transfers)](#10-schedules-scheduled-transfers)
 11. [System Settings](#11-system-settings)
 12. [Cameras](#12-cameras)
-13. [Words used in this guide](#13-words-used-in-this-guide)
-14. [When something goes wrong](#14-when-something-goes-wrong)
+13. [Resident Portal](#13-resident-portal)
+14. [Native apps and AI assistants](#14-native-apps-and-ai-assistants)
+15. [Words used in this guide](#15-words-used-in-this-guide)
+16. [When something goes wrong](#16-when-something-goes-wrong)
 
 ## 1. Quick start
 
-1. **Sign in** with the username and password a gate admin gave you. The first time, choose your own password.
-2. Your gates are listed. **Open** one. (To add a new gate, see [Your gates](#3-your-gates).)
-3. Click **Pull transactions** (bottom of the left-hand menu; on a phone, the **Gate** tab) to fetch the latest visits.
-4. Make your changes, for example add a resident (gate admins only).
-5. Click **Send to gate** to put your changes on the gate.
+1. **Sign in** with the username and password (or invitation link) a gate admin gave you. On your first password sign-in, choose your own password.
+2. Your gates are listed. **Open** one. (To add a new gate, see [Your gates, roles, and User Settings](#3-your-gates-roles-and-user-settings).)
+3. Click **Pull transactions** (bottom of the left-hand sidebar; on a phone, the **Gate** tab) to fetch the latest visits.
+4. Make your changes in the working copy—for example, add or edit a resident (Admins and Editors).
+5. Click **Send to gate** (Admins only) to write your working copy to the physical gate.
 
-**On a phone** the tabs along the bottom take you to **Residents**, **Vendors** and **Transactions**; **Gate** has **Send to gate**,
-**Reset to gate**, **Pull residents**, **Pull transactions** and **Live relays**, and **More** opens the full menu (the System pages, History,
-Scheduled Transfers, System Settings). The top bar shows the gate's name with whether your changes have been sent (for
-example "matches the gate" or "changes not sent to the gate"; tap it to open **Gate**) and, while the gate is being
-reached, its progress (tap it to see the details). Export CSV is only on a computer. If the app can't reach the server, tap **Try again**; it also retries by
-itself when your connection comes back. Tables show one card per row;
-Residents and transactions show the name with a short summary; tap a card to see everything (and, for a
-resident, **Edit** and its recent visits). **Sort by** above a list sorts it, and **Show more** at the bottom shows
-the next 100. Tap a **?** to read its tip.
-**Back** closes what's open (the menu, a dialog, a form: it asks first if you were editing), then returns to
-Residents, then to your gates.
+**Desktop layout:** the left-hand sidebar lists **Residents**, **Vendors**, **Activity**, and **Insights**, followed by the **System** section (**Display**, **Live Relays**, **Hold Open**, **Holidays**, **Security Levels**, **Facility Codes**, **Elevator Reference**, **Relay / Elevator**, **Anti-Pass Back**, **Gate Settings**) and the pinned bottom section (**History**, **Schedules**, **System Settings**), right above the **Gate connection** controls (**Send to gate**, **Reset to gate**, **Pull residents**, **Pull transactions**).
 
-**Install it as an app:** on Android or in Chrome/Edge, choose **Install app** in the browser menu; on an iPhone, open
-the page in Safari and choose Share → **Add to Home Screen**. It then opens from its own icon, like an app. It still
-needs the internet: nothing about your gates is kept on the phone. On an iPhone you sign in once more in the app.
+**On a phone:** the bottom bar takes you to **Residents**, **Vendors**, and **Activity**; **Gate** opens **Send to gate**, **Reset to gate**, **Pull residents**, **Pull transactions**, and **Live relays**; and **More** opens the full menu (**Insights**, **Board Settings**, **History**, **Schedules**, **System Settings**, and **User Settings**). On phones, all controller configuration pages (**Relays**, **Facility Codes**, **Holidays**, **Security Levels**, **Hold Open**, **Display**, **Anti-Pass Back**, **Elevators**, **Relay / Elev.**, **Device Assoc.**, and **Gate Settings**) are grouped into a single **Board Settings** hub with scrollable top tabs. The top bar shows the gate's name and sync state (such as "matches the gate" or "changes not sent to the gate"—tap it to open **Gate**) plus live transfer progress when the gate is being contacted.
+
+**Install it as an app (PWA):** on Android or in Chrome/Edge on desktop, choose **Install app** in the browser menu; on an iPhone or iPad, open the site in Safari and choose Share → **Add to Home Screen**.
 
 ## 2. Signing in
 
-Open the app in your browser at the address you were given (for example **https://gate.yourdomain.com**, or
-**http://localhost:8080** on the computer it is installed on) and sign in with your **username and password**.
-- Accounts are created by gate admins (see [Gate users and roles](#gate-users-and-roles)). There is no sign-up page.
-- **The first time** you sign in with a password someone else set, the app asks you to choose your own (at least
-  12 characters). Nobody else can see or change it.
-- **Sign in with a passkey:** once you've added a passkey (see [User Settings](#user-settings)), click it and use your
-  fingerprint, face or device PIN. No username or password needed. Your password keeps working too. On many phones
-  and computers your passkey is also offered as soon as you tap the **Username** box: pick it there.
-- **After you sign in with a password**, some browsers (such as Chrome on Android) quietly save a passkey for you in
-  the password manager that filled in your password, the first time only. It shows in **User Settings → Passkeys** as
-  "Saved after sign-in", and you get the usual email that a passkey was added. Remove it there if you don't want it.
-- **Sign in with your work account** (for example **Sign in with Microsoft** or **Sign in with Google**), if the server
-  or your gate is set up for it: on the sign-in page, type your username or work email first—if your gate uses
-  email-first single sign-on discovery, the matching **Sign in with …** button appears automatically (and hides the
-  password box when your gate admin requires SSO)—or click a visible provider button directly. Single sign-on is
-  strictly for gate staff and admins (never Resident Portal accounts). It works
-  once your work account is linked to your account here: through an invitation, by your work email if your
-  organization is set up for that, or with **Link** in [User Settings](#user-settings). If it says there's no account
-  for you, ask a gate admin to invite you.
-- **Custom gate branding:** when a gate admin uploads a logo for your gate, the sign-in page shows that logo (automatic when the server manages one gate, when you open `/?gate=<slug>`, or as soon as you enter your username or email).
-- **Opening links in the native app:** invitation and welcome emails include an **Open in DoorKing App** launcher link (`/open-app` / `/go`) and direct `doorking://` universal app links (`doorking://invite?server=...`, `doorking://signin?server=...`) alongside links to install the Android app (Google Play or direct APK) and Windows desktop app.
+Open the app in your browser at the address you were given (for example `https://gate.example.com`, a gate's custom domain such as `https://community.example.org`, or `http://localhost:8080` on the server itself) and sign in.
+- Accounts are created or invited by gate admins (see [Gate users and roles](#gate-users-and-roles)). There is no public sign-up page.
+- **First password sign-in:** when signing in with a temporary password set by an admin, the app requires you to choose your own password (at least 12 characters).
+- **Sign in with a passkey:** once you register a passkey (see [User Settings](#user-settings)), click **Sign in with a passkey** and use your fingerprint, face, Windows Hello, or device PIN—no username or password needed. Your passkey is also offered automatically when you focus the **Username** field on supported browsers.
+- **Automatic passkey upgrade:** after signing in with a password on a supported browser (such as Chrome), your password manager may quietly save your first passkey automatically. It appears in **User Settings → Passkeys** as "Saved after sign-in", and you receive a confirmation email.
+- **Sign in with your work account (SSO):** if the server or your gate has OpenID Connect (OIDC) single sign-on configured (such as **Sign in with Microsoft** or **Sign in with Google**), type your username or work email first—if your gate uses email-first discovery, the matching **Sign in with …** button appears automatically (and hides the password field when SSO is required)—or click a visible provider button directly. Single sign-on is strictly for gate staff (**Admin**, **Editor**, **Read only**) and never for Resident Portal accounts.
+- **Custom gate branding & custom domains:** when a gate admin uploads a gate logo or binds a custom domain (such as `community.example.org`), the sign-in screen automatically displays that gate's branding and sign-in methods. You can also bookmark `https://gate.example.com/?gate=<slug>`.
+- **Opening links in the native app:** invitation and welcome emails include an **Open in DoorKing App** launcher link (`/open-app`) and direct `doorking://` deep links (`doorking://invite?server=...`, `doorking://signin?server=...`) alongside download links for the Android app and Windows desktop app.
 - **Remember user** keeps only your username in this browser, never your password.
-- You are signed out after **30 minutes** without activity, or when you click **Sign out**.
+- Web sessions sign out after **30 minutes** without activity, or when you click **Sign out**.
 - After 5 wrong passwords in a row, sign-in for that username is paused for 15 minutes.
-- **Forgot your password?** Click **Forgot your password?** on the sign-in page and enter your username or email. If your
-  account has a confirmed email, you get a link (valid 1 hour, usable once) to choose a new one; you are then signed
-  out everywhere. Without a confirmed email, ask the person who runs the server for a temporary password.
-- **Invitation email:** if a gate admin invited you by email, open the link in it (valid 72 hours) and choose your
-  password; you're signed in straight away. Or click **Accept with Microsoft** (or Google, …) instead, to sign in with
-  your work account from then on, without a password.
-- **Brand-new installation:** the very first visit asks to create the first account. It needs a **setup code** that
-  the server prints in its log when it starts, so only the person running the server can do it. That first account
-  becomes the admin of every gate already on the server.
+- **Forgot your password?** Click **Forgot your password?** on the sign-in page and enter your username or email. If your account has a confirmed email, you receive a one-time reset link (valid 1 hour) that signs out all other active sessions once used.
+- **Invitation email:** open the invitation link (valid 72 hours) to set your password and sign in immediately, or click **Accept with Microsoft** (or Google, etc.) to link your work account without a password.
+- **Brand-new installation:** the first visit to a fresh server prompts to create the initial admin account using the one-time **setup code** printed in the server startup log.
 
-## 3. Your gates
+## 3. Your gates, roles, and User Settings
 
-After signing in you see **your gates**: the gates you have access to, each marked **Admin** or **Read only**.
-- **Open** a gate to work on it. To go to another gate, click the gate's name at the top of the left-hand menu (on
-  a phone: **More**, then the name) and pick it from the list; **All gates…** there takes you back to this list.
-- **Leave** takes you off a gate. Its data stays for its other users. (A gate's last admin can't leave.)
-- **Add a gate:** its system phone number, 4-digit master code, the **DKS user and password** that manage it, and
-  its **gate configuration** (site name, memory, area codes, model, anti-passback, interface 1816; they must match
-  the gate, ask your installer if unsure). The app checks the DKS login, then pulls the residents with these
-  details. Only when that works is the gate added, with **you as its admin**. If something doesn't match, the
-  message says what, and nothing is saved.
-- If the gate is **already managed here**, you get a message to ask one of its gate admins to add you.
+After signing in, staff users see **your gates** (accounts with only **Resident** access go straight to the [Resident Portal](#13-resident-portal)).
+- **Open** a gate to work on it. To switch gates, click the gate's name at the top of the left-hand sidebar (on a phone: **More**, then the gate name) and pick another gate, or click **All gates…** to return to the gate list. If you also have a resident unit on the gate, you can switch to **Resident View** from the menu.
+- **Leave** removes your own access to a gate while keeping the gate's data intact for its other users. (A gate's last admin cannot leave.)
+- **Add a gate:** enter its 10-digit system phone number, 4-digit master code, the **DKS user and password** that manage it, and its **gate configuration** (site name, memory size, area codes, model, anti-passback, interface 1816). The server verifies the DKS login and pulls the residents list before saving the gate with **you as its Admin**.
 
 ### Gate users and roles
 
-Each person has one of two roles on each gate:
+Every user on a gate has one of four roles:
 
-| Role | Can |
+| Role | What they can do |
 |---|---|
-| **Admin** | everything: residents, settings, Send to gate, relays, schedules, cameras, the gate's login and its users |
-| **Read only** | look at everything, pull from the gate, see camera pictures and the live view; can't change anything |
+| **Admin** (`admin`) | Full control: edit the working copy, **Send to gate**, Reset to gate, pull from the gate, operate **Live Relays**, manage schedules, cameras, custom domains, SSO, webhooks, API keys, the gate's DKS login, and gate users. |
+| **Editor** (`editor`) | Edit the working copy (add/edit/delete residents, vendors, and board settings), revert changes in History, pull from the gate, view camera snapshots/live stream, and review suspicious activity reports and resident change requests. **Cannot** **Send to gate**, Reset to gate, toggle live relays, or manage gate login, users, security settings, or integrations. |
+| **Read only** (`readonly`) | View residents, vendors, board settings, Activity, Insights, and History; pull from the gate; view camera snapshots and live stream; download instructions PDFs. **Cannot** edit the working copy or change settings. |
+| **Resident** (`resident`) | Access only the mobile-first **Resident Portal** for their assigned directory unit(s): buzz the gate open (when enabled), view or reroll their own 4-digit entry code, toggle directory visibility, view their own unit's activity, report unfamiliar activity, and submit change requests. Never sees other residents or admin pages. |
 
-Gate admins manage people under **System Settings → Gate users**:
-- **Create an account for this gate:** username, role and either
-  - their **email** (and no password): they get an **invitation** email with a link to choose their own password
-    (marked "invited" in the list until they do; **Send again** sends a new link), or
-  - a **temporary password** (12+ characters): give it to them; they choose their own at their first sign-in.
-  (Invitations need email to be set up on the server.)
-- If the username **already exists**, the app says so and offers **Share this gate with them instead**.
-- **Share with an existing account:** type their username and pick the role. This is how one person gets access to
-  several gates, each with its own role.
-- Change someone's **role**, or **Remove** them from the gate (their account stays).
-- A gate always keeps **at least one admin**. Make someone else an admin before stepping down.
-- Admins can't see or change anyone's password.
+Gate admins manage accounts under **System Settings → Gate users** and **Create or share a gate account** (see [System Settings](#11-system-settings)).
 
 ### User Settings
 
-**User settings** (on the gate list, or under your name at the bottom of the left-hand menu) holds your own settings,
-which follow you to any browser: **Dark mode**, your **email**, your **phone** number, **email notifications**,
-**Single sign-on**, **Passkeys** and **changing your password** (asks for your current one, and signs you out everywhere
-else).
+Open **User Settings** from the gate list or under your username at the bottom of the left-hand sidebar. Your settings follow your account across browsers and devices:
 
-**Email:** after you type a new address, the app sends it a **confirmation link** (valid 24 hours); it shows "check
-your inbox" until you open it, and **Send the link again** if needed. Only a confirmed email is used. Each email can
-belong to one account only. If you had a confirmed email, it is told about the change. Changing or removing your email
-asks for your current password (accounts without one: sign in again first if asked).
+- **Appearance:** toggle **Dark mode**.
+- **Visible gate relays:** choose which gate relays appear as quick-open buttons in **Resident View**, the **Android app** (including home-screen widgets and Quick Settings tiles), and **Android Auto**.
+- **Email:** used for password resets, security alerts, and notifications. Adding or changing an email sends a **confirmation link** (valid 24 hours) and requires your current password if your account has one. Click **Send the link again** if needed.
+- **Phone:** optional contact number shown to admins of your gates (in Resident Portal mode, labeled **Call-box phone number** and linked directly to your gate directory unit). Enter a 10-digit US/Canada number (for example `(214) 555-0100`) or `+` with country code.
+- **Notifications & Gate Alerts:**
+  - Toggle email notifications for **When I'm given access to a gate, removed from one, or my role changes**.
+  - For gates you administer, **Gate Alerts** lets you independently toggle **Email** and **Push** delivery for six alert categories:
+    1. **Gate & schedule failures** (send failures, failed schedules, and hold auto-release failures)
+    2. **Suspicious activity reports** (when a resident flags an unfamiliar gate event)
+    3. **Resident requests** (when a resident submits a change request)
+    4. **Resident self-service changes** (entry code rerolls, call-box phone updates, and directory visibility changes)
+    5. **Repeated denied entry codes** (multiple denied keypad codes within a short window)
+    6. **Admin audit changes** (changes sent to gate, gate settings saved, or user access updated; off by default)
+  - Account security emails (password changes/resets, passkey or biometric key changes, SSO link changes) are always sent.
+- **Push notifications:** enable or disable browser **Web Push** notifications on the current device, send a **Test** notification across your active devices, and view or remove subscribed web browsers and **Android** (FCM) devices.
+- **Single sign-on (SSO):** link or unlink your work account (Microsoft, Google, Okta, etc.) when SSO is configured. You cannot unlink your last remaining sign-in method.
+- **Passkeys:** add, rename, or remove WebAuthn passkeys (fingerprint, face, Windows Hello, or security key).
+  - Once your account has a passkey, adding another passkey on a new device requires confirming it's you. You can:
+    1. Scan the browser's cross-device QR code with your phone;
+    2. Click **Approve with Android app** (when you have the DoorKing Android app registered for push notifications) and tap the matching **2-digit verification number** in the notification on your phone; or
+    3. On an already-enrolled device, open **User Settings → Passkeys → Approve another device** to generate a 10-minute approval code or QR code.
+- **Fingerprint step-up keys:** lists hardware-backed Android biometric signing keys registered by the DoorKing Android app for instant fingerprint step-up confirmations and push passkey approvals. Click **Revoke** to remove a device's key.
+- **Connected AI Clients:** lists AI assistants (such as Gemini or Claude) authorized via Model Context Protocol (MCP) OAuth, showing the exact relays, **Recent activity**, or **Staging & relays** permissions granted and when the client was last used. Click **Revoke** to immediately end an AI assistant's access.
+- **Privacy & diagnostics:** when configured on the server, lets you opt in or out of anonymous analytics and performance timings (zero personal info, phone numbers, or gate codes) and click **Send test diagnostic**.
+- **Password:** change your password (signs out all other browsers). If your organization enforces required SSO with passwords disabled, this card notes that password sign-in is turned off.
 
-**Phone:** optional. Admins of your gates see it in their Gate users list, to reach you. Type a 10-digit US/Canada
-number, or `+` and the country code for other countries; it's saved in international form (for example
-+1 (214) 555-0100).
+### Step-up confirmation ("Confirm it's you")
 
-**Email notifications** (to your confirmed email):
-- when you're given access to a gate, removed from one, or your role changes (you can turn this off);
-- **gate alerts** for gates you're admin of: a Send to gate or a scheduled transfer failed (you can turn this off);
-- security emails, always: your password was changed or reset, a passkey was added or removed, or a work account was
-  linked or unlinked.
-
-**Single sign-on** (when the server offers it) links your work account, so its button on the sign-in page signs you in:
-- **Link Microsoft** (or Google, …): type your current password first (if your account has one), then sign in at the
-  provider (it asks you to sign in again even if you already are); you come back here with it linked. Your
-  organization may only allow its own work accounts.
-- **Unlink** removes it. You can't unlink your only way to sign in: add a passkey or link another account first.
-- If your account was made through single sign-on, it has no password. To get one, use **Forgot your password?** on the
-  sign-in page (it needs a confirmed email). Some organizations turn passwords off for work accounts: the Password card
-  then says so.
-
-**Passkeys** let you sign in with your fingerprint, face or device PIN instead of your password:
-- **Add a passkey:** give it a name (such as "iPhone"), type your current password, click **Add a passkey** and follow
-  your browser's prompt. Phones and password managers often sync passkeys to your other devices ("synced").
-- When you remove a passkey here, newer browsers also stop offering it on your device; on others, delete it in the
-  device's or password manager's settings too.
-- A passkey works on the address you added it on (for example **https://gate.yourdomain.com**). Add another one if
-  you also use a different address.
-- **Rename** or **Remove** a passkey here. If you lose a device, remove its passkey (see below for how to confirm it's you).
-- Once you have a passkey, adding or removing one asks you to **Confirm it's you** with a passkey you already have.
-  **Adding one on a new device that has no passkey yet:**
-  - If your passkey is on a **phone** (or synced, for example in Google Password Manager, iCloud or Bitwarden): in the
-    browser's prompt choose to use a phone or tablet, and scan the QR code with that phone.
-  - If your passkey is on a **computer** (it can't scan a QR code): on that computer open **User Settings →
-    Passkeys** and click **Approve another device**. After you confirm with its passkey you get a code and a QR code,
-    valid for 10 minutes. On the new device, scan the QR code with its camera (or sign in and type the code under
-    **Passkeys → Approval code**), then click **Add a passkey**. You get an email when a code is created.
-  Lost your only passkey? Use **Forgot your password?** on the sign-in page, sign in with the new password, and you
-  can remove the old passkey and add a new one for the next few hours.
-- Accounts that only sign in with a work account (no password) must have signed in, or confirmed with a passkey,
-  within the last few hours to add their first passkey (sign out and back in if asked).
-
-**Confirming with your passkey.** Some changes need a passkey, as an extra check that it's really you:
-**Send to gate**, scheduled transfers (adding, changing or running one now), gate users (adding, inviting, sharing,
-changing a role, removing), API keys, the gate's DKS login and master code, deleting the gate's data, and linking or
-unlinking a work account. The first time you do one, the app asks **Confirm it's you**: click **Confirm with
-passkey** and use your fingerprint, face or PIN, and the change goes ahead. That covers your changes for **3 hours**.
-If you signed in with your passkey, you're already covered for 3 hours from then. Without a passkey on your account
-these changes are refused until you add one (above).
+Sensitive admin actions require recent strong confirmation (**step-up**), which stays valid for **3 hours** (configurable on the server):
+- **Protected actions:** **Send to gate**, adding/editing/running **Schedules**, managing **Gate users** (creating, inviting, sharing, editing roles/SSO/MFA, forcing password resets, removing), managing **API keys** and **Outbound webhooks**, changing the **Gate login** or master code, configuring **Single Sign-On**, **Custom Domain**, or **Email & Gate Alerts**, **deleting gate data**, and linking/unlinking SSO. If a gate admin enables **Require strong sign-in for all admin actions** under System Settings, every admin change on that gate requires step-up.
+- **Ways to satisfy step-up:**
+  1. **WebAuthn Passkey** in your browser or the **Windows 11 app** (via native **Windows Hello** / WebAuthn);
+  2. **Hardware biometric step-up** in the **Android app** (hardware-backed fingerprint/biometric key);
+  3. **Single sign-on with strong authentication** (when your identity provider asserts a configured multi-factor authentication context / `strong_acrs`).
 
 ## 4. How changes reach the gate
 
-The app keeps two versions of each gate's information on this computer:
-- **what the gate has**, as of the last time you pulled from it (each pull updates it);
-- **your working copy**, where all your changes go.
+The server keeps two versions of each gate's data:
+- **What the gate has**, as of the last time you pulled from it;
+- **Your working copy**, where all edits from Admins and Editors are staged.
 
-Your changes reach the gate only when you click **Send to gate**. Until then you can change your mind. Colours show
-where each value stands:
+Your staged edits reach the physical gate only when an Admin clicks **Send to gate** (or when a scheduled send runs). Colors show where each field stands:
 
-| Colour | Meaning |
+| Color | Meaning |
 |---|---|
-| **Blue** | changed on this page but not saved yet: click **Save to working copy**, or **Discard unsaved** to undo |
-| **Green** | saved, but not on the gate yet: click **Send to gate** |
-| No colour | the same as on the gate |
+| **Blue** | Changed on the current settings page but not saved yet: click **Save to working copy**, or **Discard unsaved** to undo. |
+| **Green** | Saved in the working copy, waiting for **Send to gate**. |
+| No color | Matches what was last pulled from the gate. |
 
-Hold the mouse over a value to see what the gate has. **Reset to gate** throws away every change you haven't sent, so
-your working copy matches the gate again.
+Hover over a green field to compare it with the gate's current value. **Reset to gate** (Admins only) discards all unsent working-copy changes across every page so the working copy matches the gate again.
 
 ## 5. Getting data from the gate and sending changes
 
-Under the gate's name at the top of the left-hand menu you can see whether your working copy **matches the gate**,
-has **changes not sent to the gate**, or has conflicts to decide. The buttons at the bottom of the menu talk to the gate:
-- **Send to gate** and **Reset to gate** (admins) send or throw away your working copy, for every page at once.
-- **Pull residents** fetches residents, vendors, cards and all gate settings.
-- **Pull transactions** fetches the list of who came and went.
+Under the gate's name at the top of the left-hand sidebar, a status badge shows whether your working copy **matches the gate**, has **changes not sent to the gate**, or has conflicts to resolve. The buttons at the bottom of the sidebar talk to DKS Cloud:
+- **Send to gate** and **Reset to gate** (Admins): send the working copy to the gate, or discard all unsent changes.
+- **Pull residents**: fetches residents, vendors, cards, and all board settings from the gate.
+- **Pull transactions**: fetches the latest gate activity log (and triggers automatic camera snapshots if configured).
 
-**Send to gate** first shows what will change and asks you to confirm. Only changes saved to the working copy are
-sent: on a settings page, click **Save to working copy** first. After sending, the app fetches the residents again to check the gate really has your changes.
+**Send to gate** shows a diff of every staged change and asks you to confirm before connecting. After sending, the server automatically pulls residents back from the gate to verify the transfer succeeded.
 
-Talking to the gate takes a minute or more. A progress window in the bottom-right corner shows each step; you can
-make it smaller, and **Show progress** brings it back. Only one gate can be contacted at a time; if someone else is
-using the connection, wait for them to finish.
-
-If you pull residents while you have changes you haven't sent, the app takes what's new at the gate and keeps your
-changes on top of it. The progress window says how many of each.
-- **Conflicts:** if someone changed the same thing at the gate (for example the same resident's phone, or a setting)
-  and you changed it differently, a red box on the Residents page and the settings pages lists it, with what the gate
-  has and what you have. Your change stays until you choose **Keep mine** or **Take the gate's**. Send to gate waits
-  until every one is decided.
-- **Big changes at the gate:** if the number of digits in directory codes or the area-code setting changed (at the gate
-  or in your unsent changes), the app takes the gate's version and your unsent changes are dropped; the progress
-  window says so.
-- A change that no longer fits (for example an entry code the gate has given to someone else in the meantime) is left
-  out and named in the progress window.
-
-Use **Reset to gate** if you'd rather throw away your unsent changes and start again from what the gate has.
+If you **Pull residents** while you have unsent working-copy changes, the server merges new gate data underneath your staged edits:
+- **Conflicts:** if someone changed the exact same resident or setting at the gate and you changed it differently, a red conflict banner appears listing the gate's value and yours. Choose **Keep mine** or **Take the gate's** for each conflict before sending.
+- **Structural changes at the gate:** if directory-code digit length or area-code mode changed at the gate, the gate's version wins and unsent working-copy edits are reset.
 
 ## 6. Residents and vendors
 
-**Residents** and **Vendors** show everyone on the gate: directory code, name, hidden, phone, entry code, security
-level, floor, elevator, cards and notes. (Vendors have no phone, floor or elevator.)
-- **Security level** shows **Enabled** (level 1: the code or card always works), **Disabled** (level 0: it never
-  works), or a level number 2–30 (it works at the times set on the Security Levels page).
-- Type in **Filter** to find someone; click a column heading to sort.
-- **Export CSV** saves every directory code (residents, vendors and empty units) as `ResidentsExport.csv`, in the
-  same format DoorKing's cloud exports: one row per directory code in the gate's directory order, with the site
-  name, name, hidden (Y/N), area code, phone, directory code, entry code, security level, up to 25 cards, floor,
-  elevator, vendor (Y/N) and your notes (RESIDENTNOTES). The per-card notes columns are there but left empty.
-- **Click a row** to see that person's last 5 visits (green = let in, red = refused, with camera pictures if you have
-  cameras) and to **Edit** them.
-- Next to **Edit**, **Last edited by … · (date and time)** shows who last changed that entry here. Click it to see
-  every recorded change: when, by whom, and each field before and after. Changes made at the gate itself (or in
-  DoorKing's own software) aren't listed; nothing is shown for an entry no one has changed here.
+**Residents** and **Vendors** list every entry in the gate's directory: directory code, name, hidden status, phone, entry code, security level, floor, elevator reference, cards, and notes. (Vendors have no phone, hidden toggle, floor, or elevator.)
 
-When adding or editing:
+### Browsing, importing, and exporting
+- **Filter & sort:** type in **Filter rows** (or the search bar on a phone) to search by name, directory code, phone, entry code, card number, email, or notes. Click any column header (or mobile filter chip) to sort.
+- **Export CSV** (desktop): downloads `residents-<phone>.csv` or `vendors-<phone>.csv` in DoorKing Cloud's `ResidentsExport.csv` format (every directory slot in directory order, including empty slots, up to 25 cards per row, and `RESIDENTNOTES`).
+- **Bulk CSV Import** (**Import CSV** button, Admins and Editors): upload a `.csv` file or paste CSV rows using either simple headers (`directoryCode,name,phone,entryCode,securityLevel,cards,note`) or DoorKing's `ResidentsExport.csv` format. Click **Preview diff** to inspect the exact working-copy additions, updates, and any row validation errors before clicking **Apply import**.
+- **Bulk Edit / Delete (multi-select):** tick the checkboxes next to multiple rows on a computer—or **long-press** a resident/vendor card on a phone—to select multiple entries at once. From the selection bar, you can **Set level** (bulk-update the security level, 0–30) or **Delete** all selected entries in a single working-copy History event.
+- **Inspecting an entry:** click any row to expand that person's last 5 gate visits (green = admitted, red = denied, with camera snapshots if available), view **Last edited by …** with full field-by-field change history, or click **Edit**.
+
+### Adding or editing a resident or vendor
 
 | Field | What to enter |
 |---|---|
-| Name | as it should appear on the gate's directory (up to 15 characters; plain letters, digits, spaces and punctuation, no accents such as é) |
-| Phone | the number the gate calls: 7 digits, 10 with the area code, or 11 starting with 1 for long distance |
-| Entry code | the code they type at the keypad. Two people can't share one. |
-| Cards | their card or remote numbers (00001–65407), up to 25 per person (the gate's limit). Two people can't share one. |
-| Security level | Enabled, Disabled, or a level 2–30 |
-| Floor, elevator reference | only for buildings with elevators |
-| Hidden | set for you when you save: someone with a phone number is shown in the directory on the gate's screen; without one they're hidden, since the gate has nothing to call. Vendors are always hidden. |
-| Notes | anything you want to remember (up to 500 characters). Notes stay on this computer and are never sent to the gate. Everyone who manages this gate here can see them. |
+| **Directory code** | 1–4 digits (matching the gate's configuration). Suggested vacant codes skip `000` and `001`, which DoorKing reserves for maximum talk time (manager's office or emergency). |
+| **Name** | Up to 15 characters as shown on the entry panel directory (plain letters, digits, spaces, and punctuation). |
+| **Phone (area + number)** | The number the gate dials: 7 digits, 10 digits with area code, or 11 digits starting with `1` for long distance (for example `2145550100`). |
+| **Entry code** | 4-digit keypad code (two people cannot share one). Click **Generate** to pick a random non-colliding 4-digit code that avoids weak patterns (repeating digits, sequences, or years). |
+| **Security level** | **Enabled** (level 1: always works), **Disabled** (level 0: never works), or a level **2–30** (works during the time zones configured on the Security Levels page). |
+| **Floor / Elevator reference** | Shown when Floors or Elevators are enabled for the gate under System Settings. |
+| **Hide from entry-panel directory** | Switch to hide a resident's name on the gate's call-box screen even when they have a phone number (visitors must dial their directory code directly). Entries without a name and phone—and all vendors—are always hidden. |
+| **Resident Portal & Email** | Enter the resident's email address (stored locally on the server) and toggle **Enable Resident Portal / gate access for this resident** to send them a portal invitation. While an invite is pending, click **Resend invite** to send a fresh link. Disabling portal access or changing the email immediately revokes the previous resident's sessions, password, and passkeys. |
+| **Cards** | Up to 25 card or transmitter numbers (`00001`–`65407`) per person. |
+| **Notes** | Up to 500 characters of local notes (visible to staff managing this gate; never sent to the DoorKing controller). |
 
-- **Delete** empties the entry but keeps its directory code free for someone else. **Remove code** takes the
-  directory code off the gate completely.
-- **Add resident / Add vendor** suggests free codes. Codes 000 and 001 aren't suggested: the gate gives them extra
-  talk time, so keep them for the office or an emergency number.
-- **Duplicates:** if two people share a **directory code**, an **entry code** or a **card/remote** (this can happen
-  when another program changed the gate), a red message at the top lists them and marks them red. **Send to gate
-  won't work until you fix them**, because the gate can't tell the two apart.
+- **Welcome & PDF… (`ResidentInstructions.pdf`):** click **Welcome & PDF…** in the resident editor to open the **Resident welcome & instructions** dialog. You can customize or copy a ready-to-send welcome message to your clipboard, or click **Download PDF** to generate a personalized, pre-filled DoorKing **`ResidentInstructions.pdf`** handout (form 1834-066) containing the building manager/HOA phone number, Touch-Tone grant access digit, the resident's directory code, and their 4-digit entry code.
+- **Delete vs. Remove code:** **Delete** clears the person's name, phone, entry code, and cards while leaving the directory code as a vacant slot on the gate. **Remove code** deletes the entry and removes the directory code slot from the gate completely.
+- **Duplicates:** if two entries share a directory code, entry code, or card number, a red alert lists every conflict. **Send to gate** is blocked until all duplicates are resolved.
 
-## 7. Transactions
+## 7. Activity and Insights
 
-The list of everything that happened at the gate, newest first: who came in, who was refused, and gate events. The
-app keeps every transaction it has ever pulled, so old ones stay here even after the gate itself has forgotten them.
-- Choose the last 24 hours, 7 days, 30 days or everything; filter; sort; **Download CSV**.
-- The newest 2,000 transactions are loaded; **Load older transactions** adds the 2,000 before them to the bottom of
-  the list. Long lists show 2,000 rows at a time (100 on a phone); **Show more**, and Load older itself, show the
-  next ones. Filters, the
-  CSV and a resident's last visits cover what is loaded.
-- **Green** rows were let in, **red** rows were refused, **amber** rows are gate events (for example a gate held open
-  by its schedule).
-- Click a name or number to jump to that resident or vendor.
-- With cameras set up, a **Camera** column shows a picture of each visit (see [Cameras](#12-cameras)).
+### Activity
+The **Activity** page (formerly called Transactions) shows everything that happened at the gate, newest first: who was admitted, who was denied, and controller/portal events. The server keeps every event it has ever pulled, even after the gate hardware's own memory rolls over.
+- Filter by time window (last 24 hours, 7 days, 30 days, or all), search text, or event type; sort by column; or click **Download CSV**.
+- Up to 2,000 events load initially; click **Load older transactions** at the bottom to load earlier batches of 2,000.
+- **Green** rows were admitted, **red** rows were denied, and **amber** rows are system/schedule events (such as scheduled hold-open start/end).
+- Click a resident's or vendor's name or number to jump straight to their entry on the Residents or Vendors page.
+- When cameras are configured, the **Camera** column displays event snapshots and video clips (see [Cameras](#12-cameras)).
 
-## 8. Gate settings pages
+### Insights
+The **Insights** page analyzes your gate's activity history over a selectable **30**, **90**, **180**, or **365**-day window to surface access-hygiene issues and traffic patterns:
+- **Summary KPIs & Hourly Activity chart:** displays **Total Events**, **Admits**, **Denies**, and **Open Cycles**, alongside an **Hourly Activity** bar chart showing peak gate usage by hour of day.
+- **Dormant Residents:** residents who have an entry code or card assigned but have recorded zero gate activity during the selected period (click any row to open their directory entry).
+- **Dormant Cards:** individual assigned card/transmitter numbers with zero uses in the selected window, so you can reclaim unused remotes.
+- **Dormant Codes:** assigned 4-digit keypad entry codes that have not been used in the selected window.
+- **Unknown Cards:** unassigned card numbers that attempted to open the gate, showing total attempts, admits vs. denies, last seen time, and a one-click **Camera snapshot** button to see who used the card.
+- **High-Frequency Entry Codes:** keypad entry codes used unusually often (helping spot shared or leaked codes).
+- **Daily Volume:** day-by-day breakdown of admits, denies, and total gate cycles over the selected period.
 
-The pages under **System** in the left-hand menu change how the gate behaves. Like everything else, changes go to
-your working copy first: click **Save to working copy**, then **Send to gate**. Most of these pages also have
-**Clear**, which empties every box on the page (nothing is saved until you click Save).
+## 8. Gate settings and Live Relays
+
+In the desktop sidebar, controller settings live under **System**; on phones, **Live Relays** is available from the **Gate** tab and all board configuration tabs are grouped under **Board Settings**. Except for **Live relay control**, edits on these pages go to the working copy first: click **Save to working copy**, then **Send to gate**.
+
+### Live Relays & Timed Hold-Open
+A **relay** is a switch inside the gate controller (typically relay 1 opens the main entry gate, relay 2 opens the exit gate, and relay 0 controls an auxiliary door or barrier).
+- **Live relay control** (Admins only): **changes the physical gate immediately.** Each enabled relay appears as a live button (amber when held open, outlined when normal/closed).
+- **Timed Hold-Open:** before holding a relay open, choose a duration from the hold selector:
+  - **Auto-release after 15 min**, **30 min**, **1 hour**, **2 hours**, or **4 hours**, or
+  - **Hold until manually released**.
+  When you hold a relay open with a timer, the server schedules an automatic release and displays an active countdown banner showing when the relay will release and who started it. You can release the relay early or click **Cancel timer** to keep it held open indefinitely.
+- **Visible Gate Relays filtering:** each user can choose which relays appear in their own Resident View, Android app, and Android Auto under **User Settings → Visible gate relays**.
+- **Relay settings** (under **Live Relays** on desktop or **Board Settings → Relays** on a phone): configure each relay's friendly **name**, **strike time** (seconds it stays open on a momentary admit), **tone to open** digit (the phone keypad key a resident presses during an intercom call to open that relay—each digit can only be used once), **entry code range**, and postal switch / rotary dial 9 options.
+- **Tracker expansion boards:** if your installer fitted Tracker expansion boards for relays 3–18, enable **Tracker** under **System Settings → Gate configuration** and tick the active expansion relays here.
 
 ### Display
-The messages on the gate's screen. Pick **Single Line** or **8 Line** to match your gate's screen. Each box stops at
-the most characters the gate can show.
-
-### Relays
-A **relay** is a switch in the gate's control box. Usually relay 1 opens the entry gate and relay 2 the exit; relay 0
-can run something else, such as a door. Give each one a name so everyone knows which is which.
-- **Live relay control** shows each relay as a button: green means held open, red means released. **Tapping a
-  button changes the gate straight away** (it asks first). A held-open gate stays open until you release it.
-- **Relay settings**: for each relay its **name** (typed straight into the table and saved when you click away; the
-  name appears on the buttons), how many seconds it stays open (**strike time**), the keypad digits a resident can
-  press during a call to open it (**tone to open**), an **entry code range**, and whether the postal switch or
-  rotary dial 9 opens it.
-- **Each tone-to-open digit can only be used once.** If the same digit is used twice, both boxes turn red and Save
-  stays off until you change one.
-- **Tracker** expansion boards (only if your installer fitted them) add relays 3–18. Turn Tracker on in System
-  Settings, then tick the boxes on this page. The relay that controls the expansion board is then greyed out; use
-  the extra relays instead.
+Customizes the messages shown on the gate's screen (**Single Line** or **8 Line** display mode).
 
 ### Hold Open
-Times when the gate stays open by itself, for example during business hours: up to 7 time slots plus a holiday slot,
-each with start and end times, days of the week, and which relays to hold open.
+Up to 7 recurring weekly schedules plus 1 holiday schedule when the gate holds selected relays open automatically (for example, weekday business hours).
 
 ### Holidays
-Up to 32 holiday dates: pick one from the list or type a date such as 12/25. **Holidays for Security Levels** makes
-the 4th time zone of every security level the holiday time zone (it's then labelled **HOL**).
+Up to 32 holiday dates (`MM/DD`). Turning on **Holidays for Security Levels** makes the 4th time zone (**HOL**) of every security level apply on those dates.
 
 ### Security Levels
-Levels 2–30 decide **when** an entry code or card works. Each level has 4 time zones; each time zone has start and
-end times, days of the week, which relays it may open and, in buildings with elevators, which floors. Give a resident
-a level on the Residents page.
+Configures levels **2–30**, each with 4 time zones specifying start/end times, days of the week, allowed relays, and (when enabled) elevator floors.
 
 ### Facility Codes
-A card's facility code is a number shared by a batch of cards. Turn the check on and list up to 10 facility codes
-(000–255) the gate should accept.
+Enables facility-code checking and lists up to 10 facility codes (`000`–`255`) accepted by the gate's card readers.
 
 ### Elevator Reference and Relay / Elevator
-Only for buildings with elevators (hide them in System Settings if you have none). **Elevator Reference** sets, for
-each of 8 references, which elevators a resident's visitors may use and how long the resident's floor button works.
-**Relay / Elevator** sets which elevators each relay controls.
+Shown when **Elevators** is enabled under **System Settings → Gate configuration**. Configures which elevators and floor-button timeouts apply to each of the 8 elevator references.
 
 ### Anti-Pass Back
-Stops one card being used to let several people in: a card used to go **in** must be used to go **out** before it
-works for **in** again. Choose the mode, which relays are "in" and "out", and the counter and re-sync options. It
-only affects cards with security levels 2–27.
+Prevents a single card from being passed back to let multiple cars in (**Passive**, **Active**, or **Trap** mode, "in" and "out" relays, counters, and re-sync settings for security levels 2–27).
+
+### Gate Settings & Device Association
+- **Gate Settings:** sets **Talk time** (maximum intercom call duration, up to 4 minutes 14 seconds) and the outside-line dial prefix, and displays read-only hardware values reported by the gate (**Dial type**, **Multiple systems**, **System memory**, **Memory chips**, and **Last download stamp 1 & 2**).
+- **Device Association:** names ranges of card/transmitter numbers (such as `Residents 00001–00500`) so card events in **Activity** show the group name.
 
 ## 9. History
 
-**History** (bottom of the left-hand menu) shows everything done to this gate, newest first, with who did it and when:
-pulls, sends, relay buttons, changes to residents and settings, notes, camera settings, the gate's login and its users.
-It also lists the gate's users and when each last signed in.
-- Click an entry to see exactly what changed (before and after).
-- **Revert** undoes a change in your working copy; it reaches the gate the next time you send. If a later change
-  touched the same thing, revert that one first. Pulls, sends and relay buttons can't be reverted.
+**History** (pinned at the bottom of the sidebar) records every action on the gate, newest first, with who performed it and when: pulls, sends, live relay commands, working-copy edits, reverts, resident notes, camera changes, gate login updates, user access changes, API keys, and webhooks.
+- **Inspect & Revert:** click any event with change details to view the before-and-after values for every field. Admins and Editors can click **Revert** on working-copy changes to undo them in the working copy (ready for the next **Send to gate**).
+- **Past pulls (`Past pulls` archive):** archives up to 50 distinct residents pulls per gate. Expand **Past pulls** to **Compare** any archived pull's diff against your current working copy, or click **Restore** (Admins and Editors) to restore that snapshot into the working copy (nothing touches the physical gate until **Send to gate**).
+- **Login Audit** (Admins, collapsed accordion): lists recent successful sign-ins and failed authentication attempts for users of this gate, including timestamp, username, method (password, passkey, SSO, etc.), IP/client info, and failure reason.
+- **Email delivery log** (Admins, collapsed accordion): shows up to 50 of the most recent gate alert and notification emails queued or sent for this gate, including recipient, category, subject, status (**Sent**, **Queued**, **Retrying**, or **Failed**), and any SMTP error message.
 
-## 10. Scheduled transfers
+## 10. Schedules (scheduled transfers)
 
-**Scheduled Transfers** lets the app do jobs on its own, for example fetching transactions every night.
-- Choose the days, a time (24-hour clock) and what to do: **Send working copy to gate**, **Pull residents**, **Pull
-  transactions** and/or **Get camera snapshots**. Send is skipped when there's nothing to send.
-- Schedules use the gate's DKS login (**System Settings → Gate login**), so they keep working whoever saved them.
-- **Run now** does the job straight away. **Edit** and **Delete** change or remove it.
-- The app must be running at the scheduled time. Each schedule shows how its last run went.
+**Schedules** (labeled **Scheduled Transfers** in some views, Admins only) lets the server talk to the gate automatically on a recurring schedule—for example, pulling transactions and camera snapshots every night.
+- Choose the days of the week, time of day (24-hour clock), and actions: **Send working copy to gate**, **Pull residents**, **Pull transactions**, and/or **Get camera snapshots**. Scheduled sends are skipped automatically when the working copy already matches the gate.
+- Schedules use the gate's saved DKS login (**System Settings → Gate login**).
+- Click **Run now** to trigger a schedule immediately, or **Edit** / **Delete** to update it. Each schedule shows the timestamp and result of its last run.
 
 ## 11. System Settings
 
-Read-only users see the gate configuration and settings here, greyed out. Everything else on this page is for gate
-admins.
+Non-admin users (**Editor** and **Read only**) see the gate's configuration and Device Association here (read-only for `readonly` users). All other sections on **System Settings** are for gate **Admins**.
 
 ### Gate login
-The **DKS user and password** and the **master code** this gate's pulls, sends, relay buttons and schedules use, for
-everyone. Leave the password or master code empty to keep the saved one. A new DKS login is checked with DKS Cloud
-before it's saved; a new master code is checked by pulling the residents with it, and saved only when that works.
-None of them is ever shown again.
+Stores the **DKS user**, **DKS password**, and 4-digit **master code** used by all pulls, sends, live relay commands, and schedules for this gate. Leave the password or master code blank to keep the existing saved value. A new DKS login is verified with DKS Cloud before saving; a new master code is verified by running a residents pull first.
 
-### Gate users
-See [Gate users and roles](#gate-users-and-roles). When per-gate single sign-on is configured below, you can also set each staff member's **SSO mode** (**Off**, **Optional**, or **Required**) and assigned provider here (Resident Portal accounts never use SSO).
+### Gate users & Admin Edit User actions
+Lists everyone with access to this gate (both staff and Resident Portal accounts), their role, linked SSO status, enrolled MFA count (passkeys and biometric keys), and last sign-in time.
+- **Edit User dialog:** click **Edit** on any user row to:
+  - Change their **Role** (**Admin**, **Editor**, **Read only**, or **Resident (Portal)** when linked to a unit);
+  - Update their **Email** or **Phone** number;
+  - Configure per-user **SSO mode** (**Off**, **Optional**, or **Required**) and assigned **SSO provider** (staff roles only);
+  - **Force password reset**: optionally set a temporary password, revoke all active sessions immediately, require a new password on next sign-in, and email a reset link;
+  - **Delete MFA**: clear all registered passkeys and hardware biometric keys from the user's account if they lost their devices;
+  - **Resend invite**: send a fresh 72-hour invitation email to a pending user;
+  - **Remove user / Remove portal user**: remove a staff member from this gate (keeping their account for any other gates they use) or deactivate a resident's portal access without deleting their directory entry.
+- **Create or share a gate account:**
+  - **Create an account for this gate:** enter a username, role (**Read only**, **Editor**, or **Admin**), and either an **Email** (sends a 72-hour invitation link) or a **Temporary password** (12+ characters). If the username already exists on the server, click **Share this gate with … instead**.
+  - **Share with an existing account:** grant an existing username or email access to this gate with the chosen role.
+- Every gate must always keep at least one **Admin**.
 
-### Branding & logo
-Upload a custom **PNG, JPEG, or WebP** logo for this gate (up to 512 KB, automatically scaled to `<= 256×256` PNG; SVG is not accepted):
-- **Display mode**: show the logo **Beside gate name** (`with_name`) or **Replace gate name** (`replace_name`) in the top bar, sign-in card, and outgoing gate emails.
-- **Branding URL slug**: optional short name (such as `maple-court`) so `https://gate.example.com/?gate=maple-court` shows this gate's logo and sign-in options before anyone types their username.
+### Security & Resident Portal
+- **Admin security (`Require strong sign-in for all admin actions`):** when enabled, every admin change on this gate requires a recent passkey, hardware biometric key, or MFA single sign-on step-up confirmation.
+- **Resident Self-Service Portal:**
+  - Toggle **Enable Resident Self-Service Portal** on or off for this gate.
+  - **Enable "Buzz Me In" remote gate opening:** lets residents momentarily open selected relays with an automatic release timer. Choose which **Relays for residents** are available, set the **Pulse (sec)** duration (`2`–`15` seconds, default `4`), and optionally **Require passkey confirmation to buzz**.
+  - **Auto-send to gate immediately when a resident rerolls their entry code:** when on, code rerolls trigger an immediate background send to the gate; when off, changes save to the working copy and notify admins (or wait for the next scheduled send).
+  - **Auto-send to gate immediately when a resident hides or unhides themselves:** immediately pushes directory visibility changes to the gate when toggled.
+  - **Allow residents to view camera snapshots for their own unit's activity:** controls whether residents can view saved photos and video clips for their unit's events.
+  - **Allow residents to submit self-service change requests:** enables the **Requests** tab in the Resident Portal.
+  - **Max entry code rerolls per 24h (`0`–`10`):** caps how many times a resident can generate a new 4-digit keypad code per day (`0` disables self-service rerolls).
+- **Suspicious Activity Reports & Pending Resident Requests review queues:** Admins and Editors can review unfamiliar gate events flagged by residents (dismiss or resolve with a note) and approve or reject resident change requests (phone updates, directory listing changes, lost card/remote reports, or other notes).
 
-### Single sign-on (SSO)
-Gate admins can configure up to 10 OpenID Connect (OIDC) providers (Microsoft Entra ID, Google Workspace, Okta, Auth0, Keycloak, Authentik, …) scoped ** strictly to staff and admins of this gate**:
+### Single Sign-On (SSO)
+Gate admins can configure up to 10 OpenID Connect (OIDC) providers (Microsoft Entra ID, Google Workspace, Okta, Auth0, Keycloak, Authentik, etc.) scoped **strictly to staff and admins of this gate**:
 - Each provider gets a unique redirect URI (`https://gate.example.com/api/sso/g-<8-hex>/callback`) to register in your identity provider.
 - **Test discovery** checks `<issuer>/.well-known/openid-configuration` and its signing keys (`jwks_uri`) and records when it passed.
 - **Show on sign-in page** defaults to off so the provider is revealed only after a staff member types their username or work email (email-first discovery).
 - **Apply to all staff** sets every non-resident user on this gate to **Optional** or **Required** SSO. Requiring SSO demands a passing **Test discovery** and at least one gate admin already linked to that provider so admins cannot lock themselves out. Disabling or deleting a provider is also refused if it would leave any linked staff member with no remaining way to sign in.
 - **Multi-gate isolation**: a per-gate SSO provider only grants, maps roles for, or enforces password rules on this gate—never on other gates managed by the same server.
 
+### Branding & logo
+Upload a custom **PNG, JPEG, or WebP** logo for this gate (up to 512 KB, automatically scaled to `<= 256×256` PNG; SVG is not accepted):
+- **Display mode**: show the logo **Beside gate name** (`with_name`) or **Replace gate name** (`replace_name`) in the top bar, sign-in card, and outgoing gate emails.
+- **Branding URL slug**: optional short name (such as `maple-court`) so `https://gate.example.com/?gate=maple-court` shows this gate's logo and sign-in options before anyone types their username.
+
+### Custom Domain
+Bind a dedicated HTTPS hostname (such as `community.example.org`) to this gate so residents and staff get a branded sign-in page, Resident Portal, and SSO callback URL on your community's own domain:
+1. Enter your hostname (without `https://` or paths) and click **Save domain**.
+2. Create the DNS records shown on the card:
+   - Point the hostname at the server using either the **CNAME** target or the **A / AAAA** IP records displayed; and
+   - Add the **`_doorking-verify.<hostname>` TXT** ownership verification record with the token shown (copy buttons are provided for each record).
+3. Click **Verify DNS**. Once DNS checks pass, the domain status changes to **Verified**, automatic HTTPS (ACME / Let's Encrypt) is provisioned for that hostname, and visiting `https://community.example.org` automatically loads this gate's branding and sign-in flow.
+4. Click **Remove domain** at any time to unbind the custom hostname.
+
 ### Outbound email & gate alerts
-Under **Email & Gate Alerts**, gate admins can control how outgoing gate-scoped emails (invitations, post-signup welcome messages, gate access notifications, admin-triggered password resets, Resident Portal notifications, and gate alerts) are sent for this gate:
+Under **Email & Gate Alerts**, gate admins control how outgoing gate-scoped emails and operational alerts work for this gate:
 - **Platform Default**: sends through the server's global mail server (`config.json`), with an optional custom **From display name** (up to 100 characters, defaulting to the gate's site name) and **Reply-To address** (for example, your property manager or HOA board inbox).
 - **Custom SMTP (BYO SMTP)**: sends this gate's emails through your organization's own SMTP server (Google Workspace, Microsoft 365, Fastmail, Postmark, or your domain mail host):
   - **Host & Port**: must be a public hostname or IP on port **25**, **465**, **587**, or **2525** (private/loopback/internal addresses and DNS rebinding are blocked automatically).
@@ -388,128 +315,126 @@ Under **Email & Gate Alerts**, gate admins can control how outgoing gate-scoped 
   - **Credentials & From address**: the SMTP password is encrypted at rest with `doorking.key` (AES-256-GCM) and is never shown again. Leaving the password blank when saving keeps the stored password **only** if the SMTP host, port, security mode, and username are all unchanged; changing any of those requires re-entering the password so stored credentials can never be redirected to another host.
   - **Send Test Email**: sends a test message to your own verified account email address and records when the configuration last passed.
   - **Reset to Default**: removes the gate's custom email settings and returns to the platform default sender.
+- **Gate Alerts rules & extra recipients:**
+  - **Repeated denied entry codes:** enable or disable automatic alerts when multiple keypad codes are denied within a short window, and customize the **Denied attempts threshold** (`2`–`20`, default `3`) and **Time window in minutes** (`1`–`120`, default `10`).
+  - **Extra email recipients:** add up to 10 non-user email addresses (such as a shared property-management inbox or security desk) and choose which alert categories each recipient receives.
+  - **Send test alert:** sends a sample gate alert to verify delivery.
 - Account-wide platform emails—confirming a user's email address, self-service **Forgot your password?** links, and account security alerts (password, passkey, biometric key, or SSO changes)—always use the server's global mail settings in `config.json`.
 
-### API keys
-For connecting other systems or scripts (for example home automation) to this gate without a username and password.
-- **Create API key:** give it a name (such as "Home Assistant"), a role (**Read only**: look and pull; **Admin**:
-  also make changes and send) and when it expires (never, 30 or 90 days, or 1 year). The key is shown **once**:
-  copy it straight away and keep it like a password.
-- A key belongs to the gate, not to you: it keeps working if you leave. It only works on this gate, and it can never
-  change the gate login, users or API keys, or delete the gate's data.
-- The list shows when each key was last used. **Revoke** stops a key at once.
-- Whoever sets up the other system needs the key and the address shown on the card. **API documentation** (the link
-  on the card, or `/api/docs`) lists everything a key can do, and lets you try calls with the key.
+### Integrations (API keys & Webhooks)
+- **API keys:** let external scripts, home automation (such as Home Assistant), or MCP bridges call `/api/gates/<phone>/…` using `Authorization: Bearer <key>` without a username or password.
+  - Choose a **Name**, a **Role** (**Read only** `readonly`, **Editor** `editor`, or **Admin** `admin`), an **Expiration** (never, 30 days, 90 days, or 1 year), and an **Access scope preset**:
+    - **Full role access**: grants all endpoints permitted by the key's role;
+    - **MCP Read-Only**: restricts the key to read-only inspection scopes (`gate:read`, `directory:read`, `transactions:read`, `insights:read`, `history:read`, `settings:read`, `relays:read`, `schedules:read`, `cameras:read`);
+    - **MCP Working-Copy Staging (no Send/Relays)**: allows reading, pulling, and staging working-copy edits (`directory:write`, `settings:write`, `gate:pull`) while blocking live relay toggles and `Send to gate`.
+  - The secret key is shown **once** upon creation. No API key can ever change the gate login, users, SSO, API keys, or delete the gate's data. Click **API documentation ↗** (`/api/docs`) to explore and test endpoints interactively.
+- **Outbound webhooks:** send HMAC-SHA256 signed JSON `POST` payloads (`X-DoorKing-Signature` header) to Slack, Home Assistant, or your own HTTPS endpoint whenever selected gate events occur:
+  - Subscribe to any combination of **`send.completed`**, **`send.failed`**, **`relay.changed`**, and **`pull.completed`**.
+  - Copy the one-time **signing secret** when creating the webhook.
+  - Use **Test** to send a test payload and verify the HTTP response, **Pause** / **Enable** to toggle delivery, and inspect the recent delivery log at the bottom of the card.
 
-### Gate configuration
-These settings tell DKS Cloud what kind of gate it is talking to, so they **must match how the gate is set up**:
-site name, system memory, area codes, model, anti-passback and interface 1816/1820. If one is wrong, pulls fail with a
-message such as "Anti-Passback Mismatch"; fix the setting it names. Your installer can tell you the right values.
-If the gate's last pull records a different system memory, or anti-pass back memory chips while Anti-passback is N
-(or the other way round), a red note under the settings says so.
-- **Tracker**: tick only if Tracker expansion boards are fitted (adds relays 3–18 on the Relays page).
-- **Show on the page**: untick Floors or Elevators if your building has none, to hide those columns and pages.
-- **Num of digits in dir code**: how many digits directory codes have (1–4). **Making it smaller deletes all
-  residents**, so the app asks first.
+### Gate configuration & Working copy files
+- **Gate configuration:** site name, system memory, area codes, model number, anti-passback, interface 1816/1820, **Tracker** expansion board toggle, **Show on the page** toggles for **Floors** and **Elevators**, and **Num of digits in dir code** (`1`–`4`). These settings must match the physical controller; if the gate's last pull reported a different memory size or chip type, a warning highlights the mismatch.
+- **Working copy files:** provides direct download links for the raw controller binary files (**`names.bin`**, **`names.map`**, **`phone.bin`**, and **`cards.bin`**) reflecting all edits currently saved in the working copy.
+- **Device association:** configures named card ranges on desktop.
 
-### Gate settings
-Talk time (how long a call to a resident can last, up to 4 minutes 14 seconds) and the digit the gate dials first to
-get an outside line, if your phone line needs one. The master code is shown but can't be changed here.
-
-These are read from the gate and shown for information; they can't be changed here:
-- **Dial type**: Tone (almost every line) or Rotary.
-- **Multiple systems**: Yes when more than one entry system shares the resident list.
-- **System memory**: how many residents the gate's memory holds. It must match System memory under Gate configuration.
-- **Memory chips**: Standard, MemPLUS or Anti-pass back, as the gate reports them.
-- **Last download stamp 1 and 2**: when another program (for example DoorKing's own software) last sent data to the
-  gate. Sending from this app keeps them as they are.
-
-### Device association
-Names for ranges of card numbers, for example "Residents 00001–00500". The name appears in the Transactions list for
-card visits.
-
-### Gate cameras
-See [Cameras](#12-cameras).
-
-### Delete stored gate data
-Deletes **everything this app has stored about the gate**, for everyone on this computer: the gate itself and
-everyone's access to it (with its DKS login and master code), settings, notes, transaction history, History, schedules, camera settings and pictures, and any
-changes not yet sent. It asks first and **can't be undone**. Nothing on the gate itself changes. Use it only when
-the gate is no longer managed here.
+### Danger zone (Delete all gate data)
+Permanently deletes everything stored on this server for the gate—all user access, saved DKS login and master code, working copy, transaction history, History, pull archive, schedules, and camera snapshots/clips. Nothing on the physical DoorKing controller is changed.
 
 ## 12. Cameras
 
-If a **Dahua or Amcrest video recorder** watches the gate, the app can save a picture (or a 2-minute video) of each
-visit and show the cameras live.
+If a **Dahua or Amcrest video recorder (NVR/DVR)** watches the gate, the server can capture snapshots (or 2-minute video clips) for each gate visit and stream the cameras live.
+- **Setting up** (**System Settings → Cameras**): enter the recorder's P2P serial number (or IP/port), username, password, and active camera channels, then click **Save camera settings** and **Test (live picture)**.
+- **Viewing snapshots & clips:** snapshots are fetched automatically after **Pull transactions**, on demand via **Get camera snapshots** on the **Activity** page, or by a schedule. Click any thumbnail in the **Camera** column on **Activity** (or **Insights → Unknown Cards**) to view all camera angles or play the recorded video clip.
+- **Live view:** click the **camera icon** in the top bar to watch the gate cameras live.
+- **Clock offset & retention:** adjust **Clock offset** if recorder timestamps drift from the gate controller's clock, and set **Keep pictures** to **15**, **30**, **60**, or **90 days**, or **Forever**.
 
-**Setting up** (System Settings → **Gate cameras**): enter the recorder's serial number, user name and password (the
-same ones as in the DMSS or SmartPSS app), and the camera channels to use. Click **Save camera settings**, then **Test
-(live picture)** to check each camera shows a picture.
+## 13. Resident Portal
 
-**Using it:**
-- Pictures are fetched after each **Pull transactions**, when you click **Get camera snapshots** on the Transactions
-  page, or by a schedule. **Stop snapshots** stops; the rest is fetched next time.
-- The **Camera** column shows a picture of each visit; click it to see all pictures or the video. The ↻ button on a
-  picture fetches it again.
-- Gate events never get pictures: data transfers (**RS232**, **Modem**), the hold-open schedule (**Hold Begin** /
-  **Hold End**), anti-pass back upkeep and the gate's hold/release commands. Their Camera column shows a dash. A
-  momentary open by phone tone (**System**, **Admit**) still gets pictures, since someone was let in.
-- The **camera button** at the top right of the page shows the cameras live.
-- If the pictures are from the wrong moment, the recorder's clock differs from the gate's: change **Clock offset**.
-- **Keep pictures** sets how long pictures and videos stay: 15, 30, 60 or 90 days, or **Forever**. Older ones are
-  deleted automatically, and the visit then shows **Removed**. Videos are large (about 65 MB each), so with videos
-  a limit is a good idea.
-- **Removed** also shows when the saved files are missing from the server. Next to it, **Get video** (or **Get
-  pictures**) fetches them again, as long as the recorder still has that footage (recorders overwrite their oldest
-  recordings when the disk is full); otherwise it says "No recording at this time".
+When a gate admin enables the **Resident Self-Service Portal** under **System Settings → Security & Resident Portal** and enables portal access on a resident's directory entry, that resident can sign in with their email address (using a password or passkey) to a dedicated mobile-first portal scoped strictly to their own unit(s). Staff who also live in the community can switch to it anytime via **Resident View**.
 
-## 13. Words used in this guide
+If a resident is linked to more than one unit (for example, a main residence and a guest suite), unit selector chips at the top of the screen let them switch between units. The bottom navigation bar has four tabs:
+
+### 1. Gate tab
+- **One-tap "Buzz Me In" (`Open <Relay>`):** when remote gate opening is enabled by management, large green **Open** buttons appear at the top of the screen for each allowed relay (respecting the user's **Visible gate relays** preferences). Tapping a button asks for confirmation (and passkey confirmation if required by the gate admin), momentarily opens the gate, logs a **Portal Open** event for the resident's unit, and shows live feedback if the gate connection is **Busy** (with progress percentage) or in post-buzz **Cooldown** (`Wait <N>s`).
+- **My Gate Access & Entry Code:**
+  - Displays the resident's **Unit #** and keypad **Entry code**. For privacy, the entry code is masked as **`#••••`** by default; tapping the eye icon reveals it and **automatically re-masks it after 30 seconds**. A copy button copies the code to the clipboard.
+  - **Get a new gate code (reroll):** when allowed by the gate admin, residents can replace their 4-digit entry code with a new random safe code up to the daily limit (for example, `2/2 left today`). Depending on the gate's portal settings, the new code either syncs to the gate immediately or is saved to the working copy for the next scheduled/manual send.
+  - **Instructions PDF & Copy text:** downloads the personalized **`ResidentInstructions-<unit>.pdf`** handout or copies a ready-to-share welcome summary for household members.
+- **Call-box phone & Directory Visibility toggle:** shows the unit's current call-box phone number and a **Hide from directory** switch so the resident can choose whether their name is **Listed** on the entry panel directory or **Unlisted** (requiring visitors to dial their directory code directly).
+- **Assigned remotes & cards:** lists the card and transmitter numbers assigned to the unit.
+
+### 2. Activity tab
+- Shows recent gate events for the resident's own unit only (keypad entries, card/remote admits and denies, intercom calls, and **Portal Open** events).
+- When enabled by management, residents can tap **Photo** or **Video** on an event to view the gate camera snapshots or clip for their unit's visit.
+- **Report suspicious:** residents can tap **Report suspicious** on any unfamiliar event and add an optional note. This marks the event as **Reported** and immediately alerts community admins and editors.
+
+### 3. Requests tab
+- **Request a Change:** lets residents submit a structured request to management for a **Phone update** (with validation for the new 7- or 10-digit call-box number), **Directory listing** change, **Lost remote / card**, or **Other** note.
+- **Your Past Requests:** tracks the status (**pending**, **approved**, or **rejected**) and any management review notes for previously submitted requests.
+
+### 4. Account tab
+- Lets the resident toggle **Dark mode**, choose **Visible gate relays**, update their **Email** or **Call-box phone number** (updating a 10-digit US/Canada phone number here automatically updates their unit's call-box number in the working copy), manage **Push notifications**, **Passkeys**, **Fingerprint step-up keys**, **Connected AI Clients**, and **Password**, or **Sign out**.
+
+## 14. Native apps and AI assistants
+
+Alongside the web app and installable PWA, DoorKing Gate Manager supports native clients and AI assistants:
+
+- **Android & Wear OS app:**
+  - Native Material 3 Android client supporting both staff administration and the Resident Portal.
+  - **Home-screen widgets & Quick Settings:** add resizable **4×2 Gate Control** widgets or compact **1×1 single-relay** widgets to your Android home screen, plus Android **Quick Settings tiles** in the notification shade for one-tap gate opening.
+  - **Android Auto & Android 16+ AppFunctions:** open visible gate relays directly from your car's **Android Auto** dashboard display or through Android 16+ system assistant **AppFunctions**.
+  - **Biometric security & Push Passkey Approval:** optional **Biometric App Lock** on launch, hardware-backed **Fingerprint step-up keys** for instant admin confirmations, and **Push Passkey Approval** (tap the matching 2-digit number in an Android push notification to approve adding a passkey on another computer or browser).
+  - **Wear OS companion:** buzz open visible relays right from your wrist via the Wear OS app and tile.
+- **Windows 11 desktop app:**
+  - Native WinUI 3 desktop client with a **System Tray** icon and quick-buzz context menu for opening relays without opening a browser window.
+  - Supports **Windows Hello** biometric app lock, native Windows 11 **WebAuthn passkey** sign-in and step-up verification, and `doorking://` universal deep links from invitation and welcome emails.
+- **MCP / AI Assistants (Gemini, Claude, ChatGPT, and MCP clients):**
+  - The built-in Model Context Protocol (MCP) server lets you connect AI assistants using **OAuth 2.1 with PKCE**.
+  - During the browser consent step, you choose the exact permission level (**Read-only** inspection vs. **Working-copy staging & relays**) and tick the specific **gate relays** the AI assistant is allowed to buzz open.
+  - You can audit or **Revoke** any connected AI assistant at any time under **User Settings → Connected AI Clients**.
+
+## 15. Words used in this guide
 
 | Word | Meaning |
 |---|---|
-| **Pull** | fetch information from the gate |
-| **Send** | put your changes on the gate |
-| **Working copy** | your changes, kept on this computer until you send them |
-| **Gate admin** | someone with the Admin role on a gate: can change it and manage its users |
-| **DKS login** | the DKS Cloud user and password that manage a gate, saved once per gate by its admin |
-| **API key** | a secret that lets another system use one gate, with its own role, without signing in |
-| **Directory code** | the number a visitor enters on the gate's keypad to call a resident |
-| **Entry code** | a private code a resident types to open the gate themselves |
-| **Card / remote** | a card or transmitter that opens the gate; each has a number |
-| **Relay** | a switch in the gate's control box that opens a gate, door or barrier |
-| **Strike time** | how many seconds a relay stays open |
-| **Tone to open** | the keypad digit a resident presses during a call to let the visitor in |
-| **Security level** | when a resident's code or card works (Enabled = always, Disabled = never, 2–30 = at set times) |
-| **Time zone** | a time window (start, end, days) inside a security level |
-| **Hold open** | keeping the gate open for a period instead of opening it once |
-| **Vendor** | a delivery company or contractor with an entry code but no phone listing |
+| **Pull** | Fetch the latest residents, settings, or activity from the physical gate via DKS Cloud. |
+| **Send** | Write the server's working copy to the physical gate (**Send to gate**). |
+| **Working copy** | Staged changes kept on the server until an Admin clicks **Send to gate**. |
+| **Admin / Editor / Read only / Resident** | The four per-gate user roles (see [Gate users and roles](#gate-users-and-roles)). |
+| **Step-up** | Extra confirmation (passkey, Android fingerprint key, Windows Hello, or MFA SSO) required before sensitive admin actions. |
+| **DKS login** | The DKS Cloud username and password that manage a gate, saved once per gate by its admin. |
+| **API key** | A gate-scoped bearer token (`Authorization: Bearer …`) that lets another system call this gate's API with its own role and scopes. |
+| **Directory code** | The 1–4 digit number a visitor enters on the gate's call box to ring a resident. |
+| **Entry code** | A private 4-digit keypad code a resident or vendor types to open the gate. |
+| **Card / remote** | A card or wireless transmitter (`00001`–`65407`) that opens the gate. |
+| **Relay** | A switch in the gate controller that opens a gate, door, or barrier. |
+| **Strike time** | How many seconds a relay stays open during a normal momentary admit. |
+| **Tone to open** | The phone keypad digit a resident presses during an intercom call to let a visitor in. |
+| **Security level** | Determines when a code or card works (`1` = Enabled/always, `0` = Disabled/never, `2`–`30` = during set time zones). |
+| **Time zone** | A time window (start, end, days of week) inside a security level. |
+| **Hold open** | Keeping a relay open continuously (either on a recurring weekly schedule or via a live **Timed Hold-Open**). |
+| **Vendor** | A delivery company, contractor, or service provider with an entry code or card but no call-box phone listing. |
 
-## 14. When something goes wrong
+## 16. When something goes wrong
 
 | Message or problem | What to do |
 |---|---|
-| "Wrong username or password" | Check them. If you've forgotten your password, use **Forgot your password?** (needs a confirmed email), or ask the person who runs the server for a temporary one. |
-| "This … link is invalid, used or expired" | Links work once and expire (confirmation 24 hours, reset 1 hour, invitation 72 hours). Ask for a new one. |
-| No email arrives | Check spam. Make sure your email is confirmed (User Settings). If nothing ever arrives, tell the person who runs the server. |
-| "Choose a new password first" | Your password was set by someone else; choose your own on the page shown. |
-| "The passkey request was cancelled or timed out" | Try again and complete the fingerprint, face or PIN prompt. |
-| "Passkey sign-in failed: this passkey is not registered here" | It was removed, or added on a different address. Sign in with your password. |
-| "This needs a passkey" | Add a passkey in **User Settings → Passkeys**, then try the change again. |
-| "Passkeys work only at …" | Open the app at the address shown (passkeys need the site's proper name). |
-| "There is no account for … here" after signing in with Microsoft/Google | Your work account isn't linked yet. Ask a gate admin to invite you, then use **Accept with …** in the invitation email. |
-| "… can't sign in here: only accounts from … can" | Use your work account from the domain shown (not a personal one). |
-| "Your … sign-in is more than … hours old" | Sign out of Google (or Microsoft), then click the sign-in button again. |
-| "This sign-in has expired or was already used" / "was started in another browser" | Click the sign-in button again and finish within 10 minutes in the same browser. |
-| "… password sign-in is turned off for it" | Use the work account button (for example **Sign in with Microsoft**) instead of your password. |
-| "Only a gate admin can do this" | Your access to this gate is read only. Ask a gate admin. |
-| "This gate is already managed here" | Ask one of the gate's admins to add you to it. |
-| "DKS Cloud refused that DKS user and password" | The gate's DKS login is wrong. Check it (gate admins: **System Settings → Gate login**). |
-| "This gate has no DKS login yet" | A gate admin needs to set it under **System Settings → Gate login**. |
-| "Too many failed sign-ins" | Wait 15 minutes, then try again. |
-| A pull fails with "… Mismatch" | A Gate configuration setting doesn't match the gate. Fix the one named. |
-| "A gate connection is already running" | Someone (or a schedule) is talking to this gate, or to another gate with the same DKS login (DKS Cloud allows one at a time per login). Wait and try again. |
-| Send to gate won't work | Read the red message: usually duplicates on the Residents page, or conflicts to decide (**Keep mine** or **Take the gate's**). |
-| Save is greyed out on the Relays page | Two tones use the same digit; change one of the red boxes. |
-| "This change can't be stored as gate values" | The app couldn't record that change safely, so nothing was saved. Tell the person who supports the app what you changed. |
-| "Editing is locked for this gate" | The app found something in the gate's data it can't rebuild exactly, so it won't let changes through. Tell the person who supports the app. |
-| Anything else | Ask the person who supports the app. They can look at the server's log. |
+| "Wrong username or password" | Check your credentials. If you forgot your password, click **Forgot your password?** (requires a confirmed email) or ask a gate admin to trigger a password reset. |
+| "This … link is invalid, used or expired" | Links work once and expire (email confirmation: 24 hours; password reset: 1 hour; invitation: 72 hours). Request or ask for a new link. |
+| No email arrives | Check your spam folder and verify your email is confirmed in **User Settings**. Gate admins can also inspect **History → Email delivery log** for SMTP errors. |
+| "Choose a new password first" | Your password is a temporary one set by an admin; choose your own password (12+ characters) on the prompt shown. |
+| "The passkey request was cancelled or timed out" | Try again and complete the fingerprint, face, Windows Hello, or PIN prompt. |
+| "Passkey sign-in failed: this passkey is not registered here" | The passkey was removed, or it was registered on a different domain name. Sign in with your password or SSO, or register a passkey for this domain. |
+| "This needs a passkey" / Step-up required | Register a passkey in **User Settings → Passkeys** (or use a registered Android fingerprint key or MFA SSO), then retry the action. |
+| "There is no account for … here" after signing in with Microsoft/Google | Your work account isn't linked yet. Ask a gate admin to invite you or link the provider under **User Settings → Single sign-on**. |
+| "… password sign-in is turned off for it" | Your gate admin requires SSO for your account. Use the **Sign in with …** work account button or a passkey. |
+| "Only a gate admin can do this" | Your role on this gate is **Read only** or **Editor**. Ask a gate **Admin** to perform the action or **Send to gate**. |
+| "This gate is already managed here" | Ask one of the gate's existing admins to share the gate with your account under **System Settings → Create or share a gate account**. |
+| "DKS Cloud refused that DKS user and password" | The gate's saved DKS Cloud login was rejected. A gate admin should update it under **System Settings → Gate login**. |
+| "Too many failed sign-ins" | Wait 15 minutes before trying again. |
+| A pull fails with "… Mismatch" | A **System Settings → Gate configuration** value (such as System memory or Anti-Passback) doesn't match the physical controller. Update the setting named in the error. |
+| "A gate connection is already running" | Another user, Resident Portal buzz, or schedule is currently communicating with this gate (or another gate sharing the same DKS login). Wait a moment and try again. |
+| **Send to gate** is blocked | Check the red banner on **Residents** or **Vendors** for duplicate directory codes, entry codes, or card numbers, or resolve any pull conflicts (**Keep mine** vs. **Take the gate's**). |
+| **Save to working copy** is disabled on the Relays page | Two relays have the same **Tone to open** digit; change one of the highlighted red boxes. |
+| Custom domain verification fails | Confirm both the CNAME (or A/AAAA) record and the `_doorking-verify` TXT record match the values shown under **System Settings → Custom Domain**, wait for DNS propagation, and click **Verify DNS** again. |

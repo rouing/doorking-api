@@ -134,7 +134,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | `logo_mode` | TEXT, default `'with_name'` | `'with_name'` (logo beside `siteName`) or `'replace_name'` (logo replaces header text); `CHECK (logo_mode IN ('with_name', 'replace_name'))` |
 | `updated_at` | TIMESTAMPTZ | when the logo or branding settings were last updated |
 
-`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos` (and `prefs.gateConfig.siteName`) to return `logoUrl` (`/api/branding/<token>`), `logoMode`, and `logoSlug` alongside each gate (`brand_name`/`siteName`, `brand_slug`, `brand_logo`, `brand_logo_mime`, `brand_logo_updated_at`). Outgoing gate-scoped HTML emails embed the gate's PNG/JPEG logo inline (`cid:gate-logo`).
+`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos` (and `prefs.gateConfig.siteName`) to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoMode, logoSlug }` (`logoUrl` is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's PNG/JPEG logo inline (`cid:gate-logo`).
 
 ### `gate_domains`: per-gate custom domain bindings (`src/domains.ts`)
 
@@ -306,8 +306,10 @@ Revoking deletes the row.
 Index `history_phone` on (`phone`, `seq`). Rows are only added, never changed or deleted.
 The event JSON: `{ id, time, user, action, summary, result?, error?, what?, scheduled?, details?, values?, files?, prefs?,
 revertOf? }`.
-- `action`: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access` (gate users), `login` (gate login) or
-  `apikey` (API key created or revoked).
+- `action`: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access` (gate users), `login` (gate login),
+  `apikey` (API key created or revoked), `webhook`, `logo.upload`, `logo.settings`, `logo.delete`, `domain.set`,
+  `domain.verify`, `domain.delete`, `sso.create`, `sso.update`, `sso.delete`, `sso.test`, `sso.apply_all`,
+  `email.update`, or `email.delete`.
 - `user`: the local username, or `api:<key name>` for API key requests (DKS user names on events before 2026-11-13).
 - `details`: `[{ key, label, change: added|removed|changed|sent, fields: [{ field, from, to }] }]` for the History page.
 - `values`: the working-copy change that Revert undoes, as values (`diffStates` in `src/gate-state.ts`): `{ residents?:
@@ -399,7 +401,7 @@ pulled `rcv_out.bin` itself isn't kept.
 | Column | Type | Meaning |
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
-| `copy` | TEXT | `base`: the latest residents pull, i.e. what the gate holds |
+| `copy` | TEXT | `'pulled'`, `'base'`, or `'working'` (`CHECK (copy IN ('pulled', 'base', 'working'))`; `'base'` is the latest residents pull, i.e. what the gate holds) |
 | `name` | TEXT | `names.bin`, `phone.bin`, `cards.bin` (`rcv_out.bin` isn't kept; see `tx_history`) |
 | `data` | BYTEA | the file, **encrypted** (12-byte IV, 16-byte tag, ciphertext) |
 | `saved_at` | TIMESTAMPTZ | when it was pulled |
@@ -424,7 +426,7 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 
 | Table | Columns |
 |---|---|
-| `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`). Primary key (`phone`, `seq`) |
+| `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`). Primary key (`phone`, `seq`); index `gate_residents_phone_code` on (`phone`, `directory_code`) |
 | `gate_cards` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
 | `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps) are stored and written back too; users can't change them. The master code is left out (it is in `managed_gates`). Primary key (`phone`, `key`) |
 | `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` file lengths) |
@@ -538,7 +540,7 @@ Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOW
 (partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
-`snapshots(phone)` (`WHERE status <> 'removed'`), and `gate_cards(phone, directory_code, slot)`.
+`snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code` on `gate_residents(phone, directory_code)`, and `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables and 44 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside

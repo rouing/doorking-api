@@ -3,10 +3,9 @@
 Every action in the web page goes through this API. Scripts and other systems use it with a gate's **API key**
 (below); the routes are defined in `web/routes/` (one file per area) and joined in order by `createRoutes` in `web/modules.ts`.
 
-**OpenAPI:** the routes an API key can use are described in [`openapi.json`](openapi.json) (OpenAPI 3.1), served at
-`GET /api/openapi.json` and browsable at **`/api/docs`** (Swagger UI: **Authorize** with a key, then **Try it out**).
-Both are public; they contain no data. A test keeps the file in step with `ROUTES` (every API-key route, method and
-role); update `docs/openapi.json` with any change to those routes.
+**OpenAPI:** all 133 `/api/*` endpoints (public, user, API-key, and `webOnly`) are described in [`openapi.json`](openapi.json) (OpenAPI 3.1), served at
+`GET /api/openapi.json` and browsable at **`/api/docs`** (Swagger UI: **Authorize** with a key or session, then **Try it out**).
+Both are public; they contain no data. A test keeps `docs/openapi.json` in step with `ROUTES` (every `/api/*` route, method, scope, and `webOnly` flag); update `docs/openapi.json` with any route change.
 
 ## Conventions
 
@@ -16,12 +15,12 @@ role); update `docs/openapi.json` with any change to those routes.
   (403 `Forbidden host` otherwise). Non-GET requests whose `Origin` header isn't `http://localhost:<port>`,
   `http://127.0.0.1:<port>`, or `https://<allowed public or verified gate host>` get 403 `Forbidden origin`. WebAuthn RP ID / origin checks and OIDC callback URLs (`/api/sso/<id>/callback`) dynamically honor the active allowed public or verified gate request host. When a request arrives on a verified per-gate custom domain (for example `community.example.org`), sign-in branding, initial session gate selection, and SSO discovery/start are automatically scoped to that gate.
 - **Bodies:** `POST` and `PUT` need `Content-Type: application/json` (415 otherwise). The body must be a JSON
-  object of at most 10,000 bytes (400 `Bad JSON` / `The body must be a JSON object`, 413 `Request body too large`).
+  object of at most 10,000 bytes by default, or up to the route-specific limit on `PUT /api/gates/{phone}/logo` (750 KB) and `POST /api/gates/{phone}/residents/import` (256 KB) (400 `Bad JSON` / `The body must be a JSON object`, 413 `Request body too large`).
 - **API keys (scripts):** send `Authorization: Bearer <key>`. A key is created by a gate admin under System
   Settings → API keys (or `POST /api-keys` below), shown once, and belongs to **one gate**, not to a person. It
-  works only on that gate's routes (`/api/gates/{phone}/…`), with its own role (`readonly` or `admin`), until it
-  expires or is revoked. Routes marked **web only** below (gate login, gate users, API keys, deleting the gate's
-  data, leaving the gate) and every route outside the gate refuse keys (403). A wrong, expired or revoked key gets
+  works only on that gate's non-`webOnly` routes (`/api/gates/{phone}/…`) and `GET /api/key-info`, with its own role (`admin`, `editor`, or `readonly`) and optional granular `scopes?: ApiKeyScope[]` (`gate:read`, `directory:read`, `directory:write`, `transactions:read`, `insights:read`, `history:read`, `settings:read`, `settings:write`, `gate:pull`, `gate:send`, `relays:read`, `relays:trigger`, `schedules:read`, `schedules:write`, `cameras:read`, `cameras:write`), until it
+  expires or is revoked. Routes marked **web only** below (gate login, gate users, API keys, webhooks, branding/domain/email/SSO mutations, admin review queues, deleting the gate's
+  data, leaving the gate) and every route outside the gate (except `GET /api/key-info`) refuse keys (403). A wrong, expired or revoked key gets
   401. When a request carries an `Authorization` header, no cookie session is used. History records key actions as
   `api:<key name>`.
 - **Web page sign-in:** `POST /api/session` (local account) sets the `sid` cookie (HttpOnly, SameSite=Strict; plus
@@ -40,7 +39,7 @@ role); update `docs/openapi.json` with any change to those routes.
 | 404 | not found (gate, directory code, schedule, file, …) |
 | 405 | wrong method (with an `Allow` header) |
 | 409 | conflict (a gate connection or snapshot run is running, duplicate entry code, revert refused, …) |
-| 413 | request body over 10,000 bytes |
+| 413 | request body over 10,000 bytes (or route-specific limit: 750 KB on `PUT /logo`, 256 KB on `POST /residents/import`) |
 | 415 | `POST`/`PUT` without a JSON content type |
 | 429 | too many failed sign-ins within 15 minutes: 5 for a user name from one client address, 20 from one address, or 50 for a user name from any address; 30 passkey or single sign-on sign-in starts from one address |
 | 500 | unexpected server error (a fixed message; the details are only in the server log) |
@@ -55,8 +54,8 @@ Each route has one of these access levels (the `scope` in `ROUTES`):
 | public | anyone |
 | user | any signed-in user |
 | gate | signed in with any role on the gate in `{phone}` (**admin**, **editor** or **read only**); 404 otherwise |
-| gate-editor | signed in with the **admin** or **editor** role on that gate, or an admin API key; 403 otherwise |
-| gate-admin | signed in with the **admin** role on that gate, or an admin API key of that gate; 403 "Only a gate admin can do this" otherwise |
+| gate-editor | signed in with the **admin** or **editor** role on that gate, or an **admin** or **editor** API key of that gate; 403 otherwise |
+| gate-admin | signed in with the **admin** role on that gate, or an **admin** API key of that gate; 403 "Only a gate admin can do this" otherwise |
 | gate-resident | signed in with Resident Portal access (or **admin** role) on that gate; 403 otherwise |
 
 **web only**: refused for API keys whatever their role: everything under "Session and gate list", "Gate login, users
@@ -69,13 +68,21 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 
 | Method | Path | Level | Body | Result |
 |---|---|---|---|---|
+| GET | `/api/health` | public | | database connectivity and service liveness check: `{ ok: true, service: "doorking-api", version }` |
+| GET | `/api/version` | public | | service version and validation limits: `{ service: "doorking-api", version, apiVersion: "v1", passwordMinLength, noteMaxLength, maxCardsPerEntry, apiKeyScopes }` |
+| GET | `/api/key-info` | public | (`Authorization: Bearer <key>`) | introspects a gate API key so clients and remote MCP discover its gate, role, and scopes: `{ id, name, phone, role, scopes }` (401 when missing, invalid, or expired) |
+| GET | `/.well-known/assetlinks.json` | public | | Android Digital Asset Links statement list (`config.android.packageName` and `sha256CertFingerprints`) for App Links and Credential Manager passkeys |
+| GET | `/download`, `/api/download` | public | | downloads the signed Android APK (`doorking-gate.apk`, `application/vnd.android.package-archive`, configured via `android.apkPath`; 404 when not configured) |
 | GET | `/help` | public | | the user guide (`MANUAL.md`) as an HTML page (not under `/api`) |
+| GET | `/privacy` | public | | the privacy policy (`PRIVACY.md`) as an HTML page (not under `/api`) |
+| GET | `/api/openapi.json` | public | | OpenAPI 3.1 specification (`docs/openapi.json`) |
+| GET | `/api/docs`, `/api/docs/{file}` | public | | interactive Swagger UI page and its local assets (`swagger-ui.css`, `swagger-ui-bundle.js`, `init.js`, `openapi.json`, favicons) |
 | GET | `/internal/caddy/ask` | public (internal only) | `?domain=<host>` | O(1) in-memory Caddy On-Demand TLS `ask` check (restricted to `127.0.0.1`, `::1`, or `server.internalHosts` with no `X-Forwarded-For` header; never publicly routed): returns `200` (empty `text/plain`) when `domain` is an allowed public host or a verified gate custom domain, else `403` |
 | GET | `/internal/allowed-hosts` | public (internal only) | | internal snapshot for `doorking-mcp` (restricted to loopback or `server.internalHosts` with no `X-Forwarded-For`): returns `200 { hosts: string[], gateDomains: [{ phone, domain, slug }] }` |
 | GET | `/api/session` | public | `?gate=<slug>&domain=<host>` | `{ loggedIn: false, setup?, emailEnabled, sso, apps, branding }` (`setup`: no account exists yet; `sso`: visible login single sign-on providers `[{ id, name, googleClientId? }]`; `apps`: `{ androidPlayUrl, androidDownloadUrl, windowsStoreUrl, windowsDownloadUrl }`; `branding`: `{ siteName, logoUrl, logoMode, slug } \| null` resolved from the request `Host` when bound to a verified gate custom domain, internal `?domain=<host>`, `?gate=<slug>`, or single-gate auto-branding), or `{ loggedIn: true, user, email, pendingEmail, phone, dark, notifyAccess, notifyAlerts, alertPrefs, mustChangePassword, emailEnabled, sso, apps, branding: null, hasPassword, passwordAllowed, hasPasskey, stepUpMinutes, strongUntil, isResidentOnly, hasPortalUnit, mcpGrant?, gate, defaults, holidayList }` (`strongUntil`: until when this session's passkey/biometric/MFA-SSO confirmation covers the sensitive actions, ISO, or null) (`hasPassword`: false for an account that signs in with single sign-on only; `passwordAllowed`: false when blocked by a per-gate SSO provider); `gate`: `{ phoneNumber, siteName, addedAt, role, logoUrl?, logoMode?, logoSlug? }` |
 | POST | `/api/auth/lookup` | public | `{ identifier }` (username or email) | pre-authentication NinjaRMM-style lookup (rate-limited to 30/IP and 15/identifier per 15m): always returns 200 `{ branding, providers, ssoRequired }`, resolving gate custom branding (`branding: { siteName, logoUrl, logoMode, slug } \| null`, using the host-bound gate on a verified custom domain or single-gate user lookup) and staff-only SSO discovery (`providers: [{ id, name, googleClientId? }]`, `ssoRequired: boolean`; resident-only accounts always receive `providers: [], ssoRequired: false`) |
 | POST | `/api/sso/discover` | public | `{ identifier }` (username or email) | dedicated pre-authentication staff-only SSO discovery (rate-limited to 30/IP and 15/identifier per 15m): always returns 200 `{ providers, ssoRequired }` (scoped to the host-bound gate when called on a verified custom domain; resident-only accounts always receive `{ providers: [], ssoRequired: false }`) |
-| GET | `/api/branding/{token}` | public | | serves a gate's validated custom logo image (`image/png`, `image/jpeg`, or `image/webp`) by opaque 32-hex token (also referenced as `GET /api/branding/:slug` / `GET /api/branding/:slug/logo` via `logoUrl` from `GET /api/session?gate=<slug>` and `POST /api/auth/lookup`) with `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cache-Control: public, max-age=31536000, immutable` |
+| GET | `/api/branding/{token}` | public | | serves a gate's validated custom logo image (`image/png`, `image/jpeg`, or `image/webp`) by opaque 32-hex token (via `logoUrl` from `GET /api/session?gate=<slug>` and `POST /api/auth/lookup`) with `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cache-Control: public, max-age=31536000, immutable` |
 | POST | `/api/session` | public | `{ user, password }` | local account; 200 `{ ok: true }` and the `sid` cookie; 401 wrong username or password, also when password sign-in is off for the account (it must use its single sign-on provider; the same answer, so an old password can't be confirmed); 429 too many failures |
 | DELETE | `/api/session` | public | | sign out: `{ ok: true }` |
 | POST | `/api/session/mint-bearer` | user | `{ clientName?, scopes?, relays?, allowActivity?, origin? }` | mints an independent long-lived native bearer token (`dks_<64-hex>`) with validated `mcpGrant` (`{ clientName, scopes, relays, allowActivity, origin? }`, where `scopes` is a subset of `["doorking:read", "doorking:portal", "doorking:stage", "doorking:physical"]`—`doorking:stage` and `doorking:physical` refused for resident-only accounts—and optional `origin` must be an allowed server or verified custom-domain origin; 400 otherwise) intersected against the user's authorized gates and relays; refused with 403 if called by an existing `mcpGrant` session: `{ token, user, mcpGrant }` |
@@ -102,6 +109,15 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 | GET | `/api/me/biometric-keys` | user | | lists registered Android Keystore ECDSA P-256 public keys: `{ keys: [{ id, label, createdAt, lastUsedAt }] }` |
 | POST | `/api/me/biometric-keys` | user | `{ keyId?, publicKeySpki, label?, password? }` | registers a device-bound ECDSA P-256 SPKI public key (requires step-up or password confirmation) and sends a security alert email: 201 `{ key, keys }` |
 | DELETE | `/api/me/biometric-keys/{id}` | user | | removes a registered hardware biometric key (requires strong passkey or biometric step-up within `security.stepUpMinutes`, 403 `{ stepUp }` otherwise) and sends a security alert email: `{ keys }` |
+| GET | `/api/me/push` | user | | lists the user's browser/PWA Web Push subscriptions and VAPID public key: `{ publicKey, subscriptions: [{ id, endpoint, label, createdAt, lastUsedAt }] }` |
+| POST | `/api/me/push` | user | `{ endpoint, keys: { p256dh, auth }, label? }` | registers or updates a Web Push subscription: `{ subscriptions }` |
+| DELETE | `/api/me/push/{id}` | user | | removes a Web Push subscription: `{ subscriptions }` |
+| POST | `/api/me/push/test` | user | `{}` | sends a test Web Push notification to the user's subscriptions (rate-limited to 5 per 15m): `{ sent, failed }` |
+| GET | `/api/me/fcm` | user | | lists the user's registered Android Firebase Cloud Messaging (FCM) tokens: `{ enabled, tokens: [{ id, token, label, createdAt, lastUsedAt }] }` |
+| POST | `/api/me/fcm` | user | `{ token, label? }` | registers or updates an Android FCM token tied to the current session: `{ enabled, tokens }` |
+| POST | `/api/me/fcm/unregister` | user | `{ token?, id? }` | removes an Android FCM token by token value or ID: `{ enabled, tokens }` |
+| DELETE | `/api/me/fcm/{id}` | user | | removes an Android FCM token by ID: `{ enabled, tokens }` |
+| POST | `/api/me/fcm/test` | user | `{}` | sends a test FCM notification to the user's Android devices (rate-limited to 5 per 15m): `{ sent, failed }` |
 | GET | `/api/me/ai-clients` | user | | lists active delegated MCP / AI client sessions: `{ clients: [{ id, clientName, scopes, relays, allowActivity, origin?, createdAt, lastSeen, relaySummary }] }` |
 | DELETE | `/api/me/ai-clients/{id}` | user | | revokes a delegated MCP / AI client session by its 16-hex prefix ID: `{ clients }` |
 | POST | `/api/me/step-up/options` | user | | WebAuthn request options for `startAuthentication()`, limited to your passkeys for this site; 409 when you have none; 400 when the page isn't on the public name or `localhost` |
@@ -109,18 +125,21 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 | POST | `/api/me/step-up` | user | `{ response }`, `{ password }`, or `{ biometricKeyId, challenge, signature }` | confirms the session for `security.stepUpMinutes`: `{ strongUntil }`; supports WebAuthn assertion (`response`), hardware ECDSA P-256 `signature` over `challenge`, or account `password` (only when the account has no registered passkeys and password sign-in is enabled; 403 if a passkey exists) |
 | POST | `/api/passkey/options` | public | | WebAuthn request options for `startAuthentication()` (no username: any passkey for this site) |
 | POST | `/api/passkey/session` | public | `{ response }` (the browser's answer) | signs in like `POST /api/session`: 200 and the `sid` cookie; 401 unknown passkey (with `unknownCredential: true`), bad signature, used or expired challenge, or a counter that went back |
-| POST | `/api/sso/start` | public | `{ provider, invite? }` (`invite`: an invitation link's token, to accept it with the provider) | single sign-on: `{ url }` to open (the provider's sign-in page) and the `dk_sso` cookie tying the attempt to this browser (10 minutes); 404 unknown provider; 400 when the page isn't on the public name or `localhost` |
-| POST | `/api/me/sso/start` | user | `{ provider, password? }` (your current password; not asked when the account has none) | like `/api/sso/start`, to link the provider account to yours; 403 wrong password (5 tries per 15 minutes, then 429) |
-| GET | `/api/sso/{provider}/callback` | public | (the provider's redirect) | finishes the sign-in and redirects: to `/` with the `sid` cookie, to `/#sso=linked` after linking, or to `/#sso-error=<message>` (no account for that work account, a domain that isn't allowed, an expired or reused attempt, …) |
+| POST | `/api/sso/start` | public | `{ provider, invite?, native? }` (`invite`: an invitation link's token, to accept it with the provider; `native: true` for Android Custom Tabs / browser PKCE-style handoff) | single sign-on: `{ url, nativeVerifier? }` to open (the provider's sign-in page) and, for web flows, the `dk_sso` cookie tying the attempt to this browser (10 minutes); 404 unknown provider; 403 if the provider belongs to another gate than the verified custom domain; 400 when the page isn't on the public name or `localhost` |
+| POST | `/api/sso/native-exchange` | public | `{ code, verifier }` | exchanges a one-time native SSO callback `code` (`doorking://sso/callback?code=...`) and `verifier` for a signed-in session: `{ ok: true, sessionToken? }` |
+| POST | `/api/sso/google-nonce` | public | `{ provider }` | issues a single-use nonce for native Android Google Credential Manager ID-token sign-in (`nativeGoogle: true` on the provider; rate-limited to 30/IP per 15m): `{ nonce, clientId, hostedDomain? }` |
+| POST | `/api/sso/google-id-token` | public | `{ provider, idToken, nonce }` | verifies a Google Credential Manager `idToken` and single-use `nonce` against Google's OIDC JWKS, completes staff SSO sign-in/linking/invite acceptance, and creates a session: `{ ok: true, sessionToken? }` |
+| POST | `/api/me/sso/start` | user | `{ provider, password? }` (your current password; not asked when the account has none) | like `/api/sso/start` (requires step-up), to link the provider account to yours; 403 for resident-only accounts or wrong password (5 tries per 15 minutes, then 429) |
+| GET | `/api/sso/{provider}/callback` | public | (the provider's redirect) | finishes the sign-in and redirects: to `/` with the `sid` cookie (or `doorking://sso/callback?code=...` for native flows), to `/#sso=linked` after linking, or to `/#sso-error=<message>` (no account for that work account, a domain that isn't allowed, an expired or reused attempt, …) |
 | GET | `/api/me/sso` | user | | `{ identities: [{ provider, providerName, subject, email, linkedAt, lastUsedAt }] }`: your linked single sign-on accounts |
-| DELETE | `/api/me/sso/{provider}/{subject}` | user | | unlinks one: `{ identities }`; 409 when it's your only way left to sign in (no other link, passkey or usable password) |
+| DELETE | `/api/me/sso/{provider}/{subject}` | user | | unlinks one (requires step-up): `{ identities }`; 409 when it's your only way left to sign in (no other link, passkey or usable password) |
 | PUT | `/api/session/gate` | user | `{ phoneNumber }` | the gate the page shows (kept across reloads): `{ gate }` |
 | DELETE | `/api/session/gate` | user | | back to the gate list |
-| GET | `/api/gates` | user | | `{ gates: [{ phoneNumber, siteName, addedAt, role }] }`: the gates you have access to; never master codes or DKS logins |
+| GET | `/api/gates` | user | | `{ gates: [{ phoneNumber, siteName, addedAt, role, logoUrl, logoMode, logoSlug }] }`: the gates you have access to; never master codes or DKS logins |
 | POST | `/api/gates` | user | `{ phoneNumber, masterCode, dksUser, dksPassword, gateConfig }` | adds a gate: 409 "already managed here, ask one of its gate admins" when it exists; 400 when DKS Cloud refuses the DKS login; else 202 and a residents pull with these values starts; the gate is saved (you as admin) only when it succeeds |
 | GET | `/api/gate-add` | user | | `{ job }`: the pull checking the gate you are adding (as `/job` below), or `{ job: null }` |
-| GET | `/api/gates/{phone}` | gate | | one gate (same fields) |
-| DELETE | `/api/gates/{phone}` | gate | | leave the gate (remove your own access); 409 for its last admin |
+| GET | `/api/gates/{phone}` | gate | | one gate: `{ phoneNumber, siteName, addedAt, role, logoUrl, logoMode, logoSlug }` |
+| DELETE | `/api/gates/{phone}` | gate (web only) | | leave the gate (remove your own access); 409 for its last admin |
 
 ### Gate login, users and API keys (prefix `/api/gates/{phone}`; web only)
 
@@ -133,10 +152,12 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 | POST | `/users/{username}/invite` | gate-admin | | sends the invitation again (new link): `{ users }`; 409 already accepted; 502 the email couldn't be queued |
 | POST | `/share` | gate-admin | `{ username, role? }` | gives an existing account access: `{ users }`; 404 no such user; 409 already has access |
 | PUT | `/users/{username}` | gate-admin | `{ role?, email?, phone?, ssoMode? ("off" \| "optional" \| "required"), ssoProviderId? ("g-<8-hex>" \| null) }` | updates a user's gate role, contact details, or per-gate staff SSO assignment (`ssoMode`/`ssoProviderId` are rejected with 400 for `resident` role): `{ users, warning? }`; 409 when it would leave the gate without an admin or when assigning a disabled SSO provider |
-| DELETE | `/users/{username}` | gate-admin | | takes the user off this gate (the account stays): `{ users }`; 409 for the last admin |
-| PUT | `/logo` | gate-admin | `{ data, contentType ("image/png" \| "image/jpeg" \| "image/webp"), logoMode? ("with_name" \| "replace_name"), slug? }` | uploads or replaces the gate's custom logo (also aliasable as `PUT /api/gates/:phone/branding/logo`; base64 `data` up to 512 KB, normalized to `<= 256x256` PNG via `ffmpeg` when available; SVG and mismatched magic bytes rejected), rotates the opaque 32-hex `logoUrl` token, and optionally sets `logoMode` and `slug`: `{ ok: true, logoUrl, logoMode, logoSlug }` (409 if `slug` is already used by another gate) |
-| PUT | `/logo/settings` | gate-admin | `{ logoMode? ("with_name" \| "replace_name"), slug? }` | updates the gate's branding display mode (`with_name` or `replace_name`) and/or URL `slug` (`[a-z0-9][a-z0-9-]{0,63}` or `null`, also surfaced via `GET /api/gates/:phone` and `PUT /api/gates/:phone/branding`): `{ ok: true, logoUrl, logoMode, logoSlug }` |
-| DELETE | `/logo` | gate-admin | | removes the gate's custom logo (`DELETE /api/gates/:phone/branding/logo`): `{ ok: true }` |
+| POST | `/users/{username}/force-password-reset` | gate-admin | `{ password? }` | forces a password reset for `{username}` (requires step-up; revokes all active sessions for that user, sets `must_change = true`, and either sets `password` as a temporary password or sends a password-reset email when omitted): `{ users, resetEmailSent, sessionsRevoked, warning? }` |
+| DELETE | `/users/{username}/mfa` | gate-admin | | clears all registered passkeys and hardware biometric keys for `{username}` (requires step-up) and sends a security alert email: `{ users, passkeysRemoved, biometricKeysRemoved }` |
+| DELETE | `/users/{username}` | gate-admin | | takes the user off this gate (the account stays unless it was a single-gate resident-only portal account): `{ users, portalDeactivated, userDeleted }`; 409 for the last admin |
+| PUT | `/logo` | gate-admin | `{ data, contentType ("image/png" \| "image/jpeg" \| "image/webp"), logoMode? ("with_name" \| "replace_name"), slug? }` | uploads or replaces the gate's custom logo (requires step-up; JSON body limit `750 KB`, base64 `data` up to 512 KB, normalized to `<= 256x256` PNG via `ffmpeg` when available; SVG and mismatched magic bytes rejected), rotates the opaque 32-hex `logoUrl` token, and optionally sets `logoMode` and `slug`: `{ ok: true, logoUrl, logoMode, logoSlug }` (409 if `slug` is already used by another gate) |
+| PUT | `/logo/settings` | gate-admin | `{ logoMode? ("with_name" \| "replace_name"), slug? }` | updates the gate's branding display mode (`with_name` or `replace_name`) and/or URL `slug` (`[a-z0-9][a-z0-9-]{0,63}` or `null`, requires step-up): `{ ok: true, logoUrl, logoMode, logoSlug }` |
+| DELETE | `/logo` | gate-admin | | removes the gate's custom logo (requires step-up): `{ ok: true }` |
 | GET | `/domain` | gate-admin | | returns the gate's custom domain binding and expected DNS targets (`server.customDomains`): `{ enabled, domain: { domain, status: "pending"\|"verified", recordType: "cname"\|"a"\|null, verifiedAt, lastCheckedAt, lastError } \| null, expected: { cnameTarget, aTargets, txtName, txtValue, requireTxt } }` |
 | PUT | `/domain` | gate-admin | `{ domain }` | sets or updates the gate's custom domain FQDN in `pending` state (validating ASCII hostname rules, blocking IP literals, punycode `xn--`, reserved TLDs, and server public hosts, and generating a 32-hex `_doorking-verify.<domain>` TXT token; idempotent no-op if already `verified` on this gate; 409 if verified on another gate; rate-limited to 10 per 15m): `{ enabled, domain, expected }` |
 | POST | `/domain/verify` | gate-admin | `{}` | checks live DNS (CNAME chain up to 5 hops to `cnameTarget` or strict A/AAAA subset in `aTargets`, plus `_doorking-verify.<domain>` TXT ownership when `requireTxt` is true; 5-second resolver timeout; rate-limited to 10 per 15m) and atomically promotes the domain to `verified`, immediately activating it for `Host`/`Origin`, Caddy On-Demand TLS (`/internal/caddy/ask`), WebAuthn passkeys, OIDC `redirectUris`, and gate emails: `{ ok, error?, enabled, domain, expected }` |
@@ -151,11 +172,21 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 | PUT | `/email` | gate-admin | `{ mode ("default" \| "smtp"), fromName?, replyTo?, smtp?: { host, port (25 \| 465 \| 587 \| 2525), security ("smtps" \| "starttls" \| "auto"), username?, password?, fromAddress } }` | saves the gate's outbound email settings (requires step-up; validates SSRF/DNS-pinned public unicast `host`, allowed `port`, and header-injection guards; preserves the existing encrypted `smtp_password` when `password` is blank/omitted **only** if `host`, `port`, `security`, and `username` are all unchanged; resets `testedAt` to `null` when any SMTP transport or `fromAddress` field changes): `{ mode, fromName, replyTo, smtp, testedAt, updatedBy, updatedAt, platformEmailEnabled, platformFromAddress }` |
 | DELETE | `/email` | gate-admin | | resets the gate's outbound email configuration to the platform default (requires step-up): `{ ok: true, email }` |
 | POST | `/email/test` | gate-admin | `{}` | sends a test email using the gate's saved outbound email settings (`default` or `smtp`, with DNS-pinned IP delivery) to the signed-in admin's own verified account email (requires step-up; rate-limited to 5 per 15m per gate and per user; 400 if the admin has no verified account email) and records `testedAt` on success: `{ ok: true, mode, sentTo, testedAt }` (or `{ ok: false, mode, error }`) |
-| GET | `/api-keys` | gate-admin | | `{ apiKeys: [{ id, name, role, createdBy, createdAt, expiresAt, lastUsedAt }] }` (never the keys) |
-| POST | `/api-keys` | gate-admin | `{ name (1-40 characters), role? ("readonly" default \| "admin"), expiresDays? (0 never, 30, 90, 365) }` | 201 `{ key, apiKey }`: `key` (`dkg_<id>_<secret>`) is shown only here |
-| DELETE | `/api-keys/{id}` | gate-admin | | revokes the key at once: `{ apiKeys }` |
+| GET | `/api-keys` | gate-admin | | `{ apiKeys: [{ id, name, role, scopes, createdBy, createdAt, expiresAt, lastUsedAt }] }` (never the keys) |
+| POST | `/api-keys` | gate-admin | `{ name (1-40 characters), role? ("readonly" default \| "editor" \| "admin"), expiresDays? (0 never, 30, 90, 365), scopes?: ApiKeyScope[] }` | creates a gate API key (requires step-up): 201 `{ key, apiKey }`, where `key` (`dkg_<id>_<secret>`) is shown only here |
+| DELETE | `/api-keys/{id}` | gate-admin | | revokes the key at once (requires step-up): `{ apiKeys }` |
+| GET | `/webhooks` | gate-admin | | lists the gate's outbound webhooks, recent deliveries, and supported event names: `{ webhooks: [{ id, name, url, events, enabled, createdBy, createdAt }], deliveries: [{ id, webhookId, event, status, attempts, nextTry, lastStatus, lastError, createdAt, sentAt }], availableEvents }` |
+| POST | `/webhooks` | gate-admin | `{ name, url, events, enabled?, secret? }` | creates an outbound HMAC-SHA256 signed webhook for this gate (requires step-up; `events` is a non-empty subset of `["relay.changed", "pull.completed", "send.completed", "suspicious.reported"]`): 201 `{ webhook, secret }` |
+| PUT | `/webhooks/{id}` | gate-admin | `{ name?, url?, events?, enabled?, secret? }` | updates an outbound webhook (requires step-up): `{ webhook }` |
+| DELETE | `/webhooks/{id}` | gate-admin | | deletes an outbound webhook (requires step-up): `{ ok: true }` |
+| POST | `/webhooks/{id}/test` | gate-admin | `{}` | sends a signed `webhook.test` payload to the webhook URL: 200/502 `{ ok, status, error? }` |
 | POST | `/alerts/test` | gate-admin | `{ category? }` (`"gateFailures"` default, or `"suspiciousReports"`, `"residentRequests"`, `"residentChanges"`, `"repeatedDenied"`, `"adminAudit"`) | sends a test gate alert (email and push according to admin `alertPrefs` and gate `alerts.extraRecipients`): `{ ok: true, emailed, pushed }` |
 | GET | `/emails?limit=` | gate-admin | | recent outbox emails attributed to this gate (`limit`: 1–100, default 50), newest first, without bodies: `{ emailEnabled, emails: [{ id, to, subject, kind, category, status, attempts, error, createdAt, sentAt }] }` |
+| GET | `/login-audit?limit=&outcome=` | gate-admin | | recent sign-in audit entries for this gate's users (`limit` default 100; optional `outcome=failed`): `{ entries: [{ id, username, identifier, role, method, outcome, reason, ip, userAgent, createdAt }] }` |
+| GET | `/suspicious-reports` | gate | | lists resident-flagged suspicious activity reports on this gate: `{ reports: [{ id, phone, directoryCode, residentName, username, txSource, txKey, txTs, txSummary, note, status, createdAt, reviewedBy, reviewedAt, reviewNote }] }` |
+| POST | `/suspicious-reports/{id}/resolve` | gate-admin | `{ reviewNote? }` | resolves a resident suspicious activity report: `{ report }` |
+| GET | `/resident-requests` | gate | | lists resident self-service change requests (`phone`, `directory`, `remote`, `other`) on this gate: `{ requests: [{ id, phone, directoryCode, residentName, username, kind, payload, note, status, createdAt, reviewedBy, reviewedAt, reviewNote }] }` |
+| POST | `/resident-requests/{id}/review` | gate-editor | `{ decision: "approved" \| "rejected", reviewNote?, apply? }` | approves or rejects a resident change request (when `decision === "approved"` and `apply !== false` on a `phone` request, applies the new call-box phone to the working copy and records History) and notifies the resident: `{ request }` |
 
 `defaults` are the gate-match defaults (`gateDefaults` in `config.json` plus flags); `holidayList` is the built-in
 fixed-date holiday list.
@@ -169,6 +200,7 @@ fixed-date holiday list.
 | GET | `/events` | gate | | `text/event-stream` Server-Sent Events stream emitting `job` (`{ job, status }`), `status` (`{ available, busyReason?, percent, phase? }`), `relay` (`{ reason }`), and `snapshot` (`{ run }`) events in real time with 25-second `: keepalive` comments |
 | GET | `/send` | gate | | send preview: `{ changedBlocks: { "<file>.bin": [blocks] }, residentCounts, changes }` |
 | POST | `/send` | gate-admin | `{ confirm: true }` | 202, sends the working copy, then pulls residents to check the gate holds it |
+| GET | `/audit?days=` | gate | | access hygiene and traffic audit over the last `days` (`1`–`730`, default `90`): `{ days, generatedAt, totals, dormantResidents, unassignedCards, sharedEntryCodes, highDenialCodes, peakHours }` |
 
 Read-only users may pull. A send (and its preview) is
 refused (409) when the working copy is missing files, conflicts with the gate aren't decided yet (below), or two or
@@ -187,14 +219,18 @@ dropped. The pull's job log says which happened.
 | Method | Path | Level | Body | Result |
 |---|---|---|---|---|
 | GET | `/residents` | gate | | `{ rows, unassignedCards, areaCodes, emptyCodes, dirDigits, duplicates, cache, pulled, saved }`; each row has its `note`; `duplicates: [{ kind: directoryCode\|entryCode\|card, value, holders, text }]` lists values held by more than one entry |
+| POST | `/residents/instructions.pdf` | gate | `{ directoryCode?, code?, residentName?, name?, entryCode?, adminPhone?, saveAdminPhone?, grantAccessDigit? }` | generates and downloads a pre-filled `ResidentInstructions.pdf` handout (`application/pdf`) for a unit |
 | GET | `/residents/{code}` | gate | | one row |
 | GET | `/residents/{code}/history` | gate | | `{ changes: [{ id, time, user, action, summary, change, fields: [{ field, from, to }], revertedBy }] }`: what History recorded for this directory code (its fields and note), newest first; pulls and sends that list it are included |
-| POST | `/residents` | gate-admin | `{ directoryCode, name, vendor?, …fields }` | 201; fills a vacant code or inserts a new one |
-| PUT | `/residents/{code}` | gate-admin | any of `name, vendor, areaCode, phone, entryCode, securityLevel, elevatorRef, floor, cards[]` | only the given fields change |
-| PUT | `/residents/{code}/note` | gate-admin | `{ note }` | local note, at most 500 characters (blank clears it): `{ note }` |
-| DELETE | `/residents/{code}` | gate-admin | | blanks the slot; the code stays as an empty unit (the code may omit its leading zeros) |
-| DELETE | `/directory-codes/{code}` | gate-admin | | removes the code from the gate entirely (the code may omit its leading zeros) |
-| PUT | `/dir-digits` | gate-admin | `{ digits: 1-4, confirm? }` | Num of digits in dir code; decreasing wipes all residents and needs `confirm: true` |
+| POST | `/residents` | gate-editor | `{ directoryCode, name, vendor?, email?, portalEnabled?, …fields }` | 201; fills a vacant code or inserts a new one (and optionally provisions/updates Resident Portal access when `email` or `portalEnabled` is given) |
+| POST | `/residents/bulk` | gate-editor | `{ action: "setSecurityLevel" \| "delete" \| "removeCode", codes: string[] (1-500), securityLevel?: 0-30 }` | applies a bulk action across `codes` in a single History entry: `{ action, count, changed, cache }` |
+| POST | `/residents/import` | gate-editor | `{ rows: [...] (1-500), dryRun?: boolean }` | bulk CSV/JSON import (JSON body limit `256 KB`): with `dryRun: true`, previews `{ dryRun: true, added, updated, errors, changes }` without saving; otherwise imports all rows in one History entry: `{ added, updated, changed, cache }` (400 `{ error, errors }` when validation fails) |
+| PUT | `/residents/{code}` | gate-editor | any of `name, vendor, hidden, areaCode, phone, entryCode, securityLevel, elevatorRef, floor, cards[], email, portalEnabled` | only the given fields change |
+| POST | `/residents/{code}/resend-invite` | gate-editor (web only) | `{}` | resends a pending Resident Portal invitation email for unit `{code}`: `{ ok: true }` (404 when no pending portal invitation exists) |
+| PUT | `/residents/{code}/note` | gate-editor | `{ note }` | local note, at most 500 characters (blank clears it): `{ note }` |
+| DELETE | `/residents/{code}` | gate-editor | | blanks the slot; the code stays as an empty unit (the code may omit its leading zeros) |
+| DELETE | `/directory-codes/{code}` | gate-editor | | removes the code from the gate entirely (the code may omit its leading zeros) |
+| PUT | `/dir-digits` | gate-editor | `{ digits: 1-4, confirm? }` | Num of digits in dir code; decreasing wipes all residents and needs `confirm: true` |
 
 Edits return `{ changed: { "<file>.bin": [blocks] }, cache }`. An entry code or card number already held by
 another directory code is refused with 409. `areaCode` is 3 digits, or 4 as 1 + area code for long distance;
@@ -205,18 +241,22 @@ card numbers are 00001–65407.
 | Method | Path | Level | Body | Result |
 |---|---|---|---|---|
 | GET | `/settings` | gate | | `{ fields: [{ key, group, name, offset, size, value, gate, editable, secret, note, maxLength }], pulled, saved, cache }`; secret values are masked. Read-only fields (`editable: false`) include `dialType` (`Tone`/`Rotary`), `multipleSystems` (`Yes`/`No`), `systemMemory` (e.g. `3000`), `memoryChips` (`Standard`/`MemPLUS`/`Anti-pass back`) and `downloadStamp1`/`2` (`2026-11-05 17:40:00 UTC`); a value that doesn't fit shows as `? (<hex>)` |
-| PUT | `/settings` | gate-admin | `{ "<field key>": value, … }` | saves editable fields to the working copy: `{ changed, changedBlocks }`; 400 when nothing changed, or when it changes a tone-open digit (`relay{0-2}Tone…`) and two tones of relays 0–2 would share a digit (Tracker command relays are left out) |
+| PUT | `/settings` | gate-editor | `{ "<field key>": value, … }` | saves editable fields to the working copy: `{ changed, changedBlocks }`; 400 when nothing changed, or when it changes a tone-open digit (`relay{0-2}Tone…`) and two tones of relays 0–2 would share a digit (Tracker command relays are left out) |
 | GET | `/data?limit=&before=` | gate | | `{ transactions }`: `{ updated, rows, next }` from the transaction history, one page at a time (the newest `limit`, default 2000, at most 10000; `next`: the `before` for the older page, `null` when there is none), `updated` = the last transactions pull, `null` before the first; names looked up in the working copy's values (`gate_residents`, `gate_cards`) (until 2026-11-12 also `residents`, `holdOpen`, `holidays`, `securityLevels`, `facilityCodes`, `elevator`; use `/residents` and `/settings` for those) |
 | GET | `/working-copy` | gate | | `{ exists, edited, conflicts: [{ kind, key, label, gate, mine }], files }`; `kind` is `resident`, `card` or `setting`, `gate`/`mine` say in words how the two values differ |
-| DELETE | `/working-copy` | gate-admin | | Reset to gate: unsent changes and conflicts are dropped; the working copy becomes what the gate holds |
-| POST | `/working-copy/conflicts` | gate-admin | `{ kind, key, choice: "mine" \| "gate" }` | decides a conflict: keep the working copy's value, or take the gate's (saved like an edit, in History); returns the status; 404 for no such conflict |
+| DELETE | `/working-copy` | gate-editor | | Reset to gate: unsent changes and conflicts are dropped; the working copy becomes what the gate holds |
+| POST | `/working-copy/conflicts` | gate-editor | `{ kind, key, choice: "mine" \| "gate" }` | decides a conflict: keep the working copy's value, or take the gate's (saved like an edit, in History); returns the status; 404 for no such conflict |
 | GET | `/files/{name}` | gate-admin | | download the working copy's `names.bin`, `phone.bin`, `cards.bin` or their `.map` (built from the database) |
 | GET | `/prefs` | gate | | the gate's preferences (see below) |
-| PUT | `/prefs` | gate-admin | any preference keys | saves; changing `gateConfig.areaCodes` converts the working copy (409 when it can't) |
-| GET | `/history` | gate | | `{ events, users }` (`users`: the gate's users with their last sign-in, as `/users`): up to 500 events, newest first, `{ id, time, user, action, summary, result?, error?, details, revertible, revertedBy }` |
-| POST | `/history/{id}/revert` | gate-admin | | undoes that change in the working copy (and prefs); 409 if already reverted or a later change touched the same data |
-| GET | `/relays` | gate | | live relay state (DKS `GetRelays`): `{ checkedAt, relays }`, all 19 relays |
-| PUT | `/relays` | gate-admin | `{ "<relay>": true\|false, … }` | **changes the gate now** (DKS `SetRelays`); `true` = Active (held open). Allowed: relays 0–2 except a Tracker command relay, plus 3–10 with Tracker 2 and 11–18 with Tracker 1 (400 otherwise) |
+| PUT | `/prefs` | gate-editor | any preference keys | saves; changing `gateConfig.areaCodes` converts the working copy (409 when it can't) |
+| GET | `/history` | gate | | `{ events, users }` (`users`: `{ username, role, lastSignIn }`): up to 500 events, newest first, `{ id, time, user, action, summary, result?, error?, details, revertible, revertedBy }` |
+| POST | `/history/{id}/revert` | gate-editor | | undoes that change in the working copy (and prefs); 409 if already reverted or a later change touched the same data |
+| GET | `/pull-archive` | gate | | lists point-in-time archived residents pulls: `{ pulls: [{ id, pulledAt, actor, hash, residentsCount, cardsCount }] }` |
+| GET | `/pull-archive/{id}/diff` | gate | | compares archived pull `{id}` against the current working copy: `{ pull, changes }` |
+| POST | `/pull-archive/{id}/restore` | gate-editor | `{}` | restores the working copy from archived pull `{id}` (recorded in History): `{ pull, status, changed, cache }` |
+| GET | `/relays` | gate | | live relay state (DKS `GetRelays`) and active auto-release timers: `{ checkedAt, relays, timers }`, all 19 relays |
+| PUT | `/relays` | gate-admin | `{ "<relay>": true\|false, …, holdMinutes?: 1-1440, releaseAt?: ISO }` | **changes the gate now** (DKS `SetRelays`); `true` = Active (held open), optionally arming a timed hold-open auto-release (`holdMinutes` `1`–`1440` or `releaseAt` ISO timestamp): `{ checkedAt, relays, changed, timers }`. Allowed: relays 0–2 except a Tracker command relay, plus 3–10 with Tracker 2 and 11–18 with Tracker 1 (400 otherwise) |
+| DELETE | `/relays/{relay}/timer` | gate-admin | | cancels an active hold-open auto-release timer on relay `0`–`18` without changing the physical relay state: `{ timers }` (404 when no timer is set) |
 | POST | `/delete-data` | gate-admin (web only) | `{ confirm: true }` | **deletes everything stored about the gate**: its rows in every table keyed by phone (the gate itself with its DKS login, everyone's access to it, prefs, history, schedules, camera settings, snapshot log, notes, transaction history) and its `media/<phone>/` folder: `{ removed: { <table>: rows }, filesError? }`. Nothing on the gate changes. Runs after the gate's queued edits. 409 while a gate connection or relay call on its DKS login, a snapshot run, picture refresh or clean-up, or a scheduled transfer for the gate is running |
 
 **Preferences** (`PUT /prefs`, any of these keys; they are kept in the local database, never sent to the gate):
@@ -231,7 +271,10 @@ card numbers are 00001–65407.
 | `alerts` | `{ extraRecipients: [{ email, label?, categories: [category, ...] }], repeatedDenied: { enabled, threshold, windowMinutes } }`: up to 10 extra email recipients (each subscribed to one or more of `gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, `adminAudit`) and the repeated denied entry code alert rule (`threshold`: 2–20, default 3; `windowMinutes`: 1–120, default 10) |
 
 **History actions:** `change` (working-copy or prefs change), `revert`, `note`, `pull`, `send`, `relay`, `camera`,
-`access` (users created, shared, changed, removed or leaving), `login` (the gate's DKS login or master code changed).
+`access` (users created, shared, changed, removed or leaving), `login` (the gate's DKS login or master code changed),
+`apikey` (API key created or revoked), `webhook`, `logo.upload`, `logo.settings`, `logo.delete`, `domain.set`,
+`domain.verify`, `domain.delete`, `sso.create`, `sso.update`, `sso.delete`, `sso.test`, `sso.apply_all`,
+`email.update`, `email.delete`.
 Working-copy and prefs changes are recorded with what changed (as values) and can be reverted, including directory-code digit
 and area-code changes; a revert is itself recorded and can be reverted. A revert is refused while a later change
 touched the same resident, card, setting or layout value. Pulls, sends, relay changes
@@ -278,6 +321,7 @@ framesDone, current, byMinute }, result, log, error?, stopping? }`, or `null`.
 | GET | `/events` | gate-resident | | `text/event-stream` Server-Sent Events stream emitting `status` (`{ available, busyReason?, percent, phase?, cooldownSeconds }`) on initial connect and whenever gate jobs or relays change, with 25-second `: keepalive` comments |
 | POST | `/buzz` | gate-resident | `{ relay?, code? }` | fast non-blocking momentary pulse (~1.5–2.2s response): checks `GetRelays` first (never touching an already-held relay), arms a `relay_timers` auto-release safety net, sends `SetRelays('1')` without waiting on a readback `GetRelays`, and immediately returns `{ ok: true, alreadyOpen, cooldownSeconds, event }` while a background task holds the DKS account slot, waits `pulseSeconds`, releases the relay, clears `relay_timers`, emits SSE updates, and sends a collapsed normal-priority silent FCM `gate_sync` push (`collapse_key: "gate-sync-<phone>"`) |
 | POST | `/reroll-code` | gate-resident | `{ code? }` | generates a non-colliding 4-digit entry code (within daily cap `maxRerollsPerDay`): `{ entryCode, syncedToGate, nextScheduledSend, remainingToday }` |
+| POST | `/visibility` | gate-resident | `{ hidden: boolean, code? }` | toggles whether the resident's unit is hidden from the physical gate entry-panel directory: `{ ok: true, hidden, syncedToGate, nextScheduledSend }` |
 | GET | `/activity` | gate-resident | `?code=` | `{ rows, showSnapshots }`: the resident's own unit transactions merged with `Portal Open` events and snapshot filenames |
 | GET | `/snapshots/{minute}/{file}` | gate-resident | `?code=` | downloads a JPEG or `.mp4` belonging to the resident's own unit activity (403 otherwise) |
 | POST | `/activity/report` | gate-resident | `{ txSource?, txKey, note?, code? }` | flags an unfamiliar transaction on the resident's unit and alerts gate admins: 201/200 `{ report, created }` |

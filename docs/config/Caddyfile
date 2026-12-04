@@ -13,9 +13,15 @@
 
 	# Use Let's Encrypt only (avoids ZeroSSL registration failures on older distro Caddy packages).
 	cert_issuer acme
+
+	# Optional: zero-restart custom domains via Caddy On-Demand TLS.
+	# Gated by GET /internal/caddy/ask (returns 200 only for PUBLIC_HOST and verified gate_domains).
+	# on_demand_tls {
+	# 	ask http://127.0.0.1:8080/internal/caddy/ask
+	# }
 }
 
-gate.example.com {
+(doorking_app) {
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
@@ -24,20 +30,29 @@ gate.example.com {
 		-Server
 	}
 
-	@api path /api /api/* /.well-known/* /download /help /privacy
+	@api path /api /api/* /.well-known/assetlinks.json /download /help /privacy
 	handle @api {
 		# Use 127.0.0.1:8080 when Caddy runs on the host (bare-metal or Docker Compose port publish),
 		# or api:8080 if Caddy runs as a container on the same Docker network.
 		reverse_proxy 127.0.0.1:8080 {
-			# Required for live camera MJPEG streaming (disables response buffering).
+			# Required for SSE live updates and MJPEG camera streaming (disables response buffering).
 			flush_interval -1
 		}
 	}
 
-	# Static web-ui bundle (built from web-ui/ into /var/www/doorking-web-ui).
+	# Optional: remote MCP server (doorking-mcp) and OAuth 2.1 endpoints on 127.0.0.1:8081 (or mcp:8081 in Docker).
+	@mcp path /mcp /mcp/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/* /authorize /token /register /revoke /oauth/*
+	handle @mcp {
+		reverse_proxy 127.0.0.1:8081 {
+			# Required for Streamable HTTP SSE transport.
+			flush_interval -1
+		}
+	}
+
+	# Static web-ui bundle (built from web-ui/ into /var/www/doorking-web-ui, or reverse_proxy web-ui:8080 in Docker).
 	handle {
 		root * /var/www/doorking-web-ui
-		header Content-Security-Policy "default-src 'self'; script-src 'self' https://www.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://firebaselogging.googleapis.com https://firebaselogging-pa.googleapis.com https://firebaseremoteconfig.googleapis.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com"
+		header Content-Security-Policy "default-src 'self'; script-src 'self' https://www.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://firebaselogging.googleapis.com https://firebaselogging-pa.googleapis.com https://firebaseremoteconfig.googleapis.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 		@manifest path /manifest.webmanifest
 		header @manifest Content-Type "application/manifest+json; charset=utf-8"
 		@immutable path /assets/*
@@ -48,3 +63,17 @@ gate.example.com {
 		file_server
 	}
 }
+
+gate.example.com {
+	import doorking_app
+}
+
+# Optional: Custom domains (On-Demand TLS)
+# Uncomment alongside `on_demand_tls` above so verified per-gate custom domains (e.g. community.example.org)
+# automatically acquire Let's Encrypt TLS certificates on first visit without reloading Caddy.
+# https:// {
+# 	tls {
+# 		on_demand
+# 	}
+# 	import doorking_app
+# }
