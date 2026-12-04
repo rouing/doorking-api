@@ -26,7 +26,7 @@ import net from 'node:net';
 import zlib from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 import * as oidc from 'openid-client';
-import type { SsoProvider } from './config.ts';
+import type { SocialProviderConfig, SsoProvider } from './config.ts';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { parseInviteData, peekToken, useToken } from './email.ts';
 import { acceptInviteWithSso, createSsoUser, getUser, recordSignIn, userKey } from './users.ts';
@@ -118,7 +118,7 @@ interface ResolvedOidcTarget {
  */
 async function resolveSafeOidcTarget(
   rawUrl: string | URL,
-  { allowLocal = false, dnsLookup }: { allowLocal?: boolean; dnsLookup?: DnsLookupFn } = {},
+  { allowLocal = false, dnsLookup, allowTenantlessEntra = false }: { allowLocal?: boolean; dnsLookup?: DnsLookupFn; allowTenantlessEntra?: boolean } = {},
 ): Promise<ResolvedOidcTarget> {
   let url: URL;
   try {
@@ -133,7 +133,7 @@ async function resolveSafeOidcTarget(
   if (!host || host.includes('%')) {
     throw httpError('OIDC endpoint URL has an invalid hostname', 400);
   }
-  if (host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
+  if (!allowTenantlessEntra && host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
     throw httpError('Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)', 400);
   }
   const localHttp = allowLocal && url.protocol === 'http:' && isLoopbackHost(host);
@@ -449,10 +449,11 @@ async function readBoundedResponse(res: Response): Promise<Response> {
  * callback (closing DNS-rebinding TOCTOU) on the initial request and every redirect hop (up to 3 hops), a 10-second
  * timeout, and a 512 KB response size cap. Uses `baseFetch` directly when a test injects a custom fetch override.
  */
-export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup }: {
+export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup, allowTenantlessEntra = false }: {
   allowLocal?: boolean;
   baseFetch?: typeof fetch;
   dnsLookup?: DnsLookupFn;
+  allowTenantlessEntra?: boolean;
 } = {}): typeof fetch {
   const useCustomFetch = Boolean(baseFetch && baseFetch !== globalThis.fetch);
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -467,7 +468,7 @@ export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup }
         }
       : { ...(init || {}) };
     for (let hop = 0; hop <= MAX_OIDC_REDIRECTS; hop++) {
-      const { url: safeUrl, addresses } = await resolveSafeOidcTarget(currentUrl, { allowLocal, dnsLookup });
+      const { url: safeUrl, addresses } = await resolveSafeOidcTarget(currentUrl, { allowLocal, dnsLookup, allowTenantlessEntra });
       const timeoutSignal = AbortSignal.timeout(OIDC_TIMEOUT_MS);
       const signal = currentInit.signal ? AbortSignal.any([currentInit.signal, timeoutSignal]) : timeoutSignal;
       const res = useCustomFetch
@@ -900,7 +901,7 @@ function decodeJwtObject(segment: string): Record<string, unknown> {
   }
 }
 
-function findMatchingJwk(keys: crypto.JsonWebKey[], kid: string, alg: 'RS256' | 'ES256'): crypto.JsonWebKey | undefined {
+export function findMatchingJwk(keys: crypto.JsonWebKey[], kid: string, alg: 'RS256' | 'ES256'): crypto.JsonWebKey | undefined {
   const expectedKty = alg === 'RS256' ? 'RSA' : 'EC';
   return keys.find((key) => {
     const k = key as crypto.JsonWebKey & { kid?: string; use?: string };
@@ -921,7 +922,7 @@ interface ParsedGoogleJwt {
   signature: Buffer;
 }
 
-function parseGoogleJwt(idToken: string): ParsedGoogleJwt {
+export function parseGoogleJwt(idToken: string): ParsedGoogleJwt {
   const parts = typeof idToken === 'string' ? idToken.split('.') : [];
   if (parts.length !== 3 || parts.some((p) => !p)) throw httpError('Invalid Google ID token', 401);
   const [headerB64, payloadB64, sigB64] = parts;
@@ -959,7 +960,7 @@ async function resolveGoogleJwk(
   return jwk;
 }
 
-function verifyGoogleJwtSignature(jwk: crypto.JsonWebKey, alg: JwtAlg, signingInput: Buffer, signature: Buffer): void {
+export function verifyGoogleJwtSignature(jwk: crypto.JsonWebKey, alg: JwtAlg, signingInput: Buffer, signature: Buffer): void {
   let validSig = false;
   try {
     const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
@@ -1360,11 +1361,21 @@ export async function listIdentities(store: Store, username: string, providers: 
  * @param providers - List of configured OpenID Connect SSO providers.
  * @returns Promise resolving to `true` when the condition holds.
  */
-export async function signInLeftWithoutPasskey(store: Store, username: string, passkeyId: string, providers: SsoProvider[]): Promise<boolean> {
+export async function signInLeftWithoutPasskey(
+  store: Store,
+  username: string,
+  passkeyId: string,
+  providers: SsoProvider[],
+  socialProviders: SocialProviderConfig[] = [],
+): Promise<boolean> {
   const name = userKey(username);
   if (await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1 AND id <> $2', [name, String(passkeyId)])) return true;
   const linked = await all<{ provider: string }>(store, 'SELECT provider FROM user_identities WHERE username = $1', [name]);
   if (linked.some((row) => providers.some((provider) => provider.id === row.provider))) return true;
+  if (socialProviders.length && await isResidentOnlyUser(store, name)) {
+    const socialLinked = await all<{ provider: string }>(store, 'SELECT provider FROM user_social_identities WHERE username = $1', [name]);
+    if (socialLinked.some((row) => socialProviders.some((provider) => provider.id === row.provider))) return true;
+  }
   return Boolean((await getUser(store, name))?.hasPassword);
 }
 

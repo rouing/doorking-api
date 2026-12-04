@@ -4,6 +4,7 @@
  * The signed-in user's own settings, password, passkeys and linked sign-ins.
  */
 import * as dk from '../../index.ts';
+import { requestHost } from '../auth.ts';
 import { type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 import { logger } from '../../src/logging.ts';
@@ -15,10 +16,15 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function accountRoutes(modules: Modules): Route[] {
-  const { asGate, gateEvents, logged, mailer, NO_EMAIL, permittedRelaysForUser, prefsOf, siteNameOf, store } = modules.context;
   const {
-    allSsoProviders, approvals, clientIp, confirmOwnPassword, meReply, NO_PASSKEY_SITE, overLimit, passwordOff, providerOf, pushApprovals,
-    reauthNeed, reauthRefusal, relyingParty, RESET_PER_ACCOUNT, stepUpRefusal, strongUntil,
+    asGate, config, eligibleSocialResidentGates, gateEvents, isSocialResidentGateEligible, logged, mailer, NO_EMAIL,
+    permittedRelaysForUser, prefsOf, siteNameOf, SOCIAL_GATE_DISABLED, SOCIAL_STAFF_FORBIDDEN, STEP_UP_MS, store,
+  } = modules.context;
+  const {
+    allSsoProviders, approvals, clientIp, confirmOwnPassword, hostGatePhone, meReply, NO_PASSKEY_SITE, NO_SOCIAL_SITE,
+    originForAllowedHost, overLimit, passwordOff, providerOf, pushApprovals, reauthNeed, reauthRefusal, relyingParty,
+    RESET_PER_ACCOUNT, socialCookieOpts, socialFlows, socialHubOrigin, socialProviderOf, socialProviders, stepUpRefusal,
+    stepUpUntil, strongUntil,
   } = modules.auth;
   const { editOpts, editResidentInCache, withHistory } = modules.editing;
   const { gateAlert, mailTo, securityAlert, sendVerification } = modules.mail;
@@ -74,13 +80,14 @@ export function accountRoutes(modules: Modules): Route[] {
   }
 
   /** Resolves enabled resident portal units for `username` along with their current directory call-box phone. */
-  async function linkedResidentUnits(username: string) {
+  async function linkedResidentUnits(username: string, socialOnly = false) {
     const owned = await dk.ownedPortalUnitsAllGates(store, username);
     if (!owned.length) return [];
     const byGate = new Map<string, string[]>();
     for (const row of owned) byGate.set(row.phone, [...(byGate.get(row.phone) || []), row.code]);
     const out: Array<{ gatePhone: string; directoryCode: string; phone: string; areaCode: string }> = [];
     for (const [gatePhone, codes] of byGate) {
+      if (socialOnly && !await isSocialResidentGateEligible(username, gatePhone)) continue;
       const rec = await dk.getGate(store, gatePhone);
       if (!rec) continue;
       const portal = dk.normalizeResidentPortalPrefs((await prefsOf(gatePhone)).residentPortal);
@@ -102,9 +109,10 @@ export function accountRoutes(modules: Modules): Route[] {
   async function syncLinkedUnitPhones(
     session: Parameters<typeof withHistory>[0],
     e164Phone: string,
+    socialOnly = false,
   ): Promise<{ sync?: { updatedUnits: string[]; nextScheduledSend: string | null }; warnings: string[] }> {
     const nanp = dk.parseNanpPhone(e164Phone);
-    const linked = nanp ? await linkedResidentUnits(session.user) : [];
+    const linked = nanp ? await linkedResidentUnits(session.user, socialOnly) : [];
     if (!nanp || !linked.length) return { warnings: [] };
     const updatedUnits: string[] = [];
     const nextSends: string[] = [];
@@ -156,8 +164,10 @@ export function accountRoutes(modules: Modules): Route[] {
   }
 
   /** Resolves all buzz-openable relays per gate accessible to `username`, with each relay's current hidden state. */
-  async function accessiblePortalRelays(username: string, hiddenRelays: Record<string, number[]>) {
-    const gates = await dk.userGates(store, username);
+  async function accessiblePortalRelays(username: string, hiddenRelays: Record<string, number[]>, socialOnly = false) {
+    const gates = socialOnly
+      ? await eligibleSocialResidentGates(username)
+      : await dk.userGates(store, username);
     const out: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
     for (const g of gates) {
       const prefs = await prefsOf(g.phoneNumber);
@@ -186,9 +196,10 @@ export function accountRoutes(modules: Modules): Route[] {
       const user = await dk.getUser(store, session.user);
       if (!user) return [401, { error: 'Not logged in' }];
       const base = meReply(user);
+      const socialOnly = session.authClass === 'social_resident';
       const [linkedUnits, portalRelays] = await Promise.all([
-        linkedResidentUnits(session.user),
-        accessiblePortalRelays(session.user, user.hiddenRelays),
+        linkedResidentUnits(session.user, socialOnly),
+        accessiblePortalRelays(session.user, user.hiddenRelays, socialOnly),
       ]);
       const fallbackPhone = !base.phone && linkedUnits.length
         ? linkedUnits.map((u) => u.phone).find(Boolean) || ''
@@ -196,19 +207,29 @@ export function accountRoutes(modules: Modules): Route[] {
       const displayPhone = base.phone || (fallbackPhone.length === 10 ? `+1${fallbackPhone}` : fallbackPhone);
       const publicLinkedUnits = linkedUnits.map(({ gatePhone, directoryCode, phone }) => ({ gatePhone, directoryCode, phone }));
       return [200, { ...base, phone: displayPhone, portalRelays, ...(publicLinkedUnits.length && { linkedUnits: publicLinkedUnits }) }];
-    }),
+    }, { socialAllowed: 'all' }),
     // { email?, phone?, dark?, notifyAccess?, notifyAlerts?, hiddenRelays? }. A new email waits for its confirmation link (sent to it); the
     // old confirmed address is told about the change. For residents with portal units, updating phone also updates their
     // unit's call-box phone in the gate working copy so they can self-serve update it.
     route('PUT', '/api/me', 'user', async ({ session, body }) => {
       const was = await dk.getUser(store, session.user);
       if (!was) return [401, { error: 'Not logged in' }];
-      if (body.email !== undefined && ![was.email, was.pendingEmail].includes(String(body.email).trim().toLowerCase())) {
+      const isSocialSession = session.authClass === 'social_resident';
+      if (isSocialSession) {
+        if (body.email !== undefined && String(body.email).trim().toLowerCase() !== (was.email || '').toLowerCase()) {
+          return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
+        }
+        const pureResident = await dk.isResidentOnlyUser(store, session.user);
+        if (!pureResident && (body.notifyAlerts !== undefined || body.alertPrefs !== undefined)) {
+          return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
+        }
+      }
+      if (!isSocialSession && body.email !== undefined && ![was.email, was.pendingEmail].includes(String(body.email).trim().toLowerCase())) {
         const refused = await reauthRefusal(session, 'email', body.password); // a changed email could take over the account by password reset
         if (refused) return refused;
       }
       const user = await dk.updateUserSettings(store, session.user, {
-        email: body.email,
+        email: isSocialSession ? undefined : body.email,
         dark: body.dark,
         phone: body.phone,
         notifyAccess: body.notifyAccess,
@@ -227,7 +248,7 @@ export function accountRoutes(modules: Modules): Route[] {
       }
 
       const phoneSyncResult = body.phone !== undefined && user.phone
-        ? await syncLinkedUnitPhones(session, user.phone)
+        ? await syncLinkedUnitPhones(session, user.phone, isSocialSession)
         : { sync: undefined, warnings: [] };
       const gatePhoneSync = phoneSyncResult.sync;
       if (phoneSyncResult.warnings.length) {
@@ -236,7 +257,7 @@ export function accountRoutes(modules: Modules): Route[] {
       const warning = warnings.join(' ');
 
       return [200, { ...meReply(user), ...(warning && { warning }), ...(gatePhoneSync && { gatePhoneSync }) }];
-    }),
+    }, { socialAllowed: 'all' }),
     // Sends the confirmation link for the pending email again.
     route('POST', '/api/me/email/resend', 'user', async ({ session }) => {
       if (!mailer) return [503, { error: NO_EMAIL }];
@@ -398,7 +419,7 @@ export function accountRoutes(modules: Modules): Route[] {
     route('DELETE', '/api/me/passkeys/:id', 'user', async ({ session, params }) => {
       const refused = await reauthRefusal(session, 'remove-passkey');
       if (refused) return refused;
-      if (!await dk.signInLeftWithoutPasskey(store, session.user, params.id, allSsoProviders())) {
+      if (!await dk.signInLeftWithoutPasskey(store, session.user, params.id, allSsoProviders(), socialProviders())) {
         return [409, { error: 'This is your only way to sign in. Set a password, add another passkey or link another account first.' }];
       }
       const name = await dk.removePasskey(store, session.user, params.id);
@@ -418,46 +439,146 @@ export function accountRoutes(modules: Modules): Route[] {
       return [200, { identities: await dk.listIdentities(store, session.user, allSsoProviders()) }];
     }),
 
+    // Consumer social sign-in identities for Resident Portal access.
+    route('GET', '/api/me/social', 'user', async ({ session }) => {
+      const providers = socialProviders();
+      const enabled = config.socialLogin.enabled && providers.length > 0;
+      const [eligibleGates, isResidentOnly, identities] = await Promise.all([
+        eligibleSocialResidentGates(session.user),
+        dk.isResidentOnlyUser(store, session.user),
+        dk.listSocialIdentities(store, session.user, config.socialLogin.providers),
+      ]);
+      const canLink = enabled && eligibleGates.length > 0 && (session.authClass === 'full' || isResidentOnly);
+      let lockReason: string | null = null;
+      if (!enabled) lockReason = 'Social login is not enabled on this server.';
+      else if (!eligibleGates.length) lockReason = 'Social login is only available for Resident Portal accounts.';
+      else if (session.authClass === 'social_resident' && !isResidentOnly) {
+        lockReason = 'Sign in with your password, passkey, or staff SSO to manage linked social logins on a staff account.';
+      }
+      return [200, {
+        enabled,
+        providers: providers.map(dk.toPublicSocialInfo),
+        identities,
+        canLink,
+        lockReason,
+      }];
+    }, { socialAllowed: 'all' }),
+    route('POST', '/api/me/social/start', 'user', async ({ session, req, reply, body }) => {
+      const provider = socialProviderOf(body.provider);
+      if (!provider) return [404, { error: 'That social sign-in provider is not available.' }];
+      const [eligible, isResidentOnly] = await Promise.all([
+        eligibleSocialResidentGates(session.user),
+        dk.isResidentOnlyUser(store, session.user),
+      ]);
+      if (!eligible.length) {
+        return [403, { error: 'Social login can only be linked to accounts with Resident Portal access.' }];
+      }
+      const bound = hostGatePhone(req);
+      if (bound && !eligible.some((g) => g.phoneNumber === bound)) {
+        return [403, { error: SOCIAL_GATE_DISABLED }];
+      }
+      if (session.authClass === 'social_resident') {
+        if (!isResidentOnly) return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
+        if (Date.now() - session.signedInAt > STEP_UP_MS) {
+          return [403, { error: 'For your security, sign out and sign in again to link another social login.' }];
+        }
+      } else if (!isResidentOnly) {
+        if (!stepUpUntil(session)) return await stepUpRefusal(session);
+      } else {
+        const refused = await reauthRefusal(session, 'add-passkey', body.password);
+        if (refused) return refused;
+      }
+      const hubOrigin = socialHubOrigin(req);
+      const returnHost = requestHost(req);
+      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: NO_SOCIAL_SITE }];
+      const isNative = body.native === true;
+      let initBindingHash: Buffer = Buffer.alloc(0);
+      if (!isNative) {
+        const initBinding = dk.randomSocialToken();
+        initBindingHash = dk.hashSocialBinding(initBinding);
+        reply.setCookie('dk_social_init', initBinding, socialCookieOpts(req, { maxAge: 600, sameSite: 'lax' }));
+      }
+      const ticket = socialFlows.issueInitTicket({
+        initBindingHash,
+        returnHost,
+        hostGatePhone: bound,
+        providerId: provider.id,
+        mode: 'link',
+        linkUsername: session.user,
+        linkAuthClass: session.authClass,
+        native: isNative,
+      });
+      return [200, { url: `${hubOrigin}/api/social/begin?t=${encodeURIComponent(ticket)}` }];
+    }, { socialAllowed: 'pure-resident' }),
+    route('DELETE', '/api/me/social/:provider/:subject', 'user', async ({ session, params }) => {
+      const isResidentOnly = await dk.isResidentOnlyUser(store, session.user);
+      if (session.authClass === 'social_resident') {
+        if (!isResidentOnly) return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
+        if (Date.now() - session.signedInAt > STEP_UP_MS) {
+          return [403, { error: 'For your security, sign out and sign in again to unlink a social login.' }];
+        }
+      } else if (!isResidentOnly) {
+        if (!stepUpUntil(session)) return await stepUpRefusal(session);
+      }
+      const canUnlink = await dk.canUnlinkSocialIdentity(
+        store,
+        session.user,
+        params.provider,
+        params.subject,
+        allSsoProviders(),
+        socialProviders().map((p) => p.id),
+      );
+      if (!canUnlink) {
+        return [409, { error: 'This is your only way to sign in. Set a password, add a passkey, or link another account first.' }];
+      }
+      const removed = await dk.unlinkSocialIdentity(store, session.user, params.provider, params.subject);
+      if (!removed) return [404, { error: 'Linked social account not found.' }];
+      const name = socialProviderOf(params.provider)?.name || params.provider;
+      await securityAlert(session.user, `Social sign-in with ${name} was unlinked from your account`);
+      logger('session').info`${session.user} unlinked social sign-in (${name})`;
+      return [200, { identities: await dk.listSocialIdentities(store, session.user, config.socialLogin.providers) }];
+    }, { socialAllowed: 'pure-resident' }),
+
     // Web Push subscriptions for the signed-in user (installed PWA / browser alerts).
     route('GET', '/api/me/push', 'user', async ({ session }) => [200, {
       publicKey: await modules.push.publicKey(),
       subscriptions: await dk.listPushSubscriptions(store, session.user),
-    }]),
+    }], { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/push', 'user', async ({ session, body }) => {
       await dk.savePushSubscription(store, session.user, body);
       return [200, { subscriptions: await dk.listPushSubscriptions(store, session.user) }];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
     route('DELETE', '/api/me/push/:id', 'user', async ({ session, params }) => {
       await dk.deletePushSubscription(store, session.user, params.id);
       return [200, { subscriptions: await dk.listPushSubscriptions(store, session.user) }];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/push/test', 'user', async ({ session }) => {
       if (await overLimit(`push-test:${session.user}`, 5)) {
         return [429, { error: 'Too many test notifications sent. Try again in a few minutes.' }];
       }
       return [200, await modules.push.sendTestPush(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
 
     // Android Firebase Cloud Messaging (FCM) device tokens for the signed-in user.
-    route('GET', '/api/me/fcm', 'user', async ({ session }) => [200, await fcmReply(session.user)]),
+    route('GET', '/api/me/fcm', 'user', async ({ session }) => [200, await fcmReply(session.user)], { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/fcm', 'user', async ({ session, body }) => {
       await dk.saveFcmToken(store, session.user, body, session.tokenHash || null);
       return [200, await fcmReply(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/fcm/unregister', 'user', async ({ session, body }) => {
       await dk.deleteFcmToken(store, session.user, String(body.token ?? body.id ?? ''));
       return [200, await fcmReply(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
     route('DELETE', '/api/me/fcm/:id', 'user', async ({ session, params }) => {
       await dk.deleteFcmToken(store, session.user, params.id);
       return [200, await fcmReply(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/fcm/test', 'user', async ({ session }) => {
       if (await overLimit(`push-test:${session.user}`, 5)) {
         return [429, { error: 'Too many test notifications sent. Try again in a few minutes.' }];
       }
       return [200, await modules.push.sendTestFcm(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
 
     // Device-bound Android Keystore ECDSA P-256 public keys for hardware-backed biometric step-up.
     route('GET', '/api/me/biometric-keys', 'user', async ({ session }) => [200, {
@@ -487,11 +608,11 @@ export function accountRoutes(modules: Modules): Route[] {
     }),
 
     // Connected AI / MCP clients (list and revoke delegated MCP sessions).
-    route('GET', '/api/me/ai-clients', 'user', async ({ session }) => [200, await aiClientsReply(session.user)]),
+    route('GET', '/api/me/ai-clients', 'user', async ({ session }) => [200, await aiClientsReply(session.user)], { socialAllowed: 'pure-resident' }),
     route('DELETE', '/api/me/ai-clients/:id', 'user', async ({ session, params }) => {
       const revoked = await dk.revokeMcpSession(store, session.user, params.id);
       if (revoked) logger('session').info`${session.user} revoked AI client session ${params.id}`;
       return [200, await aiClientsReply(session.user)];
-    }),
+    }, { socialAllowed: 'pure-resident' }),
   ];
 }

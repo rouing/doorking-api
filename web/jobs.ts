@@ -253,16 +253,25 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           await gateAlert(gate.phoneNumber, 'Send to gate failed', `Started by ${gate.actor}. Error: ${job.error}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
         }
         if (what === 'send' && job.state === 'done') {
-          await gateAlert(
-            gate.phoneNumber,
-            'Changes sent to gate',
-            `${info.scheduled ? 'Scheduled send' : 'Send to gate'} completed by ${gate.actor}.`,
-            'adminAudit',
-          ).catch(logged('email', 'Admin audit alert not sent'));
+          if (info.residentSelfService) {
+            await gateAlert(
+              gate.phoneNumber,
+              'Resident self-service changes sent to gate',
+              `Resident self-service auto-send completed by ${gate.actor}.`,
+              'residentChanges',
+            ).catch(logged('email', 'Resident change alert not sent'));
+          } else {
+            await gateAlert(
+              gate.phoneNumber,
+              'Changes sent to gate',
+              `${info.scheduled ? 'Scheduled send' : 'Send to gate'} completed by ${gate.actor}.`,
+              'adminAudit',
+            ).catch(logged('email', 'Admin audit alert not sent'));
+          }
         }
         if (what === 'send') emitWebhook(gate.phoneNumber, job.state === 'done' ? 'send.completed' : 'send.failed', { actor: gate.actor, scheduled: Boolean(info.scheduled), error: job.error || null });
         else if (job.state === 'done') emitWebhook(gate.phoneNumber, 'pull.completed', { what, actor: gate.actor, scheduled: Boolean(info.scheduled) });
-        const { adding, ...rest } = info;
+        const { adding, residentSelfService: _residentSelfService, ...rest } = info;
         const action = what === 'send' ? 'send' : 'pull';
         const summary = `${what === 'send' ? 'Sent working copy to gate' : `Pulled ${what}`}${info.scheduled ? ' (scheduled)' : ''}${adding ? ' (gate added)' : ''}`;
         try {

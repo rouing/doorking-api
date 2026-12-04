@@ -35,7 +35,13 @@ export function authRoutes(modules: Modules): Route[] {
       await dk.recordLoginAudit(store, { ...entry, role, ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '') });
     } catch (err) { onAuditErr(err); }
   };
-  return [...sessionRoutes(modules, auditLogin), ...emailLinkRoutes(modules, auditLogin), ...passkeyRoutes(modules, auditLogin), ...ssoRoutes(modules, auditLogin)];
+  return [
+    ...sessionRoutes(modules, auditLogin),
+    ...emailLinkRoutes(modules, auditLogin),
+    ...passkeyRoutes(modules, auditLogin),
+    ...ssoRoutes(modules, auditLogin),
+    ...socialRoutes(modules, auditLogin),
+  ];
 }
 
 /**
@@ -45,11 +51,11 @@ export function authRoutes(modules: Modules): Route[] {
  * @returns Registered route definitions for this area.
  */
 function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
-  const { config, defaults, gateEvents, gateInfo, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
+  const { config, defaults, eligibleSocialResidentGates, gateEvents, gateInfo, isSocialResidentGateEligible, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
   const {
     allSsoProviders, clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, gatePhoneForHost, hostGatePhone,
     isAllowedOrigin, isInternalRequest, loginSsoList, oneSetupAtATime, passwordOff, sessionClientFor, sessionCookieOpts,
-    sessionTokenFor, setupCodeMatches, signInKeys, stepUpRefusal, stepUpUntil, strongUntil,
+    sessionTokenFor, setupCodeMatches, signInKeys, socialProviders, stepUpRefusal, stepUpUntil, strongUntil,
   } = modules.auth;
   async function initialGateFor(req: FastifyRequest, username: string): Promise<string | null> {
     const bound = hostGatePhone(req);
@@ -117,6 +123,13 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     return { branding: await dk.getSingleGateBranding(store), gatePhone: null, hostBound: false };
   };
 
+  const publicSocialForGate = async (gatePhone: string | null): Promise<dk.PublicSocialProviderInfo[]> => {
+    const providers = socialProviders();
+    if (!providers.length) return [];
+    if (gatePhone && !await dk.isGateSocialLoginEnabled(store, gatePhone)) return [];
+    return providers.map(dk.toPublicSocialInfo);
+  };
+
   return [
     // Session: sign in with a local account; the sid cookie authenticates every later call. setup: no account exists
     // yet (POST /api/setup creates the first one).
@@ -124,16 +137,23 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const apps = publicAppsInfo();
       if (!session) {
         const { branding, gatePhone, hostBound } = await resolveSessionBranding(req);
-        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), apps, branding, ...(await dk.userCount(store) === 0 && { setup: true }) }];
+        const social = await publicSocialForGate(gatePhone);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), social, apps, branding, ...(await dk.userCount(store) === 0 && { setup: true }) }];
       }
       const user = await dk.getUser(store, session.user);
       if (!user) {
         const { branding, gatePhone, hostBound } = await resolveSessionBranding(req);
-        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), apps, branding }];
+        const social = await publicSocialForGate(gatePhone);
+        return [200, { loggedIn: false, emailEnabled: Boolean(mailer), sso: loginSsoList(gatePhone, { hostBound }), social, apps, branding }];
       }
-      const open = session.gate ? await dk.accessOf(store, session.gate, session.user) : null;
+      const isSocialSession = session.authClass === 'social_resident';
+      const rawOpen = session.gate ? await dk.accessOf(store, session.gate, session.user) : null;
+      const open = rawOpen && (!isSocialSession || (session.gate && await isSocialResidentGateEligible(user.username, session.gate))) ? rawOpen : null;
       const rec = open && session.gate ? await dk.getGate(store, session.gate) : null;
-      const isResidentOnly = await dk.isResidentOnlyUser(store, user.username);
+      const actualResidentOnly = await dk.isResidentOnlyUser(store, user.username);
+      const isResidentOnly = actualResidentOnly || isSocialSession;
+      const hasHiddenStaffGates = isSocialSession && !actualResidentOnly;
+      const accountSecurityLocked = isSocialSession;
       let ssoForUser: dk.SsoProviderInfo[] = [];
       if (!isResidentOnly) {
         const staffPhones = new Set(
@@ -168,10 +188,11 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       ]);
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
         notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, alertPrefs: user.alertPrefs, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
-        sso: ssoForUser, apps, branding: null, hubOrigin: dk.hubOriginForConfig(config), verifiedGateCount: gateCount,
+        sso: ssoForUser, social: socialProviders().map(dk.toPublicSocialInfo), apps, branding: null, hubOrigin: dk.hubOriginForConfig(config), verifiedGateCount: gateCount,
         hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
         hasPasskey, stepUpMinutes: config.security.stepUpMinutes,
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
+        authClass: session.authClass, accountSecurityLocked, hasHiddenStaffGates,
         isResidentOnly, hasPortalUnit,
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
         gate: resolvedGate, defaults, holidayList: dk.FIXED_HOLIDAYS }];
@@ -272,20 +293,31 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (session.mcpGrant) {
         return [403, { error: 'Delegated AI client tokens cannot mint new tokens.' }];
       }
+      const isSocialSession = session.authClass === 'social_resident';
       const isResidentOnly = await dk.isResidentOnlyUser(store, session.user);
       const clientName = String(body.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
-      const rawScopes = Array.isArray(body.scopes) ? body.scopes.map(String) : ['doorking:read'];
-      const allowedScopes = rawScopes.filter((s) => {
-        if (s === 'doorking:stage' || s === 'doorking:physical') return !isResidentOnly;
-        return s === 'doorking:read' || s === 'doorking:portal';
-      });
-      const scopes = allowedScopes.length ? [...new Set(allowedScopes)] : ['doorking:read'];
-      if (scopes.includes('doorking:physical') || scopes.includes('doorking:stage')) {
-        if (!stepUpUntil(session)) return await stepUpRefusal(session);
+      const rawScopes = Array.isArray(body.scopes) ? body.scopes.map(String) : (isSocialSession ? [] : ['doorking:read']);
+      let scopes: string[];
+      if (isSocialSession) {
+        if (!rawScopes.length || rawScopes.some((s) => s !== 'doorking:portal')) {
+          return [403, { error: 'Social sign-in sessions can only mint Resident Portal (doorking:portal) tokens.' }];
+        }
+        scopes = ['doorking:portal'];
+      } else {
+        const allowedScopes = rawScopes.filter((s) => {
+          if (s === 'doorking:stage' || s === 'doorking:physical') return !isResidentOnly;
+          return s === 'doorking:read' || s === 'doorking:portal';
+        });
+        scopes = allowedScopes.length ? [...new Set(allowedScopes)] : ['doorking:read'];
+        if (scopes.includes('doorking:physical') || scopes.includes('doorking:stage')) {
+          if (!stepUpUntil(session)) return await stepUpRefusal(session);
+        }
       }
 
       // Intersect requested per-gate relay grants strictly with what this user is authorized to open.
-      const gates = await dk.userGates(store, session.user);
+      const gates = isSocialSession
+        ? await eligibleSocialResidentGates(session.user)
+        : await dk.userGates(store, session.user);
       const rawRelays = (body.relays && typeof body.relays === 'object' && !Array.isArray(body.relays))
         ? (body.relays as Record<string, unknown>)
         : {};
@@ -319,10 +351,14 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         allowActivity: body.allowActivity === true,
         ...(origin ? { origin } : {}),
       };
-      const tok = await dk.createSession(store, session.user, { client: 'native', mcpGrant });
+      const tok = await dk.createSession(store, session.user, {
+        client: 'native',
+        mcpGrant,
+        authClass: isSocialSession ? 'social_resident' : 'full',
+      });
       logger('session').info`${session.user} minted delegated MCP bearer session for ${clientName} (scopes: ${scopes.join(',')})`;
       return [200, { token: `dks_${tok}`, user: session.user, mcpGrant }];
-    }),
+    }, { socialAllowed: 'all' }),
 
     // First start only (no account yet): creates the first account, which becomes admin of every gate that has no
     // admin (gates moved over from DKS sign-in), and signs it in. { setupCode, username, password, email? }.
@@ -397,13 +433,21 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       logger('session').info`${token.username} reset their password with an email link`;
       return [200, { username: token.username }];
     }),
-    route('POST', '/api/invite/check', 'public', async ({ body }) => {
+    route('POST', '/api/invite/check', 'public', async ({ req, body }) => {
       const token = await dk.peekToken(store, 'invite', body.token);
       if (!token) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
       const parsed = dk.parseInviteData(token.data);
       const user = await dk.getUser(store, token.username);
       const isResident = parsed.kind === 'resident' || await dk.isResidentOnlyUser(store, token.username);
-      return [200, { username: token.username, email: parsed.email || user?.pendingEmail || user?.email || '', isResident }];
+      let allowSocialLogin = false;
+      if (parsed.kind === 'resident' && await dk.isResidentOnlyUser(store, token.username) && modules.auth.socialProviders().length > 0) {
+        const invitePhone = dk.phoneDigits(parsed.phone);
+        const bound = hostGatePhone(req);
+        if (invitePhone && (!bound || bound === invitePhone)) {
+          allowSocialLogin = await dk.isGateSocialLoginEnabled(store, invitePhone);
+        }
+      }
+      return [200, { username: token.username, email: parsed.email || user?.pendingEmail || user?.email || '', isResident, allowSocialLogin }];
     }),
     route('POST', '/api/invite', 'public', async ({ req, reply, body }) => {
       dk.checkPassword(body.password);
@@ -670,6 +714,451 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         if (isNativeFlow) return reply.redirect(`doorking://sso/callback?error=${encodeURIComponent(msg)}`, 302);
         return reply.redirect(`/#sso-error=${encodeURIComponent(msg)}`, 302);
       }
+    }),
+  ];
+}
+
+/**
+ * Consumer social login routes for Resident Portal access (Google, Microsoft, Apple, Facebook, LinkedIn).
+ * All sessions created here are strictly `auth_class = 'social_resident'` (`strong = false`).
+ */
+function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
+  const { eligibleSocialResidentGates, SOCIAL_GATE_DISABLED, SOCIAL_STAFF_FORBIDDEN, store } = modules.context;
+  const {
+    clientIp, hostGatePhone, NO_SOCIAL_SITE, originForAllowedHost, overLimit, PER_ADDRESS, sessionClientFor,
+    sessionCookieOpts, socialCookieOpts, socialFlows, socialHubOrigin, socialProviderOf, socialProviders,
+  } = modules.auth;
+  const { securityAlert, sendWelcome } = modules.mail;
+
+  async function handleSocialCallback(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    params: Record<string, string>,
+    body: Body,
+    isPost: boolean,
+  ): Promise<Reply | FastifyReply> {
+    reply.header('Cache-Control', 'no-store');
+    reply.header('Referrer-Policy', 'no-referrer');
+    const provider = socialProviderOf(params.id);
+    if (isPost && provider && provider.kind !== 'apple') {
+      return [405, { error: 'POST callback is only supported for Sign in with Apple.' }];
+    }
+    const query = (req.query || {}) as Record<string, unknown>;
+    const rawState = String(isPost ? (body.state ?? '') : (query.state ?? ''));
+    if (rawState) {
+      const cachedNative = socialFlows.getNativeCallback(rawState);
+      if (cachedNative) return reply.redirect(cachedNative, 303);
+    }
+    const peeked = rawState ? socialFlows.peekFlow(rawState) : null;
+    const isNative = Boolean(peeked?.native);
+    const returnOrigin = peeked ? originForAllowedHost(peeked.returnHost) : null;
+    if (provider) {
+      reply.clearCookie('dk_social_flow', socialCookieOpts(req, { sameSite: provider.kind === 'apple' ? 'none' : 'lax' }));
+    }
+    try {
+      if (!provider) throw dk.httpError('That social sign-in provider is not available.', 404);
+      const flowCookie = String(req.cookies?.dk_social_flow || '');
+      const result = await dk.finishSocialFlow(socialFlows, provider, {
+        code: isPost ? (body.code ? String(body.code) : undefined) : (query.code ? String(query.code) : undefined),
+        state: rawState || undefined,
+        error: isPost ? (body.error ? String(body.error) : undefined) : (query.error ? String(query.error) : undefined),
+        errorDescription: isPost
+          ? (body.error_description ? String(body.error_description) : undefined)
+          : (query.error_description ? String(query.error_description) : undefined),
+        appleUserJson: isPost && body.user ? String(body.user) : undefined,
+        cookieBinding: flowCookie,
+      });
+      const targetOrigin = originForAllowedHost(result.returnHost);
+      if (!result.native && !targetOrigin) throw dk.httpError(NO_SOCIAL_SITE, 400);
+
+      if (result.mode === 'link' && result.linkAuthClass === 'social_resident' && result.linkUsername) {
+        if (!await dk.isResidentOnlyUser(store, result.linkUsername)) {
+          throw dk.httpError(SOCIAL_STAFF_FORBIDDEN, 403);
+        }
+      }
+
+      const done = await dk.completeSocialAuth(store, provider, {
+        mode: result.mode,
+        identity: result.identity,
+        inviteToken: result.inviteToken,
+        linkUsername: result.linkUsername,
+        hostGatePhone: result.hostGatePhone,
+      });
+
+      if (done.outcome === 'linked' && result.mode === 'link') {
+        await securityAlert(done.username, `Social sign-in with ${provider.name} was linked to your account`);
+        logger('session').info`${done.username} linked social sign-in (${provider.name})`;
+        if (result.native) {
+          const deepLink = `doorking://social/callback?linked=${encodeURIComponent(provider.id)}`;
+          socialFlows.rememberNativeCallback(rawState, deepLink);
+          return reply.redirect(deepLink, 303);
+        }
+        const finishCode = socialFlows.issueFinishCode({
+          returnHost: result.returnHost,
+          initBindingHash: result.initBindingHash,
+          mode: 'link',
+          username: done.username,
+          providerId: provider.id,
+          hostGatePhone: result.hostGatePhone,
+        });
+        return reply.redirect(`${targetOrigin}/api/social/finish?c=${encodeURIComponent(finishCode)}`, 303);
+      }
+
+      if (done.outcome === 'invite-accepted') {
+        await sendWelcome(done.username, { phone: done.gatePhone || '', isResident: true });
+      } else if (done.outcome === 'linked') {
+        await securityAlert(done.username, `Social sign-in with ${provider.name} was linked to your account`);
+      }
+
+      await auditLogin(req, {
+        username: done.username,
+        identifier: result.identity.email || done.username,
+        role: 'resident',
+        method: `social:${provider.id}`,
+        outcome: 'success',
+      });
+      logger('session').info`${done.username} signed in via social login (${provider.name}, ${done.outcome})`;
+
+      if (result.native && result.nativeChallenge) {
+        const nativeCode = socialFlows.issueNativeCode({
+          username: done.username,
+          providerId: provider.id,
+          hostGatePhone: result.hostGatePhone || done.gatePhone || null,
+          nativeChallenge: result.nativeChallenge,
+        });
+        const deepLink = `doorking://social/callback?code=${encodeURIComponent(nativeCode)}`;
+        socialFlows.rememberNativeCallback(rawState, deepLink);
+        return reply.redirect(deepLink, 303);
+      }
+      const finishCode = socialFlows.issueFinishCode({
+        returnHost: result.returnHost,
+        initBindingHash: result.initBindingHash,
+        mode: result.mode,
+        username: done.username,
+        providerId: provider.id,
+        hostGatePhone: result.hostGatePhone || done.gatePhone || null,
+      });
+      return reply.redirect(`${targetOrigin}/api/social/finish?c=${encodeURIComponent(finishCode)}`, 303);
+    } catch (caught) {
+      const err = caught as Error & { status?: number };
+      await auditLogin(req, {
+        username: null,
+        identifier: provider?.id || 'social',
+        role: 'resident',
+        method: `social:${provider?.id || 'unknown'}`,
+        outcome: 'failed',
+        reason: err.message,
+      });
+      logger('session').warn`Social sign-in${provider ? ` with ${provider.name}` : ''} refused: ${err.message}`;
+      const msg = err.status ? err.message : `The ${provider ? provider.name : 'social'} sign-in could not be verified. Try again.`;
+      if (isNative) {
+        const deepLink = `doorking://social/callback?error=${encodeURIComponent(msg)}`;
+        if (rawState) socialFlows.rememberNativeCallback(rawState, deepLink);
+        return reply.redirect(deepLink, 303);
+      }
+      if (peeked && returnOrigin) {
+        const finishCode = socialFlows.issueFinishCode({
+          returnHost: peeked.returnHost,
+          initBindingHash: peeked.initBindingHash,
+          mode: peeked.mode,
+          providerId: peeked.providerId,
+          hostGatePhone: peeked.hostGatePhone,
+          error: msg,
+        });
+        return reply.redirect(`${returnOrigin}/api/social/finish?c=${encodeURIComponent(finishCode)}`, 303);
+      }
+      return reply.redirect(`/#social-error=${encodeURIComponent(msg)}`, 303);
+    }
+  }
+
+  return [
+    // Starts a consumer social login or resident invite acceptance flow.
+    route('POST', '/api/social/start', 'public', async ({ req, reply, body }) => {
+      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+        return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
+      }
+      const provider = socialProviderOf(body.provider);
+      if (!provider) return [404, { error: 'That social sign-in provider is not available.' }];
+      const hubOrigin = socialHubOrigin(req);
+      const returnHost = requestHost(req);
+      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: NO_SOCIAL_SITE }];
+
+      const isNative = body.native === true;
+      const invite = typeof body.invite === 'string' && body.invite.trim() ? body.invite.trim() : undefined;
+      const bound = hostGatePhone(req);
+      let slugPhone: string | null = null;
+      if (!bound && !invite && typeof body.gateSlug === 'string') {
+        const slug = body.gateSlug.trim().toLowerCase();
+        if (dk.SLUG_RE.test(slug)) slugPhone = await dk.getGatePhoneBySlug(store, slug);
+      }
+      const targetGatePhone = bound || (invite ? null : slugPhone) || null;
+      if (targetGatePhone && !await dk.isGateSocialLoginEnabled(store, targetGatePhone)) {
+        return [403, { error: SOCIAL_GATE_DISABLED }];
+      }
+      if (invite) {
+        const tok = await dk.peekToken(store, 'invite', invite);
+        if (!tok) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
+        const parsed = dk.parseInviteData(tok.data);
+        if (parsed.kind !== 'resident' || !await dk.isResidentOnlyUser(store, tok.username)) {
+          return [403, { error: 'Social sign-in can only be used with Resident Portal invitations.' }];
+        }
+        const invitePhone = dk.phoneDigits(parsed.phone);
+        if (bound && invitePhone && bound !== invitePhone) {
+          return [403, { error: 'This invitation belongs to a different gate.' }];
+        }
+        if (invitePhone && !await dk.isGateSocialLoginEnabled(store, invitePhone)) {
+          return [403, { error: SOCIAL_GATE_DISABLED }];
+        }
+      }
+
+      let initBindingHash: Buffer = Buffer.alloc(0);
+      let nativeVerifier: string | undefined;
+      let nativeChallenge: Buffer | undefined;
+      if (isNative) {
+        nativeVerifier = dk.randomSocialToken();
+        nativeChallenge = dk.hashSocialBinding(nativeVerifier);
+      } else {
+        const initBinding = dk.randomSocialToken();
+        initBindingHash = dk.hashSocialBinding(initBinding);
+        reply.setCookie('dk_social_init', initBinding, socialCookieOpts(req, { maxAge: 600, sameSite: 'lax' }));
+      }
+      const ticket = socialFlows.issueInitTicket({
+        initBindingHash,
+        returnHost,
+        hostGatePhone: targetGatePhone,
+        providerId: provider.id,
+        mode: invite ? 'invite' : 'signin',
+        inviteToken: invite,
+        native: isNative,
+        nativeChallenge,
+      });
+      return [200, {
+        url: `${hubOrigin}/api/social/begin?t=${encodeURIComponent(ticket)}`,
+        ...(nativeVerifier ? { nativeVerifier } : {}),
+      }];
+    }),
+
+    // Hub hop: consumes single-use init ticket, sets hub-scoped dk_social_flow cookie, redirects to IdP.
+    route('GET', '/api/social/begin', 'public', async ({ req, reply }) => {
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Referrer-Policy', 'no-referrer');
+      const ticketId = String((req.query as Record<string, unknown>)?.t || '');
+      const ticket = socialFlows.takeInitTicket(ticketId);
+      if (!ticket) {
+        return reply.redirect(`/#social-error=${encodeURIComponent('Sign-in link expired. Please try again.')}`, 303);
+      }
+      const provider = socialProviderOf(ticket.providerId);
+      const hubOrigin = socialHubOrigin(req);
+      if (!provider || !hubOrigin) {
+        const msg = 'Social sign-in is not available right now.';
+        if (ticket.native) {
+          return reply.redirect(`doorking://social/callback?error=${encodeURIComponent(msg)}`, 303);
+        }
+        return reply.redirect(`/#social-error=${encodeURIComponent(msg)}`, 303);
+      }
+      try {
+        const redirectUri = `${hubOrigin}/api/social/${encodeURIComponent(provider.id)}/callback`;
+        const started = await dk.startSocialFlow(socialFlows, provider, {
+          mode: ticket.mode,
+          redirectUri,
+          returnHost: ticket.returnHost,
+          hostGatePhone: ticket.hostGatePhone,
+          initBindingHash: ticket.initBindingHash,
+          inviteToken: ticket.inviteToken,
+          linkUsername: ticket.linkUsername,
+          linkAuthClass: ticket.linkAuthClass,
+          native: ticket.native,
+          nativeChallenge: ticket.nativeChallenge,
+        });
+        reply.setCookie('dk_social_flow', started.cookieBinding, socialCookieOpts(req, {
+          maxAge: 600,
+          sameSite: provider.kind === 'apple' ? 'none' : 'lax',
+        }));
+        return reply.redirect(started.url, 302);
+      } catch (err) {
+        logger('session').warn`Social sign-in begin failed for ${provider.id}: ${(err as Error).message}`;
+        const msg = 'Could not start social sign-in. Please try again.';
+        if (ticket.native) {
+          return reply.redirect(`doorking://social/callback?error=${encodeURIComponent(msg)}`, 303);
+        }
+        return reply.redirect(
+          `${originForAllowedHost(ticket.returnHost) || ''}/#social-error=${encodeURIComponent(msg)}`,
+          303,
+        );
+      }
+    }),
+
+    // Hub callback (GET for Google/Microsoft/Facebook/LinkedIn; POST form_post for Apple).
+    route('GET', '/api/social/:id/callback', 'public', async ({ req, reply, params, body }) =>
+      handleSocialCallback(req, reply, params, body, false)),
+    route('POST', '/api/social/:id/callback', 'public', async ({ req, reply, params, body }) =>
+      handleSocialCallback(req, reply, params, body, true)),
+
+    // Return-host finish hop: verifies host + dk_social_init cookie hash, sets SameSite=Strict sid, emits trampoline.
+    route('GET', '/api/social/finish', 'public', async ({ req, reply }) => {
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Referrer-Policy', 'no-referrer');
+      const code = String((req.query as Record<string, unknown>)?.c || '');
+      const initCookie = String(req.cookies?.dk_social_init || '');
+      reply.clearCookie('dk_social_init', socialCookieOpts(req, { sameSite: 'lax' }));
+      const entry = socialFlows.takeFinishCode(code);
+      if (!entry || entry.returnHost !== requestHost(req) || !dk.verifySocialBinding(initCookie, entry.initBindingHash)) {
+        return reply.redirect(`/#social-error=${encodeURIComponent('Social sign-in could not be verified. Please try again.')}`, 303);
+      }
+      if (entry.error) {
+        const frag = entry.mode === 'link' ? 'social-link-error' : 'social-error';
+        return reply.redirect(`/#${frag}=${encodeURIComponent(entry.error)}`, 303);
+      }
+      if (entry.mode === 'link') {
+        return reply.redirect(`/#social-linked=${encodeURIComponent(entry.providerId)}`, 303);
+      }
+      if (!entry.username) {
+        return reply.redirect(`/#social-error=${encodeURIComponent('Social sign-in failed.')}`, 303);
+      }
+      const eligible = await eligibleSocialResidentGates(entry.username);
+      if (!eligible.length || (entry.hostGatePhone && !eligible.some((g) => g.phoneNumber === entry.hostGatePhone))) {
+        return reply.redirect(`/#social-error=${encodeURIComponent(SOCIAL_GATE_DISABLED)}`, 303);
+      }
+      const initialGate = entry.hostGatePhone && eligible.some((g) => g.phoneNumber === entry.hostGatePhone)
+        ? entry.hostGatePhone
+        : (eligible.length === 1 ? eligible[0].phoneNumber : null);
+      const tok = await dk.createSession(store, entry.username, {
+        strong: false,
+        client: sessionClientFor(req),
+        gate: initialGate,
+        authClass: 'social_resident',
+      });
+      reply.setCookie('sid', tok, sessionCookieOpts(req));
+      const rawReturnTo = String(req.cookies?.dk_return_to || '');
+      const returnTo = (() => { try { return decodeURIComponent(rawReturnTo); } catch { return rawReturnTo; } })();
+      let target = '/';
+      if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {
+        reply.clearCookie('dk_return_to', { path: '/' });
+        target = returnTo;
+      }
+      return reply
+        .code(200)
+        .type('text/html; charset=utf-8')
+        .header('Cache-Control', 'no-store')
+        .send(`<!doctype html><meta http-equiv="refresh" content="0;url=${target}"><script>location.replace(${JSON.stringify(target)});</script>`);
+    }),
+
+    // Native mobile/desktop exchange of single-use PKCE-bound code for a social_resident bearer token.
+    route('POST', '/api/social/native-exchange', 'public', async ({ req, body }) => {
+      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+        return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
+      }
+      const entry = socialFlows.consumeNativeCode(body.code, body.verifier);
+      const eligible = await eligibleSocialResidentGates(entry.username);
+      if (!eligible.length || (entry.hostGatePhone && !eligible.some((g) => g.phoneNumber === entry.hostGatePhone))) {
+        return [403, { error: SOCIAL_GATE_DISABLED }];
+      }
+      const initialGate = entry.hostGatePhone && eligible.some((g) => g.phoneNumber === entry.hostGatePhone)
+        ? entry.hostGatePhone
+        : (eligible.length === 1 ? eligible[0].phoneNumber : null);
+      const tok = await dk.createSession(store, entry.username, {
+        strong: false,
+        client: 'native',
+        gate: initialGate,
+        authClass: 'social_resident',
+      });
+      return [200, { ok: true, sessionToken: `dks_${tok}`, authClass: 'social_resident' as const }];
+    }),
+
+    // Native Android Google Sign-In nonce issuer.
+    route('POST', '/api/social/google-nonce', 'public', async ({ req, body }) => {
+      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+        return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
+      }
+      const requestedId = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
+      const provider = requestedId
+        ? socialProviderOf(requestedId)
+        : socialProviders().find((p) => p.kind === 'google' && p.nativeGoogle);
+      if (!provider || provider.kind !== 'google' || !provider.nativeGoogle) {
+        return [404, { error: 'Native Google sign-in is not enabled on this server.' }];
+      }
+      return [200, { nonce: socialFlows.issueGoogleNonce(provider.id), provider: provider.id, clientId: provider.clientId }];
+    }),
+
+    // Native Android Google Sign-In ID token verification (supports signin & optional resident invite acceptance).
+    route('POST', '/api/social/google-id-token', 'public', async ({ req, body }) => {
+      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+        return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
+      }
+      const requestedId = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
+      const provider = requestedId
+        ? socialProviderOf(requestedId)
+        : socialProviders().find((p) => p.kind === 'google' && p.nativeGoogle);
+      if (!provider || provider.kind !== 'google' || !provider.nativeGoogle) {
+        return [404, { error: 'Native Google sign-in is not enabled on this server.' }];
+      }
+      const idToken = String(body.idToken || '').trim();
+      const nonce = String(body.nonce || '').trim();
+      if (!idToken || !nonce) return [400, { error: 'idToken and nonce are required.' }];
+      const bound = hostGatePhone(req);
+      if (bound && !await dk.isGateSocialLoginEnabled(store, bound)) {
+        return [403, { error: SOCIAL_GATE_DISABLED }];
+      }
+      let identity: dk.SocialClaims;
+      try {
+        identity = await dk.verifySocialGoogleIdToken(socialFlows, provider, idToken, nonce);
+      } catch (err) {
+        const e = err as Error & { status?: number };
+        await auditLogin(req, {
+          username: null,
+          identifier: provider.id,
+          role: 'resident',
+          method: `social:${provider.id}`,
+          outcome: 'failed',
+          reason: e.message,
+        });
+        return [e.status || 401, { error: e.message }];
+      }
+
+      const invite = typeof body.invite === 'string' && body.invite.trim() ? body.invite.trim() : undefined;
+      let done: Awaited<ReturnType<typeof dk.completeSocialAuth>>;
+      try {
+        done = await dk.completeSocialAuth(store, provider, {
+          mode: invite ? 'invite' : 'signin',
+          identity,
+          inviteToken: invite,
+          hostGatePhone: bound,
+        });
+      } catch (err) {
+        const e = err as Error & { status?: number };
+        await auditLogin(req, {
+          username: null,
+          identifier: identity.email || provider.id,
+          role: 'resident',
+          method: `social:${provider.id}`,
+          outcome: 'failed',
+          reason: e.message,
+        });
+        return [e.status || 403, { error: e.message }];
+      }
+      if (done.outcome === 'invite-accepted') {
+        await sendWelcome(done.username, { phone: done.gatePhone || '', isResident: true });
+      } else if (done.outcome === 'linked') {
+        await securityAlert(done.username, `Social sign-in with ${provider.name} was linked to your account`);
+      }
+      await auditLogin(req, {
+        username: done.username,
+        identifier: identity.email || done.username,
+        role: 'resident',
+        method: `social:${provider.id}`,
+        outcome: 'success',
+      });
+      const eligible = await eligibleSocialResidentGates(done.username);
+      const initialGate = bound && eligible.some((g) => g.phoneNumber === bound)
+        ? bound
+        : (done.gatePhone || (eligible.length === 1 ? eligible[0].phoneNumber : null));
+      const tok = await dk.createSession(store, done.username, {
+        strong: false,
+        client: 'native',
+        gate: initialGate,
+        authClass: 'social_resident',
+      });
+      return [200, { ok: true, sessionToken: `dks_${tok}`, authClass: 'social_resident' as const }];
     }),
   ];
 }

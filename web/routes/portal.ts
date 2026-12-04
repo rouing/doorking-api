@@ -21,7 +21,7 @@ const BUZZ_COOLDOWN_MS = 30000;
  * @returns Registered route definitions for the resident portal and admin review queues.
  */
 export function portalRoutes(modules: Modules): Route[] {
-  const { gateEvents, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
+  const { gateEvents, isSocialResidentGateEligible, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
   const { openSseStream, overLimit, stepUpRefusal, strongUntil } = modules.auth;
   const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
@@ -134,7 +134,7 @@ export function portalRoutes(modules: Modules): Route[] {
       try {
         const prepared = await prepareGateSend(gate);
         if (!accountBusy(gate)) {
-          void startSend(gate, prepared, {});
+          void startSend(gate, prepared, { residentSelfService: true });
           syncing = true;
         }
       } catch (err) {
@@ -304,7 +304,13 @@ export function portalRoutes(modules: Modules): Route[] {
           if (ev.type === 'job' || ev.type === 'status' || ev.type === 'relay') pushStatus(writeEvent);
         },
         verifyAccess: async () => {
-          try { await verifyPortalAccess(gate, session.user); return true; } catch { return false; }
+          try {
+            if (session.authClass === 'social_resident') {
+              if (!await isSocialResidentGateEligible(session.user, gate.phoneNumber)) return false;
+            }
+            await verifyPortalAccess(gate, session.user);
+            return true;
+          } catch { return false; }
         },
       });
     })),

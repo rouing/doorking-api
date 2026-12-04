@@ -35,6 +35,7 @@ export const DEFAULT_RESIDENT_PORTAL_PREFS: ResidentPortalPrefs = {
   showSnapshots: false,
   allowRequests: true,
   requirePasskeyForBuzz: false,
+  allowSocialLogin: true,
 };
 
 /**

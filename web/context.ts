@@ -18,6 +18,7 @@ export type Reply = readonly [number, unknown];
  */
 export interface Session {
   tokenHash: string; user: string; gate: string | null; mustChangePassword: boolean; strongAt: number | null; signedInAt: number;
+  authClass: dk.SessionAuthClass;
   apiKey?: { id: string; name: string; phone: string; role: GateRole; scopes: ApiKeyScope[] | null };
   mcpGrant?: dk.McpGrant | null;
 }
@@ -31,7 +32,7 @@ export interface JobState {
   startedAt?: Date; finishedAt?: Date; log: string[]; error?: string; adding?: boolean;
 }
 /** adding: the first pull of a gate being added; it is saved as a managed gate only when that pull succeeds. */
-export interface JobInfo { scheduled?: boolean; details?: RecordChange[]; adding?: boolean }
+export interface JobInfo { scheduled?: boolean; details?: RecordChange[]; adding?: boolean; residentSelfService?: boolean }
 export interface PullSteps { prepare?: () => Promise<unknown>; afterPull?: (log: (line: string) => void) => Promise<void> }
 export interface SnapRun {
   state: 'running' | 'done' | 'stopped' | 'failed'; startedAt: Date; finishedAt?: Date; log: string[]; minute?: string;
@@ -42,6 +43,7 @@ export interface SnapRun {
 export interface Services {
   config: dk.ServerConfig; store: dk.Store; cameras: ReturnType<typeof dk.createCameraRunner>; mailer: dk.Mailer | null;
   ssoFlowsOptions?: dk.SsoFlowsOptions;
+  socialFlowsOptions?: dk.SocialFlowsOptions;
   domainResolver?: dk.DomainDnsResolver;
   gateEmailOptions?: dk.GateEmailOptions;
 }
@@ -262,9 +264,39 @@ export function createContext(deps: Services) {
    * @returns Promise resolving to `Gate`.
    * @throws HTTP 404 error on invalid input or conflict.
    */
-  async function gateFor(session: { user: string }, phone: string): Promise<Gate> {
+  const SOCIAL_STAFF_FORBIDDEN = 'Social sign-in is limited to Resident Portal access. Sign in with your password, passkey, or staff SSO to manage gates.';
+  const SOCIAL_GATE_DISABLED = 'Social sign-in is not enabled for this gate.';
+  /**
+   * True when `username` has a `resident` role on `phone`, the gate exists, its Resident Portal is enabled,
+   * and `allowSocialLogin` has not been opted out.
+   */
+  async function isSocialResidentGateEligible(username: string, phone: string): Promise<boolean> {
+    const digits = dk.phoneDigits(phone);
+    if (!digits) return false;
+    const [rec, role] = await Promise.all([dk.getGate(store, digits), dk.accessOf(store, digits, username)]);
+    if (!rec || role !== 'resident') return false;
+    const portal = dk.normalizeResidentPortalPrefs((await prefsOf(rec.phoneNumber)).residentPortal);
+    return portal.enabled && portal.allowSocialLogin !== false;
+  }
+  /** Returns all gates where `username` is eligible to sign in and operate via a `social_resident` session. */
+  async function eligibleSocialResidentGates(username: string) {
+    const gates = await dk.userGates(store, username);
+    const eligible: typeof gates = [];
+    for (const g of gates) {
+      if (g.role !== 'resident') continue;
+      const portal = dk.normalizeResidentPortalPrefs((await prefsOf(g.phoneNumber)).residentPortal);
+      if (portal.enabled && portal.allowSocialLogin !== false) eligible.push(g);
+    }
+    return eligible;
+  }
+  async function gateFor(session: { user: string; authClass?: dk.SessionAuthClass }, phone: string): Promise<Gate> {
     const [rec, role] = await Promise.all([dk.getGate(store, phone), dk.accessOf(store, phone, session.user)]);
     if (!rec || !role) throw dk.httpError(NO_GATE, 404);
+    if (session.authClass === 'social_resident') {
+      if (role !== 'resident') throw dk.httpError(SOCIAL_STAFF_FORBIDDEN, 403);
+      const portal = dk.normalizeResidentPortalPrefs((await prefsOf(rec.phoneNumber)).residentPortal);
+      if (!portal.enabled || portal.allowSocialLogin === false) throw dk.httpError(SOCIAL_GATE_DISABLED, 403);
+    }
     return asGate(rec, role, session.user);
   }
   const prefsOf = (phone: string): Promise<GatePrefs> => dk.getPrefs(store, phone);
@@ -325,9 +357,10 @@ export function createContext(deps: Services) {
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
   const ssoFlowsOptions = deps.ssoFlowsOptions;
+  const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

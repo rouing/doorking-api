@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS gate_working (
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
   gate TEXT CONSTRAINT sessions_gate_fkey REFERENCES managed_gates(phone) ON DELETE SET NULL,
-  strong_at TIMESTAMPTZ, client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB);
+  strong_at TIMESTAMPTZ, client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
+  auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident')));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident'));
 CREATE INDEX IF NOT EXISTS sessions_username ON sessions (username);
 CREATE INDEX IF NOT EXISTS sessions_gate ON sessions (gate) WHERE gate IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_sso_providers (
@@ -135,6 +137,17 @@ CREATE TABLE IF NOT EXISTS user_identities (provider TEXT NOT NULL, subject TEXT
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, email TEXT NOT NULL, linked_at TIMESTAMPTZ NOT NULL,
   last_used_at TIMESTAMPTZ, last_claims JSONB, PRIMARY KEY (provider, subject));
 CREATE INDEX IF NOT EXISTS user_identities_username ON user_identities (username);
+-- Resident social login: server-wide consumer OAuth/OIDC identities linked to resident-portal users.
+CREATE TABLE IF NOT EXISTS user_social_identities (
+  provider     TEXT NOT NULL,
+  subject      TEXT NOT NULL,
+  username     TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  email        TEXT NOT NULL DEFAULT '',
+  linked_at    TIMESTAMPTZ NOT NULL,
+  last_used_at TIMESTAMPTZ,
+  PRIMARY KEY (provider, subject)
+);
+CREATE INDEX IF NOT EXISTS user_social_identities_username ON user_social_identities (username);
 CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);

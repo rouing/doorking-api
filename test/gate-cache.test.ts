@@ -1280,7 +1280,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 44, 'expected 44 total foreign keys in schema');
+  assert.strictEqual(fkCount, 45, 'expected 45 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -3974,7 +3974,7 @@ test('hidePortalHoldNoise hides paired Hold Begin/Hold End within 90s of Portal 
   const adminCookie = await signIn(call, 'admin', PW);
   const bcd = (n) => parseInt(String(n), 16);
   const now = new Date();
-  now.setSeconds(0, 0);
+  now.setHours(14, 30, 0, 0);
   const earlier = new Date(now.getTime() - 10 * 60_000);
   const makeHoldRec = (dt, type) => {
     const h = dt.getHours() % 12 || 12;

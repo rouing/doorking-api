@@ -18,6 +18,7 @@ import type { Modules } from './modules.ts';
 import { logger, withLogContext } from '../src/logging.ts';
 
 const P = '/api/portal/gates/:phone';
+const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
 const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'DELETE /api/session', 'GET /api/gates']);
 const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
   'doorking:read': new Set([
@@ -146,6 +147,18 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     }
     return done(null, parsed);
   });
+  // Narrow exception for Sign in with Apple `response_mode=form_post` callbacks ONLY; rejected (415) on every other route.
+  fastify.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 16384 }, (req, body, done) => {
+    if (req.method !== 'POST' || !SOCIAL_CALLBACK_PATH_RE.test(req.url)) {
+      return done(dk.httpError('JSON required', 415));
+    }
+    const params = new URLSearchParams(typeof body === 'string' ? body : '');
+    const out: Record<string, string> = {};
+    for (const [k, v] of params.entries()) {
+      if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
+    }
+    return done(null, out);
+  });
 }
 
 /**
@@ -181,11 +194,20 @@ function registerGlobalHooks(
     if (isStopping()) return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
     if (!isAllowedHost(requestHost(req))) return reply.code(403).send({ error: 'Forbidden host' });
     const origin = req.headers.origin;
-    if (req.method !== 'GET' && origin && !isAllowedOrigin(origin)) {
-      return reply.code(403).send({ error: 'Forbidden origin' });
+    const isSocialCallbackPost = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
+    if (req.method !== 'GET' && origin) {
+      const appleOriginAllowed = isSocialCallbackPost && (origin === 'null' || origin.toLowerCase() === 'https://appleid.apple.com');
+      if (!appleOriginAllowed && !isAllowedOrigin(origin)) {
+        return reply.code(403).send({ error: 'Forbidden origin' });
+      }
     }
-    if ((req.method === 'POST' || req.method === 'PUT') && !/^application\/json/.test(req.headers['content-type'] || '')) {
-      return reply.code(415).send({ error: 'JSON required' });
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const ct = req.headers['content-type'] || '';
+      const isJson = /^application\/json/i.test(ct);
+      const isAppleFormPost = isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
+      if (!isJson && !isAppleFormPost) {
+        return reply.code(415).send({ error: 'JSON required' });
+      }
     }
   });
   fastify.addHook('onResponse', async (req, reply) => {
@@ -276,7 +298,7 @@ function sendReply(reply: FastifyReply, out: Reply, req: FastifyRequest, pathnam
  * @returns Promise resolving to the configured `FastifyInstance`.
  */
 export async function createFastifyServer(modules: Modules, routes: Route[], isStopping: () => boolean): Promise<FastifyInstance> {
-  const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, store } = modules.context;
+  const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, SOCIAL_STAFF_FORBIDDEN, store } = modules.context;
   const { currentSession, isAllowedHost, isAllowedOrigin, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
   const fastify = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, routerOptions: { maxParamLength: 1400 }, exposeHeadRoutes: false });
@@ -311,7 +333,7 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
         return [403, { error: `This API key does not have the required "${required}" scope` }];
       }
     }
-    return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, apiKey: { id: apiKey.id, name: apiKey.name, phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };
+    return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, authClass: 'full', apiKey: { id: apiKey.id, name: apiKey.name, phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };
   }
 
   /**
@@ -379,6 +401,20 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
           if (session?.mcpGrant) {
             const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
             if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
+          }
+          // Central social_resident auth-class gate: deny staff routes and non-allowlisted user routes by default.
+          if (session && session.authClass === 'social_resident') {
+            if (route.scope === 'gate' || route.scope === 'gate-editor' || route.scope === 'gate-admin') {
+              return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+            }
+            if (route.scope === 'user') {
+              if (!route.socialAllowed) {
+                return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+              }
+              if (route.socialAllowed === 'pure-resident' && !await dk.isResidentOnlyUser(store, session.user)) {
+                return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+              }
+            }
           }
           const gate = route.scope.startsWith('gate') ? await routeGate(session!, params.phone) : null;
           if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {

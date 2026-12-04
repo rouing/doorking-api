@@ -45,7 +45,7 @@ function formatLogoReply(meta: dk.GateLogoMeta | null) {
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { asGate, client, config, domainResolver, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
+  const { asGate, client, config, domainResolver, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
@@ -118,13 +118,15 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (session.gate !== gate.phoneNumber) logger('session').info`${session.user} opened gate ${gate.phoneNumber}`;
       await dk.setSessionGate(store, session.tokenHash, gate.phoneNumber);
       return [200, { gate: await gateInfo(gate) }];
-    }),
+    }, { socialAllowed: 'all' }),
 
-    route('DELETE', '/api/session/gate', 'user', async ({ session }) => { await dk.setSessionGate(store, session.tokenHash, null); return [200, { ok: true }]; }),
+    route('DELETE', '/api/session/gate', 'user', async ({ session }) => { await dk.setSessionGate(store, session.tokenHash, null); return [200, { ok: true }]; }, { socialAllowed: 'all' }),
 
     // The gates the signed-in user may open, with their role (never master codes or DKS logins).
     route('GET', '/api/gates', 'user', async ({ session }) => {
-      const list = await dk.userGates(store, session.user);
+      const list = session.authClass === 'social_resident'
+        ? await eligibleSocialResidentGates(session.user)
+        : await dk.userGates(store, session.user);
       const phones = list.map((g) => g.phoneNumber);
       const [logos, domains] = await Promise.all([
         dk.getGateLogoMetaMap(store, phones),
@@ -135,7 +137,7 @@ export function gatesRoutes(modules: Modules): Route[] {
           list.map((g) => gateInfo(g, logos.get(g.phoneNumber) ?? null, domains.get(g.phoneNumber) ?? null)),
         ),
       }];
-    }),
+    }, { socialAllowed: 'all' }),
 
     // Adds a gate: { phoneNumber, masterCode, dksUser, dksPassword, gateConfig }. Refused (409) when it is managed here
     // already or currently being added. The DKS login is checked first, then a pending (verified = false) row is staged
@@ -372,6 +374,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       });
       const changes: string[] = [];
       if (nextRole) {
+        gateEvents.closeForUser(target);
         const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
         await accessEmail(target, (user) => dk.messages.roleChanged(appUrlForGate(gate.phoneNumber), user.username, session.user, name, roleText(nextRole), { brandName: site || undefined }), gate.phoneNumber);
         changes.push(`role to ${roleText(nextRole)}`);

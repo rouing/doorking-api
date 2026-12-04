@@ -27,7 +27,8 @@ type Handler<S extends Scope> = (ctx: Ctx<S>) => Reply | FastifyReply | undefine
  * webOnly: refused for API keys (gate login, users, API keys, deleting the gate's data, leaving).
  * stepUp: set from STEP_UP (sessions need a recent passkey confirmation).
  */
-export interface Route { method: HttpMethod; pattern: string; scope: Scope; handler: Handler<Scope>; webOnly?: boolean; stepUp?: boolean; bodyLimit?: number }
+export type SocialAllowed = 'all' | 'pure-resident';
+export interface Route { method: HttpMethod; pattern: string; scope: Scope; handler: Handler<Scope>; webOnly?: boolean; stepUp?: boolean; bodyLimit?: number; socialAllowed?: SocialAllowed }
 /**
  * Web only.
  *
@@ -45,9 +46,22 @@ export const webOnly = (route: Route): Route => ({ ...route, webOnly: true });
  * @param handler - `Handler<S>` value.
  * @returns `Route` result.
  */
-export function route<S extends Scope>(method: HttpMethod, pattern: string, scope: S, handler: Handler<S>, opts?: { bodyLimit?: number }): Route {
+export function route<S extends Scope>(
+  method: HttpMethod,
+  pattern: string,
+  scope: S,
+  handler: Handler<S>,
+  opts?: { bodyLimit?: number; socialAllowed?: SocialAllowed },
+): Route {
   // The request handler checks the scope first (web/requests.ts), so the context has what scope S promises.
-  return { method, pattern, scope, handler: (ctx) => handler(ctx as Ctx<S>), ...(opts?.bodyLimit && { bodyLimit: opts.bodyLimit }) };
+  return {
+    method,
+    pattern,
+    scope,
+    handler: (ctx) => handler(ctx as Ctx<S>),
+    ...(opts?.bodyLimit && { bodyLimit: opts.bodyLimit }),
+    ...(opts?.socialAllowed && { socialAllowed: opts.socialAllowed }),
+  };
 }
 
 export const G = '/api/gates/:phone';

@@ -493,7 +493,7 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
       body: { token: staffTok },
     });
     assert.equal(check.status, 200);
-    assert.deepEqual(check.body, { username: 'alice', email: 'alice@example.com', isResident: false });
+    assert.deepEqual(check.body, { username: 'alice', email: 'alice@example.com', isResident: false, allowSocialLogin: false });
 
     const accept = await httpJson(port, 'POST', '/api/invite', {
       host: 'gate1.example.com',
@@ -517,7 +517,7 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
       body: { token: resTok },
     });
     assert.equal(checkRes.status, 200);
-    assert.deepEqual(checkRes.body, { username: 'resuser', email: 'resident@example.com', isResident: true });
+    assert.deepEqual(checkRes.body, { username: 'resuser', email: 'resident@example.com', isResident: true, allowSocialLogin: false });
 
     const acceptRes = await httpJson(port, 'POST', '/api/invite', {
       host: 'gate1.example.com',

@@ -5658,6 +5658,526 @@
         }
       }
     },
+    "/api/social/start": {
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Start consumer social login or resident invite acceptance flow",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "invite": {
+                    "type": "string"
+                  },
+                  "native": {
+                    "type": "boolean"
+                  },
+                  "gateSlug": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hub begin URL and optional native PKCE verifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "nativeVerifier": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/social/begin": {
+      "get": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Hub hop that consumes a single-use init ticket and redirects to the social IdP",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/socialBeginTicket"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to social provider authorization endpoint"
+          }
+        }
+      }
+    },
+    "/api/social/{id}/callback": {
+      "get": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Social OAuth/OIDC authorization code callback",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Redirect to return-host /api/social/finish or doorking://social/callback"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Sign in with Apple form_post callback",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "user": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "303": {
+            "description": "Redirect to return-host /api/social/finish or doorking://social/callback"
+          }
+        }
+      }
+    },
+    "/api/social/finish": {
+      "get": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Return-host finish hop that issues a SameSite=Strict social_resident session cookie",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/socialFinishCode"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Same-origin HTML meta-refresh trampoline"
+          }
+        }
+      }
+    },
+    "/api/social/native-exchange": {
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Exchange a native social login code and verifier for a social_resident bearer session",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "verifier"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "verifier": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "sessionToken",
+                    "authClass"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "sessionToken": {
+                      "type": "string"
+                    },
+                    "authClass": {
+                      "type": "string",
+                      "enum": [
+                        "social_resident"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/social/google-nonce": {
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Issue a single-use nonce for native Android Google social sign-in",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "nonce",
+                    "provider",
+                    "clientId"
+                  ],
+                  "properties": {
+                    "nonce": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "clientId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/social/google-id-token": {
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Verify a native Android Google ID token and issue a social_resident bearer session",
+        "x-auth": "public",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "idToken",
+                  "nonce"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "idToken": {
+                    "type": "string"
+                  },
+                  "nonce": {
+                    "type": "string"
+                  },
+                  "invite": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "sessionToken",
+                    "authClass"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "sessionToken": {
+                      "type": "string"
+                    },
+                    "authClass": {
+                      "type": "string",
+                      "enum": [
+                        "social_resident"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/social": {
+      "get": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "List linked consumer social identities and linkability status",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "providers",
+                    "identities",
+                    "canLink"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PublicSocialProviderInfo"
+                      }
+                    },
+                    "identities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SocialIdentityInfo"
+                      }
+                    },
+                    "canLink": {
+                      "type": "boolean"
+                    },
+                    "lockReason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/me/social/start": {
+      "post": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Start linking a consumer social identity to the signed-in account",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "native": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/me/social/{provider}/{subject}": {
+      "delete": {
+        "tags": [
+          "Single Sign-On"
+        ],
+        "summary": "Unlink a consumer social identity",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/provider"
+          },
+          {
+            "$ref": "#/components/parameters/subject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "identities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SocialIdentityInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/me": {
       "get": {
         "tags": [
@@ -9222,6 +9742,24 @@
           "type": "string"
         },
         "description": "Record identifier."
+      },
+      "socialBeginTicket": {
+        "name": "t",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Single-use hub social init ticket."
+      },
+      "socialFinishCode": {
+        "name": "c",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Single-use social finish code."
       }
     },
     "responses": {
@@ -11156,6 +11694,9 @@
           },
           "requirePasskeyForBuzz": {
             "type": "boolean"
+          },
+          "allowSocialLogin": {
+            "type": "boolean"
           }
         }
       },
@@ -11847,6 +12388,81 @@
           }
         }
       },
+      "PublicSocialProviderInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "google",
+              "microsoft",
+              "apple",
+              "facebook",
+              "linkedin"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "googleClientId": {
+            "type": "string"
+          }
+        }
+      },
+      "SocialIdentityInfo": {
+        "type": "object",
+        "required": [
+          "provider",
+          "providerName",
+          "kind",
+          "subject",
+          "email",
+          "linkedAt"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "providerName": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "google",
+              "microsoft",
+              "apple",
+              "facebook",
+              "linkedin"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "linkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "SsoProviderInfo": {
         "type": "object",
         "required": [
@@ -11977,6 +12593,12 @@
               "$ref": "#/components/schemas/SsoProviderInfo"
             }
           },
+          "social": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicSocialProviderInfo"
+            }
+          },
           "apps": {
             "$ref": "#/components/schemas/AppsInfo"
           },
@@ -12045,6 +12667,19 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "authClass": {
+            "type": "string",
+            "enum": [
+              "full",
+              "social_resident"
+            ]
+          },
+          "accountSecurityLocked": {
+            "type": "boolean"
+          },
+          "hasHiddenStaffGates": {
+            "type": "boolean"
           },
           "isResidentOnly": {
             "type": "boolean"
@@ -12449,6 +13084,9 @@
                 "type": "boolean"
               },
               "requirePasskeyForBuzz": {
+                "type": "boolean"
+              },
+              "allowSocialLogin": {
                 "type": "boolean"
               }
             },

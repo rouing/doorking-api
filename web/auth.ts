@@ -62,7 +62,7 @@ export function requestHost(req: FastifyRequest): string {
  * @returns Operation result.
  */
 export function createAuth(deps: ContextModule) {
-  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, ssoFlowsOptions, store } = deps;
+  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, socialFlowsOptions, ssoFlowsOptions, store } = deps;
   const PUBLIC_HOST_SET = new Set(PUBLIC_HOSTS);
   const INTERNAL_HOST_SET = new Set(config.server.internalHosts);
   let domainToGate = new Map<string, { phone: string; slug: string | null }>();
@@ -320,7 +320,7 @@ export function createAuth(deps: ContextModule) {
       await dk.clearMustChangePassword(store, user.username);
       mustChangePassword = false;
     }
-    return { tokenHash: found.tokenHash, user: user.username, gate: found.gate, mustChangePassword, strongAt: found.strongAt, signedInAt: found.createdAt, mcpGrant: found.mcpGrant };
+    return { tokenHash: found.tokenHash, user: user.username, gate: found.gate, mustChangePassword, strongAt: found.strongAt, signedInAt: found.createdAt, authClass: found.authClass, mcpGrant: found.mcpGrant };
   }
   async function currentSession(req: FastifyRequest): Promise<Session | null> {
     return sessionFromToken(req.cookies?.sid);
@@ -398,6 +398,22 @@ export function createAuth(deps: ContextModule) {
   let ssoProviders: dk.SsoProvider[] = [];
   let ssoById = new Map<string, dk.SsoProvider>();
   const ssoFlows = new dk.SsoFlows(ssoFlowsOptions); // this server's sign-ins in progress
+  const socialFlows = new dk.SocialFlows(socialFlowsOptions); // this server's resident social sign-ins in progress
+  const socialProviders = (): dk.SocialProviderConfig[] => (config.socialLogin.enabled ? config.socialLogin.providers : []);
+  const socialProviderOf = (id: unknown): dk.SocialProviderConfig | undefined =>
+    (typeof id === 'string' && config.socialLogin.enabled ? config.socialLogin.providers.find((p) => p.id === id) : undefined);
+  const originForAllowedHost = (host: string): string | null => {
+    const h = normalizeHostHeader(host);
+    if (!h) return null;
+    if (isPublicHost(h)) return `https://${h}`;
+    if (h === `localhost:${PORT}` || h === `127.0.0.1:${PORT}`) return `http://${h}`;
+    return null;
+  };
+  const socialHubOrigin = (req: FastifyRequest): string | null => {
+    if (PUBLIC_HOSTS[0]) return `https://${PUBLIC_HOSTS[0]}`;
+    return originForAllowedHost(requestHost(req));
+  };
+  const NO_SOCIAL_SITE = `Social sign-in works only over HTTPS on a configured domain or at http://localhost:${PORT}`;
   async function reloadSso(): Promise<void> {
     const gateProviders = await dk.loadAllEnabledGateSsoProviders(store);
     ssoProviders = gateProviders;
@@ -468,6 +484,20 @@ export function createAuth(deps: ContextModule) {
   const ssoCookieOpts = (req: FastifyRequest, maxAge?: number): CookieSerializeOptions => ({
     httpOnly: true, sameSite: 'lax', path: '/api/sso', secure: isPublic(req), ...(maxAge !== undefined && { maxAge }),
   });
+  const socialCookieOpts = (
+    req: FastifyRequest,
+    { maxAge, sameSite }: { maxAge?: number; sameSite?: 'lax' | 'none' } = {},
+  ): CookieSerializeOptions => {
+    const secure = isPublic(req);
+    const effectiveSameSite: 'lax' | 'none' = sameSite === 'none' && secure ? 'none' : 'lax';
+    return {
+      httpOnly: true,
+      sameSite: effectiveSameSite,
+      path: '/api/social',
+      secure,
+      ...(maxAge !== undefined && { maxAge }),
+    };
+  };
   /**
    * Confirms a sensitive change with the current password, checked like a sign-in (5 wrong tries pause it); accounts with
    * no password (single sign-on) aren't asked. Returns the refusal, or null.
@@ -578,6 +608,7 @@ export function createAuth(deps: ContextModule) {
     relyingParty, isPublic, reloadDomains, isInternalRequest, isPublicHost, isAllowedHost, isAllowedOrigin, gatePhoneForHost,
     hostGatePhone, verifiedDomainOf, allAllowedPublicHosts, verifiedDomainsSnapshot, reloadSso, allSsoProviders,
     loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, gateSsoRedirectUris,
-    NO_SSO_SITE, sessionCookieOpts, ssoCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE,
+    NO_SSO_SITE, socialFlows, socialProviders, socialProviderOf, originForAllowedHost, socialHubOrigin, NO_SOCIAL_SITE,
+    sessionCookieOpts, ssoCookieOpts, socialCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE,
   };
 }

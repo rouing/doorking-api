@@ -99,6 +99,18 @@ either.
 
 Primary key (`provider`, `subject`): an identity belongs to one account; an account may have several.
 
+### `user_social_identities` (`social_identities`): consumer social login accounts linked to resident users (`src/social.ts`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `provider` | TEXT | the configured social provider's `id` (`config.socialLogin.providers[].id`, e.g. `google`, `microsoft`, `apple`, `facebook`, `linkedin`) |
+| `subject` | TEXT | the provider's permanent subject identifier (`sub` or Graph user `id`) |
+| `username` | TEXT | references `users(username)` (`ON DELETE CASCADE`); indexed by `user_social_identities_username` |
+| `email` | TEXT, default `''` | the email address asserted by the provider at link or last sign-in (for display; authentication matches on `(provider, subject)`) |
+| `linked_at`, `last_used_at` | TIMESTAMPTZ (null) | when the social identity was linked and last used to sign in |
+
+Primary key (`provider`, `subject`). Every sign-in through `user_social_identities` creates a session with `sessions.auth_class = 'social_resident'` (`strong_at = NULL`).
+
 ### `gate_sso_providers`: per-gate OAuth / OIDC SSO providers for staff & admins (`src/gate-sso.ts`)
 
 | Column | Type | Meaning |
@@ -190,6 +202,7 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `strong_at` | TIMESTAMPTZ, null | the last passkey, hardware biometric, or MFA SSO confirmation (sign-in or step-up); the sensitive actions need one within `security.stepUpMinutes` |
 | `client` | TEXT | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`) or `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`) |
 | `mcp_grant` | JSONB, null | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity, origin? }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions |
+| `auth_class` | TEXT, default `'full'` | `'full'` (password, passkey, or staff OIDC SSO session) or `'social_resident'` (consumer social sign-in session restricted to Resident Portal routes on gates where the user has role `'resident'` and `residentPortal.allowSocialLogin !== false`, with `strong_at = NULL` and account security mutations locked); `CHECK (auth_class IN ('full', 'social_resident'))` |
 
 ### `email_tokens`: one-use links in emails (`src/email.ts`)
 
@@ -526,12 +539,12 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
 
 ## Schema changes
 
-`sql/schema.sql` is the only copy of the schema (41 tables in `sql/schema.sql`—40 application tables plus `meta`—indexes, and 44 enforced foreign-key constraints; no rows). `openStore`
+`sql/schema.sql` is the only copy of the schema (42 tables in `sql/schema.sql`—41 application tables plus `meta`—indexes, and 45 enforced foreign-key constraints; no rows). `openStore`
 runs it on every start, and `node cli.ts db-setup` uses it for a new database (INSTALL.md section 2a). Every `CREATE TABLE`
 and `CREATE [UNIQUE] INDEX` statement is idempotent (`IF NOT EXISTS`), so running it again on an existing database only
 creates missing tables or indexes without removing data.
 
-All tables and 44 foreign keys are declared in `sql/schema.sql`:
+All tables and 45 foreign keys are declared in `sql/schema.sql`:
 - **28 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
   `gate_state`, `gate_working`, `gate_sso_providers`, `gate_access`, `api_keys`, `relay_timers`, `gate_pull_archive`, `webhooks`,
@@ -539,18 +552,18 @@ All tables and 44 foreign keys are declared in `sql/schema.sql`:
 - **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
 - **1 gate-SSO `ON DELETE SET NULL` foreign key** referencing `gate_sso_providers(id)`: `gate_access(sso_provider_id)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
-- **9 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
-  `user_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
+- **10 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
+  `user_identities`, `user_social_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
 - **1 user-scoped `ON DELETE SET NULL` foreign key** referencing `users(username)`: `resident_portal(username)`.
 - **2 session-scoped `ON DELETE CASCADE` foreign keys** referencing `sessions(token_hash)`: `fcm_tokens(session_hash)` and
   `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `user_social_identities_username` on `user_social_identities(username)`, `sessions(gate)`,
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code` on `gate_residents(phone, directory_code)`, and `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables and 44 foreign keys made match `sql/schema.sql`.
+A test checks that the tables and 45 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

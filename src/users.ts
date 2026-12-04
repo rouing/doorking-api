@@ -12,9 +12,9 @@ import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { PASSWORD_MIN } from './shared.ts';
-import type { AlertCategory, AlertChannelPref, AlertPrefs } from './types.ts';
+import type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass } from './types.ts';
 
-export type { AlertCategory, AlertChannelPref, AlertPrefs };
+export type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass };
 
 export const ALERT_CATEGORIES: readonly AlertCategory[] = [
   'gateFailures',
@@ -504,6 +504,7 @@ export async function deleteUserCompletely(store: Store, username: string): Prom
     await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
     await run(tx, 'DELETE FROM email_tokens WHERE username = $1', [name]);
     await run(tx, 'DELETE FROM user_identities WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM user_social_identities WHERE username = $1', [name]);
     await run(tx, 'DELETE FROM resident_requests WHERE username = $1', [name]);
     await run(tx, 'DELETE FROM users WHERE username = $1', [name]);
   });
@@ -742,7 +743,7 @@ interface McpClientSessionInfo {
   createdAt: string;
   lastSeen: string;
 }
-interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null }
+interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null; authClass: SessionAuthClass }
 
 const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
 
@@ -797,15 +798,18 @@ const tokenHash = (token: string) => crypto.createHash('sha256').update(token).d
 export async function createSession(
   store: Store,
   username: string,
-  { strong = false, client = 'web', mcpGrant = null, gate = null }: { strong?: boolean; client?: SessionClient; mcpGrant?: McpGrant | null; gate?: string | null } = {},
+  { strong = false, client = 'web', mcpGrant = null, gate = null, authClass = 'full' }: { strong?: boolean; client?: SessionClient; mcpGrant?: McpGrant | null; gate?: string | null; authClass?: SessionAuthClass } = {},
 ): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date().toISOString();
   const sanitizedGrant = mcpGrant ? sanitizeMcpGrant(mcpGrant) : null;
+  const effectiveClass: SessionAuthClass = authClass === 'social_resident' ? 'social_resident' : 'full';
+  // Social resident sessions are never granted strong (passkey-elevated) privileges.
+  const effectiveStrong = effectiveClass === 'social_resident' ? false : strong;
   await run(
     store,
-    'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb, $7)',
-    [tokenHash(token), userKey(username), now, strong ? now : null, client, sanitizedGrant ? JSON.stringify(sanitizedGrant) : null, gate ? phoneDigits(gate) : null],
+    'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate, auth_class) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb, $7, $8)',
+    [tokenHash(token), userKey(username), now, effectiveStrong ? now : null, client, sanitizedGrant ? JSON.stringify(sanitizedGrant) : null, gate ? phoneDigits(gate) : null, effectiveClass],
   );
   return token;
 }
@@ -918,10 +922,11 @@ export async function findSession(
   nativeMaxAgeMs = maxAgeMs,
 ): Promise<SessionInfo | null> {
   const hash = tokenHash(token);
-  const row = await one<{ username: string; gate: string | null; last_seen: string; strong_at: string | null; created_at: string; client?: string | null; mcp_grant?: unknown }>(store,
-    'SELECT username, gate, last_seen, strong_at, created_at, client, mcp_grant FROM sessions WHERE token_hash = $1', [hash]);
+  const row = await one<{ username: string; gate: string | null; last_seen: string; strong_at: string | null; created_at: string; client?: string | null; mcp_grant?: unknown; auth_class?: string | null }>(store,
+    'SELECT username, gate, last_seen, strong_at, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1', [hash]);
   if (!row) return null;
   const client: SessionClient = row.client === 'native' ? 'native' : 'web';
+  const authClass: SessionAuthClass = row.auth_class === 'social_resident' ? 'social_resident' : 'full';
   const effectiveIdleMs = client === 'native' ? nativeIdleMs : idleMs;
   const effectiveMaxAgeMs = client === 'native' ? nativeMaxAgeMs : maxAgeMs;
   const seen = new Date(row.last_seen).getTime();
@@ -936,10 +941,11 @@ export async function findSession(
     username: row.username,
     gate: row.gate,
     lastSeen: now,
-    strongAt: row.strong_at ? new Date(row.strong_at).getTime() : null,
+    strongAt: authClass === 'social_resident' ? null : (row.strong_at ? new Date(row.strong_at).getTime() : null),
     createdAt: new Date(row.created_at).getTime(),
     client,
     mcpGrant: sanitizeMcpGrant(row.mcp_grant),
+    authClass,
   };
 }
 

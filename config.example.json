@@ -71,6 +71,10 @@
     "windowsStoreUrl": "",
     "windowsDownloadUrl": "https://github.com/rouing/doorking-win/releases/latest"
   },
+  "socialLogin": {
+    "enabled": false,
+    "providers": []
+  },
   "gateDefaults": {
     "siteName": "Site",
     "memorySize": "3000",

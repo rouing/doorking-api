@@ -6,12 +6,14 @@
  * The file holds the database password, so it must be readable by its owner only (chmod 600), like the encryption
  * key next to it (paths.keyFile). Relative paths in the file are relative to the file's folder.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import ipaddr from 'ipaddr.js';
 import { z } from 'zod';
 import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
+import type { SocialProviderKind } from './types.ts';
 
 interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used
@@ -48,6 +50,26 @@ export interface SsoProvider {
   /** Auto-assign as optional SSO when creating new staff users on this gate. */
   defaultForNew?: boolean;
 }
+export interface SocialProviderConfig {
+  id: string;
+  kind: SocialProviderKind;
+  name: string;
+  clientId: string;
+  clientSecret: string;
+  tenant?: 'consumers' | 'common';
+  teamId?: string;
+  keyId?: string;
+  privateKey?: string;
+  privateKeyPath?: string;
+  graphVersion?: string;
+  pkce: boolean;
+  allowEmailAutoLink: boolean;
+  nativeGoogle?: boolean;
+}
+export interface SocialLoginConfig {
+  enabled: boolean;
+  providers: SocialProviderConfig[];
+}
 export interface CustomDomainsConfig {
   enabled: boolean;
   cnameTarget: string;
@@ -75,6 +97,8 @@ export interface ServerConfig {
   android: { packageName: string; sha256CertFingerprints: string[]; apkPath: string };
   /** Optional public app store and download URLs surfaced on `/api/session` and in welcome emails. */
   apps: { androidPlayUrl: string; windowsStoreUrl: string; windowsDownloadUrl: string };
+  /** Server-wide consumer OAuth/OIDC social login configuration for Resident Portal users. */
+  socialLogin: SocialLoginConfig;
   gateDefaults: typeof GATE_DEFAULTS;
 }
 
@@ -90,6 +114,41 @@ const intRange = (min: number, max: number, def: number) =>
     .default(def);
 
 const objError = { error: 'must be an object' };
+
+const SOCIAL_PROVIDER_KINDS = ['google', 'microsoft', 'apple', 'facebook', 'linkedin'] as const;
+const SOCIAL_DEFAULT_NAMES: Record<SocialProviderKind, string> = {
+  google: 'Google',
+  microsoft: 'Microsoft',
+  apple: 'Apple',
+  facebook: 'Facebook',
+  linkedin: 'LinkedIn',
+};
+
+const SocialProviderSchema = z.strictObject({
+  id: z.string({ error: 'must be text (in quotes)' }).trim().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, {
+    error: 'must be 1-32 lowercase letters, digits, underscores, or hyphens starting with a letter or digit',
+  }),
+  kind: z.enum(SOCIAL_PROVIDER_KINDS, { error: 'must be one of google, microsoft, apple, facebook, linkedin' }),
+  name: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+  clientId: z.string({ error: 'must be text (in quotes)' }).trim().min(1, { error: 'must not be empty' }),
+  clientSecret: z.string({ error: 'must be text (in quotes)' }).default(''),
+  tenant: z.enum(['consumers', 'common'], { error: 'must be "consumers" or "common"' }).optional(),
+  teamId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+  keyId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+  privateKey: z.string({ error: 'must be text (in quotes)' }).optional(),
+  privateKeyPath: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+  graphVersion: z.string({ error: 'must be text (in quotes)' }).trim().regex(/^v\d+\.\d+$/, {
+    error: 'must match "v<major>.<minor>" (e.g. "v24.0")',
+  }).optional(),
+  pkce: z.boolean({ error: 'must be true or false' }).optional(),
+  allowEmailAutoLink: z.boolean({ error: 'must be true or false' }).optional(),
+  nativeGoogle: z.boolean({ error: 'must be true or false' }).optional(),
+}, objError);
+
+const SocialLoginSchema = z.strictObject({
+  enabled: z.boolean({ error: 'must be true or false' }).default(false),
+  providers: z.array(SocialProviderSchema, { error: 'must be a list of social providers' }).default([]),
+}, objError).prefault({});
 
 const CustomDomainsSchema = z.strictObject({
   enabled: z.boolean({ error: 'must be true or false' }).optional(),
@@ -173,6 +232,7 @@ const ConfigSchema = z.strictObject({
     windowsStoreUrl: textField(''),
     windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
   }, objError).prefault({}),
+  socialLogin: SocialLoginSchema,
   gateDefaults: z.strictObject({
     siteName: textField(GATE_DEFAULTS.siteName),
     memorySize: textField(GATE_DEFAULTS.memorySize),
@@ -347,6 +407,95 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
     sections.push.fcmServiceAccountPath = path.resolve(dir, sections.push.fcmServiceAccountPath.trim());
     checkPrivate(sections.push.fcmServiceAccountPath);
   }
+  finalizeSocialLogin(sections.socialLogin, dir, configFile);
+}
+
+function finalizeSocialLogin(
+  socialLogin: ParsedSections['socialLogin'],
+  dir: string,
+  configFile: string,
+): void {
+  const seenIds = new Set<string>();
+  const normalized: SocialProviderConfig[] = [];
+  for (let i = 0; i < socialLogin.providers.length; i++) {
+    const raw = socialLogin.providers[i];
+    const at = `socialLogin.providers[${i}]`;
+    if (seenIds.has(raw.id)) {
+      fail(`${configFile}: "${at}.id" duplicates social provider id "${raw.id}"`);
+    }
+    seenIds.add(raw.id);
+    const kind = raw.kind;
+    const name = raw.name?.trim() || SOCIAL_DEFAULT_NAMES[kind];
+    const clientId = raw.clientId.trim();
+    const clientSecret = String(raw.clientSecret || '').trim();
+    if (kind !== 'apple' && !clientSecret) {
+      fail(`${configFile}: "${at}.clientSecret" is required for ${kind} providers`);
+    }
+    if (kind !== 'microsoft' && raw.tenant !== undefined) {
+      fail(`${configFile}: "${at}.tenant" is only valid for microsoft providers`);
+    }
+    if (kind !== 'facebook' && raw.graphVersion !== undefined) {
+      fail(`${configFile}: "${at}.graphVersion" is only valid for facebook providers`);
+    }
+    if (kind !== 'google' && raw.nativeGoogle !== undefined) {
+      fail(`${configFile}: "${at}.nativeGoogle" is only valid for google providers`);
+    }
+    if (kind !== 'apple' && (raw.teamId || raw.keyId || raw.privateKey || raw.privateKeyPath)) {
+      fail(`${configFile}: "${at}" teamId/keyId/privateKey/privateKeyPath are only valid for apple providers`);
+    }
+    let resolvedPrivateKey: string | undefined;
+    let resolvedPrivateKeyPath: string | undefined;
+    if (kind === 'apple') {
+      if (!raw.teamId?.trim()) fail(`${configFile}: "${at}.teamId" is required for apple providers`);
+      if (!raw.keyId?.trim()) fail(`${configFile}: "${at}.keyId" is required for apple providers`);
+      let pem = String(raw.privateKey || '').trim();
+      if (raw.privateKeyPath?.trim()) {
+        resolvedPrivateKeyPath = path.resolve(dir, raw.privateKeyPath.trim());
+        checkPrivate(resolvedPrivateKeyPath);
+        if (!fs.existsSync(resolvedPrivateKeyPath)) {
+          fail(`${configFile}: "${at}.privateKeyPath" file not found: ${resolvedPrivateKeyPath}`);
+        }
+        pem = fs.readFileSync(resolvedPrivateKeyPath, 'utf8').trim();
+      }
+      if (!pem) {
+        fail(`${configFile}: "${at}" requires either "privateKey" or "privateKeyPath" for apple providers`);
+      }
+      let keyObj: crypto.KeyObject;
+      try {
+        keyObj = crypto.createPrivateKey(pem);
+      } catch (err) {
+        fail(`${configFile}: "${at}" has an invalid Apple private key: ${(err as Error).message}`);
+      }
+      if (keyObj.asymmetricKeyType !== 'ec' || keyObj.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+        fail(`${configFile}: "${at}" Apple private key must be an EC P-256 (prime256v1) key`);
+      }
+      resolvedPrivateKey = pem;
+    }
+    const tenant = kind === 'microsoft' ? (raw.tenant ?? 'consumers') : undefined;
+    const graphVersion = kind === 'facebook' ? (raw.graphVersion ?? 'v24.0') : undefined;
+    const pkce = raw.pkce ?? (kind === 'google' || kind === 'microsoft' || kind === 'facebook');
+    // Facebook never supplies verified emails and Microsoft /common cannot guarantee email ownership across tenants.
+    const defaultAutoLink = kind === 'google';
+    const allowEmailAutoLink =
+      kind === 'facebook' || (kind === 'microsoft' && tenant === 'common')
+        ? false
+        : (raw.allowEmailAutoLink ?? defaultAutoLink);
+    normalized.push({
+      id: raw.id,
+      kind,
+      name,
+      clientId,
+      clientSecret,
+      ...(tenant ? { tenant } : {}),
+      ...(kind === 'apple' ? { teamId: raw.teamId!.trim(), keyId: raw.keyId!.trim(), privateKey: resolvedPrivateKey } : {}),
+      ...(resolvedPrivateKeyPath ? { privateKeyPath: resolvedPrivateKeyPath } : {}),
+      ...(graphVersion ? { graphVersion } : {}),
+      pkce,
+      allowEmailAutoLink,
+      ...(kind === 'google' ? { nativeGoogle: raw.nativeGoogle === true } : {}),
+    });
+  }
+  (socialLogin as unknown as SocialLoginConfig).providers = normalized;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -423,5 +572,13 @@ export function maskedConfig(config: ServerConfig): ServerConfig {
     database: { ...config.database, password: config.database.password ? '***' : '', url: config.database.url ? config.database.url.replace(/:[^:@/]*@/, ':***@') : '' },
     email: { ...config.email, password: config.email.password ? '***' : '' },
     push: { ...config.push, vapidPrivateKey: config.push.vapidPrivateKey ? '***' : '' },
+    socialLogin: {
+      ...config.socialLogin,
+      providers: config.socialLogin.providers.map((p) => ({
+        ...p,
+        clientSecret: p.clientSecret ? '***' : '',
+        ...(p.privateKey ? { privateKey: '***' } : {}),
+      })),
+    },
   };
 }

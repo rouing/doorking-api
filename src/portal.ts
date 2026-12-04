@@ -251,6 +251,7 @@ export function normalizeResidentPortalPrefs(raw: unknown): ResidentPortalPrefs 
     showSnapshots: input.showSnapshots === true,
     allowRequests: input.allowRequests !== false,
     requirePasskeyForBuzz: input.requirePasskeyForBuzz === true,
+    allowSocialLogin: input.allowSocialLogin !== false,
   };
 }
 

@@ -29,6 +29,26 @@ export interface GateFeatures { floors: boolean; elevators: boolean }
  */
 export interface GateTracker { enabled: boolean; tracker1: boolean; tracker2: boolean; prevTime1?: string; prevTime2?: string }
 
+export type SessionAuthClass = 'full' | 'social_resident';
+export type SocialProviderKind = 'google' | 'microsoft' | 'apple' | 'facebook' | 'linkedin';
+
+export interface PublicSocialProviderInfo {
+  id: string;
+  kind: SocialProviderKind;
+  name: string;
+  googleClientId?: string;
+}
+
+export interface SocialIdentityInfo {
+  provider: string;
+  providerKind: SocialProviderKind | null;
+  providerName: string;
+  subject: string;
+  email: string;
+  linkedAt: string;
+  lastUsedAt: string | null;
+}
+
 /** Per-gate configuration for the Resident Self-Service Portal & "Buzz Me In" PWA. */
 export interface ResidentPortalPrefs {
   enabled: boolean;
@@ -41,6 +61,7 @@ export interface ResidentPortalPrefs {
   showSnapshots: boolean;
   allowRequests: boolean;
   requirePasskeyForBuzz: boolean;
+  allowSocialLogin: boolean;
 }
 
 export type AlertCategory =
