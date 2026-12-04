@@ -127,14 +127,23 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 | Column | Type | Meaning |
 |---|---|---|
 | `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
-| `token` | TEXT, unique | opaque 32-hex cache-busting token rotated on every logo upload (served at `GET /api/branding/:token`) |
+| `token` | TEXT, unique, null | opaque 32-hex cache-busting token for the light-mode **Icon** slot (`icon`, rotated on upload; served at `GET /api/branding/:token`) |
 | `slug` | TEXT, unique, null | optional public branding URL slug (`[a-z0-9][a-z0-9-]{0,63}`, partial index `gate_logos_slug_idx` `WHERE slug IS NOT NULL`) for `?gate=<slug>` sign-in branding |
-| `mime` | TEXT | validated image MIME type (`image/png`, `image/jpeg`, or `image/webp`; SVG rejected; normalized to `<= 256x256` PNG via `ffmpeg` when available) |
-| `bytes` | BYTEA | validated raster image binary (`<= 512 KB` input cap, `<= 256x256` normalized output) |
+| `mime` | TEXT, null | validated light-mode **Icon** MIME type (`image/png`, `image/jpeg`, or `image/webp`; SVG rejected; normalized to `<= 256x256` PNG via `ffmpeg` when available) |
+| `bytes` | BYTEA, null | validated light-mode **Icon** binary (`<= 512 KB` input cap, `<= 256x256` normalized output) |
+| `dark_token` | TEXT, unique, null | opaque 32-hex cache-busting token for the optional dark-mode **Icon** slot (`icon_dark`) |
+| `dark_mime` | TEXT, null | validated dark-mode **Icon** MIME type (`<= 256x256` normalized PNG output) |
+| `dark_bytes` | BYTEA, null | validated dark-mode **Icon** binary (`<= 512 KB` input cap, `<= 256x256` normalized output) |
+| `banner_token` | TEXT, unique, null | opaque 32-hex cache-busting token for the light-mode **Banner** slot (`banner`) |
+| `banner_mime` | TEXT, null | validated light-mode **Banner** MIME type (`<= 1024x256` normalized PNG output) |
+| `banner_bytes` | BYTEA, null | validated light-mode **Banner** binary (`<= 1 MB` input cap, `<= 1024x256` normalized output) |
+| `banner_dark_token` | TEXT, unique, null | opaque 32-hex cache-busting token for the optional dark-mode **Banner** slot (`banner_dark`) |
+| `banner_dark_mime` | TEXT, null | validated dark-mode **Banner** MIME type (`<= 1024x256` normalized PNG output) |
+| `banner_dark_bytes` | BYTEA, null | validated dark-mode **Banner** binary (`<= 1 MB` input cap, `<= 1024x256` normalized output) |
 | `logo_mode` | TEXT, default `'with_name'` | `'with_name'` (logo beside `siteName`) or `'replace_name'` (logo replaces header text); `CHECK (logo_mode IN ('with_name', 'replace_name'))` |
-| `updated_at` | TIMESTAMPTZ | when the logo or branding settings were last updated |
+| `updated_at` | TIMESTAMPTZ | when any branding slot or setting was last updated |
 
-`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos` (and `prefs.gateConfig.siteName`) to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoMode, logoSlug }` (`logoUrl` is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's PNG/JPEG logo inline (`cid:gate-logo`).
+`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos`, `gate_domains` (`status = 'verified'`), and `prefs.gateConfig.siteName` to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoDarkUrl, bannerUrl, bannerDarkUrl, logoMode, logoSlug, customDomain }` (each image URL is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's light-mode banner (`banner_bytes`) or icon (`bytes`) inline (`cid:gate-logo`).
 
 ### `gate_domains`: per-gate custom domain bindings (`src/domains.ts`)
 
@@ -537,7 +546,7 @@ All tables and 44 foreign keys are declared in `sql/schema.sql`:
   `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `sessions(gate)`,
 `emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code` on `gate_residents(phone, directory_code)`, and `gate_cards(phone, directory_code, slot)`.

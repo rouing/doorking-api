@@ -187,10 +187,14 @@ export interface SendChange {
  * admin: everything including sends, relays, users and DKS login; editor: working-copy edits only; readonly: view, pull and cameras.
  */
 export type LogoMode = 'with_name' | 'replace_name';
+export type LogoSlot = 'icon' | 'icon_dark' | 'banner' | 'banner_dark';
 
 export interface GateBranding {
   siteName: string;
-  logoUrl: string;
+  logoUrl: string | null;
+  logoDarkUrl: string | null;
+  bannerUrl: string | null;
+  bannerDarkUrl: string | null;
   logoMode: LogoMode;
   slug: string | null;
 }
@@ -202,8 +206,12 @@ export interface GateInfo {
   addedAt: string;
   role: GateRole;
   logoUrl: string | null;
+  logoDarkUrl: string | null;
+  bannerUrl: string | null;
+  bannerDarkUrl: string | null;
   logoMode: LogoMode;
   logoSlug: string | null;
+  customDomain: string | null;
 }
 export type SsoAccessMode = 'off' | 'optional' | 'required';
 
@@ -543,9 +551,15 @@ export interface PortalMeReply {
     adminPhone: string;
     grantAccessDigit: string;
     logoUrl: string | null;
+    logoDarkUrl: string | null;
+    bannerUrl: string | null;
+    bannerDarkUrl: string | null;
     logoMode: LogoMode;
   };
   logoUrl: string | null;
+  logoDarkUrl: string | null;
+  bannerUrl: string | null;
+  bannerDarkUrl: string | null;
   logoMode: LogoMode;
   units: { directoryCode: string; name: string }[];
   unit: {

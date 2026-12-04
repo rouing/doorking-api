@@ -2150,7 +2150,7 @@
             "$ref": "#/components/responses/Conflict"
           },
           "413": {
-            "description": "Logo image exceeds the 512 KB limit.",
+            "description": "Branding image exceeds the size limit (512 KB for icon slots, 1 MB for banner slots).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2165,7 +2165,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Remove a gate's custom logo",
+        "summary": "Remove one branding slot or all custom branding assets for a gate",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2180,26 +2180,24 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/logoSlot"
           }
         ],
         "responses": {
           "200": {
-            "description": "Logo deleted.",
+            "description": "Branding slot or full branding row deleted.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "ok"
-                  ],
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  }
+                  "$ref": "#/components/schemas/LogoReply"
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2403,7 +2401,27 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkReply"
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "hubOrigin",
+                    "verifiedGateCount"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "hubOrigin": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "verifiedGateCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
                 }
               }
             }
@@ -8997,6 +9015,15 @@
           "type": "string"
         }
       },
+      "logoSlot": {
+        "name": "slot",
+        "in": "query",
+        "required": false,
+        "description": "Optional branding slot to clear; omit to delete all branding assets and slug.",
+        "schema": {
+          "$ref": "#/components/schemas/LogoSlot"
+        }
+      },
       "biometricKeyId": {
         "name": "biometricKeyId",
         "in": "query",
@@ -9288,11 +9315,23 @@
           "replace_name"
         ]
       },
+      "LogoSlot": {
+        "type": "string",
+        "enum": [
+          "icon",
+          "icon_dark",
+          "banner",
+          "banner_dark"
+        ]
+      },
       "GateBranding": {
         "type": "object",
         "required": [
           "siteName",
           "logoUrl",
+          "logoDarkUrl",
+          "bannerUrl",
+          "bannerDarkUrl",
           "logoMode",
           "slug"
         ],
@@ -9301,7 +9340,28 @@
             "type": "string"
           },
           "logoUrl": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "logoMode": {
             "$ref": "#/components/schemas/LogoMode"
@@ -9323,7 +9383,7 @@
         "properties": {
           "data": {
             "type": "string",
-            "description": "Base64-encoded PNG, JPEG, or WebP logo (decoded <= 512 KB)."
+            "description": "Base64-encoded PNG, JPEG, or WebP branding image (decoded <= 512 KB for icon slots, <= 1 MB for banner slots)."
           },
           "contentType": {
             "type": "string",
@@ -9332,6 +9392,9 @@
               "image/jpeg",
               "image/webp"
             ]
+          },
+          "slot": {
+            "$ref": "#/components/schemas/LogoSlot"
           },
           "logoMode": {
             "$ref": "#/components/schemas/LogoMode"
@@ -9365,6 +9428,9 @@
         "required": [
           "ok",
           "logoUrl",
+          "logoDarkUrl",
+          "bannerUrl",
+          "bannerDarkUrl",
           "logoMode",
           "logoSlug"
         ],
@@ -9373,7 +9439,28 @@
             "type": "boolean"
           },
           "logoUrl": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "logoMode": {
             "$ref": "#/components/schemas/LogoMode"
@@ -9698,7 +9785,9 @@
         "required": [
           "enabled",
           "domain",
-          "expected"
+          "expected",
+          "hubOrigin",
+          "verifiedGateCount"
         ],
         "properties": {
           "enabled": {
@@ -9716,6 +9805,16 @@
           },
           "expected": {
             "$ref": "#/components/schemas/GateDomainExpected"
+          },
+          "hubOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verifiedGateCount": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -9738,7 +9837,9 @@
           "ok",
           "enabled",
           "domain",
-          "expected"
+          "expected",
+          "hubOrigin",
+          "verifiedGateCount"
         ],
         "properties": {
           "ok": {
@@ -9769,6 +9870,16 @@
           },
           "expected": {
             "$ref": "#/components/schemas/GateDomainExpected"
+          },
+          "hubOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verifiedGateCount": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -10304,10 +10415,34 @@
               "null"
             ]
           },
+          "logoDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "logoMode": {
             "$ref": "#/components/schemas/LogoMode"
           },
           "logoSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customDomain": {
             "type": [
               "string",
               "null"
@@ -11855,6 +11990,16 @@
               }
             ]
           },
+          "hubOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verifiedGateCount": {
+            "type": "integer",
+            "minimum": 0
+          },
           "user": {
             "type": "string"
           },
@@ -12184,6 +12329,24 @@
             "additionalProperties": true
           },
           "logoUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logoDarkUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bannerDarkUrl": {
             "type": [
               "string",
               "null"

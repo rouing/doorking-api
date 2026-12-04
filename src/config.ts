@@ -357,6 +357,14 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
+ * Returns the canonical HTTPS hub origin for `config.server.publicHost`, or null when running locally without one.
+ */
+export function hubOriginForConfig(config: Pick<ServerConfig, 'server'>): string | null {
+  const host = String(config.server.publicHost || '').trim().toLowerCase().replace(/\/+$/, '');
+  return host ? `https://${host}` : null;
+}
+
+/**
  * Loads and validates the effective server configuration: defaults < config file < environment variables < CLI flags.
  */
 export function loadConfig({ file: given, env = process.env, args = process.argv.slice(2) }: LoadOptions = {}): ServerConfig {

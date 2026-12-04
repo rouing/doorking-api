@@ -161,14 +161,20 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         }
       }
       const strongAt = strongUntil(session);
+      const [hasPasskey, gateCount, resolvedGate] = await Promise.all([
+        dk.listPasskeys(store, user.username).then((keys) => keys.length > 0),
+        dk.verifiedGateCount(store),
+        rec && open ? gateInfo({ ...rec, role: open }) : Promise.resolve(null),
+      ]);
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
         notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, alertPrefs: user.alertPrefs, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
-        sso: ssoForUser, apps, branding: null, hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
-        hasPasskey: (await dk.listPasskeys(store, user.username)).length > 0, stepUpMinutes: config.security.stepUpMinutes,
+        sso: ssoForUser, apps, branding: null, hubOrigin: dk.hubOriginForConfig(config), verifiedGateCount: gateCount,
+        hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
+        hasPasskey, stepUpMinutes: config.security.stepUpMinutes,
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
         isResidentOnly, hasPortalUnit,
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
-        gate: rec && open ? await gateInfo({ ...rec, role: open }) : null, defaults, holidayList: dk.FIXED_HOLIDAYS }];
+        gate: resolvedGate, defaults, holidayList: dk.FIXED_HOLIDAYS }];
     }),
 
     // Pre-login dynamic branding & staff-only SSO discovery: always returns 200 { branding, providers, ssoRequired }.

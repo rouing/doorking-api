@@ -208,6 +208,8 @@ export function createContext(deps: Services) {
   const PUBLIC_HOST = config.server.publicHost;
   /** Configured primary public hostname as a single-element list (empty when running locally only). */
   const PUBLIC_HOSTS = PUBLIC_HOST ? [PUBLIC_HOST] : [];
+  /** Canonical HTTPS origin for the hub host, or null when running locally without `publicHost`. */
+  const HUB_ORIGIN = dk.hubOriginForConfig(config);
   const ROOT = config.paths.media; // one folder per gate: media/<phone digits>
   const store = deps.store;
   const IDLE_MS = config.security.sessionIdleMinutes * 60000;
@@ -285,10 +287,14 @@ export function createContext(deps: Services) {
   const gateInfo = async (
     gate: { phoneNumber: string; role: GateRole; addedAt: string },
     logo?: dk.GateLogoMeta | null,
+    customDomain?: string | null,
   ) => {
-    const [siteName, resolvedLogo] = await Promise.all([
+    const [siteName, resolvedLogo, resolvedDomain] = await Promise.all([
       siteNameOf(gate.phoneNumber),
       logo === undefined ? dk.getGateLogoMeta(store, gate.phoneNumber) : Promise.resolve(logo),
+      customDomain === undefined
+        ? dk.getVerifiedDomainsMap(store, [gate.phoneNumber]).then((m) => m.get(dk.phoneDigits(gate.phoneNumber)) ?? null)
+        : Promise.resolve(customDomain),
     ]);
     return {
       phoneNumber: gate.phoneNumber,
@@ -296,8 +302,12 @@ export function createContext(deps: Services) {
       addedAt: gate.addedAt,
       role: gate.role,
       logoUrl: resolvedLogo?.logoUrl ?? null,
+      logoDarkUrl: resolvedLogo?.logoDarkUrl ?? null,
+      bannerUrl: resolvedLogo?.bannerUrl ?? null,
+      bannerDarkUrl: resolvedLogo?.bannerDarkUrl ?? null,
       logoMode: resolvedLogo?.logoMode ?? 'with_name',
       logoSlug: resolvedLogo?.slug ?? null,
+      customDomain: resolvedDomain,
     };
   };
   /**
@@ -317,7 +327,7 @@ export function createContext(deps: Services) {
   const ssoFlowsOptions = deps.ssoFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, asGate, gateFor, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

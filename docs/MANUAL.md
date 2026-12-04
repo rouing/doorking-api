@@ -293,9 +293,16 @@ Gate admins can configure up to 10 OpenID Connect (OIDC) providers (Microsoft En
 - **Multi-gate isolation**: a per-gate SSO provider only grants, maps roles for, or enforces password rules on this gate—never on other gates managed by the same server.
 
 ### Branding & logo
-Upload a custom **PNG, JPEG, or WebP** logo for this gate (up to 512 KB, automatically scaled to `<= 256×256` PNG; SVG is not accepted):
-- **Display mode**: show the logo **Beside gate name** (`with_name`) or **Replace gate name** (`replace_name`) in the top bar, sign-in card, and outgoing gate emails.
-- **Branding URL slug**: optional short name (such as `maple-court`) so `https://gate.example.com/?gate=maple-court` shows this gate's logo and sign-in options before anyone types their username.
+Upload custom **PNG, JPEG, or WebP** images for this gate across two independent layout slots (SVG is not accepted):
+- **Icon logo (`icon` / `icon_dark`)**: square emblem or badge (up to 512 KB, automatically scaled to `<= 256×256` PNG) displayed in the Gate Picker and next to the site name.
+- **Banner logo (`banner` / `banner_dark`)**: wide wordmark or header banner (up to 1 MB, automatically scaled to `<= 1024×256` PNG) displayed on the sign-in card, top bar, Resident Portal header, and outgoing gate emails.
+- **Light & dark mode variants**: upload a separate dark-mode image (`icon_dark` and/or `banner_dark`) for dark themes, or reuse the light-mode image automatically. Logos render directly on the dark surface without a forced white pill background.
+- **Dual Light / Dark live preview**: preview how your Icon and Banner look side by side on both Light and Dark surfaces before saving.
+- **Display mode**: show the logo **Beside gate name** (`with_name`) or **Replace gate name** (`replace_name`) in the top bar, sign-in card, Resident Portal, and outgoing gate emails.
+- **Direct sign-in link & branding URL slug**:
+  - When this gate has a **verified custom domain** (for example `https://community.example.org`), that domain is shown as the primary direct sign-in link.
+  - On **single-gate deployments**, the server automatically displays the gate's branding at the root URL (`https://gate.example.com` or `https://community.example.org`), so the `?gate=<slug>` hub slug setting is hidden unless a slug was previously configured.
+  - On **multi-gate servers**, you can set an optional **Branding URL slug** (such as `maple-court`); the hub sign-in link (`https://<hub-origin>/?gate=maple-court`) is always anchored to the platform's canonical hub origin (`server.publicHost`) rather than a gate's custom domain.
 
 ### Custom Domain
 Bind a dedicated HTTPS hostname (such as `community.example.org`) to this gate so residents and staff get a branded sign-in page, Resident Portal, and SSO callback URL on your community's own domain:

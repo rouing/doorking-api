@@ -65,6 +65,28 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([head, data, crc]);
 }
 
+function makeRealSolidPng(width: number, height: number, rgb: [number, number, number] = [31, 94, 148]): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rowLen = 1 + width * 3;
+  const raw = Buffer.alloc(rowLen * height);
+  for (let y = 0; y < height; y++) {
+    const base = y * rowLen;
+    raw[base] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      raw[base + 1 + x * 3] = rgb[0];
+      raw[base + 2 + x * 3] = rgb[1];
+      raw[base + 3 + x * 3] = rgb[2];
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
 function makeSyntheticPng(width: number, height: number): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdr = Buffer.alloc(13);
@@ -172,14 +194,16 @@ function withServer(
       opts?: { body?: Record<string, unknown>; cookie?: string; headers?: Record<string, string> },
     ) => Promise<{ status: number; body: Record<string, unknown>; raw: Buffer; headers: Record<string, string> }>;
   }) => Promise<void>,
+  serverOpts: { domainResolver?: dk.DomainDnsResolver; publicHost?: string } = {},
 ) {
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave2-app-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
     const port = await freePort();
     const file = path.join(dir, 'config.json');
+    const publicHost = serverOpts.publicHost !== undefined ? serverOpts.publicHost : 'gate.example.com';
     fs.writeFileSync(file, JSON.stringify({
-      server: { port, publicHost: 'gate.example.com' },
+      server: { port, publicHost },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }), { mode: 0o600 });
     const config = dk.loadConfig({ file, env: {}, args: [] });
@@ -188,6 +212,7 @@ function withServer(
       cameras: dk.createCameraRunner({}),
       storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
       mailer: null,
+      ...(serverOpts.domainResolver && { domainResolver: serverOpts.domainResolver }),
     });
     const origLog = console.log;
     console.log = () => {};
@@ -486,6 +511,9 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     assert.deepStrictEqual(singleSess.body.branding, {
       siteName: 'Oakridge Condos',
       logoUrl: metaA.logoUrl,
+      logoDarkUrl: null,
+      bannerUrl: null,
+      bannerDarkUrl: null,
       logoMode: 'replace_name',
       slug: 'oakridge',
     });
@@ -507,6 +535,9 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     assert.deepStrictEqual(bySlug.body.branding, {
       siteName: 'Oakridge Condos',
       logoUrl: metaA.logoUrl,
+      logoDarkUrl: null,
+      bannerUrl: null,
+      bannerDarkUrl: null,
       logoMode: 'replace_name',
       slug: 'oakridge',
     });
@@ -519,7 +550,15 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     const byUsername = await call('POST', '/api/auth/lookup', { body: { identifier: 'staffa' } });
     assert.strictEqual(byUsername.status, 200);
     assert.deepStrictEqual(byUsername.body, {
-      branding: { siteName: 'Oakridge Condos', logoUrl: metaA.logoUrl, logoMode: 'replace_name', slug: 'oakridge' },
+      branding: {
+        siteName: 'Oakridge Condos',
+        logoUrl: metaA.logoUrl,
+        logoDarkUrl: null,
+        bannerUrl: null,
+        bannerDarkUrl: null,
+        logoMode: 'replace_name',
+        slug: 'oakridge',
+      },
       providers: [],
       ssoRequired: false,
     });
@@ -539,7 +578,15 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     const byRes = await call('POST', '/api/auth/lookup', { body: { identifier: 'resonly@example.com' } });
     assert.strictEqual(byRes.status, 200);
     assert.deepStrictEqual(byRes.body, {
-      branding: { siteName: 'Oakridge Condos', logoUrl: metaA.logoUrl, logoMode: 'replace_name', slug: 'oakridge' },
+      branding: {
+        siteName: 'Oakridge Condos',
+        logoUrl: metaA.logoUrl,
+        logoDarkUrl: null,
+        bannerUrl: null,
+        bannerDarkUrl: null,
+        logoMode: 'replace_name',
+        slug: 'oakridge',
+      },
       providers: [],
       ssoRequired: false,
     });
@@ -603,4 +650,451 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     assert.ok(!sent[1].html?.includes('cid:gate-logo'));
     assert.strictEqual(sent[1].attachments, undefined);
   }));
+});
+
+describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner preference & hub/domain metadata', () => {
+  test('enforces slot byte caps (512 KB icon vs 1 MB banner) and scales banners to <=1024x256 vs icons <=256x256', async () => {
+    assert.strictEqual(dk.maxBytesForSlot('icon'), dk.MAX_LOGO_BYTES);
+    assert.strictEqual(dk.maxBytesForSlot('icon_dark'), dk.MAX_LOGO_BYTES);
+    assert.strictEqual(dk.maxBytesForSlot('banner'), dk.MAX_BANNER_BYTES);
+    assert.strictEqual(dk.maxBytesForSlot('banner_dark'), dk.MAX_BANNER_BYTES);
+
+    // 700 KB PNG exceeds 512 KB icon cap (413) but fits within 1 MB banner cap.
+    const png700k = Buffer.concat([VALID_PNG_1X1, Buffer.alloc(700 * 1024 - VALID_PNG_1X1.length)]);
+    assert.throws(() => dk.validateLogoBinary(png700k, 'image/png', 'icon'), { status: 413 });
+    assert.throws(() => dk.validateLogoBinary(png700k, 'image/png', 'icon_dark'), { status: 413 });
+    assert.throws(() => dk.decodeLogoBase64(png700k.toString('base64'), 'icon'), { status: 413 });
+    assert.deepStrictEqual(dk.validateLogoBinary(png700k, 'image/png', 'banner'), { mime: 'image/png', width: 1, height: 1 });
+    assert.deepStrictEqual(dk.validateLogoBinary(png700k, 'image/png', 'banner_dark'), { mime: 'image/png', width: 1, height: 1 });
+    assert.strictEqual(dk.decodeLogoBase64(png700k.toString('base64'), 'banner').length, png700k.length);
+
+    // >1 MB fails for banner slots too.
+    const pngOver1m = Buffer.concat([VALID_PNG_1X1, Buffer.alloc(dk.MAX_BANNER_BYTES + 1)]);
+    assert.throws(() => dk.validateLogoBinary(pngOver1m, 'image/png', 'banner'), { status: 413 });
+    assert.throws(() => dk.decodeLogoBase64(pngOver1m.toString('base64'), 'banner_dark'), { status: 413 });
+
+    // Wide 1200x200 real PNG: icon scales to 256x43 (<= 256x256), banner scales to 1024x171 (<= 1024x256).
+    const widePng = makeRealSolidPng(1200, 200, [31, 94, 148]);
+    const normIcon = await dk.normalizeLogoToPng(widePng, 'image/png', undefined, 'icon');
+    const normBanner = await dk.normalizeLogoToPng(widePng, 'image/png', undefined, 'banner');
+    if (normIcon.bytes !== widePng && normBanner.bytes !== widePng) {
+      const iconDim = dk.validateLogoBinary(normIcon.bytes, 'image/png', 'icon');
+      const bannerDim = dk.validateLogoBinary(normBanner.bytes, 'image/png', 'banner');
+      assert.ok(iconDim.width <= 256 && iconDim.height <= 256, `icon should fit 256x256, got ${iconDim.width}x${iconDim.height}`);
+      assert.strictEqual(iconDim.width, 256);
+      assert.ok(bannerDim.width <= 1024 && bannerDim.height <= 256, `banner should fit 1024x256, got ${bannerDim.width}x${bannerDim.height}`);
+      assert.strictEqual(bannerDim.width, 1024);
+      assert.ok(bannerDim.width > 256, 'banner must allow widths above icon 256px cap');
+    }
+  });
+
+  test('upgrades legacy v1 gate_logos schema cleanly on openStore (nullable token/mime/bytes + new columns)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-v2-mig-'));
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    const client = new pg.Client(TEST_DB);
+    await client.connect();
+    try {
+      await client.query(`CREATE SCHEMA ${schema}`);
+      await client.query(`SET search_path TO ${schema}`);
+      // Seed legacy v1 managed_gates + gate_logos with strict NOT NULL on token/mime/bytes and no dark/banner cols.
+      await client.query(`
+        CREATE TABLE managed_gates (
+          phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
+          dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
+          verified BOOLEAN NOT NULL DEFAULT true
+        );
+        CREATE TABLE gate_logos (
+          phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
+          token TEXT UNIQUE NOT NULL,
+          slug TEXT UNIQUE,
+          mime TEXT NOT NULL,
+          bytes BYTEA NOT NULL,
+          logo_mode TEXT NOT NULL DEFAULT 'with_name' CHECK (logo_mode IN ('with_name', 'replace_name')),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await client.query(
+        "INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at) VALUES ('5550100', '1', 'u', 'p', 'a', now())",
+      );
+      await client.query(
+        "INSERT INTO gate_logos (phone, token, slug, mime, bytes) VALUES ('5550100', '0123456789abcdef0123456789abcdef', 'legacy', 'image/png', $1)",
+        [VALID_PNG_1X1],
+      );
+    } finally {
+      await client.end();
+    }
+
+    const store = await dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'key'), schema });
+    try {
+      const legacyMeta = await dk.getGateLogoMeta(store, '5550100');
+      assert.strictEqual(legacyMeta?.logoUrl, '/api/branding/0123456789abcdef0123456789abcdef');
+      assert.strictEqual(legacyMeta?.logoDarkUrl, null);
+      assert.strictEqual(legacyMeta?.bannerUrl, null);
+      assert.strictEqual(legacyMeta?.bannerDarkUrl, null);
+      assert.strictEqual(legacyMeta?.slug, 'legacy');
+
+      // Banner-only upload on a fresh gate proves token/mime/bytes are nullable after migration.
+      await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
+      await dk.registerGate(store, GATE_B, 'admin');
+      const bannerOnly = await dk.upsertGateLogo(store, GATE_B.phoneNumber, {
+        slot: 'banner',
+        mime: 'image/png',
+        bytes: VALID_PNG_1X1,
+        slug: 'banner-only',
+      });
+      assert.strictEqual(bannerOnly.token, null);
+      assert.strictEqual(bannerOnly.logoUrl, null);
+      assert.match(String(bannerOnly.bannerUrl), /^\/api\/branding\/[0-9a-f]{32}$/);
+    } finally {
+      await store.pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await dk.closeStore(store);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('4-slot upload, independent token rotation, banner-only branding, and per-slot vs full DELETE', withServer(async ({ store, call }) => {
+    await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
+    await dk.createUser(store, { username: 'staffb', password: PW, email: 'staffb@example.com', createdBy: 'admin', mustChangePassword: false });
+    await dk.run(store, "UPDATE users SET email = pending_email, pending_email = NULL WHERE username = 'staffb'");
+    await dk.registerGate(store, GATE_A, 'admin');
+    await dk.registerGate(store, GATE_B, 'admin');
+    await dk.grantAccess(store, GATE_B.phoneNumber, 'staffb', 'readonly', 'admin');
+    await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { siteName: 'Oakridge Condos' } });
+    await dk.setPrefs(store, GATE_B.phoneNumber, { gateConfig: { siteName: 'Banner Tower' } });
+
+    const strongAdminCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
+    const pngIcon = makeRealSolidPng(4, 4, [200, 10, 10]).toString('base64');
+    const pngIconDark = makeRealSolidPng(4, 4, [10, 200, 10]).toString('base64');
+    const pngBanner = makeRealSolidPng(16, 4, [10, 10, 200]).toString('base64');
+    const pngBannerDark = makeRealSolidPng(16, 4, [200, 200, 10]).toString('base64');
+
+    // Upload all 4 slots independently on Gate A.
+    const rIcon = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'icon', data: pngIcon, contentType: 'image/png', logoMode: 'with_name', slug: 'oak-v2' },
+    });
+    assert.strictEqual(rIcon.status, 200);
+    assert.match(String(rIcon.body.logoUrl), /^\/api\/branding\/[0-9a-f]{32}$/);
+    assert.strictEqual(rIcon.body.logoDarkUrl, null);
+    assert.strictEqual(rIcon.body.bannerUrl, null);
+    assert.strictEqual(rIcon.body.bannerDarkUrl, null);
+
+    const rIconDark = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'icon_dark', data: pngIconDark, contentType: 'image/png' },
+    });
+    assert.strictEqual(rIconDark.status, 200);
+    assert.strictEqual(rIconDark.body.logoUrl, rIcon.body.logoUrl);
+    assert.match(String(rIconDark.body.logoDarkUrl), /^\/api\/branding\/[0-9a-f]{32}$/);
+    assert.strictEqual(rIconDark.body.logoSlug, 'oak-v2');
+
+    const rBanner = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'banner', data: pngBanner, contentType: 'image/png' },
+    });
+    assert.strictEqual(rBanner.status, 200);
+    assert.strictEqual(rBanner.body.logoUrl, rIcon.body.logoUrl);
+    assert.strictEqual(rBanner.body.logoDarkUrl, rIconDark.body.logoDarkUrl);
+    assert.match(String(rBanner.body.bannerUrl), /^\/api\/branding\/[0-9a-f]{32}$/);
+
+    const rBannerDark = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'banner_dark', data: pngBannerDark, contentType: 'image/png' },
+    });
+    assert.strictEqual(rBannerDark.status, 200);
+    const urls = [
+      String(rBannerDark.body.logoUrl),
+      String(rBannerDark.body.logoDarkUrl),
+      String(rBannerDark.body.bannerUrl),
+      String(rBannerDark.body.bannerDarkUrl),
+    ];
+    assert.strictEqual(new Set(urls).size, 4, 'all 4 slots must have unique tokens');
+
+    // Every slot serves 200 image/png publicly via GET /api/branding/:token.
+    for (const u of urls) {
+      const res = await call('GET', u);
+      assert.strictEqual(res.status, 200, `GET ${u}`);
+      assert.strictEqual(res.headers['content-type'], 'image/png');
+    }
+
+    // Re-upload ONLY banner_dark: rotates ONLY bannerDarkUrl while preserving other 3 tokens.
+    const rBannerDark2 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'banner_dark', data: pngBannerDark, contentType: 'image/png' },
+    });
+    assert.strictEqual(rBannerDark2.status, 200);
+    assert.strictEqual(rBannerDark2.body.logoUrl, urls[0]);
+    assert.strictEqual(rBannerDark2.body.logoDarkUrl, urls[1]);
+    assert.strictEqual(rBannerDark2.body.bannerUrl, urls[2]);
+    assert.notStrictEqual(rBannerDark2.body.bannerDarkUrl, urls[3]);
+    assert.strictEqual((await call('GET', urls[3])).status, 404);
+    assert.strictEqual((await call('GET', String(rBannerDark2.body.bannerDarkUrl))).status, 200);
+
+    // PUT /logo/settings returns all 4 URLs intact.
+    const settingsRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo/settings`, {
+      cookie: strongAdminCookie,
+      body: { logoMode: 'replace_name' },
+    });
+    assert.strictEqual(settingsRes.status, 200);
+    assert.strictEqual(settingsRes.body.logoUrl, urls[0]);
+    assert.strictEqual(settingsRes.body.logoDarkUrl, urls[1]);
+    assert.strictEqual(settingsRes.body.bannerUrl, urls[2]);
+    assert.strictEqual(settingsRes.body.bannerDarkUrl, rBannerDark2.body.bannerDarkUrl);
+    assert.strictEqual(settingsRes.body.logoMode, 'replace_name');
+
+    // Banner-only gate (Gate B): upload ONLY banner (no icon), verify session ?gate= and /api/auth/lookup resolve it!
+    const bUp = await call('PUT', `/api/gates/${GATE_B.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+      body: { slot: 'banner', data: pngBanner, contentType: 'image/png', slug: 'banner-tower' },
+    });
+    assert.strictEqual(bUp.status, 200);
+    assert.strictEqual(bUp.body.logoUrl, null);
+    assert.strictEqual(bUp.body.logoDarkUrl, null);
+    assert.match(String(bUp.body.bannerUrl), /^\/api\/branding\/[0-9a-f]{32}$/);
+    assert.strictEqual(bUp.body.bannerDarkUrl, null);
+
+    const bSettings = await call('PUT', `/api/gates/${GATE_B.phoneNumber}/logo/settings`, {
+      cookie: strongAdminCookie,
+      body: { logoMode: 'replace_name' },
+    });
+    assert.strictEqual(bSettings.status, 200);
+    assert.strictEqual(bSettings.body.logoUrl, null);
+    assert.strictEqual(bSettings.body.bannerUrl, bUp.body.bannerUrl);
+    assert.strictEqual(bSettings.body.logoMode, 'replace_name');
+
+    const slugSess = await call('GET', '/api/session?gate=banner-tower');
+    assert.strictEqual(slugSess.status, 200);
+    assert.deepStrictEqual(slugSess.body.branding, {
+      siteName: 'Banner Tower',
+      logoUrl: null,
+      logoDarkUrl: null,
+      bannerUrl: bUp.body.bannerUrl,
+      bannerDarkUrl: null,
+      logoMode: 'replace_name',
+      slug: 'banner-tower',
+    });
+
+    const lookupB = await call('POST', '/api/auth/lookup', { body: { identifier: 'staffb' } });
+    assert.strictEqual(lookupB.status, 200);
+    assert.deepStrictEqual(lookupB.body.branding, slugSess.body.branding);
+
+    // Invalid ?slot= on DELETE returns 400.
+    const badDel = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/logo?slot=invalid_slot`, {
+      cookie: strongAdminCookie,
+    });
+    assert.strictEqual(badDel.status, 400);
+
+    // Per-slot DELETE removes ONLY icon_dark while keeping the other 3 slots intact.
+    const delOne = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/logo?slot=icon_dark`, {
+      cookie: strongAdminCookie,
+    });
+    assert.strictEqual(delOne.status, 200);
+    assert.strictEqual(delOne.body.ok, true);
+    assert.strictEqual(delOne.body.logoUrl, urls[0]);
+    assert.strictEqual(delOne.body.logoDarkUrl, null);
+    assert.strictEqual(delOne.body.bannerUrl, urls[2]);
+    assert.strictEqual(delOne.body.bannerDarkUrl, rBannerDark2.body.bannerDarkUrl);
+    assert.strictEqual((await call('GET', urls[1])).status, 404);
+    assert.strictEqual((await call('GET', urls[0])).status, 200);
+
+    // Deleting the last remaining slot on Gate B deletes the entire row and returns all nulls + default logoMode.
+    const delLast = await call('DELETE', `/api/gates/${GATE_B.phoneNumber}/logo?slot=banner`, {
+      cookie: strongAdminCookie,
+    });
+    assert.strictEqual(delLast.status, 200);
+    assert.deepStrictEqual(delLast.body, {
+      ok: true,
+      logoUrl: null,
+      logoDarkUrl: null,
+      bannerUrl: null,
+      bannerDarkUrl: null,
+      logoMode: 'with_name',
+      logoSlug: null,
+    });
+    assert.strictEqual(await dk.getGateLogoMeta(store, GATE_B.phoneNumber), null);
+    assert.strictEqual((await call('GET', String(bUp.body.bannerUrl))).status, 404);
+
+    // Full DELETE (no ?slot) on Gate A removes all remaining slots at once.
+    const delAll = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+      cookie: strongAdminCookie,
+    });
+    assert.strictEqual(delAll.status, 200);
+    assert.deepStrictEqual(delAll.body, {
+      ok: true,
+      logoUrl: null,
+      logoDarkUrl: null,
+      bannerUrl: null,
+      bannerDarkUrl: null,
+      logoMode: 'with_name',
+      logoSlug: null,
+    });
+    assert.strictEqual((await call('GET', urls[0])).status, 404);
+    assert.strictEqual((await call('GET', urls[2])).status, 404);
+    assert.strictEqual((await call('GET', String(rBannerDark2.body.bannerDarkUrl))).status, 404);
+  }));
+
+  test('HTML emails prefer Light Banner with height=48 and max-width:320px, fall back to Light Icon, and skip dark-only assets', withStore(async (store) => {
+    await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
+    await dk.registerGate(store, GATE_A, 'admin');
+    await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { siteName: 'Oakridge Condos' } });
+
+    const iconBytes = makeRealSolidPng(4, 4, [200, 0, 0]);
+    const bannerBytes = makeRealSolidPng(12, 4, [0, 0, 200]);
+    const darkBytes = makeRealSolidPng(4, 4, [0, 200, 0]);
+
+    const sent: Array<{ html?: string; attachments?: dk.EmailAttachment[] }> = [];
+    const fakeMailer: dk.Mailer = {
+      sendMail: async (msg) => { sent.push({ html: msg.html, attachments: msg.attachments }); },
+    };
+
+    // 1. Dark-only slot -> getGateLogoByPhone returns null; email renders standard blue header without CID attachment.
+    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'icon_dark', mime: 'image/png', bytes: darkBytes });
+    assert.strictEqual(await dk.getGateLogoByPhone(store, GATE_A.phoneNumber), null);
+    await dk.queueEmail(store, {
+      to: 'dark@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'darku', 'admin', 'Oakridge Condos', 't-dark'),
+      kind: 'invite',
+      gatePhone: GATE_A.phoneNumber,
+    });
+    await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
+    assert.strictEqual(sent.length, 1);
+    assert.ok(!sent[0].html?.includes('cid:gate-logo'));
+    assert.strictEqual(sent[0].attachments, undefined);
+
+    // 2. Add Light Icon -> email embeds Light Icon with height="32" and max-width:160px.
+    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'icon', mime: 'image/png', bytes: iconBytes });
+    const iconBin = await dk.getGateLogoByPhone(store, GATE_A.phoneNumber);
+    assert.strictEqual(iconBin?.isBanner, false);
+    assert.deepStrictEqual(iconBin?.bytes, iconBytes);
+    await dk.queueEmail(store, {
+      to: 'icon@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'iconu', 'admin', 'Oakridge Condos', 't-icon'),
+      kind: 'invite',
+      gatePhone: GATE_A.phoneNumber,
+    });
+    await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
+    assert.strictEqual(sent.length, 2);
+    assert.ok(sent[1].html?.includes('height="32"'));
+    assert.ok(sent[1].html?.includes('max-width:160px'));
+    assert.deepStrictEqual(sent[1].attachments?.[0].content, iconBytes);
+
+    // 3. Add Light Banner -> email prefers Light Banner with height="48", max-height:48px, max-width:320px, display:block on #FFFFFF cell.
+    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'banner', mime: 'image/png', bytes: bannerBytes, logoMode: 'replace_name' });
+    const bannerBin = await dk.getGateLogoByPhone(store, GATE_A.phoneNumber);
+    assert.strictEqual(bannerBin?.isBanner, true);
+    assert.deepStrictEqual(bannerBin?.bytes, bannerBytes);
+    await dk.queueEmail(store, {
+      to: 'banner@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'banneru', 'admin', 'Oakridge Condos', 't-banner'),
+      kind: 'invite',
+      gatePhone: GATE_A.phoneNumber,
+    });
+    await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
+    assert.strictEqual(sent.length, 3);
+    assert.ok(sent[2].html?.includes('background-color:#FFFFFF'));
+    assert.ok(sent[2].html?.includes('height="48"'));
+    assert.ok(sent[2].html?.includes('max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;'));
+    assert.deepStrictEqual(sent[2].attachments?.[0].content, bannerBytes);
+
+    // 4. Test email via sendGateTestEmail also uses banner sizing.
+    const testRes = await dk.sendGateTestEmail(store, GATE_A.phoneNumber, 'test@example.com', {
+      siteName: 'Oakridge Condos',
+      mailer: fakeMailer,
+      platformFrom: 'noreply@example.com',
+    });
+    assert.strictEqual(testRes.ok, true);
+    assert.strictEqual(sent.length, 4);
+    assert.ok(sent[3].html?.includes('height="48"'));
+    assert.ok(sent[3].html?.includes('max-width:320px'));
+  }));
+
+  test('exposes hubOrigin, verifiedGateCount, and customDomain on /api/session, /api/gates, and /api/gates/:phone/domain', async () => {
+    let expectedTxt = '';
+    await withServer(async ({ store, call }) => {
+      assert.strictEqual(dk.hubOriginForConfig({ server: { host: '127.0.0.1', port: 3000, publicHost: 'hub.example.com', internalHosts: [], customDomains: { enabled: true, cnameTarget: '', aTargets: [], requireTxt: true }, trustProxy: false } }), 'https://hub.example.com');
+      assert.strictEqual(dk.hubOriginForConfig({ server: { host: '127.0.0.1', port: 3000, publicHost: '', internalHosts: [], customDomains: { enabled: false, cnameTarget: '', aTargets: [], requireTxt: true }, trustProxy: false } }), null);
+
+      await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
+      await dk.registerGate(store, GATE_A, 'admin');
+      await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { siteName: 'Oakridge Condos' } });
+      // Add an unverified pending gate to confirm verifiedGateCount excludes verified=false rows.
+      await dk.run(
+        store,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
+         VALUES ('5550999', '1', 'u', 'p', 'admin', now(), false)`,
+      );
+
+      const sid = await dk.createSession(store, 'admin', { strong: true, gate: GATE_A.phoneNumber });
+      const cookie = `sid=${sid}`;
+
+      // Logged-out session omits hubOrigin/verifiedGateCount; logged-in session includes them.
+      const loggedOut = await call('GET', '/api/session');
+      assert.strictEqual(loggedOut.status, 200);
+      assert.strictEqual(loggedOut.body.loggedIn, false);
+      assert.strictEqual(loggedOut.body.hubOrigin, undefined);
+      assert.strictEqual(loggedOut.body.verifiedGateCount, undefined);
+
+      const loggedIn1 = await call('GET', '/api/session', { cookie });
+      assert.strictEqual(loggedIn1.status, 200);
+      assert.strictEqual(loggedIn1.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(loggedIn1.body.verifiedGateCount, 1);
+      assert.strictEqual((loggedIn1.body.gate as Record<string, unknown>).customDomain, null);
+
+      // Register second verified gate -> verifiedGateCount becomes 2 everywhere.
+      await dk.registerGate(store, GATE_B, 'admin');
+      await dk.setPrefs(store, GATE_B.phoneNumber, { gateConfig: { siteName: 'Pinehurst HOA' } });
+
+      const domGet = await call('GET', `/api/gates/${GATE_A.phoneNumber}/domain`, { cookie });
+      assert.strictEqual(domGet.status, 200);
+      assert.strictEqual(domGet.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(domGet.body.verifiedGateCount, 2);
+
+      const domPut = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/domain`, {
+        cookie,
+        body: { domain: 'oakridge.hoa.org' },
+      });
+      assert.strictEqual(domPut.status, 200);
+      assert.strictEqual(domPut.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(domPut.body.verifiedGateCount, 2);
+      expectedTxt = String((domPut.body.expected as Record<string, unknown>).txtValue || '');
+
+      // Pending domain is NOT returned as customDomain on GET /api/gates.
+      const gatesPending = await call('GET', '/api/gates', { cookie });
+      const pendingGateA = (gatesPending.body.gates as Array<Record<string, unknown>>).find((g) => g.phoneNumber === GATE_A.phoneNumber)!;
+      assert.strictEqual(pendingGateA.customDomain, null);
+
+      // Verify DNS -> verified domain appears in GET /api/gates and GET /api/session.gate.customDomain.
+      const domVerify = await call('POST', `/api/gates/${GATE_A.phoneNumber}/domain/verify`, { cookie, body: {} });
+      assert.strictEqual(domVerify.status, 200);
+      assert.strictEqual(domVerify.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(domVerify.body.verifiedGateCount, 2);
+      assert.strictEqual(domVerify.body.ok, true, `expected verify ok, got ${JSON.stringify(domVerify.body)}`);
+
+      const gatesVerified = await call('GET', '/api/gates', { cookie });
+      const gList = gatesVerified.body.gates as Array<Record<string, unknown>>;
+      const gA = gList.find((g) => g.phoneNumber === GATE_A.phoneNumber)!;
+      const gB = gList.find((g) => g.phoneNumber === GATE_B.phoneNumber)!;
+      assert.strictEqual(gA.customDomain, 'oakridge.hoa.org');
+      assert.strictEqual(gB.customDomain, null);
+
+      const loggedIn2 = await call('GET', '/api/session', { cookie });
+      assert.strictEqual(loggedIn2.status, 200);
+      assert.strictEqual(loggedIn2.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(loggedIn2.body.verifiedGateCount, 2);
+      assert.strictEqual((loggedIn2.body.gate as Record<string, unknown>).customDomain, 'oakridge.hoa.org');
+
+      const domDel = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/domain`, { cookie });
+      assert.strictEqual(domDel.status, 200);
+      assert.strictEqual(domDel.body.ok, true);
+      assert.strictEqual(domDel.body.hubOrigin, 'https://gate.example.com');
+      assert.strictEqual(domDel.body.verifiedGateCount, 2);
+    }, {
+      domainResolver: {
+        resolveCname: async (h) => (h === 'oakridge.hoa.org' ? ['gate.example.com'] : []),
+        resolve4: async () => [],
+        resolve6: async () => [],
+        resolveTxt: async () => (expectedTxt ? [[expectedTxt]] : []),
+      },
+    })();
+  });
 });

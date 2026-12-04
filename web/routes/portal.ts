@@ -226,6 +226,9 @@ export function portalRoutes(modules: Modules): Route[] {
       const allBuzzRelayLabels = allowedRelays.map((relay) => ({ relay, name: labels[String(relay)] || `Relay ${relay}` }));
       const visibleBuzzRelayLabels = allBuzzRelayLabels.filter((item) => !hiddenSet.has(item.relay));
       const logoUrl = logoMeta?.logoUrl ?? null;
+      const logoDarkUrl = logoMeta?.logoDarkUrl ?? null;
+      const bannerUrl = logoMeta?.bannerUrl ?? null;
+      const bannerDarkUrl = logoMeta?.bannerDarkUrl ?? null;
       const logoMode = logoMeta?.logoMode ?? 'with_name';
       const reply: PortalMeReply = {
         gate: {
@@ -234,9 +237,15 @@ export function portalRoutes(modules: Modules): Route[] {
           adminPhone: prefs.adminPhone || '',
           grantAccessDigit: list.grantAccessDigit || '9',
           logoUrl,
+          logoDarkUrl,
+          bannerUrl,
+          bannerDarkUrl,
           logoMode,
         },
         logoUrl,
+        logoDarkUrl,
+        bannerUrl,
+        bannerDarkUrl,
         logoMode,
         units: ownedRows.map((r) => ({ directoryCode: r.directoryCode, name: r.name })),
         unit: {

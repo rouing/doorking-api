@@ -263,7 +263,7 @@ export function sendQueued(
           const logo = await getGateLogoByPhone(store, email.gate_phone);
           if (logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
             const brandName = siteName || 'DoorKing Gate Manager';
-            html = html.replace(BRAND_HEADER_RE, renderBrandHeader(brandName, 'gate-logo', logo.logoMode));
+            html = html.replace(BRAND_HEADER_RE, renderBrandHeader(brandName, 'gate-logo', logo.logoMode, logo.isBanner));
             attachments = [{
               filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
               content: logo.bytes,
@@ -417,12 +417,25 @@ export interface HtmlEmailOptions {
   brandName?: string;
   logoCid?: string;
   logoMode?: LogoMode;
+  logoIsBanner?: boolean;
 }
 
 const BRAND_HEADER_RE = /<!--DK_BRAND_HEADER-->[\s\S]*?<!--\/DK_BRAND_HEADER-->/;
 
-function renderBrandHeader(brandName: string, logoCid?: string, logoMode: LogoMode = 'with_name'): string {
+function renderBrandHeader(
+  brandName: string,
+  logoCid?: string,
+  logoMode: LogoMode = 'with_name',
+  isBanner = false,
+): string {
   if (logoCid) {
+    if (isBanner) {
+      const img = `<img src="cid:${escapeHtml(logoCid)}" alt="${escapeHtml(brandName)}" height="48" style="max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;" />`;
+      const label = logoMode === 'replace_name'
+        ? ''
+        : `<div style="margin-top:8px;color:#0F172A;font-size:17px;font-weight:700;letter-spacing:0.2px;">${escapeHtml(brandName)}</div>`;
+      return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#FFFFFF;border-bottom:3px solid #1F5E94;padding:16px 24px;">${img}${label}</td></tr><!--/DK_BRAND_HEADER-->`;
+    }
     const img = `<img src="cid:${escapeHtml(logoCid)}" alt="${escapeHtml(brandName)}" height="32" style="max-height:32px;max-width:160px;width:auto;height:auto;display:inline-block;vertical-align:middle;border:0;" />`;
     const label = logoMode === 'replace_name'
       ? ''
@@ -512,7 +525,7 @@ export function renderHtmlEmail(opts: HtmlEmailOptions): string {
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8F9FB;width:100%;">`
     + `<tr><td align="center" style="padding:28px 16px;">`
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">`
-    + renderBrandHeader(brandName, opts.logoCid, opts.logoMode)
+    + renderBrandHeader(brandName, opts.logoCid, opts.logoMode, opts.logoIsBanner)
     + `<tr><td style="padding:28px 24px 24px 24px;">${sections.join('')}</td></tr>`
     + `<tr><td style="padding:14px 24px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;text-align:center;">${escapeHtml(footerText)}</td></tr>`
     + `</table></td></tr></table></body></html>`;

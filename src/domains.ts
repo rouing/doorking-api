@@ -518,3 +518,15 @@ export async function sweepExpiredPendingDomains(store: Store, maxAgeMs = 7 * 86
   const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
   return run(store, "DELETE FROM gate_domains WHERE status = 'pending' AND created_at < $1", [cutoff]);
 }
+
+/** Batch-loads verified custom domains for a list of gate phones to avoid N+1 queries on `GET /api/gates`. */
+export async function getVerifiedDomainsMap(store: Store, phones: string[]): Promise<Map<string, string>> {
+  const keys = [...new Set(phones.map(phoneDigits).filter(Boolean))];
+  if (!keys.length) return new Map();
+  const rows = await all<{ phone: string; domain: string }>(
+    store,
+    "SELECT phone, domain FROM gate_domains WHERE status = 'verified' AND phone = ANY($1::text[])",
+    [keys],
+  );
+  return new Map(rows.map((row) => [row.phone, row.domain]));
+}

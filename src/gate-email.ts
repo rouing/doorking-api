@@ -853,7 +853,7 @@ export async function sendGateTestEmail(
     title: 'Test outbound email',
     preheader: `Outbound email test for ${gateLabel}`,
     brandName,
-    ...(hasInlineLogo && logo ? { logoCid: 'gate-logo', logoMode: logo.logoMode } : {}),
+    ...(hasInlineLogo && logo ? { logoCid: 'gate-logo', logoMode: logo.logoMode, logoIsBanner: logo.isBanner } : {}),
     paragraphs: [
       `This is a test email from DoorKing Gate Manager for ${gateLabel}.`,
       'If you received this message, outbound email for this gate is working.',

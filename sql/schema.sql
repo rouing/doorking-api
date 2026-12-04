@@ -226,13 +226,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_ke
 CREATE INDEX IF NOT EXISTS biometric_keys_session_hash ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_logos (
   phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  token TEXT UNIQUE NOT NULL,
+  token TEXT UNIQUE,
   slug TEXT UNIQUE,
-  mime TEXT NOT NULL,
-  bytes BYTEA NOT NULL,
+  mime TEXT,
+  bytes BYTEA,
+  dark_token TEXT UNIQUE,
+  dark_mime TEXT,
+  dark_bytes BYTEA,
+  banner_token TEXT UNIQUE,
+  banner_mime TEXT,
+  banner_bytes BYTEA,
+  banner_dark_token TEXT UNIQUE,
+  banner_dark_mime TEXT,
+  banner_dark_bytes BYTEA,
   logo_mode TEXT NOT NULL DEFAULT 'with_name' CHECK (logo_mode IN ('with_name', 'replace_name')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE gate_logos ALTER COLUMN token DROP NOT NULL;
+ALTER TABLE gate_logos ALTER COLUMN mime DROP NOT NULL;
+ALTER TABLE gate_logos ALTER COLUMN bytes DROP NOT NULL;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_token TEXT UNIQUE;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_mime TEXT;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_bytes BYTEA;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_token TEXT UNIQUE;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_mime TEXT;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_bytes BYTEA;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_token TEXT UNIQUE;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_mime TEXT;
+ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_bytes BYTEA;
 CREATE INDEX IF NOT EXISTS gate_logos_slug_idx ON gate_logos(slug) WHERE slug IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_domains (
   phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,

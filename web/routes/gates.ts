@@ -11,11 +11,13 @@ import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 
 const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
-const LOGO_BODY_LIMIT = 750 * 1024;
+const LOGO_BODY_LIMIT = 1536 * 1024;
 const LogoModeSchema = z.enum(['with_name', 'replace_name'], { message: 'Logo display mode must be "with_name" or "replace_name"' });
+const LogoSlotSchema = z.enum(dk.LOGO_SLOTS, { message: 'Branding slot must be "icon", "icon_dark", "banner", or "banner_dark"' });
 const LogoUploadBodySchema = z.object({
   data: z.string({ message: 'Logo image data is required' }).min(1, 'Logo image data is required'),
   contentType: z.enum(['image/png', 'image/jpeg', 'image/webp'], { message: 'Logo must be a PNG, JPEG, or WebP image' }),
+  slot: LogoSlotSchema.optional(),
   logoMode: LogoModeSchema.optional(),
   slug: z.string().nullable().optional(),
 });
@@ -24,6 +26,18 @@ const LogoSettingsBodySchema = z.object({
   slug: z.string().nullable().optional(),
 });
 
+function formatLogoReply(meta: dk.GateLogoMeta | null) {
+  return {
+    ok: true,
+    logoUrl: meta?.logoUrl ?? null,
+    logoDarkUrl: meta?.logoDarkUrl ?? null,
+    bannerUrl: meta?.bannerUrl ?? null,
+    bannerDarkUrl: meta?.bannerDarkUrl ?? null,
+    logoMode: meta?.logoMode ?? 'with_name',
+    logoSlug: meta?.slug ?? null,
+  };
+}
+
 /**
  * Gates routes.
  *
@@ -31,7 +45,7 @@ const LogoSettingsBodySchema = z.object({
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { asGate, client, config, domainResolver, gateEmailOptions, gateEvents, gateFor, gateInfo, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
+  const { asGate, client, config, domainResolver, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
@@ -111,8 +125,16 @@ export function gatesRoutes(modules: Modules): Route[] {
     // The gates the signed-in user may open, with their role (never master codes or DKS logins).
     route('GET', '/api/gates', 'user', async ({ session }) => {
       const list = await dk.userGates(store, session.user);
-      const logos = await dk.getGateLogoMetaMap(store, list.map((g) => g.phoneNumber));
-      return [200, { gates: await Promise.all(list.map((g) => gateInfo(g, logos.get(g.phoneNumber) ?? null))) }];
+      const phones = list.map((g) => g.phoneNumber);
+      const [logos, domains] = await Promise.all([
+        dk.getGateLogoMetaMap(store, phones),
+        dk.getVerifiedDomainsMap(store, phones),
+      ]);
+      return [200, {
+        gates: await Promise.all(
+          list.map((g) => gateInfo(g, logos.get(g.phoneNumber) ?? null, domains.get(g.phoneNumber) ?? null)),
+        ),
+      }];
     }),
 
     // Adds a gate: { phoneNumber, masterCode, dksUser, dksPassword, gateConfig }. Refused (409) when it is managed here
@@ -496,10 +518,12 @@ export function gatesRoutes(modules: Modules): Route[] {
     // Per-gate custom logo branding (gate-admin, step-up required for mutations) + public immutable token delivery.
     webOnly(route('PUT', `${G}/logo`, 'gate-admin', async ({ session, gate, body }) => {
       const input = parseInput(LogoUploadBodySchema, body);
-      const rawBytes = dk.decodeLogoBase64(input.data);
-      const validated = dk.validateLogoBinary(rawBytes, input.contentType);
-      const normalized = await dk.normalizeLogoToPng(rawBytes, validated.mime, config.cameras.ffmpeg || undefined);
+      const slot: dk.LogoSlot = input.slot ?? 'icon';
+      const rawBytes = dk.decodeLogoBase64(input.data, slot);
+      const validated = dk.validateLogoBinary(rawBytes, input.contentType, slot);
+      const normalized = await dk.normalizeLogoToPng(rawBytes, validated.mime, config.cameras.ffmpeg || undefined, slot);
       const meta = await dk.upsertGateLogo(store, gate.phoneNumber, {
+        slot,
         mime: normalized.mime,
         bytes: normalized.bytes,
         ...(input.logoMode !== undefined && { logoMode: input.logoMode }),
@@ -509,10 +533,10 @@ export function gatesRoutes(modules: Modules): Route[] {
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'logo.upload',
-        summary: `Updated gate logo (${meta.logoMode}${meta.slug ? `, slug "${meta.slug}"` : ''})`,
+        summary: `Updated gate ${slot} branding (${meta.logoMode}${meta.slug ? `, slug "${meta.slug}"` : ''})`,
       });
-      logger('gates').info`Gate ${gate.phoneNumber}: logo uploaded by ${session.user} (${normalized.mime}, ${normalized.bytes.length} bytes)`;
-      return [200, { ok: true, logoUrl: meta.logoUrl, logoMode: meta.logoMode, logoSlug: meta.slug }];
+      logger('gates').info`Gate ${gate.phoneNumber}: branding ${slot} uploaded by ${session.user} (${normalized.mime}, ${normalized.bytes.length} bytes)`;
+      return [200, formatLogoReply(meta)];
     }, { bodyLimit: LOGO_BODY_LIMIT })),
 
     webOnly(route('PUT', `${G}/logo/settings`, 'gate-admin', async ({ session, gate, body }) => {
@@ -528,26 +552,38 @@ export function gatesRoutes(modules: Modules): Route[] {
         summary: `Updated gate branding settings (${meta.logoMode}${meta.slug ? `, slug "${meta.slug}"` : ''})`,
       });
       logger('gates').info`Gate ${gate.phoneNumber}: branding settings updated by ${session.user}`;
-      return [200, { ok: true, logoUrl: meta.logoUrl, logoMode: meta.logoMode, logoSlug: meta.slug }];
+      return [200, formatLogoReply(meta)];
     })),
 
-    webOnly(route('DELETE', `${G}/logo`, 'gate-admin', async ({ session, gate }) => {
-      await dk.deleteGateLogo(store, gate.phoneNumber);
+    webOnly(route('DELETE', `${G}/logo`, 'gate-admin', async ({ session, gate, req }) => {
+      const rawSlot = (req.query as Record<string, unknown> | undefined)?.slot;
+      let slot: dk.LogoSlot | undefined;
+      if (rawSlot !== undefined) {
+        const parsed = LogoSlotSchema.safeParse(rawSlot);
+        if (!parsed.success) {
+          return [400, { error: 'Branding slot must be "icon", "icon_dark", "banner", or "banner_dark"' }];
+        }
+        slot = parsed.data;
+      }
+      const { meta } = await dk.deleteGateLogo(store, gate.phoneNumber, slot);
       await reloadDomains();
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'logo.delete',
-        summary: 'Removed gate logo',
+        summary: slot ? `Removed gate branding (${slot})` : 'Removed gate logo',
       });
-      logger('gates').info`Gate ${gate.phoneNumber}: logo removed by ${session.user}`;
-      return [200, { ok: true }];
+      logger('gates').info`Gate ${gate.phoneNumber}: branding removed (${slot ?? 'all'}) by ${session.user}`;
+      return [200, formatLogoReply(meta)];
     })),
 
     // Per-gate custom domain binding (gate-admin, web-only; mutations require step-up).
-    webOnly(route('GET', `${G}/domain`, 'gate-admin', async ({ gate }) => [
-      200,
-      await dk.getGateDomain(store, gate.phoneNumber, config.server.customDomains),
-    ])),
+    webOnly(route('GET', `${G}/domain`, 'gate-admin', async ({ gate }) => {
+      const [domainReply, gateCount] = await Promise.all([
+        dk.getGateDomain(store, gate.phoneNumber, config.server.customDomains),
+        dk.verifiedGateCount(store),
+      ]);
+      return [200, { ...domainReply, hubOrigin: HUB_ORIGIN, verifiedGateCount: gateCount }];
+    })),
 
     webOnly(route('PUT', `${G}/domain`, 'gate-admin', async ({ session, gate, body }) => {
       if (await overLimit(`domain-set:${gate.phoneNumber}`, 10)) {
@@ -557,8 +593,9 @@ export function gatesRoutes(modules: Modules): Route[] {
         ? [...PUBLIC_HOSTS, config.server.customDomains.cnameTarget]
         : PUBLIC_HOSTS;
       const saved = await dk.setGateDomain(store, gate.phoneNumber, body.domain, reservedHosts, config.server.customDomains);
+      const gateCount = await dk.verifiedGateCount(store);
       if (saved.domain?.status === 'verified') {
-        return [200, saved];
+        return [200, { ...saved, hubOrigin: HUB_ORIGIN, verifiedGateCount: gateCount }];
       }
       await reloadDomains();
       const domainName = saved.domain?.domain || '';
@@ -574,7 +611,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         `${session.user} configured custom domain "${domainName}" (pending DNS verification).`,
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
-      return [200, saved];
+      return [200, { ...saved, hubOrigin: HUB_ORIGIN, verifiedGateCount: gateCount }];
     })),
 
     webOnly(route('POST', `${G}/domain/verify`, 'gate-admin', async ({ session, gate }) => {
@@ -602,7 +639,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       } else {
         logger('gates').warn`Gate ${gate.phoneNumber}: custom domain ${domainName} verification failed for ${session.user}: ${result.error}`;
       }
-      return [200, result];
+      return [200, { ...result, hubOrigin: HUB_ORIGIN, verifiedGateCount: await dk.verifiedGateCount(store) }];
     })),
 
     webOnly(route('DELETE', `${G}/domain`, 'gate-admin', async ({ session, gate }) => {
@@ -624,7 +661,7 @@ export function gatesRoutes(modules: Modules): Route[] {
           'adminAudit',
         ).catch(logged('email', 'Admin audit alert not sent'));
       }
-      return [200, { ok: true }];
+      return [200, { ok: true, hubOrigin: HUB_ORIGIN, verifiedGateCount: await dk.verifiedGateCount(store) }];
     })),
 
     // Per-gate OAuth / OIDC SSO providers (staff & admin ONLY; resident portal accounts never use SSO).
