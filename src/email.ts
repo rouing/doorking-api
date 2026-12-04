@@ -431,10 +431,7 @@ function renderBrandHeader(
   if (logoCid) {
     if (isBanner) {
       const img = `<img src="cid:${escapeHtml(logoCid)}" alt="${escapeHtml(brandName)}" height="48" style="max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;" />`;
-      const label = logoMode === 'replace_name'
-        ? ''
-        : `<div style="margin-top:8px;color:#0F172A;font-size:17px;font-weight:700;letter-spacing:0.2px;">${escapeHtml(brandName)}</div>`;
-      return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#FFFFFF;border-bottom:3px solid #1F5E94;padding:16px 24px;">${img}${label}</td></tr><!--/DK_BRAND_HEADER-->`;
+      return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#FFFFFF;border-bottom:3px solid #1F5E94;padding:16px 24px;">${img}</td></tr><!--/DK_BRAND_HEADER-->`;
     }
     const img = `<img src="cid:${escapeHtml(logoCid)}" alt="${escapeHtml(brandName)}" height="32" style="max-height:32px;max-width:160px;width:auto;height:auto;display:inline-block;vertical-align:middle;border:0;" />`;
     const label = logoMode === 'replace_name'

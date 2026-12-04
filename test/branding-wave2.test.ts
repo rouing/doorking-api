@@ -933,6 +933,56 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     assert.strictEqual((await call('GET', String(rBannerDark2.body.bannerDarkUrl))).status, 404);
   }));
 
+  test('renderHtmlEmail banner header omits duplicate brand name in both logoMode values while icon mode respects logoMode', () => {
+    const extractHeader = (html: string): string => {
+      const match = /<!--DK_BRAND_HEADER-->([\s\S]*?)<!--\/DK_BRAND_HEADER-->/.exec(html);
+      assert.ok(match, 'expected DK_BRAND_HEADER block');
+      return match[1];
+    };
+
+    for (const logoMode of ['with_name', 'replace_name'] as const) {
+      const html = dk.renderHtmlEmail({
+        title: 'Test Subject',
+        paragraphs: ['Hello'],
+        brandName: 'Oakridge & Condos',
+        logoCid: 'gate-logo',
+        logoMode,
+        logoIsBanner: true,
+      });
+      const header = extractHeader(html);
+      assert.ok(header.includes('src="cid:gate-logo"'), `banner (${logoMode}) renders CID image`);
+      assert.ok(header.includes('alt="Oakridge &amp; Condos"'), `banner (${logoMode}) keeps escaped alt text`);
+      assert.ok(header.includes('height="48"'), `banner (${logoMode}) uses banner height`);
+      assert.ok(!header.includes('>Oakridge &amp; Condos<'), `banner (${logoMode}) omits duplicate brand label`);
+      assert.ok(!header.includes('<div'), `banner (${logoMode}) has no label div below banner`);
+    }
+
+    const iconWithName = extractHeader(dk.renderHtmlEmail({
+      title: 'Test Subject',
+      paragraphs: ['Hello'],
+      brandName: 'Oakridge Condos',
+      logoCid: 'gate-logo',
+      logoMode: 'with_name',
+      logoIsBanner: false,
+    }));
+    assert.ok(iconWithName.includes('height="32"'));
+    assert.ok(iconWithName.includes('alt="Oakridge Condos"'));
+    assert.ok(iconWithName.includes('>Oakridge Condos</span>'));
+
+    const iconReplaceName = extractHeader(dk.renderHtmlEmail({
+      title: 'Test Subject',
+      paragraphs: ['Hello'],
+      brandName: 'Oakridge Condos',
+      logoCid: 'gate-logo',
+      logoMode: 'replace_name',
+      logoIsBanner: false,
+    }));
+    assert.ok(iconReplaceName.includes('height="32"'));
+    assert.ok(iconReplaceName.includes('alt="Oakridge Condos"'));
+    assert.ok(!iconReplaceName.includes('>Oakridge Condos<'));
+    assert.ok(!iconReplaceName.includes('<span'));
+  });
+
   test('HTML emails prefer Light Banner with height=48 and max-width:320px, fall back to Light Icon, and skip dark-only assets', withStore(async (store) => {
     await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
     await dk.registerGate(store, GATE_A, 'admin');
@@ -945,6 +995,11 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     const sent: Array<{ html?: string; attachments?: dk.EmailAttachment[] }> = [];
     const fakeMailer: dk.Mailer = {
       sendMail: async (msg) => { sent.push({ html: msg.html, attachments: msg.attachments }); },
+    };
+    const extractHeader = (html?: string): string => {
+      const match = /<!--DK_BRAND_HEADER-->([\s\S]*?)<!--\/DK_BRAND_HEADER-->/.exec(html || '');
+      assert.ok(match, 'expected DK_BRAND_HEADER block');
+      return match[1];
     };
 
     // 1. Dark-only slot -> getGateLogoByPhone returns null; email renders standard blue header without CID attachment.
@@ -961,8 +1016,8 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     assert.ok(!sent[0].html?.includes('cid:gate-logo'));
     assert.strictEqual(sent[0].attachments, undefined);
 
-    // 2. Add Light Icon -> email embeds Light Icon with height="32" and max-width:160px.
-    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'icon', mime: 'image/png', bytes: iconBytes });
+    // 2. Add Light Icon (with_name default) -> email embeds Light Icon with height="32", max-width:160px, and visible brand label.
+    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'icon', mime: 'image/png', bytes: iconBytes, logoMode: 'with_name' });
     const iconBin = await dk.getGateLogoByPhone(store, GATE_A.phoneNumber);
     assert.strictEqual(iconBin?.isBanner, false);
     assert.deepStrictEqual(iconBin?.bytes, iconBytes);
@@ -974,38 +1029,77 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 2);
-    assert.ok(sent[1].html?.includes('height="32"'));
-    assert.ok(sent[1].html?.includes('max-width:160px'));
+    const iconWithNameHeader = extractHeader(sent[1].html);
+    assert.ok(iconWithNameHeader.includes('height="32"'));
+    assert.ok(iconWithNameHeader.includes('max-width:160px'));
+    assert.ok(iconWithNameHeader.includes('>Oakridge Condos</span>'));
     assert.deepStrictEqual(sent[1].attachments?.[0].content, iconBytes);
 
-    // 3. Add Light Banner -> email prefers Light Banner with height="48", max-height:48px, max-width:320px, display:block on #FFFFFF cell.
-    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'banner', mime: 'image/png', bytes: bannerBytes, logoMode: 'replace_name' });
-    const bannerBin = await dk.getGateLogoByPhone(store, GATE_A.phoneNumber);
-    assert.strictEqual(bannerBin?.isBanner, true);
-    assert.deepStrictEqual(bannerBin?.bytes, bannerBytes);
+    // 2b. Light Icon with replace_name -> omits brand label next to icon.
+    await dk.updateGateLogoSettings(store, GATE_A.phoneNumber, { logoMode: 'replace_name' });
     await dk.queueEmail(store, {
-      to: 'banner@example.com',
-      ...dk.messages.invite('https://gate.example.com', 'banneru', 'admin', 'Oakridge Condos', 't-banner'),
+      to: 'icon-replace@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'iconr', 'admin', 'Oakridge Condos', 't-icon-r'),
       kind: 'invite',
       gatePhone: GATE_A.phoneNumber,
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 3);
-    assert.ok(sent[2].html?.includes('background-color:#FFFFFF'));
-    assert.ok(sent[2].html?.includes('height="48"'));
-    assert.ok(sent[2].html?.includes('max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;'));
-    assert.deepStrictEqual(sent[2].attachments?.[0].content, bannerBytes);
+    const iconReplaceHeader = extractHeader(sent[2].html);
+    assert.ok(iconReplaceHeader.includes('height="32"'));
+    assert.ok(iconReplaceHeader.includes('alt="Oakridge Condos"'));
+    assert.ok(!iconReplaceHeader.includes('>Oakridge Condos<'));
 
-    // 4. Test email via sendGateTestEmail also uses banner sizing.
+    // 3a. Add Light Banner with with_name -> prefers Light Banner and omits duplicate brand text below it.
+    await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'banner', mime: 'image/png', bytes: bannerBytes, logoMode: 'with_name' });
+    const bannerBin = await dk.getGateLogoByPhone(store, GATE_A.phoneNumber);
+    assert.strictEqual(bannerBin?.isBanner, true);
+    assert.deepStrictEqual(bannerBin?.bytes, bannerBytes);
+    await dk.queueEmail(store, {
+      to: 'banner-with@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'bannerw', 'admin', 'Oakridge Condos', 't-banner-w'),
+      kind: 'invite',
+      gatePhone: GATE_A.phoneNumber,
+    });
+    await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
+    assert.strictEqual(sent.length, 4);
+    const bannerWithHeader = extractHeader(sent[3].html);
+    assert.ok(bannerWithHeader.includes('background-color:#FFFFFF'));
+    assert.ok(bannerWithHeader.includes('height="48"'));
+    assert.ok(bannerWithHeader.includes('max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;'));
+    assert.ok(bannerWithHeader.includes('alt="Oakridge Condos"'));
+    assert.ok(!bannerWithHeader.includes('>Oakridge Condos<'));
+    assert.deepStrictEqual(sent[3].attachments?.[0].content, bannerBytes);
+
+    // 3b. Light Banner with replace_name -> also omits duplicate brand text while keeping alt.
+    await dk.updateGateLogoSettings(store, GATE_A.phoneNumber, { logoMode: 'replace_name' });
+    await dk.queueEmail(store, {
+      to: 'banner-replace@example.com',
+      ...dk.messages.invite('https://gate.example.com', 'bannerr', 'admin', 'Oakridge Condos', 't-banner-r'),
+      kind: 'invite',
+      gatePhone: GATE_A.phoneNumber,
+    });
+    await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
+    assert.strictEqual(sent.length, 5);
+    const bannerReplaceHeader = extractHeader(sent[4].html);
+    assert.ok(bannerReplaceHeader.includes('height="48"'));
+    assert.ok(bannerReplaceHeader.includes('alt="Oakridge Condos"'));
+    assert.ok(!bannerReplaceHeader.includes('>Oakridge Condos<'));
+
+    // 4. Test email via sendGateTestEmail also uses banner sizing and omits duplicate brand text even in with_name mode.
+    await dk.updateGateLogoSettings(store, GATE_A.phoneNumber, { logoMode: 'with_name' });
     const testRes = await dk.sendGateTestEmail(store, GATE_A.phoneNumber, 'test@example.com', {
       siteName: 'Oakridge Condos',
       mailer: fakeMailer,
       platformFrom: 'noreply@example.com',
     });
     assert.strictEqual(testRes.ok, true);
-    assert.strictEqual(sent.length, 4);
-    assert.ok(sent[3].html?.includes('height="48"'));
-    assert.ok(sent[3].html?.includes('max-width:320px'));
+    assert.strictEqual(sent.length, 6);
+    const testHeader = extractHeader(sent[5].html);
+    assert.ok(testHeader.includes('height="48"'));
+    assert.ok(testHeader.includes('max-width:320px'));
+    assert.ok(testHeader.includes('alt="Oakridge Condos"'));
+    assert.ok(!testHeader.includes('>Oakridge Condos<'));
   }));
 
   test('exposes hubOrigin, verifiedGateCount, and customDomain on /api/session, /api/gates, and /api/gates/:phone/domain', async () => {
