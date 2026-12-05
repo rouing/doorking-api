@@ -16,7 +16,7 @@ For using the app once it runs, see [MANUAL.md](MANUAL.md).
 | **Operating system** | Windows (x64 or ARM64) or Linux (x64 or arm64, a glibc distribution such as Debian or Ubuntu). Cameras need ffmpeg (a copy in `tools/bin/`, or the system's); everything else runs on any system with Node 24. |
 | **ffmpeg** (cameras only) | not in the git repository (too large). Ubuntu/Debian: `sudo apt install ffmpeg`; Windows: a static build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) with `ffmpeg.exe` on the PATH or in `tools/bin/`. The app uses `tools/bin/ffmpeg.exe` / `tools/bin/ffmpeg-linux-<x64\|arm64>` when present, else `ffmpeg` on the PATH. |
 | **Internet access** | outgoing HTTPS (port 443) to `dksdb.dksoftware.com` (DKS Cloud), and for cameras to Dahua's P2P cloud. No incoming ports: the server listens on this machine only, unless you set up public access (section 6a). |
-| **A DKS Cloud account or direct gate link** | for DKS Cloud gates (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`), the DKS Cloud user and password that manage the gates plus each gate's **system phone number** and 4-digit **master code**; for direct server-to-controller connections (`network_tcp` over a 1830-185 TCP/IP adapter or `rs232` over a local serial port), the gate's 4-digit **master code** and `transports` enabled in `config.json`. |
+| **A DKS Cloud account or direct gate link** | for DKS Cloud gates (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`), the DKS Cloud user and password that manage the gates plus each gate's **system phone number** and 4-digit **master code**; for direct server-to-controller connections (`network_tcp` over a 1830-185 TCP/IP adapter or `rs232` over a server-attached serial port), the gate's 4-digit **master code** and `transports` enabled in `config.json`; for browser-bridged **Local RS-232 (Web Serial)** (`local_serial`, or on-site USB-to-RS-232 fallback on any existing gate), a desktop Chromium browser (Chrome or Edge) over HTTPS or `localhost`, a USB-to-RS-232 adapter, and the gate's 4-digit **master code**. |
 | **Disk space** | about 1 GB for the program and camera tools; camera videos need more (about 62 MB per 2-minute clip). |
 
 Check Node with `node --version` (it must print `v24` or later).
@@ -185,6 +185,7 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
   npm install serialport
   ```
   If `serialport` is not installed when an `rs232` gate connection is attempted, the server returns HTTP `503` (`"RS-232 serial support requires the optional 'serialport' package to be installed on the server."`). On Linux, grant the service user access to the serial device (e.g. `sudo usermod -aG dialout doorking`) or pass the device into Docker (`devices: ["/dev/ttyUSB0:/dev/ttyUSB0"]`) and list it in `transports.serial.allowedDevices`.
+- **Browser-bridged Local RS-232 (`local_serial`, Web Serial):** requires **no** `transports.*` toggle in `config.json` and **no** server-side `serialport` addon. A gate admin plugs a USB-to-RS-232 adapter into their laptop at the gate and uses a desktop Chromium browser (Chrome or Edge) over HTTPS (or `http://localhost`) to pull residents (`131,072`-byte `FULLHTTP.BIN`), pull transactions (`100,006`-byte `rcv_out.bin`), send the working copy, or toggle live relays via short-lived server leases (`/api/gates/:phone/local-sync/*`). Works both for standalone `local_serial` gates and as an on-site fallback on any existing DKS Cloud or direct gate (`residents` and `send` require 255-area-code mode; `transactions` and `relays` also work on 10-area-code gates).
 
 *(Note: OpenID Connect SSO providers are configured per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
 
@@ -279,7 +280,7 @@ Then `sudo systemctl daemon-reload && sudo systemctl enable --now doorking`. The
 read `config.json` and `doorking.key`, and write `logs/` and `media/`. Use the full path of `node` (with nvm, `readlink -f $(which node)`;
 update the service after a Node upgrade). Logs: `journalctl -u doorking`.
 `systemctl stop` or `restart` waits up to 5 minutes for a running gate connection (pull or send, usually 1.5-2
-minutes) to finish, so it isn't cut off halfway; requests meanwhile get "The server is restarting". Scheduled
+minutes) to finish, so it isn't cut off halfway; requests meanwhile get "The server is restarting" (for in-flight browser Web Serial syncs, non-critical `connecting`/`reading`/`relays` leases are cancelled immediately while critical `writing`/`verifying`/`completing` leases get up to 60 seconds to finish `/local-sync/:leaseId/heartbeat`, `/complete`, `/relay-event`, or `DELETE /local-sync/:leaseId` before HTTP closes). Scheduled
 transfers start nothing new; the rest of a running schedule is recorded as not run. `TimeoutStopSec=330` keeps
 systemd from killing the server before that (its default is 90 s). Without a running connection it stops at once.
 
@@ -295,6 +296,8 @@ also work at `http://localhost:<port>` on the server itself, but not at `http://
 
 **Installing the page as an app** (Add to Home Screen / Install app) needs HTTPS too: browsers run its service
 worker only on HTTPS or `localhost`. Nothing to set up; building `doorking-webui` makes the manifest, icons and worker.
+
+**Local RS-232 (Web Serial)** also requires HTTPS (or `http://localhost`) in a desktop Chromium browser (Chrome or Edge). Neither Caddy nor NGINX blocks Web Serial by default, but if you add a custom `Permissions-Policy` header at your reverse proxy, include `serial=(self)` (for example `Permissions-Policy: serial=(self)`) so the browser does not disable `navigator.serial` (see [`docs/config/Caddyfile`](config/Caddyfile) and [`docs/config/nginx.conf`](config/nginx.conf)).
 
 With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's Encrypt certificates itself (see also [`docs/config/Caddyfile`](config/Caddyfile) and [`docs/config/nginx.conf`](config/nginx.conf)):
 1. Create a DNS **A record** for the name pointing to the machine's public IP. Open ports **80 and 443** to the

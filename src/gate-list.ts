@@ -12,7 +12,7 @@ import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
 import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
 import { randomInt } from 'node:crypto';
-import { CONN_TYPES, type ConnType, type GateRole, type GateUser, type SsoAccessMode } from './types.ts';
+import { CONN_TYPES, isClientConnType, type ConnType, type GateRole, type GateUser, type SsoAccessMode } from './types.ts';
 import { httpError } from './errors.ts';
 import { checkConnType } from './gate-pull.ts';
 import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice } from './transports/link-target.ts';
@@ -121,6 +121,7 @@ export function checkGateLink(input: Omit<GateInput, 'phoneNumber' | 'masterCode
   const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null };
   if (connType === 'network_tcp') return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort) };
   if (connType === 'rs232') return { ...none, serialDevice: checkSerialDevice(input.serialDevice), serialBaud: checkSerialBaud(input.serialBaud) };
+  if (isClientConnType(connType)) return { ...none, serialBaud: checkSerialBaud(input.serialBaud) };
   const login = checkDksLogin(input.dksUser, input.dksPassword);
   return { ...none, user: login.u, pw: login.pw, dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone) };
 }

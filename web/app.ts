@@ -67,15 +67,22 @@ export class Application {
     if (!this.modules || this.stopping) return;
     const { context, jobs, mail, snapshots, webhooks } = this.modules;
     this.stopping = true;
-    const running = jobs.runningJobs().map((job) => `${job.what} of gate ${job.phoneNumber}`).join(', ');
-    logger('server').info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
     for (const timer of this.timers) clearInterval(timer);
     jobs.stopNewJobs();
+    jobs.cancelNonCriticalLocalSyncs();
+    const running = jobs.runningJobs().map((job) => `${job.what} of gate ${job.phoneNumber}`).join(', ');
+    logger('server').info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
     context.gateEvents.closeAll();
-    this.fastify?.server.close();
-    this.fastify?.server.closeIdleConnections();
     snapshots.stopAllSnapshots();
     const until = Date.now() + STOP_WAIT_MS;
+    if (jobs.hasCriticalLocalSync()) {
+      const localUntil = Date.now() + Math.min(60_000, STOP_WAIT_MS);
+      while (jobs.hasCriticalLocalSync() && Date.now() < localUntil) {
+        await new Promise((resolve) => { setTimeout(resolve, 500); });
+      }
+    }
+    this.fastify?.server.close();
+    this.fastify?.server.closeIdleConnections();
     while (!jobs.jobsIdle() && Date.now() < until) await new Promise((resolve) => { setTimeout(resolve, 500); });
     if (!jobs.jobsIdle()) {
       const still = jobs.runningJobs().map((job) => `${job.what} of gate ${job.phoneNumber}`).join(', ');

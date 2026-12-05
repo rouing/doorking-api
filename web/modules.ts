@@ -18,6 +18,7 @@ import { camerasRoutes } from './routes/cameras.ts';
 import { connectionsRoutes } from './routes/connections.ts';
 import { docsRoutes } from './routes/docs.ts';
 import { gatesRoutes } from './routes/gates.ts';
+import { localSyncRoutes } from './routes/local-sync.ts';
 import { portalRoutes } from './routes/portal.ts';
 import { relaysRoutes } from './routes/relays.ts';
 import { residentsRoutes } from './routes/residents.ts';
@@ -59,6 +60,7 @@ export function createRoutes(modules: Modules): Route[] {
     ...accountRoutes(modules),
     ...portalRoutes(modules),
     ...gatesRoutes(modules),
+    ...localSyncRoutes(modules),
     ...connectionsRoutes(modules),
     ...residentsRoutes(modules),
     ...workingCopyRoutes(modules),

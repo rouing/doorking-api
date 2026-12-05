@@ -7450,6 +7450,108 @@
         }
       }
     },
+    "/api/gates/local-serial": {
+      "post": {
+        "tags": [
+          "Gate"
+        ],
+        "summary": "Add a Local RS-232 (Web Serial) gate using an initial 131,072-byte board image pulled by the browser",
+        "description": "Adds a gate with connType local_serial synchronously after validating the 131,072-byte FULLHTTP.BIN image pulled via Web Serial. Allocates a synthetic 900... key when phoneNumber is omitted. Requires a staff account and recent step-up confirmation.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "masterCode",
+                  "initialImageB64"
+                ],
+                "properties": {
+                  "phoneNumber": {
+                    "type": "string",
+                    "description": "Optional gate key (4-15 digits). Omit to allocate a synthetic 900... key."
+                  },
+                  "masterCode": {
+                    "type": "string",
+                    "pattern": "^\\d{4}$",
+                    "description": "4-digit master code verified during the browser pull."
+                  },
+                  "serialBaud": {
+                    "type": "integer",
+                    "enum": [
+                      9600,
+                      19200
+                    ],
+                    "default": 19200
+                  },
+                  "gateConfig": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "initialImageB64": {
+                    "type": "string",
+                    "description": "Strict base64-encoded 131,072-byte FULLHTTP.BIN image pulled from the board."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Gate added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "phoneNumber",
+                    "added"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "phoneNumber": {
+                      "type": "string"
+                    },
+                    "added": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
     "/api/gate-add": {
       "get": {
         "tags": [
@@ -7644,7 +7746,600 @@
             "$ref": "#/components/responses/Conflict"
           }
         },
-        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). A new master code, connection type, dksPhone or direct target is checked (the target against the server's transports settings first: 400/403) by a residents pull and saved only when it succeeds (202 { checking: true })."
+        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). Switching to local_serial with an unchanged masterCode or updating local_serial baud rate saves synchronously (200) and clears relay timers; changing masterCode on local_serial must use POST /api/gates/{phone}/login/local-serial. Other master code, connection type, dksPhone or direct target changes are checked by a residents pull and saved only when it succeeds (202 { checking: true })."
+      }
+    },
+    "/api/gates/{phone}/login/local-serial": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Switch a gate to Local RS-232 (Web Serial) or update its master code / baud rate with an optional verified browser pull",
+        "description": "Requires a gate admin session with recent step-up confirmation. Changing masterCode requires verifiedImageB64 (strict base64 131,072-byte FULLHTTP.BIN pulled using the new code). Clears any active relay timers.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "masterCode": {
+                    "type": "string",
+                    "pattern": "^\\d{4}$"
+                  },
+                  "serialBaud": {
+                    "type": "integer",
+                    "enum": [
+                      9600,
+                      19200
+                    ],
+                    "default": 19200
+                  },
+                  "verifiedImageB64": {
+                    "type": "string",
+                    "description": "Strict base64-encoded 131,072-byte FULLHTTP.BIN image; required when changing masterCode."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateLoginInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/local-sync/begin": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, plus masterCode (omitted for relays) and sendImageB64 (for send).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "what"
+                ],
+                "properties": {
+                  "what": {
+                    "type": "string",
+                    "enum": [
+                      "residents",
+                      "transactions",
+                      "send",
+                      "relays"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lease acquired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "leaseId",
+                    "what",
+                    "expiresAt",
+                    "heartbeatMs",
+                    "serialBaud"
+                  ],
+                  "properties": {
+                    "leaseId": {
+                      "type": "string"
+                    },
+                    "what": {
+                      "type": "string",
+                      "enum": [
+                        "residents",
+                        "transactions",
+                        "send",
+                        "relays"
+                      ]
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "heartbeatMs": {
+                      "type": "integer",
+                      "description": "Recommended heartbeat interval in milliseconds."
+                    },
+                    "masterCode": {
+                      "type": "string",
+                      "description": "4-digit master code (omitted when what is relays)."
+                    },
+                    "serialBaud": {
+                      "type": "integer",
+                      "enum": [
+                        9600,
+                        19200
+                      ]
+                    },
+                    "sendImageB64": {
+                      "type": "string"
+                    },
+                    "changedBlocks": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "residentCounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "description": "Server is restarting"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/local-sync/{leaseId}/heartbeat": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Extend an active Local RS-232 (Web Serial) sync lease and update transfer progress",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/leaseId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phase": {
+                    "type": "string",
+                    "enum": [
+                      "connecting",
+                      "reading",
+                      "writing",
+                      "verifying"
+                    ]
+                  },
+                  "logLine": {
+                    "type": "string"
+                  },
+                  "logLines": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Optional buffered log lines (up to 50) appended in order."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lease extended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/local-sync/{leaseId}/complete": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Complete an active Local RS-232 (Web Serial) sync lease and commit the binary payload",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/leaseId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "imageB64": {
+                    "type": "string",
+                    "description": "For residents leases: strict base64 131,072-byte FULLHTTP.BIN."
+                  },
+                  "rcvOutB64": {
+                    "type": "string",
+                    "description": "For transactions leases: strict base64 100,006-byte TMP.BIN with valid ring trailer."
+                  },
+                  "sendOutcome": {
+                    "type": "string",
+                    "enum": [
+                      "sent",
+                      "resumed"
+                    ]
+                  },
+                  "verifiedImageB64": {
+                    "type": "string",
+                    "description": "For send leases: strict base64 131,072-byte FULLHTTP.BIN check-pull image."
+                  },
+                  "firmware": {
+                    "type": "integer",
+                    "minimum": 31,
+                    "maximum": 50,
+                    "description": "Board firmware byte (0x1f-0x32) reported by the Series-30 handshake."
+                  },
+                  "log": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sync committed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "summary",
+                    "log"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "log": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/local-sync/{leaseId}": {
+      "delete": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Abort or cancel an active Local RS-232 (Web Serial) sync lease",
+        "description": "Accepts an optional JSON body ({ error, log }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/leaseId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lease aborted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/local-sync/relay-event": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Record a browser-reported Web Serial relay toggle in history, webhooks, and SSE",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "leaseId",
+                  "relay",
+                  "on",
+                  "command",
+                  "codes"
+                ],
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Active 'relays' lease ID obtained from POST /api/gates/{phone}/local-sync/begin."
+                  },
+                  "relay": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 18
+                  },
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "command": {
+                    "type": "string",
+                    "enum": [
+                      "M",
+                      "P",
+                      "R",
+                      "T"
+                    ]
+                  },
+                  "codes": {
+                    "type": "string",
+                    "pattern": "^[01]{19}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Event logged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/api/gates/{phone}/users": {
@@ -9745,6 +10440,15 @@
         },
         "example": "2145550100"
       },
+      "leaseId": {
+        "name": "leaseId",
+        "in": "path",
+        "required": true,
+        "description": "Opaque local-sync lease identifier returned by POST /api/gates/{phone}/local-sync/begin.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "code": {
         "name": "code",
         "in": "path",
@@ -11220,6 +11924,10 @@
           "busyElsewhere": {
             "type": "boolean",
             "description": "another gate's connection is running"
+          },
+          "localSync": {
+            "type": "boolean",
+            "description": "true when this job ran via client-bridged Local RS-232 (Web Serial)"
           }
         },
         "required": [
@@ -13774,30 +14482,36 @@
           "dks_voip",
           "im_server_modem",
           "network_tcp",
-          "rs232"
+          "rs232",
+          "local_serial"
         ],
-        "description": "How the gate is reached: the four DKS Cloud types, or a direct Series-30 link from this server (network_tcp: TCP to the gate's network module, e.g. a 1830-185 on port 1040; rs232: a serial port of the server). Direct links must be enabled in the server config (transports)."
+        "description": "How the gate is reached: the four DKS Cloud types, a server-side direct Series-30 link (network_tcp or rs232), or a client-bridged browser Web Serial link (local_serial)."
       },
       "GateCapabilities": {
         "type": "object",
         "required": [
           "liveRelays",
           "fullImageSync",
-          "incrementalTransactions"
+          "incrementalTransactions",
+          "serverInitiated"
         ],
         "description": "What the gate's connection type allows.",
         "properties": {
           "liveRelays": {
             "type": "boolean",
-            "description": "Live relay status and control (GetRelays/SetRelays). False for IM Server Modem."
+            "description": "Server-side live relay status and control (GetRelays/SetRelays). False for IM Server Modem and Local RS-232."
           },
           "fullImageSync": {
             "type": "boolean",
-            "description": "Resident data moves as one 131,072-byte FULLHTTP.BIN board image (DKS Data over IP, DKS VoIP Voice + Data)."
+            "description": "Resident data moves as one 131,072-byte FULLHTTP.BIN board image (DKS Data over IP, DKS VoIP Voice + Data, Network TCP, RS-232 Direct, Local RS-232)."
           },
           "incrementalTransactions": {
             "type": "boolean",
             "description": "Transaction pulls return only events newer than the saved marker (IM Server Modem)."
+          },
+          "serverInitiated": {
+            "type": "boolean",
+            "description": "Whether the server can open connections to the gate itself. False for local_serial (transfers run from a desktop browser via /local-sync/* leases)."
           }
         }
       },
@@ -13854,7 +14568,7 @@
               19200
             ],
             "default": 19200,
-            "description": "rs232 only: baud rate."
+            "description": "rs232 and local_serial only: baud rate."
           }
         },
         "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud) appears only here, never on GateInfo, the portal or the session."

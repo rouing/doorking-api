@@ -27,6 +27,7 @@
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy same-origin
+		# Web Serial (Local RS-232) requires not blocking the `serial` feature; if you add a Permissions-Policy header, include `serial=(self)`.
 		-Server
 	}
 

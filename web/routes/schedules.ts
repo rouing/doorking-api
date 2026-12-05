@@ -8,6 +8,16 @@ import type { Modules } from '../modules.ts';
 import { G, type Route, route } from '../routing.ts';
 import { logger } from '../../src/logging.ts';
 
+const LOCAL_SERIAL_SCHEDULE_ERROR = 'Local RS-232 gates can only schedule camera snapshots; gate transfers require a connected desktop browser.';
+
+function assertAllowedScheduleActions(connType: dk.ConnType, body: unknown): void {
+  if (dk.capabilitiesFor(connType).serverInitiated) return;
+  const normalized = dk.normalizeSchedule(body);
+  if (normalized.actions.some((action) => action !== 'snapshots')) {
+    throw dk.httpError(LOCAL_SERIAL_SCHEDULE_ERROR, 400);
+  }
+}
+
 /**
  * Schedules routes.
  *
@@ -25,12 +35,14 @@ export function schedulesRoutes(modules: Modules): Route[] {
     }]),
 
     route('POST', `${G}/schedules`, 'gate-admin', async ({ session, gate, body }) => {
+      assertAllowedScheduleActions(gate.connType, body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body);
       logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${out!.id} added by ${session.user} (${scheduleText(out!)})`;
       return [201, out];
     }),
 
     route('PUT', `${G}/schedules/:id`, 'gate-admin', async ({ session, gate, params, body }) => {
+      assertAllowedScheduleActions(gate.connType, body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body, params.id);
       logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${params.id} changed by ${session.user} (${scheduleText(out!)})`;
       return [200, out];

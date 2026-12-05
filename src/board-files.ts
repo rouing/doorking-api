@@ -43,7 +43,7 @@ export const NAMES_LAYOUTS: Record<255 | 10, NamesLayout> = {
   255: { areaCodeMode: 255, areaCodeOffset: 0xa41, areaCodeSlots: 255, directoryOffset: 0xf80 },
   10: { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xc00 },
 };
-const NAMES_10_LENGTH = 63104; // DoorKing32 names.bin in 10-area-code mode (64000 in 255 mode)
+export const NAMES_10_LENGTH = 63104; // DoorKing32 names.bin in 10-area-code mode (64000 in 255 mode)
 
 /**
  * "Num of Digits in Dir Code" (1-4, per the DoorKing manual) at names.bin 0x40. The entry's code field (bytes

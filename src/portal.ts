@@ -11,6 +11,8 @@
  */
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { getGate } from './gate-list.ts';
+import { capabilitiesFor } from './gate-pull.ts';
 import { minuteKey } from './camera-log.ts';
 import { noteKey } from './notes.ts';
 import { listSchedules } from './schedules.ts';
@@ -713,6 +715,8 @@ export async function hasPendingReroll(store: Store, phone: string, directoryCod
 
 /** Returns the earliest upcoming scheduled `send` timestamp (ISO string) for `phone`, or `null` when none is scheduled. */
 export async function nextScheduledSend(store: Store, phone: string): Promise<string | null> {
+  const gate = await getGate(store, phone);
+  if (gate && !capabilitiesFor(gate.connType).serverInitiated) return null;
   const schedules = await listSchedules(store, phone);
   const times = schedules
     .filter((schedule) => schedule.enabled && schedule.actions.includes('send') && schedule.nextRun)

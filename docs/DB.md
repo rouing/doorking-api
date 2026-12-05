@@ -270,20 +270,20 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT, primary key | gate system phone number (or a synthetic 10-digit `900...` key allocated by `allocateSyntheticGateKey` for direct TCP / RS-232 gates without a system phone, or for the second panel in a dual-panel installation sharing one `dks_phone` System ID) |
+| `phone` | TEXT, primary key | gate system phone number (or a synthetic 10-digit `900...` key allocated by `allocateSyntheticGateKey` for direct TCP / RS-232 / Local RS-232 Web Serial gates without a system phone, or for the second panel in a dual-panel installation sharing one `dks_phone` System ID) |
 | `master_code` | TEXT | 4-digit master code, **encrypted** |
-| `dks_user` | TEXT | the gate's DKS Cloud user (`''` = not set yet, or unused for direct `network_tcp` / `rs232` connections) |
-| `dks_password` | TEXT | its password, **encrypted** (`''` = not set yet, or unused for direct `network_tcp` / `rs232` connections) |
+| `dks_user` | TEXT | the gate's DKS Cloud user (`''` = not set yet, or unused for `network_tcp`, `rs232`, and `local_serial` connections) |
+| `dks_password` | TEXT | its password, **encrypted** (`''` = not set yet, or unused for `network_tcp`, `rs232`, and `local_serial` connections) |
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
-| `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`) or direct Series-30 stream (`'network_tcp'`, `'rs232'`) |
+| `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`), server-initiated direct Series-30 stream (`'network_tcp'`, `'rs232'`), or client-bridged browser Web Serial (`'local_serial'`). No SQL schema migration was required to add `'local_serial'` because `conn_type` is `TEXT` and reuses `serial_baud` |
 | `dks_phone` | TEXT, null | optional 10-digit System Phone sent to DKS Cloud when two panels share one System ID (`phone` holds the gate's synthetic `900...` key; admin-only in `GET /api/gates/:phone/login`) |
 | `net_host` | TEXT, null | direct TCP gate host or IP literal when `conn_type = 'network_tcp'` (admin-only in `GET /api/gates/:phone/login`) |
 | `net_port` | INTEGER, null | direct TCP port when `conn_type = 'network_tcp'` (default `1040`; admin-only in `GET /api/gates/:phone/login`) |
 | `serial_device` | TEXT, null | server-attached serial port path (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyS0`, or `COM3`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
-| `serial_baud` | INTEGER, null | serial baud rate (`9600` or `19200`, default `19200`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
+| `serial_baud` | INTEGER, null | serial baud rate (`9600` or `19200`, default `19200`) reused by both server-attached `conn_type = 'rs232'` and browser-bridged `conn_type = 'local_serial'` (admin-only in `GET /api/gates/:phone/login`) |
 
-`POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
+`POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows. (`POST /api/gates/local-serial` performs the same staging, round-trip check, working-copy decode, and confirmation synchronously in a single request using the `131,072`-byte `FULLHTTP.BIN` already pulled over Web Serial by the browser.)
 
 ### `gate_access`: who may use each gate (`src/gate-list.ts`, `src/gate-sso.ts`)
 

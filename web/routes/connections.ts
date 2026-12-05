@@ -24,6 +24,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
     route('GET', `${G}/job`, 'gate', ({ gate }) => [200, publicJobFor(gate)]),
 
     route('POST', `${G}/pull`, 'gate', ({ gate, body }) => {
+      if (!dk.capabilitiesFor(gate.connType).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       const { what } = parseInput(
         z.object({ what: z.enum(['transactions', 'residents'], { message: 'what must be transactions or residents' }) }),
         body,
@@ -37,6 +38,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
     }),
 
     route('POST', `${G}/send`, 'gate-admin', async ({ gate, body }) => {
+      if (!dk.capabilitiesFor(gate.connType).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       parseInput(z.object({ confirm: z.literal(true, { message: 'Send must be confirmed' }) }), body);
       const prepared = await prepareGateSend(gate);
       return busy(gate) || (startSend(gate, prepared), [202, { ok: true }]);

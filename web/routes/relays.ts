@@ -25,7 +25,7 @@ export function relaysRoutes(modules: Modules): Route[] {
     // Active/Inactive (SetRelays). Active holds the gate open; with holdMinutes/releaseAt, the server automatically
     // releases when time expires.
     route('GET', `${G}/relays`, 'gate', ({ gate }) => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
       return withAccount(gate, async (): Promise<Reply> => {
         try {
           const [relays, timers] = await Promise.all([transportFor(gate).checkRelays(), dk.listRelayTimers(store, gate.phoneNumber)]);
@@ -39,7 +39,7 @@ export function relaysRoutes(modules: Modules): Route[] {
 
     // Recorded in the history; not revertible (it changed the gate, not the working copy).
     route('PUT', `${G}/relays`, 'gate-admin', async ({ session, gate, body }) => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
       const desired: Record<string, boolean> = {};
       const prefs = await prefsOf(gate.phoneNumber);
       const cmd = dk.commandRelaysOf(prefs);

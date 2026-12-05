@@ -122,9 +122,11 @@ Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
      allowActivity, origin? }`) that restricts which endpoints and gate relays the token can use.
 6. **Step-up verification** (`STEP_UP` in `web/requests.ts`, `sessions.strong_at`). Sensitive administrative actions
    require strong verification within `security.stepUpMinutes` (default 180 minutes / 3 hours): sending working-copy
-   changes to the gate, managing schedules, changing the gate's DKS login/master code, managing gate users/roles/MFA,
-   creating/revoking API keys, deleting stored gate data, changing gate branding/custom domain/BYO email/SSO/webhooks,
-   and linking/unlinking SSO or approving another device.
+   changes to the gate, starting a browser Web Serial sync lease (`POST /api/gates/:phone/local-sync/begin`), adding or
+   switching a gate to Local RS-232 (`POST /api/gates/local-serial`, `POST /api/gates/:phone/login/local-serial`),
+   managing schedules, changing the gate's DKS login/master code, managing gate users/roles/MFA, creating/revoking API
+   keys, deleting stored gate data, changing gate branding/custom domain/BYO email/SSO/webhooks, and linking/unlinking
+   SSO or approving another device.
    - `sessions.strong_at` is satisfied by any of four methods:
      1. **WebAuthn passkey** sign-in or step-up confirmation (`POST /api/me/step-up/options` → `POST /api/me/step-up`),
      2. **Hardware biometric key** challenge-response (`POST /api/me/biometric-keys/challenge` →
@@ -135,11 +137,14 @@ Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
 7. **First start.** While no account exists, the sign-in screen offers to create the initial administrator account
    using the one-time **setup code** printed to the server console (`journalctl -u doorking`), or via
    `node cli.ts create-admin <username>`.
-8. **Gates** (`src/gate-list.ts`, table `managed_gates`). A gate is added once with its system phone number, 4-digit
-   master code, **DKS login**, and gate configuration. The server stages the row (`verified = false`), checks the DKS
-   login (`CheckLogin`), and pulls residents; only when that pull succeeds is `verified` flipped to `true` and the
-   caller granted `admin` access. If the initial pull fails or is interrupted, the staged row is removed. The DKS
-   login and master code are encrypted with AES-256-GCM and used for every pull, send, relay command, and schedule.
+8. **Gates** (`src/gate-list.ts`, table `managed_gates`). A gate is added once with its 4-digit master code, connection
+   type (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`, `network_tcp`, `rs232`, or `local_serial`),
+   connection credentials or target, and gate configuration. For server-initiated gates (`POST /api/gates`), the server
+   stages the row (`verified = false`), checks the login/target, and pulls residents; only when that pull succeeds is
+   `verified` flipped to `true` and the caller granted `admin` access. For browser-bridged Local RS-232 gates
+   (`POST /api/gates/local-serial`), the desktop browser pulls the initial `131,072`-byte `FULLHTTP.BIN` over Web Serial
+   first and submits it (`initialImageB64`, 512 KB body limit, 255-area-code mode required) so the server validates,
+   decodes, and confirms the gate synchronously. The DKS login and master code are encrypted with AES-256-GCM.
 9. **Roles** (table `gate_access`). Every user on a gate holds one of **4 roles**:
    - **`admin`**: full control over residents, vendors, board settings, live relays, Send to gate, schedules, cameras,
      gate users, API keys, custom domain, branding, BYO email, per-gate SSO, webhooks, and Resident Portal management.
@@ -259,7 +264,8 @@ cannot be read, and anyone with both can decrypt them. All **41 tables** (40 app
 Each gate has its own list of scheduled jobs (`src/schedules.ts`, table `schedules`):
 - An entry has days of the week (`0`–`6`), a 24-hour time (server local time), and any combination of: **Send working
   copy to gate**, **Pull residents**, **Pull transactions**, and **Get camera snapshots**, executed in that order.
-  Send is skipped when the working copy has no unsent changes.
+  Send is skipped when the working copy has no unsent changes. On `local_serial` gates (`capabilities.serverInitiated === false`),
+  schedules can only include `snapshots` because gate transfers require a connected desktop browser.
 - The server checks every 30 seconds (`schedules.checkSeconds`). A time missed while the server was stopped runs once
   on startup. **Run now** queues an entry immediately.
 - Due entries queue per DKS login and run one at a time on that login; gates with different DKS logins run in parallel.
@@ -306,10 +312,31 @@ base + values ──build──> files ──send──> gate ──verify pull�
   copy fails the round-trip check is locked against editing so corrupted buffers can never be uploaded.
 - Edits modify only the working copy; `writeCacheFiles` verifies that rebuilding the `.bin` buffers from the decoded
   values reproduces the exact bytes before committing.
-- **Send to gate** uploads only modified 128-byte blocks (`.map` change maps), then immediately re-pulls the gate's
+- **Send to gate** uploads only modified 128-byte blocks (`.map` change maps) or the full `131,072`-byte `FULLHTTP.BIN` image, then immediately re-pulls the gate's
   residents to verify that the controller memory matches what was sent.
 - Transactions (`rcv_out.bin`) are merged incrementally into `tx_history` under a per-gate transaction advisory lock
   (`pg_advisory_xact_lock`) so history persists indefinitely after the hardware's 10,000-event ring buffer wraps.
+- **Web Serial local-sync bridge & lease-backed jobs (`web/routes/local-sync.ts`, `web/jobs.ts`):** For offline
+  `local_serial` gates—and as an on-site USB-to-RS-232 fallback on any existing gate—a gate admin's desktop Chromium
+  browser drives the Series-30 RS-232 serial wire directly while the server remains the single source of truth for
+  binary packing/unpacking, round-trip verification, working-copy rebasing, audit history, SSE, webhooks, and alerts:
+  - `POST /api/gates/:phone/local-sync/begin` (`gate-admin`, `webOnly`, `STEP_UP`, `requireStrongAdmin`, rate-limited,
+    `Cache-Control: no-store`) claims a per-gate `local-serial:<phone>` job with a session-bound lease (`leaseId`,
+    sliding heartbeat TTL up to a 15-minute hard deadline, or 60s / 5-minute deadline for `what: 'relays'`), returning
+    `serialBaud`, `masterCode` (omitted for `relays`), and for `send` the pre-packed base64 `131,072`-byte
+    `sendImageB64` plus `changedBlocks` and `residentCounts`.
+  - `POST /api/gates/:phone/local-sync/:leaseId/heartbeat` (`leaseAuth: true`) extends the lease TTL, updates the phase
+    (`connecting` | `reading` | `writing` | `verifying`), and streams sanitized log lines to foreground SSE subscribers.
+  - `POST /api/gates/:phone/local-sync/:leaseId/complete` (`leaseAuth: true`, 512 KB body limit) validates strict
+    canonical base64 (`131,072`-byte `FULLHTTP.BIN` or `100,006`-byte `rcv_out.bin` with a valid `TMP.BIN` ring-buffer
+    trailer), runs `verifySend` with `series30VerifyIgnore(firmware)` on `send`, and commits through the standard
+    `applyResidentsPull`, `handleTransactionsPulled`, or `handleSendVerified` pipelines.
+  - `POST /api/gates/:phone/local-sync/relay-event` (`leaseAuth: true`) records browser-executed live relay commands
+    (`M`/`P`/`R`/`T` and 19-char `0`/`1` `codes`) to History, webhooks, SSE, and FCM.
+  - `DELETE /api/gates/:phone/local-sync/:leaseId` (`leaseAuth: true`) aborts a lease cleanly (including `pagehide`
+    `keepalive` requests). During graceful shutdown (`Application.stop()` in `web/app.ts`), non-critical leases
+    (`connecting`, `reading`, `relays`) are cancelled immediately while critical leases (`writing`, `verifying`, or
+    `completing`) get a bounded ≤ 60-second drain window with continuation routes kept open in `web/requests.ts`.
 
 ## Command-line tool
 `node cli.ts` (`api/cli.ts`) provides local binary file parsers (`transactions`, `board`, `phones`, `cards`,
@@ -462,15 +489,18 @@ api/
     jobs.ts              DKS Cloud connection queue (one per DKS login), pulls, sends, and scheduled transfer runner
     snapshots.ts         camera snapshot/video orchestration and media file responses
     webhooks.ts          webhook event dispatch and background delivery worker
-    routes/              12 REST API route modules:
+    routes/              13 REST API route modules:
       account.ts         /api/me/* (profile, password, email, passkeys, biometric keys, SSO links, push, AI clients)
       auth.ts            /api/session, /api/auth/lookup, /api/sso/*, password reset, invite acceptance, mint-bearer
       cameras.ts         /api/gates/:phone/cameras/* and /snapshots/* (settings, live test/stream, media files)
       connections.ts     /api/gates/:phone/pull, /send, /job, /events (SSE), and /pull-archive/*
       docs.ts            /internal/caddy/ask, /internal/allowed-hosts, /api/health, /api/version, /api/key-info,
                          /.well-known/assetlinks.json, /download, /help, /privacy, /api/openapi.json, /api/docs
-      gates.ts           /api/gates/* (CRUD, users, roles, SSO, custom domain, logo/branding, BYO email, API keys,
-                         login audit, resident requests, delete-data) and /api/branding/:token, /open-app (/go)
+      gates.ts           /api/gates/* (CRUD, local-serial add/login switch, users, roles, SSO, custom domain,
+                         logo/branding, BYO email, API keys, login audit, resident requests, delete-data) and
+                         /api/branding/:token, /open-app (/go)
+      local-sync.ts      /api/gates/:phone/local-sync/* (browser Web Serial lease begin, heartbeat, complete, abort,
+                         and relay-event bridge)
       portal.ts          /api/portal/gates/:phone/* (Resident Self-Service Portal: me, status, buzz, activity,
                          events SSE, reroll-code, requests, suspicious-reports, instructions.pdf)
       relays.ts          /api/gates/:phone/relays/* (live relay state, momentary/hold control, timed hold-open)

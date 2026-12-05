@@ -27,9 +27,26 @@ export interface Session {
  * gate's DKS login (what buildSessionRequest and the relay calls read).
  */
 export type Gate = dk.GateRecord & { role: GateRole; actor: string; user: string; password: string; dir: string };
+export type LocalSyncPhase = 'connecting' | 'reading' | 'writing' | 'verifying';
+export type LocalSyncWhat = 'residents' | 'transactions' | 'send' | 'relays';
+export interface LocalSyncLease {
+  leaseId: string;
+  what: LocalSyncWhat;
+  actor: string;
+  tokenHash: string;
+  phase: LocalSyncPhase;
+  createdAt: number;
+  expiresAt: number;
+  hardDeadline: number;
+  completing?: boolean;
+  preparedSend?: Awaited<ReturnType<typeof dk.prepareSend>> & { counts: number[]; preparedAt?: Date };
+  cutoff?: Date;
+}
 export interface JobState {
   state: 'idle' | 'running' | 'done' | 'failed'; what?: string; phoneNumber?: string; user?: string; account?: string; // account: the DKS login (lower case)
   startedAt?: Date; finishedAt?: Date; log: string[]; error?: string; adding?: boolean;
+  localSync?: boolean;
+  lease?: LocalSyncLease;
 }
 /** adding: the first pull of a gate being added; it is saved as a managed gate only when that pull succeeds. */
 export interface JobInfo { scheduled?: boolean; details?: RecordChange[]; adding?: boolean; residentSelfService?: boolean }
@@ -48,6 +65,8 @@ export interface Services {
   gateEmailOptions?: dk.GateEmailOptions;
   /** Test seams for direct gate links (src/transports); none in production. */
   transportHooks?: dk.TransportHooks;
+  /** Test seam overriding local-sync lease TTL in ms; omitted in production. */
+  localSyncLeaseMs?: number;
 }
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
@@ -70,6 +89,7 @@ export interface JobEventPayload {
   error?: string;
   adding?: boolean;
   busyElsewhere?: boolean;
+  localSync?: boolean;
 }
 
 interface SnapshotRunEventPayload {
@@ -231,6 +251,7 @@ export function createContext(deps: Services) {
   const client = () => new dk.DksCloudClient({ url: config.dks.url, log: logMessages('dks', 'debug') });
   /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports). */
   const transportHooks: dk.TransportHooks = deps.transportHooks ?? {};
+  const localSyncLeaseMs = deps.localSyncLeaseMs;
   const transportFor = (gate: dk.TransportGate): dk.GateTransport => dk.createGateTransport(gate, { transports: config.transports, client, hooks: transportHooks });
   const cameras = deps.cameras;
   /**
@@ -368,7 +389,7 @@ export function createContext(deps: Services) {
   const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

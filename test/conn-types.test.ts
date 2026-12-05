@@ -141,21 +141,23 @@ test('decodeFileText: empty, whitespace and "None" replies are empty files; othe
 // 1.1 Connection type metadata
 
 test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
-  assert.deepEqual([...dk.CONN_TYPES], ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem', 'network_tcp', 'rs232']);
+  assert.deepEqual([...dk.CONN_TYPES], ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem', 'network_tcp', 'rs232', 'local_serial']);
   for (const blank of [undefined, null, '']) assert.equal(dk.checkConnType(blank), 'dks_cellular');
   for (const t of dk.CONN_TYPES) assert.equal(dk.checkConnType(t), t);
   for (const bad of ['DKS Cellular', 'modem', 3, {}]) {
     assert.throws(() => dk.checkConnType(bad), (err: Error & { status?: number }) =>
-      err.status === 400 && /dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, or rs232/.test(err.message));
+      err.status === 400 && /dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, or local_serial/.test(err.message));
   }
-  assert.deepEqual(dk.capabilitiesFor(), { liveRelays: true, fullImageSync: false, incrementalTransactions: false });
-  assert.deepEqual(dk.capabilitiesFor('dks_data_ip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false });
-  assert.deepEqual(dk.capabilitiesFor('dks_voip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false });
-  assert.deepEqual(dk.capabilitiesFor('im_server_modem'), { liveRelays: false, fullImageSync: false, incrementalTransactions: true });
+  assert.deepEqual(dk.capabilitiesFor(), { liveRelays: true, fullImageSync: false, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor('dks_data_ip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor('dks_voip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor('im_server_modem'), { liveRelays: false, fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor('local_serial'), { liveRelays: false, fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
   assert.equal(dk.CONN_TYPE_META.im_server_modem.relayComType, null);
+  assert.equal(dk.CONN_TYPE_META.local_serial.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.dks_voip.relayComType, 'DKS VoIP Voice + Data');
-  for (const t of ['network_tcp', 'rs232']) {
-    assert.deepEqual(dk.capabilitiesFor(t), { liveRelays: true, fullImageSync: true, incrementalTransactions: false });
+  for (const t of ['network_tcp', 'rs232'] as const) {
+    assert.deepEqual(dk.capabilitiesFor(t), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   }
 });
 
@@ -593,14 +595,14 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     const listed = (Array.isArray(list.body) ? list.body : (list.body.gates as Record<string, unknown>[]))
       .find((g: Record<string, unknown>) => g.phoneNumber === GATE.phoneNumber)!;
     assert.equal(listed.connType, 'dks_data_ip');
-    assert.deepEqual(listed.capabilities, { liveRelays: true, fullImageSync: true, incrementalTransactions: false });
+    assert.deepEqual(listed.capabilities, { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
     const info = await call('GET', G);
     assert.equal(info.body.connType, 'dks_data_ip');
 
     const login = await call('GET', `${G}/login`);
     assert.deepEqual(login.body, {
       dksUser: GATE.dksUser, dksPasswordSet: true, connType: 'dks_data_ip',
-      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false },
+      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true },
     });
 
     // Live relays go through the "/client" communication type.
@@ -643,7 +645,7 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     assert.equal(me.status, 200);
     const gate = me.body.gate as Record<string, unknown>;
     assert.equal(gate.connType, 'im_server_modem');
-    assert.deepEqual(gate.capabilities, { liveRelays: false, fullImageSync: false, incrementalTransactions: true });
+    assert.deepEqual(gate.capabilities, { liveRelays: false, fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
     assert.equal((me.body.portal as Record<string, unknown>).buzzEnabled, false);
 
     // IM Server Modem transactions: the first pull asks for everything, the next one sends the saved marker; an

@@ -19,6 +19,15 @@ import { logger, withLogContext } from '../src/logging.ts';
 
 const P = '/api/portal/gates/:phone';
 const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
+const LOCAL_SYNC_INFLIGHT_POST_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
+const LOCAL_SYNC_INFLIGHT_DELETE_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?!begin$|relay-event$)[^/]+$/;
+
+/** In-flight Web Serial completion/abort routes allowed through while the server is draining for shutdown. */
+function isInFlightLocalSyncShutdownAllowed(method: string, pathname: string): boolean {
+  if (method === 'POST') return LOCAL_SYNC_INFLIGHT_POST_RE.test(pathname);
+  if (method === 'DELETE') return LOCAL_SYNC_INFLIGHT_DELETE_RE.test(pathname);
+  return false;
+}
 const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'DELETE /api/session', 'GET /api/gates']);
 const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
   'doorking:read': new Set([
@@ -84,8 +93,9 @@ const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps
  * API keys are excluded because they are already scoped to one gate and role.
  */
 const STEP_UP = [
-  `POST ${G}/send`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `DELETE ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
-  `PUT ${G}/login`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
+  'POST /api/gates/local-serial',
+  `POST ${G}/send`, `POST ${G}/local-sync/begin`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `DELETE ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
+  `PUT ${G}/login`, `POST ${G}/login/local-serial`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
   `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
   `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
   `PUT ${G}/logo`, `PUT ${G}/logo/settings`, `DELETE ${G}/logo`,
@@ -191,7 +201,9 @@ function registerGlobalHooks(
       logger('request').debug`-> ${req.method} ${pathname}`;
     });
     if (!req.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
-    if (isStopping()) return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
+    if (isStopping() && !isInFlightLocalSyncShutdownAllowed(req.method, pathname)) {
+      return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
+    }
     if (!isAllowedHost(requestHost(req))) return reply.code(403).send({ error: 'Forbidden host' });
     const origin = req.headers.origin;
     const isSocialCallbackPost = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
@@ -422,7 +434,7 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
           }
           if (gate && route.scope === 'gate-admin' && gate.role !== 'admin') return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
           if (gate && route.scope === 'gate-editor' && gate.role === 'readonly') return sendReply(reply, [403, { error: 'Editor or admin access is required for this change.' }], req, pathname);
-          const gateRequiresStrong = req.method !== 'GET' && gate && gate.role === 'admin'
+          const gateRequiresStrong = !route.leaseAuth && req.method !== 'GET' && gate && gate.role === 'admin'
             && (route.scope === 'gate-admin' || route.scope === 'gate-editor')
             && !session!.apiKey && !session!.mcpGrant && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
           if (gateRequiresStrong && !strongUntil(session!)) {

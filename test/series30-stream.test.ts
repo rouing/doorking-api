@@ -220,7 +220,7 @@ test("send residents: 'D', header with stamps at 0x15/0x19, 0xFF piece 3 (firmwa
   const board = new SimBoard();
   const image = pattern(S30_IMAGE_SIZE, 5);
   const result = await sendResidentsImage(board.connect, image, { masterCode: '1234', timing: FAST, stamp1: 0x11223344, now: () => new Date(1_800_000_000_000) });
-  assert.deepEqual(result, { outcome: 'sent', stamp1: 0x11223344, stamp2: 1_800_000_000 });
+  assert.deepEqual(result, { outcome: 'sent', stamp1: 0x11223344, stamp2: 1_800_000_000, firmware: 0x31 });
   const got = board.received!;
   assert.equal(u32(got, 0x15), 0x11223344);
   assert.equal(u32(got, 0x19), 1_800_000_000);

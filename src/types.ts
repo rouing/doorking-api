@@ -9,13 +9,21 @@
 export const SOAP_CONN_TYPES = ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem'] as const;
 /** Direct links from this server (DoorKing32's "Network" and "RS-232 Direct"): the Series-30 raw byte stream. */
 export const DIRECT_CONN_TYPES = ['network_tcp', 'rs232'] as const;
-export const CONN_TYPES = [...SOAP_CONN_TYPES, ...DIRECT_CONN_TYPES] as const;
+/** Client-bridged links (e.g. desktop browser Web Serial API): transfers run through /local-sync/* leases. */
+export const CLIENT_CONN_TYPES = ['local_serial'] as const;
+export const CONN_TYPES = [...SOAP_CONN_TYPES, ...DIRECT_CONN_TYPES, ...CLIENT_CONN_TYPES] as const;
 export type ConnType = (typeof CONN_TYPES)[number];
 export type SoapConnType = (typeof SOAP_CONN_TYPES)[number];
 export type DirectConnType = (typeof DIRECT_CONN_TYPES)[number];
+export type ClientConnType = (typeof CLIENT_CONN_TYPES)[number];
 
 /** What a gate's connection type allows. */
-export interface GateCapabilities { liveRelays: boolean; fullImageSync: boolean; incrementalTransactions: boolean }
+export interface GateCapabilities {
+  liveRelays: boolean;
+  fullImageSync: boolean;
+  incrementalTransactions: boolean;
+  serverInitiated: boolean;
+}
 
 /** True for the direct (non-DKS-Cloud) connection types. */
 export const isDirectConnType = (connType: unknown): connType is DirectConnType =>
@@ -24,6 +32,10 @@ export const isDirectConnType = (connType: unknown): connType is DirectConnType 
 /** True for the DKS Cloud connection types. */
 export const isSoapConnType = (connType: unknown): connType is SoapConnType =>
   (SOAP_CONN_TYPES as readonly unknown[]).includes(connType);
+
+/** True for client-bridged connection types (e.g. browser Web Serial). */
+export const isClientConnType = (connType: unknown): connType is ClientConnType =>
+  (CLIENT_CONN_TYPES as readonly unknown[]).includes(connType);
 
 /**
  * The admin-only connection details of a gate (GET /api/gates/:phone/login). The direct-link target (netHost, netPort,
@@ -329,6 +341,7 @@ export interface Job {
   error?: string;
   adding?: boolean; // the connection that checks a gate being added
   busyElsewhere?: boolean; // idle, but another gate with the same DKS login has a connection running
+  localSync?: boolean; // true while running or finished via client-bridged Web Serial sync
 }
 
 export interface HistoryEvent {

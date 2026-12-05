@@ -128,9 +128,10 @@ export function portalRoutes(modules: Modules): Route[] {
     alertBody: string,
     category: dk.AlertCategory = 'residentChanges',
   ): Promise<{ syncing: boolean; nextSend: string | null }> {
-    const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+    const serverInitiated = dk.capabilitiesFor(gate.connType).serverInitiated;
+    const nextSend = serverInitiated ? await dk.nextScheduledSend(store, gate.phoneNumber) : null;
     let syncing = false;
-    if (autoSend && !accountBusy(gate)) {
+    if (serverInitiated && autoSend && !accountBusy(gate)) {
       try {
         const prepared = await prepareGateSend(gate);
         if (!accountBusy(gate)) {
@@ -142,7 +143,9 @@ export function portalRoutes(modules: Modules): Route[] {
       }
     }
     if (!syncing) {
-      const suffix = nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
+      const suffix = !serverInitiated
+        ? ' Connect via Web Serial from a desktop browser to send changes to the gate.'
+        : nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
       await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`, category);
     }
     return { syncing, nextSend };
@@ -320,7 +323,7 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });

@@ -48,16 +48,27 @@ const sizeOk = (name: string, base: Buffer, data: Buffer): boolean => data.lengt
   || (name === 'names.bin' && Math.abs(data.length - base.length) === NAMES_MODE_DELTA);
 const mapName = (name: string) => name.replace(/\.bin$/, '.map');
 
+function isIgnoredOffset(offset: number, ignore?: Array<[number, number]>): boolean {
+  if (!ignore?.length) return false;
+  for (const [start, end] of ignore) {
+    if (offset >= start && offset < end) return true;
+  }
+  return false;
+}
+
 /**
  * Block map.
  *
  * @param base - Base (last-pulled) board buffers.
  * @param work - `Buffer` value.
+ * @param [ignore] - Half-open byte ranges `[start, end)` to exclude from block comparisons.
  * @returns `Buffer` result.
  */
-function blockMap(base: Buffer, work: Buffer): Buffer {
+function blockMap(base: Buffer, work: Buffer, ignore?: Array<[number, number]>): Buffer {
   const map = Buffer.alloc(Math.ceil(work.length / BLOCK_SIZE));
-  for (let i = 0; i < work.length; i++) if (work[i] !== base[i]) map[Math.floor(i / BLOCK_SIZE)] = 1;
+  for (let i = 0; i < work.length; i++) {
+    if (work[i] !== base[i] && !isIgnoredOffset(i, ignore)) map[Math.floor(i / BLOCK_SIZE)] = 1;
+  }
   return map;
 }
 const changed = (map: Buffer): number[] => [...map.keys()].filter((i) => map[i]);
@@ -558,14 +569,20 @@ export async function prepareSend(store: Store, phone: string) {
  * @param [sent] - `Record<string, Buffer>` value.
  * @returns Promise resolving to the operation result.
  */
-export async function verifySend(store: Store, phone: string, pulled: Record<string, Buffer | undefined>, sent?: Record<string, Buffer>) {
+export async function verifySend(
+  store: Store,
+  phone: string,
+  pulled: Record<string, Buffer | undefined>,
+  sent?: Record<string, Buffer>,
+  opts?: { ignore?: Record<string, Array<[number, number]>> },
+) {
   const work = sent ? null : await readCacheFiles(store, phone);
   const differentBlocks: Record<string, number[] | 'size differs'> = {};
   for (const name of CACHE_FILES) {
     const data = sent ? sent[name] : work![name].data;
     const got = pulled[name];
     if (!got || got.length !== data.length) { differentBlocks[name] = 'size differs'; continue; }
-    const blocks = changed(blockMap(data, got));
+    const blocks = changed(blockMap(data, got, opts?.ignore?.[name]));
     if (blocks.length) differentBlocks[name] = blocks;
   }
   return { matches: !Object.keys(differentBlocks).length, differentBlocks };

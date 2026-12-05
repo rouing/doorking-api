@@ -8,46 +8,62 @@ import { isTransientDksError, isTransientDksReply, type DksCloudClient, type Ses
 import { packFullHttpBin, unpackFullHttpBin } from './board-files.ts';
 import { httpError } from './errors.ts';
 import { relayCommandLetter } from './transports/link-target.ts';
-import { CONN_TYPES, type ConnType, type GateCapabilities } from './types.ts';
+import { CONN_TYPES, isClientConnType, type ConnType, type GateCapabilities } from './types.ts';
+
+export { isClientConnType };
 
 export type PullKind = 'transactions' | 'residents';
 type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'receiveTransactionData' | 'receiveResidentData'
   | 'waitForSession' | 'getDataFile' | 'endSession' | 'sendResidentData' | 'getRelays' | 'setRelays'>
   & Partial<Pick<DksCloudClient, 'cancelSession'>>;
 
-/** How each DKS Cloud connection type talks to the gate (DoorKing32's DKS communication types). */
+/** How each connection type talks to the gate (DoorKing32's communication types + browser Web Serial). */
 export const CONN_TYPE_META = {
   dks_cellular: {
     label: 'DKS Cellular', isClientMode: false, supportsLiveRelays: true, fullImageSync: false, incrementalTransactions: false,
-    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Cellular' as const,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Cellular' as const,
   },
   dks_data_ip: {
     label: 'DKS Data over IP', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Data over IP' as const,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Data over IP' as const,
   },
   dks_voip: {
     label: 'DKS VoIP Voice + Data', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS VoIP Voice + Data' as const,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS VoIP Voice + Data' as const,
   },
   im_server_modem: {
     label: 'IM Server Modem', isClientMode: false, supportsLiveRelays: false, fullImageSync: false, incrementalTransactions: true,
-    defaultDialDelay: '20', sessionTimeoutMinutes: 20, relayComType: null,
+    serverInitiated: true, defaultDialDelay: '20', sessionTimeoutMinutes: 20, relayComType: null,
   },
   // Direct links (Series-30 raw stream from this server, see src/transports); the SOAP-only fields do not apply.
   network_tcp: {
     label: 'Network (TCP)', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
   },
   rs232: {
     label: 'RS-232 Direct', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+  },
+  // Client-bridged RS-232 over browser Web Serial API (no server-initiated transfers).
+  local_serial: {
+    label: 'Local RS-232 (Web Serial)', isClientMode: false, supportsLiveRelays: false, fullImageSync: true, incrementalTransactions: false,
+    serverInitiated: false, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
   },
 } as const satisfies Record<ConnType, {
   label: string; isClientMode: boolean; supportsLiveRelays: boolean; fullImageSync: boolean; incrementalTransactions: boolean;
-  defaultDialDelay: string; sessionTimeoutMinutes: number; relayComType: string | null;
+  serverInitiated: boolean; defaultDialDelay: string; sessionTimeoutMinutes: number; relayComType: string | null;
 }>;
 
 export const LIVE_RELAYS_UNSUPPORTED = 'Live relay control is not supported for IM Server Modem connections.';
+export const LOCAL_SERIAL_ONLY = 'This gate uses Local RS-232 (Web Serial). Connect from a desktop Chrome or Edge browser with a USB-to-RS-232 adapter to sync or test relays.';
+
+/** Returns the appropriate 409 message when server-side live relays are not supported for a gate's connection type. */
+export function liveRelaysUnsupportedMessage(connType?: ConnType): string {
+  if (isClientConnType(connType)) {
+    return 'Server-side live relays are not available for Local RS-232 gates. Plug in via Web Serial from a desktop browser to test relays on-site.';
+  }
+  return LIVE_RELAYS_UNSUPPORTED;
+}
 
 /**
  * A connection type from a request: blank means DKS Cellular, anything not in CONN_TYPES is refused.
@@ -59,7 +75,7 @@ export const LIVE_RELAYS_UNSUPPORTED = 'Live relay control is not supported for 
 export function checkConnType(value: unknown): ConnType {
   if (value === undefined || value === null || value === '') return 'dks_cellular';
   if (!(CONN_TYPES as readonly unknown[]).includes(value)) {
-    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, or rs232', 400);
+    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, or local_serial', 400);
   }
   return value as ConnType;
 }
@@ -72,7 +88,12 @@ export function checkConnType(value: unknown): ConnType {
  */
 export function capabilitiesFor(connType: ConnType = 'dks_cellular'): GateCapabilities {
   const meta = CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
-  return { liveRelays: meta.supportsLiveRelays, fullImageSync: meta.fullImageSync, incrementalTransactions: meta.incrementalTransactions };
+  return {
+    liveRelays: meta.supportsLiveRelays,
+    fullImageSync: meta.fullImageSync,
+    incrementalTransactions: meta.incrementalTransactions,
+    serverInitiated: meta.serverInitiated,
+  };
 }
 
 /** Alias of capabilitiesFor. */
@@ -379,7 +400,7 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
  */
 function relayUserId({ user, password, phoneNumber, masterCode, comType, connType }: RelayCredentials, what: string): string {
   const meta = metaOf(connType);
-  if (!meta.supportsLiveRelays) throw httpError(LIVE_RELAYS_UNSUPPORTED, 409);
+  if (!meta.supportsLiveRelays) throw httpError(liveRelaysUnsupportedMessage(connType), 409);
   comType ??= meta.relayComType!;
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);

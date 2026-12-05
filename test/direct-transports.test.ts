@@ -13,6 +13,7 @@ import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { openSerialStream, validateSerialTarget } from '../src/transports/serial-stream.ts';
+import { pullResidentsImage } from '../src/transports/series30-stream.ts';
 import { byteStreamOf, linkError, MAX_BUFFER_BYTES, type DuplexLike } from '../src/transports/node-stream.ts';
 import { EventEmitter } from 'node:events';
 
@@ -248,9 +249,17 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550100' }).link.dksPhone, null);
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550199' }).link.dksPhone, '5550199');
   assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: '/dev/ttyUSB0' }), 'serial:/dev/ttyUSB0');
+  assert.equal(dk.lockKeyOf({ connType: 'local_serial', phoneNumber: '9001234567' }), 'local-serial:9001234567');
+  assert.equal(dk.lockKeyOf({ connType: 'local_serial' }), 'local-serial:');
   assert.equal(dk.lockKeyOf({ connType: 'dks_voip', user: 'Acct' }), 'dks:acct');
   assert.equal(dk.lockKeyOf({ connType: 'dks_cellular', user: '' }), '');
   assert.equal(dk.wirePhoneOf({ phoneNumber: '9001234567', dksPhone: '5550100' }), '5550100');
+  assert.equal(dk.isClientConnType('local_serial'), true);
+  assert.equal(dk.isClientConnType('rs232'), false);
+  assert.throws(
+    () => dk.createGateTransport({ phoneNumber: '9001234567', masterCode: '1234', connType: 'local_serial' }, {}),
+    (err: Error & { status?: number }) => err.status === 409 && err.message === dk.LOCAL_SERIAL_ONLY,
+  );
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -259,12 +268,18 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
 /** A Series-30 board behind every direct link: handshake, 'B' image, 'C' transactions, 'D' send, relays. */
 class Board {
   image: Buffer;
+  firmware: number;
+  protocol = 0x50;
+  configPrefix: number[] = [0x41, 0x41, 0x41, 0x41];
   relays = '0'.repeat(19);
   opened: string[] = [];
   holds = new Map<string, Promise<void>>();
   /** When set, opening any link fails with this error. */
   fail: Error | null = null;
-  constructor(image: Buffer) { this.image = image; }
+  constructor(image: Buffer, firmware = 0x31) {
+    this.image = Buffer.from(image);
+    this.firmware = firmware;
+  }
   open = async (gate: dk.TransportGate): Promise<dk.ByteStream> => {
     const key = dk.lockKeyOf(gate);
     this.opened.push(key);
@@ -272,10 +287,20 @@ class Board {
     if (this.fail) throw this.fail;
     let inbox: number[] = [];
     let collect: { cmd: number; need: number; got: number[] } | null = null;
-    let recv = -1;
+    let recvBuf: Buffer | null = null;
+    let recvAt = 0;
     const push = (bytes: Iterable<number>) => { for (const b of bytes) inbox.push(b); };
     const onByte = (b: number) => {
-      if (recv >= 0) { if (++recv === dk.S30_IMAGE_SIZE) { recv = -1; push([dk.S30.X]); } return; }
+      if (recvBuf) {
+        recvBuf[recvAt++] = b;
+        if (recvAt === dk.S30_IMAGE_SIZE) {
+          this.image = recvBuf;
+          recvBuf = null;
+          recvAt = 0;
+          push([dk.S30.X]);
+        }
+        return;
+      }
       if (collect) {
         collect.got.push(b);
         if (collect.got.length < collect.need) return;
@@ -286,13 +311,13 @@ class Board {
         return;
       }
       if (b === dk.S30.X) push([dk.S30.X]);
-      else if (b === dk.S30.G) push([0x50, 0, 0, 0, 0, 0, 0, 0, 0]);
+      else if (b === dk.S30.G) push([this.protocol, 0, 0, 0, 0, 0, 0, 0, 0]);
       else if (b === dk.S30.I) collect = { cmd: b, need: 4, got: [] };
-      else if (b === dk.S30.A) push([0x41, 0x41, 0x41, 0x41, 0x00, 0xeb, 0x40, 0, 0, 0, 0, 0x31]);
+      else if (b === dk.S30.A) push([...this.configPrefix, 0x00, 0xeb, 0x40, 0, 0, 0, 0, this.firmware]);
       else if (b === dk.S30.F) collect = { cmd: b, need: 6, got: [] };
       else if (b === dk.S30.B) push(this.image);
       else if (b === dk.S30.C) push(Buffer.alloc(dk.S30_TRANSACTIONS_SIZE, 0xff));
-      else if (b === dk.S30.D) recv = 0;
+      else if (b === dk.S30.D) { recvBuf = Buffer.alloc(dk.S30_IMAGE_SIZE); recvAt = 0; }
       else if (b === dk.S30.K) push(dk.packRelays(this.relays));
       else if ([dk.S30.M, dk.S30.P, dk.S30.R, dk.S30.T].includes(b)) collect = { cmd: b, need: 3, got: [] };
     };
@@ -486,7 +511,7 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     // The target is shown to gate admins only.
     assert.deepEqual((await call('GET', `/api/gates/${tcpPhone}/login`)).body, {
       dksUser: '', dksPasswordSet: false, connType: 'network_tcp', netHost: '192.168.1.50', netPort: 1040,
-      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false },
+      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true },
     });
     const serLogin = (await call('GET', `/api/gates/${serPhone}/login`)).body;
     assert.deepEqual([serLogin.serialDevice, serLogin.serialBaud], ['/dev/ttyUSB0', 9600]);
@@ -623,3 +648,70 @@ test('routes: a second panel sharing a DKS System Phone gets a synthetic key and
     assert.equal((await call('GET', `/api/gates/${key}/relays`)).status, 200);
     assert.match(soap.find((s) => s.op === 'GetRelays')!.body, /<PhoneNumber>5550100<\/PhoneNumber>/);
   }));
+
+test('C1 regression: direct Series-30 send + verbatim check-pull passes verifySend with series30VerifyIgnore',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    const res = await call('POST', '/api/gates', {
+      masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.99',
+    });
+    assert.equal(res.status, 202);
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+
+    // Stage a resident edit and send to firmware 0x31 board (persists 'D' bytes verbatim, including
+    // overwritten [0x15, 0x1d) stamps and 0xFF-filled [0xc00, 0xf80) tail).
+    board.firmware = 0x31;
+    const add1 = await call('POST', `/api/gates/${phone}/residents`, {
+      directoryCode: '102', name: 'Verif, A', areaCode: '214', phone: '5550102', entryCode: '2233', securityLevel: 0, hidden: false, cards: [],
+    });
+    assert.equal(add1.status, 201);
+    assert.equal((await call('POST', `/api/gates/${phone}/send`, { confirm: true })).status, 202);
+    await waitFor(async () => {
+      const st = (await call('GET', `/api/gates/${phone}/job`)).body.state;
+      return st === 'done' || st === 'failed';
+    });
+    const job1 = (await call('GET', `/api/gates/${phone}/job`)).body;
+    assert.equal(job1.state, 'done', `expected send to verify cleanly, got: ${JSON.stringify(job1)}`);
+    assert.equal((await dk.cacheStatus(store, phone)).edited, false);
+
+    // Also verify firmware 0x32 board (only [0x15, 0x1d) masked; [0xc00, 0xf80) still checked).
+    board.firmware = 0x32;
+    const add2 = await call('POST', `/api/gates/${phone}/residents`, {
+      directoryCode: '103', name: 'Verif, B', areaCode: '214', phone: '5550103', entryCode: '4455', securityLevel: 0, hidden: false, cards: [],
+    });
+    assert.equal(add2.status, 201);
+    assert.equal((await call('POST', `/api/gates/${phone}/send`, { confirm: true })).status, 202);
+    await waitFor(async () => {
+      const st = (await call('GET', `/api/gates/${phone}/job`)).body.state;
+      return st === 'done' || st === 'failed';
+    });
+    const job2 = (await call('GET', `/api/gates/${phone}/job`)).body;
+    assert.equal(job2.state, 'done', `expected fw 0x32 send to verify cleanly, got: ${JSON.stringify(job2)}`);
+    assert.equal((await dk.cacheStatus(store, phone)).edited, false);
+
+    // Confirm series30VerifyIgnore(0x32) does NOT ignore [0xc00, 0xf80) while 0x31 does.
+    assert.deepEqual(dk.series30VerifyIgnore(0x31), { 'names.bin': [[0x15, 0x1d], [0xc00, 0xf80]] });
+    assert.deepEqual(dk.series30VerifyIgnore(0x32), { 'names.bin': [[0x15, 0x1d]] });
+
+    // H1: series30-stream masks bytes 0..3 of info.config (which echo the master code on pre-0x50 boards).
+    const log1 = (job1.log as string[]).join('\n');
+    assert.match(log1, /config \*\* \*\* \*\* \*\* 0x00 0xeb 0x40 0x00 0x00 0x00 0x00 0x31/);
+    assert.doesNotMatch(log1, /config 0x41 0x41 0x41 0x41/);
+  }));
+
+test('H1 regression: series30-stream masks master code bytes 0..3 in info.config log', async () => {
+  // Simulate a pre-0x50 board (protocol 0x45) which echoes the master code ("4821" -> 0x04 0x08 0x02 0x01) in config[0..3].
+  const board = new Board(Buffer.alloc(dk.S30_IMAGE_SIZE, 0xff), 0x32);
+  board.protocol = 0x45;
+  board.configPrefix = [0x04, 0x08, 0x02, 0x01];
+  const logs: string[] = [];
+  await pullResidentsImage(
+    () => board.open({ phoneNumber: '5550100', masterCode: '4821', connType: 'network_tcp', netHost: '192.168.1.99' }),
+    { masterCode: '4821', timing: FAST, onStatus: (line) => logs.push(line) },
+  );
+  const configLine = logs.find((l) => /config /.test(l));
+  assert.ok(configLine, `expected Board/config log line, got: ${JSON.stringify(logs)}`);
+  assert.match(configLine, /config \*\* \*\* \*\* \*\* 0x00 0xeb 0x40 0x00 0x00 0x00 0x00 0x32/);
+  assert.doesNotMatch(configLine, /0x04 0x08 0x02 0x01/);
+});
+
