@@ -27,6 +27,7 @@ export function loadData(
   values: WorkingState | null,
   devices: DeviceRange[] | null | undefined = dk.DEFAULT_DEVICE_ASSOCIATION,
   history?: RcvRecord[] | null,
+  relayLabels?: Partial<Record<string, string>>,
 ): { transactions: { updated: Date; rows: TransactionRow[] } | null } {
   if (!pulledAt) return { transactions: null };
   type Who = { name: string; directoryCode: string };
@@ -43,7 +44,7 @@ export function loadData(
     .filter(dk.hasValidDate)
     .reverse()
     .map((record) => {
-      const event = dk.decodeRcvEvent(record);
+      const event = dk.decodeRcvEvent(record, relayLabels);
       const who = event.lookup ? by[event.lookup].get(event.number) : null;
       const ts = dk.recordTime(record);
       return {
@@ -143,7 +144,7 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
         )
         : Promise.resolve(null),
     ]);
-    const data = loadData(pulledAt, working && working.state, prefs.deviceAssociation, tx.records);
+    const data = loadData(pulledAt, working && working.state, prefs.deviceAssociation, tx.records, prefs.relayLabels);
     const hwRows = data.transactions?.rows || [];
     const apbEnabled = Boolean(working?.state.settings?.apbMode && working.state.settings.apbMode !== 'Off');
     const portalWindow = dk.PORTAL_HOLD_MATCH_WINDOW_MS;

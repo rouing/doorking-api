@@ -46,7 +46,7 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | `010` | 1 | Talk time | seconds, `FF` = unset (shown m:ss) | `talkTime` / System Settings | |
 | `011` | 1 | Relay 0 strike time (s) | byte | `relay0Time` / Relays | |
 | `012` | 1 | blank (`FF`) | | | |
-| `013`–`014` | 2 | unknown | | | DoorKing32 also writes relay 1's entry code range To here (BCD), but samples hold `FF FF` while that range is 0000–9999 |
+| `013`–`014` | 2 | Relay 1 entry code range To (write-only mirror) | BCD | | DoorKing32 mirrors Relay 1's entry code range To (`0B2`–`0B3`, `FF FF` when blank) here on send (`FUN_004aad40` / `FUN_004b0020`), while read-back reads `0B2`–`0B3` (some pulls may hold `FF FF` if written by an older tool or before the range was changed) |
 | `015`–`018` | 4 | Last download stamp 1 | Unix time, little-endian | `downloadStamp1` / System Settings (read-only) | written by the program that last sent; on a receive DoorKing32 compares it with its own copy and, if different, switches to "Send All Data because another PC has downloaded to this System"; samples 2026-11-05 17:40:00 UTC |
 | `019`–`01C` | 4 | Last download stamp 2 | Unix time, little-endian | `downloadStamp2` / System Settings (read-only) | compared the same way; samples 5 seconds after stamp 1 |
 | `01D` | 1 | Outside line digit | digit | `outsideLineDigit` / System Settings | confirmed with 9, 0, blank |
@@ -95,7 +95,7 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | `230` | 1 | not part of the Relay / Elevator table | | never written | `FF` in samples |
 | `231`–`242` | 18 | Relay / Elevator: relays 1–18 (`230` + relay) | bit mask (elevator) | `relay1Elevators`–`relay18Elevators` / Relay / Elevator | confirmed relays 2, 5 |
 | `243`–`982` | 1856 | Security Levels: 116 records × 16 (levels 02–30 × TZ1–4) | see below | `sec{L}tz{T}…` / Security Levels | |
-| `983`–`9C2` | 64 | blank (`FF`) | | | |
+| `983`–`9C2` | 64 | blank (`FF`) | | | unused 30th security level slot (4 × 16 bytes) |
 | `9C3`–`A02` | 64 | Holidays 1–32 (`9C3` + row × 2) | BCD month, BCD day | `holiday1`–`32` / Holidays | names are not on the gate |
 | `A03` | 1 | Holidays for Security Levels | on/off | `holidaysForSecurity` / Holidays | confirmed (`hol1_holidays_for_sl`) |
 | `A04` | 1 | True Anti Passback mode | `FF` Off, `01` Passive, `02` Active, `03` Trap | `apbMode` / Anti-Pass Back | |
@@ -139,7 +139,7 @@ Switching modes moves the table and the directory and changes the file length by
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
 | 0–14 | 15 | Name | text |
-| 15 | 1 | Flag | bit 0 = vendor, bit 5 = shown in directory (clear = hidden); `00` = empty slot |
+| 15 | 1 | Flag | bit 0 = vendor (`01`), bit 5 = shown in directory (`20`, clear = hidden); `00` = empty slot |
 | 16–19 | 4 | Directory code | ASCII digits, right-justified, space padded (length from `040`) |
 
 The directory ends at the first entry without a valid code; free space after it is `FF`.
@@ -150,10 +150,10 @@ The directory ends at the first entry without a valid code; free space after it 
 |---|---|---|---|
 | 0–1 | 2 | Directory code | BCD, F-padded; `FF FF` = unused record |
 | 2 | 1 | Area-code index (255 mode) | `FF` = none |
-| 3–5 | 3 | Phone number, 7 digits (255 mode) | 24-bit BE; `FF FF FF` = none |
+| 3–5 | 3 | Phone number, 7 digits (255 mode) | 24-bit BE (`00559c06`); `FF FF FF` = none; when high nibble of byte 3 is `0`–`9`, plain 24-bit BE integer (`0`–`9,999,999`); when high nibble is `A`–`F`, encodes (`hi` − 9) leading zeros (`A` = 1 … `F` = 6) followed by the lower 20-bit integer value (`0`–`999,999`) |
 | 2–5 | 4 | 10 mode instead: high nibble of byte 2 = area-code index (`F` = none), then 7 BCD digits | |
 | 6–7 | 2 | Entry code | BCD; `FF FF` = none |
-| 8 | 1 | Security level (bits 0–4, 0–30) and Elevator reference (bits 5–7, stored 0–7, shown 1–8) | packed |
+| 8 | 1 | Security level (bits 0–4, 0–30) and Elevator reference (bits 5–7, stored 0–7, shown 1–8) | packed; `FF` = non-MemPLUS / unset sentinel (distinct from all valid MemPLUS values, whose max is `FE` = level 30 + ER 8) |
 | 9 | 1 | Floor | byte; `FF` = unset |
 
 Hidden lives in names.bin (directory flag), not here.
@@ -162,16 +162,17 @@ Hidden lives in names.bin (directory flag), not here.
 
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
-| 0–1 | 2 | Card number | BE16 |
-| 2–3 | 2 | Directory code | BCD, F-padded |
+| 0–1 | 2 | Card number | BE16 (`0001`–`FF7D` = 00001–65405; `FF80`–`FFFF` reserved for board status events; `FF7E`–`FF7F` unused) |
+| 2–3 | 2 | Directory code / Mass-Enable | BCD, F-padded; or Mass-Enable record `[cardHi, cardLo, AB, secLevel]` where byte 2 is `AB` and byte 3 is the security level (`00`–`1E`, 0–30) |
 
 An all-`FF` record is unused. DoorKing's software keeps the records **sorted by card number, packed from the first
-record** (no unused records in between); the app does the same after each edit (`tidyBoard`).
+record** (no unused records in between); the app does the same after each edit (`tidyBoard`), preserving any `AB` Mass-Enable records in sorted order.
 
 ## rcv_out.bin (transactions, read only)
 
-10,000 records of 10 bytes (a ring buffer), then a 6-byte trailer: byte 0 = `99` when the buffer has wrapped,
-bytes 3–5 = next write address (`A0000` + index × 10).
+10,000 records of 10 bytes (a ring buffer), then a 6-byte trailer: bytes 0–1 = `99 99` (fixed magic), byte 2 = `99`
+when the buffer has wrapped (`55` when unwrapped), bytes 3–5 = 24-bit BE next write address (`A0000` + index × 10).
+`IM Server Modem` returns a flat *N* × 10-byte incremental buffer without the 6-byte trailer.
 
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
@@ -180,11 +181,53 @@ bytes 3–5 = next write address (`A0000` + index × 10).
 | 2 | 1 | Hour | bit 6 = admit (clear = deny), bits 7–6 = event flags, bit 5 = PM, bits 4–0 = BCD hour |
 | 3 | 1 | Minute | BCD |
 | 4 | 1 | Event type | `00` Directory, `01` Entry Code, `02` Card, `04` Open Request, … (`decodeRcvEvent`) |
-| 5–6 | 2 | Number | BCD (codes) or BE16 (cards) |
-| 7 | 1 | Relay | `12` = relay 0, `00` = relay 1, `01` = relay 2, `FC`–`FF` = combinations |
+| 5–6 | 2 | Number | BCD (codes) or BE16 (cards, or `FF80`–`FFFF` hardware status code when type = `02`) |
+| 7 | 1 | Relay | `12` = Relay 0, `00` = Relay 1, `01` = Relay 2, `02`–`11` = Tracker Boards 1–16 (Relays 3–18), `FC`–`FF` = relay combinations |
 | 8–9 | 2 | blank | `FF FF`; DoorKing32's decoder reads bytes 0–7 only (`FF FF` in all 13,833 sample records) |
 
 The board stores no year; it is inferred when the file is read.
+
+### Gate Operator / 1601 / Tracker hardware status codes (`type = 02`, number `FF80`–`FFFF`)
+
+Verified from `DoorKing32.exe` (`.data:00667e60` → `.rdata`, 128 slots; the 35 populated codes are listed below, and the remaining 93 slots are empty).
+
+| Code (Hex / Dec) | Status string | Alarm |
+|---|---|---|
+| `FF80` (65408) | `Gate Close Edge Activated` | |
+| `FF81` (65409) | `Gate Shut Down` | **Alarm** |
+| `FF82` (65410) | `Gate Reset Pushed` | |
+| `FFA0` (65440) | `Gate Shut Down` | **Alarm** |
+| `FFA1` (65441) | `Gate Reset Pushed` | |
+| `FFA2` (65442) | `Gate Beam on 5 Minutes` | |
+| `FFA3` (65443) | `Gate Max Run Timer Expired` | |
+| `FFE0` (65504) | `Gate Operated 100 Times` | |
+| `FFE1` (65505) | `Gate Forced` | **Alarm** |
+| `FFE2` (65506) | `Gate Obstruction` | **Alarm** |
+| `FFE3` (65507) | `Gate Power On` | |
+| `FFE4` (65508) | `Gate Key 1 on 5 Minutes` | |
+| `FFE5` (65509) | `Gate Key 2 on 5 Minutes` | |
+| `FFE6` (65510) | `Gate Reverse on 5 Minutes` | |
+| `FFE7` (65511) | `Gate 14ft on 5 Minutes` | |
+| `FFE8` (65512) | `Gate Input on 5 Minutes Released` | |
+| `FFE9` (65513) | `Gate Stop on 5 Minutes` | |
+| `FFEA` (65514) | `Gate Reverse Loop on 5 Minutes` | |
+| `FFEB` (65515) | `Gate Exit Loop on 5 Minutes` | |
+| `FFEC` (65516) | `1601 Up on 5 Minutes` | |
+| `FFED` (65517) | `1601 Down on 5 Minutes` | |
+| `FFEE` (65518) | `1601 Up Loop on 5 Minutes` | |
+| `FFEF` (65519) | `1601 Down Loop on 5 Minutes` | |
+| `FFF0` (65520) | `1601 Power On` | |
+| `FFF1` (65521) | `1601 Input on 5 Minutes Released` | |
+| `FFF2` (65522) | `Pedestrian Gate Stuck Open` | **Alarm** |
+| `FFF3` (65523) | `Pedestrian Gate Closed` | |
+| `FFF4` (65524) | `1601 Obstruction` | **Alarm** |
+| `FFF5` (65525) | `Gate Open on 5 Minutes` | |
+| `FFF6` (65526) | `Gate Close on 5 Minutes` | |
+| `FFF7` (65527) | `Gate 1 Power Off` | |
+| `FFF8` (65528) | `1601 Power Off` | |
+| `FFFB` (65531) | `Gate Open Beam on 5 Minutes` | |
+| `FFFC` (65532) | `Gate Close Beam on 5 Minutes` | |
+| `FFFD` (65533) | `Gate Open Edge Activated` | |
 
 ## Not on the gate
 

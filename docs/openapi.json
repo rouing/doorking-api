@@ -2691,6 +2691,16 @@
           },
           "502": {
             "$ref": "#/components/responses/Upstream"
+          },
+          "409": {
+            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -2773,6 +2783,16 @@
           },
           "502": {
             "$ref": "#/components/responses/Upstream"
+          },
+          "409": {
+            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -7310,7 +7330,7 @@
         "tags": [
           "Gate"
         ],
-        "summary": "Add a new gate and start initial verification pull",
+        "summary": "Add a new gate (DKS Cloud, network_tcp or rs232) and start initial verification pull",
         "x-auth": "session",
         "security": [
           {
@@ -7321,10 +7341,76 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "masterCode"
+                ],
+                "properties": {
+                  "phoneNumber": {
+                    "type": "string",
+                    "description": "The gate key (4-15 digits); optional for direct links and dksPhone panels."
+                  },
+                  "masterCode": {
+                    "type": "string",
+                    "description": "4-digit master code"
+                  },
+                  "dksUser": {
+                    "type": "string",
+                    "description": "DKS Cloud types only."
+                  },
+                  "dksPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "DKS Cloud types only."
+                  },
+                  "connType": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ConnType"
+                      }
+                    ],
+                    "description": "Defaults to dks_cellular."
+                  },
+                  "gateConfig": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "dksPhone": {
+                    "type": "string",
+                    "pattern": "^\\d{4,15}$",
+                    "description": "DKS Cloud only: the System Phone sent to DKS Cloud when it differs from the gate key (two panels sharing one System ID)."
+                  },
+                  "netHost": {
+                    "type": "string",
+                    "description": "network_tcp only: hostname or IP of the gate's network module."
+                  },
+                  "netPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "default": 1040,
+                    "description": "network_tcp only: TCP port (must be in the server's allowed ports)."
+                  },
+                  "serialDevice": {
+                    "type": "string",
+                    "pattern": "^(/dev/tty(USB|ACM|S)\\d+|COM\\d+)$",
+                    "description": "rs232 only: serial device of the server."
+                  },
+                  "serialBaud": {
+                    "type": "integer",
+                    "enum": [
+                      9600,
+                      19200
+                    ],
+                    "default": 19200,
+                    "description": "rs232 only: baud rate."
+                  }
+                },
+                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
               }
             }
           }
@@ -7336,7 +7422,15 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "phoneNumber": {
+                      "type": "string",
+                      "description": "The gate key (synthetic when allocated)."
+                    }
+                  }
                 }
               }
             }
@@ -7346,6 +7440,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -7390,7 +7490,7 @@
         "tags": [
           "Gate Admin"
         ],
-        "summary": "Get saved DKS Cloud username (secrets omitted)",
+        "summary": "Get the gate connection details (DKS user, connection type, System Phone, direct target; secrets omitted)",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -7412,8 +7512,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/GateLoginInfo"
                 }
               }
             }
@@ -7430,7 +7529,7 @@
         "tags": [
           "Gate Admin"
         ],
-        "summary": "Update DKS Cloud login or master code",
+        "summary": "Update the gate connection: DKS login, master code, connection type, System Phone or direct-link target",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -7450,7 +7549,58 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "dksUser": {
+                    "type": "string"
+                  },
+                  "dksPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Blank keeps the saved password."
+                  },
+                  "masterCode": {
+                    "type": "string"
+                  },
+                  "connType": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ConnType"
+                      }
+                    ],
+                    "description": "Omit to keep the current connection type."
+                  },
+                  "dksPhone": {
+                    "type": "string",
+                    "pattern": "^\\d{4,15}$",
+                    "description": "DKS Cloud only: the System Phone sent to DKS Cloud when it differs from the gate key (two panels sharing one System ID)."
+                  },
+                  "netHost": {
+                    "type": "string",
+                    "description": "network_tcp only: hostname or IP of the gate's network module."
+                  },
+                  "netPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "default": 1040,
+                    "description": "network_tcp only: TCP port (must be in the server's allowed ports)."
+                  },
+                  "serialDevice": {
+                    "type": "string",
+                    "pattern": "^(/dev/tty(USB|ACM|S)\\d+|COM\\d+)$",
+                    "description": "rs232 only: serial device of the server."
+                  },
+                  "serialBaud": {
+                    "type": "integer",
+                    "enum": [
+                      9600,
+                      19200
+                    ],
+                    "default": 19200,
+                    "description": "rs232 only: baud rate."
+                  }
+                }
               }
             }
           }
@@ -7461,8 +7611,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/GateLoginInfo"
                 }
               }
             }
@@ -7472,8 +7621,30 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "202": {
+            "description": "Master code or connection type is being checked by a residents pull.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "checking": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). A new master code, connection type, dksPhone or direct target is checked (the target against the server's transports settings first: 400/403) by a residents pull and saved only when it succeeds (202 { checking: true })."
       }
     },
     "/api/gates/{phone}/users": {
@@ -8708,6 +8879,16 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -10985,6 +11166,12 @@
               "string",
               "null"
             ]
+          },
+          "connType": {
+            "$ref": "#/components/schemas/ConnType"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/GateCapabilities"
           }
         }
       },
@@ -11238,7 +11425,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "00001-65407"
+              "description": "00001-65405"
             }
           }
         }
@@ -12699,6 +12886,14 @@
                 "type": "null"
               }
             ]
+          },
+          "transports": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TransportsInfo"
+              }
+            ],
+            "description": "Staff sessions only (signed in, not resident-only)."
           }
         }
       },
@@ -12961,7 +13156,54 @@
         "properties": {
           "gate": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+              "phoneNumber": {
+                "type": "string"
+              },
+              "siteName": {
+                "type": "string"
+              },
+              "adminPhone": {
+                "type": "string"
+              },
+              "grantAccessDigit": {
+                "type": "string"
+              },
+              "logoUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "logoDarkUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannerUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannerDarkUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "logoMode": {
+                "$ref": "#/components/schemas/LogoMode"
+              },
+              "connType": {
+                "$ref": "#/components/schemas/ConnType"
+              },
+              "capabilities": {
+                "$ref": "#/components/schemas/GateCapabilities"
+              }
+            }
           },
           "logoUrl": {
             "type": [
@@ -13299,7 +13541,8 @@
         "type": "object",
         "required": [
           "available",
-          "cooldownSeconds"
+          "cooldownSeconds",
+          "liveRelaysSupported"
         ],
         "properties": {
           "available": {
@@ -13319,6 +13562,10 @@
           },
           "cooldownSeconds": {
             "type": "integer"
+          },
+          "liveRelaysSupported": {
+            "type": "boolean",
+            "description": "False when the gate's connection type has no live relays (Buzz Me In unavailable)."
           }
         }
       },
@@ -13516,6 +13763,122 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "ConnType": {
+        "type": "string",
+        "enum": [
+          "dks_cellular",
+          "dks_data_ip",
+          "dks_voip",
+          "im_server_modem",
+          "network_tcp",
+          "rs232"
+        ],
+        "description": "How the gate is reached: the four DKS Cloud types, or a direct Series-30 link from this server (network_tcp: TCP to the gate's network module, e.g. a 1830-185 on port 1040; rs232: a serial port of the server). Direct links must be enabled in the server config (transports)."
+      },
+      "GateCapabilities": {
+        "type": "object",
+        "required": [
+          "liveRelays",
+          "fullImageSync",
+          "incrementalTransactions"
+        ],
+        "description": "What the gate's connection type allows.",
+        "properties": {
+          "liveRelays": {
+            "type": "boolean",
+            "description": "Live relay status and control (GetRelays/SetRelays). False for IM Server Modem."
+          },
+          "fullImageSync": {
+            "type": "boolean",
+            "description": "Resident data moves as one 131,072-byte FULLHTTP.BIN board image (DKS Data over IP, DKS VoIP Voice + Data)."
+          },
+          "incrementalTransactions": {
+            "type": "boolean",
+            "description": "Transaction pulls return only events newer than the saved marker (IM Server Modem)."
+          }
+        }
+      },
+      "GateLoginInfo": {
+        "type": "object",
+        "required": [
+          "dksUser",
+          "dksPasswordSet",
+          "connType",
+          "capabilities"
+        ],
+        "properties": {
+          "dksUser": {
+            "type": "string"
+          },
+          "dksPasswordSet": {
+            "type": "boolean"
+          },
+          "connType": {
+            "$ref": "#/components/schemas/ConnType"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/GateCapabilities"
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "PUT only: whether the DKS login was changed (200 replies)."
+          },
+          "dksPhone": {
+            "type": "string",
+            "pattern": "^\\d{4,15}$",
+            "description": "DKS Cloud only: the System Phone sent to DKS Cloud when it differs from the gate key (two panels sharing one System ID)."
+          },
+          "netHost": {
+            "type": "string",
+            "description": "network_tcp only: hostname or IP of the gate's network module."
+          },
+          "netPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 1040,
+            "description": "network_tcp only: TCP port (must be in the server's allowed ports)."
+          },
+          "serialDevice": {
+            "type": "string",
+            "pattern": "^(/dev/tty(USB|ACM|S)\\d+|COM\\d+)$",
+            "description": "rs232 only: serial device of the server."
+          },
+          "serialBaud": {
+            "type": "integer",
+            "enum": [
+              9600,
+              19200
+            ],
+            "default": 19200,
+            "description": "rs232 only: baud rate."
+          }
+        },
+        "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud) appears only here, never on GateInfo, the portal or the session."
+      },
+      "TransportsInfo": {
+        "type": "object",
+        "required": [
+          "networkEnabled",
+          "allowedPorts",
+          "serialEnabled"
+        ],
+        "description": "Which direct gate links this server allows (the allow lists themselves are never shown).",
+        "properties": {
+          "networkEnabled": {
+            "type": "boolean"
+          },
+          "allowedPorts": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "serialEnabled": {
+            "type": "boolean"
           }
         }
       }

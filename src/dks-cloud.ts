@@ -47,22 +47,57 @@ function findTag(node: unknown, tag: string): string | undefined {
 /** Operations polled while a session runs; only their failures are logged. */
 const POLLED = new Set(['GetSessionStatus']);
 
+/** Replies and errors that will not go away by trying again (wrong login, master code, expired session or communication type). */
+const PERMANENT = /invalid|not authori[sz]ed|unauthori[sz]ed|access denied|forbidden|login failed|incorrect|wrong password|bad master|wrong master|session not found|account disabled|expired/i;
+
+/**
+ * Whether a failed call may succeed when tried again: network trouble, timeouts, HTTP 5xx and SOAP faults, unless the
+ * message names a credential or configuration problem. HTTP 4xx is never retried.
+ *
+ * @param err - The error the call threw.
+ * @returns True when the call is worth repeating.
+ */
+export function isTransientDksError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  if (PERMANENT.test(message)) return false;
+  const http = / HTTP (\d{3})\b/.exec(message);
+  if (http) return Number(http[1]) >= 500;
+  return true;
+}
+
+/**
+ * Whether a call's text reply asks for another try (DoorKing32 retries "Error" replies and "already in progress").
+ *
+ * @param reply - The call's result text.
+ * @returns True when the reply is a transient error.
+ */
+export const isTransientDksReply = (reply: string): boolean =>
+  /already in progress/i.test(reply) || (/error|fail/i.test(reply) && !PERMANENT.test(reply));
+
 interface DksCloudClientOptions {
   url?: string;
   timeoutMs?: number;
   log?: (message: string) => void;
+  /** Tries in all for session start and resident/transaction requests (default 5). */
+  maxRetries?: number;
+  /** Wait between those tries in milliseconds (default 1000). */
+  retryDelayMs?: number;
 }
 
 interface SendResidentDataOptions {
   files: Partial<Record<ResidentFile, Uint8Array>>;
   maps?: Partial<Record<ResidentFile, Uint8Array>>;
   oldSendStamp?: string;
+  /** A FULLHTTP.BIN board image (client mode): sent as names_bin, with every other file and map left empty. */
+  fullImage?: Uint8Array;
 }
 
 export class DksCloudClient {
   private readonly url: string;
   private readonly timeoutMs: number;
   private readonly log: (message: string) => void;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
 
   /**
    * log(message): each call's operation, time and outcome (never its parameters, which hold credentials).
@@ -71,11 +106,42 @@ export class DksCloudClient {
    * @param [options.url] - Target URL.
    * @param [options.timeoutMs] - Timeout in milliseconds.
    * @param [options.log] - Callback receiving progress or diagnostic messages.
+   * @param [options.maxRetries] - Tries in all for retried operations.
+   * @param [options.retryDelayMs] - Wait between tries in milliseconds.
    */
-  constructor({ url = DEFAULT_URL, timeoutMs = 60000, log = () => {} }: DksCloudClientOptions = {}) {
+  constructor({ url = DEFAULT_URL, timeoutMs = 60000, log = () => {}, maxRetries = 5, retryDelayMs = 1000 }: DksCloudClientOptions = {}) {
     this.url = url;
     this.timeoutMs = timeoutMs;
     this.log = log;
+    this.maxRetries = Math.max(1, Math.floor(maxRetries));
+    this.retryDelayMs = Math.max(0, retryDelayMs);
+  }
+
+  /**
+   * Calls the operation up to maxRetries times (DoorKing32 retries session commands 5 times, a second apart): again
+   * after a transient error or a reply `retryReply` accepts, never after a credential or configuration failure.
+   * The last reply is returned (or the last error thrown) when every try fails.
+   *
+   * @param operation - DKS Cloud SOAP operation name.
+   * @param params - Call parameters.
+   * @param [retryReply] - Which replies to try again.
+   * @returns Promise resolving to the reply text.
+   */
+  private async callWithRetry(operation: string, params: Record<string, Param>,
+    retryReply: (reply: string) => boolean = isTransientDksReply): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      let again: string;
+      try {
+        const reply = await this.call(operation, params);
+        if (attempt >= this.maxRetries || !retryReply(reply)) return reply;
+        again = reply;
+      } catch (err) {
+        if (attempt >= this.maxRetries || !isTransientDksError(err)) throw err;
+        again = (err as Error).message;
+      }
+      this.log(`${operation}: try ${attempt} of ${this.maxRetries} failed (${again.slice(0, 120)}), trying again`);
+      if (this.retryDelayMs) await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+    }
   }
 
   /**
@@ -152,7 +218,7 @@ export class DksCloudClient {
    * @returns Promise resolving to `string`.
    */
   startSessionSeries30(params: SessionSeries30Params): Promise<string> {
-    return this.call('StartSessionSeries30', {
+    return this.callWithRetry('StartSessionSeries30', {
       UserID: params.userId,
       password: params.password,
       UserTime: params.userTime,
@@ -186,7 +252,7 @@ export class DksCloudClient {
    * @returns Promise resolving to `string`.
    */
   receiveTransactionData(sessionId: Param, transactionBytesHex: Param): Promise<string> {
-    return this.call('ReceiveTransactionData', { SessionID: sessionId, TransactionBytes: transactionBytesHex });
+    return this.callWithRetry('ReceiveTransactionData', { SessionID: sessionId, TransactionBytes: transactionBytesHex });
   }
 
   /**
@@ -196,22 +262,29 @@ export class DksCloudClient {
    * @returns Promise resolving to `string`.
    */
   receiveResidentData(sessionId: Param): Promise<string> {
-    return this.call('ReceiveResidentData', { SessionID: sessionId });
+    return this.callWithRetry('ReceiveResidentData', { SessionID: sessionId });
   }
 
   /**
-   * Uploads names/phone/cards .bin files and their .map files (Buffers) to be written to the board.
+   * Uploads names/phone/cards .bin files and their .map files (Buffers) to be written to the board. In client mode
+   * (DKS Data over IP, DKS VoIP Voice + Data) the whole FULLHTTP.BIN image goes in names_bin (as `fullImage`, or as the
+   * only file with no maps) and the other five fields are empty strings. "already in progress" counts as accepted.
    *
    * @param sessionId - Active DKS Cloud session identifier.
    * @param options - Options object.
    * @param options.files - Map of board filenames to binary buffers.
    * @param [options.maps] - Maps.
    * @param [options.oldSendStamp] - Old send stamp.
+   * @param [options.fullImage] - FULLHTTP.BIN board image (client mode).
    * @returns Promise resolving to `string`.
    */
-  sendResidentData(sessionId: Param, { files, maps = {}, oldSendStamp = '' }: SendResidentDataOptions): Promise<string> {
+  sendResidentData(sessionId: Param, { files, maps = {}, oldSendStamp = '', fullImage }: SendResidentDataOptions): Promise<string> {
     const hex = (bytes: Uint8Array | undefined) => (bytes ? encodeFileText(bytes) : '');
-    return this.call('SendResidentData', {
+    if (fullImage) {
+      files = { 'names.bin': fullImage };
+      maps = {};
+    }
+    return this.callWithRetry('SendResidentData', {
       SessionID: sessionId,
       OldSendStamp: oldSendStamp,
       names_bin: hex(files['names.bin']),
@@ -220,7 +293,7 @@ export class DksCloudClient {
       names_map: hex(maps['names.bin']),
       phone_map: hex(maps['phone.bin']),
       cards_map: hex(maps['cards.bin']),
-    });
+    }, (reply) => /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply));
   }
 
   /**
@@ -263,6 +336,17 @@ export class DksCloudClient {
    */
   setRelays(userId: Param, password: Param, phoneNumber: Param, masterCode: Param, settings: Param): Promise<string> {
     return this.call('SetRelays', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode, Settings: settings });
+  }
+
+  /**
+   * Asks the cloud to abandon a session still running (so a timed-out or failed transfer does not leave the account
+   * locked in "Session already in progress"); EndSession is still called afterwards.
+   *
+   * @param sessionId - Active DKS Cloud session identifier.
+   * @returns Promise resolving to `string`.
+   */
+  cancelSession(sessionId: Param): Promise<string> {
+    return this.call('CancelSession', { SessionID: sessionId });
   }
 
   /**

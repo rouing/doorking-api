@@ -242,3 +242,198 @@ test('decodeFileText: hex text is a file; a message from DKS Cloud is refused', 
   assert.throws(() => dk.decodeFileText('Session not found'), /other than a file: Session not found/);
   assert.throws(() => dk.decodeFileText('ABC'), /other than a file/); // odd length
 });
+
+// Phase 0 (CONNTYPESPLAN.MD): rcv_out framing, relay 1 range mirror, phone leading zeros, non-MemPLUS byte 8,
+// Mass-Enable cards and board status events.
+
+// rcv_out record: month 1, day 2, 08:00 am, the given type, 2-byte number (hex) and relay byte.
+const rcvRec = (type: number, number: string, relay = 0x00, admit = true) =>
+  Buffer.concat([Buffer.from([0x01, 0x02, 0x08 | (admit ? 0x40 : 0), 0x00, type]), Buffer.from(number, 'hex'), Buffer.from([relay, 0xff, 0xff])]);
+const ringTrailer = (wrapped: boolean, next: number) =>
+  Buffer.concat([Buffer.from([0x99, 0x99, wrapped ? 0x99 : 0x55]), Buffer.from((0xa0000 + next * 10).toString(16).padStart(6, '0'), 'hex')]);
+const codes = (records) => records.map((record) => record.code);
+
+test('orderRcvOut: TMP.BIN unwrapped / wrapped ring, flat incremental records, empty buffer', () => {
+  const ring = [rcvRec(0, '0101'), rcvRec(0, '0102'), rcvRec(0, '0103'), Buffer.alloc(10, 0xff)];
+  const at = new Date('2026-03-01T00:00:00Z');
+  // Not wrapped (byte 2 = 0x55): only the records before the next write index.
+  assert.deepStrictEqual(codes(dk.orderRcvOut(Buffer.concat([...ring, ringTrailer(false, 3)]), at)), ['0101', '0102', '0103']);
+  // Wrapped (byte 2 = 0x99): oldest is at the next write index.
+  const wrapped = [rcvRec(0, '0104'), rcvRec(0, '0102'), rcvRec(0, '0103')];
+  assert.deepStrictEqual(codes(dk.orderRcvOut(Buffer.concat([...wrapped, ringTrailer(true, 1)]), at)), ['0102', '0103', '0104']);
+  // Byte 0 is always the 0x99 magic: it does not mean wrapped.
+  assert.deepStrictEqual(codes(dk.orderRcvOut(Buffer.concat([...wrapped, ringTrailer(false, 1)]), at)), ['0104']);
+  // Incremental pull: N x 10 bytes, no trailer, board order kept, blank records dropped.
+  assert.deepStrictEqual(codes(dk.orderRcvOut(Buffer.concat(ring), at)), ['0101', '0102', '0103']);
+  // 6 trailing bytes without the 99 99 magic are not a trailer.
+  assert.strictEqual(dk.orderRcvOut(Buffer.concat([...ring.slice(0, 3), Buffer.from('000000000000', 'hex')]), at).length, 3);
+  assert.deepStrictEqual(dk.orderRcvOut(Buffer.alloc(0), at), []);
+  assert.deepStrictEqual([...dk.decodeFileText(' \n')], []);
+});
+
+test('decodeRcvEvent: board status events 0xFF80-0xFFFF have their DoorKing32 text, alarms flagged, no lookup', () => {
+  const ev = (number: string) => dk.decodeRcvEvent({ raw: rcvRec(0x02, number).toString('hex') });
+  assert.strictEqual(Object.keys(dk.BOARD_STATUS_EVENTS).length, 35);
+  assert.deepStrictEqual(
+    Object.entries(dk.BOARD_STATUS_EVENTS).filter(([, e]) => e.alarm).map(([code]) => Number(code).toString(16)),
+    ['ff81', 'ffa0', 'ffe1', 'ffe2', 'fff2', 'fff4']);
+  const close = ev('ff80');
+  assert.deepStrictEqual([close.eventType, close.number, close.name, close.lookup, close.alarm, close.access, close.relay],
+    ['Board Status', '65408', 'Gate Close Edge Activated', null, undefined, '', '']);
+  for (const [number, name] of [['ff81', 'Gate Shut Down'], ['ffa0', 'Gate Shut Down'], ['ffe1', 'Gate Forced'],
+    ['ffe2', 'Gate Obstruction'], ['fff2', 'Pedestrian Gate Stuck Open'], ['fff4', '1601 Obstruction']]) {
+    assert.deepStrictEqual([ev(number).name, ev(number).alarm, ev(number).lookup], [name, true, null], number);
+  }
+  assert.deepStrictEqual([ev('fffd').name, ev('fffd').alarm], ['Gate Open Edge Activated', undefined]);
+  assert.deepStrictEqual([ev('ff90').name, ev('ff90').eventType, ev('ff90').lookup], ['Board status 0xFF90', 'Board Status', null]);
+  // A user card number stays a card lookup (what the access audit counts as unknown cards).
+  assert.deepStrictEqual([ev('ff7d').eventType, ev('ff7d').lookup, ev('ff7d').number], ['Cards', 'card', '65405']);
+  assert.deepStrictEqual(dk.decodeRcvRelayNumbers({ raw: rcvRec(0x02, 'ffe1').toString('hex') }), []);
+});
+
+test('decodeRcvEvent: relay byte 7 is relay 0-2 or Tracker relays 3-18, with the gate\'s relay labels', () => {
+  const relay = (flags: number, labels?: Record<string, string>) =>
+    dk.decodeRcvEvent({ raw: rcvRec(0x02, '01f8', flags).toString('hex') }, labels).relay;
+  assert.deepStrictEqual([0x12, 0x00, 0x01, 0x02, 0x11].map((flags) => relay(flags)), ['Relay 0', 'Relay 1', 'Relay 2', 'Relay 3', 'Relay 18']);
+  const labels = { 0: 'Pool', 1: 'Main Gate', 2: 'Exit', 3: 'Garage', 18: 'Back Door' };
+  assert.deepStrictEqual([0x12, 0x00, 0x01, 0x02, 0x03, 0x11].map((flags) => relay(flags, labels)),
+    ['Pool', 'Main Gate', 'Exit', 'Garage', 'Relay 4', 'Back Door']);
+  assert.deepStrictEqual([0xfc, 0xfd, 0xfe, 0xff].map((flags) => relay(flags, labels)),
+    ['Pool, Main Gate', 'Pool, Exit', 'Main Gate, Exit', 'Pool, Main Gate, Exit']);
+  assert.strictEqual(relay(0xfe), 'Relay 1, Relay 2');
+  assert.strictEqual(relay(0x20), '');
+});
+
+test('readPhoneFields / writePhoneFields (255 area codes): leading zeros in byte 3\'s high nibble', () => {
+  const cases: [string | null, string][] = [
+    ['0123456', 'a1e240'], ['0001234', 'c004d2'], ['0000000', 'f00000'], ['0000009', 'f00009'],
+    ['9999999', '98967f'], ['5551234', Number(5551234).toString(16).padStart(6, '0')], [null, 'ffffff'],
+  ];
+  for (const [phone, bytes] of cases) {
+    const rec = Buffer.alloc(10, 0xff);
+    dk.writePhoneFields(rec, 0, { areaCodeIndex: 2, phone }, 255);
+    assert.strictEqual(rec.subarray(3, 6).toString('hex'), bytes, String(phone));
+    assert.deepStrictEqual(dk.readPhoneFields(rec, 255), { areaCodeIndex: 2, phone }, String(phone));
+  }
+  // A number written without the leading-zero nibble reads as written (no padding added).
+  assert.strictEqual(dk.readPhoneFields(Buffer.from('f1010201e240ffff01ff', 'hex')).phone, '123456');
+  // An empty number is blank.
+  const rec = Buffer.alloc(10, 0);
+  dk.writePhoneFields(rec, 0, { areaCodeIndex: null, phone: '' }, 255);
+  assert.strictEqual(rec.subarray(2, 6).toString('hex'), 'ffffffff');
+});
+
+// A small gate for the round-trip checks: blank settings as on a real gate, two residents, a Mass-Enable card.
+function phase0Gate({ memPlus = true } = {}) {
+  const names = Buffer.alloc(64000, 0xff);
+  for (const f of dk.GATE_SETTING_FIELDS) {
+    if (f.type.maxLength) names.fill(0x20, f.offset, f.offset + f.type.size);
+    if (/^sec\d+tz\d(Relays|Floors)$/.test(f.key)) names.fill(0, f.offset, f.offset + f.type.size);
+  }
+  for (const [from, to] of [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]]) names.fill(0x20, from, to);
+  names.set([1, 2, 3, 4], 0); // master code 1234
+  names[0x40] = 3;
+  names.set([0x99, 0x99], 0xb2); // relay 1 range "to" 9999, its 0x013 mirror blank (as pulled from real gates)
+  if (!memPlus) names[0xfb] = 0x00;
+  for (const [o, n, code] of [[0xf80, 'Lee, K', ' 101'], [0xf94, 'Smith, J', ' 102']] as [number, string, string][]) {
+    names.write(n.padEnd(15, ' '), o, 15, 'latin1');
+    names[o + 15] = 0x20;
+    names.write(code, o + 16, 4, 'latin1');
+  }
+  const access = memPlus ? 0x21 : 0xff;
+  const phone = Buffer.alloc(30080, 0xff);
+  Buffer.from([0xf1, 0x01, 0xff, 0xff, 0xff, 0xff, 0x12, 0x34, access, 0xff]).copy(phone, 0);
+  Buffer.from([0xf1, 0x02, 0xff, 0xff, 0xff, 0xff, 0x56, 0x78, access, 0xff]).copy(phone, 10);
+  const cards = Buffer.alloc(32000, 0xff);
+  Buffer.from([0x01, 0xf8, 0xf1, 0x01, 0x27, 0x10, 0xab, 0x05]).copy(cards, 0); // 00504 -> 101; 10000 Mass-Enable level 5
+  return { names, phone, cards };
+}
+const MASTER = { masterCode: '1234' };
+// What writeCacheFiles requires of an edit: decode + build from the base gives the edited files back.
+const assertSaves = (base, edited) => {
+  const built = dk.buildFiles(base, dk.decodeWorking(edited), MASTER);
+  for (const n of ['names', 'phone', 'cards']) assert.ok(built[n].equals(edited[n]), `${n}.bin round-trips`);
+};
+
+test('relay 1 entry code range "to" is mirrored to names.bin 0x013-0x014; pull checks still pass', () => {
+  const base = phase0Gate();
+  assert.ok(dk.checkRoundTrip(base).ok);
+  assert.ok(dk.checkRebuild(base, MASTER).ok);
+  const { buffer, changed } = dk.applyGateSettings(base.names, { relay1EntryCodeRangeTo: '5000' });
+  assert.deepStrictEqual([buffer.subarray(0xb2, 0xb4).toString('hex'), buffer.subarray(0x13, 0x15).toString('hex')], ['5000', '5000']);
+  assert.deepStrictEqual(changed.map((c) => c.key), ['relay1EntryCodeRangeTo']);
+  assert.strictEqual(dk.decodeGateSettings(buffer).filter((s) => s.offset === 0x13).length, 0); // read from 0x0B2 only
+  const edited = { ...base, names: buffer };
+  assertSaves(base, edited);
+  assert.ok(dk.checkRoundTrip(edited).ok && dk.checkRebuild(edited, MASTER).ok, 'a pull of the sent files checks');
+  // Cleared back to blank: both copies FF FF.
+  const cleared = dk.applyGateSettings(buffer, { relay1EntryCodeRangeTo: '' }).buffer;
+  assert.deepStrictEqual([cleared.subarray(0xb2, 0xb4).toString('hex'), cleared.subarray(0x13, 0x15).toString('hex')], ['ffff', 'ffff']);
+  assertSaves(edited, { ...base, names: cleared });
+  assertSaves(base, { ...base, names: cleared });
+  // Unchanged value: the mirror is left as pulled.
+  assert.strictEqual(dk.applyGateSettings(base.names, { relay1EntryCodeRangeTo: '9999' }).buffer.subarray(0x13, 0x15).toString('hex'), 'ffff');
+});
+
+test('non-MemPLUS boards: phone byte 8 = 0xFF reads as security level 0 / elevator 0 and is kept on rebuilds', () => {
+  const base = phase0Gate({ memPlus: false });
+  assert.deepStrictEqual(dk.parsePhoneBin(base.phone).map((p) => [p.securityLevel, p.elevatorRef]), [[0, 0], [0, 0]]);
+  assert.ok(dk.checkRoundTrip(base).ok);
+  assert.ok(dk.checkRebuild(base, MASTER).ok);
+  const renamed = dk.applyResidentEdit(base, { directoryCode: '101', name: 'Lee, Kim' });
+  assert.strictEqual(renamed.phone[8], 0xff);
+  assertSaves(base, renamed);
+  // Setting a security level starts from elevator reference 1, not 8.
+  const level = dk.applyResidentEdit(base, { directoryCode: '101', securityLevel: 3 });
+  assert.deepStrictEqual([level.phone[8], dk.parsePhoneBin(level.phone)[0].elevatorRef], [0x03, 1]);
+  assertSaves(base, level);
+  // Setting an elevator reference starts from security level 0, not 31.
+  const elevator = dk.applyResidentEdit(base, { directoryCode: '101', elevatorRef: 4 });
+  assert.deepStrictEqual([elevator.phone[8], dk.parsePhoneBin(elevator.phone)[0].securityLevel], [0x60, 0]);
+  // Both back to 0 restores 0xFF.
+  assert.strictEqual(dk.applyResidentEdit(level, { directoryCode: '101', securityLevel: 0, elevatorRef: 0 }).phone[8], 0xff);
+  assert.throws(() => dk.applyResidentEdit(base, { directoryCode: '101', securityLevel: 2, elevatorRef: 0 }), /Elevator reference must be 1-8/);
+  // A new code on a non-MemPLUS board gets 0xFF too, and the result saves.
+  const added = dk.addEntry(base, { directoryCode: '103', name: 'Park, A', phone: '0123456' });
+  const record = dk.parsePhoneBin(added.phone).find((p) => p.directoryCode === '103');
+  assert.deepStrictEqual([record.securityLevel, record.elevatorRef, record.phone], [0, 0, '012-3456']);
+  assert.strictEqual(added.phone[dk.findPhoneRecord(added.phone, '103') + 8], 0xff);
+  assertSaves(base, added);
+  // A MemPLUS board's new code keeps 0x01.
+  const memPlus = dk.addEntry(phase0Gate(), { directoryCode: '103', name: 'Park, A' });
+  assert.strictEqual(memPlus.phone[dk.findPhoneRecord(memPlus.phone, '103') + 8], 0x01);
+});
+
+test('cards.bin: Mass-Enable records are kept through edits, refused as duplicates, and not unassigned cards', () => {
+  const base = phase0Gate();
+  assert.deepStrictEqual(dk.parseCardsBin(base.cards).slice(0, 2), [
+    { cardNumber: '00504', directoryCode: '101' }, { cardNumber: '10000', directoryCode: null, massEnable: true, securityLevel: 5 }]);
+  assert.deepStrictEqual(dk.residentRows(base).unassignedCards, []);
+  assert.ok(dk.checkRoundTrip(base).ok && dk.checkRebuild(base, MASTER).ok);
+  const massEnable = (cards: Buffer) => {
+    const found: string[] = [];
+    dk.forEachCardRecord(cards, (rec) => { if (rec[2] === 0xab) found.push(rec.toString('hex')); });
+    return found;
+  };
+  const edited = dk.applyResidentEdit(base, { directoryCode: '101', cards: ['00504', '65405'] });
+  assert.deepStrictEqual(massEnable(edited.cards), ['2710ab05']);
+  assertSaves(base, edited);
+  assert.deepStrictEqual(massEnable(dk.applyResidentEdit(base, { directoryCode: '101', cards: [] }).cards), ['2710ab05']);
+  assert.deepStrictEqual(massEnable(dk.deleteResident(base, '101').cards), ['2710ab05']);
+  // tidyBoard packs cards in number order from slot 0, Mass-Enable included.
+  const tidy = dk.tidyBoard(edited);
+  assert.deepStrictEqual(dk.parseCardsBin(tidy.cards).slice(0, 3).map((c) => c.cardNumber), ['00504', '10000', '65405']);
+  assert.strictEqual(tidy.cards.subarray(4, 8).toString('hex'), '2710ab05');
+  assert.throws(() => dk.applyResidentEdit(base, { directoryCode: '102', cards: ['10000'] }),
+    (err: Error & { status?: number }) => err.status === 409 && /Card 10000 is already enabled via Mass-Enable \(security level 5\)/.test(err.message));
+});
+
+test('cards.bin: user card numbers are 00001-65405 (higher numbers are board status events)', () => {
+  const base = phase0Gate();
+  assert.strictEqual(dk.MAX_CARD_NUMBER, 65405);
+  assert.ok(dk.parseCardsBin(dk.applyResidentEdit(base, { directoryCode: '102', cards: ['65405'] }).cards).some((c) => c.cardNumber === '65405'));
+  for (const card of ['65406', '65408', '0']) {
+    assert.throws(() => dk.applyResidentEdit(base, { directoryCode: '102', cards: [card] }),
+      (err: Error & { status?: number }) => (err.status ?? 400) === 400 && /device codes are 00001-65405/.test(err.message), card);
+  }
+});

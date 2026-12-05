@@ -75,6 +75,18 @@
     "enabled": false,
     "providers": []
   },
+  "transports": {
+    "network": {
+      "enabled": false,
+      "allowPrivateIps": false,
+      "allowedCidrs": [],
+      "allowedPorts": [1040]
+    },
+    "serial": {
+      "enabled": false,
+      "allowedDevices": []
+    }
+  },
   "gateDefaults": {
     "siteName": "Site",
     "memorySize": "3000",

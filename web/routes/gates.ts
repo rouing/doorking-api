@@ -45,13 +45,13 @@ function formatLogoReply(meta: dk.GateLogoMeta | null) {
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { asGate, client, config, domainResolver, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store } = modules.context;
+  const { asGate, client, config, domainResolver, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, PUBLIC_HOSTS, siteNameOf, store, transportHooks } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
-  const { accountBusy, accountOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
+  const { accountBusy, lockKeyOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, roleText, startLoginCheck, startPull } = modules.jobs;
   /**
    * Asks DKS Cloud whether a DKS login works: null when it does, else the reply to send (502: DKS Cloud failed).
    *
@@ -65,6 +65,37 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [502, { error: `DKS Cloud: ${(err as Error).message}` }];
     }
     return reply === 'OK' ? null : [400, { error: `DKS Cloud refused that DKS user and password: ${reply || 'no reply'}` }];
+  }
+
+  /**
+   * The stored link fields of a checked GateLink, without the empty ones.
+   *
+   * @param link - From dk.checkGateLink / dk.mergeGateLogin.
+   * @returns dksPhone, netHost, netPort, serialDevice, serialBaud (only those set).
+   */
+  function linkFields(link: ReturnType<typeof dk.checkGateLink>): Pick<dk.GateRecord, 'dksPhone' | 'netHost' | 'netPort' | 'serialDevice' | 'serialBaud'> {
+    return {
+      ...(link.dksPhone && { dksPhone: link.dksPhone }),
+      ...(link.netHost && { netHost: link.netHost }),
+      ...(link.netPort && { netPort: link.netPort }),
+      ...(link.serialDevice && { serialDevice: link.serialDevice }),
+      ...(link.serialBaud && { serialBaud: link.serialBaud }),
+    };
+  }
+
+  /**
+   * The admin-only connection details of a gate (GET /api/gates/:phone/login).
+   *
+   * @param gate - The gate record.
+   * @returns GateLoginInfo.
+   */
+  function loginInfo(gate: Pick<dk.GateRecord, 'dksUser' | 'dksPassword' | 'connType' | 'dksPhone' | 'netHost' | 'netPort' | 'serialDevice' | 'serialBaud'>): dk.GateLoginInfo {
+    return {
+      dksUser: gate.dksUser, dksPasswordSet: Boolean(gate.dksPassword), connType: gate.connType, capabilities: dk.capabilitiesFor(gate.connType),
+      ...(gate.dksPhone && { dksPhone: gate.dksPhone }),
+      ...(gate.connType === 'network_tcp' && { netHost: gate.netHost, netPort: gate.netPort ?? dk.DEFAULT_NET_PORT }),
+      ...(gate.connType === 'rs232' && { serialDevice: gate.serialDevice, serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD }),
+    };
   }
 
   // Best-effort sync of a user's updated E.164 phone into their enabled resident portal unit(s) on this gate.
@@ -139,10 +170,13 @@ export function gatesRoutes(modules: Modules): Route[] {
       }];
     }, { socialAllowed: 'all' }),
 
-    // Adds a gate: { phoneNumber, masterCode, dksUser, dksPassword, gateConfig }. Refused (409) when it is managed here
-    // already or currently being added. The DKS login is checked first, then a pending (verified = false) row is staged
-    // and a residents pull runs; on success it is confirmed (verified = true) with the user as admin, and on failure the
-    // pending row (and staged child rows) is deleted. Progress: GET /api/gate-add.
+    // Adds a gate: { phoneNumber?, masterCode, connType?, dksUser, dksPassword, dksPhone?, netHost?, netPort?, serialDevice?,
+    // serialBaud?, gateConfig }. DKS Cloud gates need the DKS login (checked first); network_tcp / rs232 gates need a target
+    // the server allows (checked first) and no DKS login. A gate without its own phone (direct links, or the second panel
+    // sharing a dksPhone System ID) gets a synthetic numeric key (900...). Refused (409) when it is managed here already or
+    // currently being added. A pending (verified = false) row is staged and a residents pull runs; on success it is
+    // confirmed (verified = true) with the user as admin, and on failure the pending row (and staged child rows) is
+    // deleted. Progress: GET /api/gate-add.
     route('POST', '/api/gates', 'user', async ({ session, body }) => {
       if (await dk.isResidentOnlyUser(store, session.user)) {
         return [403, { error: 'Staff access is required to add a gate.' }];
@@ -150,31 +184,52 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (await overLimit(`add-gate:${session.user}`, 5)) {
         return [429, { error: 'Too many gate-add attempts. Try again in a few minutes.' }];
       }
-      const phoneNumber = dk.checkPhone(body.phoneNumber);
+      const connType = dk.checkConnType(body.connType);
+      const direct = dk.isDirectConnType(connType);
       const masterCode = dk.checkMasterCode(body.masterCode);
-      const dksUser = String(body.dksUser || '').trim();
-      const dksPassword = String(body.dksPassword || '');
-      if (!dksUser || !dksPassword) return [400, { error: 'The gate\'s DKS user and password are required' }];
+      if (!direct && (!String(body.dksUser || '').trim() || !body.dksPassword)) {
+        return [400, { error: 'The gate\'s DKS user and password are required' }];
+      }
+      const link = dk.checkGateLink(body as Omit<dk.GateInput, 'phoneNumber' | 'masterCode'>, connType);
+      const target = linkFields(link);
+      if (direct) await dk.validateGateTarget({ phoneNumber: '', connType, ...target }, config.transports, transportHooks);
+      const given = body.phoneNumber === undefined || body.phoneNumber === null || body.phoneNumber === ''
+        ? (direct || target.dksPhone ? null : dk.checkPhone(body.phoneNumber))
+        : dk.checkPhone(body.phoneNumber);
+      let phoneNumber: string;
+      if (given && target.dksPhone && await dk.gateKeyTaken(store, given)) {
+        phoneNumber = await dk.allocateSyntheticGateKey(store);
+      } else if (given && await dk.gateExists(store, given)) {
+        return [409, { error: dk.ALREADY_ADDED }];
+      } else {
+        phoneNumber = given ?? await dk.allocateSyntheticGateKey(store);
+      }
+      if (target.dksPhone === phoneNumber) delete target.dksPhone;
       const gateConfig = gateConfigFrom(objectField(body, 'gateConfig') || {});
-      if (await dk.gateExists(store, phoneNumber)) return [409, { error: dk.ALREADY_ADDED }];
-      const adding = asGate({ phoneNumber, masterCode, dksUser, dksPassword, addedBy: session.user, addedAt: new Date().toISOString() }, 'admin', session.user);
-      if (accountBusy(adding)) return [409, { error: 'A gate connection is running with this DKS login. Try again when it finishes.' }];
-      const refused = await dksLoginRefusal(dksUser, dksPassword);
-      if (refused) return refused;
-      await dk.beginAddGate(store, { phoneNumber, masterCode, dksUser, dksPassword }, session.user);
+      const record = { phoneNumber, masterCode, dksUser: link.user, dksPassword: link.pw, connType, ...target };
+      const adding = asGate({ ...record, addedBy: session.user, addedAt: new Date().toISOString() }, 'admin', session.user);
+      const busyError = direct
+        ? 'A gate connection is running on this connection target. Try again when it finishes.'
+        : 'A gate connection is running with this DKS login. Try again when it finishes.';
+      if (accountBusy(adding)) return [409, { error: busyError }];
+      if (!direct) {
+        const refused = await dksLoginRefusal(link.user, link.pw);
+        if (refused) return refused;
+      }
+      await dk.beginAddGate(store, { ...record, dksPhone: target.dksPhone ?? '' }, session.user);
       // Checked and claimed with nothing in between, so two adds at once can't both start.
       if (accountBusy(adding) || currentJob(phoneNumber).state === 'running') {
         await dk.deletePendingGate(store, phoneNumber);
         return [409, { error: 'Try again in a moment.' }];
       }
-      logger('gates').info`${session.user} is adding gate ${phoneNumber}`;
+      logger('gates').info`${session.user} is adding gate ${phoneNumber} (${connType})`;
       try {
         startPull(adding, 'residents', { adding: true }, { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) });
       } catch (err) {
         await dk.deletePendingGate(store, phoneNumber);
         throw err;
       }
-      return [202, { ok: true }];
+      return [202, { ok: true, phoneNumber }];
     }),
 
     // The connection that checks the gate the user is adding (or the last one, once finished): { job } or { job: null }.
@@ -193,7 +248,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       reply,
       gate,
       session,
-      account: accountOf(gate.user),
+      account: lockKeyOf(gate),
       onStart: (writeEvent) => {
         const initialStatus = jobStatusFor(gate);
         writeEvent('job', { job: publicJobFor(gate), status: initialStatus });
@@ -219,23 +274,33 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [200, { ok: true }];
     })),
 
-    // The gate's DKS login: GET { dksUser, dksPasswordSet }. PUT { dksUser?, dksPassword? (blank keeps), masterCode? }:
-    // a new DKS login is checked with DKS Cloud and saved at once (200); a new master code is checked by a residents
-    // pull and saved only when it succeeds (202; progress via G/job).
-    webOnly(route('GET', `${G}/login`, 'gate-admin', ({ gate }) => [200, { dksUser: gate.dksUser, dksPasswordSet: Boolean(gate.dksPassword) }])),
+    // The gate's connection: GET GateLoginInfo { dksUser, dksPasswordSet, connType, capabilities, dksPhone?, netHost?, netPort?,
+    // serialDevice?, serialBaud? } (admins only; the direct-link target is never shown elsewhere). PUT { dksUser?,
+    // dksPassword? (blank keeps), masterCode?, connType?, dksPhone?, netHost?, netPort?, serialDevice?, serialBaud? }: a new DKS
+    // login is checked with DKS Cloud and saved at once (200); a new master code, connection type or target is checked
+    // (target against the server's transports settings first) by a residents pull and saved only when it succeeds (202;
+    // progress via G/job).
+    webOnly(route('GET', `${G}/login`, 'gate-admin', ({ gate }) => [200, loginInfo(gate)])),
     webOnly(route('PUT', `${G}/login`, 'gate-admin', async ({ session, gate, body }) => {
-      const dksUser = body.dksUser === undefined ? gate.dksUser : String(body.dksUser).trim();
-      const dksPassword = body.dksPassword ? String(body.dksPassword) : gate.dksPassword;
-      const masterCode = body.masterCode ? dk.checkMasterCode(body.masterCode) : gate.masterCode;
-      if (!dksUser || !dksPassword) return [400, { error: 'The gate\'s DKS user and password are required' }];
-      const loginChanged = dksUser !== gate.dksUser || dksPassword !== gate.dksPassword;
+      const direct = dk.isDirectConnType(body.connType === undefined ? gate.connType : dk.checkConnType(body.connType));
+      if (!direct) {
+        const dksUser = body.dksUser === undefined ? gate.dksUser : String(body.dksUser).trim();
+        if (!dksUser || !(body.dksPassword || gate.dksPassword)) return [400, { error: 'The gate\'s DKS user and password are required' }];
+      }
+      const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, body as dk.GateLoginChange);
+      const target = linkFields(link);
+      if (direct) await dk.validateGateTarget({ phoneNumber: gate.phoneNumber, connType, ...target }, config.transports, transportHooks);
+      const next = { masterCode, connType, dksUser: link.user, dksPassword: link.pw, ...target };
+      const loginChanged = !direct && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
       if (loginChanged) {
-        const refused = await dksLoginRefusal(dksUser, dksPassword);
+        const refused = await dksLoginRefusal(link.user, link.pw);
         if (refused) return refused;
       }
-      if (masterCode === gate.masterCode) {
-        if (!loginChanged) return [200, { dksUser, dksPasswordSet: true, changed: false }];
-        await dk.updateGateLogin(store, gate.phoneNumber, { dksUser, dksPassword });
+      const targetChanged = (['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud'] as const)
+        .some((key) => (next[key] ?? null) !== (gate[key] ?? null));
+      if (masterCode === gate.masterCode && connType === gate.connType && !targetChanged) {
+        if (!loginChanged) return [200, { ...loginInfo({ ...gate, ...next }), changed: false }];
+        await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
         await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'login', summary: 'Changed the gate\'s DKS login' });
         logger('gates').info`${session.user} changed the DKS login of gate ${gate.phoneNumber}`;
         await gateAlert(
@@ -244,10 +309,13 @@ export function gatesRoutes(modules: Modules): Route[] {
           `${session.user} changed the gate's DKS login.`,
           'adminAudit',
         ).catch(logged('email', 'Admin audit alert not sent'));
-        return [200, { dksUser, dksPasswordSet: true, changed: true }];
+        return [200, { ...loginInfo({ ...gate, ...next }), changed: true }];
       }
-      const trial: Gate = { ...gate, masterCode, dksUser, dksPassword, user: dksUser, password: dksPassword };
-      return busy(trial) || (startLoginCheck(trial), [202, { checking: true }]);
+      const trial: Gate = {
+        ...gate, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined,
+        ...next, user: link.user, password: link.pw,
+      };
+      return busy(gate) || busy(trial) || (startLoginCheck(trial), [202, { checking: true }]);
     })),
 
     // Gate users (admins only): GET the list; POST { username, password, role } creates an account with access to this

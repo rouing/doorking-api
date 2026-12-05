@@ -3916,8 +3916,13 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual(pullStart.status, 202);
   const buzzBusy = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, { cookie: resCookie, body: { relay: 0 } });
   assert.strictEqual(buzzBusy.status, 409, 'buzz during busy pull preserves HTTP 409');
-  // Wait for held fake DKS pull to finish, then buzz immediately (must not be 429-locked!).
-  await new Promise((r) => setTimeout(r, 550));
+  // Wait for held fake DKS pull to finish (its HTTP 500s are retried), then buzz immediately (must not be 429-locked!).
+  for (const end = Date.now() + 20000; ;) {
+    const job = await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { cookie: adminCookie });
+    if (job.body.state !== 'running') break;
+    assert.ok(Date.now() < end, 'held pull finishes');
+    await new Promise((r) => setTimeout(r, 100));
+  }
   const buzzAfter = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, { cookie: resCookie, body: { relay: 0 } });
   assert.strictEqual(buzzAfter.status, 200, 'buzz succeeds right after 409 without 30s cooldown lockout');
 

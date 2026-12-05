@@ -437,3 +437,12 @@ test('checkName: plain ASCII only', () => {
   assert.throws(() => checkName('José'), /"é"/);
   assert.throws(() => checkName('tab\there'), /plain letters/);
 });
+
+test('applyResidentEdit: local numbers with leading zeros are stored with the 255-mode zero nibble and read back', () => {
+  for (const [typed, shown, bytes] of [['0123456', '012-3456', 'a1e240'], ['000-1234', '000-1234', 'c004d2'], ['0000000', '000-0000', 'f00000'],
+    ['5551234', '555-1234', '54b482']]) {
+    const r = applyResidentEdit(baseline(), { directoryCode: '701', phone: typed });
+    assert.strictEqual(r.phone.subarray(PHONE_OFF + 3, PHONE_OFF + 6).toString('hex'), bytes, typed);
+    assert.strictEqual(parsePhoneBin(r.phone).find((p) => p.directoryCode === '701').phone, shown, typed);
+  }
+});

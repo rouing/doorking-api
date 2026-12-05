@@ -1,9 +1,49 @@
 /**
  * @module src/types
  *
- * Shapes shared by the server and the web page (web/ui). Types only: nothing here exists at run time.
+ * Shapes shared by the server and the web page (web/ui). Types only, apart from the CONN_TYPES lists and their guards.
  * Times are ISO strings once sent as JSON.
  */
+
+/** How the gate is reached through DKS Cloud (DoorKing32's DKS communication types). */
+export const SOAP_CONN_TYPES = ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem'] as const;
+/** Direct links from this server (DoorKing32's "Network" and "RS-232 Direct"): the Series-30 raw byte stream. */
+export const DIRECT_CONN_TYPES = ['network_tcp', 'rs232'] as const;
+export const CONN_TYPES = [...SOAP_CONN_TYPES, ...DIRECT_CONN_TYPES] as const;
+export type ConnType = (typeof CONN_TYPES)[number];
+export type SoapConnType = (typeof SOAP_CONN_TYPES)[number];
+export type DirectConnType = (typeof DIRECT_CONN_TYPES)[number];
+
+/** What a gate's connection type allows. */
+export interface GateCapabilities { liveRelays: boolean; fullImageSync: boolean; incrementalTransactions: boolean }
+
+/** True for the direct (non-DKS-Cloud) connection types. */
+export const isDirectConnType = (connType: unknown): connType is DirectConnType =>
+  (DIRECT_CONN_TYPES as readonly unknown[]).includes(connType);
+
+/** True for the DKS Cloud connection types. */
+export const isSoapConnType = (connType: unknown): connType is SoapConnType =>
+  (SOAP_CONN_TYPES as readonly unknown[]).includes(connType);
+
+/**
+ * The admin-only connection details of a gate (GET /api/gates/:phone/login). The direct-link target (netHost, netPort,
+ * serialDevice, serialBaud) appears only here, never on GateInfo, the portal or the session.
+ */
+export interface GateLoginInfo {
+  dksUser: string;
+  dksPasswordSet: boolean;
+  connType: ConnType;
+  capabilities: GateCapabilities;
+  /** The System Phone sent to DKS Cloud when it differs from the gate's key (two panels sharing one System ID). */
+  dksPhone?: string;
+  netHost?: string;
+  netPort?: number;
+  serialDevice?: string;
+  serialBaud?: number;
+}
+
+/** The direct-link options a staff session may use (GET /api/session); the allow lists themselves stay private. */
+export interface TransportsInfo { networkEnabled: boolean; allowedPorts: number[]; serialEnabled: boolean }
 
 export interface GateConfig {
   siteName: string;
@@ -233,6 +273,8 @@ export interface GateInfo {
   logoMode: LogoMode;
   logoSlug: string | null;
   customDomain: string | null;
+  connType: ConnType;
+  capabilities: GateCapabilities;
 }
 export type SsoAccessMode = 'off' | 'optional' | 'required';
 
@@ -576,6 +618,8 @@ export interface PortalMeReply {
     bannerUrl: string | null;
     bannerDarkUrl: string | null;
     logoMode: LogoMode;
+    connType: ConnType;
+    capabilities: GateCapabilities;
   };
   logoUrl: string | null;
   logoDarkUrl: string | null;
@@ -607,6 +651,7 @@ export interface PortalStatusReply {
   percent: number | null;
   phase?: string;
   cooldownSeconds: number;
+  liveRelaysSupported: boolean;
 }
 
 /** GET /api/portal/gates/:phone/activity response. */

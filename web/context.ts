@@ -46,6 +46,8 @@ export interface Services {
   socialFlowsOptions?: dk.SocialFlowsOptions;
   domainResolver?: dk.DomainDnsResolver;
   gateEmailOptions?: dk.GateEmailOptions;
+  /** Test seams for direct gate links (src/transports); none in production. */
+  transportHooks?: dk.TransportHooks;
 }
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
@@ -227,6 +229,9 @@ export function createContext(deps: Services) {
   /** Gate-match defaults for the login form; the browser can override them in the Connect panel. */
   const defaults = config.gateDefaults;
   const client = () => new dk.DksCloudClient({ url: config.dks.url, log: logMessages('dks', 'debug') });
+  /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports). */
+  const transportHooks: dk.TransportHooks = deps.transportHooks ?? {};
+  const transportFor = (gate: dk.TransportGate): dk.GateTransport => dk.createGateTransport(gate, { transports: config.transports, client, hooks: transportHooks });
   const cameras = deps.cameras;
   /**
    * Email (src/email.ts): off when config.json has no email.host. Emails go through the outbox; sendEmails() runs every
@@ -317,7 +322,7 @@ export function createContext(deps: Services) {
   }
   const siteNameOf = async (phone: string): Promise<string> => ((await prefsOf(phone)).gateConfig || {}).siteName || '';
   const gateInfo = async (
-    gate: { phoneNumber: string; role: GateRole; addedAt: string },
+    gate: { phoneNumber: string; role: GateRole; addedAt: string; connType: dk.ConnType },
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
   ) => {
@@ -328,6 +333,7 @@ export function createContext(deps: Services) {
         ? dk.getVerifiedDomainsMap(store, [gate.phoneNumber]).then((m) => m.get(dk.phoneDigits(gate.phoneNumber)) ?? null)
         : Promise.resolve(customDomain),
     ]);
+    const connType = gate.connType ?? 'dks_cellular';
     return {
       phoneNumber: gate.phoneNumber,
       siteName,
@@ -340,6 +346,8 @@ export function createContext(deps: Services) {
       logoMode: resolvedLogo?.logoMode ?? 'with_name',
       logoSlug: resolvedLogo?.slug ?? null,
       customDomain: resolvedDomain,
+      connType,
+      capabilities: dk.capabilitiesFor(connType),
     };
   };
   /**
@@ -360,7 +368,7 @@ export function createContext(deps: Services) {
   const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

@@ -509,6 +509,10 @@ export function decodeGateSettings(buf: Buffer): GateSetting[] {
   }));
 }
 
+// DoorKing32 also writes Relay 1's entry code range "to" at 0x013-0x014 (write-only mirror, FUN_004aad40/FUN_004b0020).
+export const RELAY1_RANGE_TO = 'relay1EntryCodeRangeTo';
+export const RELAY1_RANGE_TO_MIRROR = 0x13;
+
 /**
  * Returns a copy of names.bin with the changed settings written in place, the list of changed bytes and a
  * names.map (one byte per 128-byte block, 1 = block changed). All other bytes stay as pulled from the gate.
@@ -531,7 +535,9 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
     try { bytes = field.type.encode!(value); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
     const from = field.type.decode(buf.subarray(field.offset, field.offset + field.type.size));
     bytes.copy(out, field.offset);
-    if (!bytes.equals(buf.subarray(field.offset, field.offset + field.type.size))) changed.push({ key, name: field.name, from, to: value });
+    if (bytes.equals(buf.subarray(field.offset, field.offset + field.type.size))) continue;
+    changed.push({ key, name: field.name, from, to: value });
+    if (key === RELAY1_RANGE_TO) bytes.copy(out, RELAY1_RANGE_TO_MIRROR);
   }
   const bytes: { offset: number; from: number; to: number }[] = [];
   for (let i = 0; i < out.length; i++) if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i], to: out[i] });

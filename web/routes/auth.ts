@@ -92,6 +92,12 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     windowsDownloadUrl: config.apps.windowsDownloadUrl,
   });
 
+  const transportsInfo = (): dk.TransportsInfo => ({
+    networkEnabled: config.transports.network.enabled,
+    allowedPorts: config.transports.network.enabled ? [...config.transports.network.allowedPorts] : [],
+    serialEnabled: config.transports.serial.enabled,
+  });
+
   const resolveSessionBranding = async (
     req: FastifyRequest,
   ): Promise<{ branding: dk.GateBranding | null; gatePhone: string | null; hostBound: boolean }> => {
@@ -194,6 +200,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
         authClass: session.authClass, accountSecurityLocked, hasHiddenStaffGates,
         isResidentOnly, hasPortalUnit,
+        ...(!isResidentOnly && { transports: transportsInfo() }),
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
         gate: resolvedGate, defaults, holidayList: dk.FIXED_HOLIDAYS }];
     }),

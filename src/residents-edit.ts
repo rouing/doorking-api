@@ -14,7 +14,7 @@
  */
 
 import {
-  allFF, bcd, CARD_RECORD_SIZE, forEachCardRecord, forEachPhoneRecord, NAMES_DIR_DIGITS_OFFSET, NAMES_ENTRY_SIZE, NAMES_LAYOUTS,
+  allFF, bcd, CARD_RECORD_SIZE, MASS_ENABLE, MAX_CARD_NUMBER, forEachCardRecord, forEachPhoneRecord, NAMES_DIR_DIGITS_OFFSET, NAMES_ENTRY_SIZE, NAMES_LAYOUTS,
   NAMES_MIDDLE_POINTER_OFFSET, namesDirDigits, namesEntryCode, namesLayout, PHONE_RECORD_SIZE, readPhoneFields, writePhoneFields,
 } from './board-files.ts';
 import { GATE_SETTING_FIELDS } from './gate-settings.ts';
@@ -300,7 +300,8 @@ function holderLabel(names: Buffer | undefined, code: string | null): string {
 }
 
 /**
- * desired = array of card-number strings. Adds missing ones to free (all-0xFF) slots, clears removed ones.
+ * desired = array of card-number strings. Adds missing ones to free (all-0xFF) slots, clears removed ones; Mass-Enable
+ * records (byte 2 = 0xAB) are never touched, and their card numbers are refused (409).
  * A card number already held by another directory code is refused (409); more than MAX_CARDS_PER_ENTRY cards too,
  * unless the entry already had that many (only removing is then allowed to stay above it).
  *
@@ -334,9 +335,10 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Buffe
   for (const cardNumber of want) {
     const num = Number(cardNumber);
     if (have.has(cardNumber)) continue;
-    if (num < 1 || num > 65407) throw httpError(`Card number ${cardNumber} is out of range (device codes are 00001-65407)`);
+    if (num < 1 || num > MAX_CARD_NUMBER) throw httpError(`Card number ${cardNumber} is out of range (device codes are 00001-${MAX_CARD_NUMBER})`);
     forEachCardRecord(cards, (rec) => {
       if (rec.readUInt16BE(0) !== num) return;
+      if (rec[2] === MASS_ENABLE) throw httpError(`Card ${num} is already enabled via Mass-Enable (security level ${rec[3]})`, 409);
       const owner = bcd(rec.subarray(2, 4));
       if (owner !== code) throw httpError(`Card ${num} is already assigned to ${holderLabel(names, owner)}`, 409);
     });
@@ -390,13 +392,12 @@ function editBuffers(buffers: BoardBuffers, edit: ResidentEdit, opts: EditOption
     return { names, phone, cards };
   }
   if (phoneOffset === null) {
-    phone = insertPhoneRecord(phone, code);
+    phone = insertPhoneRecord(phone, code, names);
     phoneOffset = findPhoneRecord(phone, code)!;
   }
   if ('areaCode' in edit || 'phone' in edit) editPhoneNumber(names, phone, phoneOffset, edit, opts);
   if ('entryCode' in edit) editEntryCode(names, phone, phoneOffset, edit.entryCode);
-  if ('securityLevel' in edit) phone[phoneOffset + 8] = (phone[phoneOffset + 8] & ~0x1f) | securityLevelOf(edit.securityLevel);
-  if ('elevatorRef' in edit) phone[phoneOffset + 8] = (phone[phoneOffset + 8] & 0x1f) | ((elevatorRefOf(edit.elevatorRef) - 1) << 5);
+  if ('securityLevel' in edit || 'elevatorRef' in edit) phone[phoneOffset + 8] = editedAccessByte(phone[phoneOffset + 8], edit);
   if ('floor' in edit) phone[phoneOffset + 9] = floorByteOf(edit.floor);
   if ('cards' in edit) applyCards(cards, code, edit.cards, names);
   return { names, phone, cards };
@@ -428,10 +429,11 @@ function editPhoneNumber(names: Buffer, phone: Buffer, phoneOffset: number, edit
   writePhoneFields(phone, phoneOffset, fields, mode);
 }
 
+// The local number's digits as typed: leading zeros are stored as such (see writePhoneFields), so none are added.
 function localNumberOf(value: unknown): string | null {
   const number = digits(value);
   if (number.length > 7) throw httpError('Phone number is the 7-digit local number (area code is separate)');
-  return number ? number.padStart(7, '0') : null;
+  return number || null;
 }
 
 /**
@@ -460,6 +462,27 @@ function entryCodeHolder(phone: Buffer, bytes: Buffer, skipOffset: number): numb
     if (offset !== skipOffset && bytes.equals(rec.subarray(6, 8))) { found = offset; return false; }
   });
   return found;
+}
+
+const isZero = (value: unknown): boolean => value !== '' && value != null && Number(value) === 0;
+
+/**
+ * Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). 0xFF is a board without
+ * MemPLUS (decoded as security level 0, elevator reference 0): kept when both are set to 0 (or the given one is 0 and
+ * the byte is already 0xFF); otherwise its bits count as 0.
+ *
+ * @param byte - Current byte 8.
+ * @param edit - `ResidentEdit` value.
+ * @returns `number` result.
+ * @throws HTTP 400 error on invalid input.
+ */
+function editedAccessByte(byte: number, edit: ResidentEdit): number {
+  const given = (['securityLevel', 'elevatorRef'] as const).filter((key) => key in edit);
+  if (given.every((key) => isZero(edit[key])) && (given.length === 2 || byte === 0xff)) return 0xff;
+  let out = byte === 0xff ? 0 : byte;
+  if ('securityLevel' in edit) out = (out & 0xe0) | securityLevelOf(edit.securityLevel);
+  if ('elevatorRef' in edit) out = (out & 0x1f) | ((elevatorRefOf(edit.elevatorRef) - 1) << 5);
+  return out;
 }
 
 function securityLevelOf(value: unknown): number {
@@ -558,6 +581,7 @@ function memoryEntries(names: Buffer): number | null {
   return /^\d+$/.test(decoded) ? Number(decoded) : null;
 }
 const SYSTEM_MEMORY = GATE_SETTING_FIELDS.find((field) => field.key === 'systemMemory');
+const MEMORY_CHIPS_OFFSET = GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips')!.offset; // 0x00 = no MemPLUS
 
 /**
  * Inserts a new directory code: the names entry goes in DoorKing32's name order and the phone record
@@ -594,18 +618,20 @@ function insertDirectoryCode(buffers: BoardBuffers, code: string, name: string, 
   names[at + 15] = flag;
   names.write(code.padStart(4, ' '), at + 16, 4, 'latin1');
 
-  return { names, phone: insertPhoneRecord(phone, code), cards: buffers.cards };
+  return { names, phone: insertPhoneRecord(phone, code, names), cards: buffers.cards };
 }
 
 /**
- * A copy of phone.bin with a blank record for code (fields blank, byte 8 = 0x01) in code order; later records move down.
+ * A copy of phone.bin with a blank record for code (fields blank, byte 8 = 0x01, or 0xFF on a board without MemPLUS,
+ * names.bin 0xFB = 0x00) in code order; later records move down.
  *
  * @param buf - Binary board file buffer.
  * @param code - Directory code, HTTP status code, or verification code.
+ * @param names - Raw `names.bin` buffer.
  * @returns `Buffer` result.
  * @throws HTTP 409 error on invalid input or conflict.
  */
-function insertPhoneRecord(buf: Buffer, code: string): Buffer {
+function insertPhoneRecord(buf: Buffer, code: string, names: Buffer): Buffer {
   const phone = Buffer.from(buf);
   const pEnd = phoneEnd(phone);
   if (pEnd + PHONE_RECORD_SIZE > phone.length) throw httpError('No room for another phone record', 409);
@@ -614,7 +640,8 @@ function insertPhoneRecord(buf: Buffer, code: string): Buffer {
     if (Number(bcd(rec.subarray(0, 2))) > Number(code)) { phoneOffset = offset; return false; }
   });
   phone.copyWithin(phoneOffset + PHONE_RECORD_SIZE, phoneOffset, pEnd);
-  Buffer.concat([encodeBcd(code, 2), Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff])]).copy(phone, phoneOffset);
+  const access = names[MEMORY_CHIPS_OFFSET] === 0x00 ? 0xff : 0x01;
+  Buffer.concat([encodeBcd(code, 2), Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, access, 0xff])]).copy(phone, phoneOffset);
   return phone;
 }
 

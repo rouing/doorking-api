@@ -13,7 +13,7 @@ interface PhoneEntry {
   entryCode: string | null; securityLevel: number; elevatorRef: number; floor: number | null;
 }
 export type ResidentsData = { rows: ResidentRow[]; unassignedCards: string[] };
-interface CardEntry { cardNumber: string; directoryCode: string | null }
+interface CardEntry { cardNumber: string; directoryCode: string | null; massEnable?: boolean; securityLevel?: number }
 interface DirectoryEntry { entryOffset: number; directoryCode: string; name: string; flag: number; vendor: boolean; hidden: boolean }
 export interface RcvRecord {
   month: number; day: number; hour: number; minute: number; pm: boolean; eventFlags: number;
@@ -21,14 +21,17 @@ export interface RcvRecord {
 }
 interface RcvEvent {
   eventType: string; number: string | null; name: string; access: string; relay: string; apb: string;
-  lookup: 'directory' | 'entryCode' | 'card' | null;
+  lookup: 'directory' | 'entryCode' | 'card' | null; alarm?: boolean;
 }
+type RelayLabels = Partial<Record<string, string>>; // prefs.relayLabels, keyed '0'-'18' by relay number
 
 /** Record sizes and fixed offsets of the board files, used by every module that reads or writes them. */
 export const BLOCK_SIZE = 128; // a .map file has one byte per block of this size
 export const NAMES_ENTRY_SIZE = 20; // one directory entry in names.bin
 export const PHONE_RECORD_SIZE = 10; // one phone.bin record
 export const CARD_RECORD_SIZE = 4; // one cards.bin record
+export const MAX_CARD_NUMBER = 65405; // 0xFF7D: 0xFF7E-0xFF7F reserved, 0xFF80-0xFFFF board status events (DoorKing32.exe.c)
+export const MASS_ENABLE = 0xab; // cards.bin byte 2 of a Mass-Enable record; byte 3 = its security level
 export const NAMES_MIDDLE_POINTER_OFFSET = 0xf8; // 3-byte big-endian offset of the middle shown entry (DoorKing32.exe.c:119433)
 /**
  * names.bin layout depends on the gate's "Area codes" setting (DoorKing32 snapshots, 255 vs 10):
@@ -92,7 +95,8 @@ export function namesLayout(buf: Buffer): NamesLayout {
 
 /**
  * phone.bin bytes 2-5 (area-code index + 7-digit local number).
- *   255 mode: byte 2 = index (0xFF = none), bytes 3-5 = number as 24-bit big-endian (0xFFFFFF = none).
+ *   255 mode: byte 2 = index (0xFF = none), bytes 3-5 = number as 24-bit big-endian (0xFFFFFF = none); a high nibble
+ *     0xA-0xF in byte 3 counts 1-6 leading zeros, the low nibble stays part of the number (DoorKing32 FUN_00559c06).
  *   10 mode: high nibble of byte 2 = index (0xF = none), then the 7 digits as BCD (all 0xF = none).
  *
  * @param rec - `Buffer` value.
@@ -107,11 +111,15 @@ export function readPhoneFields(rec: Buffer, areaCodeMode = 255): PhoneFields {
       phone: /^f+$/.test(hex.slice(1)) ? null : hex.slice(1),
     };
   }
-  const phoneBytes = rec.subarray(3, 6);
-  return {
-    areaCodeIndex: rec[2] === 0xff ? null : rec[2],
-    phone: allFF(phoneBytes) ? null : String(phoneBytes.readUIntBE(0, 3)).padStart(7, '0'),
-  };
+  return { areaCodeIndex: rec[2] === 0xff ? null : rec[2], phone: allFF(rec.subarray(3, 6)) ? null : localNumber255(rec) };
+}
+
+// 255-mode local number: leading zeros from byte 3's high nibble, then the value as written (no other padding).
+function localNumber255(rec: Buffer): string {
+  const hi = rec[3] >> 4;
+  const leadingZeros = hi >= 0xa ? hi - 9 : 0;
+  const b0 = leadingZeros > 0 ? rec[3] & 0x0f : rec[3];
+  return '0'.repeat(leadingZeros) + String((b0 << 16) | (rec[4] << 8) | rec[5]);
 }
 
 /**
@@ -137,11 +145,18 @@ export function writePhoneFields(
     return;
   }
   buf[offset + 2] = areaCodeIndex == null ? 0xff : areaCodeIndex;
-  if (phone == null) {
+  const typed = phone == null ? '' : String(phone).replace(/\D/g, '');
+  if (!typed) {
     buf.fill(0xff, offset + 3, offset + 6);
     return;
   }
-  buf.writeUIntBE(Number(phone), offset + 3, 3);
+  if (typed.length > 7) throw new Error(`Phone number ${typed} is longer than 7 digits`);
+  let leadingZeros = 0;
+  while (leadingZeros < typed.length - 1 && leadingZeros < 6 && typed[leadingZeros] === '0') leadingZeros++;
+  const value = Number(typed);
+  buf[offset + 3] = ((value >> 16) & 0xff) | (leadingZeros > 0 ? (leadingZeros + 9) << 4 : 0);
+  buf[offset + 4] = (value >> 8) & 0xff;
+  buf[offset + 5] = value & 0xff;
 }
 /**
  * Packed decimal digits; 0xF nibbles are padding.
@@ -189,7 +204,7 @@ export function forEachCardRecord(buf: Buffer, fn: (rec: Buffer, offset: number)
 /**
  * phone.bin: 10 bytes per directory code. Bytes 2-5 depend on the area-code mode (see readPhoneFields).
  * Byte 8 is packed: bits 0-4 = security level (0-30), bits 5-7 = elevator reference index
- * (stored 0-7, shown +1 so 0 -> "1"). Byte 9 = floor number (0xFF = unset). Both confirmed by
+ * (stored 0-7, shown +1 so 0 -> "1"); 0xFF = no MemPLUS (above any valid value), shown as 0 and 0. Byte 9 = floor number (0xFF = unset). Both confirmed by
  * isolated before/after gate pulls (hide lives in names.bin, not here).
  *
  * @param buf - Binary board file buffer.
@@ -204,10 +219,10 @@ export function parsePhoneBin(buf: Buffer, areaCodeMode = 255): PhoneEntry[] {
       recordOffset: offset,
       directoryCode: bcd(rec.subarray(0, 2)),
       areaCodeIndex,
-      phone: phone && `${phone.slice(0, 3)}-${phone.slice(3)}`,
+      phone: phone && (phone.length === 7 ? `${phone.slice(0, 3)}-${phone.slice(3)}` : phone),
       entryCode: allFF(rec.subarray(6, 8)) ? null : bcd(rec.subarray(6, 8)),
-      securityLevel: rec[8] & 0x1f,
-      elevatorRef: (rec[8] >> 5) + 1,
+      securityLevel: rec[8] === 0xff ? 0 : rec[8] & 0x1f,
+      elevatorRef: rec[8] === 0xff ? 0 : (rec[8] >> 5) + 1,
       floor: rec[9] === 0xff ? null : rec[9],
     });
   });
@@ -215,7 +230,8 @@ export function parsePhoneBin(buf: Buffer, areaCodeMode = 255): PhoneEntry[] {
 }
 
 /**
- * cards.bin: 4 bytes per card: card number (16-bit big-endian), directory code (BCD, F-padded).
+ * cards.bin: 4 bytes per card: card number (16-bit big-endian), directory code (BCD, F-padded). A Mass-Enable record
+ * has 0xAB in byte 2 and its security level in byte 3 (directoryCode null).
  *
  * @param buf - Binary board file buffer.
  * @returns `CardEntry[]` result.
@@ -226,6 +242,7 @@ export function parseCardsBin(buf: Buffer): CardEntry[] {
     cards.push({
       cardNumber: String(rec.readUInt16BE(0)).padStart(5, '0'),
       directoryCode: bcd(rec.subarray(2, 4)),
+      ...(rec[2] === MASS_ENABLE && { massEnable: true, securityLevel: rec[3] }),
     });
   });
   return cards;
@@ -323,32 +340,62 @@ const APB_RESYNC = ['Re-Sync All Manually', 'Re-Sync All By Download', 'Re-Sync 
   'Re-Sync List By Download', 'Scheduled Re-Sync All'];
 const APB_COUNTER = ['Set Facility Counter Manually', 'Set Facility Counter By Download',
   'Users In Facility', 'Dec Facility Counter Past Zero'];
-const DEFAULT_RELAY_NAMES = ['Relay 0', 'Entry', 'Exit'];
+/**
+ * Gate operator / 1601 / Tracker status events: cards.bin-type (0x02) records numbered 0xFF80-0xFFFF, with the text
+ * DoorKing32 shows (.data:00667e60; the other 93 numbers have no text). alarm: the ones it flags as alarms.
+ */
+export const BOARD_STATUS_EVENTS: Readonly<Record<number, { text: string; alarm: boolean }>> = Object.freeze(Object.fromEntries(([
+  [0xff80, 'Gate Close Edge Activated'], [0xff81, 'Gate Shut Down', true], [0xff82, 'Gate Reset Pushed'],
+  [0xffa0, 'Gate Shut Down', true], [0xffa1, 'Gate Reset Pushed'], [0xffa2, 'Gate Beam on 5 Minutes'],
+  [0xffa3, 'Gate Max Run Timer Expired'], [0xffe0, 'Gate Operated 100 Times'], [0xffe1, 'Gate Forced', true],
+  [0xffe2, 'Gate Obstruction', true], [0xffe3, 'Gate Power On'], [0xffe4, 'Gate Key 1 on 5 Minutes'],
+  [0xffe5, 'Gate Key 2 on 5 Minutes'], [0xffe6, 'Gate Reverse on 5 Minutes'], [0xffe7, 'Gate 14ft on 5 Minutes'],
+  [0xffe8, 'Gate Input on 5 Minutes Released'], [0xffe9, 'Gate Stop on 5 Minutes'], [0xffea, 'Gate Reverse Loop on 5 Minutes'],
+  [0xffeb, 'Gate Exit Loop on 5 Minutes'], [0xffec, '1601 Up on 5 Minutes'], [0xffed, '1601 Down on 5 Minutes'],
+  [0xffee, '1601 Up Loop on 5 Minutes'], [0xffef, '1601 Down Loop on 5 Minutes'], [0xfff0, '1601 Power On'],
+  [0xfff1, '1601 Input on 5 Minutes Released'], [0xfff2, 'Pedestrian Gate Stuck Open', true], [0xfff3, 'Pedestrian Gate Closed'],
+  [0xfff4, '1601 Obstruction', true], [0xfff5, 'Gate Open on 5 Minutes'], [0xfff6, 'Gate Close on 5 Minutes'],
+  [0xfff7, 'Gate 1 Power Off'], [0xfff8, '1601 Power Off'], [0xfffb, 'Gate Open Beam on 5 Minutes'],
+  [0xfffc, 'Gate Close Beam on 5 Minutes'], [0xfffd, 'Gate Open Edge Activated'],
+] as [number, string, boolean?][]).map(([code, text, alarm]) => [code, { text, alarm: Boolean(alarm) }])));
+const BOARD_STATUS_MIN = 0xff80;
+
+// The name of relay n (0-18): its label, else "Relay n".
+const relayName = (relayLabels: RelayLabels | undefined, relay: number): string => relayLabels?.[String(relay)] || `Relay ${relay}`;
+
+/**
+ * Byte 7 as relay names: 0x12 = relay 0, 0x00 = relay 1, 0x01 = relay 2, 0x02-0x11 = Tracker boards 1-16 (relays 3-18),
+ * 0xFC-0xFF = combinations of relays 0-2; '' for anything else.
+ *
+ * @param flags - Byte 7.
+ * @param [relayLabels] - The gate's relay labels.
+ * @returns `string` result.
+ */
+function relayText(flags: number, relayLabels?: RelayLabels): string {
+  if (flags === 0x12) return relayName(relayLabels, 0);
+  if (flags <= 0x11) return relayName(relayLabels, flags + 1);
+  const combos: Record<number, number[]> = { 0xfc: [0, 1], 0xfd: [0, 2], 0xfe: [1, 2], 0xff: [0, 1, 2] };
+  return (combos[flags] || []).map((relay) => relayName(relayLabels, relay)).join(', ');
+}
 
 /**
  * Decodes one parsed rcv_out.bin record into the columns of DoorKing32's transaction view.
- * Byte 2 bit 6 = admit (else deny); byte 7 = relay (0x12 = relay 0, 0 = relay 1, 1 = relay 2,
- * 0xFC-0xFF = combinations). lookup = 'directory' | 'entryCode' | 'card' when the number names a resident.
+ * Byte 2 bit 6 = admit (else deny); byte 7 = relay (see relayText). lookup = 'directory' | 'entryCode' | 'card' when
+ * the number names a resident. A card-type record numbered 0xFF80-0xFFFF is a board status event ('Board Status',
+ * no lookup; alarm set for the alarm ones).
  *
  * @param transaction - Transaction record or row.
- * @param [relayNames] - `string[]` value.
+ * @param [relayLabels] - The gate's relay labels (prefs.relayLabels).
  * @returns `RcvEvent` result.
  */
-export function decodeRcvEvent(transaction: { raw: string }, relayNames: string[] = DEFAULT_RELAY_NAMES): RcvEvent {
+export function decodeRcvEvent(transaction: { raw: string }, relayLabels?: RelayLabels): RcvEvent {
   const rec = Buffer.from(transaction.raw, 'hex');
   const type = rec[4];
   const isApb = type >= 0x22 && type <= 0x25;
-  const [r0, r1, r2] = relayNames;
   const event: RcvEvent = { eventType: '', number: '', name: '', access: '', relay: '', apb: '', lookup: null };
 
   event.access = !(rec[2] & 0x40) ? 'Deny' : isApb ? 'Open' : 'Admit';
-  if (!(type === 5 || (type > 0x0c && !isApb))) {
-    const flags = rec[7];
-    const combos: Record<number, string[]> = { 0xfc: [r0, r1], 0xfd: [r0, r2], 0xfe: [r1, r2], 0xff: [r0, r1, r2] };
-    event.relay = flags === 0x12 ? r0 : flags === 0 ? r1 : flags === 1 ? r2
-      : flags >= 2 && flags <= 0x11 ? `Relay code ${flags}`
-        : combos[flags]?.join(', ') || '';
-  }
+  if (!(type === 5 || (type > 0x0c && !isApb))) event.relay = relayText(rec[7], relayLabels);
 
   return Object.assign(event, eventDetails(rec, event.access));
 }
@@ -368,7 +415,7 @@ export function decodeRcvRelayNumbers(transaction: { raw: string }): number[] {
   const access = !(rec[2] & 0x40) ? 'Deny' : isApb ? 'Open' : 'Admit';
   if (type === 5 || (type > 0x0c && !isApb)) return [];
   if ((type === 0 || type === 1) && access === 'Deny') return [];
-  if (type === 2 && rec.readUInt16BE(5) >= 0xff80) return [];
+  if (type === 2 && rec.readUInt16BE(5) >= BOARD_STATUS_MIN) return [];
   if (!(type === 0 || type === 1 || type === 2 || type === 4 || SYSTEM_EVENTS[type] || type === 0x0b || type === 0x0c || isApb)) return [];
   const flags = rec[7];
   if (flags === 0x12) return [0];
@@ -396,7 +443,11 @@ function eventDetails(rec: Buffer, access: string): Partial<RcvEvent> {
   }
   if (type === 2) {
     const status = rec.readUInt16BE(5);
-    if (status >= 0xff80) return { number: card, access: '', name: status === 0xff80 ? 'Gate Close Edge Activated' : `Board status ${status - 0xff80}` };
+    if (status >= BOARD_STATUS_MIN) {
+      const known = BOARD_STATUS_EVENTS[status];
+      return { eventType: 'Board Status', number: card, access: '', relay: '', lookup: null,
+        name: known ? known.text : `Board status 0x${status.toString(16).toUpperCase()}`, ...(known?.alarm && { alarm: true }) };
+    }
     return { eventType: 'Cards', number: card, lookup: 'card' };
   }
   if (type === 4) return { eventType: 'Open Request' };
@@ -424,27 +475,31 @@ export const hasValidDate = (record: { month: number; day: number }): boolean =>
 
 const CLOCK_AHEAD_MS = 2 * 86400000; // how far ahead of the server's clock the gate's may be (orderRcvOut)
 
+// TMP.BIN framing: whole records plus a 6-byte trailer starting with the 99 99 magic.
+export const hasRingTrailer = (buf: Buffer): boolean =>
+  buf.length >= 6 && buf.length % 10 === 6 && buf[buf.length - 6] === 0x99 && buf[buf.length - 5] === 0x99;
+
+// Ring records oldest -> newest from the trailer's wrap flag and next write index (unchanged when the index is bad).
+function ringOrder(records: RcvRecord[], trailer: Buffer): RcvRecord[] {
+  const next = (trailer.readUIntBE(3, 3) - 0xa0000) / 10;
+  if (!Number.isInteger(next) || next < 0 || next > records.length) return records;
+  return trailer[2] === 0x99 ? [...records.slice(next), ...records.slice(0, next)] : records.slice(0, next);
+}
+
 /**
- * rcv_out.bin is a 10,000-record ring buffer followed by a 6-byte trailer:
- * byte 0 = 0x99 when the buffer has wrapped, bytes 3-5 = next write address (0xA0000 + index * 10).
- * Returns records oldest -> newest with a year inferred backwards from pulledAt (the board stores no year).
+ * rcv_out.bin from TMP.BIN is a 10,000-record ring buffer followed by a 6-byte trailer: bytes 0-1 = 99 99 (magic),
+ * byte 2 = 0x99 when the buffer has wrapped (0x55 = not yet), bytes 3-5 = next write address (0xA0000 + index * 10).
+ * An incremental pull (N x 10 bytes, no trailer) is already in board order. Returns records oldest -> newest with a
+ * year inferred backwards from pulledAt (the board stores no year); an empty buffer gives [].
  *
  * @param buf - Binary board file buffer.
  * @param [pulledAt] - Timestamp of the last pull, or `null`.
  * @returns `RcvRecord[]` result.
  */
 export function orderRcvOut(buf: Buffer, pulledAt: Date = new Date()): RcvRecord[] {
+  if (!buf.length) return [];
   const records = parseRcvOut(buf);
-  let ordered = records;
-  if (buf.length % 10 === 6) {
-    const trailer = buf.subarray(buf.length - 6);
-    const next = (trailer.readUIntBE(3, 3) - 0xa0000) / 10;
-    if (Number.isInteger(next) && next >= 0 && next <= records.length) {
-      ordered = trailer[0] === 0x99
-        ? [...records.slice(next), ...records.slice(0, next)]
-        : records.slice(0, next);
-    }
-  }
+  const ordered = hasRingTrailer(buf) ? ringOrder(records, buf.subarray(buf.length - 6)) : records.filter((record) => !/^f+$/.test(record.raw));
   /**
    * Walking back from the newest, a record dated after the newer one belongs to the year before. A gate clock may run
    * up to CLOCK_AHEAD_MS ahead of the server's (so the newest records may even be in the next year), and records with
@@ -482,15 +537,17 @@ export function parseMap(buf: Buffer): { blocks: number; changedBlocks: number[]
 }
 
 /**
- * DKS Cloud transfers files as hex text (two digits per byte). Anything else is a message, not a file (for example
- * "Session not found"), and is refused with its start.
+ * DKS Cloud transfers files as hex text (two digits per byte). Blank text or "None" is an empty file (an incremental
+ * rcv_out.bin with no new events). Anything else is a message, not a file (for example "Session not found"), and is
+ * refused with its start.
  *
  * @param text - Input text string.
  * @returns `Buffer` result.
  * @throws Error when validation or the underlying operation fails.
  */
 export function decodeFileText(text: unknown): Buffer {
-  const hex = String(text).trim();
+  const hex = String(text ?? '').trim();
+  if (!hex || /^none$/i.test(hex)) return Buffer.alloc(0);
   if (/^([0-9a-f]{2})*$/i.test(hex)) return Buffer.from(hex, 'hex');
   throw new Error(`DKS Cloud sent something other than a file: ${hex.slice(0, 80)}`);
 }
@@ -502,6 +559,56 @@ export function decodeFileText(text: unknown): Buffer {
  * @returns `string` result.
  */
 export const encodeFileText = (buf: Uint8Array): string => Buffer.from(buf).toString('hex').toUpperCase();
+
+/**
+ * FULLHTTP.BIN: the whole Series 30 board image DKS Data over IP and DKS VoIP Voice + Data transfer as one names.bin
+ * (DoorKing32.exe.c:119223, 238285): names.bin (always the 255-area-code size), an unused 0xFF gap, phone.bin, cards.bin.
+ */
+export const FULLHTTP_SIZE = 0x20000;
+export const FULLHTTP_NAMES_LEN = 64000;
+export const FULLHTTP_GAP_LEN = 0x1380;
+export const FULLHTTP_PHONE_LEN = 0x7580;
+export const FULLHTTP_CARDS_LEN = 0x7d00;
+const FULLHTTP_PHONE_START = FULLHTTP_NAMES_LEN + FULLHTTP_GAP_LEN;
+const FULLHTTP_CARDS_START = FULLHTTP_PHONE_START + FULLHTTP_PHONE_LEN;
+
+/**
+ * Splits a FULLHTTP.BIN board image into names.bin, phone.bin and cards.bin (the gap is dropped).
+ *
+ * @param buf - The 131,072-byte image.
+ * @returns The three resident files (copies).
+ * @throws Error when the image is not 131,072 bytes.
+ */
+export function unpackFullHttpBin(buf: Buffer): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer } {
+  if (buf.length !== FULLHTTP_SIZE) {
+    throw new Error(`FULLHTTP.BIN must be ${FULLHTTP_SIZE} bytes (got ${buf.length})`);
+  }
+  return {
+    'names.bin': Buffer.from(buf.subarray(0, FULLHTTP_NAMES_LEN)),
+    'phone.bin': Buffer.from(buf.subarray(FULLHTTP_PHONE_START, FULLHTTP_CARDS_START)),
+    'cards.bin': Buffer.from(buf.subarray(FULLHTTP_CARDS_START, FULLHTTP_SIZE)),
+  };
+}
+
+/**
+ * Joins names.bin, phone.bin and cards.bin into one FULLHTTP.BIN board image (the gap filled with 0xFF).
+ *
+ * @param files - The three resident files.
+ * @returns The 131,072-byte image.
+ * @throws Error when a file has the wrong size.
+ */
+export function packFullHttpBin(files: { 'names.bin': Uint8Array; 'phone.bin': Uint8Array; 'cards.bin': Uint8Array }): Buffer {
+  const names = files['names.bin'];
+  if (names?.length === NAMES_10_LENGTH) {
+    throw new Error(`names.bin is ${NAMES_10_LENGTH} bytes (10-area-code mode), which cannot be packed into a `
+      + `${FULLHTTP_NAMES_LEN}-byte FULLHTTP.BIN image; switch the gate to 255 area codes first`);
+  }
+  for (const [name, length] of [['names.bin', FULLHTTP_NAMES_LEN], ['phone.bin', FULLHTTP_PHONE_LEN], ['cards.bin', FULLHTTP_CARDS_LEN]] as const) {
+    const got = files[name]?.length;
+    if (got !== length) throw new Error(`FULLHTTP.BIN needs a ${length}-byte ${name} (got ${got ?? 'none'})`);
+  }
+  return Buffer.concat([names, Buffer.alloc(FULLHTTP_GAP_LEN, 0xff), files['phone.bin'], files['cards.bin']]);
+}
 
 /**
  * The two counts DoorKing32 embeds in the send session's UserID as "{residents,vendors}"
@@ -561,7 +668,10 @@ export function residentRows(bufs: { names?: Buffer | null; phone?: Buffer | nul
   }
   const unassignedCards: string[] = [];
   if (cards) {
-    for (const card of parseCardsBin(cards.data)) (card.directoryCode ? row(card.directoryCode).cards : unassignedCards).push(card.cardNumber);
+    for (const card of parseCardsBin(cards.data)) {
+      if (card.massEnable) continue; // enabled by security level, not unassigned
+      (card.directoryCode ? row(card.directoryCode).cards : unassignedCards).push(card.cardNumber);
+    }
   }
   const list = [...rows.values()].sort((a, b) => a.directoryCode.localeCompare(b.directoryCode));
   return { rows: list, unassignedCards };

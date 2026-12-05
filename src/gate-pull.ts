@@ -4,11 +4,81 @@
  * Gate sessions through DKS Cloud: start a session, request transactions or resident data (or send resident
  * data), wait for the gate to finish, download the files and always end the session.
  */
-import type { DksCloudClient, SessionSeries30Params } from './dks-cloud.ts';
+import { isTransientDksError, isTransientDksReply, type DksCloudClient, type SessionSeries30Params } from './dks-cloud.ts';
+import { packFullHttpBin, unpackFullHttpBin } from './board-files.ts';
+import { httpError } from './errors.ts';
+import { relayCommandLetter } from './transports/link-target.ts';
+import { CONN_TYPES, type ConnType, type GateCapabilities } from './types.ts';
 
 export type PullKind = 'transactions' | 'residents';
 type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'receiveTransactionData' | 'receiveResidentData'
-  | 'waitForSession' | 'getDataFile' | 'endSession' | 'sendResidentData' | 'getRelays' | 'setRelays'>;
+  | 'waitForSession' | 'getDataFile' | 'endSession' | 'sendResidentData' | 'getRelays' | 'setRelays'>
+  & Partial<Pick<DksCloudClient, 'cancelSession'>>;
+
+/** How each DKS Cloud connection type talks to the gate (DoorKing32's DKS communication types). */
+export const CONN_TYPE_META = {
+  dks_cellular: {
+    label: 'DKS Cellular', isClientMode: false, supportsLiveRelays: true, fullImageSync: false, incrementalTransactions: false,
+    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Cellular' as const,
+  },
+  dks_data_ip: {
+    label: 'DKS Data over IP', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
+    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Data over IP' as const,
+  },
+  dks_voip: {
+    label: 'DKS VoIP Voice + Data', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
+    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS VoIP Voice + Data' as const,
+  },
+  im_server_modem: {
+    label: 'IM Server Modem', isClientMode: false, supportsLiveRelays: false, fullImageSync: false, incrementalTransactions: true,
+    defaultDialDelay: '20', sessionTimeoutMinutes: 20, relayComType: null,
+  },
+  // Direct links (Series-30 raw stream from this server, see src/transports); the SOAP-only fields do not apply.
+  network_tcp: {
+    label: 'Network (TCP)', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
+    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+  },
+  rs232: {
+    label: 'RS-232 Direct', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
+    defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+  },
+} as const satisfies Record<ConnType, {
+  label: string; isClientMode: boolean; supportsLiveRelays: boolean; fullImageSync: boolean; incrementalTransactions: boolean;
+  defaultDialDelay: string; sessionTimeoutMinutes: number; relayComType: string | null;
+}>;
+
+export const LIVE_RELAYS_UNSUPPORTED = 'Live relay control is not supported for IM Server Modem connections.';
+
+/**
+ * A connection type from a request: blank means DKS Cellular, anything not in CONN_TYPES is refused.
+ *
+ * @param value - The given connection type.
+ * @returns The connection type.
+ * @throws HTTP 400 when the value is not a known connection type.
+ */
+export function checkConnType(value: unknown): ConnType {
+  if (value === undefined || value === null || value === '') return 'dks_cellular';
+  if (!(CONN_TYPES as readonly unknown[]).includes(value)) {
+    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, or rs232', 400);
+  }
+  return value as ConnType;
+}
+
+/**
+ * What a connection type allows.
+ *
+ * @param [connType] - The gate's connection type (DKS Cellular when not given).
+ * @returns The gate's capabilities.
+ */
+export function capabilitiesFor(connType: ConnType = 'dks_cellular'): GateCapabilities {
+  const meta = CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
+  return { liveRelays: meta.supportsLiveRelays, fullImageSync: meta.fullImageSync, incrementalTransactions: meta.incrementalTransactions };
+}
+
+/** Alias of capabilitiesFor. */
+export const capabilitiesOf = capabilitiesFor;
+
+const metaOf = (connType: ConnType = 'dks_cellular') => CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
 type WaitOptions = Parameters<DksCloudClient['waitForSession']>[1];
 type OnStatus = (status: string) => void;
 
@@ -17,7 +87,7 @@ type OnStatus = (status: string) => void;
  * send the resident counts.
  */
 export type SessionOptions = Partial<Record<keyof typeof GATE_DEFAULTS, string | undefined>> & {
-  user?: string; password?: string; masterCode?: string; phoneNumber?: string; residentCounts?: number[];
+  user?: string; password?: string; masterCode?: string; phoneNumber?: string; residentCounts?: number[]; connType?: ConnType;
 };
 
 interface RelayStatus { relay: number; code: string; state: string }
@@ -28,7 +98,7 @@ interface ControlRelaysOptions {
 }
 
 interface RelayCredentials {
-  user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string;
+  user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string; connType?: ConnType;
   attempts?: number; retryMs?: number; onStatus?: OnStatus;
 }
 
@@ -75,7 +145,8 @@ function sessionTag(what: string, residentCounts: unknown): string {
 
 /**
  * StartSessionSeries30 parameters. Relay holds are always 'NNN' (no relay held open).
- * what = 'transactions' | 'residents' (pulls) | 'send' (needs o.residentCounts).
+ * what = 'transactions' | 'residents' (pulls) | 'send' (needs o.residentCounts). Client mode connection types (DKS Data
+ * over IP, DKS VoIP Voice + Data) send the master code as "<code>,Client"; the dial delay defaults per connection type.
  *
  * @param what - Transfer kind (`residents`, `transactions`, `send`, or `snapshots`).
  * @param options - Optional settings.
@@ -87,8 +158,10 @@ export function buildSessionRequest(what: string, options: SessionOptions): Sess
   for (const k of ['user', 'password', 'masterCode', 'phoneNumber'] as const) {
     if (!options[k]) throw new Error(`Missing ${k}`);
   }
-  const given = Object.fromEntries(Object.entries(options).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]));
-  const gate: Record<string, string> = { ...GATE_DEFAULTS, ...given };
+  const meta = metaOf(options.connType);
+  const given = Object.fromEntries(Object.entries(options).filter(([k, v]) => k !== 'connType' && v != null && v !== '')
+    .map(([k, v]) => [k, String(v)]));
+  const gate: Record<string, string> = { ...GATE_DEFAULTS, dialDelay: meta.defaultDialDelay, ...given };
   if (!MEMORY_SIZES.includes(String(gate.memorySize))) {
     throw new Error(`System memory must be ${MEMORY_SIZES.join(', ')} (got "${gate.memorySize}")`);
   }
@@ -97,7 +170,7 @@ export function buildSessionRequest(what: string, options: SessionOptions): Sess
     password: options.password,
     userTime: new Date().toLocaleString('en-US'),
     dialDelay: gate.dialDelay,
-    masterCode: options.masterCode,
+    masterCode: meta.isClientMode ? `${options.masterCode},Client` : options.masterCode,
     memorySize: gate.memorySize,
     phoneNumber: options.phoneNumber,
     relay012Hold: 'NNN',
@@ -125,37 +198,70 @@ export function maskRequest<T extends { userId: string }>(request: T, user?: str
 }
 
 /**
- * Runs one pull. Returns { sessionId, status, files: { name: Buffer } }.
+ * Ends a session, first asking the cloud to cancel it when the transfer failed or timed out (so the account is not left
+ * in "Session already in progress").
+ *
+ * @param client - DKS Cloud SOAP client instance.
+ * @param sessionId - Active DKS Cloud session identifier.
+ * @param failed - Whether the transfer failed while the session was open.
+ * @param onStatus - Callback receiving progress lines.
+ */
+async function closeSession(client: Client, sessionId: string, failed: boolean, onStatus: OnStatus): Promise<void> {
+  if (failed && client.cancelSession) {
+    onStatus(`CancelSession: ${await client.cancelSession(sessionId).catch((error: Error) => error.message)}`);
+  }
+  onStatus(`EndSession: ${await client.endSession(sessionId).catch((error: Error) => error.message)}`);
+}
+
+/** How a pull runs: the transaction marker, progress callback, wait settings and connection type. */
+interface PullFromGateOptions {
+  marker?: string; transactionBytes?: string; onStatus?: OnStatus; waitOptions?: WaitOptions; connType?: ConnType;
+}
+
+/**
+ * Runs one pull. Returns { sessionId, status, files: { name: Buffer } }. Client mode connection types read residents as
+ * one FULLHTTP.BIN image (GetDataFile "names.bin"), split here into names.bin, phone.bin and cards.bin. The session wait
+ * defaults to the connection type's timeout (20 minutes for IM Server Modem, 15 otherwise).
  *
  * @param client - DKS Cloud SOAP client instance.
  * @param what - Transfer kind (`residents`, `transactions`, `send`, or `snapshots`).
  * @param request - `SessionSeries30Params` value.
  * @param [options] - Options object.
  * @param [options.marker] - Marker.
+ * @param [options.transactionBytes] - 12-byte TransactionBytes marker (hex) for incremental transaction pulls.
  * @param [options.onStatus] - Callback receiving progress lines.
  * @param [options.waitOptions] - Wait options.
+ * @param [options.connType] - The gate's connection type.
  * @returns Promise resolving to `{ sessionId: string; status: string; files: Record<string, Buffer> }`.
  * @throws Error when validation or the underlying operation fails.
  */
 export async function pullFromGate(
   client: Client, what: PullKind, request: SessionSeries30Params,
-  { marker = ZERO_MARKER, onStatus = () => {}, waitOptions }: { marker?: string; onStatus?: OnStatus; waitOptions?: WaitOptions } = {},
+  { marker = ZERO_MARKER, transactionBytes, onStatus = () => {}, waitOptions, connType }: PullFromGateOptions = {},
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
+  const meta = metaOf(connType);
   const sessionId = String(await client.startSessionSeries30(request)).trim();
   if (!sessionId || /error|fail|invalid/i.test(sessionId)) throw new Error(`StartSessionSeries30: ${sessionId}`);
   onStatus(`Session ${sessionId}`);
+  let failed = true;
   try {
     const reply = what === 'transactions'
-      ? await client.receiveTransactionData(sessionId, marker)
+      ? await client.receiveTransactionData(sessionId, transactionBytes || marker)
       : await client.receiveResidentData(sessionId);
     onStatus(`Request reply: ${reply}`);
-    const { status, success } = await client.waitForSession(sessionId, { ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId,
+      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
     if (!success) throw new Error(`Session finished without success: ${status}`);
-    const files: Record<string, Buffer> = {};
-    for (const file of PULL_FILES[what]) files[file] = await client.getDataFile(sessionId, file);
+    let files: Record<string, Buffer> = {};
+    if (what === 'residents' && meta.fullImageSync) {
+      files = unpackFullHttpBin(await client.getDataFile(sessionId, 'names.bin'));
+    } else {
+      for (const file of PULL_FILES[what]) files[file] = await client.getDataFile(sessionId, file);
+    }
+    failed = false;
     return { sessionId, status, files };
   } finally {
-    onStatus(`EndSession: ${await client.endSession(sessionId).catch((error: Error) => error.message)}`);
+    await closeSession(client, sessionId, failed, onStatus);
   }
 }
 
@@ -170,12 +276,13 @@ const sendAccepted = (reply: string): boolean => !/Error/.test(reply) || /alread
 /** What a send writes (files and their change maps) and how it waits and retries. */
 interface PushToGateOptions {
   files?: Record<string, Buffer>; maps?: Record<string, Buffer>; oldSendStamp?: string; onStatus?: OnStatus;
-  waitOptions?: WaitOptions; attempts?: number; retryMs?: number;
+  waitOptions?: WaitOptions; attempts?: number; retryMs?: number; connType?: ConnType;
 }
 
 /**
  * Sends the resident files to the gate (request from buildSessionRequest('send', ...)).
- * Up to `attempts` SendResidentData calls, then waits for the session. Returns { sessionId, status }.
+ * Up to `attempts` SendResidentData calls, then waits for the session. Returns { sessionId, status }. Client mode
+ * connection types send the whole FULLHTTP.BIN image (names_bin) with the other files and maps empty.
  *
  * @param client - DKS Cloud SOAP client instance.
  * @param request - `SessionSeries30Params` value.
@@ -187,37 +294,50 @@ interface PushToGateOptions {
  * @param [options.waitOptions] - Wait options.
  * @param [options.attempts] - Attempts.
  * @param [options.retryMs] - Retry ms.
+ * @param [options.connType] - The gate's connection type.
  * @returns Promise resolving to `{ sessionId: string; status: string }`.
  * @throws Error when validation or the underlying operation fails.
  */
 export async function pushToGate(client: Client, request: SessionSeries30Params, {
-  files, maps, oldSendStamp = '', onStatus = () => {}, waitOptions, attempts = 5, retryMs = 1000,
+  files, maps, oldSendStamp = '', onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType,
 }: PushToGateOptions = {}): Promise<{ sessionId: string; status: string }> {
   if (!files || !PULL_FILES.residents.every((resident) => Buffer.isBuffer(files[resident]))) {
     throw new Error(`A send needs ${PULL_FILES.residents.join(', ')}`);
   }
+  const meta = metaOf(connType);
+  const fullImage = meta.fullImageSync
+    ? packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer })
+    : undefined;
   const sessionId = String(await client.startSessionSeries30(request)).trim();
   if (!sessionId || /error|fail|invalid/i.test(sessionId)) throw new Error(`StartSessionSeries30: ${sessionId}`);
   onStatus(`Session ${sessionId}`);
+  let failed = true;
   try {
     let reply: string;
     for (let i = 1; ; i++) {
       try {
-        reply = String(await client.sendResidentData(sessionId, { files, maps, oldSendStamp }));
+        reply = String(await client.sendResidentData(sessionId, fullImage
+          ? { files: { 'names.bin': fullImage }, maps: {}, oldSendStamp, fullImage }
+          : { files, maps, oldSendStamp }));
         onStatus(`SendResidentData reply: ${reply}`);
         if (sendAccepted(reply)) break;
+        if (i >= attempts || !isTransientDksReply(reply)) {
+          throw new Error(`SendResidentData not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`);
+        }
       } catch (err) {
+        if (i >= attempts || !isTransientDksError(err)) throw err;
         reply = (err as Error).message;
         onStatus(`SendResidentData failed: ${reply}`);
       }
-      if (i >= attempts) throw new Error(`SendResidentData not accepted after ${attempts} tries: ${reply}`);
       await new Promise((resolve) => setTimeout(resolve, retryMs));
     }
-    const { status, success } = await client.waitForSession(sessionId, { ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId,
+      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
     if (!success) throw new Error(`Session finished without success: ${status}`);
+    failed = false;
     return { sessionId, status };
   } finally {
-    onStatus(`EndSession: ${await client.endSession(sessionId).catch((error: Error) => error.message)}`);
+    await closeSession(client, sessionId, failed, onStatus);
   }
 }
 
@@ -243,19 +363,24 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
 
 /**
  * The DKS user id for relay calls, after checking the credentials are complete and the gate is reached through DKS
- * Cloud (what: 'check' or 'control', for the message).
+ * Cloud (what: 'check' or 'control', for the message). The connection type picks the communication type ("/cellular" or
+ * "/client"); IM Server Modem has no live relays (409).
  *
  * @param options - Options object.
  * @param options.user - Local account username (or actor name for audit logs).
  * @param options.password - Plain-text password.
  * @param options.phoneNumber - Gate system phone number (digits or formatted).
  * @param options.masterCode - 4-digit gate master code.
- * @param [options.comType] - Com type.
+ * @param [options.comType] - Com type (from connType when not given).
+ * @param [options.connType] - The gate's connection type (DKS Cellular when not given).
  * @param what - 'check' or 'control', for the message.
  * @returns `string` result.
  * @throws Error when validation or the underlying operation fails.
  */
-function relayUserId({ user, password, phoneNumber, masterCode, comType = 'DKS Cellular' }: RelayCredentials, what: string): string {
+function relayUserId({ user, password, phoneNumber, masterCode, comType, connType }: RelayCredentials, what: string): string {
+  const meta = metaOf(connType);
+  if (!meta.supportsLiveRelays) throw httpError(LIVE_RELAYS_UNSUPPORTED, 409);
+  comType ??= meta.relayComType!;
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);
   }
@@ -311,11 +436,7 @@ export async function controlRelays(
   const cur = before.map((relay) => relay.code).join('');
   const wanted = before.map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code)).join('');
   const des = wanted.replaceAll('2', '0');
-  const bank = (codes: string, start: number) => codes.slice(start, start + 8);
-  const bank1Same = bank(cur, 3) === bank(wanted, 3); // relays 3-10 unchanged
-  const bank2Same = bank(cur, 11) === bank(wanted, 11); // relays 11-18 unchanged
-  const mode = bank2Same ? (bank1Same ? 'M' : 'R') : (bank1Same ? 'P' : 'T');
-  const settings = mode + des;
+  const settings = relayCommandLetter(cur, wanted) + des;
   /** DKS reaching the gate over cellular can time out; retry the same (idempotent) command a few times. */
   const { attempts = 4, retryMs = 2500, onStatus = () => {} } = cred;
   let reply: string;

@@ -22,7 +22,7 @@
 
 ## About
 
-`doorking-api` is the headless backend for **DoorKing Gate Manager**, a self-hosted replacement for the discontinued DoorKing32 desktop software. It runs TypeScript directly on Node.js 24 with Fastify 5 and PostgreSQL 18, communicating with physical DoorKing telephone-entry controllers through DKS Cloud.
+`doorking-api` is the headless backend for **DoorKing Gate Manager**, a self-hosted replacement for the discontinued DoorKing32 desktop software. It runs TypeScript directly on Node.js 24 with Fastify 5 and PostgreSQL 18, communicating with physical DoorKing telephone-entry controllers over DKS Cloud (**DKS Cellular**, **DKS Data over IP**, **DKS VoIP Voice + Data**, and **IM Server Modem**) as well as optional direct Series-30 links (**Network (TCP)** and **RS-232 Direct**).
 
 It pulls residents and transactions from the gate, maintains a local working copy for editing residents, vendors, and board settings, and uploads only changed memory blocks back to the controller. It also drives live relay actions, captures Dahua/Amcrest P2P camera clips for gate events, and serves the REST API consumed by the [Web UI](https://github.com/rouing/doorking-webui), [MCP server](https://github.com/rouing/doorking-mcp), [Android app](https://github.com/rouing/doorking-android), and [Windows desktop client](https://github.com/rouing/doorking-win).
 
@@ -41,6 +41,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 ## Features
 
 ### Gate Synchronization & Hardware Control
+- **Six connection types & dual-panel support:** Supports DKS Cloud SOAP (**DKS Cellular** `dks_cellular`, **DKS Data over IP** `dks_data_ip`, **DKS VoIP Voice + Data** `dks_voip`, and **IM Server Modem** `im_server_modem` with incremental `last_tx_marker` transaction pulls) plus opt-in direct Series-30 streams (**Network (TCP)** `network_tcp` for 1830-185 TCP/IP adapters and **RS-232 Direct** `rs232` for local serial ports) and dual-panel sites sharing one DKS System Phone (`dksPhone` with synthetic `900...` gate keys).
 - **Residents & vendors:** Manage directory codes, names, phone numbers, entry codes, card numbers, security levels, elevator floors, and local notes. Duplicate codes or numbers are flagged immediately, and sends are blocked until duplicates are resolved. Supports DoorKing Cloud CSV export.
 - **Board settings:** Configure display messages, relay behavior, hold-open schedules, holidays, security levels, facility codes, elevators, and anti-passback rules.
 - **Safe working copy:** Edits remain staged in PostgreSQL until **Send to gate**. Sending uploads only modified memory blocks, then re-pulls the gate's residents to verify the board state and surface any concurrent on-device conflicts.
@@ -73,7 +74,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 
 - **Node.js** `>= 24` (executes TypeScript natively; no build step required)
 - **PostgreSQL** `18` (14+ supported)
-- **DKS Cloud account** with each gate's 10-digit system phone number and 4-digit master code
+- **DKS Cloud account or direct gate link:** DKS Cloud credentials with each gate's 10-digit system phone number and 4-digit master code, or a direct TCP (`network_tcp`) / local RS-232 (`rs232`, via optional `npm install serialport`) connection enabled under `transports` in `config.json`
 - **ffmpeg** (optional; required only for Dahua/Amcrest camera snapshots and video clips)
 
 Both Linux and Windows are supported. For a turnkey production deployment combining the API, Web UI, MCP server, PostgreSQL 18, and Caddy reverse proxy, use **[`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)**.
@@ -155,7 +156,7 @@ node cli.ts emails           # inspect outbound email delivery history
 - **Encryption at rest:** DKS Cloud credentials, gate master codes, camera passwords, per-gate SMTP passwords, and raw board snapshots are encrypted in PostgreSQL with AES-256-GCM using `doorking.key`. Keep `doorking.key` and `config.json` mode `0600` and backed up separately from database dumps.
 - **Hashed credentials:** User passwords use `scrypt`; session tokens and API keys are stored strictly as SHA-256 digests. Authentication endpoints enforce per-IP and per-account rate limits.
 - **Step-up verification:** Sensitive actions—sending changes to a gate, managing users or API keys, and editing DKS credentials—require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session.
-- **SSRF protection:** Outbound OIDC discovery and per-gate SMTP connections resolve and pin DNS records while rejecting private, loopback, and link-local IP ranges.
+- **SSRF & direct-transport protection:** Outbound OIDC discovery, per-gate SMTP, and direct `network_tcp` gate connections resolve and pin DNS records while blocking loopback, link-local, and cloud metadata IP ranges. Direct TCP (`transports.network`) and RS-232 (`transports.serial`) links default to disabled (`false`), enforce CIDR/port/device allowlists, and keep direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`) restricted to `GET/PUT /api/gates/:phone/login`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 

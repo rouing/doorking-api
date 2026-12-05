@@ -16,22 +16,30 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function relaysRoutes(modules: Modules): Route[] {
-  const { client, prefsOf, store } = modules.context;
+  const { prefsOf, store, transportFor } = modules.context;
   const { broadcastRelayChange, withAccount } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
   return [
-    // Live relays: GET reads the current state (GetRelays) plus active auto-release timers.
-    // PUT { '0'|'1'|'2': boolean, holdMinutes?: 1-1440, releaseAt?: ISO } sets relays Active/Inactive (SetRelays).
-    // Active holds the gate open; with holdMinutes/releaseAt, the server automatically releases when time expires.
-    route('GET', `${G}/relays`, 'gate', ({ gate }) => withAccount(gate, async (): Promise<Reply> => {
-      try {
-        const [relays, timers] = await Promise.all([dk.checkRelays(client(), gate), dk.listRelayTimers(store, gate.phoneNumber)]);
-        return [200, { checkedAt: new Date(), relays: relays.map((relay) => ({ ...relay, name: '' })), timers }];
-      } catch (err) { return [502, { error: (err as Error).message }]; }
-    })),
+    // Live relays (409 for IM Server Modem, which has none): GET reads the current state (GetRelays) plus active
+    // auto-release timers. PUT { '0'|'1'|'2': boolean, holdMinutes?: 1-1440, releaseAt?: ISO } sets relays
+    // Active/Inactive (SetRelays). Active holds the gate open; with holdMinutes/releaseAt, the server automatically
+    // releases when time expires.
+    route('GET', `${G}/relays`, 'gate', ({ gate }) => {
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
+      return withAccount(gate, async (): Promise<Reply> => {
+        try {
+          const [relays, timers] = await Promise.all([transportFor(gate).checkRelays(), dk.listRelayTimers(store, gate.phoneNumber)]);
+          return [200, { checkedAt: new Date(), relays: relays.map((relay) => ({ ...relay, name: '' })), timers }];
+        } catch (err) {
+          const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
+          return [status, { error }];
+        }
+      });
+    }),
 
     // Recorded in the history; not revertible (it changed the gate, not the working copy).
     route('PUT', `${G}/relays`, 'gate-admin', async ({ session, gate, body }) => {
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
       const desired: Record<string, boolean> = {};
       const prefs = await prefsOf(gate.phoneNumber);
       const cmd = dk.commandRelaysOf(prefs);
@@ -72,8 +80,12 @@ export function relaysRoutes(modules: Modules): Route[] {
         }
         let out;
         try {
-          out = await dk.controlRelays(client(), gate, desired);
-        } catch (err) { await record('failed', (err as Error).message); return [502, { error: (err as Error).message }]; }
+          out = await transportFor(gate).controlRelays(desired);
+        } catch (err) {
+          const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
+          await record('failed', dk.scrubLinkTargets(error));
+          return [status, { error }];
+        }
         for (const [key, on] of Object.entries(desired)) {
           const relayNum = Number(key);
           if (!on || !releaseAt) await dk.clearRelayTimer(store, gate.phoneNumber, relayNum);

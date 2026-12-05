@@ -63,7 +63,7 @@ Open the app in your browser at the address you were given (for example `https:/
 After signing in, staff users see **your gates** (accounts with only **Resident** access go straight to the [Resident Portal](#13-resident-portal)).
 - **Open** a gate to work on it. To switch gates, click the gate's name at the top of the left-hand sidebar (on a phone: **More**, then the gate name) and pick another gate, or click **All gates…** to return to the gate list. If you also have a resident unit on the gate, you can switch to **Resident View** from the menu.
 - **Leave** removes your own access to a gate while keeping the gate's data intact for its other users. (A gate's last admin cannot leave.)
-- **Add a gate:** enter its 10-digit system phone number, 4-digit master code, the **DKS user and password** that manage it, and its **gate configuration** (site name, memory size, area codes, model, anti-passback, interface 1816). The server verifies the DKS login and pulls the residents list before saving the gate with **you as its Admin**.
+- **Add a gate:** choose its **connection type**—**DKS Cellular** (`dks_cellular`, default), **DKS Data over IP** (`dks_data_ip`), **DKS VoIP Voice + Data** (`dks_voip`), **IM Server Modem** (`im_server_modem`), or (when enabled by the server operator in `config.json`) **Network (TCP)** (`network_tcp`) or **RS-232 Direct** (`rs232`)—and enter its 4-digit **master code**, connection credentials or target (10-digit system phone and **DKS user/password** for DKS Cloud gates; host and TCP port for **Network (TCP)**; or serial device and baud rate for **RS-232 Direct**), and **gate configuration** (site name, memory size, area codes, model, anti-passback, interface 1816). For direct links without a phone number—or a second panel sharing the same DKS System Phone (`dksPhone`) with a different master code—the server automatically assigns a synthetic 10-digit `900...` gate key. The server verifies the connection by pulling the residents list before saving the gate with **you as its Admin**.
 
 ### Gate users and roles
 
@@ -170,7 +170,7 @@ If you **Pull residents** while you have unsent working-copy changes, the server
 | **Floor / Elevator reference** | Shown when Floors or Elevators are enabled for the gate under System Settings. |
 | **Hide from entry-panel directory** | Switch to hide a resident's name on the gate's call-box screen even when they have a phone number (visitors must dial their directory code directly). Entries without a name and phone—and all vendors—are always hidden. |
 | **Resident Portal & Email** | Enter the resident's email address (stored locally on the server) and toggle **Enable Resident Portal / gate access for this resident** to send them a portal invitation. While an invite is pending, click **Resend invite** to send a fresh link. Disabling portal access or changing the email immediately revokes the previous resident's sessions, password, and passkeys. |
-| **Cards** | Up to 25 card or transmitter numbers (`00001`–`65407`) per person. |
+| **Cards** | Up to 25 card or transmitter numbers (`00001`–`65405`) per person. |
 | **Notes** | Up to 500 characters of local notes (visible to staff managing this gate; never sent to the DoorKing controller). |
 
 - **Welcome & PDF… (`ResidentInstructions.pdf`):** click **Welcome & PDF…** in the resident editor to open the **Resident welcome & instructions** dialog. You can customize or copy a ready-to-send welcome message to your clipboard, or click **Download PDF** to generate a personalized, pre-filled DoorKing **`ResidentInstructions.pdf`** handout (form 1834-066) containing the building manager/HOA phone number, Touch-Tone grant access digit, the resident's directory code, and their 4-digit entry code.
@@ -256,8 +256,16 @@ Prevents a single card from being passed back to let multiple cars in (**Passive
 
 Non-admin users (**Editor** and **Read only**) see the gate's configuration and Device Association here (read-only for `readonly` users). All other sections on **System Settings** are for gate **Admins**.
 
-### Gate login
-Stores the **DKS user**, **DKS password**, and 4-digit **master code** used by all pulls, sends, live relay commands, and schedules for this gate. Leave the password or master code blank to keep the existing saved value. A new DKS login is verified with DKS Cloud before saving; a new master code is verified by running a residents pull first.
+### Gate login & connection types
+Stores the 4-digit **master code**, **connection type**, and either the **DKS user / password** (plus optional **DKS System Phone** override for dual-panel sites) or the direct-link target (**Host / Port** for Network TCP, **Serial device / Baud rate** for RS-232 Direct) used by all pulls, sends, live relay commands, and schedules for this gate. Leave the password or master code blank to keep the existing saved value. Direct-link target fields and `dksPhone` are visible only to gate admins in **Gate login**. A new DKS login is verified with DKS Cloud before saving; a new master code, connection type, or target is verified by running a residents pull first.
+
+Six connection types are supported (4 via DKS Cloud SOAP and 2 direct server-to-controller Series-30 streams when enabled in `config.json`):
+- **DKS Cellular** (`dks_cellular`, default): syncs individual board files (`names.bin`, `phone.bin`, `cards.bin`) with change maps on send, pulls the full transaction ring buffer, and supports live relay control (`/cellular`).
+- **DKS Data over IP** (`dks_data_ip`) and **DKS VoIP Voice + Data** (`dks_voip`): client-mode DKS Cloud connections that pack and unpack a single `131,072`-byte `FULLHTTP.BIN` full board image on resident pulls and sends, pull the full transaction ring buffer, and support live relay control (`/client`).
+- **IM Server Modem** (`im_server_modem`): dial-up modem connection via DKS IM Server (20-second default dial delay, 20-minute session timeout) that performs incremental transaction pulls using a saved 12-byte transaction cursor (`last_tx_marker`). Live relay control (`GetRelays` / `SetRelays`) and Resident Portal "Buzz Me In" remote gate opening are not available on IM Server Modem gates.
+- **Network (TCP)** (`network_tcp`, when `transports.network.enabled` is on): connects directly from the server over TCP/IP (for example to a DoorKing 1830-185 network adapter on port `1040`, e.g. `192.168.1.50:1040` when allowed by the server's `transports.network` settings), syncs the `131,072`-byte `FULLHTTP.BIN` full board image, pulls the transaction buffer, and supports live relay control without DKS Cloud credentials.
+- **RS-232 Direct** (`rs232`, when `transports.serial.enabled` is on and the optional `serialport` package is installed on the server): connects directly over a local serial port (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyS0`, or `COM3` at `9600` or `19200` baud, 8N1 with RTS/CTS), syncs the `131,072`-byte `FULLHTTP.BIN` full board image, pulls the transaction buffer, and supports live relay control without DKS Cloud credentials.
+- **Dual-panel sites sharing one DKS System Phone (`dksPhone`):** when two DoorKing controllers share one phone line / DKS System ID with different master codes, add the second panel with the shared 10-digit System Phone in `dksPhone`; the server allocates a unique synthetic `900...` gate key for URLs and storage while sending `dksPhone` to DKS Cloud.
 
 ### Gate users & Admin Edit User actions
 Lists everyone with access to this gate (both staff and Resident Portal accounts), their role, linked SSO status, enrolled MFA count (passkeys and biometric keys), and last sign-in time.
@@ -429,7 +437,7 @@ Alongside the web app and installable PWA, DoorKing Gate Manager supports native
 | **API key** | A gate-scoped bearer token (`Authorization: Bearer …`) that lets another system call this gate's API with its own role and scopes. |
 | **Directory code** | The 1–4 digit number a visitor enters on the gate's call box to ring a resident. |
 | **Entry code** | A private 4-digit keypad code a resident or vendor types to open the gate. |
-| **Card / remote** | A card or wireless transmitter (`00001`–`65407`) that opens the gate. |
+| **Card / remote** | A card or wireless transmitter (`00001`–`65405`) that opens the gate. |
 | **Relay** | A switch in the gate controller that opens a gate, door, or barrier. |
 | **Strike time** | How many seconds a relay stays open during a normal momentary admit. |
 | **Tone to open** | The phone keypad digit a resident presses during an intercom call to let a visitor in. |

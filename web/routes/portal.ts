@@ -26,7 +26,7 @@ export function portalRoutes(modules: Modules): Route[] {
   const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
-  const { accountBusy, accountOf, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
+  const { accountBusy, lockKeyOf, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
 
   // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
@@ -74,7 +74,7 @@ export function portalRoutes(modules: Modules): Route[] {
     const status = jobStatusFor(gate);
     const last = lastBuzzAt.get(`${gate.phoneNumber}:${username}`) || 0;
     const cooldownSeconds = Math.max(0, Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000));
-    return { ...status, cooldownSeconds };
+    return { ...status, cooldownSeconds, liveRelaysSupported: dk.capabilitiesFor(gate.connType).liveRelays };
   }
 
   /** Loads the gate's normalized portal prefs and resolves the resident's owned unit from SQL working state (no binary rebuild). */
@@ -230,6 +230,7 @@ export function portalRoutes(modules: Modules): Route[] {
       const bannerUrl = logoMeta?.bannerUrl ?? null;
       const bannerDarkUrl = logoMeta?.bannerDarkUrl ?? null;
       const logoMode = logoMeta?.logoMode ?? 'with_name';
+      const capabilities = dk.capabilitiesFor(gate.connType);
       const reply: PortalMeReply = {
         gate: {
           phoneNumber: gate.phoneNumber,
@@ -241,6 +242,8 @@ export function portalRoutes(modules: Modules): Route[] {
           bannerUrl,
           bannerDarkUrl,
           logoMode,
+          connType: gate.connType,
+          capabilities,
         },
         logoUrl,
         logoDarkUrl,
@@ -259,7 +262,7 @@ export function portalRoutes(modules: Modules): Route[] {
         },
         portal: {
           ...portal,
-          buzzEnabled: portal.buzzEnabled || isAdmin,
+          buzzEnabled: capabilities.liveRelays && (portal.buzzEnabled || isAdmin),
           buzzRelays: allowedRelays,
           buzzRelayLabels: visibleBuzzRelayLabels,
           allBuzzRelayLabels,
@@ -298,7 +301,7 @@ export function portalRoutes(modules: Modules): Route[] {
         reply,
         gate,
         session,
-        account: accountOf(gate.user),
+        account: lockKeyOf(gate),
         onStart: (writeEvent) => pushStatus(writeEvent, true),
         onEvent: (ev, writeEvent) => {
           if (ev.type === 'job' || ev.type === 'status' || ev.type === 'relay') pushStatus(writeEvent);
@@ -317,6 +320,7 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
+      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.LIVE_RELAYS_UNSUPPORTED }];
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
@@ -360,8 +364,9 @@ export function portalRoutes(modules: Modules): Route[] {
         return [200, { ok: true, alreadyOpen: res.alreadyOpen, cooldownSeconds, event: ev }];
       } catch (err) {
         restoreBuzzCooldown(key, prevBuzz);
-        const msg = (err as Error).message;
-        if ((err as { status?: number }).status === 409) {
+        const failure = dk.gateCallFailure(err);
+        const msg = dk.isDirectConnType(gate.connType) ? dk.residentGateFailure(failure.status, failure.error) : failure.error;
+        if (failure.status === 409) {
           return [409, { error: msg, status: jobStatusFor(gate) }];
         }
         const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: failed buzz audit write`);
@@ -370,7 +375,7 @@ export function portalRoutes(modules: Modules): Route[] {
           user: session.user, action: 'relay', result: 'failed', error: msg,
           summary: `Portal Open (${relayName}) by unit ${unit.directoryCode}`,
         }).catch(onAuditErr);
-        return [502, { error: msg }];
+        return [failure.status, { error: msg }];
       }
     })),
 

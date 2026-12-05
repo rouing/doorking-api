@@ -21,7 +21,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email))
 CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
-  verified BOOLEAN NOT NULL DEFAULT true);
+  verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
+  dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER);
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS conn_type TEXT NOT NULL DEFAULT 'dks_cellular';
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS dks_phone TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_host TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_port INTEGER;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_device TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_baud INTEGER;
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);
@@ -54,7 +61,8 @@ CREATE TABLE IF NOT EXISTS tx_history (
 CREATE INDEX IF NOT EXISTS tx_history_phone_year ON tx_history (phone, year, raw text_pattern_ops);
 CREATE TABLE IF NOT EXISTS tx_pulls (
   phone TEXT PRIMARY KEY CONSTRAINT tx_pulls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  pulled_at TIMESTAMPTZ NOT NULL);
+  pulled_at TIMESTAMPTZ NOT NULL, last_tx_marker TEXT);
+ALTER TABLE tx_pulls ADD COLUMN IF NOT EXISTS last_tx_marker TEXT;
 CREATE TABLE IF NOT EXISTS gate_files (
   phone TEXT NOT NULL CONSTRAINT gate_files_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   copy TEXT NOT NULL CHECK (copy IN ('pulled', 'base', 'working')),

@@ -11,22 +11,54 @@ import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.
 import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
 import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
-import type { GateRole, GateUser, SsoAccessMode } from './types.ts';
+import { randomInt } from 'node:crypto';
+import { CONN_TYPES, type ConnType, type GateRole, type GateUser, type SsoAccessMode } from './types.ts';
 import { httpError } from './errors.ts';
+import { checkConnType } from './gate-pull.ts';
+import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice } from './transports/link-target.ts';
 
 export type { GateRole, GateUser };
 const GATE_ROLES: GateRole[] = ['admin', 'editor', 'readonly'];
 
+/**
+ * A managed gate. phoneNumber is the gate's numeric key everywhere on this server (URLs, files, locks); dksPhone, when
+ * set, is the System Phone sent to DKS Cloud instead (two panels sharing one System ID). The direct-link target
+ * (netHost/netPort for network_tcp, serialDevice/serialBaud for rs232) is admin-only.
+ */
 export interface GateRecord {
   phoneNumber: string; masterCode: string; dksUser: string; dksPassword: string; addedBy: string; addedAt: string;
+  connType: ConnType;
+  dksPhone?: string; netHost?: string; netPort?: number; serialDevice?: string; serialBaud?: number;
 }
+
+/** What adding a gate takes. */
+export interface GateInput {
+  phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown; connType?: unknown;
+  dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown;
+}
+
+/** The checked link fields stored with a gate (DKS login empty for direct links, target fields null for DKS Cloud). */
+interface GateLink {
+  user: string; pw: string; dksPhone: string | null; netHost: string | null; netPort: number | null;
+  serialDevice: string | null; serialBaud: number | null;
+}
+
+/** Synthetic gate keys (gates without a System Phone of their own) start with this prefix. */
+export const SYNTHETIC_GATE_PREFIX = '900';
 
 interface GateUserRow {
   username: string; email: string | null; pending_email: string | null; phone: string | null; invited: boolean; role: GateRole;
   granted_by: string; granted_at: string; last_sign_in: string | null;
   sso_provider_id: string | null; sso_mode: SsoAccessMode;
 }
-interface GateRow { phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string }
+interface GateRow {
+  phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string; conn_type?: string | null;
+  dks_phone?: string | null; net_host?: string | null; net_port?: number | null; serial_device?: string | null; serial_baud?: number | null;
+}
+
+/** A stored conn_type, with anything unknown read as DKS Cellular. */
+const rowConnType = (value: unknown): ConnType =>
+  (CONN_TYPES as readonly unknown[]).includes(value) ? value as ConnType : 'dks_cellular';
 
 export const ALREADY_ADDED = 'This gate is already managed here. Ask one of its gate admins to add you to it.';
 const LAST_ADMIN = 'A gate must keep at least one admin. Make someone else an admin first.';
@@ -73,10 +105,65 @@ const checkDksLogin = (user: unknown, password: unknown) => {
   return { u: name, pw: secret };
 };
 
+const blank = (value: unknown): boolean => value === undefined || value === null || value === '';
+
+/**
+ * Checks the link fields for a connection type: DKS Cloud needs the DKS login (and takes an optional System Phone);
+ * network_tcp needs a host (port 1040 by default); rs232 a device (19200 baud by default). Only the format is checked
+ * here; whether the server allows the target is checked against its config by the routes (src/transports).
+ *
+ * @param input - The given fields.
+ * @param connType - The checked connection type.
+ * @returns The fields to store.
+ * @throws HTTP 400 on a missing or malformed field.
+ */
+export function checkGateLink(input: Omit<GateInput, 'phoneNumber' | 'masterCode'>, connType: ConnType): GateLink {
+  const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null };
+  if (connType === 'network_tcp') return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort) };
+  if (connType === 'rs232') return { ...none, serialDevice: checkSerialDevice(input.serialDevice), serialBaud: checkSerialBaud(input.serialBaud) };
+  const login = checkDksLogin(input.dksUser, input.dksPassword);
+  return { ...none, user: login.u, pw: login.pw, dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone) };
+}
+
 const fromRow = (store: Store, row: GateRow): GateRecord => ({
   phoneNumber: row.phone, masterCode: decrypt(store, row.master_code), dksUser: row.dks_user,
   dksPassword: row.dks_password ? decrypt(store, row.dks_password) : '', addedBy: row.added_by, addedAt: row.added_at,
+  connType: rowConnType(row.conn_type),
+  ...(row.dks_phone && { dksPhone: row.dks_phone }),
+  ...(row.net_host && { netHost: row.net_host }),
+  ...(row.net_port && { netPort: Number(row.net_port) }),
+  ...(row.serial_device && { serialDevice: row.serial_device }),
+  ...(row.serial_baud && { serialBaud: Number(row.serial_baud) }),
 });
+
+const encryptOrBlank = (store: Store, value: string): string => (value ? encrypt(store, value) : '');
+
+/**
+ * A new synthetic gate key: 10 digits starting with 900 that no gate uses (as its key or DKS System Phone). For gates
+ * without a System Phone of their own (direct links) and the second panel sharing a System ID.
+ *
+ * @param store - Database store handle.
+ * @returns The key.
+ */
+export async function allocateSyntheticGateKey(store: Store): Promise<string> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const key = `${SYNTHETIC_GATE_PREFIX}${String(randomInt(0, 10_000_000)).padStart(7, '0')}`;
+    if (!await gatePhoneInUse(store, key)) return key;
+  }
+  throw httpError('Could not allocate a gate key; try again', 503);
+}
+
+/**
+ * True when some managed gate (staged or verified) already uses phone as its key or DKS System Phone.
+ *
+ * @param store - Database store handle.
+ * @param phone - Digits.
+ * @returns Whether it is taken.
+ */
+export async function gatePhoneInUse(store: Store, phone: string): Promise<boolean> {
+  const key = phoneDigits(phone);
+  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 OR dks_phone = $1', [key]));
+}
 
 /**
  * Get gate.
@@ -102,6 +189,17 @@ export async function gateExists(store: Store, phone: string): Promise<boolean> 
 }
 
 /**
+ * Whether any gate row, confirmed or still being added (verified = false), uses this key.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate key.
+ * @returns `true` when the key is taken.
+ */
+export async function gateKeyTaken(store: Store, phone: string): Promise<boolean> {
+  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phoneDigits(phone)]));
+}
+
+/**
  * Stages a gate in `managed_gates` with `verified = false` (no `gate_access` row yet) so initial pull writes
  * satisfy `managed_gates(phone)` foreign keys while the gate stays invisible to readers until `confirmGate`.
  *
@@ -110,15 +208,17 @@ export async function gateExists(store: Store, phone: string): Promise<boolean> 
  * @param admin - Username of the user adding the gate.
  * @throws HTTP 400 on invalid input, or 409 if the gate is already managed or currently being added.
  */
-export async function beginAddGate(store: Store, gate: { phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown },
-  admin: string): Promise<void> {
+export async function beginAddGate(store: Store, gate: GateInput, admin: string): Promise<void> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
-  const { u: user, pw: password } = checkDksLogin(gate.dksUser, gate.dksPassword);
+  const connType = checkConnType(gate.connType);
+  const link = checkGateLink(gate, connType);
   const now = new Date().toISOString();
-  const added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
-    VALUES ($1, $2, $3, $4, $5, $6, false) ON CONFLICT (phone) DO NOTHING`,
-  [phone, encrypt(store, code), user, encrypt(store, password), userKey(admin), now]);
+  const added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
+    dks_phone, net_host, net_port, serial_device, serial_baud)
+    VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12) ON CONFLICT (phone) DO NOTHING`,
+  [phone, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), userKey(admin), now, connType,
+    link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
   if (!added) {
     const existing = await one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
     throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
@@ -179,15 +279,18 @@ export async function cleanupPendingGates(store: Store): Promise<string[]> {
  * @param admin - PostgreSQL admin connection config.
  * @returns Promise resolving to `GateRecord`.
  */
-export async function registerGate(store: Store, gate: { phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown },
-  admin: string): Promise<GateRecord> {
+export async function registerGate(store: Store, gate: GateInput, admin: string): Promise<GateRecord> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
-  const { u: user, pw: password } = checkDksLogin(gate.dksUser, gate.dksPassword);
+  const connType = checkConnType(gate.connType);
+  const link = checkGateLink(gate, connType);
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
-    const added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
-      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (phone) DO NOTHING`, [phone, encrypt(tx, code), user, encrypt(tx, password), userKey(admin), now]);
+    const added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
+      dks_phone, net_host, net_port, serial_device, serial_baud)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (phone) DO NOTHING`,
+    [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
+      link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
     if (!added) throw httpError(ALREADY_ADDED, 409);
     await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
       [phone, userKey(admin), now]);
@@ -195,28 +298,50 @@ export async function registerGate(store: Store, gate: { phoneNumber: unknown; m
   return (await getGate(store, phone))!;
 }
 
+/** A gate login change: only the values given change (a blank password keeps the saved one). */
+export type GateLoginChange = Partial<Omit<GateInput, 'phoneNumber'>>;
+
 /**
- * Changes the gate's master code and/or DKS login (only the values given; a blank password keeps the saved one).
+ * The gate's link after a login change: the given values over the saved ones, checked for the resulting type.
+ *
+ * @param gate - The saved gate.
+ * @param change - The given values.
+ * @returns The checked master code, connection type and link fields.
+ * @throws HTTP 400 on a missing or malformed field.
+ */
+export function mergeGateLogin(gate: GateRecord, change: GateLoginChange): { code: string; type: ConnType; link: GateLink } {
+  const pick = (value: unknown, saved: unknown): unknown => (value === undefined ? saved : value);
+  const code = !blank(change.masterCode) ? checkMasterCode(change.masterCode) : gate.masterCode;
+  const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
+  const link = checkGateLink({
+    dksUser: change.dksUser !== undefined ? String(change.dksUser).trim() : gate.dksUser,
+    dksPassword: change.dksPassword ? String(change.dksPassword) : gate.dksPassword,
+    dksPhone: pick(change.dksPhone, gate.dksPhone), netHost: pick(change.netHost, gate.netHost),
+    netPort: pick(change.netPort, gate.netPort), serialDevice: pick(change.serialDevice, gate.serialDevice),
+    serialBaud: pick(change.serialBaud, gate.serialBaud),
+  }, type);
+  if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
+  return { code, type, link };
+}
+
+/**
+ * Changes the gate's master code, connection type, DKS login, System Phone and/or direct-link target (only the
+ * values given; a blank password keeps the saved one). A direct link stores no DKS login.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @param options - Options object.
- * @param options.masterCode - 4-digit gate master code.
- * @param options.dksUser - DKS Cloud account username.
- * @param options.dksPassword - DKS Cloud account password.
+ * @param change - The values to change.
  * @returns Promise resolving to `GateRecord`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
-export async function updateGateLogin(store: Store, phone: string, { masterCode, dksUser, dksPassword }:
-  { masterCode?: unknown; dksUser?: unknown; dksPassword?: unknown }): Promise<GateRecord> {
+export async function updateGateLogin(store: Store, phone: string, change: GateLoginChange): Promise<GateRecord> {
   const gate = await getGate(store, phone);
   if (!gate) throw httpError('Gate not found', 404);
-  const code = masterCode !== undefined && masterCode !== '' ? checkMasterCode(masterCode) : gate.masterCode;
-  const user = dksUser !== undefined ? String(dksUser).trim() : gate.dksUser;
-  const password = dksPassword ? String(dksPassword) : gate.dksPassword;
-  checkDksLogin(user, password);
-  await run(store, 'UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4 WHERE phone = $1',
-    [gate.phoneNumber, encrypt(store, code), user, encrypt(store, password)]);
+  const { code, type, link } = mergeGateLogin(gate, change);
+  await run(store, `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
+    dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10 WHERE phone = $1`,
+  [gate.phoneNumber, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), type,
+    link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
   return (await getGate(store, gate.phoneNumber))!;
 }
 
@@ -235,16 +360,18 @@ export async function accessOf(store: Store, phone: string, username: string): P
 }
 
 /**
- * The gates the user may open, oldest first: [{ phoneNumber, role, addedAt }].
+ * The gates the user may open, oldest first: [{ phoneNumber, role, addedAt, connType }].
  *
  * @param store - Database store handle.
  * @param username - Local account username.
- * @returns Promise resolving to `{ phoneNumber: string; role: GateRole; addedAt: string }[]`.
+ * @returns Promise resolving to `{ phoneNumber: string; role: GateRole; addedAt: string; connType: ConnType }[]`.
  */
-export async function userGates(store: Store, username: string): Promise<{ phoneNumber: string; role: GateRole; addedAt: string }[]> {
-  return (await all<{ phone: string; role: GateRole; added_at: string }>(store, `SELECT a.phone, a.role, g.added_at FROM gate_access a
+export async function userGates(store: Store, username: string):
+  Promise<{ phoneNumber: string; role: GateRole; addedAt: string; connType: ConnType }[]> {
+  return (await all<{ phone: string; conn_type: string | null; role: GateRole; added_at: string }>(store,
+    `SELECT g.phone, g.conn_type, a.role, g.added_at FROM gate_access a
     JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 AND g.verified = true ORDER BY g.added_at, a.phone`, [userKey(username)]))
-    .map((row) => ({ phoneNumber: row.phone, role: row.role, addedAt: row.added_at }));
+    .map((row) => ({ phoneNumber: row.phone, role: row.role, addedAt: row.added_at, connType: rowConnType(row.conn_type) }));
 }
 
 function formatResidentPhone(areaCode: string, phoneNumber: string): string {

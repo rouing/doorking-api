@@ -76,6 +76,11 @@ export interface CustomDomainsConfig {
   aTargets: string[];
   requireTxt: boolean;
 }
+/** Direct (non-DKS-Cloud) gate links: Series-30 raw stream over TCP (e.g. a 1830-185) or a local RS-232 port. Off by default. */
+export interface TransportsConfig {
+  network: { enabled: boolean; allowPrivateIps: boolean; allowedCidrs: string[]; allowedPorts: number[] };
+  serial: { enabled: boolean; allowedDevices: string[] };
+}
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
   server: { host: string; port: number; publicHost: string; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
@@ -99,6 +104,7 @@ export interface ServerConfig {
   apps: { androidPlayUrl: string; windowsStoreUrl: string; windowsDownloadUrl: string };
   /** Server-wide consumer OAuth/OIDC social login configuration for Resident Portal users. */
   socialLogin: SocialLoginConfig;
+  transports: TransportsConfig;
   gateDefaults: typeof GATE_DEFAULTS;
 }
 
@@ -233,6 +239,22 @@ const ConfigSchema = z.strictObject({
     windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
   }, objError).prefault({}),
   socialLogin: SocialLoginSchema,
+  transports: z.strictObject({
+    network: z.strictObject({
+      enabled: z.boolean({ error: 'must be true or false' }).default(false),
+      allowPrivateIps: z.boolean({ error: 'must be true or false' }).default(false),
+      allowedCidrs: z.array(z.string({ error: 'must be text (in quotes)' }).trim().refine((cidr) => ipaddr.isValidCIDR(cidr), {
+        error: 'must be a CIDR range such as "192.168.1.0/24"',
+      }), { error: 'must be a list of CIDR ranges' }).default([]),
+      allowedPorts: z.array(z.int({ error: 'must be a whole number from 1 to 65535' }).min(1).max(65535), {
+        error: 'must be a list of TCP ports',
+      }).default([1040]),
+    }, objError).prefault({}),
+    serial: z.strictObject({
+      enabled: z.boolean({ error: 'must be true or false' }).default(false),
+      allowedDevices: z.array(z.string({ error: 'must be text (in quotes)' }).trim().min(1), { error: 'must be a list of device paths' }).default([]),
+    }, objError).prefault({}),
+  }, objError).prefault({}),
   gateDefaults: z.strictObject({
     siteName: textField(GATE_DEFAULTS.siteName),
     memorySize: textField(GATE_DEFAULTS.memorySize),

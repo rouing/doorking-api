@@ -25,7 +25,7 @@ import {
 } from './board-files.ts';
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { noteKey } from './notes.ts';
-import { GATE_SETTING_FIELDS, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
+import { GATE_SETTING_FIELDS, RELAY1_RANGE_TO, RELAY1_RANGE_TO_MIRROR, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
 import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
   type BoardBuffers, type EditOptions,
@@ -291,11 +291,21 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
     if (v === undefined || v === field.type.decode(names.subarray(field.offset, field.offset + field.type.size))) continue;
     try { field.type.encode!(v).copy(names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`, 400); }
   }
+  clearRangeMirror(names, base.names, working);
   writeExtra(names, working.extra);
   orderDirectory(names, working.residents);
   Buffer.from(working.middlePointer, 'hex').copy(names, NAMES_MIDDLE_POINTER_OFFSET);
   if (masterCode) writeMasterCode(names, masterCode);
   return { names, phone: orderPhone({ names, phone: bufs.phone, cards: bufs.cards }, working.residents), cards: buildCards(base.cards.length, working.cards) };
+}
+
+// When Relay 1's range "to" differs from the base, blanks its 0x013-0x014 mirror; writeExtra then writes back a non-blank
+// mirror (applyGateSettings writes it, decodeWorking keeps it in extra), so a cleared range leaves FF FF.
+function clearRangeMirror(names: Buffer, baseNames: Buffer, working: WorkingState): void {
+  const value = working.settings[RELAY1_RANGE_TO];
+  const field = GATE_SETTING_FIELDS.find((candidate) => candidate.key === RELAY1_RANGE_TO)!;
+  if (value === undefined || value === field.type.decode(baseNames.subarray(field.offset, field.offset + field.type.size))) return;
+  names.fill(0xff, RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR + 2);
 }
 
 /**

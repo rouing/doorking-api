@@ -44,3 +44,6 @@ export * from './src/cameras.ts';
 export * from './src/snapshot-files.ts';
 export * from './src/logging.ts';
 export * from './src/errors.ts';
+export { CONN_TYPES, SOAP_CONN_TYPES, DIRECT_CONN_TYPES, isDirectConnType, isSoapConnType } from './src/types.ts';
+export type { ConnType, SoapConnType, DirectConnType, GateCapabilities, GateLoginInfo, TransportsInfo } from './src/types.ts';
+export * from './src/transports/index.ts';

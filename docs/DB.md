@@ -155,7 +155,7 @@ Primary key (`provider`, `subject`). Every sign-in through `user_social_identiti
 | `logo_mode` | TEXT, default `'with_name'` | `'with_name'` (logo beside `siteName`) or `'replace_name'` (logo replaces header text); `CHECK (logo_mode IN ('with_name', 'replace_name'))` |
 | `updated_at` | TIMESTAMPTZ | when any branding slot or setting was last updated |
 
-`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos`, `gate_domains` (`status = 'verified'`), and `prefs.gateConfig.siteName` to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoDarkUrl, bannerUrl, bannerDarkUrl, logoMode, logoSlug, customDomain }` (each image URL is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's light-mode banner (`banner_bytes`) or icon (`bytes`) inline (`cid:gate-logo`).
+`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos`, `gate_domains` (`status = 'verified'`), and `prefs.gateConfig.siteName` to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoDarkUrl, bannerUrl, bannerDarkUrl, logoMode, logoSlug, customDomain, connType, capabilities }` (each image URL is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's light-mode banner (`banner_bytes`) or icon (`bytes`) inline (`cid:gate-logo`).
 
 ### `gate_domains`: per-gate custom domain bindings (`src/domains.ts`)
 
@@ -270,12 +270,18 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 
 | Column | Type | Meaning |
 |---|---|---|
-| `phone` | TEXT, primary key | gate system phone number |
+| `phone` | TEXT, primary key | gate system phone number (or a synthetic 10-digit `900...` key allocated by `allocateSyntheticGateKey` for direct TCP / RS-232 gates without a system phone, or for the second panel in a dual-panel installation sharing one `dks_phone` System ID) |
 | `master_code` | TEXT | 4-digit master code, **encrypted** |
-| `dks_user` | TEXT | the gate's DKS Cloud user ('' = not set yet) |
-| `dks_password` | TEXT | its password, **encrypted** ('' = not set yet) |
+| `dks_user` | TEXT | the gate's DKS Cloud user (`''` = not set yet, or unused for direct `network_tcp` / `rs232` connections) |
+| `dks_password` | TEXT | its password, **encrypted** (`''` = not set yet, or unused for direct `network_tcp` / `rs232` connections) |
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
+| `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`) or direct Series-30 stream (`'network_tcp'`, `'rs232'`) |
+| `dks_phone` | TEXT, null | optional 10-digit System Phone sent to DKS Cloud when two panels share one System ID (`phone` holds the gate's synthetic `900...` key; admin-only in `GET /api/gates/:phone/login`) |
+| `net_host` | TEXT, null | direct TCP gate host or IP literal when `conn_type = 'network_tcp'` (admin-only in `GET /api/gates/:phone/login`) |
+| `net_port` | INTEGER, null | direct TCP port when `conn_type = 'network_tcp'` (default `1040`; admin-only in `GET /api/gates/:phone/login`) |
+| `serial_device` | TEXT, null | server-attached serial port path (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyS0`, or `COM3`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
+| `serial_baud` | INTEGER, null | serial baud rate (`9600` or `19200`, default `19200`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
 
 `POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows.
 
@@ -417,6 +423,7 @@ pulled `rcv_out.bin` itself isn't kept.
 |---|---|---|
 | `phone` | TEXT, primary key | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `pulled_at` | TIMESTAMPTZ | the last transactions pull, also when it added nothing (an older time never replaces a newer one); the Transactions page's "downloaded" time |
+| `last_tx_marker` | TEXT, null | 12-byte `TransactionBytes` cursor (`tx_marker`, 24 hex digits: 2-byte little-endian ring index + 10-byte newest record) from the last transactions pull, sent to `ReceiveTransactionData` on `im_server_modem` incremental transaction pulls |
 
 ### `gate_files`: the gate's board files (`src/gate-cache.ts`)
 

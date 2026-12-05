@@ -16,7 +16,7 @@ For using the app once it runs, see [MANUAL.md](MANUAL.md).
 | **Operating system** | Windows (x64 or ARM64) or Linux (x64 or arm64, a glibc distribution such as Debian or Ubuntu). Cameras need ffmpeg (a copy in `tools/bin/`, or the system's); everything else runs on any system with Node 24. |
 | **ffmpeg** (cameras only) | not in the git repository (too large). Ubuntu/Debian: `sudo apt install ffmpeg`; Windows: a static build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) with `ffmpeg.exe` on the PATH or in `tools/bin/`. The app uses `tools/bin/ffmpeg.exe` / `tools/bin/ffmpeg-linux-<x64\|arm64>` when present, else `ffmpeg` on the PATH. |
 | **Internet access** | outgoing HTTPS (port 443) to `dksdb.dksoftware.com` (DKS Cloud), and for cameras to Dahua's P2P cloud. No incoming ports: the server listens on this machine only, unless you set up public access (section 6a). |
-| **A DKS Cloud account** | the user and password that manage the gates, and for each gate its **system phone number** and 4-digit **master code**. |
+| **A DKS Cloud account or direct gate link** | for DKS Cloud gates (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`), the DKS Cloud user and password that manage the gates plus each gate's **system phone number** and 4-digit **master code**; for direct server-to-controller connections (`network_tcp` over a 1830-185 TCP/IP adapter or `rs232` over a local serial port), the gate's 4-digit **master code** and `transports` enabled in `config.json`. |
 | **Disk space** | about 1 GB for the program and camera tools; camera videos need more (about 62 MB per 2-minute clip). |
 
 Check Node with `node --version` (it must print `v24` or later).
@@ -169,7 +169,22 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
 | `apps.windowsStoreUrl` | `""` | optional Microsoft Store URL for the Windows desktop app (`https://` required when non-empty; env override `WINDOWS_STORE_URL`) |
 | `apps.windowsDownloadUrl` | `"https://github.com/rouing/doorking-win/releases/latest"` | Windows installer download URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `WINDOWS_DOWNLOAD_URL`) |
+| `transports.network.enabled` | `false` | allow direct TCP/IP Series-30 connections (`conn_type = "network_tcp"`, e.g. to a DoorKing 1830-185 network adapter); **disabled (`false`) by default** |
+| `transports.network.allowPrivateIps` | `false` | allow RFC 1918 / IPv6 Unique Local private LAN addresses (such as `192.168.1.50`) for `network_tcp` gates when not narrowed by `allowedCidrs` (loopback, link-local, and cloud metadata IPs remain hard-blocked) |
+| `transports.network.allowedCidrs` | `[]` | optional allowlist of CIDR subnets (e.g. `["192.168.1.0/24"]` or `["198.51.100.0/24"]`) that `network_tcp` gate hosts must resolve into; every resolved IP is vetted and DNS-pinned on connect to prevent SSRF and DNS rebinding |
+| `transports.network.allowedPorts` | `[1040]` | allowed TCP destination ports for `network_tcp` gate connections (defaults to `[1040]`, the standard DoorKing 1830-185 port) |
+| `transports.serial.enabled` | `false` | allow direct RS-232 serial connections (`conn_type = "rs232"`, 8N1 with RTS/CTS at `9600` or `19200` baud) on a serial port attached to this server; **disabled (`false`) by default** |
+| `transports.serial.allowedDevices` | `[]` | optional allowlist of permitted serial device paths (e.g. `["/dev/ttyUSB0"]` on Linux or `["COM3"]` on Windows; symlinks are resolved via `realpath` before checking) |
 | `gateDefaults.*` | `GATE_DEFAULTS` in `src/gate-pull.ts` | gate-match defaults (`siteName`, `memorySize`, `areaCodes`, `modelNumber`, `antiPassBack`, `interface1816`, `dialDelay`), used when a gate's Gate configuration leaves a value empty |
+
+**Direct TCP & RS-232 transports (`transports` in `config.json`):**
+- Both `transports.network.enabled` and `transports.serial.enabled` default to **`false`**. When enabled, `GET /api/session` surfaces `{ transports: { networkEnabled, allowedPorts, serialEnabled } }` to signed-in staff so the UI only offers direct connection types that the server operator has enabled.
+- **Direct Network TCP (`network_tcp`) SSRF hardening:** before opening a socket, the server checks that `netPort` (default `1040`) is in `transports.network.allowedPorts`, resolves `netHost` once, verifies every resolved IP against `allowedCidrs` and `allowPrivateIps` (permanently blocking loopback `127.0.0.0/8` / `::1`, link-local `169.254.0.0/16` / `fe80::/10`, and cloud metadata `fd00:ec2::254/128`), and pins the TCP connection to the vetted IP.
+- **Direct RS-232 (`rs232`) optional `serialport` addon:** `doorking-api` ships with **zero native addons by default**. Operators who want server-attached RS-232 connections install the optional `serialport` package in the `api/` directory:
+  ```sh
+  npm install serialport
+  ```
+  If `serialport` is not installed when an `rs232` gate connection is attempted, the server returns HTTP `503` (`"RS-232 serial support requires the optional 'serialport' package to be installed on the server."`). On Linux, grant the service user access to the serial device (e.g. `sudo usermod -aG dialout doorking`) or pass the device into Docker (`devices: ["/dev/ttyUSB0:/dev/ttyUSB0"]`) and list it in `transports.serial.allowedDevices`.
 
 *(Note: OpenID Connect SSO providers are configured per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
 

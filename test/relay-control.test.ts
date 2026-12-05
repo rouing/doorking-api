@@ -115,6 +115,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
   const jobs = createJobs({
     asGate: () => { throw new Error('unused'); },
     client: () => fakeDks,
+    transportFor: (g) => dk.createGateTransport(g, { client: () => fakeDks }),
     config: { schedules: { checkSeconds: 30 } },
     defaults: {},
     emitWebhook: () => {},
