@@ -26,7 +26,7 @@ export function portalRoutes(modules: Modules): Route[] {
   const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
-  const { accountBusy, lockKeyOf, jobStatusFor, prepareGateSend, pulseRelay, startSend } = modules.jobs;
+  const { accountBusy, lockKeyOf, jobStatusFor, prepareGateSend, pulseRelay, sameConnection, startSend, withAccount } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
 
   // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
@@ -136,11 +136,17 @@ export function portalRoutes(modules: Modules): Route[] {
     let syncing = false;
     if (canAutoSend && autoSend && !accountBusy(gate)) {
       try {
-        const prepared = await prepareGateSend(gate);
-        if (!accountBusy(gate)) {
+        // The gate is claimed before the send is prepared and until its job is registered; a gate record read before a
+        // Gate login save is not sent with, and the admins are emailed instead.
+        await withAccount(gate, async () => {
+          if (!(await sameConnection(gate, { boardProfile: true }))) {
+            logger('gate').warn`Gate ${gate.phoneNumber}: auto-send skipped: the gate's connection or board profile changed during the request`;
+            return;
+          }
+          const prepared = await prepareGateSend(gate);
           void startSend(gate, prepared, { residentSelfService: true });
           syncing = true;
-        }
+        }, { send: true });
       } catch (err) {
         logger('gate').warn`Gate ${gate.phoneNumber}: auto-send skipped: ${(err as Error).message}`;
       }
@@ -225,11 +231,10 @@ export function portalRoutes(modules: Modules): Route[] {
         dk.getGateLogoMeta(store, gate.phoneNumber),
       ]);
       const isAdmin = gate.role === 'admin';
-      const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
+      const allowedRelays = await permittedRelaysForUser(gate, gate.role, session.user, {
         prefs,
         requireBuzzEnabled: false,
         owned: ownedRows.map((r) => dk.noteKey(r.directoryCode)),
-        systemFamily: gate.systemFamily,
       });
       const hiddenRelays = userRec?.hiddenRelays?.[gate.phoneNumber] || [];
       const hiddenSet = new Set(hiddenRelays);
@@ -332,15 +337,15 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      if (!capsOf(gate).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily) }];
+      const caps = capsOf(gate);
+      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps) }];
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
-      const allowedRelays = await permittedRelaysForUser(gate.phoneNumber, gate.role, session.user, {
+      const allowedRelays = await permittedRelaysForUser(gate, gate.role, session.user, {
         prefs,
         requireBuzzEnabled: false,
         owned: [dk.noteKey(unit.directoryCode)],
-        systemFamily: gate.systemFamily,
       });
       const relay = Number(body.relay ?? allowedRelays[0] ?? 0);
       if (!allowedRelays.includes(relay)) return [403, { error: 'That entrance is not enabled for resident opening.' }];
@@ -394,7 +399,7 @@ export function portalRoutes(modules: Modules): Route[] {
     })),
 
     // "Reroll my gate code": serialized inside `withHistory` so concurrent double-taps cannot bypass the daily cap
-    // or collide on generated codes, and re-checks `accountBusy(gate)` immediately before `startSend`.
+    // or collide on generated codes; the auto-send claims the gate (`withAccount`) before it prepares and starts the send.
     webOnly(route('POST', `${P}/reroll-code`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
@@ -412,7 +417,7 @@ export function portalRoutes(modules: Modules): Route[] {
             return [429, { error: `You have reached the limit of ${portal.maxRerollsPerDay} gate code change${portal.maxRerollsPerDay === 1 ? '' : 's'} per 24 hours. Contact management if you need another change.` }];
           }
           const beforeFiles = ctx.beforeFiles ?? null;
-          const latestRows = beforeFiles ? adapter.directory.parseDirectory(beforeFiles).rows : [];
+          const latestRows = beforeFiles && ctx.beforeMode !== undefined ? adapter.directory.parseDirectory(beforeFiles, ctx.beforeMode).rows : [];
           const latestUnit = latestRows.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey(unit.directoryCode)) || unit;
           if (adapter.directory.deviceSlotHolds(latestUnit)) {
             return [409, { error: 'Entry code rerolling is not supported for device-only slots.' }];

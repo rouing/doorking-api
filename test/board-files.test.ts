@@ -30,7 +30,7 @@ test('namesResidentCounts: vendor = flag & 1, residents = the rest', () => {
     { code: '010', name: 'Resident B', flag: 0x20 }, // resident, named
     { code: '901', name: 'Vendor', flag: 0x01 }, // vendor
   ]);
-  assert.deepStrictEqual(dk.namesResidentCounts(buf), [3, 1]);
+  assert.deepStrictEqual(dk.namesResidentCounts(buf, 255), [3, 1]);
 });
 
 test('namesResidentCounts: vendor bit is isolated, not an equality on the whole byte', () => {
@@ -39,14 +39,14 @@ test('namesResidentCounts: vendor bit is isolated, not an equality on the whole 
     { code: '005', name: 'Resident', flag: 0x20 },
     { code: '906', name: 'Vendor', flag: 0x21 }, // 0x20 | 0x01
   ]);
-  assert.deepStrictEqual(dk.namesResidentCounts(buf), [1, 1]);
+  assert.deepStrictEqual(dk.namesResidentCounts(buf, 255), [1, 1]);
 });
 
 test('namesResidentCounts: residents + vendors equals the occupied directory size', () => {
   const entries = [];
   for (let i = 0; i < 20; i++) entries.push({ code: String(i).padStart(3, '0'), name: `R${i}`, flag: 0x20 });
   for (let i = 0; i < 5; i++) entries.push({ code: String(900 + i), name: `V${i}`, flag: 0x01 });
-  const [residents, vendors] = dk.namesResidentCounts(namesBinWith(entries));
+  const [residents, vendors] = dk.namesResidentCounts(namesBinWith(entries), 255);
   assert.strictEqual(residents, 20);
   assert.strictEqual(vendors, 5);
   assert.strictEqual(residents + vendors, entries.length);
@@ -146,18 +146,167 @@ test('Anti-Pass Back: observed values for mode, re-sync all, days and time', () 
   assert.strictEqual(gateSettingsJson(one({ apbScheduleDays: '0000001' })).apbScheduleDays, '0000001');
 });
 
+test('Anti-Pass Back: scheduled re-sync days that are neither 0xFF nor day + 1 read raw and are written back as pulled', () => {
+  const base = Buffer.alloc(64000, 0xff);
+  base.set([0x01, 0x05, 0xff, 0x00, 0xff, 0x06, 0x07], 0xa38);
+  const value = gateSettingsJson(base).apbScheduleDays;
+  assert.strictEqual(value, '? (0105ff00ff0607)');
+  // The raw form encodes to the same bytes, so an edit of another setting leaves them as they are. As an edit it is
+  // refused, so a restore shows the encoding.
+  assert.strictEqual(dk.applyGateSettings(Buffer.alloc(64000, 0xff), { apbScheduleDays: value }, { restore: true }).buffer
+    .subarray(0xa38, 0xa3f).toString('hex'), '0105ff00ff0607');
+  assert.ok(dk.applyGateSettings(base, { apbScheduleDays: value }).buffer.equals(base));
+  // A day value replaces the raw bytes.
+  assert.strictEqual(dk.applyGateSettings(base, { apbScheduleDays: '1000001' }).buffer.subarray(0xa38, 0xa3f).toString('hex'), '01ffffffffff07');
+  const gate = phase0Gate();
+  base.copy(gate.names, 0xa38, 0xa38, 0xa3f);
+  assert.ok(dk.checkRoundTrip(gate).ok, 'the round-trip check passes');
+  assert.ok(dk.checkRebuild(gate, MASTER).ok, 'and the rebuild check');
+});
+
+test('Anti-Pass Back: a changed scheduled re-sync days value must be 7 characters of 0 and 1; a stored raw value sent back is kept', () => {
+  // Stored days 0100000, so each value below encodes to other bytes and is an edit.
+  const base = Buffer.alloc(64000, 0xff);
+  base[0xa39] = 0x02;
+  for (const value of ['garbage', '101', '1234567', '1010101extra', '? (deadbeefcafeba)']) {
+    refused(base, { apbScheduleDays: value }, /^Scheduled Re-Sync All days: 7 characters of 0 and 1, Sun to Sat$/);
+  }
+  const raw = Buffer.from(base);
+  raw.set([0x01, 0x05, 0xff, 0x00, 0xff, 0x06, 0x07], 0xa38);
+  const { buffer, changed } = dk.applyGateSettings(raw, { apbScheduleDays: '? (0105ff00ff0607)', apbScheduleTime: '02:00' });
+  assert.strictEqual(buffer.subarray(0xa38, 0xa3f).toString('hex'), '0105ff00ff0607');
+  assert.deepStrictEqual(changed.map((change) => change.key), ['apbScheduleTime']);
+});
+
 test('namesLayout: detects 10-AC-over-IP names.bin (64,000 B, dir @ 0xF80, area codes @ 0x44)', () => {
   const buf = Buffer.alloc(64000, 0xff);
   buf[0x44] = 0xf2; buf[0x45] = 0x14; // area code "214" in 10-AC table; 0xA41..0xC3E remains 0xFF
   buf.write('DOE, JOHN      ', 0xf80, 'latin1');
   buf[0xf80 + 15] = 0x20;
   buf.write(' 001', 0xf80 + 16, 'latin1');
-  const layout = dk.namesLayout(buf);
+  const layout = dk.namesLayout(buf, null);
   assert.deepStrictEqual(layout, { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 });
-  const parsed = dk.parseNamesBin(buf);
+  const parsed = dk.parseNamesBin(buf, null);
   assert.strictEqual(parsed.areaCodeMode, 10);
   assert.deepStrictEqual(parsed.areaCodes, ['214']);
   assert.strictEqual(parsed.directory[0].directoryCode, '001');
+});
+
+// A names.bin with one directory entry at `dirAt` (` 001`), every other byte 0xFF.
+function namesImage(length: number, dirAt: number): Buffer {
+  const buf = Buffer.alloc(length, 0xff);
+  buf.write('DOE, JOHN      ', dirAt, 'latin1');
+  buf[dirAt + 15] = 0x20;
+  buf.write(' 001', dirAt + 16, 'latin1');
+  return buf;
+}
+const LAYOUT_255 = { areaCodeMode: 255, areaCodeOffset: 0xa41, areaCodeSlots: 255, directoryOffset: 0xf80 };
+const LAYOUT_10 = { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xc00 };
+const LAYOUT_10_IP = { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 };
+
+test('namesLayout: a given mode is not detected; a 10-mode image with both tables blank reads its phone records as BCD', () => {
+  const names = namesImage(64000, 0xf80); // both area-code tables blank: the bytes are the same in both modes
+  assert.deepStrictEqual(dk.namesLayout(names, null), LAYOUT_255, 'detection falls back to 255');
+  assert.deepStrictEqual(dk.namesLayout(names, 10), LAYOUT_10_IP);
+  assert.deepStrictEqual(dk.namesLayout(names, 255), LAYOUT_255);
+  const phone = Buffer.alloc(30080, 0xff);
+  Buffer.from([0xf0, 0x01, 0xf5, 0x55, 0x01, 0x23, 0xff, 0xff, 0x01, 0xff]).copy(phone, 0); // 10 mode: no area code, 555-0123
+  const cards = Buffer.alloc(32000, 0xff);
+  const [row] = dk.residentRows({ names, phone, cards, areaCodeMode: 10 }).rows;
+  assert.deepStrictEqual([row.directoryCode, row.areaCodeIndex, row.phone], ['001', null, '555-0123']);
+  assert.notStrictEqual(dk.residentRows({ names, phone, cards, areaCodeMode: null }).rows[0].phone, '555-0123', 'detected as 255 it reads otherwise');
+  // A 255 table with a code is still read in the mode given.
+  const with255 = Buffer.from(names);
+  with255.set([0xf2, 0x14], 0xa41);
+  assert.deepStrictEqual(dk.namesLayout(with255, 10), LAYOUT_10_IP);
+});
+
+test('namesLayout: in 10 mode the directory is at 0xC00 in a 63,104-byte image, and in a 64,000-byte one only when it starts there', () => {
+  assert.deepStrictEqual(dk.namesLayout(namesImage(dk.NAMES_10_LENGTH, 0xc00), 10), LAYOUT_10);
+  assert.deepStrictEqual(dk.namesLayout(Buffer.alloc(dk.NAMES_10_LENGTH, 0xff), 10), LAYOUT_10, 'an empty 63,104-byte directory too');
+  assert.deepStrictEqual(dk.namesLayout(namesImage(64000, 0xc00), 10), LAYOUT_10);
+  assert.strictEqual(dk.parseNamesBin(namesImage(64000, 0xc00), 10).directory[0].entryOffset, 0xc00);
+  assert.deepStrictEqual(dk.namesLayout(Buffer.alloc(64000, 0xff), 10), LAYOUT_10_IP);
+});
+
+test('namesLayout: a missing mode throws; null detects as before', () => {
+  assert.throws(() => dk.namesLayout(Buffer.alloc(64000, 0xff), undefined as never), /area-code mode/);
+  assert.throws(() => dk.parseNamesBin(Buffer.alloc(64000, 0xff), undefined as never), /area-code mode/);
+  // 255 mode (S1), 10 over IP with a code in its table (S2), 10 non-IP (S3).
+  const s1 = namesImage(64000, 0xf80);
+  s1.set([0xf2, 0x14], 0xa41);
+  const s2 = namesImage(64000, 0xf80);
+  s2.set([0xf2, 0x14], 0x44);
+  const s3 = namesImage(dk.NAMES_10_LENGTH, 0xc00);
+  assert.deepStrictEqual(dk.namesLayout(s1, null), LAYOUT_255);
+  assert.deepStrictEqual(dk.namesLayout(s2, null), LAYOUT_10_IP);
+  assert.deepStrictEqual(dk.namesLayout(s3, null), LAYOUT_10);
+  assert.deepStrictEqual(dk.namesLayout(namesImage(64000, 0xc00), null), LAYOUT_10, 'a directory at 0xC00 is 10 mode');
+});
+
+test('namesModeEvidence: what the image states by itself', () => {
+  assert.strictEqual(dk.namesModeEvidence(Buffer.alloc(dk.NAMES_10_LENGTH, 0xff)), 10, 'by its length');
+  assert.strictEqual(dk.namesModeEvidence(namesImage(64000, 0xc00)), 10, 'by a directory at 0xC00 and none at 0xF80');
+  const s1 = namesImage(64000, 0xf80);
+  s1.set([0xf2, 0x14], 0xa41);
+  assert.strictEqual(dk.namesModeEvidence(s1), 255, 'by a code in the 255 table');
+  const s2 = namesImage(64000, 0xf80);
+  s2.set([0xf2, 0x14], 0x44);
+  assert.strictEqual(dk.namesModeEvidence(s2), 10, 'by a code in the 10 table only');
+  assert.strictEqual(dk.namesModeEvidence(namesImage(64000, 0xf80)), null, 'both tables blank: nothing');
+  assert.strictEqual(dk.namesModeEvidence(new Uint8Array(namesImage(64000, 0xf80))), null, 'a plain Uint8Array too');
+});
+
+test('namesToWire / namesFromWire: a round trip gives back S1, S2 and S3, and the layout differs at most in the directory offset', () => {
+  // S1: 255 mode, a code in the 255 table; S2: 10 mode at 64,000 bytes; S3: 10 mode at 63,104 bytes. Each with a byte
+  // set in its last directory slot and its header, so a misplaced copy shows.
+  const s1 = namesImage(64000, 0xf80);
+  s1.set([0xf2, 0x14], 0xa41);
+  const s2 = namesImage(64000, 0xf80);
+  s2.set([0xf2, 0x14], 0x44);
+  const s3 = namesImage(dk.NAMES_10_LENGTH, 0xc00);
+  s3.set([0xf2, 0x14], 0x44);
+  for (const [label, x, mode] of [['S1', s1, 255], ['S2', s2, 10], ['S3', s3, 10]] as const) {
+    x[x.length - 1] = 0x42;
+    x[0x10] = 0x5a;
+    const wire = dk.namesToWire(x);
+    assert.strictEqual(wire.length, 64000, label);
+    assert.ok(dk.namesFromWire(wire, x.length as 63104 | 64000).equals(x), `${label}: round trip`);
+    const { directoryOffset: _a, ...before } = dk.namesLayout(x, mode);
+    const { directoryOffset: _b, ...after } = dk.namesLayout(wire, mode);
+    assert.deepStrictEqual(after, before, `${label}: layout`);
+    assert.notStrictEqual(wire, x, `${label}: a copy`);
+  }
+  const s3Wire = dk.namesToWire(s3);
+  assert.ok(s3Wire.subarray(0, 0xc00).equals(s3.subarray(0, 0xc00)));
+  assert.ok(s3Wire.subarray(dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH).every((b) => b === 0xff));
+  assert.ok(s3Wire.subarray(0xf80).equals(s3.subarray(0xc00)));
+  assert.strictEqual(dk.parseNamesBin(s3Wire, 10).directory[0].entryOffset, 0xf80);
+  assert.deepStrictEqual([dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_LENGTH], [dk.NAMES_LAYOUTS[10].directoryOffset, dk.FULLHTTP_NAMES_LEN - dk.NAMES_10_LENGTH]);
+  assert.throws(() => dk.namesToWire(Buffer.alloc(63999)), /got 63999/);
+  assert.throws(() => dk.namesFromWire(Buffer.alloc(dk.NAMES_10_LENGTH), 63104), /got 63104/);
+});
+
+test('namesFromWire: a wire image whose pad range holds a byte other than 0xFF is never shortened', () => {
+  for (const at of [dk.NAMES_PAD_OFFSET, 0xd00, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH - 1]) {
+    const wire = namesImage(64000, 0xf80);
+    wire[at] = 0;
+    const out = dk.namesFromWire(wire, 63104);
+    assert.strictEqual(out.length, 64000, `0x${at.toString(16)}`);
+    assert.ok(out.equals(wire));
+  }
+  const blank = namesImage(64000, 0xf80);
+  assert.strictEqual(dk.namesFromWire(blank, 63104).length, dk.NAMES_10_LENGTH);
+  assert.strictEqual(dk.namesFromWire(blank, 64000).length, 64000);
+});
+
+test('readDownloadStamps: the two u32le stamps at 0x15 and 0x19', () => {
+  const names = Buffer.alloc(64000, 0xff);
+  names.writeUInt32LE(1700000100, 0x15);
+  names.writeUInt32LE(0x01020304, 0x19);
+  assert.deepStrictEqual(dk.readDownloadStamps(names), { stamp1: 1700000100, stamp2: 0x01020304 });
+  assert.deepStrictEqual(dk.readDownloadStamps(new Uint8Array(names.subarray(0, 0x20))), { stamp1: 1700000100, stamp2: 0x01020304 });
+  assert.deepStrictEqual(dk.readDownloadStamps(Buffer.alloc(64000, 0xff)), { stamp1: 0xffffffff, stamp2: 0xffffffff });
 });
 
 test('Anti-Pass Back: clearing returns block 20 settings to 0xFF; bad values are rejected', () => {
@@ -227,10 +376,151 @@ test('Talk time at 0x10 is seconds (minutes * 60 + seconds); facility codes are 
 
 test('Entry code ranges: relay 0 at 0xAC, relay 1 at 0xB0, relay 2 at 0xB4 (matches DoorKing32)', () => {
   const r = dk.applyGateSettings(Buffer.alloc(64000, 0xff), {
-    relay0EntryCodeRangeFrom: '1234', relay0EntryCodeRangeTo: '5678', relay2EntryCodeRangeFrom: '2345', relay2EntryCodeRangeTo: '6789',
+    relay0EntryCodeRangeFrom: '1234', relay0EntryCodeRangeTo: '5678', relay2EntryCodeRangeFrom: '6789', relay2EntryCodeRangeTo: '7890',
   }).buffer;
-  assert.strictEqual(r.subarray(0xac, 0xb8).toString('hex'), '12345678ffffffff23456789');
-  assert.strictEqual(gateSettingsJson(r).relay2EntryCodeRangeTo, '6789');
+  assert.strictEqual(r.subarray(0xac, 0xb8).toString('hex'), '12345678ffffffff67897890');
+  assert.strictEqual(gateSettingsJson(r).relay2EntryCodeRangeTo, '7890');
+});
+
+// A refusal of applyGateSettings: HTTP 400 with a message matching re.
+const refused = (base: Buffer, changes: Record<string, string>, re: RegExp) => assert.throws(() => dk.applyGateSettings(base, changes),
+  (err: Error & { status?: number }) => err.status === 400 && re.test(err.message), JSON.stringify(changes));
+
+test('Entry code ranges: the six keys sit From then To per relay at 0xAC-0xB7; relay 1 "to" is also written at 0x013', () => {
+  assert.deepStrictEqual(dk.GATE_SETTING_FIELDS.filter((f) => /^relay\dEntryCodeRange/.test(f.key)).map((f) => [f.key, f.offset, f.type.size]), [
+    ['relay0EntryCodeRangeFrom', 0xac, 2], ['relay0EntryCodeRangeTo', 0xae, 2], ['relay1EntryCodeRangeFrom', 0xb0, 2],
+    ['relay1EntryCodeRangeTo', 0xb2, 2], ['relay2EntryCodeRangeFrom', 0xb4, 2], ['relay2EntryCodeRangeTo', 0xb6, 2]]);
+  const r = dk.applyGateSettings(Buffer.alloc(64000, 0xff), {
+    relay0EntryCodeRangeFrom: '0100', relay0EntryCodeRangeTo: '0199', relay1EntryCodeRangeFrom: '0200', relay1EntryCodeRangeTo: '0299',
+    relay2EntryCodeRangeFrom: '0300', relay2EntryCodeRangeTo: '0399',
+  });
+  assert.strictEqual(r.buffer.subarray(0xac, 0xb8).toString('hex'), '010001990200029903000399');
+  assert.strictEqual(r.buffer.subarray(0x13, 0x15).toString('hex'), '0299');
+  assert.deepStrictEqual(r.bytes.map((b) => b.offset), [0x13, 0x14, ...Array.from({ length: 12 }, (_, i) => 0xac + i)]);
+  const v = gateSettingsJson(r.buffer);
+  assert.deepStrictEqual([0, 1, 2].map((relay) => [v[`relay${relay}EntryCodeRangeFrom`], v[`relay${relay}EntryCodeRangeTo`]]),
+    [['0100', '0199'], ['0200', '0299'], ['0300', '0399']]);
+});
+
+test('Entry code ranges: a changed range is cleared as a pair, or from <= to without overlapping another valid range', () => {
+  const blank = Buffer.alloc(64000, 0xff);
+  const apply = (base: Buffer, changes: Record<string, string>) => dk.applyGateSettings(base, changes).buffer;
+  const set = apply(blank, { relay0EntryCodeRangeFrom: '1000', relay0EntryCodeRangeTo: '1999', relay1EntryCodeRangeFrom: '2000', relay1EntryCodeRangeTo: '2999' });
+  // Both ends cleared together.
+  assert.strictEqual(apply(set, { relay0EntryCodeRangeFrom: '', relay0EntryCodeRangeTo: '' }).subarray(0xac, 0xb0).toString('hex'), 'ffffffff');
+  // Half-set, on a new range and on an existing one.
+  refused(blank, { relay2EntryCodeRangeTo: '5000' }, /^Relay 2 entry code range: set both from and to, or clear both$/);
+  refused(set, { relay0EntryCodeRangeFrom: '' }, /^Relay 0 entry code range: set both from and to, or clear both$/);
+  // from > to; from = to is a range of one code.
+  refused(set, { relay1EntryCodeRangeFrom: '3000' }, /^Relay 1 entry code range: from \(3000\) is after to \(2999\)$/);
+  assert.strictEqual(gateSettingsJson(apply(set, { relay2EntryCodeRangeFrom: '3000', relay2EntryCodeRangeTo: '3000' })).relay2EntryCodeRangeTo, '3000');
+  // Overlap counts both ends; ranges that only touch end to end do not overlap.
+  refused(set, { relay2EntryCodeRangeFrom: '2999', relay2EntryCodeRangeTo: '3500' }, /^Relay 2 entry code range 2999-3500 overlaps relay 1's range 2000-2999$/);
+  refused(set, { relay2EntryCodeRangeFrom: '0500', relay2EntryCodeRangeTo: '1000' }, /overlaps relay 0's range 1000-1999/);
+  refused(set, { relay2EntryCodeRangeFrom: '0000', relay2EntryCodeRangeTo: '9999' }, /overlaps relay 0's range/);
+  refused(set, { relay1EntryCodeRangeFrom: '1500' }, /^Relay 1 entry code range 1500-2999 overlaps relay 0's range 1000-1999$/);
+  refused(blank, { relay0EntryCodeRangeFrom: '1000', relay0EntryCodeRangeTo: '2000', relay1EntryCodeRangeFrom: '1500', relay1EntryCodeRangeTo: '2500' },
+    /^Relay 0 entry code range 1000-2000 overlaps relay 1's range 1500-2500$/);
+  // A move that frees the codes another range takes in the same edit.
+  assert.strictEqual(apply(set, { relay0EntryCodeRangeFrom: '3000', relay0EntryCodeRangeTo: '3999', relay2EntryCodeRangeFrom: '1000', relay2EntryCodeRangeTo: '1999' })
+    .subarray(0xac, 0xb8).toString('hex'), '30003999' + '20002999' + '10001999');
+});
+
+test('Entry code ranges: an invalid range the edit leaves alone is tolerated and is no overlap partner', () => {
+  const legacy = Buffer.alloc(64000, 0xff);
+  legacy.set([0x99, 0x99], 0xae); // relay 0: "to" 9999 with "from" blank
+  legacy.set([0x50, 0x00, 0x40, 0x00], 0xb0); // relay 1: 5000-4000
+  const apply = (changes: Record<string, string>) => dk.applyGateSettings(legacy, changes).buffer;
+  assert.strictEqual(apply({ talkTime: '30' })[0x10], 30);
+  assert.strictEqual(apply({ relay2EntryCodeRangeFrom: '4000', relay2EntryCodeRangeTo: '9999' }).subarray(0xb4, 0xb8).toString('hex'), '40009999');
+  // A value sent unchanged does not change the range, so the range is not checked.
+  assert.ok(apply({ relay0EntryCodeRangeTo: '9999' }).equals(legacy));
+  // Once the edit changes it, the range must be valid.
+  refused(legacy, { relay1EntryCodeRangeTo: '4500' }, /^Relay 1 entry code range: from \(5000\) is after to \(4500\)$/);
+  refused(legacy, { relay0EntryCodeRangeTo: '8000' }, /^Relay 0 entry code range: set both from and to, or clear both$/);
+  // A "from" that is not a code (bad BCD) makes the pair half-set once its "to" changes.
+  const garbled = Buffer.from(legacy);
+  garbled.set([0xab, 0xcd], 0xac);
+  assert.strictEqual(gateSettingsJson(garbled).relay0EntryCodeRangeFrom, '? (abcd)');
+  refused(garbled, { relay0EntryCodeRangeTo: '8000' }, /set both from and to, or clear both/);
+  // Two stored ranges that overlap each other do not block a third that overlaps neither.
+  const overlapping = Buffer.alloc(64000, 0xff);
+  overlapping.set([0x10, 0x00, 0x20, 0x00, 0x15, 0x00, 0x25, 0x00], 0xac); // relay 0: 1000-2000, relay 1: 1500-2500
+  assert.strictEqual(dk.applyGateSettings(overlapping, { relay2EntryCodeRangeFrom: '3000', relay2EntryCodeRangeTo: '3999' }).changed.length, 2);
+  refused(overlapping, { relay2EntryCodeRangeFrom: '2500', relay2EntryCodeRangeTo: '3999' }, /overlaps relay 1's range 1500-2500/);
+});
+
+test('Relay strike times at 0x11, 0x04, 0x05: an edit is 0-99 seconds; a stored byte above 99 still reads and rebuilds', () => {
+  const base = Buffer.alloc(64000, 0xff);
+  const r = dk.applyGateSettings(base, { relay0Time: '99', relay1Time: '0', relay2Time: '5' }).buffer;
+  assert.deepStrictEqual([r[0x11], r[0x04], r[0x05]], [99, 0, 5]);
+  const five = Buffer.from(base);
+  for (const offset of [0x11, 0x04, 0x05]) five[offset] = 5;
+  for (const key of ['relay0Time', 'relay1Time', 'relay2Time']) {
+    for (const value of ['100', '255', '-1', '', '1.5']) refused(five, { [key]: value }, /^Relay \d strike time \(seconds\): a number 0-99$/);
+  }
+  const stored = Buffer.from(base);
+  stored[0x11] = 200;
+  const v = gateSettingsJson(stored);
+  assert.deepStrictEqual([v.relay0Time, v.relay1Time, v.relay2Time], ['200', '255', '255']);
+  assert.strictEqual(dk.applyGateSettings(stored, { talkTime: '30' }).buffer[0x11], 200);
+  // A value sent back as stored is not an edit: 255 and 200 are kept beside a real change to another field.
+  const resent = dk.applyGateSettings(stored, { relay0Time: '200', relay1Time: '255', relay2Time: '7' });
+  assert.deepStrictEqual([resent.buffer[0x11], resent.buffer[0x04], resent.buffer[0x05]], [200, 255, 7]);
+  assert.deepStrictEqual(resent.changed.map((change) => change.key), ['relay2Time']);
+  const gate = phase0Gate();
+  gate.names[0x11] = 200;
+  assert.ok(dk.checkRoundTrip(gate).ok, 'a pull with a strike time above 99 passes the round-trip check');
+  assert.ok(dk.checkRebuild(gate, MASTER).ok, 'and the rebuild check');
+});
+
+test('Relay strike times: an edit with leading zeros is read by its value', () => {
+  const base = Buffer.alloc(64000, 0xff);
+  const r = dk.applyGateSettings(base, { relay0Time: '005', relay1Time: '099', relay2Time: '07' }).buffer;
+  assert.deepStrictEqual([r[0x11], r[0x04], r[0x05]], [5, 99, 7]);
+  refused(base, { relay0Time: '100' }, /^Relay 0 strike time \(seconds\): a number 0-99$/);
+  refused(base, { relay0Time: '0005' }, /^Relay 0 strike time \(seconds\): a number 0-99$/);
+});
+
+test('Security levels: 116 records of 16 bytes from 0x243; relays in 3 bytes (relay r = bit r + 5), floors in 8 bytes', () => {
+  const begins = dk.GATE_SETTING_FIELDS.filter((f) => /^sec\d+tz\dBegin$/.test(f.key));
+  assert.deepStrictEqual([begins.length, begins[0].key, begins[0].offset, begins.at(-1).key, begins.at(-1).offset],
+    [116, 'sec2tz1Begin', 0x243, 'sec30tz4Begin', 0x243 + 115 * 16]);
+  const r = dk.applyGateSettings(Buffer.alloc(64000, 0xff), {
+    sec2tz1Begin: '08:00', sec2tz1End: '17:30', sec2tz1Days: '0111110', sec2tz1Relays: `1${'0'.repeat(17)}1`, sec2tz1Floors: '1,9,64',
+    sec30tz4Relays: '0010000000000000000',
+  }).buffer;
+  assert.strictEqual(r.subarray(0x243, 0x253).toString('hex'), '8800' + 'a530' + '7c' + '800020' + '8000000000000101');
+  assert.strictEqual(r.subarray(0x973 + 5, 0x973 + 8).toString('hex'), '000080');
+  const v = gateSettingsJson(r);
+  assert.deepStrictEqual([v.sec2tz1Begin, v.sec2tz1End, v.sec2tz1Days, v.sec2tz1Relays, v.sec2tz1Floors, v.sec30tz4Relays],
+    ['08:00', '17:30', '0111110', `1${'0'.repeat(17)}1`, '1,9,64', '0010000000000000000']);
+  // An unused record (all 0xFF) reads as no relays and no floors.
+  assert.deepStrictEqual([v.sec3tz1Relays, v.sec3tz1Floors], ['0'.repeat(19), '']);
+  assert.throws(() => dk.applyGateSettings(r, { sec2tz1Floors: '65' }), /floors 1-64/);
+});
+
+test('Day masks: one byte, Sunday at bit 7 to Saturday at bit 1; 0xFF is blank and 0x00 is no days', () => {
+  const base = Buffer.alloc(64000, 0xff);
+  const days = (value: string) => dk.applyGateSettings(base, { holdOpen1Days: value }).buffer[0x73];
+  assert.deepStrictEqual(['1000000', '0100000', '0000001', '1111111', '0000000', ''].map(days), [0x80, 0x40, 0x02, 0xfe, 0x00, 0xff]);
+  const read = (byte: number) => { const b = Buffer.from(base); b[0x73] = byte; return gateSettingsJson(b).holdOpen1Days; };
+  assert.deepStrictEqual([0x80, 0x02, 0x00, 0xff].map(read), ['1000000', '0000001', '0000000', '']);
+});
+
+test('Relay / Elevator table: relays 1 and 18 at 0x231 and 0x242; elevator e is bit e - 1', () => {
+  const r = dk.applyGateSettings(Buffer.alloc(64000, 0), { relay1Elevators: '00000001', relay18Elevators: '11000000' });
+  assert.deepStrictEqual(r.bytes, [{ offset: 0x231, from: 0, to: 0x80 }, { offset: 0x242, from: 0, to: 0x03 }]);
+  assert.deepStrictEqual(dk.GATE_SETTING_FIELDS.filter((f) => /^relay\d+Elevators$/.test(f.key)).map((f) => f.offset),
+    [0xf7, ...Array.from({ length: 18 }, (_, i) => 0x231 + i)]);
+});
+
+test('System message: 27 characters padded to the 48-byte slot at 0x114; 28 are refused', () => {
+  const message = 'A'.repeat(27);
+  const r = dk.applyGateSettings(Buffer.alloc(64000, 0xff), { systemMessage: message }).buffer;
+  assert.strictEqual(r.toString('latin1', 0x114, 0x114 + 48), message.padEnd(48));
+  assert.strictEqual(r[0x114 + 48], 0xff);
+  refused(Buffer.alloc(64000, 0xff), { systemMessage: 'A'.repeat(28) }, /^System message: up to 27 printable characters$/);
 });
 
 test('Relay / Elevator table: relay 0 at 0xF7, relays 1-18 at 0x230 + relay (matches DoorKing32)', () => {
@@ -288,6 +578,37 @@ test('orderRcvOut: TMP.BIN unwrapped / wrapped ring, flat incremental records, e
   assert.strictEqual(dk.orderRcvOut(Buffer.concat([...ring.slice(0, 3), Buffer.from('000000000000', 'hex')]), at).length, 3);
   assert.deepStrictEqual(dk.orderRcvOut(Buffer.alloc(0), at), []);
   assert.deepStrictEqual([...dk.decodeFileText(' \n')], []);
+});
+
+test('orderRcvOut keeps record types 0x03 and 0x1F in ring order; the Series-30 codec marks them hidden for reads', () => {
+  const at = new Date('2026-03-01T00:00:00Z');
+  const types = (records) => records.map((record) => record.codeType);
+  // Unwrapped ring: the next write index (5) counts the 0x03 and 0x1F slots like any other.
+  const unwrapped = [rcvRec(0, '0101'), rcvRec(0x03, '0102'), rcvRec(0x1f, '0102'), rcvRec(0, '0103'), rcvRec(0, '0104'), rcvRec(0, '0105'), Buffer.alloc(10, 0xff)];
+  assert.deepStrictEqual(types(dk.orderRcvOut(Buffer.concat([...unwrapped, ringTrailer(false, 5)]), at)), [0, 0x03, 0x1f, 0, 0]);
+  // Wrapped ring: the oldest record is at the next write index (3), a 0x03 / 0x1F slot on each side of it.
+  const wrapped = [rcvRec(0, '0105'), rcvRec(0x1f, '0106'), rcvRec(0, '0107'), rcvRec(0x03, '0101'), rcvRec(0, '0102'), rcvRec(0, '0103')];
+  assert.deepStrictEqual(codes(dk.orderRcvOut(Buffer.concat([...wrapped, ringTrailer(true, 3)]), at)), ['0101', '0102', '0103', '0105', '0106', '0107']);
+  // The read filter (SQL LIKE on tx_history.raw) matches byte 4 only.
+  const like = (pattern: string) => new RegExp(`^${pattern.replace(/_/g, '.').replace(/%/g, '.*')}$`);
+  const hidden = (raw: string) => dk.series30Adapter.transactions.hiddenRawPatterns.some((pattern) => like(pattern).test(raw));
+  const raws = dk.parseRcvOut(Buffer.concat([...wrapped, rcvRec(0x01, '1f03'), rcvRec(0x02, '031f', 0x1f)])).map((record) => record.raw);
+  assert.deepStrictEqual(raws.map(hidden), [false, true, false, true, false, false, false, false]);
+  assert.deepStrictEqual(dk.series1812Adapter.transactions.hiddenRawPatterns, []);
+});
+
+test('BOARD_STATUS_EVENTS: the 35 board status texts', () => {
+  assert.deepStrictEqual(Object.entries(dk.BOARD_STATUS_EVENTS).map(([code, e]) => `${Number(code).toString(16)} ${e.text}`), [
+    'ff80 Gate Close Edge Activated', 'ff81 Gate Shut Down', 'ff82 Gate Reset Pushed', 'ffa0 Gate Shut Down', 'ffa1 Gate Reset Pushed',
+    'ffa2 Gate Beam on 5 Minutes', 'ffa3 Gate Max Run Timer Expired', 'ffe0 Gate Operated 100 Times', 'ffe1 Gate Forced',
+    'ffe2 Gate Obstruction', 'ffe3 Gate Power On', 'ffe4 Gate Key 1 on 5 Minutes', 'ffe5 Gate Key 2 on 5 Minutes',
+    'ffe6 Gate Reverse on 5 Minutes', 'ffe7 Gate 14ft on 5 Minutes', 'ffe8 Gate Input on 5 Minutes Released',
+    'ffe9 Gate Stop on 5 Minutes', 'ffea Gate Reverse Loop on 5 Minutes', 'ffeb Gate Exit Loop on 5 Minutes',
+    'ffec 1601 Up on 5 Minutes', 'ffed 1601 Down on 5 Minutes', 'ffee 1601 Up Loop on 5 Minutes', 'ffef 1601 Down Loop on 5 Minutes',
+    'fff0 1601 Power On', 'fff1 1601 Input on 5 Minutes Released', 'fff2 Pedestrian Gate Stuck Open', 'fff3 Pedestrian Gate Closed',
+    'fff4 1601 Obstruction', 'fff5 Gate Open on 5 Minutes', 'fff6 Gate Close on 5 Minutes', 'fff7 Gate 1 Power Off',
+    'fff8 1601 Power Off', 'fffb Gate Open Beam on 5 Minutes', 'fffc Gate Close Beam on 5 Minutes', 'fffd Gate Open Edge Activated',
+  ]);
 });
 
 test('decodeRcvEvent: board status events 0xFF80-0xFFFF have their DoorKing32 text, alarms flagged, no lookup', () => {
@@ -365,7 +686,7 @@ function phase0Gate({ memPlus = true } = {}) {
   Buffer.from([0xf1, 0x02, 0xff, 0xff, 0xff, 0xff, 0x56, 0x78, access, 0xff]).copy(phone, 10);
   const cards = Buffer.alloc(32000, 0xff);
   Buffer.from([0x01, 0xf8, 0xf1, 0x01, 0x27, 0x10, 0xab, 0x05]).copy(cards, 0); // 00504 -> 101; 10000 Mass-Enable level 5
-  return { names, phone, cards };
+  return { names, phone, cards, areaCodeMode: 255 as const };
 }
 const MASTER = { masterCode: '1234' };
 // What writeCacheFiles requires of an edit: decode + build from the base gives the edited files back.
@@ -378,15 +699,15 @@ test('relay 1 entry code range "to" is mirrored to names.bin 0x013-0x014; pull c
   const base = phase0Gate();
   assert.ok(dk.checkRoundTrip(base).ok);
   assert.ok(dk.checkRebuild(base, MASTER).ok);
-  const { buffer, changed } = dk.applyGateSettings(base.names, { relay1EntryCodeRangeTo: '5000' });
+  const { buffer, changed } = dk.applyGateSettings(base.names, { relay1EntryCodeRangeFrom: '1000', relay1EntryCodeRangeTo: '5000' });
   assert.deepStrictEqual([buffer.subarray(0xb2, 0xb4).toString('hex'), buffer.subarray(0x13, 0x15).toString('hex')], ['5000', '5000']);
-  assert.deepStrictEqual(changed.map((c) => c.key), ['relay1EntryCodeRangeTo']);
+  assert.deepStrictEqual(changed.map((c) => c.key), ['relay1EntryCodeRangeFrom', 'relay1EntryCodeRangeTo']);
   assert.strictEqual(dk.decodeGateSettings(buffer).filter((s) => s.offset === 0x13).length, 0); // read from 0x0B2 only
   const edited = { ...base, names: buffer };
   assertSaves(base, edited);
   assert.ok(dk.checkRoundTrip(edited).ok && dk.checkRebuild(edited, MASTER).ok, 'a pull of the sent files checks');
   // Cleared back to blank: both copies FF FF.
-  const cleared = dk.applyGateSettings(buffer, { relay1EntryCodeRangeTo: '' }).buffer;
+  const cleared = dk.applyGateSettings(buffer, { relay1EntryCodeRangeFrom: '', relay1EntryCodeRangeTo: '' }).buffer;
   assert.deepStrictEqual([cleared.subarray(0xb2, 0xb4).toString('hex'), cleared.subarray(0x13, 0x15).toString('hex')], ['ffff', 'ffff']);
   assertSaves(edited, { ...base, names: cleared });
   assertSaves(base, { ...base, names: cleared });
@@ -447,12 +768,44 @@ test('cards.bin: Mass-Enable records are kept through edits, refused as duplicat
     (err: Error & { status?: number }) => err.status === 409 && /Card 10000 is already enabled via Mass-Enable \(security level 5\)/.test(err.message));
 });
 
-test('cards.bin: user card numbers are 00001-65405 (higher numbers are board status events)', () => {
+test('cards.bin: user card numbers are 00000-65405 (higher numbers are board status events)', () => {
   const base = phase0Gate();
+  assert.strictEqual(dk.MIN_CARD_NUMBER, 0);
   assert.strictEqual(dk.MAX_CARD_NUMBER, 65405);
-  assert.ok(dk.parseCardsBin(dk.applyResidentEdit(base, { directoryCode: '102', cards: ['65405'] }).cards).some((c) => c.cardNumber === '65405'));
-  for (const card of ['65406', '65408', '0']) {
+  for (const card of ['0', '00000', '65405']) {
+    const cards = dk.parseCardsBin(dk.applyResidentEdit(base, { directoryCode: '102', cards: [card] }).cards);
+    assert.ok(cards.some((c) => c.cardNumber === card.padStart(5, '0') && c.directoryCode === '102'), card);
+  }
+  for (const card of ['65406', '65407', '65408']) {
     assert.throws(() => dk.applyResidentEdit(base, { directoryCode: '102', cards: [card] }),
-      (err: Error & { status?: number }) => (err.status ?? 400) === 400 && /device codes are 00001-65405/.test(err.message), card);
+      (err: Error & { status?: number }) => (err.status ?? 400) === 400 && /device codes are 00000-65405/.test(err.message), card);
+  }
+});
+
+test('Device Association: the default row passes the validator; bounds outside 00000-65405 are refused', () => {
+  assert.deepStrictEqual(dk.DEFAULT_DEVICE_ASSOCIATION, [{ name: 'Cards', from: '00000', to: '65405' }]);
+  assert.deepStrictEqual(dk.normalizeDeviceAssociation(dk.DEFAULT_DEVICE_ASSOCIATION), dk.DEFAULT_DEVICE_ASSOCIATION);
+  assert.deepStrictEqual(dk.normalizeDeviceAssociation([{ name: 'Fobs', from: '0', to: '9' }]), [{ name: 'Fobs', from: '00000', to: '00009' }]);
+  // A list saved under the old upper bound still has to be corrected before it can be saved again.
+  for (const to of ['65406', '65407']) {
+    assert.throws(() => dk.normalizeDeviceAssociation([{ name: 'Cards', from: '00001', to }]),
+      (err: Error & { status?: number }) => err.status === 400 && /Row 1: device codes are 00000-65405/.test(err.message), to);
+  }
+});
+
+test('Decoded settings carry requires, the capability a client needs to show them', () => {
+  const decoded = dk.decodeGateSettings(Buffer.alloc(64000, 0xff));
+  const requires = Object.fromEntries(decoded.map((field) => [field.key, field.requires]));
+  assert.deepStrictEqual(
+    [requires.outsideLineDigit, requires.relay0Time, requires.relay0ToneHold, requires.relay0EntryCodeRangeFrom, requires.holdOpenRelay0,
+      requires.relay0Elevators, requires.relay5Elevators, requires.elevator1Elevators, requires.sec2tz1Relays, requires.holidaysForSecurity,
+      requires.apbMode, requires.apbScheduleTime],
+    ['supportsOutsideLineDigit', 'supportsRelay0', 'supportsRelay0', 'supportsRelay0', 'supportsRelay0',
+      'supportsRelay0', 'supportsElevators', 'supportsElevators', 'supportsSecurityLevels', 'supportsSecurityLevels',
+      'supportsApb', 'supportsApb'],
+  );
+  for (const name of ['talkTime', 'relay1Time', 'holdOpenRelay1', 'holiday1', 'systemMessage', 'facilityCode1']) {
+    const field = decoded.find((entry) => entry.key === name);
+    assert.ok(field && !('requires' in field), name);
   }
 });

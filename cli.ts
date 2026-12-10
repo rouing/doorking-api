@@ -23,7 +23,8 @@ const toCsv = (columns: [string, string][], rows: object[]): string => [columns.
 function phoneModeFor(file: string) {
   const dir = path.dirname(file);
   const names = fs.readdirSync(dir).find((name) => name.toLowerCase() === 'names.bin');
-  return names ? dk.namesLayout(fs.readFileSync(path.join(dir, names))).areaCodeMode : 255;
+  // Files read from a folder have no recorded area-code mode: null detects it from names.bin.
+  return names ? dk.namesLayout(fs.readFileSync(path.join(dir, names)), null).areaCodeMode : 255;
 }
 
 function output(text: string, outFile?: string) {
@@ -233,7 +234,7 @@ program.command('directory <file>')
   .description('Export names.bin directory as CSV')
   .action((file: string) => output(toCsv([
     ['Directory Code', 'directoryCode'], ['Name', 'name'], ['Flag', 'flag'],
-  ], dk.parseNamesBin(fs.readFileSync(file)).directory), outOpt()));
+  ], dk.parseNamesBin(fs.readFileSync(file), null).directory), outOpt()));
 
 program.command('rcvout <file>')
   .description('Export raw RCV_OUT.BIN transactions as CSV')
@@ -251,7 +252,7 @@ program.command('board [dir]')
       const file = find(name);
       lines.push(file ? `${name.padEnd(12)} ${fn(fs.readFileSync(path.join(dir, file)))}` : `${name.padEnd(12)} (not found)`);
     };
-    report('names.bin', (buffer) => `${dk.parseNamesBin(buffer).directory.length} directory entries`);
+    report('names.bin', (buffer) => `${dk.parseNamesBin(buffer, null).directory.length} directory entries`);
     report('phone.bin', (buffer) => `${dk.parsePhoneBin(buffer, phoneModeFor(path.join(dir, find('phone.bin')!))).filter((entry) => entry.phone).length} phone numbers`);
     report('cards.bin', (buffer) => `${dk.parseCardsBin(buffer).length} cards`);
     report('rcv_out.bin', (buffer) => `${dk.parseRcvOut(buffer).length} raw transactions`);

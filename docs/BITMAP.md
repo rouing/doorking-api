@@ -158,12 +158,21 @@ The directory ends at the first entry without a valid code; free space after it 
 
 Hidden lives in names.bin (directory flag), not here.
 
+Real-sample note (2026-12-05): layout verified against a
+live-gate pull — 3,008 records on disk vs 3,000 configured in names.bin
+`sysmem` (8 records of file slack past the configured area, harmless);
+byte 8 = `01` on exactly the 116 populated directory entries and `FF` on the
+2,892 unused records, confirming the sentinel; BCD F-padding and the
+24-bit BE number confirmed. Example (fictional values, 255 mode):
+`f0 06 | 00 | 54 b0 3e | 12 34 | 01 | ff` = code 006, area-code index 0,
+555-0142, entry 1234, level 1.
+
 ## cards.bin (4 bytes per card)
 
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
-| 0–1 | 2 | Card number | BE16 (`0001`–`FF7D` = 00001–65405; `FF80`–`FFFF` reserved for board status events; `FF7E`–`FF7F` unused) |
-| 2–3 | 2 | Directory code / Mass-Enable | BCD, F-padded; or Mass-Enable record `[cardHi, cardLo, AB, secLevel]` where byte 2 is `AB` and byte 3 is the security level (`00`–`1E`, 0–30) |
+| 0–1 | 2 | Card number | BE16 (`0000`–`FF7D` = 00000–65405; `0000` observed in production data; `FF80`–`FFFF` reserved for board status events; `FF7E`–`FF7F` unused) |
+| 2–3 | 2 | Directory code / Mass-Enable | BCD, F-padded; or Mass-Enable record `[cardHi, cardLo, AB, secLevel]` where byte 2 is `AB` and byte 3 is the security level (`00`–`1E`, 0–30) — **real-sample verified**: mass-enabled cards are written as `[BE16 card, AB, 01]`, replacing dir-code records in place |
 
 An all-`FF` record is unused. DoorKing's software keeps the records **sorted by card number, packed from the first
 record** (no unused records in between); the app does the same after each edit (`tidyBoard`), preserving any `AB` Mass-Enable records in sorted order.
@@ -172,6 +181,10 @@ record** (no unused records in between); the app does the same after each edit (
 
 10,000 records of 10 bytes (a ring buffer), then a 6-byte trailer: bytes 0–1 = `99 99` (fixed magic), byte 2 = `99`
 when the buffer has wrapped (`55` when unwrapped), bytes 3–5 = 24-bit BE next write address (`A0000` + index × 10).
+Production pulls observed on 2026-12-05 are the modem variant instead: a flat N × 10 buffer (7,689 records), no
+magic, no trailer. Record layout confirms: `[BCD month, BCD day, hour byte, BCD minute, type, 2-byte number
+(BCD, or BE16 for cards), relay, FF, FF]`, as in the table below. Event types observed beyond `00`/`01`/`02`:
+`0B`, `0C` (Hold Begin / Hold End) and `16`, `17`, `18`, `1C` (RS232 link events).
 `IM Server Modem` returns a flat *N* × 10-byte incremental buffer without the 6-byte trailer.
 
 | Byte | Size | Field | Encoding |

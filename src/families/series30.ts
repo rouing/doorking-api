@@ -6,9 +6,10 @@
  * `residents-edit`, `gate-pull`, and `transports/index`) without altering any Series-30 behavior.
  */
 import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
+import { GATE_SETTING_CHANGE_LABEL, SERIES30_MODELS } from '../board-profiles.ts';
 import {
-  allFF, BLOCK_SIZE, decodeRcvEvent, decodeRcvRelayNumbers, hasRingTrailer, hasValidDate, namesResidentCounts, orderRcvOut,
-  packFullHttpBin, parseCardsBin, parseNamesBin, parseRcvOut, recordTime, residentRows, unpackFullHttpBin, type RcvRecord,
+  allFF, BLOCK_SIZE, decodeRcvEvent, decodeRcvRelayNumbers, hasRingTrailer, hasValidDate, NAMES_PAD_LENGTH, namesModeEvidence, namesResidentCounts,
+  orderRcvOut, packFullHttpBin, parseCardsBin, parseNamesBin, parseRcvOut, recordTime, residentRows, unpackFullHttpBin, type RcvRecord,
 } from '../board-files.ts';
 import { generateSafeEntryCode } from '../entry-codes.ts';
 import {
@@ -23,14 +24,15 @@ import { parseNanpPhone } from '../phone.ts';
 import { withPointer, type BoardBuffers } from '../residents-edit.ts';
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
-import type { BoardFiles, GatePrefs, ResidentRow } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow } from '../types.ts';
 import type { FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
 const SERIES30_CACHE_FILES = ['names.bin', 'phone.bin', 'cards.bin'] as const;
-const NAMES_MODE_DELTA = 0x380; // names.bin size difference between 255 and 10 area-code layouts
 const RECORD_SIZE = 10;
 const RING_RECORDS = 10000;
 const MAX_CHANGE_DETAILS = 200;
+// Record types (byte 4) DoorKing32 does not show (FUN_0053ebd0).
+const HIDDEN_RECORD_TYPES = [0x03, 0x1f];
 
 const FIELD_BY_KEY = new Map(GATE_SETTING_FIELDS.map((field) => [field.key, field]));
 
@@ -40,8 +42,8 @@ function requireFile(files: BoardFiles, name: string): Buffer {
   return buf;
 }
 
-/** Converts a family buffer map (`names.bin`, `phone.bin`, `cards.bin`) to `BoardBuffers`. */
-export function toBoardBuffers(files: BoardFiles): BoardBuffers {
+// The three files without a mode, for byte-level work that reads no layout.
+function fileTriple(files: BoardFiles): Omit<BoardBuffers, 'areaCodeMode'> {
   const missing = SERIES30_CACHE_FILES.filter((name) => !Buffer.isBuffer(files[name]));
   if (missing.length) {
     throw new Error(`Series-30 board files missing: ${missing.join(', ')}`);
@@ -53,6 +55,11 @@ export function toBoardBuffers(files: BoardFiles): BoardBuffers {
   };
 }
 
+/** Converts a family buffer map (`names.bin`, `phone.bin`, `cards.bin`) and its area-code mode to `BoardBuffers`. */
+export function toBoardBuffers(files: BoardFiles, mode: AreaCodeMode | null): BoardBuffers {
+  return { ...fileTriple(files), areaCodeMode: mode };
+}
+
 /** Converts `BoardBuffers` back to a family buffer map (`names.bin`, `phone.bin`, `cards.bin`). */
 export function fromBoardBuffers(board: BoardBuffers): BoardFiles {
   return {
@@ -62,9 +69,11 @@ export function fromBoardBuffers(board: BoardBuffers): BoardFiles {
   };
 }
 
-function series30ChangeDetails(before: BoardFiles, after: BoardFiles): RecordChange[] {
-  const beforeBufs = toBoardBuffers(before);
-  const afterBufs = toBoardBuffers(after);
+function series30ChangeDetails(
+  before: BoardFiles, beforeMode: AreaCodeMode | null, after: BoardFiles, afterMode: AreaCodeMode | null, { allRows = false } = {},
+): RecordChange[] {
+  const beforeBufs = toBoardBuffers(before, beforeMode);
+  const afterBufs = toBoardBuffers(after, afterMode);
   const decoded = <T,>(what: string, decode: () => T[]): T[] => {
     try { return decode(); } catch (err) { logger('history').error`Change details: ${what} not decoded: ${(err as Error).message}`; return []; }
   };
@@ -80,7 +89,7 @@ function series30ChangeDetails(before: BoardFiles, after: BoardFiles): RecordCha
       const mask = (value: string) => (setting.secret && value ? '••••' : value);
       out.push({
         key: change.key,
-        label: `Gate setting: ${setting.group}`,
+        label: `${GATE_SETTING_CHANGE_LABEL}${setting.group}`,
         change: 'changed',
         fields: change.fields.map((field) => ({ field: setting.name, from: mask(field.from), to: mask(field.to) })),
       });
@@ -94,7 +103,7 @@ function series30ChangeDetails(before: BoardFiles, after: BoardFiles): RecordCha
       out.push({ key: name.replace(/\.bin$/, ''), label: name, change: 'changed', fields: [{ field: 'Other data', from: '', to: bytes }] });
     }
   }
-  if (out.length > MAX_CHANGE_DETAILS) {
+  if (!allRows && out.length > MAX_CHANGE_DETAILS) {
     const more = out.length - MAX_CHANGE_DETAILS;
     out.length = MAX_CHANGE_DETAILS;
     out.push({ key: 'more', label: `…and ${more} more`, change: 'changed', fields: [] });
@@ -135,13 +144,17 @@ function buildSeries30TxMarker(buf: Buffer, prevMarker?: string | null): string 
 
 export const series30Adapter: GateFamilyAdapter = {
   family: 'series30',
+  layout: 'series30-triad',
+  firmwareRange: [0x1f, 0x32],
+  models: SERIES30_MODELS,
+  familyRules: [],
   cacheFiles: SERIES30_CACHE_FILES,
   blockSize: BLOCK_SIZE,
   imageSizeBytes: SERIES30_IMAGE_SIZE,
 
   sizeOk(name: string, base: Buffer, data: Buffer): boolean {
     return data.length === base.length
-      || (name === 'names.bin' && Math.abs(data.length - base.length) === NAMES_MODE_DELTA);
+      || (name === 'names.bin' && Math.abs(data.length - base.length) === NAMES_PAD_LENGTH);
   },
 
   settings: {
@@ -166,42 +179,46 @@ export const series30Adapter: GateFamilyAdapter = {
   directory: {
     maxEntryCodeLength: SERIES30_ENTRY_CODE_DIGITS,
     entryCodeDigits: SERIES30_ENTRY_CODE_DIGITS,
-    parseDirectory(files: BoardFiles) {
-      return residentRows(toBoardBuffers(files));
+    parseDirectory(files: BoardFiles, mode: AreaCodeMode | null) {
+      return residentRows(toBoardBuffers(files, mode));
     },
-    decodeWorking(files: BoardFiles): WorkingState {
-      return decodeWorking(toBoardBuffers(files));
+    decodeWorking(files: BoardFiles, mode: AreaCodeMode | null): WorkingState {
+      return decodeWorking(toBoardBuffers(files, mode));
     },
-    buildFiles(base: BoardFiles, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles {
-      return fromBoardBuffers(buildFiles(toBoardBuffers(base), state, opts));
+    buildFiles(base: BoardFiles, baseMode: AreaCodeMode | null, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles {
+      return fromBoardBuffers(buildFiles(toBoardBuffers(base, baseMode), state, opts));
     },
-    withPointer(base: BoardFiles, built: BoardFiles): BoardFiles {
-      return fromBoardBuffers(withPointer(requireFile(base, 'names.bin'), toBoardBuffers(built)));
+    withPointer(base: BoardFiles, baseMode: AreaCodeMode | null, built: BoardFiles, builtMode: AreaCodeMode | null): BoardFiles {
+      return fromBoardBuffers(withPointer(requireFile(base, 'names.bin'), baseMode, toBoardBuffers(built, builtMode)));
     },
-    checkRoundTrip(files: BoardFiles, opts?: FamilyBuildOptions) {
-      return checkRoundTrip(toBoardBuffers(files), opts);
+    checkRoundTrip(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions) {
+      return checkRoundTrip(toBoardBuffers(files, mode), opts);
     },
-    checkRebuild(files: BoardFiles, opts?: FamilyBuildOptions) {
-      return checkRebuild(toBoardBuffers(files), opts);
+    checkRebuild(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions) {
+      return checkRebuild(toBoardBuffers(files, mode), opts);
     },
     fileDifferences(a: BoardFiles, b: BoardFiles) {
-      return fileDifferences(toBoardBuffers(a), toBoardBuffers(b));
+      return fileDifferences(fileTriple(a), fileTriple(b));
     },
     changeDetails: series30ChangeDetails,
     unpackLocalSyncImage(image: Buffer): BoardFiles {
       return unpackFullHttpBin(image);
     },
     packLocalSyncImage(files: BoardFiles): Buffer {
-      const { names, phone, cards } = toBoardBuffers(files);
+      const { names, phone, cards } = fileTriple(files);
       return packFullHttpBin({ 'names.bin': names, 'phone.bin': phone, 'cards.bin': cards });
     },
-    summaryCounts(files: BoardFiles) {
-      const residentsCount = parseNamesBin(requireFile(files, 'names.bin')).directory.filter((entry) => entry.name.trim() !== '').length;
+    summaryCounts(files: BoardFiles, mode: AreaCodeMode | null) {
+      const residentsCount = parseNamesBin(requireFile(files, 'names.bin'), mode).directory.filter((entry) => entry.name.trim() !== '').length;
       const cardsCount = parseCardsBin(requireFile(files, 'cards.bin')).length;
       return { residentsCount, cardsCount };
     },
-    soapResidentCounts(files: BoardFiles) {
-      return namesResidentCounts(requireFile(files, 'names.bin'));
+    soapResidentCounts(files: BoardFiles, mode: AreaCodeMode | null) {
+      return namesResidentCounts(requireFile(files, 'names.bin'), mode);
+    },
+    modeEvidence(files: BoardFiles) {
+      const names = files['names.bin'];
+      return Buffer.isBuffer(names) ? namesModeEvidence(names) : null;
     },
     phoneFields(raw: string, existing?: { phone?: string; areaCode?: string; keepLeadingOne?: boolean }) {
       const nanp = parseNanpPhone(raw, { keepLeadingOne: existing?.keepLeadingOne });
@@ -259,6 +276,7 @@ export const series30Adapter: GateFamilyAdapter = {
     minuteRawPrefix({ month, day, minute }) {
       return `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}__${String(minute).padStart(2, '0')}`;
     },
+    hiddenRawPatterns: HIDDEN_RECORD_TYPES.map((type) => `________${type.toString(16).padStart(2, '0')}%`),
     buildTxMarker: buildSeries30TxMarker,
   },
 
@@ -278,8 +296,8 @@ export const series30Adapter: GateFamilyAdapter = {
       }
       return out;
     },
-    openableRelays(_base: BoardFiles | null, prefs?: GatePrefs | null): number[] {
-      return allOpenableRelays(prefs);
+    openableRelays(_base, prefs, caps): number[] {
+      return allOpenableRelays(prefs).filter((relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays);
     },
     commandRelays(prefs?: GatePrefs | null): number[] {
       return commandRelaysOf(prefs);
@@ -288,7 +306,7 @@ export const series30Adapter: GateFamilyAdapter = {
 
   transports: {
     createTransport(gate, deps) {
-      return createGateTransport({ ...gate, systemFamily: 'series30' }, deps);
+      return createGateTransport({ ...gate, systemFamily: 'series30' }, { ...deps, firmwareRange: series30Adapter.firmwareRange ?? undefined });
     },
   },
 };

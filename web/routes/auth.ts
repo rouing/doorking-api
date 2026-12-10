@@ -52,6 +52,10 @@ export function authRoutes(modules: Modules): Route[] {
  */
 function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { config, defaults, eligibleSocialResidentGates, gateEvents, gateInfo, isSocialResidentGateEligible, mailer, permittedRelaysForUser, prefsOf, SIGN_IN_WINDOW_MS, store } = modules.context;
+  // The board profile choices a client offers (MemPLUS needs no list: Not set / On / Off where supportsMemPlus is true).
+  const boardModels = dk.SYSTEM_FAMILIES.flatMap((systemFamily) =>
+    dk.getFamilyAdapter(systemFamily).models.map(({ model }) => ({ model, systemFamily })));
+  const boardRevisions = Array.from({ length: 26 }, (_, i) => String.fromCharCode(0x41 + i));
   const {
     allSsoProviders, clearFailedSignIn, clearPasswordStepUp, clientIp, countTry, endSetup, gatePhoneForHost, hostGatePhone,
     isAllowedOrigin, isInternalRequest, loginSsoList, oneSetupAtATime, passwordOff, sessionClientFor, sessionCookieOpts,
@@ -206,7 +210,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         isResidentOnly, hasPortalUnit,
         ...(!isResidentOnly && { transports: transportsInfo() }),
         ...(session.mcpGrant && { mcpGrant: session.mcpGrant }),
-        gate: resolvedGate, defaults, holidayList: dk.FIXED_HOLIDAYS }];
+        gate: resolvedGate, defaults, boardModels, boardRevisions, holidayList: dk.FIXED_HOLIDAYS }];
     }),
 
     // Pre-login dynamic branding & staff-only SSO discovery: always returns 200 { branding, providers, ssoRequired }.
@@ -336,7 +340,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       for (const g of gates) {
         const wantedRaw = rawRelays[g.phoneNumber];
         if (!Array.isArray(wantedRaw) || !wantedRaw.length) continue;
-        const permitted = await permittedRelaysForUser(g.phoneNumber, g.role, session.user, { systemFamily: g.systemFamily });
+        const permitted = await permittedRelaysForUser(g, g.role, session.user);
         const permittedSet = new Set(permitted);
         const granted = [...new Set(wantedRaw.map(Number).filter((r) => permittedSet.has(r)))].sort((a, b) => a - b);
         if (granted.length) relays[g.phoneNumber] = granted;

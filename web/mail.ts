@@ -36,15 +36,30 @@ export function createMail(
     if (!phone) return false;
     return dk.hasGateSmtp(store, phone);
   }
+  /**
+   * One outbox batch at a time. A call while a batch runs (its rows already selected) asks for one more batch straight
+   * after it, so the new email does not wait for the 30-second timer; a failed batch is not repeated for its own sake.
+   * `sending` is cleared in the same step that sees no further request, so no call can fall between the two.
+   */
   let sending: Promise<unknown> | null = null;
+  let sendAgain = false;
   function sendEmails(): void {
-    if (sending) return;
+    if (sending) { sendAgain = true; return; }
     sending = (async () => {
-      if (!mailer && !(await dk.hasAnyGateSmtp(store))) return;
-      await dk.sendQueued(store, mailer, config.email.from, logMessages('email'), gateEmailOptions);
-    })()
-      .catch((err) => logger('email').error`Outbox failed: ${(err as Error).message}`)
-      .finally(() => { sending = null; });
+      try {
+        do {
+          sendAgain = false;
+          try {
+            if (!mailer && !(await dk.hasAnyGateSmtp(store))) continue;
+            await dk.sendQueued(store, mailer, config.email.from, logMessages('email'), gateEmailOptions);
+          } catch (err) {
+            logger('email').error`Outbox failed: ${(err as Error).message}`;
+          }
+        } while (sendAgain);
+      } finally {
+        sending = null;
+      }
+    })();
   }
   /**
    * Queues a message to an address (nothing when email is off). A failure to queue is written to the server log.

@@ -1,26 +1,30 @@
 /**
  * @module src/relay-timers
  *
- * Persisted auto-release timers for live relays ("Safe Hold-Open"). When a gate admin holds a relay open with a
- * duration, a row is saved here so the server automatically releases the relay when time expires — even across restarts.
+ * The server's record of relay holds (table relay_timers, one row per held relay). A row with `release_at` is also a
+ * persisted auto-release timer ("Safe Hold-Open"): the server releases the relay when time expires, even across
+ * restarts. A row without one records a hold that has no auto-release.
  */
 import { all, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import type { RelayTimer } from './types.ts';
+import type { RelayHold, RelayTimer } from './types.ts';
 
 const MAX_HOLD_MINUTES = 24 * 60;
+
+/** The set_by of a hold that a status read found on the board (no username or API-key actor can take this form). */
+export const RELAY_HOLD_SEEN_ON_BOARD = '(board)';
 
 interface RelayTimerRow {
   phone: string;
   relay: number;
-  release_at: string;
+  release_at: string | null;
   set_by: string;
   created_at: string;
   attempts: number;
   last_error: string | null;
 }
 
-const fromRow = (row: RelayTimerRow): RelayTimer => ({
+const holdFromRow = (row: RelayTimerRow): RelayHold => ({
   phone: row.phone,
   relay: row.relay,
   releaseAt: row.release_at,
@@ -29,6 +33,9 @@ const fromRow = (row: RelayTimerRow): RelayTimer => ({
   attempts: row.attempts,
   lastError: row.last_error,
 });
+
+/** A row read by a query that only returns timed rows. */
+const fromRow = (row: RelayTimerRow): RelayTimer => ({ ...holdFromRow(row), releaseAt: row.release_at as string });
 
 /**
  * Validates `holdMinutes` (1–1440) or an ISO `releaseAt` timestamp (up to 24 hours from `now`) and returns the release `Date`.
@@ -63,49 +70,116 @@ export function parseHoldDuration(
 }
 
 /**
- * Saves or replaces the auto-release timer for one relay on a gate.
+ * Records that a relay is held: the only INSERT, an upsert that resets attempts and last_error. With ifAbsent an
+ * existing row (and its timer) is left as it is.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param relay - Relay number (0–18).
- * @param releaseAt - Timestamp when the relay should be released.
- * @param setBy - Username or API key actor who set the timer.
- * @returns Promise resolving to the saved `RelayTimer`.
+ * @param releaseAt - When the server releases the relay, or null for a hold without auto-release.
+ * @param setBy - Username or API key actor who made the hold, or RELAY_HOLD_SEEN_ON_BOARD.
+ * @param [opts] - ifAbsent: write only when the relay has no row.
+ * @returns Promise resolving to the relay's row as it stands afterwards.
  */
-export async function setRelayTimer(store: Store, phone: string, relay: number, releaseAt: Date, setBy: string): Promise<RelayTimer> {
+export async function recordRelayHold(store: Store, phone: string, relay: number, releaseAt: Date | null, setBy: string,
+  opts: { ifAbsent?: boolean } = {}): Promise<RelayHold> {
   const phoneKey = phoneDigits(phone);
-  const now = new Date().toISOString();
-  await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
-    VALUES ($1, $2, $3, $4, $5, 0, NULL)
-    ON CONFLICT (phone, relay) DO UPDATE SET release_at = excluded.release_at, set_by = excluded.set_by,
-    created_at = excluded.created_at, attempts = 0, last_error = NULL`,
-  [phoneKey, relay, releaseAt.toISOString(), setBy, now]);
+  const values = [phoneKey, relay, releaseAt ? releaseAt.toISOString() : null, setBy, new Date().toISOString()];
+  if (opts.ifAbsent) {
+    await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+      VALUES ($1, $2, $3, $4, $5, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`, values);
+  } else {
+    await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+      VALUES ($1, $2, $3, $4, $5, 0, NULL)
+      ON CONFLICT (phone, relay) DO UPDATE SET release_at = excluded.release_at, set_by = excluded.set_by,
+      created_at = excluded.created_at, attempts = 0, last_error = NULL`, values);
+  }
   const row = (await one<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneKey, relay]))!;
-  return fromRow(row);
+  return holdFromRow(row);
 }
 
 /**
- * Removes an auto-release timer for one relay (called on manual release, cancel, or completed auto-release).
+ * Deletes the hold row of one relay, timed or untimed (a release, a confirmed Web Serial release, "Remove record").
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param relay - Relay number (0–18).
- * @returns Promise resolving to `true` if a timer existed and was removed.
+ * @returns Promise resolving to `true` if a row existed and was removed.
  */
-export async function clearRelayTimer(store: Store, phone: string, relay: number): Promise<boolean> {
+export async function clearRelayHold(store: Store, phone: string, relay: number): Promise<boolean> {
   return (await run(store, 'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneDigits(phone), relay])) > 0;
 }
 
 /**
- * Lists active auto-release timers for a gate, ordered by relay number.
+ * Cancels auto-release timers without releasing anything: timed rows keep their hold (set_by, created_at) and lose
+ * release_at; attempts and last_error are reset. Untimed rows are not touched.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @param [relay] - One relay (0–18); all of the gate's when omitted.
+ * @returns Promise resolving to the number of timers cancelled.
+ */
+export async function cancelRelayTimers(store: Store, phone: string, relay?: number): Promise<number> {
+  return run(store, `UPDATE relay_timers SET release_at = NULL, attempts = 0, last_error = NULL
+    WHERE phone = $1 AND release_at IS NOT NULL AND ($2::integer IS NULL OR relay = $2)`, [phoneDigits(phone), relay ?? null]);
+}
+
+/**
+ * Lists active auto-release timers for a gate, ordered by relay number (untimed holds are not listed).
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @returns Promise resolving to `RelayTimer[]`.
  */
 export async function listRelayTimers(store: Store, phone: string): Promise<RelayTimer[]> {
-  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 ORDER BY relay', [phoneDigits(phone)]);
+  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND release_at IS NOT NULL ORDER BY relay',
+    [phoneDigits(phone)]);
   return rows.map(fromRow);
+}
+
+/**
+ * Every hold row of a gate, timed or untimed, ordered by relay number.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @returns Promise resolving to `RelayHold[]`.
+ */
+export async function listRelayHolds(store: Store, phone: string): Promise<RelayHold[]> {
+  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 ORDER BY relay', [phoneDigits(phone)]);
+  return rows.map(holdFromRow);
+}
+
+/**
+ * Applies a relay status the server has just read to the hold rows. A relay reported off ('0') loses its untimed row
+ * (a timed row stays, so a read never disarms an auto-release). A relay reported on ('1') with no row gets an untimed
+ * one, set by madeBy.setBy for the madeBy relay and by RELAY_HOLD_SEEN_ON_BOARD otherwise. Any other code changes
+ * nothing.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @param status - The status read, one code per relay.
+ * @param [madeBy] - The relay this request held, and who held it.
+ * @returns Promise resolving to the relays whose row was written and those whose row was removed.
+ */
+export async function reconcileRelayHolds(store: Store, phone: string, status: readonly { relay: number; code: string }[],
+  madeBy?: { relay: number; setBy: string }): Promise<{ recorded: number[]; removed: number[] }> {
+  const phoneKey = phoneDigits(phone);
+  const recorded: number[] = [];
+  const removed: number[] = [];
+  for (const { relay, code } of status) {
+    if (code === '0') {
+      if (await run(store, 'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at IS NULL', [phoneKey, relay])) {
+        removed.push(relay);
+      }
+    } else if (code === '1') {
+      const setBy = madeBy && madeBy.relay === relay ? madeBy.setBy : RELAY_HOLD_SEEN_ON_BOARD;
+      if (await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+        VALUES ($1, $2, NULL, $3, $4, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`, [phoneKey, relay, setBy, new Date().toISOString()])) {
+        recorded.push(relay);
+      }
+    }
+  }
+  return { recorded, removed };
 }
 
 /**
@@ -121,17 +195,33 @@ export async function dueRelayTimers(store: Store, now = new Date()): Promise<Re
 }
 
 /**
- * Records a failed auto-release attempt and returns the updated attempt count.
+ * Records a failed auto-release attempt against the timer that was due and returns the updated attempt count. A row
+ * renewed, cancelled or removed since then is not counted.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param relay - Relay number (0–18).
+ * @param releaseAt - The `release_at` of the timer that was due.
  * @param error - Failure message from DKS Cloud.
- * @returns Promise resolving to the new `attempts` count.
+ * @returns Promise resolving to the new `attempts` count, or 0 when the relay no longer has that timer.
  */
-export async function recordRelayTimerFailure(store: Store, phone: string, relay: number, error: string): Promise<number> {
+export async function recordRelayTimerFailure(store: Store, phone: string, relay: number, releaseAt: string, error: string): Promise<number> {
   const row = await one<{ attempts: number }>(store,
-    'UPDATE relay_timers SET attempts = attempts + 1, last_error = $3 WHERE phone = $1 AND relay = $2 RETURNING attempts',
-    [phoneDigits(phone), relay, error.slice(0, 300)]);
+    `UPDATE relay_timers SET attempts = attempts + 1, last_error = $4
+      WHERE phone = $1 AND relay = $2 AND release_at = $3 RETURNING attempts`,
+    [phoneDigits(phone), relay, releaseAt, error.slice(0, 300)]);
   return row ? row.attempts : 0;
+}
+
+/**
+ * The refusal text for a change that a recorded relay hold blocks: one sentence per hold, then what to do.
+ *
+ * @param holds - The hold rows that block the change.
+ * @param labels - Relay display labels (effectiveRelayLabels).
+ * @returns The text of the refusal.
+ */
+export function relayHoldRefusal(holds: readonly Pick<RelayHold, 'relay' | 'setBy'>[], labels: Partial<Record<string, string>>): string {
+  const lines = holds.map(({ relay, setBy }) => `${labels[String(relay)] || `Relay ${relay}`} is recorded as held open (${
+    setBy === RELAY_HOLD_SEEN_ON_BOARD ? 'seen held at the gate' : `set by ${setBy}`}).`);
+  return [...lines, 'Release it first. If it is not held any more, remove the record in Gate login.'].join(' ');
 }

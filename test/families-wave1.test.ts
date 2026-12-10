@@ -34,7 +34,7 @@ function syntheticFiles(): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bi
   }
   for (const [from, to] of [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]]) names.fill(0x20, from, to);
   names[0x40] = 3;
-  const b = dk.addEntry({ names, phone: Buffer.alloc(30080, 0xff), cards: Buffer.alloc(32000, 0xff) }, {
+  const b = dk.addEntry({ names, phone: Buffer.alloc(30080, 0xff), cards: Buffer.alloc(32000, 0xff), areaCodeMode: 255 }, {
     directoryCode: '101', name: 'Smith, J', areaCode: '214', phone: '5550101', entryCode: '4821', securityLevel: 0, hidden: false, cards: [],
   });
   return { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards };
@@ -90,6 +90,7 @@ function freePort(): Promise<number> {
 type Reply = { status: number; body: Record<string, unknown> };
 
 async function withServer(fn: (ctx: {
+  app: Application;
   store: dk.Store;
   call: (method: string, url: string, body?: Record<string, unknown>) => Promise<Reply>;
 }) => Promise<void>) {
@@ -127,7 +128,7 @@ async function withServer(fn: (ctx: {
     req.end();
   });
   try {
-    await fn({ store, call });
+    await fn({ app, store, call });
   } finally {
     await app.stop('test');
     const cleanup = new pg.Pool(TEST_DB);
@@ -143,8 +144,9 @@ const isHttpStatus = (status: number) => (err: unknown): boolean =>
 // 1. Family constants & helpers
 
 test('1. family constants & helpers: SYSTEM_FAMILIES, isSystemFamily, SERIES1812_CONN_TYPES, ports & relay limits', () => {
-  assert.deepEqual([...dk.SYSTEM_FAMILIES], ['series30', 'series1812']);
+  assert.deepEqual([...dk.SYSTEM_FAMILIES], ['series30', 'series4e', 'series1812']);
   assert.equal(dk.isSystemFamily('series30'), true);
+  assert.equal(dk.isSystemFamily('series4e'), true);
   assert.equal(dk.isSystemFamily('series1812'), true);
   for (const bad of ['', 'series1830', '1812', null, undefined, 1812]) {
     assert.equal(dk.isSystemFamily(bad), false, `isSystemFamily(${String(bad)})`);
@@ -153,6 +155,7 @@ test('1. family constants & helpers: SYSTEM_FAMILIES, isSystemFamily, SERIES1812
   assert.equal(dk.checkSystemFamily(undefined), 'series30');
   assert.equal(dk.checkSystemFamily(''), 'series30');
   assert.equal(dk.checkSystemFamily('series1812'), 'series1812');
+  assert.equal(dk.checkSystemFamily('series4e'), 'series4e');
   assert.throws(() => dk.checkSystemFamily('bogus'), isHttpStatus(400));
 
   assert.deepEqual([...dk.SERIES1812_CONN_TYPES], ['dks_cellular', 'im_server_modem', 'network_tcp', 'rs232', 'local_serial']);
@@ -167,6 +170,12 @@ test('1. family constants & helpers: SYSTEM_FAMILIES, isSystemFamily, SERIES1812
   }
   for (const supported of dk.SERIES1812_CONN_TYPES) {
     assert.equal(dk.checkConnTypeForFamily(supported, 'series1812'), supported);
+  }
+  // Series 4E has no TCP/IP link.
+  assert.deepEqual([...dk.SERIES4E_CONN_TYPES], ['im_server_modem', 'rs232', 'local_serial']);
+  for (const connType of dk.CONN_TYPES) {
+    if (dk.SERIES4E_CONN_TYPES.includes(connType)) assert.equal(dk.checkConnTypeForFamily(connType, 'series4e'), connType);
+    else assert.throws(() => dk.checkConnTypeForFamily(connType, 'series4e'), isHttpStatus(400), connType);
   }
 
   assert.equal(dk.defaultNetPortFor('series30'), 1040);
@@ -192,6 +201,20 @@ test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 614
   assert.equal(s30.relays.maxRelays, 19);
   assert.equal(s30.relays.builtInRelays, 3);
   assert.equal(s30.transactions.recordSize, 10);
+  assert.equal(s30.models, dk.SERIES30_MODELS);
+  assert.deepEqual(s30.familyRules, []);
+
+  const s4e = dk.getFamilyAdapter('series4e');
+  assert.equal(s4e.family, 'series4e');
+  assert.equal(s4e.models, dk.SERIES4E_MODELS);
+  assert.equal(s4e.familyRules, dk.SERIES4E_FAMILY_RULES);
+
+  // Byte layout and the firmware bytes a direct link accepts, per family.
+  assert.deepEqual(dk.SYSTEM_FAMILIES.map((family) => [family, dk.getFamilyAdapter(family).layout, dk.getFamilyAdapter(family).firmwareRange]), [
+    ['series30', 'series30-triad', [0x1f, 0x32]],
+    ['series4e', 'series30-triad', [0x15, 0x1e]],
+    ['series1812', '1812-flat', null],
+  ]);
 
   const s1812 = dk.getFamilyAdapter('series1812');
   assert.equal(s1812.family, 'series1812');
@@ -207,16 +230,19 @@ test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 614
   assert.equal(s1812.directory.entryCodeDigits, 5);
   assert.equal(s1812.directory.maxEntryCodeLength, 8);
   assert.equal(s1812.directory.grantAccessDigit(), '9');
+  assert.deepEqual(s1812.models, []);
+  assert.deepEqual(s1812.familyRules, []);
 
   const img1812 = Buffer.alloc(6144, 0xff);
   img1812[0x17c2] = 2; // 2 RS-485 expansion relays + 2 built-in -> relays 0..3
   img1812[0x0120] = 5; // Relay 0 momentary tone -> '5'
-  assert.deepEqual(s1812.relays.openableRelays(null), [0, 1, 2, 3, 4, 5, 6, 7]);
-  assert.deepEqual(s1812.relays.openableRelays({ 'data1812.bin': img1812 }), [0, 1, 2, 3]);
+  const caps1812 = dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series1812' }, { enable1812Writes: false });
+  assert.deepEqual(s1812.relays.openableRelays(null, null, caps1812), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(s1812.relays.openableRelays({ 'data1812.bin': img1812 }, null, caps1812), [0, 1, 2, 3]);
   assert.equal(s1812.directory.grantAccessDigit({ 'data1812.bin': img1812 }), '5');
   img1812[0x17c2] = 0;
   img1812[0x0120] = 0x0c; // None -> fallback '9'
-  assert.deepEqual(s1812.relays.openableRelays({ 'data1812.bin': img1812 }), [0, 1]);
+  assert.deepEqual(s1812.relays.openableRelays({ 'data1812.bin': img1812 }, null, caps1812), [0, 1]);
   assert.equal(s1812.directory.grantAccessDigit({ 'data1812.bin': img1812 }), '9');
 
   assert.deepEqual(s1812.directory.phoneFields('214-555-0199'), { phone: '214-555-0199', areaCode: '' });
@@ -233,14 +259,14 @@ test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 614
   const stubs: [string, () => unknown][] = [
     ['settings.decodeSettings', () => s1812.settings.decodeSettings({})],
     ['settings.applySettingEdits', () => s1812.settings.applySettingEdits({}, {})],
-    ['directory.parseDirectory', () => s1812.directory.parseDirectory({})],
-    ['directory.decodeWorking', () => s1812.directory.decodeWorking({})],
-    ['directory.buildFiles', () => s1812.directory.buildFiles({}, emptyState)],
-    ['directory.checkRoundTrip', () => s1812.directory.checkRoundTrip({})],
-    ['directory.checkRebuild', () => s1812.directory.checkRebuild({})],
+    ['directory.parseDirectory', () => s1812.directory.parseDirectory({}, null)],
+    ['directory.decodeWorking', () => s1812.directory.decodeWorking({}, null)],
+    ['directory.buildFiles', () => s1812.directory.buildFiles({}, null, emptyState)],
+    ['directory.checkRoundTrip', () => s1812.directory.checkRoundTrip({}, null)],
+    ['directory.checkRebuild', () => s1812.directory.checkRebuild({}, null)],
     ['directory.fileDifferences', () => s1812.directory.fileDifferences({}, {})],
-    ['directory.changeDetails', () => s1812.directory.changeDetails({}, {})],
-    ['directory.summaryCounts', () => s1812.directory.summaryCounts({})],
+    ['directory.changeDetails', () => s1812.directory.changeDetails({}, null, {}, null)],
+    ['directory.summaryCounts', () => s1812.directory.summaryCounts({}, null)],
     ['directory.generateEntryCode', () => s1812.directory.generateEntryCode([])],
     ['transactions.parseRaw', () => s1812.transactions.parseRaw('00'.repeat(13))],
     ['transactions.orderPull', () => s1812.transactions.orderPull(Buffer.alloc(0))],
@@ -270,6 +296,17 @@ test('3. capabilitiesFor & config: 1812 write gating, liveRelays matrix, and tra
     assert.equal(enabledCfg.dks.enable1812Writes, true);
     const disabledCfg = dk.loadConfig({ file, env: { DKS_ENABLE_1812_WRITES: '0' }, args: [] });
     assert.equal(disabledCfg.dks.enable1812Writes, false);
+
+    // dks.sendOldStamp is on unless DKS_SEND_OLD_STAMP turns it off; an empty value (Compose passes one) keeps the default.
+    assert.equal(defCfg.dks.sendOldStamp, true);
+    assert.equal(dk.loadConfig({ file, env: { DKS_SEND_OLD_STAMP: 'false' }, args: [] }).dks.sendOldStamp, false);
+    assert.equal(dk.loadConfig({ file, env: { DKS_SEND_OLD_STAMP: '0' }, args: [] }).dks.sendOldStamp, false);
+    assert.equal(dk.loadConfig({ file, env: { DKS_SEND_OLD_STAMP: '' }, args: [] }).dks.sendOldStamp, true);
+    assert.equal(dk.loadConfig({ file, env: { DKS_SEND_OLD_STAMP: 'true' }, args: [] }).dks.sendOldStamp, true);
+    const offFile = path.join(dir, 'off.json');
+    fs.writeFileSync(offFile, JSON.stringify({ dks: { sendOldStamp: false } }), { mode: 0o600 });
+    assert.equal(dk.loadConfig({ file: offFile, env: {}, args: [] }).dks.sendOldStamp, false);
+    assert.equal(dk.loadConfig({ file: offFile, env: { DKS_SEND_OLD_STAMP: '' }, args: [] }).dks.sendOldStamp, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -360,9 +397,9 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   // 5a. Series-30 archivePull writes to gate_pull_archive_files with NULL legacy columns, hashes in canonical
   // adapter.cacheFiles order, dedupes identical pulls regardless of key order, and rejects missing required files.
   const s30Files = syntheticFiles();
-  const entry = await dk.archivePull(store, '5550130', s30Files, { actor: 'admin', at: new Date('2026-12-05T10:00:00Z') });
+  const entry = await dk.archivePull(store, '5550130', s30Files, { actor: 'admin', at: new Date('2026-12-05T10:00:00Z'), mode: 255 });
   assert.ok(entry);
-  assert.equal(await dk.archivePull(store, '5550130', s30Files, { actor: 'admin', at: new Date('2026-12-05T10:05:00Z') }), null);
+  assert.equal(await dk.archivePull(store, '5550130', s30Files, { actor: 'admin', at: new Date('2026-12-05T10:05:00Z'), mode: 255 }), null);
 
   // Shuffled key order produces the exact same canonical hash (names.bin -> phone.bin -> cards.bin) and dedupes.
   const shuffledS30: dk.BoardFiles = {
@@ -370,7 +407,7 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
     'phone.bin': s30Files['phone.bin'],
     'names.bin': s30Files['names.bin'],
   };
-  assert.equal(await dk.archivePull(store, '5550130', shuffledS30, { actor: 'admin', at: new Date('2026-12-05T10:06:00Z') }), null);
+  assert.equal(await dk.archivePull(store, '5550130', shuffledS30, { actor: 'admin', at: new Date('2026-12-05T10:06:00Z'), mode: 255 }), null);
 
   const expectedHash = crypto.createHash('sha256')
     .update(s30Files['names.bin'])
@@ -391,11 +428,11 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
 
   // Missing any required adapter.cacheFiles entry throws an explicit error.
   await assert.rejects(
-    dk.archivePull(store, '5550130', { 'names.bin': s30Files['names.bin'], 'phone.bin': s30Files['phone.bin'] }, { actor: 'admin' }),
+    dk.archivePull(store, '5550130', { 'names.bin': s30Files['names.bin'], 'phone.bin': s30Files['phone.bin'] }, { actor: 'admin', mode: 255 }),
     /missing required file\(s\): cards\.bin/i,
   );
   await assert.rejects(
-    dk.archivePull(store, '5550181', { 'names.bin': s30Files['names.bin'] }, { actor: 'admin', systemFamily: 'series1812' }),
+    dk.archivePull(store, '5550181', { 'names.bin': s30Files['names.bin'] }, { actor: 'admin', systemFamily: 'series1812', mode: null }),
     /missing required file\(s\): data1812\.bin/i,
   );
 
@@ -409,6 +446,7 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   const readBack = await dk.readPullArchive(store, '5550130', entry.id);
   assert.ok(readBack);
   assert.equal(readBack.systemFamily, 'series30');
+  assert.equal(readBack.mode, 255);
   assert.ok(readBack.files['names.bin'].equals(s30Files['names.bin']));
   assert.ok(readBack.files['phone.bin'].equals(s30Files['phone.bin']));
   assert.ok(readBack.files['cards.bin'].equals(s30Files['cards.bin']));
@@ -434,6 +472,7 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   const legacyRead = await dk.readPullArchive(store, '5550130', Number(legacy!.id));
   assert.ok(legacyRead);
   assert.equal(legacyRead.systemFamily, 'series30');
+  assert.equal(legacyRead.mode, null, 'a row stored before modes were recorded has none');
   assert.ok(legacyRead.files['names.bin'].equals(legacyNames));
   assert.ok(legacyRead.files['phone.bin'].equals(s30Files['phone.bin']));
   assert.ok(legacyRead.files['cards.bin'].equals(s30Files['cards.bin']));
@@ -442,7 +481,7 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   // archivePull itself currently hits the Wave-1 501 stub on series1812Adapter.directory.summaryCounts.
   const img1812 = Buffer.alloc(6144, 0xaa);
   await assert.rejects(
-    dk.archivePull(store, '5550181', { 'data1812.bin': img1812 }, { actor: 'admin', systemFamily: 'series1812' }),
+    dk.archivePull(store, '5550181', { 'data1812.bin': img1812 }, { actor: 'admin', systemFamily: 'series1812', mode: null }),
     isHttpStatus(501),
   );
   const inserted1812 = await dk.one<{ id: number }>(
@@ -462,6 +501,24 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   assert.equal(read1812.systemFamily, 'series1812');
   assert.deepEqual(Object.keys(read1812.files), ['data1812.bin']);
   assert.ok(read1812.files['data1812.bin'].equals(img1812));
+  assert.equal(read1812.mode, null);
+  // An 1812 pull has no area-code mode: the same bytes as the newest row are skipped, as before.
+  assert.equal(await dk.archivePull(store, '5550181', { 'data1812.bin': img1812 }, { actor: 'admin', systemFamily: 'series1812', mode: null }), null);
+}));
+
+test('5d. area-code mode: the series1812 adapter has none and ignores the one it is given', withStore(async (store) => {
+  await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
+  await dk.registerGate(store, { ...GATE, phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular' }, 'admin');
+  const s1812 = dk.series1812Adapter;
+  assert.equal(s1812.directory.modeEvidence, undefined);
+  const img = { 'data1812.bin': Buffer.alloc(6144, 0xaa) };
+  const built = { 'data1812.bin': Buffer.alloc(6144, 0xbb) };
+  assert.equal(s1812.directory.withPointer(img, 10, built, 255), built);
+  for (const configured of [10, 255] as const) {
+    assert.equal(await dk.pulledAreaCodeMode(store, '5550181', img, { configured }), null);
+    assert.equal(await dk.pulledAreaCodeMode(store, '5550181', img, { configured, sent: { mode: 10, verified: true } }), null);
+  }
+  assert.equal(typeof dk.series30Adapter.directory.modeEvidence, 'function');
 }));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -607,7 +664,7 @@ test('8. gate-cache: readCacheFile, cacheFileData, and readBaseFile enforce fami
   await dk.registerGate(store, { ...GATE, phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular' }, 'admin');
 
   const files = syntheticFiles();
-  await dk.applyPull(store, '5550130', files);
+  await dk.applyPull(store, '5550130', files, 255);
   // Seed an internal secret row in gate_files to confirm public readers never serve it.
   await dk.run(
     store,
@@ -714,7 +771,7 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     // Seed a series30 gate, a cellular series1812 gate, and a local_serial series1812 gate.
     await dk.registerGate(store, { ...GATE, phoneNumber: '5550130', systemFamily: 'series30' }, 'admin');
-    await dk.applyPull(store, '5550130', syntheticFiles());
+    await dk.applyPull(store, '5550130', syntheticFiles(), 255);
     await dk.registerGate(store, {
       ...GATE, phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular',
     }, 'admin');
@@ -784,7 +841,8 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
       residentPortal: { buzzRelays: [8, 9] },
     });
     assert.equal(prefsBuzzAllOut.status, 200);
-    assert.deepEqual((prefsBuzzAllOut.body.residentPortal as { buzzRelays?: number[] }).buzzRelays, [0]);
+    // A present list is kept as filtered, also when that leaves it empty.
+    assert.deepEqual((prefsBuzzAllOut.body.residentPortal as { buzzRelays?: number[] }).buzzRelays, []);
 
     // PUT /cameras on series1812: accepts relay indices 0..7 and rejects index 8 with 400.
     const camOk = await call('PUT', '/api/gates/5550181/cameras', {
@@ -846,6 +904,22 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
 
 // ---------------------------------------------------------------------------------------------------------------
 // 11. C-1(a): pulseRelay Unknown ('2') -> 502 with zero relay_timers rows & 409 on rs232/local_serial
+
+test('10b. a change of connection type with a relay hold recorded is judged by the family: network_tcp -> rs232 is refused on 1812 only',
+  { timeout: 60000 }, () => withServer(async ({ app, store }) => {
+    const tcp = { masterCode: '1234', dksUser: '', dksPassword: '', connType: 'network_tcp' as const, netHost: '192.168.1.50' };
+    const s30 = await dk.registerGate(store, { ...tcp, phoneNumber: '5550131', systemFamily: 'series30' }, 'admin');
+    const s1812 = await dk.registerGate(store, { ...tcp, phoneNumber: '5550184', systemFamily: 'series1812' }, 'admin');
+    for (const rec of [s30, s1812]) await dk.recordRelayHold(store, rec.phoneNumber, 1, new Date(Date.now() + 60_000), 'admin');
+    const { connTypeChangeRefusal } = app.modules.context;
+    assert.equal(await connTypeChangeRefusal(s30, 'rs232'), null);
+    assert.equal(await connTypeChangeRefusal(s1812, 'rs232'),
+      'RS-232 Direct has no live relay control for this gate, so the app could not release a relay after the change. '
+      + `${dk.relayHoldRefusal([{ relay: 1, setBy: 'admin' }], await app.modules.context.effectiveRelayLabels(s1812))}`);
+    assert.equal(await connTypeChangeRefusal(s1812, 'network_tcp'), null, 'the type is kept');
+    await dk.clearRelayHold(store, s1812.phoneNumber, 1);
+    assert.equal(await connTypeChangeRefusal(s1812, 'rs232'), null, 'no hold recorded');
+  }));
 
 test('11. C-1(a): pulseRelay rejects Unknown (code 2) with 502 leaving zero relay_timers rows, and rejects 1812 rs232/local_serial with 409', withStore(async (store) => {
   await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
@@ -1050,6 +1124,12 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
     await dk.closeStore(store2);
     store2 = null;
 
+    // The added system_family columns carry the named three-family CHECK.
+    assert.deepEqual(await systemFamilyChecks(store), [
+      { tbl: 'gate_pull_archive', conname: 'gate_pull_archive_system_family_check', series4e: true },
+      { tbl: 'managed_gates', conname: 'managed_gates_system_family_check', series4e: true },
+    ]);
+
     // Preserved defaults on pre-upgrade managed_gates row.
     const gateRow = await dk.one<{ system_family: string; board_info: unknown }>(
       store,
@@ -1136,6 +1216,63 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
       const cleanup = new pg.Pool(TEST_DB);
       try { await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); } finally { await cleanup.end(); }
     }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The CHECK constraints on system_family of the store's own two tables.
+const systemFamilyChecks = (store: dk.Store) => dk.all<{ tbl: string; conname: string; series4e: boolean }>(store,
+  `SELECT t.tbl, c.conname, pg_get_constraintdef(c.oid) LIKE '%''series4e''%' AS series4e
+   FROM unnest(ARRAY['managed_gates', 'gate_pull_archive']) AS t(tbl)
+   JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%'
+   ORDER BY t.tbl, c.conname`);
+
+test('14b. schema.sql: a system_family column without a CHECK gets the named one; a two-family CHECK is replaced, once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fam-check-'));
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const keyFile = path.join(dir, 'key');
+  const setupPool = new pg.Pool({ ...TEST_DB, options: `-c search_path=${schema}` });
+  let store: dk.Store | null = null;
+  try {
+    await setupPool.query(`CREATE SCHEMA ${schema}`);
+    await setupPool.query(`
+      CREATE TABLE managed_gates (
+        phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL, dks_password TEXT NOT NULL,
+        added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL, verified BOOLEAN NOT NULL DEFAULT true,
+        conn_type TEXT NOT NULL DEFAULT 'dks_cellular', system_family TEXT NOT NULL DEFAULT 'series30',
+        dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER
+      );
+      CREATE TABLE gate_pull_archive (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+        system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812')),
+        pulled_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL, hash TEXT NOT NULL,
+        residents_count INTEGER NOT NULL, cards_count INTEGER NOT NULL,
+        names_bin BYTEA NOT NULL, phone_bin BYTEA NOT NULL, cards_bin BYTEA NOT NULL
+      );
+    `);
+    assert.deepEqual(await systemFamilyChecks({ db: setupPool } as unknown as dk.Store), [
+      { tbl: 'gate_pull_archive', conname: 'gate_pull_archive_system_family_check', series4e: false },
+    ]);
+
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    const after = [
+      { tbl: 'gate_pull_archive', conname: 'gate_pull_archive_system_family_check', series4e: true },
+      { tbl: 'managed_gates', conname: 'managed_gates_system_family_check', series4e: true },
+    ];
+    assert.deepEqual(await systemFamilyChecks(store), after);
+    await dk.closeStore(store);
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    assert.deepEqual(await systemFamilyChecks(store), after);
+
+    await dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+      VALUES ('5550140', 'mc', 'u', 'p', 'admin', now(), 'series4e')`);
+    await assert.rejects(dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+      VALUES ('5550141', 'mc', 'u', 'p', 'admin', now(), 'series40')`), /system_family_check/);
+  } finally {
+    await setupPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+    await setupPool.end().catch(() => {});
+    if (store) await dk.closeStore(store).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,11 +1,12 @@
 /**
  * @module src/families
  *
- * Registry of DoorKing hardware family adapters (`series30` and `series1812`).
+ * Registry of DoorKing hardware family adapters (`series30`, `series4e` and `series1812`).
  */
-import type { BoardFiles, SystemFamily } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, SystemFamily } from '../types.ts';
 import { series30Adapter, fromBoardBuffers, toBoardBuffers } from './series30.ts';
 import { series1812Adapter } from './series1812.ts';
+import { series4eAdapter } from './series4e.ts';
 import type { GateFamilyAdapter } from './types.ts';
 
 export type {
@@ -21,17 +22,18 @@ export type {
   GateFamilyAdapter,
   RelayStatus,
 } from './types.ts';
-export { series30Adapter, series1812Adapter, fromBoardBuffers, toBoardBuffers };
+export { series30Adapter, series4eAdapter, series1812Adapter, fromBoardBuffers, toBoardBuffers };
 
 const ADAPTERS: Record<SystemFamily, GateFamilyAdapter> = {
   series30: series30Adapter,
+  series4e: series4eAdapter,
   series1812: series1812Adapter,
 };
 
 /**
  * Resolves the `GateFamilyAdapter` for `systemFamily`.
  *
- * @param systemFamily - Hardware family (`'series30'` or `'series1812'`).
+ * @param systemFamily - Hardware family (`'series30'`, `'series4e'` or `'series1812'`).
  * @returns The matching adapter.
  */
 export function getFamilyAdapter(systemFamily: SystemFamily): GateFamilyAdapter {
@@ -61,4 +63,23 @@ export function extractFiles(
     out[name] = entry[which];
   }
   return out;
+}
+
+/**
+ * The area-code mode of the copy `extractFiles` takes from the same record (`mode` of the working copy, `baseMode` of
+ * the last-pulled copy; every file of a copy carries the same one).
+ *
+ * @param adapter - Target gate family adapter.
+ * @param cacheFiles - Cached files keyed by filename (each holding `{ mode, baseMode }`).
+ * @param which - Which copy (`'data'` for working copy, `'base'` for last-pulled copy).
+ * @returns The copy's area-code mode, or `null` when not recorded.
+ */
+export function extractMode(
+  adapter: GateFamilyAdapter,
+  cacheFiles: Record<string, { mode: AreaCodeMode | null; baseMode: AreaCodeMode | null }>,
+  which: 'data' | 'base',
+): AreaCodeMode | null {
+  const entry = cacheFiles[adapter.cacheFiles[0]];
+  if (!entry) return null;
+  return which === 'data' ? entry.mode : entry.baseMode;
 }

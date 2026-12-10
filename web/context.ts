@@ -7,7 +7,7 @@ import path from 'node:path';
 import * as dk from '../index.ts';
 import type { RecordChange } from '../src/audit.ts';
 import type { SnapshotProgress, SnapshotResult } from '../src/cameras.ts';
-import type { ApiKeyScope, GatePrefs, GateRole } from '../src/types.ts';
+import type { ApiKeyScope, GatePrefs, GateRole, JobErrorCode } from '../src/types.ts';
 import { logger, logMessages } from '../src/logging.ts';
 
 export type Body = Record<string, unknown>; // request JSON, checked by each handler
@@ -46,7 +46,7 @@ export interface LocalSyncLease {
 }
 export interface JobState {
   state: 'idle' | 'running' | 'done' | 'failed'; what?: string; phoneNumber?: string; user?: string; account?: string; // account: the DKS login (lower case)
-  startedAt?: Date; finishedAt?: Date; log: string[]; error?: string; adding?: boolean;
+  startedAt?: Date; finishedAt?: Date; log: string[]; error?: string; errorCode?: JobErrorCode; adding?: boolean;
   localSync?: boolean;
   lease?: LocalSyncLease;
 }
@@ -89,6 +89,7 @@ export interface JobEventPayload {
   finishedAt?: Date;
   log: string[];
   error?: string;
+  errorCode?: JobErrorCode;
   adding?: boolean;
   busyElsewhere?: boolean;
   localSync?: boolean;
@@ -251,14 +252,14 @@ export function createContext(deps: Services) {
   /** Gate-match defaults for the login form; the browser can override them in the Connect panel. */
   const defaults = config.gateDefaults;
   const client = () => new dk.DksCloudClient({ url: config.dks.url, log: logMessages('dks', 'debug') });
-  /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports). */
+  /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports), built by its family's adapter. */
   const transportHooks: dk.TransportHooks = deps.transportHooks ?? {};
   const localSyncLeaseMs = deps.localSyncLeaseMs;
-  const transportFor = (gate: dk.TransportGate): dk.GateTransport => dk.createGateTransport(gate, {
+  const transportFor = (gate: dk.TransportGate): dk.GateTransport => dk.getFamilyAdapter(gate.systemFamily).transports.createTransport(gate, {
     transports: config.transports,
     client,
     hooks: transportHooks,
-    readBaseFile: (phone, name) => dk.readBaseFile(store, phone, name),
+    sendOldStamp: config.dks.sendOldStamp && capsOf(gate).supportsDownloadStamps,
   });
   const cameras = deps.cameras;
   /**
@@ -333,11 +334,28 @@ export function createContext(deps: Services) {
     return asGate(rec, role, session.user);
   }
   const prefsOf = (phone: string): Promise<GatePrefs> => dk.getPrefs(store, phone);
-  const capsOf = (gate: { connType?: dk.ConnType; systemFamily: dk.SystemFamily }): dk.GateCapabilities =>
+  const capsOf = (gate: {
+    connType?: dk.ConnType; systemFamily: dk.SystemFamily;
+    boardModel?: dk.BoardModel | null; boardRevision?: dk.BoardRevision | null; memPlus?: dk.MemPlus | null;
+  }): dk.GateCapabilities =>
     dk.capabilitiesFor(
-      { connType: gate.connType ?? 'dks_cellular', systemFamily: gate.systemFamily },
+      {
+        connType: gate.connType ?? 'dks_cellular', systemFamily: gate.systemFamily,
+        boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
+      },
       { enable1812Writes: config.dks.enable1812Writes },
     );
+  /** The capabilities of the gate's family and connection type alone, before its board profile takes anything away. */
+  const baseCapsOf = (gate: { connType?: dk.ConnType; systemFamily: dk.SystemFamily }): dk.GateCapabilities =>
+    capsOf({ connType: gate.connType, systemFamily: gate.systemFamily });
+  /**
+   * The "Area codes" setting of a gate that has none stored: the server default when the gate's family can hold it,
+   * otherwise the family's first mode (255 on a family without area codes). The board profile does not change it.
+   */
+  const areaCodesFallback = (gate: { systemFamily: dk.SystemFamily }): string => {
+    const modes = baseCapsOf(gate).areaCodeModes;
+    return modes.includes(dk.areaCodeLimit(defaults.areaCodes)) ? defaults.areaCodes : `${modes[0] ?? 255} Area Codes`;
+  };
   /** Returns effective relay display labels for a gate (board names for 1812; prefs.relayLabels for Series-30). */
   async function effectiveRelayLabels(
     gateOrPhone: string | { phoneNumber: string; systemFamily: dk.SystemFamily },
@@ -349,7 +367,7 @@ export function createContext(deps: Services) {
       : gateOrPhone.systemFamily;
     const adapter = dk.getFamilyAdapter(resolvedFamily);
     const resolvedPrefs = prefs ?? await prefsOf(phone);
-    if (resolvedFamily === 'series30') {
+    if (adapter.layout === 'series30-triad') {
       return adapter.relays.relayLabels(null, resolvedPrefs);
     }
     let working: dk.BoardFiles | null = null;
@@ -363,27 +381,50 @@ export function createContext(deps: Services) {
     }
     return adapter.relays.relayLabels(working, resolvedPrefs);
   }
-  /** Returns the relay numbers `username` (with gate `role`) is allowed to buzz open on `phone`. */
+  /**
+   * The refusal of a change to a connection type without live relay control while any relay hold is recorded for the
+   * gate: the server could not release that relay after the change. A change that keeps the type is never refused.
+   * Reads the hold rows only; takes no lock and contacts no board.
+   *
+   * @param gate - The stored gate record.
+   * @param next - The checked connection type the request would save.
+   * @returns The 409 text, or null when the change may go ahead.
+   */
+  async function connTypeChangeRefusal(
+    gate: { phoneNumber: string; connType: dk.ConnType; systemFamily: dk.SystemFamily },
+    next: dk.ConnType,
+  ): Promise<string | null> {
+    if (next === gate.connType || baseCapsOf({ connType: next, systemFamily: gate.systemFamily }).liveRelays) return null;
+    const holds = await dk.listRelayHolds(store, gate.phoneNumber);
+    if (!holds.length) return null;
+    const labels = await effectiveRelayLabels(gate);
+    return `${dk.CONN_TYPE_META[next].label} has no live relay control for this gate, so the app could not release a relay after the change. `
+      + dk.relayHoldRefusal(holds, labels);
+  }
+  /** The relays the gate offers to open: its family's list for the stored image and prefs, under its board profile. */
+  async function openableRelaysFor(gate: Parameters<typeof capsOf>[0] & { phoneNumber: string }, prefs: GatePrefs): Promise<number[]> {
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    const buf1812 = adapter.layout === '1812-flat' ? await dk.readBaseFile(store, gate.phoneNumber, 'data1812.bin') : null;
+    const base: dk.BoardFiles | null = buf1812 ? { 'data1812.bin': buf1812 } : null;
+    return adapter.relays.openableRelays(base, prefs, capsOf(gate));
+  }
+  /** Returns the relay numbers `username` (with gate `role`) is allowed to buzz open on `gate`. */
   async function permittedRelaysForUser(
-    phone: string,
+    gate: Parameters<typeof capsOf>[0] & { phoneNumber: string },
     role: GateRole,
     username: string,
-    { prefs, requireBuzzEnabled = true, owned, systemFamily }:
-      { prefs?: GatePrefs; requireBuzzEnabled?: boolean; owned?: string[]; systemFamily?: dk.SystemFamily } = {},
+    { prefs, requireBuzzEnabled = true, owned }: { prefs?: GatePrefs; requireBuzzEnabled?: boolean; owned?: string[] } = {},
   ): Promise<number[]> {
+    const phone = gate.phoneNumber;
     const resolved = prefs ?? await prefsOf(phone);
-    const family = systemFamily ?? await dk.getGateFamily(store, phone);
-    const portal = role === 'admin' ? null : dk.normalizeResidentPortalPrefs(resolved.residentPortal, family);
+    const portal = role === 'admin' ? null : dk.normalizeResidentPortalPrefs(resolved.residentPortal, gate.systemFamily);
     if (portal) {
       if (!portal.enabled) return [];
       if (requireBuzzEnabled && !portal.buzzEnabled) return [];
       const units = owned ?? await dk.ownedPortalUnits(store, phone, username);
       if (!units.length) return [];
     }
-    const adapter = dk.getFamilyAdapter(family);
-    const buf1812 = family === 'series1812' ? await dk.readBaseFile(store, phone, 'data1812.bin') : null;
-    const base: dk.BoardFiles | null = buf1812 ? { 'data1812.bin': buf1812 } : null;
-    const openable = adapter.relays.openableRelays(base, resolved);
+    const openable = await openableRelaysFor(gate, resolved);
     if (!portal) return openable;
     const openableSet = new Set(openable);
     return portal.buzzRelays.filter((r) => openableSet.has(r));
@@ -397,6 +438,9 @@ export function createContext(deps: Services) {
       connType: dk.ConnType;
       systemFamily: dk.SystemFamily;
       boardInfo?: dk.BoardInfo | null;
+      boardModel: dk.BoardModel | null;
+      boardRevision: dk.BoardRevision | null;
+      memPlus: dk.MemPlus | null;
     },
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
@@ -425,7 +469,10 @@ export function createContext(deps: Services) {
       connType,
       systemFamily,
       boardInfo: gate.boardInfo ?? null,
-      capabilities: capsOf({ connType, systemFamily }),
+      capabilities: capsOf({ connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus }),
+      boardModel: gate.boardModel,
+      boardRevision: gate.boardRevision,
+      memPlus: gate.memPlus,
     };
   };
   /**
@@ -446,7 +493,7 @@ export function createContext(deps: Services) {
   const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, effectiveRelayLabels, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, baseCapsOf, areaCodesFallback, connTypeChangeRefusal, effectiveRelayLabels, openableRelaysFor, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

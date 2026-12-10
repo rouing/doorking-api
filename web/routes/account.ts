@@ -171,7 +171,7 @@ export function accountRoutes(modules: Modules): Route[] {
     const out: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
     for (const g of gates) {
       const prefs = await prefsOf(g.phoneNumber);
-      const allowed = await permittedRelaysForUser(g.phoneNumber, g.role, username, { prefs, systemFamily: g.systemFamily });
+      const allowed = await permittedRelaysForUser(g, g.role, username, { prefs });
       if (!allowed.length) continue;
       const labels = await effectiveRelayLabels(g.phoneNumber, { systemFamily: g.systemFamily, prefs });
       const hidden = new Set(hiddenRelays[g.phoneNumber] || []);

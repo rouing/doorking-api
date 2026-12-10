@@ -5,10 +5,25 @@
  */
 import fs from 'node:fs';
 import * as dk from '../../index.ts';
-import type { GatePrefs } from '../../src/types.ts';
+import type { GatePrefs, GateTracker } from '../../src/types.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route, webOnly } from '../routing.ts';
 import { logger } from '../../src/logging.ts';
+import { RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../editing.ts';
+import { REVERT_SEND_RUNNING_TEXT } from '../jobs.ts';
+
+/**
+ * The Tracker switches as the prefs replies give them: the remembered strike times belong to the server, which puts
+ * them back itself.
+ *
+ * @param tracker - The stored Tracker prefs.
+ * @returns The three switches.
+ */
+function trackerReply(tracker?: Partial<GateTracker>): Partial<GateTracker> | undefined {
+  if (!tracker) return undefined;
+  const { enabled, tracker1, tracker2 } = tracker;
+  return { enabled, tracker1, tracker2 };
+}
 
 /**
  * Working copy routes.
@@ -24,7 +39,17 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     sendFile, withHistory, workingFiles,
   } = modules.editing;
   const { forgetSnapRun, snapRunOf, snapshotWorkFor } = modules.snapshots;
-  const { busy, dropQueuedSchedules, forgetJob, scheduleRunningFor } = modules.jobs;
+  const { busy, dropQueuedSchedules, forgetJob, holdUnlessSending, scheduleRunningFor } = modules.jobs;
+  /** The prefs as both prefs routes reply: Tracker as its switches, the effective relay labels, normalised alerts. */
+  async function prefsReply(gate: { phoneNumber: string; systemFamily: dk.SystemFamily }, prefs: GatePrefs): Promise<Record<string, unknown>> {
+    const relayLabels = dk.getFamilyAdapter(gate.systemFamily).layout === '1812-flat'
+      ? await effectiveRelayLabels(gate, { prefs })
+      : prefs.relayLabels;
+    return {
+      ...prefs, ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }), ...(relayLabels !== undefined && { relayLabels }),
+      alerts: dk.normalizeGateAlertSettings(prefs.alerts),
+    };
+  }
   return [
     // Gate settings in the working copy (names.bin for Series-30, data1812.bin for 1812). PUT body: { <field key>: value, ... }.
     route('GET', `${G}/settings`, 'gate', ({ gate }) => gateSettings(gate)),
@@ -44,24 +69,20 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       return out;
     }),
 
-    // The working copy: status (with the conflicts to decide), reset to the gate (drops unsent changes), deciding a
-    // conflict ({ kind: resident|card|setting, key, choice: mine|gate }), and file downloads (.bin / .map).
+    // The working copy: status (with the conflicts to decide), reset to the gate (drops unsent changes; refused while a
+    // send of the gate is prepared or runs), deciding a conflict ({ kind: resident|card|setting, key, choice: mine|gate }),
+    // and file downloads (.bin / .map).
     route('GET', `${G}/working-copy`, 'gate', async ({ gate }) => [200, await dk.cacheStatus(store, gate.phoneNumber)]),
     route('DELETE', `${G}/working-copy`, 'gate-editor', ({ session, gate }) => withHistory(session, gate,
-      { summary: 'Reset the working copy to the gate (unsent changes dropped)' }, async (ctx) => [200, await dk.resetCache(ctx.tx, gate.phoneNumber)])),
+      { summary: RESET_SUMMARY, what: 'reset' }, async (ctx) => [200, await dk.resetCache(ctx.tx, gate.phoneNumber)],
+      () => holdUnlessSending(gate))),
     route('POST', `${G}/working-copy/conflicts`, 'gate-editor', ({ session, gate, body }) => withHistory(session, gate,
       { summary: `${body.choice === 'gate' ? 'Took the gate\'s value' : 'Kept my change'} for a conflict (${String(body.kind)} ${String(body.key)})` },
       async (ctx) => [200, await dk.resolveConflict(ctx.tx, gate.phoneNumber, { kind: body.kind, key: body.key, choice: body.choice })])),
     route('GET', `${G}/files/:name`, 'gate-admin', ({ gate, params, reply }) => sendFile(reply, gate.phoneNumber, params.name)),
 
     // Gate-scoped local preferences (relay labels, Device Association, gate config, alert settings), keyed by phone number.
-    route('GET', `${G}/prefs`, 'gate', async ({ gate }) => {
-      const saved = await prefsOf(gate.phoneNumber);
-      const relayLabels = gate.systemFamily === 'series1812'
-        ? await effectiveRelayLabels(gate, { prefs: saved })
-        : saved.relayLabels;
-      return [200, { ...saved, ...(relayLabels !== undefined && { relayLabels }), alerts: dk.normalizeGateAlertSettings(saved.alerts) }];
-    }),
+    route('GET', `${G}/prefs`, 'gate', async ({ gate }) => [200, await prefsReply(gate, await prefsOf(gate.phoneNumber))]),
 
     // Changing the area-code setting also converts the working copy; both are one history entry.
     route('PUT', `${G}/prefs`, 'gate-editor', ({ session, gate, body }) => serial(gate.phoneNumber, async () => {
@@ -84,10 +105,7 @@ export function workingCopyRoutes(modules: Modules): Route[] {
             'adminAudit',
           ).catch(logged('email', 'Admin audit alert not sent'));
         }
-        const relayLabels = gate.systemFamily === 'series1812'
-          ? await effectiveRelayLabels(gate, { prefs: savedOut })
-          : savedOut.relayLabels;
-        return [out[0], { ...savedOut, ...(relayLabels !== undefined && { relayLabels }), alerts: dk.normalizeGateAlertSettings(savedOut.alerts) }];
+        return [out[0], await prefsReply(gate, savedOut)];
       }
       return out;
     })),
@@ -97,9 +115,12 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       events: await dk.listHistory(store, gate.phoneNumber),
       users: (await dk.gateUsers(store, gate.phoneNumber)).map(({ username, role, lastSignIn }) => ({ username, role, lastSignIn })),
     }]),
-    route('POST', `${G}/history/:id/revert`, 'gate-editor', ({ session, gate, params }) => serial(gate.phoneNumber, () => revertEvent(session, gate, params.id))),
+    // A revert that replaces the working copy as a whole is refused while a send of the gate is prepared or runs.
+    route('POST', `${G}/history/:id/revert`, 'gate-editor', ({ session, gate, params }) => serial(gate.phoneNumber,
+      () => revertEvent(session, gate, params.id, () => holdUnlessSending(gate, REVERT_SEND_RUNNING_TEXT)))),
 
-    // Point-in-time pull archive: list archived residents pulls, preview diff against working copy, or restore one.
+    // Point-in-time pull archive: list archived residents pulls, preview diff against working copy, or restore one (refused
+    // while a send of the gate is prepared or runs).
     route('GET', `${G}/pull-archive`, 'gate', async ({ gate }) => [200, { pulls: await dk.listPullArchive(store, gate.phoneNumber) }]),
     route('GET', `${G}/pull-archive/:id/diff`, 'gate', async ({ gate, params }) => {
       const archived = await dk.readPullArchive(store, gate.phoneNumber, Number(params.id));
@@ -107,21 +128,24 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       const adapter = dk.getFamilyAdapter(archived.systemFamily);
       const current = await workingFiles(gate.phoneNumber, archived.systemFamily);
       if (!current) return [409, { error: 'There is no working copy. Pull residents from the gate.' }];
-      return [200, { pull: archived.entry, changes: adapter.directory.changeDetails(current, archived.files) }];
+      return [200, { pull: archived.entry, changes: adapter.directory.changeDetails(current.files, current.mode, archived.files, archived.mode) }];
     }),
     route('POST', `${G}/pull-archive/:id/restore`, 'gate-editor', ({ session, gate, params }) => withHistory(session, gate,
-      { summary: `Restored working copy from pull #${params.id}` }, async (ctx) => {
+      { summary: `${RESTORE_SUMMARY_PREFIX}${params.id}`, what: 'restore' }, async (ctx) => {
         const archived = await dk.readPullArchive(ctx.tx, gate.phoneNumber, Number(params.id));
         if (!archived) return [404, { error: 'Archived pull not found' }];
         const adapter = dk.getFamilyAdapter(archived.systemFamily);
         const work = await dk.readCacheFiles(ctx.tx, gate.phoneNumber);
         const base = dk.extractFiles(adapter, work, 'base');
-        const built = adapter.directory.buildFiles(base, adapter.directory.decodeWorking(archived.files), { masterCode: gate.masterCode });
-        const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built);
+        // An archived pull with no recorded mode is read as detected; the working copy gets the mode of the rebuilt state.
+        const state = adapter.directory.decodeWorking(archived.files, archived.mode);
+        const built = adapter.directory.buildFiles(base, dk.extractMode(adapter, work, 'base'), state, { masterCode: gate.masterCode });
+        const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built, state.areaCodeMode);
         ctx.afterFiles = built;
-        if (archived.systemFamily === 'series30') ctx.after = dk.toBoardBuffers(built);
+        ctx.afterMode = state.areaCodeMode;
+        if (adapter.layout === 'series30-triad') ctx.after = dk.toBoardBuffers(built, state.areaCodeMode);
         return [200, { pull: archived.entry, status: await dk.cacheStatus(ctx.tx, gate.phoneNumber), ...saved }];
-      })),
+      }, () => holdUnlessSending(gate))),
 
     // Deletes everything stored about the gate: its database rows (every user's gate-list entry, prefs, history,
     // schedules, camera settings, snapshot log, notes, transaction history) and its folder (pulled files, working

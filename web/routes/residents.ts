@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { BoardBuffers, ResidentEdit } from '../../src/residents-edit.ts';
+import type { Gate } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 
@@ -19,19 +20,25 @@ const MAX_BULK = 500;
  */
 export function residentsRoutes(modules: Modules): Route[] {
   const { capsOf, config, logged, prefsOf, store } = modules.context;
-  const { applyToCache, changeDetails, dropNote, editOpts, editResidentInCache, editorResidents, saveNote, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
+  const {
+    applyToCache, changeDetails, dropNote, editOpts, editResidentInCache, editorResidents, profileEditRefusal, refuseProfileEdit, saveNote,
+    sendInstructionsPdf, withHistory, workingBuffers,
+  } = modules.editing;
   const { notifyResidentCodeChanged, sendPortalBoundEmail, sendResidentInvite } = modules.mail;
 
   type BulkAction = 'setSecurityLevel' | 'delete' | 'removeCode';
 
   function simulateResidentImport(
+    gate: Gate,
     before: BoardBuffers,
     rawRows: unknown[],
     opts: Awaited<ReturnType<typeof editOpts>>,
   ) {
     const digits = dk.namesDirDigits(before.names);
     const existing = new Set(dk.residentRows(before).rows.filter((r) => r.name || r.phone || r.entryCode || r.cards.length).map((r) => r.directoryCode));
-    let simulated: BoardBuffers = { names: Buffer.from(before.names), phone: Buffer.from(before.phone), cards: Buffer.from(before.cards) };
+    let simulated: BoardBuffers = {
+      names: Buffer.from(before.names), phone: Buffer.from(before.phone), cards: Buffer.from(before.cards), areaCodeMode: before.areaCodeMode,
+    };
     let added = 0;
     let updated = 0;
     const errors: { row: number; directoryCode: string; error: string }[] = [];
@@ -45,14 +52,19 @@ export function residentsRoutes(modules: Modules): Route[] {
         if (!code) throw dk.httpError('Directory code is required');
         if ('name' in item) dk.checkName(item.name);
         const { hidden: _hidden, note, ...fields } = item;
-        if (existing.has(code)) {
-          simulated = dk.applyShownRule(dk.applyResidentEdit(simulated, { ...fields, directoryCode: code }, opts), code);
-          updated++;
-        } else {
-          dk.checkName(item.name);
-          simulated = dk.applyShownRule(dk.addEntry(simulated, { ...fields, directoryCode: code }, opts), code);
+        const isNew = !existing.has(code);
+        if (isNew) dk.checkName(item.name);
+        const next = isNew
+          ? dk.applyShownRule(dk.addEntry(simulated, { ...fields, directoryCode: code }, opts), code)
+          : dk.applyShownRule(dk.applyResidentEdit(simulated, { ...fields, directoryCode: code }, opts), code);
+        const refusal = profileEditRefusal(gate, simulated, next, fields);
+        if (refusal) throw dk.httpError(refusal, 409);
+        simulated = next;
+        if (isNew) {
           existing.add(code);
           added++;
+        } else {
+          updated++;
         }
         if (typeof note === 'string' && note.trim()) notesToSave.push([code, note]);
       } catch (err) {
@@ -155,6 +167,7 @@ export function residentsRoutes(modules: Modules): Route[] {
           const [, saved] = await applyToCache(gate.phoneNumber, (bufs) => dk.tidyBoard(
             dk.applyShownRule(dk.addEntry(bufs, { ...fields, vendor: isVendor }, opts), String(body.directoryCode ?? ''), { preserveHidden }),
           ), ctx);
+          refuseProfileEdit(gate, ctx, fields);
           if (!createdCode && ctx.after) {
             const populated = (bufs: BoardBuffers) =>
               dk.residentRows(bufs).rows.filter((r) => r.name || r.phone || r.entryCode || r.cards.length);
@@ -185,7 +198,7 @@ export function residentsRoutes(modules: Modules): Route[] {
         body,
       );
       const action: BulkAction = parsed.action;
-      if (action === 'setSecurityLevel' && gate.systemFamily === 'series1812') {
+      if (action === 'setSecurityLevel' && dk.getFamilyAdapter(gate.systemFamily).layout !== 'series30-triad') {
         return [409, { error: 'Bulk security levels are not supported on Series 1812 gates.' }];
       }
       const digits = await workingDirDigitsOf(gate.phoneNumber);
@@ -217,6 +230,7 @@ export function residentsRoutes(modules: Modules): Route[] {
           const updated = codes.reduce((cur, code) => applyAction(cur, code), bufs);
           return dk.tidyBoard(updated);
         }, ctx);
+        if (action === 'setSecurityLevel') refuseProfileEdit(gate, ctx, { securityLevel: level });
         const out: [number, unknown] = [200, { action, count: codes.length, ...(saved as object) }];
         if (action === 'delete' || action === 'removeCode') {
           for (const code of codes) {
@@ -244,12 +258,12 @@ export function residentsRoutes(modules: Modules): Route[] {
       if (dryRun === true) {
         const before = await workingBuffers(gate.phoneNumber);
         if (!before) return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
-        const { simulated, added, updated, errors } = simulateResidentImport(before, rows, opts);
+        const { simulated, added, updated, errors } = simulateResidentImport(gate, before, rows, opts);
         return [200, { dryRun: true, added, updated, errors, changes: changeDetails(before, simulated) }];
       }
       return withHistory(session, gate, { summary: `Imported ${rows.length} entries` }, async (ctx) => {
         if (!ctx.before) return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
-        const result = simulateResidentImport(ctx.before, rows, opts);
+        const result = simulateResidentImport(gate, ctx.before, rows, opts);
         if (result.errors.length) {
           return [400, { error: `Import has ${result.errors.length} error(s); fix them before applying`, errors: result.errors }];
         }
@@ -288,6 +302,7 @@ export function residentsRoutes(modules: Modules): Route[] {
           }
           const { email: _email, portalEnabled: _portal, ...fields } = body;
           const reply = await editResidentInCache(gate.phoneNumber, params.code, fields, opts, ctx);
+          refuseProfileEdit(gate, ctx, fields);
           if (reply[0] < 300 && ctx.after) {
             wantCode = params.code.padStart(dk.namesDirDigits(ctx.after.names), '0');
             const afterRow = dk.residentRows(ctx.after).rows.find((r) => r.directoryCode === wantCode);

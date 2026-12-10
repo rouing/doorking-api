@@ -276,6 +276,8 @@ class Board {
   holds = new Map<string, Promise<void>>();
   /** When set, opening any link fails with this error. */
   fail: Error | null = null;
+  /** When set, the 'G' reply reports the image's download stamps (names 0x15-0x1C) instead of zeros. */
+  stampsInG = false;
   constructor(image: Buffer, firmware = 0x31) {
     this.image = Buffer.from(image);
     this.firmware = firmware;
@@ -311,7 +313,7 @@ class Board {
         return;
       }
       if (b === dk.S30.X) push([dk.S30.X]);
-      else if (b === dk.S30.G) push([this.protocol, 0, 0, 0, 0, 0, 0, 0, 0]);
+      else if (b === dk.S30.G) push([this.protocol, ...(this.stampsInG ? this.image.subarray(0x15, 0x1d) : [0, 0, 0, 0, 0, 0, 0, 0])]);
       else if (b === dk.S30.I) collect = { cmd: b, need: 4, got: [] };
       else if (b === dk.S30.A) push([...this.configPrefix, 0x00, 0xeb, 0x40, 0, 0, 0, 0, this.firmware]);
       else if (b === dk.S30.F) collect = { cmd: b, need: 6, got: [] };
@@ -361,7 +363,8 @@ function testConnection() {
 }
 const TEST_DB = testConnection();
 
-function syntheticFiles(): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer } {
+// One resident (101) in the given area-code mode; areaCode '' leaves both area-code tables blank.
+function syntheticFiles(mode: 10 | 255 = 255, areaCode = '214'): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer } {
   const names = Buffer.alloc(64000, 0xff);
   for (const f of dk.GATE_SETTING_FIELDS) {
     if (f.type.maxLength) names.fill(0x20, f.offset, f.offset + f.type.size);
@@ -369,8 +372,8 @@ function syntheticFiles(): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bi
   }
   for (const [from, to] of [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]]) names.fill(0x20, from, to);
   names[0x40] = 3;
-  const b = dk.addEntry({ names, phone: Buffer.alloc(30080, 0xff), cards: Buffer.alloc(32000, 0xff) }, {
-    directoryCode: '101', name: 'Smith, J', areaCode: '214', phone: '5550101', entryCode: '4821', securityLevel: 0, hidden: false, cards: [],
+  const b = dk.addEntry({ names, phone: Buffer.alloc(30080, 0xff), cards: Buffer.alloc(32000, 0xff), areaCodeMode: mode }, {
+    directoryCode: '101', name: 'Smith, J', areaCode, phone: '5550101', entryCode: '4821', securityLevel: 0, hidden: false, cards: [],
   });
   return { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards };
 }
@@ -512,13 +515,16 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     assert.deepEqual((await call('GET', `/api/gates/${tcpPhone}/login`)).body, {
       dksUser: '', dksPasswordSet: false, connType: 'network_tcp', systemFamily: 'series30', boardInfo: null, netHost: '192.168.1.50', netPort: 1040,
       capabilities: dk.capabilitiesFor({ connType: 'network_tcp', systemFamily: 'series30' }, { enable1812Writes: false }),
+      boardModel: null, boardRevision: null, memPlus: null,
+      profileCheck: { state: 'unknown', chip: 0xff },
+      relayHolds: [], firmwareRange: [0x1f, 0x32],
     });
     const serLogin = (await call('GET', `/api/gates/${serPhone}/login`)).body;
     assert.deepEqual([serLogin.serialDevice, serLogin.serialBaud], ['/dev/ttyUSB0', 9600]);
     for (const url of ['/api/gates', `/api/gates/${tcpPhone}`, `/api/gates/${serPhone}`, `/api/portal/gates/${tcpPhone}/me`, '/api/session']) {
       const res = await call('GET', url);
       assert.equal(res.status, 200, url);
-      assert.doesNotMatch(res.raw, /192\.168\.1\.50|ttyUSB|netHost|netPort|serialDevice|serialBaud|allowedCidrs|allowedDevices/, url);
+      assert.doesNotMatch(res.raw, /192\.168\.1\.50|ttyUSB|netHost|netPort|serialDevice|serialBaud(?!s)|allowedCidrs|allowedDevices/, url);
     }
     const session = (await call('GET', '/api/session')).body;
     assert.deepEqual(session.transports, { networkEnabled: true, allowedPorts: [1040], serialEnabled: true });
@@ -540,12 +546,71 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     assert.deepEqual([move.status, move.body], [202, { checking: true }]);
     await waitFor(async () => (await dk.getGate(store, tcpPhone))!.netHost === '192.168.1.51'
       && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
+    // network_tcp -> rs232 keeps live relays on Series 30: accepted with a timed hold, which keeps its timer.
+    const releaseAt = new Date(Date.now() + 3_600_000);
+    await dk.recordRelayHold(store, tcpPhone, 1, releaseAt, 'admin');
     const toSerial = await call('PUT', `/api/gates/${tcpPhone}/login`, { connType: 'rs232', serialDevice: '/dev/ttyUSB1' });
     assert.equal(toSerial.status, 202);
     await waitFor(async () => (await dk.getGate(store, tcpPhone))!.connType === 'rs232'
       && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
     const moved = (await dk.getGate(store, tcpPhone))!;
     assert.deepEqual([moved.serialDevice, moved.netHost], ['/dev/ttyUSB1', undefined]);
+    assert.deepEqual((await dk.listRelayTimers(store, tcpPhone)).map((t) => [t.relay, t.releaseAt]), [[1, releaseAt.toISOString()]]);
+    // Below Rev Y a login check cancels no timer: the connection type still has live relays without the profile.
+    await dk.setGateBoardProfile(store, tcpPhone, { boardModel: '1833', boardRevision: 'X', memPlus: null });
+    assert.equal((await call('PUT', `/api/gates/${tcpPhone}/login`, { serialDevice: '/dev/ttyUSB0' })).status, 202);
+    await waitFor(async () => (await dk.getGate(store, tcpPhone))!.serialDevice === '/dev/ttyUSB0'
+      && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
+    assert.deepEqual((await dk.listRelayTimers(store, tcpPhone)).map((t) => [t.relay, t.releaseAt]), [[1, releaseAt.toISOString()]]);
+  }));
+
+test('routes: Add Gate takes the board profile on rs232, refuses the combinations it rules out, and the baud rate follows it',
+  { timeout: 60000 }, () => withServer(async ({ store, call, callAs }) => {
+    const add = { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0' };
+    const removed = (letter: string) => `19200 baud needs board revision M or later, and this gate's board revision is set to ${letter}. `
+      + 'If that is wrong, change it in Gate login.';
+    let staff = 0;
+    for (const [body, error] of [
+      [{ boardModel: '1803PC' }, 'Board model must be 1833, 1834, 1835, 1837, 1838'],
+      [{ boardRevision: 'K' }, 'A board revision needs a board model'],
+      [{ boardModel: '1833', boardRevision: 'KK' }, 'Board revision must be one letter from A to Z'],
+      [{ memPlus: 'Y' }, 'This gate family has no MemPLUS setting'],
+      [{ systemFamily: 'series1812', boardModel: '1833' }, 'This gate family has no board model'],
+      [{ systemFamily: 'series1812', boardRevision: 'K' }, 'A board revision needs a board model'],
+      [{ boardModel: '1833', boardRevision: 'K', serialBaud: 19200 }, removed('K')],
+      [{ boardModel: '1838', boardRevision: 'K', serialBaud: '19200' }, removed('K').replace('M or later', 'L or later')],
+      [{ boardModel: '1834', gateConfig: { antiPassBack: 'Y' } }, 'The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.'],
+      [{ boardModel: '1834', gateConfig: { antiPassBack: ' y ' } }, 'The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.'],
+      [{ boardModel: '1833', boardRevision: 'D', gateConfig: { areaCodes: '255 Area Codes' } }, 'This gate\'s board cannot be set to 255 Area Codes'],
+      [{ boardModel: '1833', boardRevision: 'D' }, 'This gate\'s board cannot be set to 255 Area Codes'],
+    ] as const) {
+      const other = await callAs(`staff${++staff}`);
+      const res = await other('POST', '/api/gates', { ...add, ...body });
+      assert.deepEqual([res.status, res.body.error], [400, error], JSON.stringify(body));
+    }
+    assert.equal((await dk.all(store, 'SELECT phone FROM managed_gates')).length, 0);
+
+    // Accepted: the inputs are stored as checked, and an omitted rate is the highest the profile offers.
+    const res = await call('POST', '/api/gates', { ...add, boardModel: '1833', boardRevision: 'k', memPlus: '' });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+    const gate = (await dk.getGate(store, phone))!;
+    assert.deepEqual([gate.boardModel, gate.boardRevision, gate.memPlus, gate.serialBaud], ['1833', 'K', null, 9600]);
+    const login = (await call('GET', `/api/gates/${phone}/login`)).body;
+    assert.deepEqual([login.boardModel, login.boardRevision, login.memPlus, login.serialBaud, login.firmwareRange],
+      ['1833', 'K', null, 9600, [0x1f, 0x32]]);
+    assert.deepEqual(login.capabilities,
+      dk.capabilitiesFor({ connType: 'rs232', systemFamily: 'series30', boardModel: '1833', boardRevision: 'K' }, { enable1812Writes: false }));
+    const info = (await call('GET', `/api/gates/${phone}`)).body;
+    assert.deepEqual([info.boardModel, info.boardRevision, info.memPlus, info.capabilities], ['1833', 'K', null, login.capabilities]);
+
+    // Gate login on the same gate: a bad input is 400, a rate the profile removed is 409, and neither saves anything.
+    assert.equal((await call('PUT', `/api/gates/${phone}/login`, { boardModel: '1815' })).status, 400);
+    const slow = await call('PUT', `/api/gates/${phone}/login`, { serialBaud: 19200 });
+    assert.deepEqual([slow.status, slow.body.error], [409, removed('K')]);
+    const kept = (await dk.getGate(store, phone))!;
+    assert.deepEqual([kept.boardModel, kept.boardRevision, kept.serialBaud], ['1833', 'K', 9600]);
   }));
 
 test('routes: direct-link failures keep their 403/503 status and never show the target to non-admins or job logs',
@@ -715,3 +780,324 @@ test('H1 regression: series30-stream masks master code bytes 0..3 in info.config
   assert.doesNotMatch(configLine, /0x04 0x08 0x02 0x01/);
 });
 
+
+test('area-code mode on rs232: a first pull of a 10-area-code board with both tables blank is stored at 64,000 bytes in mode 10; on a gate set to 255 it records 255',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    board.image = dk.packFullHttpBin(syntheticFiles(10, ''));
+    const add = async (serialDevice: string, areaCodes: string) => {
+      const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: { areaCodes }, connType: 'rs232', serialDevice, serialBaud: 9600 });
+      assert.equal(res.status, 202, JSON.stringify(res.body));
+      const phone = String(res.body.phoneNumber);
+      await verified(store, phone);
+      const base = (await dk.readBaseFiles(store, phone))!;
+      const working = await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone]);
+      const row = (await call('GET', `/api/gates/${phone}/residents/101`)).body;
+      return { mode: base.mode, length: base.files['names.bin'].length, working: working!.m, phone: row.phone };
+    };
+    assert.deepEqual(await add('/dev/ttyUSB0', '10 Area Codes'), { mode: 10, length: 64000, working: 10, phone: '555-0101' });
+    const as255 = await add('/dev/ttyUSB1', '255 Area Codes');
+    assert.deepEqual([as255.mode, as255.length, as255.working], [255, 64000, 255]);
+    assert.notEqual(as255.phone, '555-0101');
+  }));
+
+test('area-code mode on rs232: 10-area-code gates of 64,000 and 63,104 bytes send and verify; a 63,104-byte base stores a direct pull as pulled',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    const converted = dk.convertAreaCodeMode(dk.toBoardBuffers(syntheticFiles(), 255), 10);
+    const ten = { 'names.bin': converted.names, 'phone.bin': converted.phone, 'cards.bin': converted.cards };
+    const short = { ...ten, 'names.bin': dk.namesFromWire(ten['names.bin'], dk.NAMES_10_LENGTH) };
+    board.image = dk.packFullHttpBin(ten);
+    board.firmware = 0x32;
+    const runJob = async (phone: string, url: string, body: Record<string, unknown>) => {
+      assert.equal((await call('POST', `/api/gates/${phone}/${url}`, body)).status, 202);
+      return waitFor(async () => {
+        const job = (await call('GET', `/api/gates/${phone}/job`)).body;
+        return ['done', 'failed'].includes(String(job.state)) && job;
+      });
+    };
+    const stored = async (phone: string) => {
+      const base = (await dk.readBaseFiles(store, phone))!;
+      return { mode: base.mode, length: base.files['names.bin'].length, edited: (await dk.cacheStatus(store, phone)).edited, names: base.files['names.bin'] };
+    };
+    const sendNewResident = async (phone: string, directoryCode: string) => {
+      assert.equal((await call('POST', `/api/gates/${phone}/residents`, {
+        directoryCode, name: 'Verif, A', areaCode: '214', phone: '5550102', entryCode: '2233', securityLevel: 0, hidden: false, cards: [],
+      })).status, 201);
+      const job = await runJob(phone, 'send', { confirm: true });
+      assert.equal(job.state, 'done', JSON.stringify(job));
+    };
+    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: { areaCodes: '10 Area Codes' }, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+
+    // 64,000 bytes in 10 mode.
+    assert.deepEqual([(await stored(phone)).mode, (await stored(phone)).length], [10, 64000]);
+    await sendNewResident(phone, '102');
+    assert.deepEqual(Object.values(await stored(phone)).slice(0, 3), [10, 64000, false]);
+
+    // 63,104 bytes: sent in wire shape; the check pull becomes the base as pulled.
+    await dk.replaceBase(store, phone, short, 10);
+    await sendNewResident(phone, '103');
+    assert.deepEqual(Object.values(await stored(phone)).slice(0, 3), [10, 64000, false]);
+    assert.ok(dk.unpackFullHttpBin(board.image)['names.bin'].subarray(dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH).every((b) => b === 0xff));
+
+    // A direct pull on a 63,104-byte base is stored at 64,000 bytes, as pulled: in 10 mode, and a 255-mode image too.
+    await dk.replaceBase(store, phone, short, 10);
+    assert.equal((await runJob(phone, 'pull', { what: 'residents' })).state, 'done');
+    const pulled10 = await stored(phone);
+    assert.deepEqual([pulled10.mode, pulled10.length], [10, 64000]);
+    assert.ok(pulled10.names.equals(dk.unpackFullHttpBin(board.image)['names.bin']));
+    await dk.replaceBase(store, phone, short, 10);
+    board.image = dk.packFullHttpBin(syntheticFiles());
+    assert.equal((await runJob(phone, 'pull', { what: 'residents' })).state, 'done');
+    const pulled255 = await stored(phone);
+    assert.deepEqual([pulled255.mode, pulled255.length], [255, 64000]);
+    assert.ok(pulled255.names.equals(syntheticFiles()['names.bin']));
+  }));
+
+// Download stamps on direct sends: the board's 'G' reply reports the stamps of its image.
+
+const OUT_OF_BAND = 'This system was programmed from another PC since the last pull. Pull residents first, or send again and choose to overwrite.';
+const withStamps = (files: ReturnType<typeof syntheticFiles>, stamp1: number, stamp2: number) => {
+  const names = Buffer.from(files['names.bin']);
+  names.writeUInt32LE(stamp1, 0x15);
+  names.writeUInt32LE(stamp2, 0x19);
+  return { ...files, 'names.bin': names };
+};
+
+test('routes: a direct send expects the base\'s stamps; a mismatch fails the job with errorCode and writes nothing; forceOverwrite sends and is recorded',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    board.stampsInG = true;
+    board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
+    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+    const runSend = async (body: Record<string, unknown>) => {
+      assert.equal((await call('POST', `/api/gates/${phone}/send`, body)).status, 202);
+      return waitFor(async () => {
+        const job = (await call('GET', `/api/gates/${phone}/job`)).body;
+        return ['done', 'failed'].includes(String(job.state)) && job;
+      });
+    };
+    const addResident = async (directoryCode: string) => assert.equal((await call('POST', `/api/gates/${phone}/residents`, {
+      directoryCode, name: `Stamp, ${directoryCode}`, areaCode: '214', phone: '5550102', entryCode: `2${directoryCode}`, securityLevel: 0, hidden: false, cards: [],
+    })).status, 201);
+    const boardStamps = () => dk.readDownloadStamps(dk.unpackFullHttpBin(board.image)['names.bin']);
+    const baseStamps = async () => dk.readDownloadStamps((await dk.readBaseFile(store, phone, 'names.bin'))!);
+
+    // The stamps match: the send completes, and its check pull makes the stamps it wrote the base.
+    await addResident('102');
+    const sent = await runSend({ confirm: true });
+    assert.equal(sent.state, 'done', JSON.stringify(sent));
+    assert.equal(sent.errorCode, undefined);
+    assert.notDeepEqual(boardStamps(), { stamp1: 1700000000, stamp2: 1700000300 });
+    assert.deepEqual(await baseStamps(), boardStamps());
+
+    // Another PC programs the board: the next send is refused before any 'D' byte.
+    board.image = dk.packFullHttpBin(withStamps(dk.unpackFullHttpBin(board.image), 1800000000, 1800000300));
+    const programmedElsewhere = Buffer.from(board.image);
+    await addResident('103');
+    const refused = await runSend({ confirm: true });
+    assert.equal(refused.state, 'failed');
+    assert.equal(refused.error, OUT_OF_BAND);
+    assert.equal(refused.errorCode, 'BOARD_CHANGED_OUT_OF_BAND');
+    assert.ok(board.image.equals(programmedElsewhere), 'the board image is unchanged');
+    assert.equal((await dk.cacheStatus(store, phone)).edited, true, 'the change stays unsent');
+    // The job reports 'failed' before its History event is written, so wait for the event.
+    await waitFor(async () => (await dk.listHistory(store, phone))
+      .some((e) => e.action === 'send' && e.result === 'failed' && e.error === OUT_OF_BAND));
+
+    // forceOverwrite skips the check, sends, and is recorded in History; a later job carries no errorCode.
+    const forced = await runSend({ confirm: true, forceOverwrite: true });
+    assert.equal(forced.state, 'done', JSON.stringify(forced));
+    assert.equal(forced.errorCode, undefined);
+    assert.ok(!board.image.equals(programmedElsewhere));
+    assert.equal((await dk.cacheStatus(store, phone)).edited, false);
+    assert.ok((await dk.listHistory(store, phone)).some((e) => e.action === 'send'
+      && e.summary === 'Overwrite chosen: the send skips the check for changes made from another PC'));
+  }));
+
+// Holds the first store query after the `loads`-th load of a gate's copies (a load ends by reading gate_settings)
+// until release() is called; atQuery resolves once that query is waiting.
+function holdAfterLoads(store: dk.Store, loads: number) {
+  type QueryFn = (sql: string, params?: unknown[]) => Promise<unknown>;
+  const db = (store as unknown as { db: { query: QueryFn } }).db;
+  const query = db.query;
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const atQuery = new Promise<void>((resolve) => { reached = resolve; });
+  let seen = 0;
+  let held = false;
+  db.query = async (sql, params) => {
+    if (!held && seen === loads) {
+      held = true;
+      reached();
+      await gate;
+    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
+    return query.call(db, sql, params);
+  };
+  return { atQuery, release, restore: () => { db.query = query; } };
+}
+
+test('routes: a direct send claims the gate before it is prepared, so a residents pull is refused meanwhile and the send expects the stamps of its snapshot',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    board.stampsInG = true;
+    board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
+    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+    const G = `/api/gates/${phone}`;
+    const ended = () => waitFor(async () => {
+      const job = (await call('GET', `${G}/job`)).body;
+      return ['done', 'failed'].includes(String(job.state)) && job;
+    });
+    // An unsent change here: resident 102.
+    assert.equal((await call('POST', `${G}/residents`, {
+      directoryCode: '102', name: 'Mine, A', areaCode: '214', phone: '5550102', entryCode: '2102', securityLevel: 0, hidden: false, cards: [],
+    })).status, 201);
+    const baseBefore = Buffer.from((await dk.readBaseFile(store, phone, 'names.bin'))!);
+
+    // The send waits at the first query after it loaded the files to send; a residents pull is refused meanwhile.
+    const held = holdAfterLoads(store, 1);
+    let send: Reply;
+    try {
+      const sending = call('POST', `${G}/send`, { confirm: true });
+      await held.atQuery;
+      const pull = await call('POST', `${G}/pull`, { what: 'residents' });
+      assert.deepEqual([pull.status, pull.body.error], [409, 'A send to this gate is starting. Try again in a moment.']);
+      assert.ok((await dk.readBaseFile(store, phone, 'names.bin'))!.equals(baseBefore), 'the base is untouched');
+      held.release();
+      send = await sending;
+    } finally {
+      held.release();
+      held.restore();
+    }
+    assert.equal(send.status, 202, JSON.stringify(send.body));
+    const job = await ended();
+    assert.deepEqual([job.what, job.state, job.error ?? null], ['send', 'done', null], JSON.stringify(job));
+    const onBoard = dk.residentRows(dk.toBoardBuffers(dk.unpackFullHttpBin(board.image), 255)).rows;
+    assert.equal(onBoard.find((row) => row.directoryCode === '102')?.entryCode, '2102', 'the board holds the send');
+    // The send passed the stamp check: it expected the stamps of its snapshot's base, which the board reported.
+    assert.deepEqual(dk.readDownloadStamps(baseBefore), { stamp1: 1700000000, stamp2: 1700000300 });
+  }));
+
+test('routes: a second direct send is refused as busy while the first is prepared or runs, and a send after the first has ended expects the stamps it wrote',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    board.stampsInG = true;
+    board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
+    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+    const G = `/api/gates/${phone}`;
+    const ended = () => waitFor(async () => {
+      const job = (await call('GET', `${G}/job`)).body;
+      return ['done', 'failed'].includes(String(job.state)) && job;
+    });
+    const onBoard = (code: string) => dk.residentRows(dk.toBoardBuffers(dk.unpackFullHttpBin(board.image), 255)).rows.find((row) => row.directoryCode === code);
+    assert.equal((await call('POST', `${G}/residents`, {
+      directoryCode: '102', name: 'Mine, A', areaCode: '214', phone: '5550102', entryCode: '2102', securityLevel: 0, hidden: false, cards: [],
+    })).status, 201);
+
+    // The first send waits after its snapshot; a second send is refused meanwhile, so it cannot run to its end first.
+    const held = holdAfterLoads(store, 1);
+    let send: Reply;
+    try {
+      const sending = call('POST', `${G}/send`, { confirm: true });
+      await held.atQuery;
+      const second = await call('POST', `${G}/send`, { confirm: true });
+      assert.deepEqual([second.status, second.body.error], [409, 'A send to this gate is starting. Try again in a moment.']);
+      held.release();
+      send = await sending;
+    } finally {
+      held.release();
+      held.restore();
+    }
+    assert.equal(send.status, 202, JSON.stringify(send.body));
+    const first = await ended();
+    assert.deepEqual([first.what, first.state, first.error ?? null], ['send', 'done', null], JSON.stringify(first));
+    assert.equal(onBoard('102')?.entryCode, '2102');
+    const written = dk.readDownloadStamps(dk.unpackFullHttpBin(board.image)['names.bin']);
+    assert.notDeepEqual(written, { stamp1: 1700000000, stamp2: 1700000300 }, 'the first send wrote new stamps');
+
+    // The next send waits at the board's link while its job runs; another send is refused meanwhile.
+    assert.equal((await call('PUT', `${G}/residents/101`, { name: 'Smith, Joan' })).status, 200);
+    const key = dk.lockKeyOf((await dk.getGate(store, phone))!);
+    let release!: () => void;
+    board.holds.set(key, new Promise<void>((r) => { release = r; }));
+    board.opened.length = 0;
+    try {
+      assert.equal((await call('POST', `${G}/send`, { confirm: true })).status, 202);
+      await waitFor(async () => board.opened.includes(key));
+      const during = await call('POST', `${G}/send`, { confirm: true });
+      assert.deepEqual([during.status, during.body.error], [409, 'A gate connection is already running']);
+    } finally {
+      release();
+      board.holds.delete(key);
+    }
+    // It was prepared after the first had ended, so it expects the stamps the first send wrote.
+    const next = await ended();
+    assert.deepEqual([next.what, next.state, next.error ?? null, next.errorCode ?? null], ['send', 'done', null, null], JSON.stringify(next));
+    assert.equal(onBoard('101')?.name, 'Smith, Joan');
+  }));
+
+test('direct transport push: no expected stamps (no base, or forced) and a blank or absent board stamp pair skip the check',
+  { timeout: 60000 }, async () => {
+    const files = withStamps(syntheticFiles(), 1700000000, 1700000300);
+    const board = new Board(dk.packFullHttpBin(withStamps(syntheticFiles(), 1800000000, 1800000300)));
+    board.stampsInG = true;
+    const transport = dk.createGateTransport(
+      { phoneNumber: '9000000001', systemFamily: 'series30', connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600, masterCode: '1234' },
+      { client: () => { throw new Error('no DKS Cloud'); }, hooks: { openStream: board.open, timing: FAST } },
+    );
+    const expected = { stamp1: 1700000000, stamp2: 1700000300 };
+    const before = Buffer.from(board.image);
+    await assert.rejects(transport.push({} as dk.SessionParams, { files, expectedStamps: expected }),
+      (err: Error & { code?: string }) => err instanceof dk.Series30Error && err.code === 'BOARD_CHANGED_OUT_OF_BAND' && err.message === OUT_OF_BAND);
+    assert.ok(board.image.equals(before));
+    for (const expectedStamps of [null, undefined]) {
+      board.image = Buffer.from(before);
+      assert.equal((await transport.push({} as dk.SessionParams, { files, expectedStamps })).status, 'Complete');
+      assert.ok(!board.image.equals(before));
+    }
+    // A board that reports blank stamps, or none (no board info), is sent to.
+    for (const blank of [0, 0xffffffff]) {
+      board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), blank, blank));
+      assert.equal((await transport.push({} as dk.SessionParams, { files, expectedStamps: expected })).status, 'Complete');
+    }
+    board.image = Buffer.from(before);
+    board.protocol = 0x3b;
+    board.configPrefix = [...dk.masterCodeBytes('1234')];
+    assert.equal((await transport.push({} as dk.SessionParams, { files, expectedStamps: expected })).status, 'Complete');
+  });
+
+test('routes: a series4e gate on rs232 pulls from a board with firmware 0x15 and refuses one with 0x1f',
+  { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
+    board.image = dk.packFullHttpBin(syntheticFiles(10));
+    board.firmware = 0x15;
+    const res = await call('POST', '/api/gates', {
+      masterCode: '1234', gateConfig: {}, systemFamily: 'series4e', connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600,
+    });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    const phone = String(res.body.phoneNumber);
+    await verified(store, phone);
+    board.firmware = 0x1f;
+    assert.equal((await call('POST', `/api/gates/${phone}/pull`, { what: 'residents' })).status, 202);
+    const job = await waitFor(async () => {
+      const body = (await call('GET', `/api/gates/${phone}/job`)).body;
+      return ['done', 'failed'].includes(String(body.state)) && body;
+    });
+    assert.equal(job.state, 'failed');
+    assert.equal(job.error, 'The board in the field is not compatible (firmware 0x1f; this gate needs 0x15-0x1e)');
+    // The Series 30 range is unchanged: the same board is refused at 0x14 by a series30 gate's transport and pulled at 0x1f.
+    const s30 = dk.getFamilyAdapter('series30').transports.createTransport(
+      { phoneNumber: '9000000002', systemFamily: 'series30', connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600, masterCode: '1234' },
+      { client: () => { throw new Error('no DKS Cloud'); }, hooks: { openStream: board.open, timing: FAST } },
+    );
+    assert.ok((await s30.pull('residents', {} as dk.SessionParams)).files['names.bin']);
+    board.firmware = 0x14;
+    await assert.rejects(s30.pull('residents', {} as dk.SessionParams), /firmware 0x14; this gate needs 0x1f-0x32/);
+  }));

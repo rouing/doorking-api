@@ -22,17 +22,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) 
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
-  system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812')),
+  system_family TEXT NOT NULL DEFAULT 'series30'
+    CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   board_info JSONB,
+  board_model TEXT, board_revision TEXT, mem_plus TEXT,
   dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER);
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS conn_type TEXT NOT NULL DEFAULT 'dks_cellular';
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812'));
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30'
+  CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812'));
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_info JSONB;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS dks_phone TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_host TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_port INTEGER;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_device TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_baud INTEGER;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_model TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_revision TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS mem_plus TEXT;
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);
@@ -71,7 +77,10 @@ ALTER TABLE tx_pulls ADD COLUMN IF NOT EXISTS last_tx_marker TEXT;
 CREATE TABLE IF NOT EXISTS gate_files (
   phone TEXT NOT NULL CONSTRAINT gate_files_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   copy TEXT NOT NULL CHECK (copy IN ('pulled', 'base', 'working')),
-  name TEXT NOT NULL, data BYTEA NOT NULL, saved_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, copy, name));
+  name TEXT NOT NULL, data BYTEA NOT NULL, saved_at TIMESTAMPTZ NOT NULL,
+  area_code_mode INTEGER CONSTRAINT gate_files_area_code_mode_check CHECK (area_code_mode IN (10, 255)),
+  PRIMARY KEY (phone, copy, name));
+ALTER TABLE gate_files ADD COLUMN IF NOT EXISTS area_code_mode INTEGER CONSTRAINT gate_files_area_code_mode_check CHECK (area_code_mode IN (10, 255));
 CREATE TABLE IF NOT EXISTS gate_residents (
   phone TEXT NOT NULL CONSTRAINT gate_residents_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   seq INTEGER NOT NULL, directory_code TEXT NOT NULL,
@@ -217,20 +226,48 @@ CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
 CREATE INDEX IF NOT EXISTS emails_gate_phone_id ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS relay_timers (
   phone TEXT NOT NULL CONSTRAINT relay_timers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  relay INTEGER NOT NULL, release_at TIMESTAMPTZ NOT NULL,
+  relay INTEGER NOT NULL, release_at TIMESTAMPTZ,
   set_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   PRIMARY KEY (phone, relay));
 CREATE INDEX IF NOT EXISTS relay_timers_due ON relay_timers (release_at);
+ALTER TABLE relay_timers ALTER COLUMN release_at DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812')),
+  system_family TEXT NOT NULL DEFAULT 'series30'
+    CONSTRAINT gate_pull_archive_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   pulled_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL, hash TEXT NOT NULL,
   residents_count INTEGER NOT NULL, cards_count INTEGER NOT NULL,
-  names_bin BYTEA, phone_bin BYTEA, cards_bin BYTEA);
-ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812'));
+  names_bin BYTEA, phone_bin BYTEA, cards_bin BYTEA,
+  area_code_mode INTEGER CONSTRAINT gate_pull_archive_area_code_mode_check CHECK (area_code_mode IN (10, 255)));
+ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30'
+  CONSTRAINT gate_pull_archive_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812'));
+-- A database made before Series 4E keeps its older system_family CHECK through the ADD COLUMN lines above. Replace
+-- each CHECK on system_family that lacks 'series4e' (by the name PostgreSQL gave it), then add the named one unless the
+-- table already has a CHECK with 'series4e'. Only the tables of this connection's schema (search_path) are looked at.
+DO $$
+DECLARE
+  tbl TEXT;
+  con RECORD;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['managed_gates', 'gate_pull_archive'] LOOP
+    FOR con IN SELECT conname FROM pg_constraint
+      WHERE conrelid = to_regclass(tbl) AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%system_family%' AND pg_get_constraintdef(oid) NOT LIKE '%''series4e''%'
+    LOOP
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', tbl, con.conname);
+    END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+      WHERE conrelid = to_regclass(tbl) AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%system_family%' AND pg_get_constraintdef(oid) LIKE '%''series4e''%') THEN
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (system_family IN (''series30'', ''series4e'', ''series1812''))',
+        tbl, tbl || '_system_family_check');
+    END IF;
+  END LOOP;
+END $$;
 ALTER TABLE gate_pull_archive ALTER COLUMN names_bin DROP NOT NULL;
 ALTER TABLE gate_pull_archive ALTER COLUMN phone_bin DROP NOT NULL;
 ALTER TABLE gate_pull_archive ALTER COLUMN cards_bin DROP NOT NULL;
+ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS area_code_mode INTEGER CONSTRAINT gate_pull_archive_area_code_mode_check CHECK (area_code_mode IN (10, 255));
 CREATE TABLE IF NOT EXISTS gate_pull_archive_files (
   pull_id BIGINT NOT NULL REFERENCES gate_pull_archive(id) ON DELETE CASCADE,
   name TEXT NOT NULL,

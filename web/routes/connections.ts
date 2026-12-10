@@ -5,9 +5,12 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
-import { WRITES_1812_DISABLED } from '../context.ts';
+import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
+
+const FORCE_OVERWRITE_PERSON_ONLY = 'An overwrite must be confirmed by a signed-in gate admin in the app. '
+  + 'API keys and AI clients can send without forceOverwrite.';
 
 /**
  * Connections routes.
@@ -18,7 +21,7 @@ import { G, parseInput, type Route, route } from '../routing.ts';
 export function connectionsRoutes(modules: Modules): Route[] {
   const { capsOf, store } = modules.context;
   const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
-  const { busy, prepareGateSend, publicJobFor, startPull, startSend } = modules.jobs;
+  const { busy, prepareGateSend, publicJobFor, requireSameConnection, startPull, startSend, withAccount } = modules.jobs;
   return [
     // The gate's current or last connection (one at a time per DKS account). While another gate on the same DKS login
     // has one running, an idle gate shows busyElsewhere.
@@ -34,19 +37,31 @@ export function connectionsRoutes(modules: Modules): Route[] {
     }),
 
     route('GET', `${G}/send`, 'gate', async ({ gate }) => {
-      const [{ changedBlocks, counts }, changes] = await Promise.all([prepareGateSend(gate), workingCopyDiff(gate.phoneNumber)]);
-      return [200, { changedBlocks, residentCounts: counts, changes }];
+      const [{ changedBlocks, counts, profileBlockers }, changes] = await Promise.all([
+        prepareGateSend(gate, { preview: true }), workingCopyDiff(gate.phoneNumber),
+      ]);
+      return [200, { changedBlocks, residentCounts: counts, changes, profileBlockers }];
     }),
 
-    route('POST', `${G}/send`, 'gate-admin', async ({ gate, body }) => {
+    route('POST', `${G}/send`, 'gate-admin', async ({ session, gate, body }) => {
       const caps = capsOf(gate);
       if (!caps.serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       if (!caps.writesEnabled) {
         return [409, { error: WRITES_1812_DISABLED }];
       }
-      parseInput(z.object({ confirm: z.literal(true, { message: 'Send must be confirmed' }) }), body);
-      const prepared = await prepareGateSend(gate);
-      return busy(gate) || (startSend(gate, prepared), [202, { ok: true }]);
+      // forceOverwrite: send even when the board reports download stamps other than the last pull's (direct links).
+      const { forceOverwrite } = parseInput(z.object({
+        confirm: z.literal(true, { message: 'Send must be confirmed' }),
+        forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
+      }), body);
+      if (forceOverwrite && (session.apiKey || session.mcpGrant)) return [403, { error: FORCE_OVERWRITE_PERSON_ONLY }];
+      // The gate is claimed (busy: 409) before the send is prepared and until its job is registered.
+      return withAccount(gate, async (): Promise<Reply> => {
+        await requireSameConnection(gate, { boardProfile: true });
+        const prepared = await prepareGateSend(gate);
+        void startSend(gate, prepared, {}, { forceOverwrite });
+        return [202, { ok: true }];
+      }, { send: true });
     }),
 
     // Transactions and settings views from the pulled files.

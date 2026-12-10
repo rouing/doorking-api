@@ -20,6 +20,12 @@ export interface SessionSeries30Params {
   phoneNumber: Param; relay012Hold: Param; interface1816: Param; antiPassBack: Param; modelNumber: Param; areaCodes: Param;
 }
 
+/** StartSessionSeries4e parameters: no AntiPassBack, ModelNumber or AreaCodes; MemPlus last. */
+export interface SessionSeries4eParams {
+  userId: Param; password: Param; userTime: Param; dialDelay: Param; masterCode: Param; memorySize: Param;
+  phoneNumber: Param; relay012Hold: Param; interface1816: Param; memPlus: Param;
+}
+
 const xmlBuilder = new XMLBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', processEntities: true, suppressEmptyNode: false });
 const xmlParser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, trimValues: false, removeNSPrefix: true, htmlEntities: true });
 
@@ -231,6 +237,27 @@ export class DksCloudClient {
       AntiPassBack: params.antiPassBack,
       ModelNumber: params.modelNumber,
       AreaCodes: params.areaCodes,
+    });
+  }
+
+  /**
+   * Opens a cloud session for a Series 4E board (the elements in the order DoorKing32 sends them).
+   *
+   * @param params - Call parameters.
+   * @returns Promise resolving to `string`.
+   */
+  startSessionSeries4e(params: SessionSeries4eParams): Promise<string> {
+    return this.callWithRetry('StartSessionSeries4e', {
+      UserID: params.userId,
+      password: params.password,
+      UserTime: params.userTime,
+      DialDelay: params.dialDelay,
+      MasterCode: params.masterCode,
+      MemorySize: params.memorySize,
+      PhoneNumber: params.phoneNumber,
+      Relay012Hold: params.relay012Hold,
+      Interface1816: params.interface1816,
+      MemPlus: params.memPlus,
     });
   }
 

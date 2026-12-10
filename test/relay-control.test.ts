@@ -1,7 +1,9 @@
 // Run with: node --test test/relay-control.test.ts
 import test from 'node:test';
 import assert from 'node:assert';
+import crypto from 'node:crypto';
 import * as dk from '../index.ts';
+import { encrypt } from '../src/db.ts';
 import { createGateEventBus } from '../web/context.ts';
 import { createJobs } from '../web/jobs.ts';
 
@@ -74,9 +76,15 @@ test('controlRelays: knownCurrent + verifyAfter=false runs only 1 SetRelays and 
 
 test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy slot until background close completes', async () => {
   const timers = new Map();
+  let gateRow = null;
   const fakeStore = {
+    key: crypto.randomBytes(32),
     db: {
       query: async (sql, params = []) => {
+        // The gate read of requireSameConnection: the row as the database holds it (master code and DKS password encrypted).
+        if (/^SELECT \* FROM managed_gates WHERE phone = \$1/i.test(sql)) {
+          return { rows: gateRow && params[0] === gateRow.phone ? [gateRow] : [], rowCount: gateRow ? 1 : 0 };
+        }
         if (/^INSERT INTO relay_timers/i.test(sql)) {
           const [phone, relay, release_at, set_by, created_at] = params;
           timers.set(`${phone}:${relay}`, { phone, relay, release_at, set_by, created_at, attempts: 0, last_error: null });
@@ -138,6 +146,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
 
   const gate = {
     phoneNumber: '5550100',
+    connType: 'dks_cellular',
     masterCode: '1234',
     dksUser: 'dksuser',
     dksPassword: 'pw',
@@ -148,6 +157,11 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
     dir: '/tmp/test-gate',
     addedBy: 'admin',
     addedAt: new Date().toISOString(),
+  };
+
+  gateRow = {
+    phone: '5550100', master_code: encrypt(fakeStore, '1234'), dks_user: 'dksuser', dks_password: encrypt(fakeStore, 'pw'),
+    added_by: 'admin', added_at: gate.addedAt,
   };
 
   const startedAt = Date.now();

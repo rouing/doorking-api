@@ -235,19 +235,29 @@ const fromLoginAuditRow = (row: LoginAuditRow): LoginAuditEntry => ({
   createdAt: row.created_at,
 });
 
-/** Normalizes gate `residentPortal` preferences with safe family-aware bounds. */
-export function normalizeResidentPortalPrefs(raw: unknown, systemFamily?: SystemFamily): ResidentPortalPrefs {
+/**
+ * Normalizes gate `residentPortal` preferences with safe family-aware bounds. A `buzzRelays` list that is present is
+ * kept as filtered, also when that leaves it empty.
+ *
+ * @param raw - The stored or submitted preferences.
+ * @param [systemFamily] - The gate's family (bounds the relay numbers).
+ * @param [openable] - The gate's openable relays: given, a listed relay that is not openable is dropped, and a missing
+ * list becomes the first openable relay (none when there is none).
+ * @returns The normalized preferences.
+ */
+export function normalizeResidentPortalPrefs(raw: unknown, systemFamily?: SystemFamily, openable?: readonly number[]): ResidentPortalPrefs {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const maxRelay = maxRelaysForFamily(systemFamily ?? 'series30') - 1;
+  const offered = (n: number) => Number.isInteger(n) && n >= 0 && n <= maxRelay && (!openable || openable.includes(n));
   const relays = Array.isArray(input.buzzRelays)
-    ? [...new Set(input.buzzRelays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= maxRelay))].sort((a, b) => a - b)
-    : DEFAULT_RESIDENT_PORTAL_PREFS.buzzRelays;
+    ? [...new Set(input.buzzRelays.map(Number).filter(offered))].sort((a, b) => a - b)
+    : openable ? openable.slice(0, 1) : DEFAULT_RESIDENT_PORTAL_PREFS.buzzRelays;
   const pulse = Number(input.pulseSeconds);
   const rerolls = Number(input.maxRerollsPerDay);
   return {
     enabled: input.enabled === true,
     buzzEnabled: input.buzzEnabled === true,
-    buzzRelays: relays.length ? relays : [0],
+    buzzRelays: relays,
     pulseSeconds: Number.isFinite(pulse) ? Math.min(15, Math.max(2, Math.round(pulse))) : DEFAULT_RESIDENT_PORTAL_PREFS.pulseSeconds,
     maxRerollsPerDay: Number.isFinite(rerolls) ? Math.min(10, Math.max(0, Math.round(rerolls))) : DEFAULT_RESIDENT_PORTAL_PREFS.maxRerollsPerDay,
     autoSendReroll: input.autoSendReroll === true,
@@ -723,7 +733,10 @@ export async function nextScheduledSend(
 ): Promise<string | null> {
   const gate = await getGate(store, phone);
   if (gate) {
-    const caps = capabilitiesFor({ connType: gate.connType, systemFamily: gate.systemFamily }, opts);
+    const caps = capabilitiesFor({
+      connType: gate.connType, systemFamily: gate.systemFamily,
+      boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
+    }, opts);
     if (!caps.serverInitiated || !caps.writesEnabled) return null;
   }
   const schedules = await listSchedules(store, phone);

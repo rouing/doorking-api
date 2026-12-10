@@ -4,9 +4,9 @@
  * Board memory images exchanged with DKS Cloud (names.bin, phone.bin, cards.bin, rcv_out.bin)
  * and their .MAP change flags (one byte per 128-byte block, 1 = block changed).
  */
-import type { ResidentRow } from './types.ts';
+import type { AreaCodeMode, ResidentRow } from './types.ts';
 
-interface NamesLayout { areaCodeMode: 255 | 10; areaCodeOffset: number; areaCodeSlots: number; directoryOffset: number }
+interface NamesLayout { areaCodeMode: AreaCodeMode; areaCodeOffset: number; areaCodeSlots: number; directoryOffset: number }
 interface PhoneFields { areaCodeIndex: number | null; phone: string | null }
 interface PhoneEntry {
   recordOffset: number; directoryCode: string | null; areaCodeIndex: number | null; phone: string | null;
@@ -30,6 +30,7 @@ export const BLOCK_SIZE = 128; // a .map file has one byte per block of this siz
 export const NAMES_ENTRY_SIZE = 20; // one directory entry in names.bin
 export const PHONE_RECORD_SIZE = 10; // one phone.bin record
 export const CARD_RECORD_SIZE = 4; // one cards.bin record
+export const MIN_CARD_NUMBER = 0;
 export const MAX_CARD_NUMBER = 65405; // 0xFF7D: 0xFF7E-0xFF7F reserved, 0xFF80-0xFFFF board status events (DoorKing32.exe.c)
 export const MASS_ENABLE = 0xab; // cards.bin byte 2 of a Mass-Enable record; byte 3 = its security level
 export const NAMES_MIDDLE_POINTER_OFFSET = 0xf8; // 3-byte big-endian offset of the middle shown entry (DoorKing32.exe.c:119433)
@@ -83,29 +84,61 @@ export function namesEntryCode(buf: Buffer, offset: number): string | null {
 const isNamesEntryAt = (buf: Buffer, offset: number): boolean => namesEntryCode(buf, offset) !== null;
 
 /**
- * Layout of a names.bin: from where the directory starts, else (empty directory) from the file length.
+ * Whether a names.bin shows its directory at 0xC00 by itself: no entry at 0xF80, and an entry at 0xC00 or a 63,104-byte
+ * image.
+ *
+ * @param buf - Raw `names.bin` bytes.
+ * @returns True when the image places the directory at 0xC00.
+ */
+function directoryAtC00(buf: Buffer): boolean {
+  if (isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset)) return false;
+  return isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset) || buf.length === NAMES_10_LENGTH;
+}
+
+/**
+ * The area-code mode a names.bin states by itself, or null when it states none.
  *
  * Note on 10-AC over IP (DoorKing32 FUN_004ac9f0): IP pulls always produce a 64,000-byte names.bin with the directory
  * at 0xF80, even in 10-area-code mode. In 255-AC mode DoorKing32 fills 0x43..0x57 with 0xFF and stores area codes at
- * 0xA41..0xC3E; in 10-AC mode it stores area codes at 0x44..0x57 and leaves 0xA41..0xC3E all 0xFF. Checking those
- * two regions disambiguates 10-AC IP pulls from 255-AC pulls whenever any area code is set (callers may also pass
- * an explicit modeHint when the area-code tables are empty).
+ * 0xA41..0xC3E; in 10-AC mode it stores area codes at 0x44..0x57 and leaves 0xA41..0xC3E all 0xFF. So a 63,104-byte
+ * image or a directory at 0xC00 states 10, a code in the 255 table states 255, and a code in the 10 table only states
+ * 10. A 64,000-byte image with both tables blank states nothing: no byte names the mode.
  *
- * @param buf - Binary board file buffer.
- * @param [modeHint] - Optional explicit area-code mode (10 or 255).
- * @returns `NamesLayout` result.
+ * @param names - Raw `names.bin` bytes.
+ * @returns The stated mode, or `null`.
  */
-export function namesLayout(buf: Buffer, modeHint?: 10 | 255): NamesLayout {
-  const dirAtF80 = isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset);
-  const dirAtC00 = !dirAtF80 && isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset);
-  if (dirAtC00 || (!dirAtF80 && buf.length === NAMES_10_LENGTH)) return NAMES_LAYOUTS[10];
-  // Directory is at 0xF80 (or empty 64,000-byte image): distinguish 10-AC-over-IP from 255-AC.
+export function namesModeEvidence(names: Uint8Array): AreaCodeMode | null {
+  const buf = Buffer.from(names.buffer, names.byteOffset, names.byteLength);
+  if (directoryAtC00(buf)) return 10;
   const has10AcTable = buf.length >= 0x58 && !allFF(buf.subarray(0x44, 0x58));
   const has255AcTable = buf.length >= 0xc3f && !allFF(buf.subarray(0xa41, 0xc3f));
-  const is10OverIp = modeHint === 10 || (modeHint !== 255 && has10AcTable && !has255AcTable);
-  return is10OverIp
-    ? { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 }
-    : NAMES_LAYOUTS[255];
+  if (has255AcTable) return 255;
+  return has10AcTable ? 10 : null;
+}
+
+const NAMES_10_OVER_IP: NamesLayout = { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 };
+
+/**
+ * Layout of a names.bin in the given area-code mode (the mode recorded with the stored copy). In 10 mode the
+ * directory is at 0xC00 in a 63,104-byte image; in a longer one at 0xF80 (10 over IP), or at 0xC00 when an entry is
+ * there and none at 0xF80. `null` (a copy with no recorded mode, or a file read from disk) detects the mode from the
+ * image (namesModeEvidence) and falls back to 255 when it states none.
+ *
+ * @param buf - Binary board file buffer.
+ * @param mode - The copy's area-code mode, or `null` when not recorded.
+ * @returns `NamesLayout` result.
+ * @throws Error when `mode` is missing (`undefined`).
+ */
+export function namesLayout(buf: Buffer, mode: AreaCodeMode | null): NamesLayout {
+  if (mode === undefined) throw new Error('namesLayout needs the area-code mode of the copy (10, 255 or null)');
+  if (mode === null) {
+    if (namesModeEvidence(buf) !== 10) return NAMES_LAYOUTS[255];
+    return directoryAtC00(buf) ? NAMES_LAYOUTS[10] : NAMES_10_OVER_IP;
+  }
+  if (mode === 255) return NAMES_LAYOUTS[255];
+  if (buf.length === NAMES_10_LENGTH) return NAMES_LAYOUTS[10];
+  const dirAtC00 = !isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset) && isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset);
+  return dirAtC00 ? NAMES_LAYOUTS[10] : NAMES_10_OVER_IP;
 }
 
 /**
@@ -269,10 +302,11 @@ export function parseCardsBin(buf: Buffer): CardEntry[] {
  * Directory entry (20 bytes): name (15, space padded), flag byte, directory code (bytes 16-19, see namesEntryCode).
  *
  * @param buf - Binary board file buffer.
+ * @param mode - The copy's area-code mode (see namesLayout).
  * @returns Operation result.
  */
-export function parseNamesBin(buf: Buffer) {
-  const layout = namesLayout(buf);
+export function parseNamesBin(buf: Buffer, mode: AreaCodeMode | null) {
+  const layout = namesLayout(buf, mode);
   const areaCodes: (string | null)[] = [];
   for (let i = 0; i < layout.areaCodeSlots; i++) {
     const offset = layout.areaCodeOffset + i * 2;
@@ -588,6 +622,71 @@ const FULLHTTP_PHONE_START = FULLHTTP_NAMES_LEN + FULLHTTP_GAP_LEN;
 const FULLHTTP_CARDS_START = FULLHTTP_PHONE_START + FULLHTTP_PHONE_LEN;
 
 /**
+ * The 0xFF bytes a 63,104-byte (10-area-code, non-IP) names.bin lacks against the 64,000-byte wire shape that the
+ * direct links and FULLHTTP.BIN always carry: [0xC00, 0xF80), where the directory starts in the shorter image.
+ */
+export const NAMES_PAD_OFFSET = 0xc00; // NAMES_LAYOUTS[10].directoryOffset
+export const NAMES_PAD_LENGTH = 0x380; // FULLHTTP_NAMES_LEN - NAMES_10_LENGTH
+
+/**
+ * A names.bin in the 64,000-byte wire shape: a 63,104-byte image gets 0x380 bytes of 0xFF inserted at 0xC00, a
+ * 64,000-byte one is copied.
+ *
+ * @param names - Raw `names.bin` bytes (63,104 or 64,000).
+ * @returns A new 64,000-byte buffer.
+ * @throws Error on any other length.
+ */
+export function namesToWire(names: Uint8Array): Buffer {
+  if (names.length === FULLHTTP_NAMES_LEN) return Buffer.from(names);
+  if (names.length !== NAMES_10_LENGTH) {
+    throw new Error(`names.bin must be ${NAMES_10_LENGTH} or ${FULLHTTP_NAMES_LEN} bytes (got ${names.length})`);
+  }
+  return Buffer.concat([names.subarray(0, NAMES_PAD_OFFSET), Buffer.alloc(NAMES_PAD_LENGTH, 0xff), names.subarray(NAMES_PAD_OFFSET)]);
+}
+
+/**
+ * A 64,000-byte wire names.bin in the stored length: 64,000 copies it; 63,104 removes [0xC00, 0xF80) when that range
+ * is all 0xFF, and otherwise returns the 64,000-byte copy unchanged (data there is never dropped).
+ *
+ * @param wire - A 64,000-byte `names.bin`.
+ * @param storedLength - The length to store it in.
+ * @returns A new buffer.
+ * @throws Error when `wire` is not 64,000 bytes.
+ */
+export function namesFromWire(wire: Uint8Array, storedLength: 63104 | 64000): Buffer {
+  if (wire.length !== FULLHTTP_NAMES_LEN) throw new Error(`names.bin must be ${FULLHTTP_NAMES_LEN} bytes (got ${wire.length})`);
+  if (storedLength !== NAMES_10_LENGTH || !allFF(wire.subarray(NAMES_PAD_OFFSET, NAMES_PAD_OFFSET + NAMES_PAD_LENGTH))) return Buffer.from(wire);
+  return Buffer.concat([wire.subarray(0, NAMES_PAD_OFFSET), wire.subarray(NAMES_PAD_OFFSET + NAMES_PAD_LENGTH)]);
+}
+
+/** Download stamps 1 and 2 in a names.bin header (u32 little-endian Unix seconds each), and the end of stamp 2. */
+export const STAMP1_OFFSET = 0x15;
+export const STAMP2_OFFSET = 0x19;
+export const STAMPS_END = STAMP2_OFFSET + 4;
+
+/**
+ * The two download stamps of a names.bin header (u32 little-endian Unix seconds at 0x15 and 0x19), which the board
+ * rewrites on every download.
+ *
+ * @param names - Raw `names.bin` bytes.
+ * @returns `{ stamp1, stamp2 }`.
+ */
+export function readDownloadStamps(names: Uint8Array): { stamp1: number; stamp2: number } {
+  const buf = Buffer.from(names.buffer, names.byteOffset, names.byteLength);
+  return { stamp1: buf.readUInt32LE(STAMP1_OFFSET), stamp2: buf.readUInt32LE(STAMP2_OFFSET) };
+}
+
+/**
+ * Whether a pair of download stamps is that of a board never programmed (both 0 or both 0xFFFFFFFF).
+ *
+ * @param stamp1 - Download stamp 1.
+ * @param stamp2 - Download stamp 2.
+ * @returns True for a blank pair.
+ */
+export const isBlankStampPair = (stamp1: number, stamp2: number): boolean =>
+  (stamp1 === 0 && stamp2 === 0) || (stamp1 === 0xffffffff && stamp2 === 0xffffffff);
+
+/**
  * Splits a FULLHTTP.BIN board image into names.bin, phone.bin and cards.bin (the gap is dropped).
  *
  * @param buf - The 131,072-byte image.
@@ -606,20 +705,18 @@ export function unpackFullHttpBin(buf: Buffer): { 'names.bin': Buffer; 'phone.bi
 }
 
 /**
- * Joins names.bin, phone.bin and cards.bin into one FULLHTTP.BIN board image (the gap filled with 0xFF).
+ * Joins names.bin, phone.bin and cards.bin into one FULLHTTP.BIN board image (the gap filled with 0xFF). A 63,104-byte
+ * names.bin goes in its wire shape (namesToWire).
  *
  * @param files - The three resident files.
  * @returns The 131,072-byte image.
  * @throws Error when a file has the wrong size.
  */
 export function packFullHttpBin(files: { 'names.bin': Uint8Array; 'phone.bin': Uint8Array; 'cards.bin': Uint8Array }): Buffer {
-  const names = files['names.bin'];
-  if (names?.length === NAMES_10_LENGTH) {
-    throw new Error(`names.bin is ${NAMES_10_LENGTH} bytes (10-area-code mode), which cannot be packed into a `
-      + `${FULLHTTP_NAMES_LEN}-byte FULLHTTP.BIN image; switch the gate to 255 area codes first`);
-  }
+  const names = files['names.bin']?.length === NAMES_10_LENGTH ? namesToWire(files['names.bin']) : files['names.bin'];
+  const parts = { ...files, 'names.bin': names };
   for (const [name, length] of [['names.bin', FULLHTTP_NAMES_LEN], ['phone.bin', FULLHTTP_PHONE_LEN], ['cards.bin', FULLHTTP_CARDS_LEN]] as const) {
-    const got = files[name]?.length;
+    const got = parts[name]?.length;
     if (got !== length) throw new Error(`FULLHTTP.BIN needs a ${length}-byte ${name} (got ${got ?? 'none'})`);
   }
   return Buffer.concat([names, Buffer.alloc(FULLHTTP_GAP_LEN, 0xff), files['phone.bin'], files['cards.bin']]);
@@ -635,10 +732,11 @@ export function packFullHttpBin(files: { 'names.bin': Uint8Array; 'phone.bin': U
  * residents + vendors equals the occupied directory size (the binary's memory-fit guard).
  *
  * @param buf - Binary board file buffer.
+ * @param mode - The copy's area-code mode (see namesLayout).
  * @returns `[number, number]` result.
  */
-export function namesResidentCounts(buf: Buffer): [number, number] {
-  const { directory } = parseNamesBin(buf);
+export function namesResidentCounts(buf: Buffer, mode: AreaCodeMode | null): [number, number] {
+  const { directory } = parseNamesBin(buf, mode);
   const vendors = directory.filter((entry) => (entry.flag & 1) === 1).length;
   return [directory.length - vendors, vendors];
 }
@@ -646,10 +744,12 @@ export function namesResidentCounts(buf: Buffer): [number, number] {
 /**
  * The same join from buffers ({ names, phone, cards }; any may be missing).
  *
- * @param bufs - Working-copy board buffers (`names`, `phone`, `cards`).
+ * @param bufs - Working-copy board buffers (`names`, `phone`, `cards`) and their area-code mode.
  * @returns `ResidentsData` result.
  */
-export function residentRows(bufs: { names?: Buffer | null; phone?: Buffer | null; cards?: Buffer | null }): ResidentsData {
+export function residentRows(bufs: {
+  names?: Buffer | null; phone?: Buffer | null; cards?: Buffer | null; areaCodeMode: AreaCodeMode | null;
+}): ResidentsData {
   const names = bufs.names && { data: bufs.names };
   const phones = bufs.phone && { data: bufs.phone };
   const cards = bufs.cards && { data: bufs.cards };
@@ -665,13 +765,13 @@ export function residentRows(bufs: { names?: Buffer | null; phone?: Buffer | nul
     }
     return rows.get(code)!;
   };
-  const namesBin = names && parseNamesBin(names.data);
+  const namesBin = names && parseNamesBin(names.data, bufs.areaCodeMode);
   // A directory entry's flag byte (byte 15): bit 0 = vendor, bit 5 = shown (clear = hidden).
   if (namesBin) for (const entry of namesBin.directory) Object.assign(row(entry.directoryCode), {
     name: entry.name, type: entry.vendor ? 'Vendor' : 'Resident', hidden: entry.hidden, entryOffset: entry.entryOffset,
   });
   if (phones) {
-    for (const record of parsePhoneBin(phones.data, namesBin ? namesBin.areaCodeMode : 255)) {
+    for (const record of parsePhoneBin(phones.data, namesBin ? namesBin.areaCodeMode : bufs.areaCodeMode ?? 255)) {
       if (record.directoryCode === null) continue; // not decimal: left out (its bytes are kept as they are)
       const areaCode = (namesBin && record.areaCodeIndex !== null && namesBin.areaCodes[record.areaCodeIndex]) || '';
       Object.assign(row(record.directoryCode), {

@@ -8,11 +8,12 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { withLogContext as withContext } from '../src/logging.ts';
 import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData } from '../web/editing.ts';
+import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 
 // What the tests read back from the database.
@@ -146,7 +147,7 @@ function syntheticGate() {
   Buffer.from([0xf1, 0x03, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff]).copy(phone, 20);
   const cards = Buffer.alloc(32000, 0xff);
   Buffer.from([0x01, 0xf8, 0xf1, 0x01, 0x3e, 0x70, 0xff, 0xff]).copy(cards, 8); // slot 2: 00504 -> 101; slot 3: 15984, no code
-  return { names, phone, cards };
+  return { names, phone, cards, areaCodeMode: 255 };
 }
 
 // The working copy of PHONE: pulled files are the synthetic gate; edits go through the app's edit functions.
@@ -159,18 +160,18 @@ async function seedGate(store, phone = PHONE) {
 const pullInto = async (store, files = syntheticGate()) => {
   await seedGate(store, PHONE);
   return dk.applyPull(store, PHONE,
-    { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards });
+    { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards }, files.areaCodeMode ?? 255);
 };
 function withPull(fn) {
   return withStore(async (store, dir) => { await pullInto(store); await fn(store, dir); });
 }
 const working = async (store) => {
   const f = await dk.readCacheFiles(store, PHONE);
-  return { names: f['names.bin'].data, phone: f['phone.bin'].data, cards: f['cards.bin'].data };
+  return { names: f['names.bin'].data, phone: f['phone.bin'].data, cards: f['cards.bin'].data, areaCodeMode: f['names.bin'].mode };
 };
-const saveWorking = (store, b) => dk.writeCacheFiles(store, PHONE, { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards });
+const saveWorking = (store, b) => dk.writeCacheFiles(store, PHONE, { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards }, b.areaCodeMode);
 const setTalkTime = async (store, value) => dk.writeCacheFile(store, PHONE, 'names.bin',
-  dk.applyGateSettings((await working(store)).names, { talkTime: value }).buffer);
+  dk.applyGateSettings((await working(store)).names, { talkTime: value }).buffer, 255);
 const MAP_SIZE = 64000 / 128;
 
 test('ensureCache makes a working copy from the pull: files stored encrypted, the working copy as values', withPull(async (store) => {
@@ -196,7 +197,7 @@ test('an edit is stored as values; the files and change map are built from base 
   assert.strictEqual(map.length, MAP_SIZE);
   assert.deepStrictEqual([...map.keys()].filter((i) => map[i]), [0]);
   assert.strictEqual((await store.db.query("SELECT value FROM gate_settings WHERE key = 'talkTime'")).rows[0].value, '2:30');
-  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(syntheticGate().names), 'the gate\'s copy is unchanged');
+  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(syntheticGate().names), 'the gate\'s copy is unchanged');
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, true);
 }));
 
@@ -237,10 +238,10 @@ test('an edit that the values cannot describe is refused, and nothing is saved',
   await dk.ensureCache(store, PHONE);
   const names = Buffer.from((await working(store)).names);
   names[0x2000] ^= 0xff; // free space after the directory: no value describes it
-  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', names), (e) => e.status === 409 && /can't be stored/.test(e.message));
+  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', names, 255), (e) => e.status === 409 && /can't be stored/.test(e.message));
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
-  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', Buffer.alloc(100)), /must stay 64000 bytes/);
-  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'rcv_out.bin', Buffer.alloc(100)), (e) => e.status === 404);
+  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', Buffer.alloc(100), 255), /must stay 64000 bytes/);
+  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'rcv_out.bin', Buffer.alloc(100), 255), (e) => e.status === 404);
 }));
 
 test('editing is locked when the pull fails the round-trip check', withStore(async (store) => {
@@ -251,14 +252,16 @@ test('editing is locked when the pull fails the round-trip check', withStore(asy
   await assert.rejects(() => setTalkTime(store, '2:30'), (e) => e.status === 409 && /locked/.test(e.message));
 }));
 
-test('names.bin may switch area-code layout (0x380 bytes shorter)', withPull(async (store) => {
-  await dk.ensureCache(store, PHONE);
-  const ten = dk.convertAreaCodeMode(await working(store), 10);
-  assert.strictEqual(ten.names.length, 64000 - 0x380);
-  await saveWorking(store, ten);
-  assert.strictEqual((await working(store)).names.length, 64000 - 0x380);
-  assert.strictEqual((await dk.cacheFileData(store, PHONE, 'names.map')).length, Math.ceil((64000 - 0x380) / 128));
+test('names.bin may switch area-code layout: a 63,104-byte base converted to 255 grows by 0x380', withStore(async (store) => {
+  await pullInto(store, shortTenGate());
+  const s1 = dk.convertAreaCodeMode(await working(store), 255);
+  assert.strictEqual(s1.names.length, 64000);
+  await saveWorking(store, s1);
+  assert.strictEqual((await working(store)).names.length, 64000);
+  assert.strictEqual((await dk.cacheFileData(store, PHONE, 'names.map')).length, Math.ceil(64000 / 128));
   assert.ok((await dk.prepareSend(store, PHONE)).changedBlocks['names.bin'].length > 0);
+  // A 64,000-byte image converted to 10 area codes keeps its length.
+  assert.strictEqual(dk.convertAreaCodeMode(syntheticGate(), 10).names.length, 64000);
 }));
 
 test('a residents pull updates the working copy at once, with unsent changes kept on top of the gate\'s', withStore(async (store) => {
@@ -279,12 +282,12 @@ test('a residents pull updates the working copy at once, with unsent changes kep
   const res = (code) => w.residents.find((x) => x.directoryCode === code);
   assert.deepStrictEqual([res('101').name, res('102').phone], ['Smith, John', dk.decodeWorking(dk.applyResidentEdit(g2, { directoryCode: '102', phone: '5550142' })).residents[1].phone]);
   // The gate's copy is the pull, and only the unsent changes differ from it.
-  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(g2.names));
+  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(g2.names));
   const unsent = dk.diffStates(dk.decodeWorking(g2), w);
   assert.deepStrictEqual([Object.keys(unsent.residents), Object.keys(unsent.settings)], [['102'], ['talkTime']]);
   // After a send the gate confirmed, nothing is unsent.
-  await dk.replaceBase(store, PHONE, (await dk.prepareSend(store, PHONE)).files);
-  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, (await dk.readBaseFiles(store, PHONE))['names.bin'].equals(g2.names)], [false, false]);
+  await dk.replaceBase(store, PHONE, (await dk.prepareSend(store, PHONE)).files, 255);
+  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, (await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(g2.names)], [false, false]);
 }));
 
 test('an item changed differently at the gate and here is a conflict: the change here is kept until decided, sends wait', withPull(async (store) => {
@@ -334,6 +337,21 @@ test('a layout change drops unsent changes; a change the files can\'t take is re
   assert.ok((await working(store)).names.equals(g.names));
 }));
 
+test('a layout change counts as dropped only the unsent changes the gate does not hold', withPull(async (store) => {
+  // A card added to 101 and 102 renamed; the gate, now in 10 area-code mode, renamed 102 the same way.
+  const edited = dk.applyResidentEdit(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['00504', '00777'] }),
+    { directoryCode: '102', name: 'ACME Freight' });
+  await saveWorking(store, edited);
+  const renamed = dk.applyResidentEdit(syntheticGate(), { directoryCode: '102', name: 'ACME Freight' });
+  const r = await pullInto(store, dk.convertAreaCodeMode(renamed, 10));
+  assert.deepStrictEqual([r.outcome, r.dropped.count, r.status.edited], ['dropped', 1, false]);
+  // A removed entry stays a dropped change when the gate's directory code digits changed (its codes are other ones).
+  await dk.resetCache(store, PHONE);
+  await saveWorking(store, dk.removeDirectoryCode(dk.deleteResident(await working(store), '102'), '102'));
+  const digits = await pullInto(store, dk.convertDirDigits(syntheticGate(), 4));
+  assert.deepStrictEqual([digits.outcome, digits.dropped.count], ['dropped', 1]);
+}));
+
 test('resetCache replaces saved edits with the last pull', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
   await setTalkTime(store, '2:30');
@@ -362,7 +380,7 @@ test('cacheFileData only serves working-copy .bin and .map files', withPull(asyn
 
 test('prepareSend returns every file with its .map and the changed blocks', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
-  await dk.writeCacheFile(store, PHONE, 'names.bin', dk.applyGateSettings((await working(store)).names, { displayLine1: 'Welcome' }).buffer);
+  await dk.writeCacheFile(store, PHONE, 'names.bin', dk.applyGateSettings((await working(store)).names, { displayLine1: 'Welcome' }).buffer, 255);
   const { files, maps, changedBlocks } = await dk.prepareSend(store, PHONE);
   assert.deepStrictEqual(Object.keys(files).sort(), [...dk.CACHE_FILES].sort());
   assert.deepStrictEqual(changedBlocks, { 'names.bin': [3], 'phone.bin': [], 'cards.bin': [] });
@@ -391,7 +409,7 @@ test('tidied edits save to the working copy and are what a send writes', withPul
   await saveWorking(store, b);
   const w = await working(store);
   assert.ok(w.names.equals(b.names) && w.cards.equals(b.cards) && w.phone.equals(b.phone));
-  assert.deepStrictEqual(dk.parseNamesBin(w.names).directory.map((e) => e.directoryCode), ['103', '101', '102']);
+  assert.deepStrictEqual(dk.parseNamesBin(w.names, w.areaCodeMode).directory.map((e) => e.directoryCode), ['103', '101', '102']);
   assert.deepStrictEqual([0, 4, 8, 12].map((o) => w.cards.subarray(o, o + 4).toString('hex')), ['0007f103', '01f8f103', '3e70ffff', 'ffffffff']);
   const sent = (await dk.prepareSend(store, PHONE)).files;
   assert.ok(sent['names.bin'].equals(b.names) && sent['cards.bin'].equals(b.cards));
@@ -405,11 +423,101 @@ test('after a send, an edit saved while it ran is kept on top of the check pull'
   const pulled = { ...sent }; // the gate now holds what was sent
   assert.strictEqual((await dk.verifySend(store, PHONE, pulled, sent)).matches, true);
   assert.strictEqual((await dk.verifySend(store, PHONE, sent)).matches, false); // the working copy moved on
-  const r = await dk.acceptSentPull(store, PHONE, pulled, sent);
+  const r = await dk.acceptSentPull(store, PHONE, pulled, 255, sent, 255);
   assert.deepStrictEqual([r.outcome, r.kept, r.conflicts], ['rebased', 1, []]);
   const rows = dk.residentRows(await working(store)).rows;
   assert.deepStrictEqual([rows.find((x) => x.directoryCode === '101').name, rows.find((x) => x.directoryCode === '102').entryCode], ['Smith, Joan', '4321']);
-  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(sent['names.bin']));
+  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(sent['names.bin']));
+}));
+
+// A send of card 00777 added to 101, the given edits saved while it runs, and the check pull holding what was sent.
+async function sendCardWithLaterEdits(store, ...later) {
+  await dk.ensureCache(store, PHONE);
+  await saveWorking(store, dk.tidyBoard(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['00504', '00777'] })));
+  const sent = await dk.prepareSend(store, PHONE);
+  for (const edit of later) await saveWorking(store, edit(await working(store)));
+  return dk.acceptSentPull(store, PHONE, { ...sent.storedFiles }, 255, sent.storedFiles, sent.mode);
+}
+const cardsOf101 = (b) => dk.residentRows(b).rows.find((r) => r.directoryCode === '101').cards;
+const withoutCard777 = (b) => dk.tidyBoard(dk.applyResidentEdit(b, { directoryCode: '101', cards: ['00504'] }));
+const newEntryCode102 = (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '4321' });
+// The unsent changes as GET /send lists them: rows of the working copy against the base.
+async function unsentRows(store) {
+  const adapter = dk.getFamilyAdapter('series30');
+  const files = await dk.readCacheFiles(store, PHONE);
+  return adapter.directory.changeDetails(dk.extractFiles(adapter, files, 'base'), dk.extractMode(adapter, files, 'base'),
+    dk.extractFiles(adapter, files, 'data'), dk.extractMode(adapter, files, 'data')).map((row) => row.label);
+}
+const baseBoard = async (store) => {
+  const { files, mode } = await dk.readBaseFiles(store, PHONE);
+  return { names: files['names.bin'], phone: files['phone.bin'], cards: files['cards.bin'], areaCodeMode: mode };
+};
+
+test('after a send, an edit saved while it ran that puts a sent item back stays an unsent change', withPull(async (store) => {
+  const r = await sendCardWithLaterEdits(store, withoutCard777);
+  assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 1, 0, []]);
+  assert.deepStrictEqual(cardsOf101(await working(store)), ['00504']);
+  assert.deepStrictEqual(cardsOf101(await baseBoard(store)), ['00504', '00777'], 'the base is what the board holds');
+  assert.deepStrictEqual(await unsentRows(store), ['Resident 101 (Smith, J)']);
+}));
+
+test('after a send, a sent item put back and an unrelated edit saved while it ran both stay unsent', withPull(async (store) => {
+  const r = await sendCardWithLaterEdits(store, withoutCard777, newEntryCode102);
+  assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 2, 0, []]);
+  const w = await working(store);
+  assert.deepStrictEqual([cardsOf101(w), dk.residentRows(w).rows.find((x) => x.directoryCode === '102').entryCode], [['00504'], '4321']);
+  assert.deepStrictEqual(cardsOf101(await baseBoard(store)), ['00504', '00777']);
+  assert.deepStrictEqual(await unsentRows(store), ['Resident 101 (Smith, J)', 'Vendor 102 (ACME Deliveries)']);
+}));
+
+test('after a send, an unrelated edit saved while it ran is the only unsent change, and nothing is taken from the gate', withPull(async (store) => {
+  const r = await sendCardWithLaterEdits(store, newEntryCode102);
+  assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 1, 0, []]);
+  const w = await working(store);
+  assert.deepStrictEqual([cardsOf101(w), dk.residentRows(w).rows.find((x) => x.directoryCode === '102').entryCode], [['00504', '00777'], '4321']);
+  assert.deepStrictEqual(await unsentRows(store), ['Vendor 102 (ACME Deliveries)']);
+}));
+
+// A send of card 00777 added to 101 and 102's entry code 4321, the given edits saved while it runs, and a check pull
+// of what was sent changed by gate(); the check does not verify.
+async function sendWithFailedCheck(store, gate, ...later) {
+  await dk.ensureCache(store, PHONE);
+  await saveWorking(store, newEntryCode102(dk.tidyBoard(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['00504', '00777'] }))));
+  const sent = await dk.prepareSend(store, PHONE);
+  for (const edit of later) await saveWorking(store, edit(await working(store)));
+  const board = gate(dk.toBoardBuffers(sent.storedFiles, sent.mode));
+  return dk.applyPull(store, PHONE, { 'names.bin': board.names, 'phone.bin': board.phone, 'cards.bin': board.cards }, 255, new Date(),
+    { files: sent.storedFiles, mode: sent.mode, verified: false });
+}
+const entryCodeOf102 = (b) => dk.residentRows(b).rows.find((x) => x.directoryCode === '102').entryCode;
+
+test('after a failed check, a sent change the board did not take and that was changed again during the send is one unsent change with the later value', withPull(async (store) => {
+  const r = await sendWithFailedCheck(store, (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '5678' }),
+    (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '9999' }));
+  assert.deepStrictEqual([r.outcome, r.kept, r.fromGate, r.conflicts, r.notKept], ['rebased', 1, 0, [], []]);
+  const w = await working(store);
+  assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00504', '00777'], '9999']);
+  assert.strictEqual(entryCodeOf102(await baseBoard(store)), '5678', 'the base is what the board holds');
+  assert.deepStrictEqual(await unsentRows(store), ['Vendor 102 (ACME Deliveries)']);
+}));
+
+test('after a failed check, a sent card the board did not take is reported as not kept when the gate filled every card slot meanwhile, and an edit saved during the send is kept', withPull(async (store) => {
+  // The board kept its cards.bin, and another program filled every free slot with a card of no directory code.
+  const filled = (b) => {
+    const cards = Buffer.from(syntheticGate().cards);
+    for (let slot = 0; slot < cards.length / 4; slot++) {
+      if (cards[slot * 4] !== 0xff) continue;
+      const number = 20000 + slot;
+      Buffer.from([number >> 8, number & 0xff, 0xff, 0xff]).copy(cards, slot * 4);
+    }
+    return { ...b, cards };
+  };
+  const r = await sendWithFailedCheck(store, filled, (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '9999' }));
+  assert.deepStrictEqual([r.outcome, r.kept, r.conflicts, r.notKept.map((item) => [item.kind, item.key])], ['rebased', 1, [], [['card', '00777']]]);
+  const w = await working(store);
+  assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00504'], '9999']);
+  assert.ok(w.cards.equals((await baseBoard(store)).cards), 'the working copy holds the gate\'s cards');
+  assert.deepStrictEqual(await unsentRows(store), ['Vendor 102 (ACME Deliveries)']);
 }));
 
 test('a phone record whose directory code is not decimal is left out instead of breaking the gate', () => {
@@ -426,7 +534,7 @@ test('a new area code after an unsent area-code mode change rebuilds against the
   base = dk.applyResidentEdit(base, { directoryCode: '102', areaCode: '310' });
   let work = dk.convertAreaCodeMode(base, 10);
   work = dk.tidyBoard(dk.applyResidentEdit(work, { directoryCode: '101', areaCode: '415' }, { areaCodeSlots: 10 }));
-  assert.deepStrictEqual(dk.parseNamesBin(work.names).areaCodes, [null, '310', '415']);
+  assert.deepStrictEqual(dk.parseNamesBin(work.names, work.areaCodeMode).areaCodes, [null, '310', '415']);
   assert.deepStrictEqual(dk.fileDifferences(dk.buildFiles(base, dk.decodeWorking(work)), work), []);
 });
 
@@ -443,7 +551,7 @@ test('saveCacheFiles and readCache give the same files and status as the separat
   const first = await dk.readCache(store, PHONE); // makes the working copy
   assert.deepStrictEqual(first.status, await dk.cacheStatus(store, PHONE));
   const edited = dk.applyResidentEdit(await working(store), { directoryCode: '101', name: 'Smith, Joan' });
-  const saved = await dk.saveCacheFiles(store, PHONE, { 'names.bin': edited.names, 'phone.bin': edited.phone, 'cards.bin': edited.cards });
+  const saved = await dk.saveCacheFiles(store, PHONE, { 'names.bin': edited.names, 'phone.bin': edited.phone, 'cards.bin': edited.cards }, edited.areaCodeMode);
   const status = await dk.cacheStatus(store, PHONE);
   assert.deepStrictEqual(saved.status.files.map((f) => f.changedBlocks), status.files.map((f) => f.changedBlocks));
   assert.strictEqual(saved.status.edited, true);
@@ -456,9 +564,9 @@ test('after a send with no edits meanwhile, the check pull becomes the base and 
   await dk.ensureCache(store, PHONE);
   await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '101', name: 'Smith, Joan' }));
   const sent = (await dk.prepareSend(store, PHONE)).files;
-  assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...sent }, sent), null);
+  assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...sent }, 255, sent, 255), null);
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
-  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(sent['names.bin']));
+  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(sent['names.bin']));
 }));
 
 test('cards are matched by card number, so re-packed slots never make a false conflict', withPull(async (store) => {
@@ -799,6 +907,41 @@ test('transaction history keeps events that leave the gate buffer and adds only 
   await dk.mergeTransactions(store, '5550100', rcv(31), at);
   assert.strictEqual((await dk.txPulledAt(store, '5550100')).getTime(), later.getTime());
   assert.strictEqual(await dk.txPulledAt(store, '5550199'), null);
+}));
+
+// The same, of a type the transaction list does not show (0x03, 0x1F).
+const rcvHidden = (type, minute) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${minute}`), type, 0x30, 0x39, 0, 0xff, 0xff]);
+
+test('transaction history stores 0x03 / 0x1F records, so later pulls overlap them, but never reads them', withStore(async (store) => {
+  await seedGate(store, PHONE);
+  const at = new Date(2026, 9, 21);
+  assert.deepStrictEqual(await dk.mergeTransactions(store, PHONE, Buffer.concat([rcv(10), rcvHidden(0x03, 11)]), at),
+    { added: 2, kept: 0, gap: false });
+  // The saved tail ends with the 0x03 record; the next pulls include it again.
+  assert.deepStrictEqual(await dk.mergeTransactions(store, PHONE, Buffer.concat([rcv(10), rcvHidden(0x03, 11), rcv(12), rcvHidden(0x1f, 13)]), at),
+    { added: 2, kept: 2, gap: false });
+  assert.deepStrictEqual(await dk.mergeTransactions(store, PHONE, Buffer.concat([rcvHidden(0x03, 11), rcv(12), rcvHidden(0x1f, 13), rcv(14)]), at),
+    { added: 1, kept: 3, gap: false });
+  assert.strictEqual(await txHistoryCount(store, PHONE), 5);
+  assert.strictEqual((await dk.one<{ n: number }>(store, 'SELECT COUNT(DISTINCT raw) AS n FROM tx_history WHERE phone = $1', [PHONE]))!.n, 5);
+
+  const minutes = (page) => page.records.map((t) => t.minute);
+  const all = await dk.readTransactionPage(store, PHONE);
+  assert.deepStrictEqual(minutes(all), [10, 12, 14]);
+  assert.strictEqual(all.next, null);
+  // Pages count shown records only; the hidden ones between them are skipped.
+  const p1 = await dk.readTransactionPage(store, PHONE, { limit: 1 });
+  const p2 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p1.next });
+  const p3 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p2.next });
+  assert.deepStrictEqual([p1, p2, p3].map(minutes), [[14], [12], [10]]);
+  assert.strictEqual(p3.next, null);
+  const q1 = await dk.readTransactionPage(store, PHONE, { limit: 2 });
+  assert.deepStrictEqual(minutes(q1), [12, 14]);
+  assert.deepStrictEqual(minutes(await dk.readTransactionPage(store, PHONE, { limit: 2, before: q1.next })), [10]);
+  assert.deepStrictEqual(await dk.readTransactionsForMinute(store, PHONE, '20261020-0911'), []);
+  assert.deepStrictEqual((await dk.readTransactionsForMinute(store, PHONE, '20261020-0912')).map((t) => t.minute), [12]);
+  const audit = await dk.buildAccessAudit(store, PHONE, { now: at.getTime() });
+  assert.strictEqual(audit.traffic.totalEvents, 3);
 }));
 
 test('database encrypts master codes and DKS logins, and keeps prefs per gate', withStore(async (store) => {
@@ -1303,7 +1446,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
     VALUES ('5559999', '101', 'r@example.com', true, 'owner', 'owner', $1)`, [T1]), (err) => err.code === '23503');
   await assert.rejects(() => dk.createResidentRequest(store, { phone: '5559999', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' }),
     (err) => err.code === '23503');
-  await assert.rejects(() => dk.setRelayTimer(store, '5559999', 1, new Date(Date.now() + 60_000), 'owner'),
+  await assert.rejects(() => dk.recordRelayHold(store, '5559999', 1, new Date(Date.now() + 60_000), 'owner'),
     (err) => err.code === '23503');
   await assert.rejects(() => dk.createWebhook(store, '5559999', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true),
     (err) => err.code === '23503');
@@ -1348,7 +1491,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => store.db.query(`INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
     VALUES ('5559999', 3, 255, '[]', 'ffffff', true, $1)`, [T1]), (err) => err.code === '23503');
   const synMissing = syntheticGate();
-  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner' }), (err) => err.code === '23503');
+  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner', mode: 255 }), (err) => err.code === '23503');
   await assert.rejects(() => dk.queueEmail(store, { to: 'a@example.com', subject: 'Hi', text: 'x', kind: 'alert', gatePhone: '5559999', category: 'gateFailures' }),
     (err) => err.code === '23503');
 
@@ -1362,7 +1505,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await store.db.query(`INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
     VALUES ('5550100', '101', 'r@example.com', true, 'owner', 'owner', $1)`, [T1]);
   await dk.createResidentRequest(store, { phone: '5550100', directoryCode: '101', username: 'owner', kind: 'phone', payload: { phone: '5551234' }, note: '' });
-  await dk.setRelayTimer(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
+  await dk.recordRelayHold(store, '5550100', 1, new Date(Date.now() + 60_000), 'owner');
   await dk.createWebhook(store, '5550100', { name: 'H', url: 'https://example.com/hook', events: ['relay.changed'] }, 'owner', true);
   await dk.setGateDomain(store, '5550100', 'fk-cascade.example.org', [], { enabled: true, cnameTarget: 'hub.example.com', aTargets: [], requireTxt: true });
   await dk.upsertGateEmailSettings(store, '5550100', { mode: 'default', fromName: 'FK Gate', replyTo: 'fk@example.org' }, 'owner', { enabled: false, from: '' });
@@ -1390,8 +1533,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.mergeTransactions(store, '5550100', rcv(10, 11), new Date(T1));
   await dk.checkPull(store, '5550100', syn, new Date(T1), { masterCode: '1234' });
   const synFiles = { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards };
-  await dk.applyPull(store, '5550100', synFiles);
-  await dk.archivePull(store, '5550100', synFiles, { actor: 'owner' });
+  await dk.applyPull(store, '5550100', synFiles, 255);
+  await dk.archivePull(store, '5550100', synFiles, { actor: 'owner', mode: 255 });
   const gateEmailId = await dk.queueEmail(store, { to: 'owner@example.com', subject: 'Gate alert', text: 'x', kind: 'alert', gatePhone: '5550100', category: 'gateFailures' });
 
   // Deleting the gate from managed_gates cascades to all child tables (including gate_sso_providers) and nulls sessions.gate and emails.gate_phone.
@@ -1424,7 +1567,7 @@ test('pending gates (verified = false): invisible to readers and cleaned up with
   await dk.beginAddGate(store, { ...GATE_A, phoneNumber: pendingPhone }, 'alice');
   await dk.setPrefs(store, pendingPhone, { gateConfig: { siteName: 'Pending' } });
   const syn = syntheticGate();
-  await dk.applyPull(store, pendingPhone, { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
+  await dk.applyPull(store, pendingPhone, { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards }, 255);
 
   // Duplicate add attempts return specific 409 messages for verified vs pending.
   await assert.rejects(() => dk.beginAddGate(store, GATE_A, 'alice'), (err) => err.status === 409 && err.message === dk.ALREADY_ADDED);
@@ -1610,6 +1753,120 @@ test('database setup: sql/schema.sql, login from config, db-setup on existing ro
   const { u, d } = (await dk.all(store, 'SELECT current_user AS u, current_database() AS d'))[0];
   assert.deepStrictEqual(await dk.setupDatabase(TEST_DB, { user: u, ['pass' + 'word']: '', databases: [d] }),
     [`Login role ${u}: already exists (password left unchanged)`, `Database ${d}: already exists, owned by ${u}`]);
+}));
+
+// The CHECK constraints of a store's schema on system_family and the NOT NULL of relay_timers.release_at.
+async function familyChecksAndReleaseAt(store: dk.Store) {
+  const checks = await dk.all<{ tbl: string; conname: string; oid: number; series4e: boolean }>(store,
+    `SELECT t.tbl, c.conname, c.oid::int AS oid, pg_get_constraintdef(c.oid) LIKE '%''series4e''%' AS series4e
+     FROM unnest(ARRAY['managed_gates', 'gate_pull_archive']) AS t(tbl)
+     JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%'
+     ORDER BY t.tbl, c.conname`);
+  const releaseAt = await dk.one<{ is_nullable: string }>(store, `SELECT is_nullable FROM information_schema.columns
+    WHERE table_schema = $1 AND table_name = 'relay_timers' AND column_name = 'release_at'`, [store.schema]);
+  return { checks, releaseAtNullable: releaseAt!.is_nullable === 'YES' };
+}
+
+test('schema.sql replay: a two-family system_family CHECK and a NOT NULL release_at are replaced once; another schema is not touched', withStore(async (store, dir) => {
+  const other = await testStore(path.join(dir, 'other'));
+  try {
+    const named = [
+      { tbl: 'gate_pull_archive', conname: 'gate_pull_archive_system_family_check', series4e: true },
+      { tbl: 'managed_gates', conname: 'managed_gates_system_family_check', series4e: true },
+    ];
+    const shape = ({ checks, releaseAtNullable }: Awaited<ReturnType<typeof familyChecksAndReleaseAt>>) =>
+      ({ checks: checks.map(({ tbl, conname, series4e }) => ({ tbl, conname, series4e })), releaseAtNullable });
+    assert.deepStrictEqual(shape(await familyChecksAndReleaseAt(store)), { checks: named, releaseAtNullable: true });
+
+    // Put this store's schema back to how a database made before Series 4E looks.
+    await store.pool.query(`ALTER TABLE managed_gates DROP CONSTRAINT managed_gates_system_family_check;
+      ALTER TABLE managed_gates ADD CONSTRAINT managed_gates_family_old CHECK (system_family IN ('series30', 'series1812'));
+      ALTER TABLE gate_pull_archive DROP CONSTRAINT gate_pull_archive_system_family_check;
+      ALTER TABLE gate_pull_archive ADD CHECK (system_family IN ('series30', 'series1812'));
+      ALTER TABLE relay_timers ALTER COLUMN release_at SET NOT NULL;`);
+    const old = await familyChecksAndReleaseAt(store);
+    assert.deepStrictEqual(shape(old), { checks: [
+      { tbl: 'gate_pull_archive', conname: 'gate_pull_archive_system_family_check', series4e: false },
+      { tbl: 'managed_gates', conname: 'managed_gates_family_old', series4e: false },
+    ], releaseAtNullable: false });
+
+    // Opening a store in a second schema of the same database leaves both schemas' constraints as they were.
+    const otherBefore = await familyChecksAndReleaseAt(other);
+    await dk.closeStore(await dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'other', 'key'), schema: other.schema }));
+    assert.deepStrictEqual(await familyChecksAndReleaseAt(other), otherBefore);
+    assert.deepStrictEqual(await familyChecksAndReleaseAt(store), old);
+
+    // Replayed on the old schema: the old CHECKs go (by the names found), the named ones come, release_at is nullable.
+    await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+    const upgraded = await familyChecksAndReleaseAt(store);
+    assert.deepStrictEqual(shape(upgraded), { checks: named, releaseAtNullable: true });
+    // The second run changes nothing.
+    await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+    assert.deepStrictEqual(await familyChecksAndReleaseAt(store), upgraded);
+  } finally {
+    await dropStore(other);
+  }
+}));
+
+test('relay hold rows: timed and untimed holds, ifAbsent, timer cancel, status reconcile; timer lists never show an untimed row', withStore(async (store) => {
+  await dk.createUser(store, { username: 'ann', ['pass' + 'word']: PW, email: 'ann@example.org', createdBy: 'setup', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'ann');
+  const phone = GATE_A.phoneNumber;
+  const soon = new Date(Date.now() + 60_000);
+  const later = new Date(Date.now() + 120_000);
+  const far = new Date(Date.now() + 365 * 86400_000);
+
+  const timed = await dk.recordRelayHold(store, phone, 1, soon, 'ann');
+  assert.deepStrictEqual([timed.relay, timed.releaseAt, timed.setBy, timed.attempts, timed.lastError], [1, soon.toISOString(), 'ann', 0, null]);
+  const untimed = await dk.recordRelayHold(store, phone, 2, null, 'api:key1');
+  assert.deepStrictEqual([untimed.releaseAt, untimed.setBy], [null, 'api:key1']);
+  assert.deepStrictEqual((await dk.listRelayTimers(store, phone)).map((t) => t.relay), [1]);
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt]), [[1, soon.toISOString()], [2, null]]);
+  assert.deepStrictEqual((await dk.dueRelayTimers(store, far)).map((t) => t.relay), [1]);
+
+  // ifAbsent leaves an existing row and its timer alone, and writes one where there is none.
+  assert.deepStrictEqual(await dk.recordRelayHold(store, phone, 1, null, 'bob', { ifAbsent: true }), timed);
+  assert.equal((await dk.recordRelayHold(store, phone, 3, null, 'bob', { ifAbsent: true })).setBy, 'bob');
+
+  // A plain upsert replaces the row and resets the failure count.
+  assert.equal(await dk.recordRelayTimerFailure(store, phone, 1, soon.toISOString(), 'Error: busy'), 1);
+  const renewed = await dk.recordRelayHold(store, phone, 1, later, 'carol');
+  assert.deepStrictEqual([renewed.releaseAt, renewed.setBy, renewed.attempts, renewed.lastError], [later.toISOString(), 'carol', 0, null]);
+
+  // Cancelling a timer keeps the hold, untimed, with who made it and when.
+  assert.equal(await dk.recordRelayTimerFailure(store, phone, 1, later.toISOString(), 'Error: busy'), 1);
+  assert.equal(await dk.cancelRelayTimers(store, phone, 1), 1);
+  const cancelled = (await dk.listRelayHolds(store, phone)).find((h) => h.relay === 1)!;
+  assert.deepStrictEqual([cancelled.releaseAt, cancelled.setBy, cancelled.createdAt, cancelled.attempts, cancelled.lastError],
+    [null, 'carol', renewed.createdAt, 0, null]);
+  assert.equal(await dk.cancelRelayTimers(store, phone, 1), 0, 'an untimed row has no timer to cancel');
+  assert.deepStrictEqual(await dk.listRelayTimers(store, phone), []);
+  assert.deepStrictEqual(await dk.dueRelayTimers(store, far), []);
+  await dk.recordRelayHold(store, phone, 4, soon, 'ann');
+  await dk.recordRelayHold(store, phone, 5, soon, 'ann');
+  assert.equal(await dk.cancelRelayTimers(store, phone), 2);
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt]),
+    [[1, null], [2, null], [3, null], [4, null], [5, null]]);
+
+  // A status read: off drops an untimed row but never a timed one; on records a hold where there is no row.
+  await dk.recordRelayHold(store, phone, 5, soon, 'ann');
+  const status = '0012' + '1'.repeat(15);
+  const result = await dk.reconcileRelayHolds(store, phone, [...status].map((code, relay) => ({ relay, code })), { relay: 6, setBy: 'dave' });
+  assert.deepStrictEqual(result.removed, [1]);
+  assert.deepStrictEqual(result.recorded, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  const holds = await dk.listRelayHolds(store, phone);
+  assert.deepStrictEqual(holds.map((h) => h.relay), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  assert.equal(holds.find((h) => h.relay === 3)!.setBy, 'bob', 'code 2 (unknown) changes nothing');
+  assert.equal(holds.find((h) => h.relay === 4)!.setBy, 'ann', 'an existing row is not touched');
+  assert.equal(holds.find((h) => h.relay === 5)!.releaseAt, soon.toISOString());
+  assert.equal(holds.find((h) => h.relay === 6)!.setBy, 'dave');
+  assert.deepStrictEqual([holds.find((h) => h.relay === 7)!.setBy, holds.find((h) => h.relay === 7)!.releaseAt], [dk.RELAY_HOLD_SEEN_ON_BOARD, null]);
+  const offAll = await dk.reconcileRelayHolds(store, phone, Array.from({ length: 19 }, (_, relay) => ({ relay, code: '0' })));
+  assert.deepStrictEqual(offAll, { recorded: [], removed: [2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] });
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => h.relay), [5]);
+
+  assert.equal(await dk.clearRelayHold(store, phone, 5), true);
+  assert.equal(await dk.clearRelayHold(store, phone, 5), false);
 }));
 
 test('schedules: validation, due times and missed runs', withStore(async (store) => {
@@ -2153,14 +2410,25 @@ const freePort = () => new Promise((resolve) => {
 });
 
 // Runs fn({ app, store, call, media, dks }) with a started Application. dks.hold(ms): DKS Cloud requests (a local fake)
-// answer 500 after ms (CheckLogin answers OK at once). call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
+// answer 500 after ms (CheckLogin answers OK at once, after dks.onCheckLogin(fn) has run fn; SendResidentData stores the upload,
+// then answers once dks.onUpload(fn) has run fn; StartSessionSeries30 answers once dks.onStartSession(fn) has run fn).
+// dks.failRelays(true): GetRelays and SetRelays answer 500;
+// dks.relayCalls() counts both; dks.setRelayState(codes) sets what GetRelays reports. call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
 function withServer(fn, configExtra = {}, { mailer = null } = {}) {
   return withDir(async (dir) => {
-    const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null };
+    const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null, failRelays: false, relayCalls: 0, onCheckLogin: null,
+      onUpload: null, onStartSession: null };
     const fake = http.createServer((req, res) => {
       const action = req.headers.soapaction || '';
-      if (/\/CheckLogin"$/.test(action)) return res.end('<CheckLoginResult>OK</CheckLoginResult>');
+      if (/\/CheckLogin"$/.test(action)) {
+        Promise.resolve(dks.onCheckLogin?.()).then(() => res.end('<CheckLoginResult>OK</CheckLoginResult>'));
+        return;
+      }
+      if (/\/(GetRelays|SetRelays)"$/.test(action)) {
+        dks.relayCalls += 1;
+        if (dks.failRelays) { res.statusCode = 500; return res.end('fake DKS Cloud: relay call failed'); }
+      }
       if (/\/GetRelays"$/.test(action)) return res.end(`<GetRelaysResult>${dks.relays}</GetRelaysResult>`);
       if (/\/SetRelays"$/.test(action)) {
         let body = '';
@@ -2174,7 +2442,8 @@ function withServer(fn, configExtra = {}, { mailer = null } = {}) {
       }
       if (dks.residentFiles) {
         if (/\/StartSessionSeries30"$/.test(action)) {
-          setTimeout(() => res.end('<StartSessionSeries30Result>sess-1</StartSessionSeries30Result>'), dks.holdMs);
+          setTimeout(() => Promise.resolve(dks.onStartSession?.())
+            .then(() => res.end('<StartSessionSeries30Result>sess-1</StartSessionSeries30Result>')), dks.holdMs);
           return;
         }
         if (/\/SendResidentData"$/.test(action)) {
@@ -2185,7 +2454,7 @@ function withServer(fn, configExtra = {}, { mailer = null } = {}) {
               const m = new RegExp(`<${f}_bin>([^<]+)</${f}_bin>`).exec(body);
               if (m) dks.residentFiles[`${f}.bin`] = dk.decodeFileText(m[1]);
             }
-            res.end('<SendResidentDataResult>OK</SendResidentDataResult>');
+            Promise.resolve(dks.onUpload?.()).then(() => res.end('<SendResidentDataResult>OK</SendResidentDataResult>'));
           });
           return;
         }
@@ -2235,8 +2504,14 @@ function withServer(fn, configExtra = {}, { mailer = null } = {}) {
       await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
         hold: (ms) => { dks.holdMs = ms; },
         relays: () => dks.relays,
+        setRelayState: (state) => { dks.relays = state; },
+        failRelays: (on) => { dks.failRelays = on; },
+        relayCalls: () => dks.relayCalls,
         setRelaysCalls: dks.setRelaysCalls,
         setResidentFiles: (files) => { dks.residentFiles = files; },
+        onCheckLogin: (fn) => { dks.onCheckLogin = fn; },
+        onUpload: (fn) => { dks.onUpload = fn; },
+        onStartSession: (fn) => { dks.onStartSession = fn; },
       } });
     } finally {
       await app.stop('test');
@@ -2327,7 +2602,7 @@ test('server: timed Safe Hold-Open saves a relay timer, cancels cleanly, and aut
   assert.strictEqual(held.body.timers[0].relay, 1);
   assert.strictEqual(dks.relays()[1], '1');
   // Move timer into the past and trigger checkRelayTimers -> relay auto-releases and timer clears.
-  await dk.setRelayTimer(store, GATE_A.phoneNumber, 1, new Date(Date.now() - 1000), 'alice');
+  await dk.recordRelayHold(store, GATE_A.phoneNumber, 1, new Date(Date.now() - 1000), 'alice');
   await app.modules.jobs.checkRelayTimers();
   assert.strictEqual(dks.relays()[1], '0');
   assert.deepStrictEqual(await dk.listRelayTimers(store, GATE_A.phoneNumber), []);
@@ -2339,17 +2614,595 @@ test('server: timed Safe Hold-Open saves a relay timer, cancels cleanly, and aut
   assert.strictEqual(dks.relays()[2], '1');
 }));
 
+test('server: a board profile removes opening a relay, never releasing it', withServer(async ({ app, store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  const relays = `/api/gates/${GATE_A.phoneNumber}/relays`;
+  const profile = (boardModel, boardRevision = null) => dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel, boardRevision, memPlus: null });
+
+  // Relay 0 on an 1834 is not offered: opening it is the 400 that names the model; releasing it still works.
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': true, holdMinutes: 30 } })).status, 200);
+  await profile('1834');
+  const relay0 = await call('PUT', relays, { cookie, body: { '0': true } });
+  assert.strictEqual(relay0.status, 400);
+  assert.strictEqual(relay0.body.error, 'The 1834 does not have Relay 0. If the model is wrong, change it in Gate login.');
+  const callsBefore = dks.setRelaysCalls.length;
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': false } })).status, 200);
+  assert.strictEqual(dks.setRelaysCalls.length, callsBefore + 1);
+  assert.strictEqual(dks.relays()[0], '0');
+  // A Tracker relay the model cannot have: refused when opened, released when asked.
+  await dk.setPrefs(store, GATE_A.phoneNumber, { tracker: { enabled: true, tracker1: true, tracker2: false } });
+  const tracker = await call('PUT', relays, { cookie, body: { '12': true } });
+  assert.strictEqual(tracker.status, 400);
+  assert.match(tracker.body.error, /^The 1834 does not have Tracker expansion\./);
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '12': false } })).status, 200);
+  // In one request, the release of a relay the profile removed does not block the opening of one it offers.
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': false, '2': true } })).status, 200);
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '2': false } })).status, 200);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { tracker: { enabled: false } });
+
+  // Below Rev Y: opening, status and timer cancel are refused with the revision text; a release is not.
+  await profile(null);
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } })).status, 200);
+  await profile('1833', 'X');
+  const text = 'Live relay control needs board revision Y or later, and this gate\'s board revision is set to X. If that is wrong, change it in Gate login.';
+  for (const [method, url, body] of [['GET', relays], ['PUT', relays, { '1': true }], ['DELETE', `${relays}/1/timer`]]) {
+    const refused = await call(method, url, { cookie, body });
+    assert.strictEqual(refused.status, 409, `${method} ${url}`);
+    assert.strictEqual(refused.body.error, text, `${method} ${url}`);
+  }
+  assert.deepStrictEqual((await dk.listRelayTimers(store, GATE_A.phoneNumber)).map((t) => t.relay), [1], 'the cancel was refused');
+  await assert.rejects(app.modules.jobs.pulseRelay({ ...(await dk.getGate(store, GATE_A.phoneNumber)), role: 'admin', actor: 'alice' }, 1, 2),
+    (err) => err.status === 409 && err.message === text);
+  const released = await call('PUT', relays, { cookie, body: { '1': false } });
+  assert.strictEqual(released.status, 200);
+  assert.strictEqual(dks.relays()[1], '0');
+  // The auto-release timer is judged without the profile: a due timer still releases.
+  await profile(null);
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '2': true, holdMinutes: 30 } })).status, 200);
+  await profile('1833', 'X');
+  await dk.recordRelayHold(store, GATE_A.phoneNumber, 2, new Date(Date.now() - 1000), 'alice');
+  await app.modules.jobs.checkRelayTimers();
+  assert.strictEqual(dks.relays()[2], '0');
+  // Rev Y offers everything again.
+  await profile('1833', 'Y');
+  assert.strictEqual((await call('GET', relays, { cookie })).status, 200);
+}));
+
+test('server: relay hold records follow each relay path, and timer lists only show timed rows', withServer(async ({ app, store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  const phone = GATE_A.phoneNumber;
+  const relays = `/api/gates/${phone}/relays`;
+  const holds = async () => (await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt === null ? 'untimed' : 'timed', h.setBy]);
+
+  // true with a duration: a timed row; true without one: an untimed row once the command worked (an older timer is gone).
+  const timed = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } });
+  assert.strictEqual(timed.status, 200);
+  assert.deepStrictEqual(await holds(), [[1, 'timed', 'alice']]);
+  const untimed = await call('PUT', relays, { cookie, body: { '1': true } });
+  assert.strictEqual(untimed.status, 200);
+  assert.deepStrictEqual(untimed.body.timers, [], 'an untimed row is never listed in timers');
+  assert.deepStrictEqual(await holds(), [[1, 'untimed', 'alice']]);
+  // A failed hold without a duration leaves an existing timed row as it was; a failed new hold keeps the row it wrote.
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '2': true, holdMinutes: 30 } })).status, 200);
+  const timer2 = (await dk.listRelayTimers(store, phone))[0];
+  dks.failRelays(true);
+  assert.notStrictEqual((await call('PUT', relays, { cookie, body: { '2': true, '0': true } })).status, 200);
+  // A failed release keeps the row.
+  assert.notStrictEqual((await call('PUT', relays, { cookie, body: { '1': false } })).status, 200);
+  dks.failRelays(false);
+  assert.deepStrictEqual(await dk.listRelayTimers(store, phone), [timer2]);
+  assert.deepStrictEqual(await holds(), [[0, 'untimed', 'alice'], [1, 'untimed', 'alice'], [2, 'timed', 'alice']]);
+  assert.strictEqual((await dk.listHistory(store, phone)).filter((e) => e.action === 'relay' && e.result === 'failed').length, 2);
+  // Mixed: each relay follows its own line; a release deletes the row, timed or not.
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': false, '1': false, '2': true, holdMinutes: 10 } })).status, 200);
+  assert.deepStrictEqual(await holds(), [[2, 'timed', 'alice']]);
+  // Timer cancel keeps the hold, untimed, with who made it and when; an untimed row has no timer to cancel.
+  const before = (await dk.listRelayHolds(store, phone))[0];
+  const cancelled = await call('DELETE', `${relays}/2/timer`, { cookie });
+  assert.strictEqual(cancelled.status, 200);
+  assert.deepStrictEqual(cancelled.body.timers, []);
+  assert.deepStrictEqual(await dk.listRelayHolds(store, phone), [{ ...before, releaseAt: null }]);
+  const noTimer = await call('DELETE', `${relays}/2/timer`, { cookie });
+  assert.strictEqual(noTimer.status, 404);
+  assert.strictEqual(noTimer.body.error, 'No timer set for this relay');
+
+  // Status reads: on with no row records '(board)'; off removes an untimed row and leaves a timed one; a failed read changes nothing.
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } })).status, 200);
+  dks.setRelayState('0000100000000000000');
+  const read = await call('GET', relays, { cookie });
+  assert.strictEqual(read.status, 200);
+  assert.deepStrictEqual(read.body.timers.map((t) => t.relay), [1]);
+  assert.deepStrictEqual(await holds(), [[1, 'timed', 'alice'], [4, 'untimed', dk.RELAY_HOLD_SEEN_ON_BOARD]]);
+  dks.failRelays(true);
+  assert.notStrictEqual((await call('GET', relays, { cookie })).status, 200);
+  dks.failRelays(false);
+  dks.setRelayState('0'.repeat(19));
+  assert.deepStrictEqual(await holds(), [[1, 'timed', 'alice'], [4, 'untimed', dk.RELAY_HOLD_SEEN_ON_BOARD]]);
+  assert.strictEqual((await call('GET', relays, { cookie })).status, 200);
+  assert.deepStrictEqual(await holds(), [[1, 'timed', 'alice']]);
+
+  // Auto-release fails: the row stays and counts the try; then it succeeds and the row goes.
+  await dk.recordRelayHold(store, phone, 1, new Date(Date.now() - 1000), 'alice');
+  dks.failRelays(true);
+  await app.modules.jobs.checkRelayTimers();
+  dks.failRelays(false);
+  assert.strictEqual((await dk.listRelayTimers(store, phone))[0].attempts, 1);
+
+  // A due timer whose row was renewed after it was found due sends no release, keeps its row and writes no event.
+  await dk.run(store, 'DELETE FROM relay_timers WHERE phone = $1', [phone]);
+  await dk.recordRelayHold(store, phone, 3, new Date(Date.now() - 1000), 'alice');
+  const renewedAt = new Date(Date.now() + 3_600_000);
+  const query = store.db.query;
+  store.db.query = async (sql, params) => {
+    if (/^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql)) {
+      await query.call(store.db, 'UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
+    }
+    return query.call(store.db, sql, params);
+  };
+  const callsBefore = dks.relayCalls();
+  const eventsBefore = (await dk.listHistory(store, phone)).length;
+  try { await app.modules.jobs.checkRelayTimers(); } finally { store.db.query = query; }
+  assert.strictEqual(dks.relayCalls(), callsBefore, 'no release was sent');
+  assert.deepStrictEqual((await dk.listRelayTimers(store, phone)).map((t) => [t.relay, new Date(t.releaseAt).getTime()]), [[3, renewedAt.getTime()]]);
+  assert.strictEqual((await dk.listHistory(store, phone)).length, eventsBefore);
+
+  // A due timer on a connection type without live relays is cancelled, not released: the hold stays recorded, untimed.
+  await dk.recordRelayHold(store, phone, 3, new Date(Date.now() - 1000), 'alice');
+  await dk.updateGateLogin(store, phone, { connType: 'im_server_modem' });
+  await app.modules.jobs.checkRelayTimers();
+  assert.strictEqual(dks.relayCalls(), callsBefore);
+  assert.deepStrictEqual(await holds(), [[3, 'untimed', 'alice']]);
+}));
+
+test('server: "Remove record" deletes one hold row, sends nothing, and is audited', withServer(async ({ app, store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  const phone = GATE_A.phoneNumber;
+  const remove = (relay, opts = { cookie }) => call('DELETE', `/api/gates/${phone}/relays/${relay}/hold-record`, opts);
+  await dk.recordRelayHold(store, phone, 1, new Date(Date.now() + 60_000), 'alice');
+  await dk.recordRelayHold(store, phone, 2, null, dk.RELAY_HOLD_SEEN_ON_BOARD);
+  // It needs no relay control: below Rev Y on a link without live relays it still works.
+  await dk.updateGateLogin(store, phone, { connType: 'im_server_modem' });
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1833', boardRevision: 'X', memPlus: null });
+  const login = await call('GET', `/api/gates/${phone}/login`, { cookie });
+  assert.deepStrictEqual(login.body.relayHolds.map((h) => h.relay), [1, 2]);
+
+  const stepUp = await remove(1);
+  assert.strictEqual(stepUp.status, 403);
+  assert.strictEqual(stepUp.body.stepUp, true);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  assert.strictEqual((await remove(19)).status, 400);
+  const none = await remove(0);
+  assert.strictEqual(none.status, 404);
+  assert.strictEqual(none.body.error, 'No hold is recorded for this relay');
+  // Refused while the gate's connection is busy.
+  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  let finish;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  assert.strictEqual((await remove(1)).status, 409);
+  finish();
+  await holding;
+
+  const calls = dks.relayCalls();
+  const timed = await remove(1);
+  assert.strictEqual(timed.status, 200);
+  assert.deepStrictEqual(timed.body.relayHolds.map((h) => h.relay), [2]);
+  const untimed = await remove(2);
+  assert.strictEqual(untimed.status, 200);
+  assert.deepStrictEqual(untimed.body.relayHolds, []);
+  assert.strictEqual(dks.relayCalls(), calls, 'nothing was sent to the gate');
+  const summaries = (await dk.listHistory(store, phone)).filter((e) => e.action === 'relay').map((e) => e.summary);
+  assert.ok(summaries.includes('Removed the record that Relay 1 is held open (nothing was sent to the gate); its auto-release timer was dropped'), summaries.join(' | '));
+  assert.ok(summaries.includes('Removed the record that Relay 2 is held open (nothing was sent to the gate)'), summaries.join(' | '));
+
+  // API keys cannot use it.
+  await dk.recordRelayHold(store, phone, 1, null, 'alice');
+  const { key } = await dk.createApiKey(store, phone, { name: 'script', role: 'admin' }, 'alice');
+  assert.strictEqual((await remove(1, { key })).status, 403);
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => h.relay), [1]);
+}));
+
+// Holds the first store query matching re until release() is called; atQuery resolves once that query is waiting.
+function holdQuery(store, re) {
+  const query = store.db.query;
+  let release;
+  let reached;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const atQuery = new Promise((resolve) => { reached = resolve; });
+  let held = false;
+  store.db.query = async (sql, params) => {
+    if (!held && re.test(sql)) {
+      held = true;
+      reached();
+      await gate;
+    }
+    return query.call(store.db, sql, params);
+  };
+  return { atQuery, release, restore: () => { store.db.query = query; } };
+}
+
+const CLEAR_RELAY_HOLD_SQL = /^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2$/;
+const RELAY_BUSY_TEXT = 'A live relay check is running on this gate\'s DKS login. Try again in a moment.';
+
+test('server: an auto-release deletes the hold record under the gate\'s lock, so a hold made meanwhile keeps its record', { timeout: 60000 }, withServer(async ({ app, store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  const phone = GATE_A.phoneNumber;
+  const relays = `/api/gates/${phone}/relays`;
+  await dk.recordRelayHold(store, phone, 1, new Date(Date.now() - 1000), 'alice');
+
+  // While the timer's delete waits, the gate is still busy: a new timed hold is refused and writes no row.
+  const held = holdQuery(store, CLEAR_RELAY_HOLD_SQL);
+  const releasing = app.modules.jobs.checkRelayTimers();
+  try {
+    await held.atQuery;
+    const refused = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } });
+    assert.strictEqual(refused.status, 409);
+    assert.strictEqual(refused.body.error, RELAY_BUSY_TEXT);
+  } finally {
+    held.release();
+    await releasing;
+    held.restore();
+  }
+  assert.deepStrictEqual(await dk.listRelayHolds(store, phone), []);
+  assert.strictEqual(dks.relays()[1], '0');
+
+  // Once the timer has ended, a new timed hold is accepted and its row stays.
+  const renewed = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } });
+  assert.strictEqual(renewed.status, 200);
+  await app.modules.jobs.checkRelayTimers();
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt === null ? 'untimed' : 'timed']), [[1, 'timed']]);
+  assert.strictEqual(dks.relays()[1], '1');
+}));
+
+test('server: a failed auto-release is not counted against a hold renewed meanwhile', withServer(async ({ app, store, dks }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const phone = GATE_A.phoneNumber;
+  await dk.recordRelayHold(store, phone, 2, new Date(Date.now() - 2000), 'alice');
+  // The hold is renewed between the failed release and the failure count; the renewed time is already due.
+  const renewedAt = new Date(Date.now() - 1000);
+  const query = store.db.query;
+  store.db.query = async (sql, params) => {
+    if (/^UPDATE relay_timers SET attempts = attempts \+ 1/.test(sql)) {
+      await query.call(store.db, 'UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
+    }
+    return query.call(store.db, sql, params);
+  };
+  dks.failRelays(true);
+  try { await app.modules.jobs.checkRelayTimers(); } finally {
+    store.db.query = query;
+    dks.failRelays(false);
+  }
+  const [row] = await dk.listRelayHolds(store, phone);
+  assert.deepStrictEqual([row.relay, row.releaseAt, row.attempts, row.lastError], [2, renewedAt.toISOString(), 0, null]);
+  // No backoff was set for the renewed timer: the next check releases it.
+  const callsBefore = dks.setRelaysCalls.length;
+  await app.modules.jobs.checkRelayTimers();
+  assert.strictEqual(dks.setRelaysCalls.length, callsBefore + 1);
+  assert.deepStrictEqual(await dk.listRelayHolds(store, phone), []);
+}));
+
+test('server: "Remove record" deletes under the gate\'s lock, so a hold made meanwhile keeps its record', { timeout: 60000 }, withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  const phone = GATE_A.phoneNumber;
+  const relays = `/api/gates/${phone}/relays`;
+  await dk.recordRelayHold(store, phone, 1, null, dk.RELAY_HOLD_SEEN_ON_BOARD);
+
+  const held = holdQuery(store, CLEAR_RELAY_HOLD_SQL);
+  const removing = call('DELETE', `${relays}/1/hold-record`, { cookie });
+  let removed;
+  try {
+    await held.atQuery;
+    const refused = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } });
+    assert.strictEqual(refused.status, 409);
+    assert.strictEqual(refused.body.error, RELAY_BUSY_TEXT);
+  } finally {
+    held.release();
+    removed = await removing;
+    held.restore();
+  }
+  assert.strictEqual(removed.status, 200);
+  assert.deepStrictEqual(removed.body.relayHolds, []);
+
+  const renewed = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } });
+  assert.strictEqual(renewed.status, 200);
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt === null ? 'untimed' : 'timed', h.setBy]), [[1, 'timed', 'alice']]);
+}));
+
+test('server: "Remove record" is refused to a gate editor, a read-only user and a user of another gate', withServer(async ({ store, call }) => {
+  for (const username of ['alice', 'eddie', 'robin', 'other']) {
+    await dk.createUser(store, { username, ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  }
+  await dk.registerGate(store, GATE_A, 'alice');
+  await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550101' }, 'other');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'eddie', 'editor', 'alice');
+  await dk.grantAccess(store, GATE_A.phoneNumber, 'robin', 'readonly', 'alice');
+  const phone = GATE_A.phoneNumber;
+  await dk.recordRelayHold(store, phone, 1, null, 'alice');
+  for (const [username, status, error] of [
+    ['eddie', 403, 'Only a gate admin can do this. Your access to this gate is read only.'],
+    ['robin', 403, 'Only a gate admin can do this. Your access to this gate is read only.'],
+    ['other', 404, 'Gate not found, or you have no access to it'],
+  ]) {
+    const cookie = await signIn(call, username, PW);
+    assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200, username);
+    const refused = await call('DELETE', `/api/gates/${phone}/relays/1/hold-record`, { cookie });
+    assert.deepStrictEqual([refused.status, refused.body.error], [status, error], username);
+  }
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => h.relay), [1]);
+}));
+
+// Gate login as a gate admin with a fresh step-up; returns the PUT /login caller and helpers that read what it saved.
+async function gateLoginAs(store, call, phone) {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, { ...GATE_A, phoneNumber: phone }, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  return {
+    cookie,
+    login: (body) => call('PUT', `/api/gates/${phone}/login`, { cookie, body }),
+    profile: async () => { const g = await dk.getGate(store, phone); return [g.boardModel, g.boardRevision, g.memPlus]; },
+    loginEvents: async () => (await dk.listHistory(store, phone)).filter((e) => e.action === 'login').map((e) => e.summary),
+  };
+}
+
+test('server: Gate login refuses a board profile that takes away what the gate uses, and contacts no board', withServer(async ({ app, store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { login, profile, loginEvents } = await gateLoginAs(store, call, phone);
+  const relayCalls = dks.relayCalls();
+  const holdText = async (holds) => dk.relayHoldRefusal(holds, await app.modules.context.effectiveRelayLabels(phone));
+  const refused = async (body, error) => {
+    const res = await login(body);
+    assert.deepStrictEqual([res.status, res.body.error], [409, error], JSON.stringify(body));
+    assert.deepStrictEqual(await profile(), [null, null, null], 'nothing saved');
+  };
+
+  // A recorded hold of a relay the new profile stops offering: Relay 0 on an 1834; every relay below Rev Y.
+  await dk.recordRelayHold(store, phone, 0, new Date(Date.now() + 60_000), 'bob');
+  await refused({ boardModel: '1834' }, await holdText([{ relay: 0, setBy: 'bob' }]));
+  await dk.clearRelayHold(store, phone, 0);
+  await dk.recordRelayHold(store, phone, 5, null, dk.RELAY_HOLD_SEEN_ON_BOARD);
+  await refused({ boardModel: '1833', boardRevision: 'X' }, await holdText([{ relay: 5, setBy: dk.RELAY_HOLD_SEEN_ON_BOARD }]));
+  await refused({ boardModel: '1834' }, await holdText([{ relay: 5, setBy: dk.RELAY_HOLD_SEEN_ON_BOARD }]));
+  // The settings the profile would take away: Anti-Pass Back, Tracker, and 255 area codes (no value stored: the default, 255).
+  await dk.clearRelayHold(store, phone, 5);
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: 'Y' }, tracker: { enabled: true, tracker1: true, tracker2: false } });
+  await refused({ boardModel: '1834' }, 'Anti-Pass Back is on for this gate, and the new board profile does not have it. Turn Anti-Pass Back off first. '
+    + 'Tracker is on for this gate, and the new board profile does not have it. Turn Tracker off first.');
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: 'N' }, tracker: { enabled: false } });
+  await refused({ boardModel: '1833', boardRevision: 'D' },
+    'This gate is set to 255 area codes, and the new board profile cannot hold them. Change Area codes to 10 first.');
+  assert.deepStrictEqual(await loginEvents(), [], 'a refusal writes no History event');
+
+  // S is not empty but no relay in it is held: saved (a hold on Relay 1 stays offered on an 1834).
+  await dk.recordRelayHold(store, phone, 1, null, 'bob');
+  const saved = await login({ boardModel: '1834' });
+  assert.deepStrictEqual([saved.status, saved.body.changed, saved.body.boardModel], [200, true, '1834']);
+  assert.deepStrictEqual(await profile(), ['1834', null, null]);
+  // With 10 area codes and no hold, revision D is accepted; a blank string clears an input as null does.
+  await dk.clearRelayHold(store, phone, 1);
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '10 Area Codes' } });
+  assert.strictEqual((await login({ boardModel: '1833', boardRevision: 'D' })).status, 200);
+  assert.deepStrictEqual(await profile(), ['1833', 'D', null]);
+  assert.strictEqual((await login({ boardModel: '', boardRevision: null })).status, 200);
+  assert.deepStrictEqual(await profile(), [null, null, null]);
+  assert.strictEqual(dks.relayCalls(), relayCalls, 'no relay call was made');
+}));
+
+test('server: Gate login holds the gate\'s lock from its guards to its save', withServer(async ({ app, store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie, login, profile, loginEvents } = await gateLoginAs(store, call, phone);
+  const relays = `/api/gates/${phone}/relays`;
+  const holds = async () => (await dk.listRelayHolds(store, phone)).map((h) => h.relay);
+  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  const busyText = 'A live relay check is running on this gate\'s DKS login. Try again in a moment.';
+
+  // While the lock is held: a timed hold, Buzz and a Web Serial lease are refused and write no row; each synchronous save is refused.
+  let finish;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  try {
+    assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } })).status, 409);
+    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err) => err.status === 409);
+    assert.strictEqual((await call('POST', `/api/gates/${phone}/local-sync/begin`, { cookie, body: { what: 'relays' } })).status, 409);
+    for (const body of [{ boardModel: '1833' }, { dksUser: 'otheruser', dksPassword: 'other-secret' }]) {
+      const res = await login(body);
+      assert.deepStrictEqual([res.status, res.body.error], [409, busyText], JSON.stringify(body));
+    }
+  } finally { finish(); await holding; }
+  assert.deepStrictEqual(await holds(), []);
+  assert.deepStrictEqual(await profile(), [null, null, null]);
+  assert.strictEqual((await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
+  assert.deepStrictEqual(await loginEvents(), []);
+  assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': false } })).status, 200, 'the next relay command is accepted');
+
+  // A timed hold asked for while the guard reads the hold rows is refused, and the profile is saved with no row.
+  const query = store.db.query;
+  let armed = true;
+  let raced;
+  store.db.query = async (sql, params) => {
+    if (armed && /^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql)) {
+      armed = false;
+      raced = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } });
+    }
+    return query.call(store.db, sql, params);
+  };
+  let saved;
+  try { saved = await login({ boardModel: '1833', boardRevision: 'X' }); } finally { store.db.query = query; }
+  assert.deepStrictEqual([raced.status, raced.body.error], [409, busyText]);
+  assert.strictEqual(saved.status, 200);
+  assert.deepStrictEqual(await profile(), ['1833', 'X', null]);
+  assert.deepStrictEqual(await holds(), []);
+
+  // A row written while DKS Cloud answers the login check is seen by the guard.
+  assert.strictEqual((await login({ boardModel: null, boardRevision: null })).status, 200);
+  dks.onCheckLogin(() => dk.recordRelayHold(store, phone, 2, null, 'bob'));
+  const seen = await login({ dksUser: 'otheruser', dksPassword: 'other-secret', boardModel: '1833', boardRevision: 'X' });
+  dks.onCheckLogin(null);
+  assert.strictEqual(seen.status, 409);
+  assert.strictEqual(seen.body.error, dk.relayHoldRefusal([{ relay: 2, setBy: 'bob' }], await app.modules.context.effectiveRelayLabels(phone)));
+  assert.deepStrictEqual(await profile(), [null, null, null]);
+  assert.strictEqual((await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
+}));
+
+test('server: the gate\'s lock holds a gate whose lock key is empty', withServer(async ({ app, store, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  await dk.run(store, 'UPDATE managed_gates SET dks_user = $1 WHERE phone = $2', ['', phone]);
+  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  assert.strictEqual(app.modules.jobs.lockKeyOf(gate), '');
+  const calls = dks.relayCalls();
+
+  let finish;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  try {
+    assert.strictEqual(app.modules.jobs.accountBusy(gate), true);
+    await assert.rejects(app.modules.jobs.withAccount(gate, async () => 'ran'), (err) => err.status === 409 && err.message === RELAY_BUSY_TEXT);
+    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err) => err.status === 409 && err.message === RELAY_BUSY_TEXT);
+  } finally { finish(); await holding; }
+  assert.strictEqual(dks.relayCalls(), calls, 'no relay call was made');
+  assert.strictEqual(app.modules.jobs.accountBusy(gate), false);
+}));
+
+test('server: a saved board profile is audited on every branch of Gate login, after the check job is claimed', withServer(async ({ app, store, call }) => {
+  const phone = GATE_A.phoneNumber;
+  const { login, profile, loginEvents } = await gateLoginAs(store, call, phone);
+  await dk.setPrefs(store, phone, { alerts: { extraRecipients: [{ email: 'audit@example.org', categories: ['adminAudit'] }] } });
+  const alerts = async () => Number((await dk.one(store, 'SELECT count(*) AS n FROM emails WHERE subject LIKE $1', ['%Gate board profile changed%'])).n);
+  const PROFILE_EVENT = 'Changed the gate\'s board profile';
+
+  // A profile-only save: changed: true, one event and one alert.
+  const only = await login({ boardModel: '1835' });
+  assert.deepStrictEqual([only.status, only.body.changed], [200, true]);
+  assert.deepStrictEqual([await loginEvents(), await alerts()], [[PROFILE_EVENT], 1]);
+  const same = await login({ boardModel: '1835' });
+  assert.deepStrictEqual([same.status, same.body.changed], [200, false]);
+
+  // The check job is refused as busy: the profile stays saved and is audited.
+  const other = { ...GATE_A, phoneNumber: '5550199', dksUser: 'otheruser', connType: 'dks_cellular', role: 'admin', actor: 'alice' };
+  let finish;
+  const holding = app.modules.jobs.withAccount(other, () => new Promise((resolve) => { finish = resolve; }));
+  let busy;
+  try { busy = await login({ masterCode: '5678', dksUser: 'otheruser', dksPassword: 'other-secret', boardModel: '1837' }); } finally { finish(); await holding; }
+  assert.strictEqual(busy.status, 409);
+  assert.deepStrictEqual(await profile(), ['1837', null, null]);
+  assert.deepStrictEqual([await loginEvents(), await alerts()], [[PROFILE_EVENT, PROFILE_EVENT], 2]);
+
+  // The check job starts: it is already claimed when the profile's event is written.
+  const query = store.db.query;
+  let stateAtEvent;
+  store.db.query = async (sql, params) => {
+    if (/^INSERT INTO history/.test(sql) && String(params?.[2]).includes(PROFILE_EVENT)) stateAtEvent = app.modules.jobs.currentJob(phone).state;
+    return query.call(store.db, sql, params);
+  };
+  let started;
+  try { started = await login({ masterCode: '5678', boardModel: '1838' }); } finally { store.db.query = query; }
+  assert.deepStrictEqual([started.status, started.body], [202, { checking: true }]);
+  assert.strictEqual(stateAtEvent, 'running');
+  assert.deepStrictEqual(await profile(), ['1838', null, null]);
+  for (let i = 0; i < 200 && app.modules.jobs.currentJob(phone).state === 'running'; i += 1) await new Promise((r) => setTimeout(r, 25));
+  assert.strictEqual(await alerts(), 3);
+}, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => {} } }));
+
+test('server: a request that can start a hold is refused when the gate\'s connection changed after it read the gate', withServer(async ({ app, store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  const relays = `/api/gates/${phone}/relays`;
+  const busyText = 'A live relay check is running on this gate\'s DKS login. Try again in a moment.';
+  const stale = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  const session = { user: 'alice', tokenHash: 'test-token' };
+  await dk.updateGateLogin(store, phone, { masterCode: '9999' });
+  const calls = dks.relayCalls();
+
+  await assert.rejects(app.modules.jobs.pulseRelay(stale, 1, 2), (err) => err.status === 409 && err.message === busyText);
+  await assert.rejects(app.modules.jobs.beginLocalSync(stale, session, 'relays'), (err) => err.status === 409 && err.message === busyText);
+  assert.notStrictEqual(app.modules.jobs.currentJob(phone).state, 'running', 'no lease is left behind');
+  assert.strictEqual(app.modules.jobs.accountBusy(stale), false);
+  // A gate read that throws leaves no lease behind either.
+  const query = store.db.query;
+  store.db.query = async (sql, params) => {
+    if (/^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/.test(sql)) throw new Error('simulated read failure');
+    return query.call(store.db, sql, params);
+  };
+  try {
+    await assert.rejects(app.modules.jobs.beginLocalSync(stale, session, 'relays'), /simulated read failure/);
+  } finally { store.db.query = query; }
+  assert.notStrictEqual(app.modules.jobs.currentJob(phone).state, 'running');
+
+  // PUT /relays given the gate before the change (the change is saved right after the route has read the gate).
+  const raceRelays = async (body, change) => {
+    let armed = true;
+    store.db.query = async (sql, params) => {
+      if (armed && /^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/.test(sql)) {
+        armed = false;
+        const result = await query.call(store.db, sql, params);
+        await change();
+        return result;
+      }
+      return query.call(store.db, sql, params);
+    };
+    try { return await call('PUT', relays, { cookie, body }); } finally { store.db.query = query; }
+  };
+  const opened = await raceRelays({ '1': true, holdMinutes: 5 }, () => dk.updateGateLogin(store, phone, { masterCode: '1234' }));
+  assert.deepStrictEqual([opened.status, opened.body.error], [409, busyText]);
+  assert.strictEqual(dks.relayCalls(), calls, 'no board was contacted');
+  assert.deepStrictEqual(await dk.listRelayHolds(store, phone), [], 'no row was written');
+  // A release is never refused, and a hold after a profile-only save is not either.
+  const released = await raceRelays({ '1': false }, () => dk.updateGateLogin(store, phone, { masterCode: '9999' }));
+  assert.strictEqual(released.status, 200);
+  const held = await raceRelays({ '1': true, holdMinutes: 5 }, () => dk.setGateBoardProfile(store, phone, { boardModel: '1835', boardRevision: null, memPlus: null }));
+  assert.strictEqual(held.status, 200);
+  assert.deepStrictEqual((await dk.listRelayHolds(store, phone)).map((h) => h.relay), [1]);
+}));
+
+test('relayHoldRefusal: one sentence per hold, then what to do', () => {
+  assert.strictEqual(dk.relayHoldRefusal([{ relay: 1, setBy: 'alice' }, { relay: 4, setBy: dk.RELAY_HOLD_SEEN_ON_BOARD }], { 1: 'Main gate' }),
+    'Main gate is recorded as held open (set by alice). Relay 4 is recorded as held open (seen held at the gate). '
+    + 'Release it first. If it is not held any more, remove the record in Gate login.');
+});
+
+test('server: the default Buzz relay is the first openable one, and a present list is kept as filtered', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, { ...GATE_A, systemFamily: 'series4e', connType: 'im_server_modem', boardModel: '1818' }, 'alice');
+  const cookie = await signIn(call, 'alice', PW);
+  const save = (residentPortal) => call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie, body: { residentPortal } });
+  const stored = async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal.buzzRelays;
+  // The 1818 has no Relay 0: a stored [0] becomes [] on a pulse-seconds save, and Buzz offers no relay.
+  await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true, buzzRelays: [0] } });
+  assert.strictEqual((await save({ pulseSeconds: 5 })).status, 200);
+  assert.deepStrictEqual(await stored(), []);
+  // An empty list stays empty when read without the openable list.
+  assert.deepStrictEqual(dk.normalizeResidentPortalPrefs({ buzzRelays: [] }, 'series4e').buzzRelays, []);
+  // With no buzzRelays key stored or sent, the default is the first openable relay.
+  await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
+  assert.strictEqual((await save({ pulseSeconds: 5 })).status, 200);
+  assert.deepStrictEqual(await stored(), [1]);
+  // A submitted relay that is not openable is dropped.
+  assert.strictEqual((await save({ buzzRelays: [0, 2] })).status, 200);
+  assert.deepStrictEqual(await stored(), [2]);
+}));
+
 test('server: pull archive dedupes identical pulls, diffs against working copy, and restores with History', withServer(async ({ store, call }) => {
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'alice');
   const gate = syntheticGate();
   const gateFiles = { 'names.bin': gate.names, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
-  await dk.applyPull(store, GATE_A.phoneNumber, gateFiles);
+  await dk.applyPull(store, GATE_A.phoneNumber, gateFiles, 255);
   await dk.ensureCache(store, GATE_A.phoneNumber);
-  const first = await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice' });
+  const first = await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice', mode: 255 });
   assert.ok(first && first.residentsCount === 2 && first.cardsCount === 2);
   // Identical bytes are skipped.
-  assert.strictEqual(await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice' }), null);
+  assert.strictEqual(await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice', mode: 255 }), null);
   const cookie = await signIn(call, 'alice', PW);
   assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie, body: { name: 'Smith, Edited' } })).status, 200);
   const list = await call('GET', `/api/gates/${GATE_A.phoneNumber}/pull-archive`, { cookie });
@@ -4727,57 +5580,193 @@ test('gate users: resident phone bidirectional link, role conversion preserves p
   assert.strictEqual(selfLeave.status, 200);
 }));
 
-test('disabling Tracker clears tracker flags/prevTimes and restores relay1Time/relay2Time in working copy', withServer(async ({ store, call }) => {
+// Tracker: the server owns each command relay's remembered strike time.
+async function trackerGate(store, call, { pull = true } = {}) {
   await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'admin');
-  await pullInto(store);
-  await dk.ensureCache(store, GATE_A.phoneNumber);
-  const adminCookie = await signIn(call, 'admin', PW);
+  if (pull) {
+    await pullInto(store);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+  }
+  const cookie = await signIn(call, 'admin', PW);
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const relayTimes = async () => {
+    const fields = (await call('GET', `${G}/settings`, { cookie })).body.fields;
+    return ['relay1Time', 'relay2Time'].map((key) => fields.find((field) => field.key === key).value);
+  };
+  return {
+    cookie, G, relayTimes,
+    put: (tracker) => call('PUT', `${G}/prefs`, { cookie, body: { tracker } }),
+    settings: (body) => call('PUT', `${G}/settings`, { cookie, body }),
+    stored: async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).tracker,
+    events: () => dk.listHistory(store, GATE_A.phoneNumber),
+  };
+}
 
-  // Enable Tracker 1 & 2 with saved strike times and zero out relay1Time/relay2Time in the working copy.
-  const enablePrefs = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
-    cookie: adminCookie,
-    body: { tracker: { enabled: true, tracker1: true, tracker2: true, prevTime1: '7', prevTime2: '12' } },
-  });
-  assert.strictEqual(enablePrefs.status, 200);
-  assert.deepStrictEqual(enablePrefs.body.tracker, {
-    enabled: true, tracker1: true, tracker2: true, prevTime1: '7', prevTime2: '12',
-  });
+test('Tracker: a relay switched on has its strike time remembered and set to 0, and gets it back when switched off', withServer(async ({ store, call }) => {
+  const { cookie, G, relayTimes, put, settings, stored, events } = await trackerGate(store, call);
+  assert.strictEqual((await settings({ relay1Time: '7', relay2Time: '12' })).status, 200);
 
-  const zeroRelays = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/settings`, {
-    cookie: adminCookie,
-    body: { relay1Time: '0', relay2Time: '0' },
-  });
-  assert.strictEqual(zeroRelays.status, 200);
+  // Both on: the times are read from the working copy; the request's prevTime values are ignored.
+  const eventsBefore = (await events()).length;
+  const on = await put({ enabled: true, tracker1: true, tracker2: true, prevTime1: '99', prevTime2: '1' });
+  assert.strictEqual(on.status, 200);
+  assert.deepStrictEqual(on.body.tracker, { enabled: true, tracker1: true, tracker2: true });
+  assert.deepStrictEqual(await relayTimes(), ['0', '0']);
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: true, tracker2: true, prevTime1: '7', prevTime2: '12' });
+  const got = await call('GET', `${G}/prefs`, { cookie });
+  assert.deepStrictEqual(got.body.tracker, { enabled: true, tracker1: true, tracker2: true });
+  const history = await events();
+  assert.strictEqual(history.length, eventsBefore + 1);
+  assert.strictEqual(history[0].summary, 'Changed Tracker');
+  const changes = history[0].details.flatMap((detail) => detail.fields || []);
+  assert.ok(changes.some((change) => /^Relay 1 strike time/.test(change.field) && change.from === '7' && change.to === '0'),
+    JSON.stringify(history[0].details));
 
-  const beforeDisable = await call('GET', `/api/gates/${GATE_A.phoneNumber}/settings`, { cookie: adminCookie });
-  assert.strictEqual(beforeDisable.body.fields.find((f) => f.key === 'relay1Time').value, '0');
-  assert.strictEqual(beforeDisable.body.fields.find((f) => f.key === 'relay2Time').value, '0');
+  // Relay 1 off alone: 7 back; relay 2 stays 0 and keeps 12.
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: true })).status, 200);
+  assert.deepStrictEqual(await relayTimes(), ['7', '0']);
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: true, prevTime2: '12' });
 
-  // Disabling Tracker even with tracker1/tracker2 still true in the payload clears them & restores strike times.
-  const disablePrefs = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
-    cookie: adminCookie,
-    body: { tracker: { enabled: false, tracker1: true, tracker2: true } },
-  });
-  assert.strictEqual(disablePrefs.status, 200);
-  assert.strictEqual(disablePrefs.body.tracker.enabled, false);
-  assert.strictEqual(disablePrefs.body.tracker.tracker1, false);
-  assert.strictEqual(disablePrefs.body.tracker.tracker2, false);
-  assert.strictEqual(disablePrefs.body.tracker.prevTime1, undefined);
-  assert.strictEqual(disablePrefs.body.tracker.prevTime2, undefined);
+  // The same switches again, with a prevTime: no byte changes and 12 is kept.
+  const names = (await working(store)).names;
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: true, prevTime2: '50' })).status, 200);
+  assert.ok((await working(store)).names.equals(names));
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: true, prevTime2: '12' });
 
-  const persistedPrefs = await call('GET', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie: adminCookie });
-  assert.strictEqual(persistedPrefs.status, 200);
-  assert.strictEqual(persistedPrefs.body.tracker.enabled, false);
-  assert.strictEqual(persistedPrefs.body.tracker.tracker1, false);
-  assert.strictEqual(persistedPrefs.body.tracker.tracker2, false);
-  assert.strictEqual(persistedPrefs.body.tracker.prevTime1, undefined);
-  assert.strictEqual(persistedPrefs.body.tracker.prevTime2, undefined);
+  // Tracker off at the gate level: 12 back, nothing remembered.
+  assert.strictEqual((await put({ enabled: false, tracker1: true, tracker2: true })).status, 200);
+  assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+  assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+}));
 
-  const afterDisable = await call('GET', `/api/gates/${GATE_A.phoneNumber}/settings`, { cookie: adminCookie });
-  assert.strictEqual(afterDisable.status, 200);
-  assert.strictEqual(afterDisable.body.fields.find((f) => f.key === 'relay1Time').value, '7');
-  assert.strictEqual(afterDisable.body.fields.find((f) => f.key === 'relay2Time').value, '12');
+test('Tracker: after a client zeroed the strike time itself, the base copy\'s time is remembered and put back, above 99 too', withServer(async ({ store, call }) => {
+  const { relayTimes, put, settings, stored } = await trackerGate(store, call);
+  // The gate's copy holds 255, what a blank strike time byte reads as.
+  assert.strictEqual((await settings({ relay1Time: '0' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: true, tracker2: false, prevTime1: '255' });
+  assert.strictEqual((await relayTimes())[0], '0');
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '255');
+  const tooLong = await settings({ relay1Time: '100' });
+  assert.strictEqual(tooLong.status, 400);
+  assert.match(tooLong.body.error, /^Relay 1 strike time \(seconds\): a number 0-99$/);
+}));
+
+test('Tracker: a working-copy strike time above 99 is remembered and put back as it was', withServer(async ({ store, call }) => {
+  const { relayTimes, put, stored } = await trackerGate(store, call);
+  const names = await dk.readCacheFile(store, GATE_A.phoneNumber, 'names.bin');
+  await dk.writeCacheFile(store, GATE_A.phoneNumber, 'names.bin',
+    dk.applyGateSettings(names.data, { relay1Time: '200' }, { restore: true }).buffer, names.mode);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.deepStrictEqual([(await relayTimes())[0], (await stored()).prevTime1], ['0', '200']);
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '200');
+}));
+
+test('Tracker: without a working copy the switches are saved and no strike time is read or written', withServer(async ({ store, call }) => {
+  const { put, stored } = await trackerGate(store, call, { pull: false });
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: true, prevTime1: '7' })).status, 200);
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: true, tracker2: true });
+  assert.strictEqual((await put({ enabled: false })).status, 200);
+  assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+  await assert.rejects(() => dk.readCacheFiles(store, GATE_A.phoneNumber), (e) => e.status === 404);
+}));
+
+test('Tracker: reverting the switch-on puts back the strike time, the switch and the remembered time together', withServer(async ({ store, call }) => {
+  const { cookie, G, relayTimes, put, settings, stored, events } = await trackerGate(store, call);
+  assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.deepStrictEqual([(await relayTimes())[0], (await stored()).prevTime1], ['0', '7']);
+  const [on] = await events();
+  const reverted = await call('POST', `${G}/history/${on.id}/revert`, { cookie, body: {} });
+  assert.strictEqual(reverted.status, 200, JSON.stringify(reverted.body));
+  assert.strictEqual((await relayTimes())[0], '7');
+  assert.strictEqual(await stored(), undefined);
+}));
+
+test('Tracker: a strike-time write that fails saves nothing and undoes the area-code conversion of the same request', withServer(async ({ store, call }) => {
+  const { G, cookie, relayTimes, put, stored, events } = await trackerGate(store, call);
+  // On and an area-code change in one request: the copy is converted and the strike time set to 0.
+  const both = await call('PUT', `${G}/prefs`, { cookie, body: { tracker: { enabled: true, tracker1: true }, gateConfig: { areaCodes: '10 Area Codes' } } });
+  assert.strictEqual(both.status, 200, JSON.stringify(both.body));
+  assert.deepStrictEqual([await workingMode(store), (await relayTimes())[0], (await stored()).prevTime1], [10, '0', '255']);
+  assert.strictEqual((await put({ enabled: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '255');
+
+  // A remembered time the board cannot hold (only a direct database write can store one) fails the write, which is
+  // made because the time reads 0.
+  const zeroed = await dk.readCacheFile(store, GATE_A.phoneNumber, 'names.bin');
+  await dk.writeCacheFile(store, GATE_A.phoneNumber, 'names.bin',
+    dk.applyGateSettings(zeroed.data, { relay1Time: '0' }, { restore: true }).buffer, zeroed.mode);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '300' } });
+  const prefsBefore = await dk.getPrefs(store, GATE_A.phoneNumber);
+  const before = await working(store);
+  const eventsBefore = (await events()).length;
+  const failed = await call('PUT', `${G}/prefs`, { cookie, body: { tracker: { enabled: false }, gateConfig: { areaCodes: '255 Area Codes' } } });
+  assert.deepStrictEqual([failed.status, failed.body.error], [400, 'Relay 1 strike time (seconds): a number 0-255']);
+  const after = await working(store);
+  assert.strictEqual(after.areaCodeMode, 10);
+  assert.ok(['names', 'phone', 'cards'].every((file) => after[file].equals(before[file])));
+  assert.deepStrictEqual(await dk.getPrefs(store, GATE_A.phoneNumber), prefsBefore);
+  assert.strictEqual((await events()).length, eventsBefore);
+}));
+
+test('Tracker: a strike time set while the switch is on is kept when it is switched off', withServer(async ({ store, call }) => {
+  const { relayTimes, put, settings, stored, events } = await trackerGate(store, call);
+  assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.deepStrictEqual([(await relayTimes())[0], (await stored()).prevTime1], ['0', '7']);
+  assert.strictEqual((await settings({ relay1Time: '15' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '15');
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: false });
+  const [off] = await events();
+  assert.strictEqual(off.summary, 'Changed Tracker');
+  assert.ok(!off.details.flatMap((detail) => detail.fields || []).some((change) => /strike time/.test(change.field)), JSON.stringify(off.details));
+}));
+
+test('Tracker: after Reset to gate drops a strike-time edit made before the switch went on, switching it off leaves the gate\'s time', withServer(async ({ store, call }) => {
+  const { cookie, G, relayTimes, put, settings, stored } = await trackerGate(store, call);
+  assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.strictEqual((await stored()).prevTime1, '7');
+  assert.strictEqual((await call('DELETE', `${G}/working-copy`, { cookie })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '255');
+  // The only unsent change left by the reset is the master code saved with the gate login.
+  const pending = async () => (await call('GET', `${G}/send`, { cookie })).body.changes.map((row) => row.fields.map((field) => field.field)).flat();
+  assert.deepStrictEqual(await pending(), ['Master code']);
+  const names = (await working(store)).names;
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '255');
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: false });
+  assert.ok((await working(store)).names.equals(names));
+  assert.deepStrictEqual(await pending(), ['Master code']);
+}));
+
+test('Tracker: a strike time brought back by a pull-archive restore while the switch is on is kept when it is switched off', withServer(async ({ store, call }) => {
+  const { cookie, G, relayTimes, put, settings, stored } = await trackerGate(store, call);
+  const gate = syntheticGate();
+  const names = dk.applyGateSettings(gate.names, { relay1Time: '9' }).buffer;
+  const archived = await dk.archivePull(store, GATE_A.phoneNumber, { 'names.bin': names, 'phone.bin': gate.phone, 'cards.bin': gate.cards }, { actor: 'admin', mode: 255 });
+  assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.strictEqual((await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '9');
+  assert.strictEqual((await put({ enabled: true, tracker1: false, tracker2: false })).status, 200);
+  assert.strictEqual((await relayTimes())[0], '9');
+  assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: false });
+}));
+
+test('Tracker: turned off at the gate level, a relay still at 0 gets its time back and one changed meanwhile keeps its own', withServer(async ({ store, call }) => {
+  const { relayTimes, put, settings, stored } = await trackerGate(store, call);
+  assert.strictEqual((await settings({ relay1Time: '7', relay2Time: '12' })).status, 200);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: true })).status, 200);
+  assert.strictEqual((await settings({ relay2Time: '20' })).status, 200);
+  assert.strictEqual((await put({ enabled: false })).status, 200);
+  assert.deepStrictEqual(await relayTimes(), ['7', '20']);
+  assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
 }));
 
 test('POST /api/gates/:phone/share resolves users by username, confirmed email, or pending invite email', withServer(async ({ store, call }) => {
@@ -5306,3 +6295,2077 @@ test('customizable alerts: /api/me alertPrefs, gate prefs alerts, category routi
 }, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => ({ messageId: 'test' }) } }));
 
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// The area-code mode recorded with every stored copy.
+
+// syntheticGate() as a 10-area-code image over IP: 64,000 bytes, both area-code tables blank, and 101's phone record in
+// 10-mode BCD (no area code, 555-0101). Its bytes state no mode.
+function blankTenGate() {
+  const g = syntheticGate();
+  g.phone.set([0xf5, 0x55, 0x01, 0x01], 2);
+  return { ...g, areaCodeMode: 10 };
+}
+// syntheticGate() with an area code (214 for 101) in 10-area-code mode as a non-IP link holds it: 63,104 bytes,
+// directory at 0xC00.
+function shortTenGate() {
+  const ten = dk.convertAreaCodeMode(dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', areaCode: '214', phone: '5550101' }), 10);
+  return { ...ten, names: dk.namesFromWire(ten.names, dk.NAMES_10_LENGTH) };
+}
+const filesOf = (b) => ({ 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards });
+const baseModes = async (store, phone = PHONE) => (await dk.all(store,
+  "SELECT DISTINCT area_code_mode FROM gate_files WHERE phone = $1 AND copy = 'base'", [dk.phoneDigits(phone)])).map((r) => r.area_code_mode);
+const workingMode = async (store, phone = PHONE) => (await dk.one(store,
+  'SELECT area_code_mode FROM gate_working WHERE phone = $1', [dk.phoneDigits(phone)]))?.area_code_mode;
+const phoneOf101 = async (store) => dk.residentRows(await working(store)).rows.find((r) => r.directoryCode === '101').phone;
+
+test('area-code mode: schema.sql replays on a database without the two columns, and again', withDir(async (dir) => {
+  const keyFile = path.join(dir, 'key');
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+  try {
+    await seedGate(store);
+    await store.db.query('ALTER TABLE gate_files DROP COLUMN area_code_mode');
+    await store.db.query('ALTER TABLE gate_pull_archive DROP COLUMN area_code_mode');
+    await store.db.query(`INSERT INTO gate_files (phone, copy, name, data, saved_at) VALUES ($1, 'base', 'names.bin', $2, $3)`,
+      [PHONE, Buffer.alloc(4), T1]);
+    await store.db.query(`INSERT INTO gate_pull_archive (phone, pulled_at, actor, hash, residents_count, cards_count)
+      VALUES ($1, $2, 'test', 'h', 0, 0)`, [PHONE, T1]);
+    await dk.closeStore(store);
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    await dk.closeStore(store);
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    const columns = await dk.all(store, `SELECT table_name, data_type, is_nullable, column_default FROM information_schema.columns
+      WHERE table_schema = $1 AND column_name = 'area_code_mode' AND table_name IN ('gate_files', 'gate_pull_archive') ORDER BY table_name`, [schema]);
+    assert.deepStrictEqual(columns, [
+      { table_name: 'gate_files', data_type: 'integer', is_nullable: 'YES', column_default: null },
+      { table_name: 'gate_pull_archive', data_type: 'integer', is_nullable: 'YES', column_default: null },
+    ]);
+    const checks = await dk.all(store, `SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+      WHERE n.nspname = $1 AND conname LIKE '%area_code_mode_check' ORDER BY conname`, [schema]);
+    assert.deepStrictEqual(checks.map((c) => c.conname), ['gate_files_area_code_mode_check', 'gate_pull_archive_area_code_mode_check']);
+    // Existing rows are not rewritten.
+    assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_files')).map((r) => r.area_code_mode), [null]);
+    assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_pull_archive')).map((r) => r.area_code_mode), [null]);
+    await assert.rejects(() => store.db.query("UPDATE gate_files SET area_code_mode = 7 WHERE phone = $1", [PHONE]),
+      (err) => err.code === '23514');
+    await assert.rejects(() => store.db.query('UPDATE gate_pull_archive SET area_code_mode = 0'), (err) => err.code === '23514');
+  } finally {
+    await dropStore(store);
+  }
+}));
+
+test('area-code mode: a base with no recorded mode is read as before', withStore(async (store) => {
+  await pullInto(store);
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  const files = await dk.readCacheFiles(store, PHONE);
+  assert.deepStrictEqual([files['names.bin'].baseMode, files['names.bin'].mode], [null, 255]);
+  for (const n of ['names', 'phone', 'cards']) assert.ok(files[`${n}.bin`].data.equals(syntheticGate()[n]), `${n}.bin is built as before`);
+  assert.strictEqual((await dk.readBaseFiles(store, PHONE)).mode, null);
+  assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
+  // A 10-over-IP base with a code in its 10 table and no recorded mode is detected as 10 mode.
+  const ten = blankTenGate();
+  ten.names.set([0xf2, 0x14], 0x44);
+  ten.phone[2] = 0x05; // 101 uses area code index 0
+  await pullInto(store, ten);
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  const row = dk.residentRows(await working(store)).rows.find((r) => r.directoryCode === '101');
+  assert.deepStrictEqual([row.areaCode, row.phone], ['214', '555-0101']);
+}));
+
+test('area-code mode: a pull records its mode on the base and the working copy; edits, resolve, reset and ensureCache keep it', withStore(async (store) => {
+  const ten = blankTenGate();
+  assert.strictEqual((await pullInto(store, ten)).outcome, 'new');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 10]);
+  const files = await dk.readCacheFiles(store, PHONE);
+  assert.deepStrictEqual([files['names.bin'].mode, files['names.bin'].baseMode, files['cards.bin'].baseMode], [10, 10, 10]);
+  assert.deepStrictEqual(await dk.readBaseFiles(store, PHONE).then((b) => b.mode), 10);
+  assert.strictEqual(await phoneOf101(store), '555-0101', 'phone records read as 10-mode BCD');
+  // An edit keeps the mode of the working copy; the new number is stored as BCD.
+  await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '101', phone: '5550199' }));
+  assert.strictEqual(await workingMode(store), 10);
+  assert.strictEqual((await working(store)).phone.subarray(2, 6).toString('hex'), 'f5550199');
+  assert.strictEqual((await dk.prepareSend(store, PHONE)).mode, 10);
+  // A conflict taken from the gate is saved in the working copy's mode.
+  const gate = dk.applyResidentEdit(ten, { directoryCode: '101', phone: '5550111' });
+  const pulled = await pullInto(store, gate);
+  assert.deepStrictEqual([pulled.outcome, pulled.conflicts.map((c) => c.key)], ['rebased', ['101']]);
+  await dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'gate' });
+  assert.deepStrictEqual([await workingMode(store), await phoneOf101(store)], [10, '555-0111']);
+  // A working copy in another mode (here converted to 255) goes back to the base's mode on "Reset to gate".
+  const converted = dk.convertAreaCodeMode(await working(store), 255);
+  await saveWorking(store, converted);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 255]);
+  await dk.resetCache(store, PHONE);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 10]);
+  // ensureCache makes a missing working copy in the base's mode.
+  await dk.deleteWorkingState(store, PHONE);
+  await dk.ensureCache(store, PHONE);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 10]);
+  // A pull with other bytes and no unsent changes rebuilds the working copy in the pull's mode.
+  const refreshed = await dk.applyPull(store, PHONE, filesOf(dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', name: 'Smith, Jo' })), 255);
+  assert.strictEqual(refreshed.outcome, 'refreshed');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 255]);
+  // replaceBase records the mode it is given.
+  await dk.replaceBase(store, PHONE, filesOf(ten), 10);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 10]);
+}));
+
+test('area-code mode: after a send the working copy is "still what was sent" only in the mode that was sent', withStore(async (store) => {
+  await pullInto(store, blankTenGate());
+  await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '101', name: 'Smith, Joan' }));
+  const sent = await dk.prepareSend(store, PHONE);
+  assert.strictEqual(sent.mode, 10);
+  assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...sent.files }, 10, sent.files, 255) !== null, true, 'another mode: applied as a pull');
+  await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '101', name: 'Smith, Jane' }));
+  const again = await dk.prepareSend(store, PHONE);
+  assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...again.files }, 10, again.files, again.mode), null);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, PHONE)).edited], [[10], 10, false]);
+}));
+
+test('area-code mode: a pending 255-to-10 conversion keeps base 255 and working copy 10, also through an unchanged pull', withStore(async (store) => {
+  const gate = dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', areaCode: '214', phone: '5550101' });
+  await pullInto(store, gate);
+  await saveWorking(store, dk.convertAreaCodeMode(await working(store), 10));
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 10]);
+  const files = await dk.readCacheFiles(store, PHONE);
+  assert.deepStrictEqual([files['names.bin'].mode, files['names.bin'].baseMode, files['names.bin'].data.length], [10, 255, 64000]);
+  assert.strictEqual((await dk.prepareSend(store, PHONE)).mode, 10);
+  const r = await pullInto(store, gate);
+  assert.strictEqual(r.outcome, 'unchanged');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), r.status.edited], [[255], 10, true]);
+}));
+
+test('prepareSend: a send-shape function changes the files sent and their maps, and storedFiles stay as stored', withStore(async (store) => {
+  await pullInto(store);
+  await saveWorking(store, dk.convertAreaCodeMode(await working(store), 10));
+  const plain = await dk.prepareSend(store, PHONE);
+  assert.strictEqual(plain.storedFiles['names.bin'], plain.files['names.bin'], 'the same buffers without a function');
+  const seen = [];
+  const cut = await dk.prepareSend(store, PHONE, (name, bytes, copy, mode) => {
+    seen.push(`${name} ${copy} ${mode}`);
+    return name === 'names.bin' && copy === 'working' ? dk.namesFromWire(bytes, dk.NAMES_10_LENGTH) : bytes;
+  });
+  assert.deepStrictEqual(seen.filter((x) => x.startsWith('names.bin')).sort(), ['names.bin base 255', 'names.bin working 10']);
+  assert.deepStrictEqual([cut.files['names.bin'].length, cut.storedFiles['names.bin'].length, cut.maps['names.bin'].length, cut.mode],
+    [dk.NAMES_10_LENGTH, 64000, Math.ceil(dk.NAMES_10_LENGTH / 128), 10]);
+  assert.ok(cut.storedFiles['names.bin'].equals(plain.files['names.bin']));
+}));
+
+test('area-code mode: 10 to 255 to 10 on a 63,104-byte base saves and ends at 63,104 bytes', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const gate = shortTenGate();
+  Buffer.from([1, 2, 3, 4]).copy(gate.names, 0); // the master code saved with the login
+  assert.strictEqual(gate.names.length, dk.NAMES_10_LENGTH);
+  await dk.applyPull(store, GATE_A.phoneNumber, filesOf(gate), 10);
+  const cookie = await signIn(call, 'alice', PW);
+  const prefs = (areaCodes) => call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes } } });
+  assert.strictEqual((await prefs('255 Area Codes')).status, 200);
+  assert.deepStrictEqual([(await working(store)).names.length, await workingMode(store)], [64000, 255]);
+  // The 64,000-byte result of the conversion back would not rebuild from the 63,104-byte base: PUT prefs stores it
+  // in the base's length.
+  const wire = dk.convertAreaCodeMode(await working(store), 10);
+  assert.strictEqual(wire.names.length, 64000);
+  await assert.rejects(() => saveWorking(store, wire), (e) => e.status === 409);
+  assert.strictEqual((await prefs('10 Area Codes')).status, 200);
+  const back = await working(store);
+  assert.deepStrictEqual([back.names.length, back.areaCodeMode, (await dk.cacheStatus(store, PHONE)).edited], [dk.NAMES_10_LENGTH, 10, false]);
+  assert.ok(back.names.equals(gate.names) && back.phone.equals(gate.phone));
+}));
+
+test('area-code mode: a conversion that changes no byte stores the mode, and History, revert and a failed save follow it', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  // Both area-code tables blank and no phone number: the same bytes in both modes.
+  const gate = syntheticGate();
+  gate.phone.fill(0xff, 2, 6);
+  Buffer.from([1, 2, 3, 4]).copy(gate.names, 0); // the master code saved with the login
+  await dk.applyPull(store, GATE_A.phoneNumber, filesOf(gate), 255);
+  const cookie = await signIn(call, 'alice', PW);
+  const prefs = (areaCodes) => call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes } } });
+  const modes = async () => [await baseModes(store, GATE_A.phoneNumber), await workingMode(store, GATE_A.phoneNumber)];
+  const setting = async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig?.areaCodes;
+  const before = await setting();
+  assert.strictEqual((await prefs('10 Area Codes')).status, 200);
+  assert.strictEqual(await setting(), '10 Area Codes');
+  const converted = await working(store);
+  assert.ok(converted.names.equals(gate.names) && converted.phone.equals(gate.phone), 'no byte changed');
+  assert.deepStrictEqual([await modes(), (await dk.cacheStatus(store, PHONE)).edited], [[[255], 10], false]);
+  const [conversion] = await dk.listHistory(store, GATE_A.phoneNumber);
+  assert.deepStrictEqual((await dk.historyEvent(store, GATE_A.phoneNumber, conversion.id)).event.values.layout.areaCodeMode, [255, 10]);
+  // A revert puts the mode and the setting back.
+  assert.strictEqual((await call('POST', `${G}/history/${conversion.id}/revert`, { cookie, body: {} })).status, 200);
+  assert.deepStrictEqual([await modes(), await setting()], [[[255], 255], before]);
+  // Converted again, a phone number added next is stored as 10-mode BCD.
+  assert.strictEqual((await prefs('10 Area Codes')).status, 200);
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { phone: '5550123' } })).status, 200);
+  assert.strictEqual((await working(store)).phone.subarray(2, 6).toString('hex'), 'f5550123');
+  // A failed prefs save puts the mode back.
+  await store.db.query(`CREATE FUNCTION refuse_prefs() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'prefs refused'; END $$`);
+  await store.db.query('CREATE TRIGGER refuse_prefs BEFORE INSERT OR UPDATE ON prefs FOR EACH ROW EXECUTE FUNCTION refuse_prefs()');
+  assert.strictEqual((await prefs('255 Area Codes')).status, 500);
+  assert.deepStrictEqual(await modes(), [[255], 10]);
+  assert.strictEqual((await working(store)).phone.subarray(2, 6).toString('hex'), 'f5550123');
+}));
+
+test('area-code mode: a rebase with both tables blank keeps the unsent changes and reads the pull in its recorded mode', withStore(async (store) => {
+  const ten = blankTenGate();
+  await pullInto(store, ten);
+  await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '102', name: 'ACME Freight' }));
+  const gate = dk.applyResidentEdit(ten, { directoryCode: '101', name: 'Smith, John' });
+  const mode = await dk.pulledAreaCodeMode(store, PHONE, filesOf(gate), { configured: 255 });
+  assert.strictEqual(mode, 10, 'the base\'s recorded mode, not the setting');
+  const r = await dk.applyPull(store, PHONE, filesOf(gate), mode);
+  assert.deepStrictEqual([r.outcome, r.kept, r.fromGate], ['rebased', 1, 1]);
+  const rows = dk.residentRows(await working(store)).rows;
+  assert.deepStrictEqual(rows.slice(0, 2).map((x) => x.name), ['Smith, John', 'ACME Freight']);
+  assert.deepStrictEqual([rows[0].phone, await baseModes(store), await workingMode(store)], ['555-0101', [10], 10]);
+}));
+
+test('area-code mode: archivePull skips only a pull with the newest row\'s bytes and mode; a restore uses the archived mode', withStore(async (store) => {
+  await seedGate(store);
+  const ten = filesOf(blankTenGate());
+  const first = await dk.archivePull(store, PHONE, ten, { actor: 'test', mode: 10 });
+  assert.ok(first);
+  assert.strictEqual(await dk.archivePull(store, PHONE, ten, { actor: 'test', mode: 10 }), null, 'same bytes, same mode');
+  const other = await dk.archivePull(store, PHONE, ten, { actor: 'test', mode: 255 });
+  assert.ok(other, 'same bytes, another mode: a new row');
+  await store.db.query('UPDATE gate_pull_archive SET area_code_mode = NULL WHERE id = $1', [other.id]);
+  const filled = await dk.archivePull(store, PHONE, ten, { actor: 'test', mode: 255 });
+  assert.ok(filled, 'the newest row has no mode: a new row');
+  assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_pull_archive ORDER BY id')).map((r) => r.area_code_mode), [10, null, 255]);
+  assert.deepStrictEqual([(await dk.readPullArchive(store, PHONE, first.id)).mode, (await dk.readPullArchive(store, PHONE, other.id)).mode], [10, null]);
+}));
+
+test('area-code mode: an unchanged pull records its mode on a base that had none', withStore(async (store) => {
+  await pullInto(store);
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  assert.strictEqual((await pullInto(store)).outcome, 'unchanged');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 255]);
+}));
+
+test('area-code mode: a pull with the base\'s bytes and another mode is refreshed, or drops unsent changes', withStore(async (store) => {
+  // Blank tables and no phone number: the same bytes in both modes. The base was stored before modes were recorded,
+  // so it and its working copy were read as 255 mode.
+  const blank = () => { const g = syntheticGate(); g.phone.fill(0xff, 2, 6); return filesOf(g); };
+  await seedGate(store);
+  await dk.applyPull(store, PHONE, blank(), 255);
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  const r = await dk.applyPull(store, PHONE, blank(), 10);
+  assert.strictEqual(r.outcome, 'refreshed');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 10]);
+  // The same with an unsent change: it is dropped with the area-code reason.
+  await dk.replaceBase(store, PHONE, blank(), 255);
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  await saveWorking(store, dk.applyResidentEdit(await working(store), { directoryCode: '102', name: 'ACME Freight' }));
+  const dropped = await dk.applyPull(store, PHONE, blank(), 10);
+  assert.deepStrictEqual([dropped.outcome, dropped.dropped.count], ['dropped', 1]);
+  assert.match(dropped.dropped.reason, /area-code mode/);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), dropped.status.edited], [[10], 10, false]);
+}));
+
+test('pulledAreaCodeMode: what the image states, then the send, the base, the setting', withStore(async (store) => {
+  await seedGate(store);
+  const blank = filesOf(blankTenGate());
+  const stated255 = filesOf(dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', areaCode: '214' }));
+  const mode = (files, from) => dk.pulledAreaCodeMode(store, PHONE, files, from);
+  // No base: what the image states, else the setting.
+  assert.deepStrictEqual([await mode(stated255, { configured: 10 }), await mode(blank, { configured: 10 }), await mode(blank, { configured: 255 })], [255, 10, 255]);
+  // A base with a recorded mode decides for an image that states nothing.
+  await dk.applyPull(store, PHONE, blank, 10);
+  assert.deepStrictEqual([await mode(blank, { configured: 255 }), await mode(stated255, { configured: 10 })], [10, 255]);
+  // The check pull of a send: the mode sent when the check verified, or when the pulled phone.bin is the uploaded one
+  // and differs from the base's; otherwise the base's.
+  const uploaded = dk.convertAreaCodeMode({ ...blankTenGate() }, 255);
+  assert.strictEqual(await mode(filesOf(uploaded), { configured: 10, sent: { mode: 255, verified: true, phone: uploaded.phone } }), 255);
+  const mixed = { ...blank, 'phone.bin': uploaded.phone };
+  assert.strictEqual(await mode(mixed, { configured: 10, sent: { mode: 255, verified: false, phone: uploaded.phone } }), 255);
+  assert.strictEqual(await mode(blank, { configured: 255, sent: { mode: 255, verified: false, phone: uploaded.phone } }), 10, 'the board kept its image');
+  // A base stored before modes were recorded that states nothing: the setting, also after a verified send.
+  await store.db.query('UPDATE gate_files SET area_code_mode = NULL');
+  assert.deepStrictEqual([
+    await mode(blank, { configured: 10 }), await mode(blank, { configured: 255 }),
+    await mode(blank, { configured: 10, sent: { mode: 255, verified: true, phone: blank['phone.bin'] } }),
+  ], [10, 255, 10]);
+}));
+
+test('area-code mode: route writers (prefs conversion and its undo, History revert, archive restore)', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const gate = dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', areaCode: '214', phone: '5550101' });
+  await dk.applyPull(store, GATE_A.phoneNumber, filesOf(gate), 255);
+  const archived = await dk.archivePull(store, GATE_A.phoneNumber, filesOf(gate), { actor: 'alice', mode: 255 });
+  const cookie = await signIn(call, 'alice', PW);
+  const modes = async () => [await baseModes(store, GATE_A.phoneNumber), await workingMode(store, GATE_A.phoneNumber)];
+  // The conversion on PUT prefs records the target mode on the working copy and leaves the base alone.
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } })).status, 200);
+  assert.deepStrictEqual(await modes(), [[255], 10]);
+  const [conversion] = await dk.listHistory(store, GATE_A.phoneNumber);
+  assert.deepStrictEqual((await dk.historyEvent(store, GATE_A.phoneNumber, conversion.id)).event.values.layout.areaCodeMode, [255, 10]);
+  // A failed prefs save puts the working copy and its mode back.
+  await store.db.query(`CREATE FUNCTION refuse_prefs() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'prefs refused'; END $$`);
+  await store.db.query('CREATE TRIGGER refuse_prefs BEFORE INSERT OR UPDATE ON prefs FOR EACH ROW EXECUTE FUNCTION refuse_prefs()');
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '255 Area Codes' } } })).status, 500);
+  assert.deepStrictEqual(await modes(), [[255], 10]);
+  await store.db.query('DROP TRIGGER refuse_prefs ON prefs');
+  // A History revert puts the mode of the reverted values back.
+  assert.strictEqual((await call('POST', `${G}/history/${conversion.id}/revert`, { cookie, body: {} })).status, 200);
+  assert.deepStrictEqual(await modes(), [[255], 255]);
+  // A restore from the pull archive uses the archived pull's mode.
+  await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } });
+  assert.deepStrictEqual(await modes(), [[255], 10]);
+  assert.strictEqual((await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} })).status, 200);
+  assert.deepStrictEqual(await modes(), [[255], 255]);
+}));
+
+test('area-code mode: a blank or missing Area codes setting is tested on PUT prefs as the fallback it converts to', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  await dk.applyPull(store, GATE_A.phoneNumber, filesOf(shortTenGate()), 10);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { areaCodes: '10 Area Codes', siteName: 'Before' } });
+  // Revision A has only the 10-area-code layout; the fallback setting is the server default, 255.
+  await dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel: '1833', boardRevision: 'A', memPlus: null });
+  const cookie = await signIn(call, 'alice', PW);
+  const fileModes = async () => {
+    const files = await dk.readCacheFiles(store, PHONE);
+    return ['names.bin', 'phone.bin', 'cards.bin'].map((name) => files[name].mode);
+  };
+  const before = await working(store);
+  const prefsBefore = (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig;
+  for (const gateConfig of [{ siteName: 'After' }, { areaCodes: '', siteName: 'After' }]) {
+    const r = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig } });
+    assert.deepStrictEqual([r.status, r.body.error], [409, 'This gate\'s board cannot be set to 255 Area Codes'], JSON.stringify(gateConfig));
+    assert.deepStrictEqual([await fileModes(), await workingMode(store)], [[10, 10, 10], 10]);
+    const after = await working(store);
+    assert.ok(after.names.equals(before.names) && after.phone.equals(before.phone) && after.cards.equals(before.cards), 'nothing converted');
+    assert.deepStrictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig, prefsBefore, 'nothing saved');
+  }
+  const kept = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes', siteName: 'After' } } });
+  assert.strictEqual(kept.status, 200);
+  assert.deepStrictEqual([await fileModes(), (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig.siteName], [[10, 10, 10], 'After']);
+}));
+
+test('server: Anti-Pass Back is tested trimmed and upper-cased on PUT prefs and Gate login, stored values included', withServer(async ({ store, call }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie, login, profile } = await gateLoginAs(store, call, phone);
+  // A value stored before values were normalised counts as on.
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: ' Y ' } });
+  const refused = await login({ boardModel: '1834' });
+  assert.deepStrictEqual([refused.status, refused.body.error], [409,
+    'Anti-Pass Back is on for this gate, and the new board profile does not have it. Turn Anti-Pass Back off first.']);
+  assert.deepStrictEqual(await profile(), [null, null, null]);
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: 'N' } });
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const put = (gateConfig) => call('PUT', `/api/gates/${phone}/prefs`, { cookie, body: { gateConfig } });
+  const apb = async () => (await dk.getPrefs(store, phone)).gateConfig.antiPassBack;
+  // The last value is stored as 'Y' once cut to 40 characters, so it is refused too.
+  for (const value of [' Y ', 'y', 'Y' + ' '.repeat(39) + 'X']) {
+    const r = await put({ antiPassBack: value });
+    assert.deepStrictEqual([r.status, r.body.error], [409, 'The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.'], value);
+    assert.strictEqual(await apb(), 'N');
+  }
+  const off = await put({ antiPassBack: ' N ', siteName: ' Lobby ' });
+  assert.strictEqual(off.status, 200);
+  assert.deepStrictEqual([await apb(), (await dk.getPrefs(store, phone)).gateConfig.siteName], ['N', 'Lobby']);
+  // A stored ' Y ' sent back as it is meant is tolerated, and is stored normalised.
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: ' Y ' } });
+  assert.strictEqual((await put({ antiPassBack: 'y' })).status, 200);
+  assert.strictEqual(await apb(), 'Y');
+}));
+
+// syntheticGate() in 10-area-code mode with all ten area-code slots in use (201-210 on 101, 102 and 104-111), at
+// 63,104 bytes (directory at 0xC00) or 64,000.
+function fullTenGate(length) {
+  let b = dk.convertAreaCodeMode(syntheticGate(), 10);
+  b = dk.applyResidentEdit(b, { directoryCode: '101', areaCode: '201', phone: '5550101' });
+  b = dk.applyResidentEdit(b, { directoryCode: '102', areaCode: '202', phone: '5550102' });
+  for (let i = 3; i < 11; i++) b = dk.addEntry(b, { directoryCode: String(101 + i), name: `Resident ${i}`, phone: '5550100', areaCode: String(200 + i) });
+  return length === dk.NAMES_10_LENGTH ? { ...b, names: dk.namesFromWire(b.names, dk.NAMES_10_LENGTH) } : b;
+}
+const areaCodeRows = (b) => dk.decodeWorking(b).residents.map((r) => [r.directoryCode, r.areaCode, r.phone]);
+
+for (const length of [dk.NAMES_10_LENGTH, 64000]) {
+  test(`area-code mode: a full 10-mode base of ${length} bytes converted to 255 builds as before, and takes an eleventh or a replaced code`, () => {
+    const base = fullTenGate(length);
+    assert.deepStrictEqual([base.names.length, dk.namesLayout(base.names, 10).areaCodeMode, dk.decodeWorking(base).areaCodes.filter(Boolean).length], [length, 10, 10]);
+    const converted = dk.convertAreaCodeMode(base, 255);
+    const before = areaCodeRows(converted);
+    // The conversion alone: the bytes of the converted files.
+    const alone = dk.buildFiles(base, dk.decodeWorking(converted));
+    for (const f of ['names', 'phone', 'cards']) assert.ok(alone[f].equals(converted[f]), `${f}.bin as converted`);
+    assert.strictEqual(alone.areaCodeMode, 255);
+    // An eleventh area code, on 101.
+    const eleventh = dk.decodeWorking(converted);
+    eleventh.residents.find((r) => r.directoryCode === '101').areaCode = '999';
+    eleventh.areaCodes[eleventh.areaCodes.findIndex((c) => !c)] = '999';
+    const added = dk.buildFiles(base, eleventh);
+    assert.deepStrictEqual(areaCodeRows(added), before.map((row) => (row[0] === '101' ? ['101', '999', row[2]] : row)));
+    assert.deepStrictEqual([added.areaCodeMode, dk.decodeWorking(added).areaCodes.filter(Boolean).length], [255, 11]);
+    // One of the ten replaced: 210 on 111 becomes 888.
+    const replaced = dk.decodeWorking(converted);
+    replaced.residents.find((r) => r.directoryCode === '111').areaCode = '888';
+    replaced.areaCodes = replaced.areaCodes.map((c) => (c === '210' ? '888' : c));
+    const swapped = dk.buildFiles(base, replaced);
+    assert.deepStrictEqual(areaCodeRows(swapped), before.map((row) => (row[0] === '111' ? ['111', '888', row[2]] : row)));
+    assert.deepStrictEqual(dk.decodeWorking(swapped).areaCodes.filter(Boolean).sort(), [...replaced.areaCodes.filter(Boolean)].sort());
+  });
+}
+
+test('area-code mode: a 255 base with twelve area codes builds a 10-mode copy left with ten', () => {
+  let base = syntheticGate();
+  for (let i = 0; i < 12; i++) base = dk.addEntry(base, { directoryCode: String(710 + i), name: `R${i}`, phone: '5550100', areaCode: String(210 + i) });
+  const state = dk.decodeWorking(base);
+  state.residents = state.residents.filter((r) => !['720', '721'].includes(r.directoryCode));
+  state.areaCodes = state.areaCodes.map((c) => (['220', '221'].includes(c) ? '' : c));
+  state.areaCodeMode = 10;
+  const built = dk.buildFiles(base, state);
+  const back = dk.decodeWorking({ ...built, areaCodeMode: 10 });
+  assert.deepStrictEqual([built.areaCodeMode, back.areaCodes.filter(Boolean).length], [10, 10]);
+  assert.deepStrictEqual(back.residents.filter((r) => r.areaCode).map((r) => [r.directoryCode, r.areaCode]),
+    Array.from({ length: 10 }, (_, i) => [String(710 + i), String(210 + i)]));
+});
+
+test('area-code mode: a restore and a History revert put an eleven-code 255 copy over a full 10-mode base', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const base = fullTenGate(dk.NAMES_10_LENGTH);
+  await dk.applyPull(store, GATE_A.phoneNumber, filesOf(base), 10);
+  const eleven = dk.applyResidentEdit(dk.convertAreaCodeMode(base, 255), { directoryCode: '101', areaCode: '999' });
+  assert.strictEqual(dk.decodeWorking(eleven).areaCodes.filter(Boolean).length, 11);
+  const archived = await dk.archivePull(store, GATE_A.phoneNumber, filesOf(eleven), { actor: 'alice', mode: 255 });
+  const cookie = await signIn(call, 'alice', PW);
+  const restored = await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} });
+  assert.strictEqual(restored.status, 200, JSON.stringify(restored.body));
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 255]);
+  assert.deepStrictEqual(areaCodeRows(await working(store)), areaCodeRows(eleven));
+  // A later edit, reverted: the working copy is the restored one again.
+  assert.strictEqual((await call('PUT', `${G}/residents/104`, { cookie, body: { name: 'Renamed' } })).status, 200);
+  const [edit] = await dk.listHistory(store, GATE_A.phoneNumber);
+  const reverted = await call('POST', `${G}/history/${edit.id}/revert`, { cookie, body: {} });
+  assert.strictEqual(reverted.status, 200, JSON.stringify(reverted.body));
+  assert.deepStrictEqual(await workingMode(store), 255);
+  assert.deepStrictEqual(dk.decodeWorking(await working(store)).residents, dk.decodeWorking(eleven).residents);
+}));
+
+test('server: a board profile refuses edits that put data where the board has none; clears and values sent back pass', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, { ...GATE_A, systemFamily: 'series4e', connType: 'im_server_modem' }, 'alice');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel: null, boardRevision: null, memPlus: 'N' });
+  const cookie = await signIn(call, 'alice', PW);
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const memPlusText = (subject) => `${subject}, and MemPLUS is set to Off for this gate. If that is wrong, change it in Gate login.`;
+  const cardsText = memPlusText('Cards need MemPLUS');
+  const levelsText = memPlusText('Security levels need MemPLUS');
+  const elevatorText = memPlusText('Elevator control needs MemPLUS');
+  const expect = async (method, url, body, status, error) => {
+    const r = await call(method, url, { cookie, body });
+    assert.strictEqual(r.status, status, `${method} ${url} ${JSON.stringify(body)}: ${JSON.stringify(r.body)}`);
+    if (error !== undefined) assert.strictEqual(r.body.error, error);
+    return r;
+  };
+  const resident = async (code) => (await call('GET', `${G}/residents/${code}`, { cookie })).body;
+
+  // Cards: a new card is refused and nothing is saved; the stored list sent back passes; clearing passes.
+  await expect('PUT', `${G}/residents/101`, { name: 'Smith, Jo', cards: ['00504', '00777'] }, 409, cardsText);
+  assert.deepStrictEqual([(await resident('101')).name, (await resident('101')).cards], ['Smith, J', ['00504']]);
+  await expect('PUT', `${G}/residents/101`, { name: 'Smith, Jo', cards: ['504'] }, 200);
+  await expect('PUT', `${G}/residents/101`, { cards: [] }, 200);
+  assert.deepStrictEqual((await resident('101')).cards, []);
+
+  // Security level, elevator reference and floor (101: level 1, elevator 2, floor 5).
+  await expect('PUT', `${G}/residents/101`, { securityLevel: 4 }, 409, levelsText);
+  await expect('PUT', `${G}/residents/101`, { securityLevel: 1 }, 200);
+  await expect('PUT', `${G}/residents/101`, { elevatorRef: 3 }, 409, elevatorText);
+  await expect('PUT', `${G}/residents/101`, { floor: 7 }, 409, elevatorText);
+  await expect('PUT', `${G}/residents/101`, { elevatorRef: 0 }, 400, 'Elevator reference must be 1-8');
+  await expect('PUT', `${G}/residents/101`, { elevatorRef: 1, floor: '' }, 200);
+  await expect('PUT', `${G}/residents/101`, { securityLevel: 0 }, 200);
+  await expect('PUT', `${G}/residents/101`, { securityLevel: 0, elevatorRef: 0 }, 200);
+  const cleared = await resident('101');
+  assert.deepStrictEqual([cleared.securityLevel, cleared.elevatorRef, cleared.floor], [0, 0, '']);
+  await expect('POST', `${G}/residents/bulk`, { action: 'setSecurityLevel', codes: ['102'], securityLevel: 5 }, 409, levelsText);
+  assert.strictEqual((await resident('102')).securityLevel, 3);
+  await expect('POST', `${G}/residents/bulk`, { action: 'setSecurityLevel', codes: ['102'], securityLevel: 0 }, 200);
+
+  // A new entry: the fields left out get what the server writes for a new record; a guarded value is refused.
+  await expect('POST', `${G}/residents`, { directoryCode: '104', name: 'New, Person', phone: '5550104' }, 201);
+  const added = await resident('104');
+  assert.deepStrictEqual([added.cards, added.floor, added.securityLevel, added.elevatorRef], [[], '', 1, 1]);
+  await expect('POST', `${G}/residents`, { directoryCode: '105', name: 'Card, Holder', cards: ['00900'] }, 409, cardsText);
+  assert.strictEqual((await call('GET', `${G}/residents/105`, { cookie })).status, 404);
+  await expect('POST', `${G}/residents`, { directoryCode: '106', name: 'Level, One', securityLevel: 1, elevatorRef: 1 }, 201);
+
+  // The import: the same refusal is a row error, listed by a dry run and refusing the apply with nothing saved.
+  const rows = [{ directoryCode: '102', cards: ['00901'] }, { directoryCode: '107', name: 'Import, Ok' }];
+  const dry = await expect('POST', `${G}/residents/import`, { dryRun: true, rows }, 200);
+  assert.deepStrictEqual([dry.body.added, dry.body.updated, dry.body.errors], [1, 0, [{ row: 1, directoryCode: '102', error: cardsText }]]);
+  const applied = await expect('POST', `${G}/residents/import`, { rows }, 400);
+  assert.deepStrictEqual(applied.body.errors, [{ row: 1, directoryCode: '102', error: cardsText }]);
+  assert.strictEqual((await call('GET', `${G}/residents/107`, { cookie })).status, 404);
+
+  // Settings: the outside-line digit (Series 4E has none) and a security time zone are refused when changed; a value
+  // sent back as stored passes beside a real change.
+  const fields = (await call('GET', `${G}/settings`, { cookie })).body.fields;
+  assert.strictEqual(fields.find((field) => field.key === 'outsideLineDigit').requires, 'supportsOutsideLineDigit');
+  await expect('PUT', `${G}/settings`, { outsideLineDigit: '9' }, 409, 'The outside-line digit is not supported on Series 4E gates');
+  await expect('PUT', `${G}/settings`, { sec2tz1Begin: '08:00' }, 409, levelsText);
+  await expect('PUT', `${G}/settings`, { outsideLineDigit: '', talkTime: '2:00' }, 200);
+
+  // Prefs: Anti-Pass Back on and Tracker on are refused; turning Tracker off is saved and puts the strike time back.
+  await expect('PUT', `${G}/prefs`, { gateConfig: { antiPassBack: 'Y' } }, 409, 'Anti-Pass Back is not supported on Series 4E gates');
+  await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { antiPassBack: 'Y', areaCodes: '10 Area Codes' } });
+  await expect('PUT', `${G}/prefs`, { gateConfig: { antiPassBack: 'Y', areaCodes: '10 Area Codes', siteName: 'Kept' } }, 200);
+  await expect('PUT', `${G}/prefs`, { tracker: { enabled: true, tracker1: true } }, 409, memPlusText('Tracker expansion needs MemPLUS'));
+  await expect('PUT', `${G}/settings`, { relay1Time: '0' }, 200);
+  await dk.setPrefs(store, GATE_A.phoneNumber, { tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '7' } });
+  // The stored switches sent back with a prevTime: unchanged, so it passes and changes nothing.
+  const historyBefore = (await dk.listHistory(store, GATE_A.phoneNumber)).length;
+  await expect('PUT', `${G}/prefs`, { tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '9' } }, 200);
+  assert.deepStrictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).tracker, { enabled: true, tracker1: true, tracker2: false, prevTime1: '7' });
+  assert.strictEqual((await dk.listHistory(store, GATE_A.phoneNumber)).length, historyBefore);
+  const off = await expect('PUT', `${G}/prefs`, { tracker: { enabled: false } }, 200);
+  assert.strictEqual(off.body.tracker.enabled, false);
+  const settings = (await call('GET', `${G}/settings`, { cookie })).body.fields;
+  assert.strictEqual(settings.find((field) => field.key === 'relay1Time').value, '7');
+
+  // None of the saved changes blocks a send: clears, values sent back, and the record bytes of new entries.
+  const preview = await expect('GET', `${G}/send`, undefined, 200);
+  assert.deepStrictEqual(preview.body.profileBlockers, []);
+  assert.ok(preview.body.changes.some((change) => change.key === '104' && change.change === 'added'));
+}));
+
+test('server: unsent changes that need what the board profile removes block every send until undone', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, email: 'alice@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const cookie = await signIn(call, 'alice', PW);
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  const profile = (boardModel) => dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel, boardRevision: null, memPlus: null });
+
+  // Data already on the board is no blocker: 101's card, level and floor are in the base.
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  await profile('1834');
+  const clean = await call('GET', `${G}/send`, { cookie });
+  assert.deepStrictEqual([clean.status, clean.body.profileBlockers], [200, []]);
+
+  // Changes made while the gate had no profile, then 210 new entries, more than the 200 rows the diff view lists.
+  await profile(null);
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } })).status, 200);
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { apbCounterReset: '5' } })).status, 200);
+  let bufs = await working(store);
+  for (let i = 0; i < 210; i++) bufs = dk.addEntry(bufs, { directoryCode: String(300 + i), name: `Many ${i}` });
+  await saveWorking(store, bufs);
+  await profile('1834');
+
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.strictEqual(preview.status, 200);
+  assert.strictEqual(preview.body.changes.length, 201, 'the diff view is cut');
+  assert.ok(!preview.body.changes.some((change) => change.key === 'apbCounterReset'), 'and its settings come last');
+  assert.deepStrictEqual(preview.body.profileBlockers.map((change) => [change.key, change.fields.map((field) => field.field)]),
+    [['101', ['Cards']], ['apbCounterReset', ['Reset Facility Counter to']]]);
+  assert.strictEqual(preview.body.profileBlockers[1].label, 'Gate setting: Anti-Pass Back');
+
+  const text = 'These unsent changes need what this gate\'s board does not have: Resident 101 (Smith, J); Gate setting: Anti-Pass Back. '
+    + 'The 1834 does not have cards. If the model is wrong, change it in Gate login. Undo them before sending.';
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, text]);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+
+  // A scheduled send is skipped with a note.
+  const sch = await dk.saveSchedule(store, GATE_A.phoneNumber, 'alice', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
+  assert.strictEqual((await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status, 202);
+  let finished = null;
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline && !finished;) {
+    const run = await dk.getSchedule(store, GATE_A.phoneNumber, sch.id);
+    if (run?.lastRun) finished = run;
+    else await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(finished, 'the scheduled run did not finish');
+  assert.deepStrictEqual([finished.lastResult, finished.lastError],
+    ['done', 'Send skipped: 2 unsent change(s) need what this gate\'s board does not have']);
+
+  // The resident portal's auto-send is skipped too.
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { residentPortal: { enabled: true, autoSendVisibility: true } } })).status, 200);
+  const bound = await call('PUT', `${G}/residents/101`, { cookie, body: { email: 'blocked@unit.test', portalEnabled: true } });
+  assert.strictEqual(bound.status, 200, JSON.stringify(bound.body));
+  await dk.acceptInvite(store, bound.body.portal.inviteUsername, PW);
+  const resCookie = await signIn(call, 'blocked@unit.test', PW);
+  const hidden = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, { cookie: resCookie, body: { hidden: true } });
+  assert.deepStrictEqual([hidden.status, hidden.body.syncedToGate], [200, false]);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+
+  // Correcting the profile clears the blockers, and the same portal change is auto-sent.
+  await profile(null);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+  const shown = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, { cookie: resCookie, body: { hidden: false } });
+  assert.deepStrictEqual([shown.status, shown.body.syncedToGate], [200, 'sending']);
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    if ((await call('GET', `${G}/job`, { cookie })).body.state !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+}));
+
+test('server: a scheduled send is skipped while a revert has brought back Anti-Pass Back on a board without it', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie, login } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' } });
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'N' } } })).status, 200);
+  assert.strictEqual((await login({ boardModel: '1834' })).status, 200);
+  const event = (await dk.listHistory(store, phone)).find((e) => e.summary === 'Changed Gate configuration');
+  assert.strictEqual((await call('POST', `${G}/history/${event.id}/revert`, { cookie, body: {} })).status, 200);
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  const pulled = syntheticGate();
+  const board = { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards };
+  dks.setResidentFiles(board);
+
+  const sch = await dk.saveSchedule(store, phone, 'alice', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
+  assert.strictEqual((await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status, 202);
+  let finished = null;
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline && !finished;) {
+    const run = await dk.getSchedule(store, phone, sch.id);
+    if (run?.lastRun) finished = run;
+    else await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(finished, 'the scheduled run did not finish');
+  assert.deepStrictEqual([finished.lastResult, finished.lastError],
+    ['done', 'Send skipped: 1 unsent change(s) need what this gate\'s board does not have']);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(board['names.bin'], pulled.names, 'nothing reached the board');
+}));
+
+test('server: a deletion saved with the older record byte is no send blocker on a board without security levels', withServer(async ({ store, call, dks }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, email: 'alice@example.com', createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  // A board without MemPLUS (names.bin 0xFB = 0x00), where a blank phone record's byte 8 is 0xFF; 101 is at level 0.
+  const files = syntheticGate();
+  files.names[0xfb] = 0x00;
+  files.phone[8] = 0xff;
+  await pullInto(store, files);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  const cookie = await signIn(call, 'alice', PW);
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  await dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel: '1834', boardRevision: null, memPlus: null });
+
+  // 101 deleted as older versions saved it: byte 8 = 0x01 on every image.
+  const deleted = dk.deleteResident(await working(store), '101');
+  deleted.phone[8] = 0x01;
+  await saveWorking(store, deleted);
+  dks.setResidentFiles({ 'names.bin': deleted.names, 'phone.bin': deleted.phone, 'cards.bin': deleted.cards });
+
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.strictEqual(preview.status, 200);
+  const change = preview.body.changes.find((listed) => listed.key === '101');
+  assert.deepStrictEqual(change.fields.find((field) => field.field === 'Security'), { field: 'Security', from: '0', to: '1' });
+  assert.deepStrictEqual(preview.body.profileBlockers, []);
+
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  let job = null;
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    job = (await call('GET', `${G}/job`, { cookie })).body;
+    if (job.state !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.deepStrictEqual([job.what, job.state], ['send', 'done'], JSON.stringify(job));
+}));
+
+// The gate's send job, once it has ended.
+async function endedJob(call, cookie, G) {
+  let job = null;
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    job = (await call('GET', `${G}/job`, { cookie })).body;
+    if (job.state !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return job;
+}
+
+test('server: Anti-Pass Back brought back by a History revert on a board without it blocks every send until turned off', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie, login } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  const prefs = (gateConfig) => call('PUT', `${G}/prefs`, { cookie, body: { gateConfig } });
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' } });
+  assert.strictEqual((await prefs({ areaCodes: '255 Area Codes', antiPassBack: 'N' })).status, 200);
+  assert.strictEqual((await login({ boardModel: '1834' })).status, 200);
+  const event = (await dk.listHistory(store, phone)).find((e) => e.summary === 'Changed Gate configuration');
+  const reverted = await call('POST', `${G}/history/${event.id}/revert`, { cookie, body: {} });
+  assert.strictEqual(reverted.status, 200, JSON.stringify(reverted.body));
+  assert.strictEqual((await dk.getPrefs(store, phone)).gateConfig.antiPassBack, 'Y');
+
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.strictEqual(preview.status, 200);
+  assert.deepStrictEqual(preview.body.profileBlockers, [{
+    key: 'antiPassBack', label: 'Gate configuration', change: 'changed', fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
+  }]);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, 'These unsent changes need what this gate\'s board does not have: '
+    + 'Gate configuration. The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login. Undo them before sending.']);
+  const forced = await call('POST', `${G}/send`, { cookie, body: { confirm: true, forceOverwrite: true } });
+  assert.strictEqual(forced.status, 409);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+
+  assert.strictEqual((await prefs({ areaCodes: '255 Area Codes', antiPassBack: 'N' })).status, 200);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+  const bufs = await working(store);
+  dks.setResidentFiles({ 'names.bin': bufs.names, 'phone.bin': bufs.phone, 'cards.bin': bufs.cards });
+  const accepted = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(accepted.status, 202, JSON.stringify(accepted.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state], ['send', 'done'], JSON.stringify(job));
+}));
+
+test('server: Tracker brought back by a History revert on a board without it blocks every send until turned off', withServer(async ({ store, call }) => {
+  const { cookie, G, put, events } = await trackerGate(store, call);
+  assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+  assert.strictEqual((await put({ enabled: false })).status, 200);
+  await dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const off = (await events()).find((e) => e.summary === 'Changed Tracker');
+  const reverted = await call('POST', `${G}/history/${off.id}/revert`, { cookie, body: {} });
+  assert.strictEqual(reverted.status, 200, JSON.stringify(reverted.body));
+
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.strictEqual(preview.status, 200);
+  assert.deepStrictEqual(preview.body.profileBlockers, [{
+    key: 'tracker', label: 'Tracker', change: 'changed', fields: [{ field: 'Tracker', from: '', to: 'On' }],
+  }]);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, 'These unsent changes need what this gate\'s board does not have: '
+    + 'Tracker. The 1834 does not have Tracker expansion. If the model is wrong, change it in Gate login. Undo them before sending.']);
+
+  assert.strictEqual((await put({ enabled: false })).status, 200);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+}));
+
+test('server: without a board profile, Anti-Pass Back, Tracker and a pending 10-to-255 conversion are no send blockers', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store, dk.convertAreaCodeMode(syntheticGate(), 10));
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '10 Area Codes', antiPassBack: 'Y' }, tracker: { enabled: true, tracker1: true, tracker2: false } });
+  const converted = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' } } });
+  assert.strictEqual(converted.status, 200, JSON.stringify(converted.body));
+  const bufs = await working(store);
+  assert.strictEqual(bufs.areaCodeMode, 255);
+
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.deepStrictEqual([preview.status, preview.body.profileBlockers], [200, []]);
+  dks.setResidentFiles({ 'names.bin': bufs.names, 'phone.bin': bufs.phone, 'cards.bin': bufs.cards });
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state], ['send', 'done'], JSON.stringify(job));
+}));
+
+test('server: on Series 4E a stored Anti-Pass Back Y is no send blocker, since the family never had it', withServer(async ({ store, call }) => {
+  await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, { ...GATE_A, systemFamily: 'series4e', connType: 'im_server_modem' }, 'alice');
+  await pullInto(store);
+  await dk.ensureCache(store, GATE_A.phoneNumber);
+  await dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel: null, boardRevision: null, memPlus: 'N' });
+  await dk.setPrefs(store, GATE_A.phoneNumber, { gateConfig: { antiPassBack: 'Y', areaCodes: '10 Area Codes' } });
+  const cookie = await signIn(call, 'alice', PW);
+  const G = `/api/gates/${GATE_A.phoneNumber}`;
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.deepStrictEqual([preview.status, preview.body.profileBlockers], [200, []]);
+  assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  // The fake DKS Cloud here has no Series 4E session, so the job itself fails; it is awaited so nothing runs on.
+  await endedJob(call, cookie, G);
+}));
+
+test('server: a send blocked by Anti-Pass Back and Tracker names both, and gives the reason of each', withServer(async ({ store, call }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' }, tracker: { enabled: true, tracker1: true, tracker2: false } });
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, 'These unsent changes need what this gate\'s board does not have: '
+    + 'Gate configuration; Tracker. The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login. '
+    + 'The 1834 does not have Tracker expansion. Undo them before sending.']);
+}));
+
+test('server: a send blocked by a resident change and by Anti-Pass Back lists the configuration first, and gives both reasons', withServer(async ({ store, call }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  await dk.setPrefs(store, phone, { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' } });
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } })).status, 200);
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, 'These unsent changes need what this gate\'s board does not have: '
+    + 'Gate configuration; Resident 101 (Smith, J). The 1834 does not have cards. If the model is wrong, change it in Gate login. '
+    + 'The 1834 does not have Anti-Pass Back. Undo them before sending.']);
+}));
+
+// Holds the first store query after the `loads`-th load of the gate's copies (a load ends by reading gate_settings)
+// until release() is called; atQuery resolves once that query is waiting.
+function holdAfterLoads(store, loads) {
+  const query = store.db.query;
+  let release;
+  let reached;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const atQuery = new Promise((resolve) => { reached = resolve; });
+  let seen = 0;
+  let held = false;
+  store.db.query = async (sql, params) => {
+    if (!held && seen === loads) {
+      held = true;
+      reached();
+      await gate;
+    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
+    return query.call(store.db, sql, params);
+  };
+  return { atQuery, release, restore: () => { store.db.query = query; } };
+}
+
+test('server: an undo saved while a blocked send is being prepared does not let the change it undid reach the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } })).status, 200);
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const pulled = syntheticGate();
+  const board = { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards };
+  dks.setResidentFiles(board);
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 409);
+
+  // The send waits at the first query after it loaded the files to send (its only load before the job).
+  const held = holdAfterLoads(store, 1);
+  let send;
+  try {
+    const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    await held.atQuery;
+    const undone = await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'], name: 'Smith, Jo' } });
+    assert.strictEqual(undone.status, 200, JSON.stringify(undone.body));
+    held.release();
+    send = await sending;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  if (send.status === 202) await endedJob(call, cookie, G);
+  const onBoard = dk.residentRows({ names: board['names.bin'], phone: board['phone.bin'], cards: board['cards.bin'], areaCodeMode: 255 });
+  assert.deepStrictEqual(onBoard.rows.find((row) => row.directoryCode === '101').cards, ['00504'], 'the card did not reach the board');
+  // The send refused the copy it had loaded, which held the card.
+  assert.strictEqual(send.status, 409, JSON.stringify(send.body));
+}));
+
+// A DKS Cloud send of card 00777 added to 101 (and of the given edits); during() runs once the board has taken the upload,
+// before it answers, so what it saves lands while the send runs.
+async function sendWhileUploading(store, call, dks, during, { sentEdits = [] } = {}) {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  for (const { code = '101', ...body } of [{ cards: ['00504', '00777'] }, ...sentEdits]) {
+    assert.strictEqual((await call('PUT', `${G}/residents/${code}`, { cookie, body })).status, 200);
+  }
+  const pulled = syntheticGate();
+  const board = { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards };
+  dks.setResidentFiles(board);
+  let ran = false;
+  dks.onUpload(async () => { if (!ran) { ran = true; await during({ cookie, G, phone, board }); } });
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    const job = await endedJob(call, cookie, G);
+    assert.ok(ran, 'the edit ran during the upload');
+    return { cookie, G, phone, board, job };
+  } finally { dks.onUpload(null); }
+}
+const boardBuffers = (board, areaCodeMode = 255) => ({ names: board['names.bin'], phone: board['phone.bin'], cards: board['cards.bin'], areaCodeMode });
+const residentOn = (bufs, code) => dk.residentRows(bufs).rows.find((r) => r.directoryCode === code);
+const pullLine = (job) => job.log.map((line) => line.replace(/^\S+ [AP]M {2}/, '')).find((line) => line.startsWith('Working copy updated from this pull'));
+
+// Asserts the state after a send of card 00777 whose removal was saved during the upload, then sends again.
+async function assertUndoKeptAndSent(store, call, { cookie, G, phone, board, job }) {
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777'], 'the board took the send');
+  assert.deepStrictEqual(residentOn(await working(store), '101').cards, ['00504']);
+  assert.deepStrictEqual(residentOn(await baseBoard(store), '101').cards, ['00504', '00777'], 'the base is what the board holds');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.changes.map((row) => row.label), ['Resident 101 (Smith, J)']);
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 1 unsent change kept on top', JSON.stringify(job.log));
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504'], 'the next send removed the card from the board');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+}
+
+test('server: a card removed again while its send uploads stays an unsent removal, and the next send removes it from the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const sent = await sendWhileUploading(store, call, dks, async ({ cookie, G }) =>
+    assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status, 200));
+  await assertUndoKeptAndSent(store, call, sent);
+}));
+
+test('server: a History revert of the sent edit while its send uploads stays an unsent change, and the next send removes the card', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const sent = await sendWhileUploading(store, call, dks, async ({ cookie, G, phone }) => {
+    const event = (await dk.listHistory(store, phone)).find((e) => e.action === 'change' && /101/.test(e.summary));
+    assert.strictEqual((await call('POST', `${G}/history/${event.id}/revert`, { cookie, body: {} })).status, 200);
+  });
+  await assertUndoKeptAndSent(store, call, sent);
+}));
+
+test('server: Area codes saved while a send uploads stay a pending conversion with the other edits, and the next send converts the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, board, job } = await sendWhileUploading(store, call, dks, async ({ cookie, G }) => {
+    const saved = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } });
+    assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
+    assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '4321' } })).status, 200);
+  });
+  assert.deepStrictEqual([job.state, job.log.filter((line) => /dropped/.test(line))], ['done', []], JSON.stringify(job.log));
+  assert.strictEqual((await dk.getPrefs(store, phone)).gateConfig.areaCodes, '10 Area Codes');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 10]);
+  const w = await working(store);
+  assert.deepStrictEqual([residentOn(w, '101').cards, residentOn(w, '102').entryCode], [['00504', '00777'], '4321']);
+  assert.deepStrictEqual(residentOn(await baseBoard(store), '101').cards, ['00504', '00777']);
+  // The conversion itself is no row of the list (as for any pending conversion), so only 102 is listed.
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.changes.map((row) => row.label), ['Vendor 102 (ACME Deliveries)']);
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 2 unsent changes kept on top');
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[10], 10, false]);
+  assert.strictEqual(residentOn(boardBuffers(board, 10), '102').entryCode, '4321');
+}));
+
+test('server: directory code digits changed while a send uploads stay a pending conversion, and the next send converts the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, board, job } = await sendWhileUploading(store, call, dks, async ({ cookie, G }) =>
+    assert.strictEqual((await call('PUT', `${G}/dir-digits`, { cookie, body: { digits: 4 } })).status, 200));
+  assert.deepStrictEqual([job.state, job.log.filter((line) => /dropped/.test(line))], ['done', []], JSON.stringify(job.log));
+  // Every resident and card under a new directory code counts as a change, besides the conversion.
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 9 unsent changes kept on top');
+  const w = await working(store);
+  assert.deepStrictEqual([dk.namesDirDigits(w.names), residentOn(w, '0101')?.cards], [4, ['00504', '00777']]);
+  assert.strictEqual(dk.namesDirDigits((await baseBoard(store)).names), 3);
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.deepStrictEqual([dk.namesDirDigits(board['names.bin']), residentOn(boardBuffers(board), '0101')?.cards], [4, ['00504', '00777']]);
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+}));
+
+const DROP_REASON = 'the directory code digits or the area-code mode changed, at the gate or in the working copy';
+const jobLines = (job) => job.log.map((line) => line.replace(/^\S+ [AP]M {2}/, ''));
+const dropEvents = async (store, phone) => (await dk.listHistory(store, phone)).filter((e) => e.summary.startsWith('Check after the send failed.'));
+
+test('server: when the board took only part of a send, a sent item put back meanwhile stays unsent with what the board did not take', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, board, job } = await sendWhileUploading(store, call, dks, async ({ cookie, G, board: onBoard }) => {
+    // The board does not take 102's new entry code.
+    const kept = dk.applyResidentEdit(boardBuffers(onBoard), { directoryCode: '102', entryCode: '5678' });
+    Object.assign(onBoard, { 'names.bin': kept.names, 'phone.bin': kept.phone });
+    assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status, 200);
+  }, { sentEdits: [{ code: '102', entryCode: '4321' }] });
+  assert.strictEqual(job.state, 'failed');
+  assert.strictEqual(job.error, 'Check pull differs from what was sent: {"phone.bin":[0]}. What the gate doesn\'t hold is still unsent.');
+  assert.deepStrictEqual(await dropEvents(store, phone), []);
+  assert.deepStrictEqual([residentOn(boardBuffers(board), '101').cards, residentOn(boardBuffers(board), '102').entryCode], [['00504', '00777'], '5678']);
+  const w = await working(store);
+  assert.deepStrictEqual([residentOn(w, '101').cards, residentOn(w, '102').entryCode], [['00504'], '4321']);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.changes.map((row) => row.label),
+    ['Resident 101 (Smith, J)', 'Vendor 102 (ACME Deliveries)']);
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 2 unsent changes kept on top');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
+}));
+
+test('server: a change saved during a send that puts an item back to what the board took instead is no unsent change', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, job } = await sendWhileUploading(store, call, dks, async ({ cookie, G, board: onBoard }) => {
+    // The board does not take 102's new entry code, and 102 is put back to the code it keeps meanwhile.
+    const kept = dk.applyResidentEdit(boardBuffers(onBoard), { directoryCode: '102', entryCode: '5678' });
+    Object.assign(onBoard, { 'names.bin': kept.names, 'phone.bin': kept.phone });
+    assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '5678' } })).status, 200);
+  }, { sentEdits: [{ code: '102', entryCode: '4321' }] });
+  assert.strictEqual(job.state, 'failed');
+  assert.strictEqual(residentOn(await working(store), '102').entryCode, '5678');
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 0 unsent changes kept on top', JSON.stringify(job.log));
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+  assert.strictEqual((await call('GET', `${G}/send`, { cookie })).body.error, 'The working copy has no changes to send.');
+}));
+
+// A DKS Cloud send of card 00777 added to 101 with Area codes 10 saved after it (a pending conversion, from 255). Once the
+// board has taken the upload it puts back its old copy of each file in keep, and during() runs (given the board's files).
+async function sendConversionPartly(store, call, dks, { keep, during = async () => {}, files = syntheticGate(), edits = [] }) {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  Buffer.from([1, 2, 3, 4]).copy(files.names, 0); // the master code saved with the login
+  await pullInto(store, files);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  for (const { code = '101', ...body } of [{ cards: ['00504', '00777'] }, ...edits]) {
+    assert.strictEqual((await call('PUT', `${G}/residents/${code}`, { cookie, body })).status, 200);
+  }
+  const saved = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } });
+  assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 10]);
+  const board = { 'names.bin': Buffer.from(files.names), 'phone.bin': Buffer.from(files.phone), 'cards.bin': Buffer.from(files.cards) };
+  const old = Object.fromEntries(keep.map((name) => [name, Buffer.from(board[name])]));
+  dks.setResidentFiles(board);
+  let ran = false;
+  dks.onUpload(async () => { if (!ran) { ran = true; Object.assign(board, old); await during({ cookie, G, board }); } });
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    const job = await endedJob(call, cookie, G);
+    assert.ok(ran, 'the board took the upload');
+    return { cookie, G, phone, board, job };
+  } finally { dks.onUpload(null); }
+}
+
+test('server: a send carrying an Area codes conversion whose check finds the board kept its old layout says the unsent changes were dropped, records it in History, and makes the conversion pending again', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, board, job } = await sendConversionPartly(store, call, dks, {
+    keep: ['names.bin', 'phone.bin'],
+    during: async ({ cookie, G }) => assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '4321' } })).status, 200),
+  });
+  assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
+  // Only 102's entry code saved during the send is lost: the board holds card 00777, and 103 only moved in the directory.
+  assert.ok(jobLines(job).includes(`Your 1 unsent change was dropped and the working copy now matches the gate: ${DROP_REASON}`), JSON.stringify(job.log));
+  const outcome = `Your 1 unsent change was dropped: ${DROP_REASON}. The working copy now matches the gate except for the Area codes setting (10 Area Codes), which was converted again and is unsent.`;
+  assert.strictEqual(job.error, `Check pull differs from what was sent: {"names.bin":[1,31],"phone.bin":[0]}. ${outcome}`);
+  assert.doesNotMatch(job.error, /still unsent/);
+  assert.ok(jobLines(job).includes('Working copy converted to the Area codes setting (10 Area Codes) again; the conversion is unsent'), JSON.stringify(job.log));
+  const drops = await dropEvents(store, phone);
+  assert.deepStrictEqual(drops.map((e) => [e.user, e.action, e.summary, e.revertible]), [['alice', 'send', `Check after the send failed. ${outcome}`, false]]);
+  const sendEvent = (await dk.listHistory(store, phone)).find((e) => e.summary === 'Sent working copy to gate');
+  assert.deepStrictEqual([sendEvent.result, sendEvent.error], ['failed', job.error]);
+  // The working copy is the board's, in 10 mode again: what the board did not take and the edit saved meanwhile are gone.
+  assert.strictEqual((await dk.getPrefs(store, phone)).gateConfig.areaCodes, '10 Area Codes');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[255], 10, true]);
+  const w = await working(store);
+  assert.deepStrictEqual([residentOn(w, '101').cards, residentOn(w, '102').entryCode], [['00504', '00777'], '5678']);
+  assert.ok(dk.convertAreaCodeMode(await baseBoard(store), 10).phone.equals(w.phone), 'the working copy is the base converted');
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777'], 'the board took the card');
+  const preview = await call('GET', `${G}/send`, { cookie });
+  // The conversion is what a send would carry: no resident or card, only the area-code layout of names.bin and phone.bin.
+  assert.deepStrictEqual([preview.status, preview.body.changes.map((row) => row.label)], [200, ['phone.bin']], JSON.stringify(preview.body));
+  assert.ok(preview.body.changedBlocks['names.bin'].length > 0, JSON.stringify(preview.body));
+}));
+
+test('server: when the board took only cards.bin of a send carrying an Area codes conversion, the setting and the working copy agree again, and the next send converts the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { cookie, G, phone, board, job } = await sendConversionPartly(store, call, dks, { keep: ['names.bin', 'phone.bin'] });
+  assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
+  // The board holds the one card sent, so the send lost nothing but the conversion, which is pending again.
+  const outcome = `None of your unsent changes to residents, cards or settings were lost: ${DROP_REASON}. The working copy now matches the gate except for the Area codes setting (10 Area Codes), which was converted again and is unsent.`;
+  assert.strictEqual(job.error, `Check pull differs from what was sent: {"names.bin":[1,31],"phone.bin":[0]}. ${outcome}`);
+  assert.ok(jobLines(job).includes(`None of your unsent changes to residents, cards or settings were lost and the working copy now matches the gate: ${DROP_REASON}`), JSON.stringify(job.log));
+  assert.deepStrictEqual((await dropEvents(store, phone)).map((e) => e.summary), [`Check after the send failed. ${outcome}`]);
+  const setting = (await dk.getPrefs(store, phone)).gateConfig.areaCodes;
+  assert.deepStrictEqual([setting, await baseModes(store), await workingMode(store)], ['10 Area Codes', [255], dk.areaCodeLimit(setting)]);
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  const next = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([next.state, next.error ?? null], ['done', null], JSON.stringify(next.log));
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[10], 10, false]);
+  assert.deepStrictEqual(residentOn(boardBuffers(board, 10), '101').cards, ['00504', '00777']);
+}));
+
+test('server: when the board\'s files after a failed check cannot take the Area codes setting, the send stays failed, the working copy is the board\'s, and the error says to save the setting again', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  // Eleven area codes in use at the gate; the working copy clears one before Area codes 10 is saved.
+  let files = syntheticGate();
+  for (let i = 0; i < 11; i++) files = dk.addEntry(files, { directoryCode: String(110 + i), name: `Area, R${i}`, areaCode: String(300 + i), phone: '5550100' });
+  const { cookie, G, phone, board, job } = await sendConversionPartly(store, call, dks, {
+    keep: ['names.bin', 'phone.bin'], files, edits: [{ code: '110', phone: '', areaCode: '' }],
+  });
+  assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
+  // Only 110's cleared phone number is lost: the board holds card 00777, and the entries the edits re-sorted only moved.
+  assert.ok(jobLines(job).includes(`Your 1 unsent change was dropped and the working copy now matches the gate: ${DROP_REASON}`), JSON.stringify(job.log));
+  const codes = Array.from({ length: 11 }, (_, i) => 300 + i).join(', ');
+  const outcome = `Your 1 unsent change was dropped and the working copy now matches the gate: ${DROP_REASON}. The Area codes setting (10 Area Codes) no longer matches the gate's files and must be saved again. The working copy uses 11 area codes (${codes}). Reduce them to 10 or fewer first.`;
+  assert.strictEqual(job.error, `Check pull differs from what was sent: {"names.bin":[0,1,20,31,32,33],"phone.bin":[0,1]}. ${outcome}`);
+  assert.ok(jobLines(job).includes(`Couldn't convert the working copy to the Area codes setting (10 Area Codes) again: The working copy uses 11 area codes (${codes}). Reduce them to 10 or fewer first.`), JSON.stringify(job.log));
+  assert.deepStrictEqual((await dropEvents(store, phone)).map((e) => e.summary), [`Check after the send failed. ${outcome}`]);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[255], 255, false]);
+  const w = await working(store);
+  for (const name of ['names', 'phone', 'cards']) assert.ok(w[name].equals(board[`${name}.bin`]), `the working copy's ${name}.bin is the board's`);
+  assert.strictEqual((await dk.getPrefs(store, phone)).gateConfig.areaCodes, '10 Area Codes');
+  assert.strictEqual((await call('GET', `${G}/job`, { cookie })).body.state, 'failed');
+}));
+
+test('server: when the board\'s files after a failed check fail their round-trip check, the error says editing is locked and does not ask to save the Area codes setting again', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  // Area codes in use; the board takes the 10-mode phone.bin and cards.bin and keeps its 255-mode names.bin. 102's
+  // entry code is saved during the send.
+  let files = syntheticGate();
+  files = dk.addEntry(files, { directoryCode: '110', name: 'Area, A', areaCode: '312', phone: '5550142' });
+  files = dk.addEntry(files, { directoryCode: '111', name: 'Area, B', areaCode: '773', phone: '8670177' });
+  const { phone, job } = await sendConversionPartly(store, call, dks, {
+    keep: ['names.bin'], files,
+    during: async ({ cookie, G }) => assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '4321' } })).status, 200),
+  });
+  assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
+  const outcome = 'Your 1 unsent change was dropped and the working copy now matches the gate: the new pull can\'t be edited (its round-trip check failed).';
+  assert.strictEqual(job.error, `Check pull differs from what was sent: {"names.bin":[0,1,20,31]}. ${outcome}`);
+  assert.ok(!jobLines(job).some((line) => line.startsWith('Couldn\'t convert') || line.startsWith('Working copy converted')), JSON.stringify(job.log));
+  assert.deepStrictEqual((await dropEvents(store, phone)).map((e) => e.summary), [`Check after the send failed. ${outcome}`]);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[255], 255, false]);
+}));
+
+test('server: when a failed check drops a working copy whose changes the board all holds, the error says none was lost and no History entry is written', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  // The board takes the whole send (card 00777 and the Area codes conversion), and its talk time is changed at the keypad.
+  const { phone, job } = await sendConversionPartly(store, call, dks, {
+    keep: [], during: async ({ board }) => { board['names.bin'] = dk.applyGateSettings(board['names.bin'], { talkTime: '2:30' }).buffer; },
+  });
+  assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
+  const line = `None of your unsent changes to residents, cards or settings were lost and the working copy now matches the gate: ${DROP_REASON}`;
+  assert.ok(jobLines(job).includes(line), JSON.stringify(job.log));
+  assert.strictEqual(job.error, `Check pull differs from what was sent: {"names.bin":[0]}. ${line}.`);
+  assert.deepStrictEqual(await dropEvents(store, phone), []);
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[10], 10, false]);
+}));
+
+test('server: on a board without security levels, a level set on a cleared entry is saved, and blocks the send once the entry is filled in', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  // A board without MemPLUS (names.bin 0xFB = 0x00), where a blank phone record's byte 8 is 0xFF; 101 is at level 0
+  // with no floor.
+  const files = syntheticGate();
+  files.names[0xfb] = 0x00;
+  files.phone[8] = 0xff;
+  files.phone[9] = 0xff;
+  await pullInto(store, files);
+  await dk.ensureCache(store, phone);
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  const G = `/api/gates/${phone}`;
+  const edit = (body) => call('PUT', `${G}/residents/101`, { cookie, body });
+  const board = { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards };
+  dks.setResidentFiles(board);
+
+  // An entry left with nothing but a level is blank, so its level is not refused; nor is filling it in again.
+  const cleared = await edit({ name: '', phone: '', entryCode: '', cards: [], securityLevel: 1 });
+  assert.strictEqual(cleared.status, 200, JSON.stringify(cleared.body));
+  const filled = await edit({ name: 'Back, Again', phone: '5550199' });
+  assert.strictEqual(filled.status, 200, JSON.stringify(filled.body));
+
+  // The send sees a named entry at level 1.
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.strictEqual(preview.status, 200);
+  assert.deepStrictEqual(preview.body.profileBlockers.map((change) => [change.key, change.fields]),
+    [['101', [{ field: 'Security', from: '0', to: '1' }]]]);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(send.status, 409, JSON.stringify(send.body));
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(board['names.bin'], files.names, 'nothing reached the board');
+
+  // Level 0 again clears the blocker.
+  assert.strictEqual((await edit({ securityLevel: 0 })).status, 200);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+  const accepted = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(accepted.status, 202, JSON.stringify(accepted.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state], ['send', 'done'], JSON.stringify(job));
+}));
+
+test('server: a send of a working copy with a card assigned twice is refused with the duplicates, by the preview and by POST /send', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  // Another program wrote the board with card 00504 assigned to 101 and to 102 (slot 3); the pull keeps both.
+  const files = syntheticGate();
+  Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(files.cards, 12);
+  await pullInto(store, files);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  const board = { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards };
+  dks.setResidentFiles(board);
+  const text = 'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.deepStrictEqual([preview.status, preview.body.error], [409, text]);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, text]);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(board['names.bin'], files.names, 'nothing reached the board');
+}));
+
+test('server: a card assigned twice only in the working copy, by a restore from the pull archive, is refused by the preview and by POST /send', withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  const G = `/api/gates/${phone}`;
+  const pullResidents = async () => {
+    assert.strictEqual((await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } })).status, 202);
+    const job = await endedJob(call, cookie, G);
+    assert.deepStrictEqual([job.what, job.state], ['residents', 'done'], JSON.stringify(job));
+  };
+  // Another program wrote card 00504 to 101 and to 102 (slot 3), and the board was pulled; it was then corrected to
+  // 101 only and pulled again. Restoring the first pull brings the duplicate back into the working copy alone.
+  const doubled = syntheticGate();
+  Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(doubled.cards, 12);
+  dks.setResidentFiles({ 'names.bin': doubled.names, 'phone.bin': doubled.phone, 'cards.bin': doubled.cards });
+  await pullResidents();
+  const files = syntheticGate();
+  const board = { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards };
+  dks.setResidentFiles(board);
+  await pullResidents();
+  const pulls = (await call('GET', `${G}/pull-archive`, { cookie })).body.pulls;
+  assert.strictEqual(pulls.length, 2);
+  const restored = await call('POST', `${G}/pull-archive/${Math.min(...pulls.map((pull) => pull.id))}/restore`, { cookie, body: {} });
+  assert.strictEqual(restored.status, 200, JSON.stringify(restored.body));
+  const cardOwners = (bufs) => dk.residentRows(bufs).rows.filter((row) => row.cards.includes('00504')).map((row) => row.directoryCode);
+  const base = await dk.readBaseFiles(store, phone);
+  assert.deepStrictEqual(cardOwners(dk.toBoardBuffers(base.files, base.mode)), ['101'], 'the base holds the card once');
+  assert.deepStrictEqual(cardOwners(await working(store)), ['101', '102'], 'the working copy holds it twice');
+
+  const text = 'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
+  const preview = await call('GET', `${G}/send`, { cookie });
+  assert.deepStrictEqual([preview.status, preview.body.error], [409, text]);
+  const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.deepStrictEqual([send.status, send.body.error], [409, text]);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(board['names.bin'], files.names, 'nothing reached the board');
+}));
+
+const SEND_STARTING_TEXT = 'A send to this gate is starting. Try again in a moment.';
+const STALE_SEND_TEXT = 'This gate\'s connection or board profile was changed while the send was being prepared. Reload the gate and try again.';
+// A DKS Cloud gate of alice's with the synthetic board pulled and card 00777 added to 101 as an unsent change; the fake
+// DKS Cloud holds the board.
+async function gateWithUnsentCard(store, call, dks) {
+  const phone = GATE_A.phoneNumber;
+  const { cookie, login, profile } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } })).status, 200);
+  const pulled = syntheticGate();
+  const board = { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards };
+  dks.setResidentFiles(board);
+  return { phone, G, cookie, login, profile, board };
+}
+
+test('server: while a send is being prepared the gate is busy: a second send, a Gate login save and a relay call are refused, the preview answers, and the send then ends done', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { G, cookie, login, profile, board } = await gateWithUnsentCard(store, call, dks);
+  const relayCalls = dks.relayCalls();
+  // The send waits at the first query after it loaded the files to send.
+  const held = holdAfterLoads(store, 1);
+  let send;
+  try {
+    const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    await held.atQuery;
+    const second = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    assert.deepStrictEqual([second.status, second.body.error], [409, SEND_STARTING_TEXT]);
+    const saved = await login({ boardModel: '1838' });
+    assert.deepStrictEqual([saved.status, saved.body.error], [409, SEND_STARTING_TEXT]);
+    assert.deepStrictEqual(await profile(), [null, null, null], 'the profile was not saved');
+    const relay = await call('PUT', `${G}/relays`, { cookie, body: { '1': true } });
+    assert.deepStrictEqual([relay.status, relay.body.error], [409, SEND_STARTING_TEXT]);
+    assert.strictEqual(dks.relayCalls(), relayCalls, 'no relay call reached DKS Cloud');
+    const preview = await call('GET', `${G}/send`, { cookie });
+    assert.strictEqual(preview.status, 200, JSON.stringify(preview.body));
+    assert.ok(preview.body.changes.some((row) => row.label === 'Resident 101 (Smith, J)'), JSON.stringify(preview.body.changes));
+    held.release();
+    send = await sending;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state, job.error ?? null], ['send', 'done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777'], 'the board holds the send');
+}));
+
+test('server: a second send requested while the first one runs is refused as busy', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  let during;
+  dks.onUpload(async () => { if (!during) during = await call('POST', `${G}/send`, { cookie, body: { confirm: true } }); });
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    const job = await endedJob(call, cookie, G);
+    assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  } finally { dks.onUpload(null); }
+  assert.deepStrictEqual([during?.status, during?.body.error], [409, 'A gate connection is already running']);
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+}));
+
+test('server: a send refused after the gate was claimed (no changes, a profile blocker, duplicates, undecided conflicts) leaves the gate free for a pull', { timeout: 120000 }, withServer(async ({ store, call, dks }) => {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  const G = `/api/gates/${phone}`;
+  // Each pull reads the files the base holds, so it changes nothing.
+  const pullAccepted = async () => {
+    const base = await dk.readBaseFiles(store, phone);
+    dks.setResidentFiles({ ...base.files });
+    const pull = await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } });
+    assert.strictEqual(pull.status, 202, JSON.stringify(pull.body));
+    const job = await endedJob(call, cookie, G);
+    assert.deepStrictEqual([job.what, job.state], ['residents', 'done'], JSON.stringify(job));
+  };
+  const refusedThenFree = async (text) => {
+    const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    assert.deepStrictEqual([send.status, send.body.error], [409, text]);
+    await pullAccepted();
+  };
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  // The gate's own changes (its master code) are sent first, so nothing is left to send.
+  const pulled = syntheticGate();
+  dks.setResidentFiles({ 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards });
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  await refusedThenFree('The working copy has no changes to send.');
+
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } })).status, 200);
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1834', boardRevision: null, memPlus: null });
+  await refusedThenFree('These unsent changes need what this gate\'s board does not have: Resident 101 (Smith, J). '
+    + 'The 1834 does not have cards. If the model is wrong, change it in Gate login. Undo them before sending.');
+  await dk.setGateBoardProfile(store, phone, { boardModel: null, boardRevision: null, memPlus: null });
+
+  const doubled = syntheticGate();
+  Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(doubled.cards, 12);
+  await pullInto(store, doubled);
+  await dk.resetCache(store, phone);
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
+  await refusedThenFree('Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)');
+
+  await pullInto(store);
+  await dk.resetCache(store, phone);
+  assert.strictEqual((await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:30' } })).status, 200);
+  const newer = syntheticGate();
+  newer.names[0x10] = 90;
+  await pullInto(store, newer);
+  await refusedThenFree('Decide the 1 conflict(s) with the gate first (Keep mine or Take the gate\'s).');
+}));
+
+test('server: a send given the gate record before a Gate login save changed its connection or board profile is refused, and nothing is prepared or sent', { timeout: 60000 }, withServer(async ({ app, store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  const sent = board['names.bin'];
+  const gateRead = /^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/;
+  const loads = /^SELECT key, value FROM gate_settings WHERE phone = \$1$/;
+  // POST /send given the gate before the change (the change is saved right after the route has read the gate).
+  const query = store.db.query;
+  const raceSend = async (change) => {
+    let armed = true;
+    let loaded = 0;
+    store.db.query = async (sql, params) => {
+      if (loads.test(sql)) loaded += 1;
+      if (armed && gateRead.test(sql)) {
+        armed = false;
+        const result = await query.call(store.db, sql, params);
+        await change();
+        return result;
+      }
+      return query.call(store.db, sql, params);
+    };
+    try {
+      const reply = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+      return { reply, loaded };
+    } finally { store.db.query = query; }
+  };
+  const stale = await raceSend(() => dk.updateGateLogin(store, phone, { masterCode: '9999' }));
+  assert.deepStrictEqual([stale.reply.status, stale.reply.body.error], [409, STALE_SEND_TEXT]);
+  assert.strictEqual(stale.loaded, 0, 'the working copy was not loaded');
+  const profiled = await raceSend(() => dk.setGateBoardProfile(store, phone, { boardModel: '1838', boardRevision: null, memPlus: null }));
+  assert.deepStrictEqual([profiled.reply.status, profiled.reply.body.error], [409, STALE_SEND_TEXT]);
+  assert.strictEqual(profiled.loaded, 0, 'the working copy was not loaded');
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(board['names.bin'], sent, 'nothing reached the board');
+
+  // A Web Serial send lease given a stale record is refused the same way and leaves no lease or claim behind.
+  const record = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  await dk.setGateBoardProfile(store, phone, { boardModel: '1835', boardRevision: null, memPlus: null });
+  await assert.rejects(app.modules.jobs.beginLocalSync(record, { user: 'alice', tokenHash: 'test-token' }, 'send'),
+    (err) => err.status === 409 && err.message === STALE_SEND_TEXT);
+  assert.notStrictEqual(app.modules.jobs.currentJob(phone).state, 'running', 'no lease is left behind');
+  assert.strictEqual(app.modules.jobs.accountBusy(record), false);
+
+  // With the stored record the send goes out.
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+}));
+
+test('server: while another request prepares a send, the portal auto-send starts nothing and a scheduled send waits and runs afterwards', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { residentPortal: { enabled: true, autoSendVisibility: true } } })).status, 200);
+  const bound = await call('PUT', `${G}/residents/101`, { cookie, body: { email: 'unit101@unit.test', portalEnabled: true } });
+  assert.strictEqual(bound.status, 200, JSON.stringify(bound.body));
+  await dk.acceptInvite(store, bound.body.portal.inviteUsername, PW);
+  const resCookie = await signIn(call, 'unit101@unit.test', PW);
+  const sch = await dk.saveSchedule(store, phone, 'alice', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
+  // An edit saved during the first send's upload is what the scheduled send has left to send.
+  let edited = false;
+  dks.onUpload(async () => {
+    if (edited) return;
+    edited = true;
+    assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { name: 'ACME Parcels' } })).status, 200);
+  });
+
+  const held = holdAfterLoads(store, 1);
+  let send;
+  try {
+    const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    await held.atQuery;
+    const hidden = await call('POST', `/api/portal/gates/${phone}/visibility`, { cookie: resCookie, body: { hidden: true } });
+    assert.deepStrictEqual([hidden.status, hidden.body.syncedToGate], [200, false]);
+    // The scheduled run reads the working copy's status (its last query before it waits for the gate) and then waits.
+    const query = store.db.query;
+    const waiting = new Promise((resolve) => {
+      store.db.query = async (sql, params) => {
+        const result = await query.call(store.db, sql, params);
+        if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) setImmediate(resolve);
+        return result;
+      };
+    });
+    try {
+      assert.strictEqual((await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status, 202);
+      await waiting;
+    } finally { store.db.query = query; }
+    held.release();
+    send = await sending;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  let finished = null;
+  try {
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !finished;) {
+      const run = await dk.getSchedule(store, phone, sch.id);
+      if (run?.lastRun) finished = run;
+      else await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  } finally { dks.onUpload(null); }
+  assert.ok(finished, 'the scheduled run did not finish');
+  assert.deepStrictEqual([finished.lastResult, finished.lastError], ['done', null]);
+  const sends = (await dk.listHistory(store, phone)).filter((e) => e.action === 'send');
+  assert.strictEqual(sends.length, 2, JSON.stringify(sends));
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+  assert.strictEqual(residentOn(boardBuffers(board), '102').name, 'ACME Parcels', 'the scheduled send sent the later edit');
+  assert.strictEqual(residentOn(boardBuffers(board), '101').hidden, true, 'and the resident\'s change');
+}));
+
+test('server: forceOverwrite on POST /send is refused to an API key and to an AI client, and accepted from a gate admin\'s session', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie } = await gateWithUnsentCard(store, call, dks);
+  const text = 'An overwrite must be confirmed by a signed-in gate admin in the app. API keys and AI clients can send without forceOverwrite.';
+  const { key } = await dk.createApiKey(store, phone, { name: 'script', role: 'admin' }, 'alice');
+  const minted = await call('POST', '/api/session/mint-bearer', {
+    cookie, body: { clientName: 'OpsBot', scopes: ['doorking:read', 'doorking:stage', 'doorking:physical'], relays: { [phone]: [0] } },
+  });
+  assert.strictEqual(minted.status, 200, JSON.stringify(minted.body));
+  const sendEvents = async () => (await dk.listHistory(store, phone)).filter((e) => e.action === 'send').length;
+  const edit = async (name) => assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { name } })).status, 200);
+  for (const [who, token] of [['API key', key], ['AI client', minted.body.token]]) {
+    const sendsBefore = await sendEvents();
+    const refused = await call('POST', `${G}/send`, { key: token, body: { confirm: true, forceOverwrite: true } });
+    assert.deepStrictEqual([refused.status, refused.body.error], [403, text], who);
+    assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.state, 'running', who);
+    assert.strictEqual(await sendEvents(), sendsBefore, `${who}: nothing was sent`);
+    for (const body of [{ confirm: true, forceOverwrite: false }, { confirm: true }]) {
+      assert.strictEqual((await call('POST', `${G}/send`, { key: token, body })).status, 202, `${who} ${JSON.stringify(body)}`);
+      assert.strictEqual((await endedJob(call, cookie, G)).state, 'done', who);
+      await edit(`ACME ${sendsBefore + (body.forceOverwrite === false ? 1 : 2)}`);
+    }
+  }
+  const admin = await call('POST', `${G}/send`, { cookie, body: { confirm: true, forceOverwrite: true } });
+  assert.strictEqual(admin.status, 202, JSON.stringify(admin.body));
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.ok((await dk.listHistory(store, phone)).some((e) => e.action === 'send' && /^Overwrite chosen/.test(e.summary)));
+}));
+
+const SEND_RUNNING_TEXT = 'A send to this gate is running. Reset the working copy or restore a pull after it has finished.';
+// A digest of the gate's working copy and the ids of its History events, to compare before and after a refused change.
+async function copyAndHistory(store, phone) {
+  const files = await dk.readCacheFiles(store, phone);
+  const digest = crypto.createHash('sha256');
+  for (const name of Object.keys(files).sort()) digest.update(name).update(files[name].data).update(String(files[name].mode));
+  return { working: digest.digest('hex'), history: (await dk.listHistory(store, phone)).map((e) => e.id) };
+}
+const boardHolds = async (store, phone, board) => {
+  const { files } = await dk.readBaseFiles(store, phone);
+  return ['names.bin', 'phone.bin', 'cards.bin'].every((name) => files[name].equals(board[name]));
+};
+
+test('server: Reset to gate and a pull-archive restore are refused while a send uploads, and work again once it has ended', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  const pulled = syntheticGate();
+  const archived = await dk.archivePull(store, phone, { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards }, { actor: 'alice', mode: 255 });
+  await dk.createUser(store, { username: 'viewer', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.grantAccess(store, phone, 'viewer', 'readonly', 'alice');
+  const viewer = await signIn(call, 'viewer', PW);
+  let during = null;
+  dks.onUpload(async () => {
+    if (during) return;
+    const before = await copyAndHistory(store, phone);
+    const reset = await call('DELETE', `${G}/working-copy`, { cookie });
+    const restore = await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} });
+    const readOnly = await call('DELETE', `${G}/working-copy`, { cookie: viewer });
+    during = { before, reset, restore, readOnly, after: await copyAndHistory(store, phone) };
+  });
+  let job;
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    job = await endedJob(call, cookie, G);
+  } finally { dks.onUpload(null); }
+  assert.ok(during, 'the requests ran during the upload');
+  assert.deepStrictEqual([during.reset.status, during.reset.body.error], [409, SEND_RUNNING_TEXT]);
+  assert.deepStrictEqual([during.restore.status, during.restore.body.error], [409, SEND_RUNNING_TEXT]);
+  assert.strictEqual(during.readOnly.status, 403, 'a read-only user is refused by role first');
+  assert.deepStrictEqual(during.after, during.before, 'no working-copy write and no History event');
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+  assert.ok(await boardHolds(store, phone, board), 'the base is what the board holds');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false, 'the working copy is the board, nothing is unsent');
+  assert.strictEqual((await call('DELETE', `${G}/working-copy`, { cookie })).status, 200);
+  assert.strictEqual((await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} })).status, 200);
+}));
+
+test('server: a reset requested while a send is being prepared is refused, and the send goes out with nothing left unsent', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  // The send waits at the first query after it loaded the files to send: it has taken its snapshot and has no job yet.
+  const held = holdAfterLoads(store, 1);
+  let send;
+  let reset;
+  let before;
+  let after;
+  try {
+    const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    await held.atQuery;
+    before = await copyAndHistory(store, phone);
+    reset = await call('DELETE', `${G}/working-copy`, { cookie });
+    after = await copyAndHistory(store, phone);
+    held.release();
+    send = await sending;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
+  assert.deepStrictEqual(after, before, 'no working-copy write and no History event');
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state, job.error ?? null], ['send', 'done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false, 'nothing is left unsent');
+}));
+
+// Holds the first query matching re that runs in a transaction (on a client taken from the pool) until release() is
+// called; atQuery resolves once that query is waiting.
+function holdTxQuery(store, re) {
+  const connect = store.pool.connect;
+  let release;
+  let reached;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const atQuery = new Promise((resolve) => { reached = resolve; });
+  let held = false;
+  store.pool.connect = async function (...args) {
+    if (args.length) return connect.apply(this, args);
+    const client = await connect.call(this);
+    const { query, release: done } = client;
+    client.query = async (sql, params) => {
+      if (!held && typeof sql === 'string' && re.test(sql)) {
+        held = true;
+        reached();
+        await gate;
+      }
+      return query.call(client, sql, params);
+    };
+    client.release = (...rest) => {
+      client.query = query;
+      client.release = done;
+      return done.apply(client, rest);
+    };
+    return client;
+  };
+  return { atQuery, release, restore: () => { store.pool.connect = connect; } };
+}
+
+test('server: a send requested while a reset is being written is refused, and the send after it does not carry what the reset dropped', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  const cardsBefore = board['cards.bin'];
+  // The reset waits inside its transaction, after its test and before it drops the working copy.
+  const held = holdTxQuery(store, /^DELETE FROM gate_files WHERE phone = \$1 AND copy IN \('pulled', 'working'\)$/);
+  let reset;
+  let send;
+  try {
+    const resetting = call('DELETE', `${G}/working-copy`, { cookie });
+    await held.atQuery;
+    send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    assert.strictEqual(board['cards.bin'], cardsBefore, 'nothing was uploaded while the reset was being written');
+    held.release();
+    reset = await resetting;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.deepStrictEqual([send.status, send.body.error], [409, RELAY_BUSY_TEXT]);
+  assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));
+  assert.deepStrictEqual(residentOn(await working(store), '101').cards, ['00504'], 'the reset dropped the card');
+  // The gate's own change (its master code) is what is left; the card the reset dropped is not sent.
+  const next = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(next.status, 202, JSON.stringify(next.body));
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504']);
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+}));
+
+test('server: Reset to gate is not refused while another gate on the same DKS login sends, during a residents pull, or while a relay call holds the gate', { timeout: 60000 }, withServer(async ({ app, store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  // Another gate of alice's on the same DKS login, with a working copy.
+  const other = '5550122';
+  await dk.registerGate(store, { ...GATE_A, phoneNumber: other }, 'alice');
+  const otherFiles = syntheticGate();
+  await dk.applyPull(store, other, { 'names.bin': otherFiles.names, 'phone.bin': otherFiles.phone, 'cards.bin': otherFiles.cards }, 255);
+  await dk.ensureCache(store, other);
+  let elsewhere = null;
+  dks.onUpload(async () => {
+    if (elsewhere) return;
+    const busyOther = (await call('GET', `/api/gates/${other}/job`, { cookie })).body.busyElsewhere;
+    elsewhere = { busyOther, reset: await call('DELETE', `/api/gates/${other}/working-copy`, { cookie }) };
+  });
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  } finally { dks.onUpload(null); }
+  assert.strictEqual(elsewhere?.busyOther, true, 'the other gate\'s DKS login was busy');
+  assert.strictEqual(elsewhere.reset.status, 200, JSON.stringify(elsewhere.reset.body));
+
+  // A residents pull of the same gate, held before its session starts: the reset is saved, and the pull ends done.
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status, 200);
+  let duringPull = null;
+  dks.onStartSession(async () => {
+    if (!duringPull) duringPull = await call('DELETE', `${G}/working-copy`, { cookie });
+  });
+  try {
+    assert.strictEqual((await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } })).status, 202);
+    const pull = await endedJob(call, cookie, G);
+    assert.deepStrictEqual([pull.what, pull.state], ['residents', 'done'], JSON.stringify(pull));
+  } finally { dks.onStartSession(null); }
+  assert.strictEqual(duringPull?.status, 200, JSON.stringify(duringPull?.body));
+  assert.ok(await boardHolds(store, phone, board));
+
+  // The gate's lock held as a relay call holds it.
+  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  let finish;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  try {
+    const reset = await call('DELETE', `${G}/working-copy`, { cookie });
+    assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));
+  } finally {
+    finish();
+    await holding;
+  }
+}));
+
+const REVERT_RUNNING_TEXT = 'A send to this gate is running. Revert this change after it has finished.';
+// copyAndHistory with the gate's prefs.
+const copyPrefsAndHistory = async (store, phone) => ({ ...(await copyAndHistory(store, phone)), prefs: await dk.getPrefs(store, phone) });
+const revertOf = (call, cookie, G, id) => call('POST', `${G}/history/${id}/revert`, { cookie, body: {} });
+const newestEvent = async (store, phone) => (await dk.listHistory(store, phone))[0];
+
+// A gate with card 00777 unsent and a layout change saved after it (save), sent; while the board takes the upload the
+// layout change's History event is reverted, and once the send has ended it is reverted again.
+async function revertLayoutDuringUpload(store, call, dks, save) {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  const saved = await save({ G, cookie });
+  assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
+  const event = await newestEvent(store, phone);
+  let during = null;
+  dks.onUpload(async () => {
+    if (during) return;
+    const before = await copyPrefsAndHistory(store, phone);
+    const revert = await revertOf(call, cookie, G, event.id);
+    during = { before, revert, after: await copyPrefsAndHistory(store, phone) };
+  });
+  let job;
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    job = await endedJob(call, cookie, G);
+  } finally { dks.onUpload(null); }
+  assert.ok(during, 'the revert ran during the upload');
+  assert.deepStrictEqual([during.revert.status, during.revert.body.error], [409, REVERT_RUNNING_TEXT]);
+  assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  assert.ok(await boardHolds(store, phone, board), 'the base is what the board holds');
+  const after = await revertOf(call, cookie, G, event.id);
+  assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+  return { phone, G, cookie, board };
+}
+
+test('server: a History revert of an Area codes conversion is refused while a send uploads, changes nothing, and works once the send has ended', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone } = await revertLayoutDuringUpload(store, call, dks,
+    ({ G, cookie }) => call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } }));
+  assert.notStrictEqual((await dk.getPrefs(store, phone)).gateConfig?.areaCodes, '10 Area Codes');
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[10], 255]);
+}));
+
+test('server: a History revert of a directory code digits change is refused while a send uploads, and works once the send has ended', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { board } = await revertLayoutDuringUpload(store, call, dks,
+    ({ G, cookie }) => call('PUT', `${G}/dir-digits`, { cookie, body: { digits: 4 } }));
+  assert.deepStrictEqual([dk.namesDirDigits(board['names.bin']), dk.namesDirDigits((await working(store)).names)], [4, 3]);
+}));
+
+test('server: a History revert of an Area codes conversion requested while a send is being prepared is refused, and the send goes out', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } })).status, 200);
+  const event = await newestEvent(store, phone);
+  // The send waits at the first query after it loaded the files to send: it has taken its snapshot and has no job yet.
+  const held = holdAfterLoads(store, 1);
+  let send;
+  let revert;
+  let before;
+  let after;
+  try {
+    const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    await held.atQuery;
+    before = await copyPrefsAndHistory(store, phone);
+    revert = await revertOf(call, cookie, G, event.id);
+    after = await copyPrefsAndHistory(store, phone);
+    held.release();
+    send = await sending;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.deepStrictEqual([revert.status, revert.body.error], [409, REVERT_RUNNING_TEXT]);
+  assert.deepStrictEqual(after, before, 'no working-copy, prefs or History change');
+  assert.strictEqual(send.status, 202, JSON.stringify(send.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state, job.error ?? null], ['send', 'done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual([await baseModes(store), (await dk.cacheStatus(store, phone)).edited], [[10], false], 'the send carried the conversion');
+  assert.ok(await boardHolds(store, phone, board));
+  assert.strictEqual((await revertOf(call, cookie, G, event.id)).status, 200);
+}));
+
+// A gate whose working copy had 101's phone number changed and was then reset to the gate or restored from the pull
+// archive (replace), so that only the gate's own change (its master code) is left to send. While the board takes that
+// send the reset's or restore's History event is reverted with another summary, then without its marker (as an entry
+// written before the marker), and once the send has ended once more.
+async function revertReplacementDuringUpload(store, call, dks, replace) {
+  const phone = GATE_A.phoneNumber;
+  const { cookie } = await gateLoginAs(store, call, phone);
+  await pullInto(store);
+  await dk.ensureCache(store, phone);
+  const G = `/api/gates/${phone}`;
+  const pulled = syntheticGate();
+  const board = { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards };
+  assert.strictEqual((await call('PUT', `${G}/residents/101`, { cookie, body: { phone: '5550199' } })).status, 200);
+  const replaced = await replace({ G, cookie, pulled });
+  assert.strictEqual(replaced.status, 200, JSON.stringify(replaced.body));
+  const event = await newestEvent(store, phone);
+  dks.setResidentFiles(board);
+  let during = null;
+  dks.onUpload(async () => {
+    if (during) return;
+    const before = await copyPrefsAndHistory(store, phone);
+    // Known by its marker alone (another summary), then by its summary alone.
+    await dk.run(store, "UPDATE history SET data = data || '{\"summary\": \"Another summary\"}' WHERE id = $1", [event.id]);
+    const marked = await revertOf(call, cookie, G, event.id);
+    await dk.run(store, "UPDATE history SET data = (data - 'what') || jsonb_build_object('summary', $2::text) WHERE id = $1", [event.id, event.summary]);
+    const unmarked = await revertOf(call, cookie, G, event.id);
+    during = { before, replies: [marked, unmarked], after: await copyPrefsAndHistory(store, phone) };
+  });
+  let job;
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    job = await endedJob(call, cookie, G);
+  } finally { dks.onUpload(null); }
+  assert.ok(during, 'the reverts ran during the upload');
+  assert.deepStrictEqual(during.replies.map((r) => [r.status, r.body.error]), [[409, REVERT_RUNNING_TEXT], [409, REVERT_RUNNING_TEXT]]);
+  assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  assert.ok(await boardHolds(store, phone, board));
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+  const after = await revertOf(call, cookie, G, event.id);
+  assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+  assert.strictEqual(residentOn(await working(store), '101').phone, '555-0199', 'the revert put the dropped change back');
+  return event;
+}
+
+test('server: a History revert of a Reset to gate is refused while a send uploads, also for an entry written before resets were marked, and works once the send has ended', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const event = await revertReplacementDuringUpload(store, call, dks, ({ G, cookie }) => call('DELETE', `${G}/working-copy`, { cookie }));
+  assert.deepStrictEqual([event.action, event.what, event.summary], ['change', 'reset', RESET_SUMMARY]);
+}));
+
+test('server: a History revert of a pull-archive restore is refused while a send uploads, also for an entry written before restores were marked, and works once the send has ended', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  let id;
+  const event = await revertReplacementDuringUpload(store, call, dks, async ({ G, cookie, pulled }) => {
+    ({ id } = await dk.archivePull(store, GATE_A.phoneNumber, { 'names.bin': pulled.names, 'phone.bin': pulled.phone, 'cards.bin': pulled.cards }, { actor: 'alice', mode: 255 }));
+    return call('POST', `${G}/pull-archive/${id}/restore`, { cookie, body: {} });
+  });
+  assert.deepStrictEqual([event.action, event.what, event.summary], ['change', 'restore', `${RESTORE_SUMMARY_PREFIX}${id}`]);
+}));
+
+for (const [label, replace] of [
+  ['Reset to gate', ({ call, G, cookie }) => call('DELETE', `${G}/working-copy`, { cookie })],
+  ['pull-archive restore', async ({ store, call, G, cookie, board }) => {
+    const { id } = await dk.archivePull(store, GATE_A.phoneNumber, { ...board }, { actor: 'alice', mode: 255 });
+    return call('POST', `${G}/pull-archive/${id}/restore`, { cookie, body: {} });
+  }],
+]) {
+  test(`server: a History revert of the revert of a ${label} (redoing it) is refused while a send uploads, and works once the send has ended`, { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+    const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+    const replaced = await replace({ store, call, G, cookie, board });
+    assert.strictEqual(replaced.status, 200, JSON.stringify(replaced.body));
+    assert.deepStrictEqual(residentOn(await working(store), '101').cards.toSorted(), ['00504'], 'the card was dropped');
+    const undo = await revertOf(call, cookie, G, (await newestEvent(store, phone)).id);
+    assert.strictEqual(undo.status, 200, JSON.stringify(undo.body));
+    assert.deepStrictEqual(residentOn(await working(store), '101').cards.toSorted(), ['00504', '00777'], 'the card is back');
+    const undoEvent = await newestEvent(store, phone);
+    assert.deepStrictEqual([undoEvent.action, undoEvent.what ?? null], ['revert', null]);
+    let during = null;
+    dks.onUpload(async () => {
+      if (during) return;
+      const before = await copyPrefsAndHistory(store, phone);
+      const redo = await revertOf(call, cookie, G, undoEvent.id);
+      during = { before, redo, after: await copyPrefsAndHistory(store, phone) };
+    });
+    let job;
+    try {
+      assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+      job = await endedJob(call, cookie, G);
+    } finally { dks.onUpload(null); }
+    assert.ok(during, 'the revert ran during the upload');
+    assert.deepStrictEqual([during.redo.status, during.redo.body.error], [409, REVERT_RUNNING_TEXT]);
+    assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
+    assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+    assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards.toSorted(), ['00504', '00777']);
+    assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+    const after = await revertOf(call, cookie, G, undoEvent.id);
+    assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+    assert.deepStrictEqual(residentOn(await working(store), '101').cards.toSorted(), ['00504'], 'the redo dropped the card again, as an unsent change');
+    assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
+  }));
+}
+
+test('server: a send requested while a History revert of an Area codes conversion is being written is refused, and the send after it does not carry the conversion', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes' } } })).status, 200);
+  const event = await newestEvent(store, phone);
+  const sentBefore = { ...board };
+  // The revert waits inside its transaction, after its test and before it writes the working copy.
+  const held = holdTxQuery(store, /^DELETE FROM gate_residents WHERE phone = \$1$/);
+  let revert;
+  let send;
+  try {
+    const reverting = revertOf(call, cookie, G, event.id);
+    await held.atQuery;
+    send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    assert.ok(['names.bin', 'phone.bin', 'cards.bin'].every((name) => board[name] === sentBefore[name]), 'nothing was uploaded while the revert was being written');
+    held.release();
+    revert = await reverting;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.deepStrictEqual([send.status, send.body.error], [409, RELAY_BUSY_TEXT]);
+  assert.strictEqual(revert.status, 200, JSON.stringify(revert.body));
+  assert.deepStrictEqual([await baseModes(store), await workingMode(store)], [[255], 255], 'the revert undid the conversion');
+  const next = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+  assert.strictEqual(next.status, 202, JSON.stringify(next.body));
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.deepStrictEqual([await baseModes(store), (await dk.cacheStatus(store, phone)).edited], [[255], false]);
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+}));
+
+test('server: a History revert of an entry with a whole-file patch (as written before 2026-11-12) is refused while a send uploads', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie } = await gateWithUnsentCard(store, call, dks);
+  // Before 2026-11-12 a change stored both whole names.bin files where the size changed; the same size here, so that
+  // only the whole patch makes the revert replace the file.
+  const names = (await working(store)).names;
+  const pack = (buf) => zlib.deflateRawSync(buf).toString('base64');
+  const was = dk.applyGateSettings(names, { talkTime: '2:30' }).buffer;
+  const event = await dk.addEvent(store, phone, { user: 'alice', action: 'change', summary: 'Changed gate settings',
+    files: { 'names.bin': { whole: true, before: pack(was), after: pack(names) } } });
+  let during = null;
+  dks.onUpload(async () => {
+    if (during) return;
+    const before = await copyPrefsAndHistory(store, phone);
+    const revert = await revertOf(call, cookie, G, event.id);
+    during = { before, revert, after: await copyPrefsAndHistory(store, phone) };
+  });
+  let job;
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    job = await endedJob(call, cookie, G);
+  } finally { dks.onUpload(null); }
+  assert.ok(during, 'the revert ran during the upload');
+  assert.deepStrictEqual([during.revert.status, during.revert.body.error], [409, REVERT_RUNNING_TEXT]);
+  assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+}));
+
+// A gate of alice's with card 00777 unsent, the resident portal on with auto-send of visibility changes, and unit 101's
+// resident signed in; and a scheduled send for the gate.
+async function portalGateWithUnsentCard(store, call, dks) {
+  const gate = await gateWithUnsentCard(store, call, dks);
+  const { phone, G, cookie } = gate;
+  const portal = { residentPortal: { enabled: true, autoSendVisibility: true }, alerts: { extraRecipients: [{ email: 'ops@example.com', categories: ['residentChanges'] }] } };
+  assert.strictEqual((await call('PUT', `${G}/prefs`, { cookie, body: portal })).status, 200);
+  const bound = await call('PUT', `${G}/residents/101`, { cookie, body: { email: 'unit101@unit.test', portalEnabled: true } });
+  assert.strictEqual(bound.status, 200, JSON.stringify(bound.body));
+  await dk.acceptInvite(store, bound.body.portal.inviteUsername, PW);
+  const resCookie = await signIn(call, 'unit101@unit.test', PW);
+  const sch = await dk.saveSchedule(store, phone, 'alice', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
+  return { ...gate, resCookie, sch, hide: () => call('POST', `/api/portal/gates/${phone}/visibility`, { cookie: resCookie, body: { hidden: true } }) };
+}
+// The schedule's run once it has finished (its lastRun is set).
+async function finishedRun(store, phone, id) {
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
+    const run = await dk.getSchedule(store, phone, id);
+    if (run?.lastRun) return run;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('the scheduled run did not finish');
+}
+const sendEventCount = async (store, phone) => (await dk.listHistory(store, phone)).filter((e) => e.action === 'send').length;
+
+test('server: a scheduled send claims the gate itself while it is prepared: a pull is refused meanwhile, and the send ends done', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board, sch } = await portalGateWithUnsentCard(store, call, dks);
+  // The scheduled send waits at the first query after it loaded the files to send (its status read is the first load).
+  const held = holdAfterLoads(store, 2);
+  try {
+    assert.strictEqual((await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status, 202);
+    await held.atQuery;
+    assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.state, 'running', 'no other request runs on the gate');
+    const pull = await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } });
+    assert.deepStrictEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
+    const before = await copyAndHistory(store, phone);
+    const reset = await call('DELETE', `${G}/working-copy`, { cookie });
+    assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
+    assert.deepStrictEqual(await copyAndHistory(store, phone), before, 'no working-copy write and no History event');
+    held.release();
+  } finally {
+    held.release();
+    held.restore();
+  }
+  const run = await finishedRun(store, phone, sch.id);
+  assert.deepStrictEqual([run.lastResult, run.lastError], ['done', null]);
+  assert.strictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
+}));
+
+test('server: a portal auto-send claims the gate itself while it is prepared: a pull is refused meanwhile, and the send ends done', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board, hide } = await portalGateWithUnsentCard(store, call, dks);
+  // The auto-send waits at the first query after it loaded the files to send (the portal's own read is the first load).
+  const held = holdAfterLoads(store, 2);
+  let hidden;
+  try {
+    const hiding = hide();
+    await held.atQuery;
+    assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.state, 'running', 'no other request runs on the gate');
+    const pull = await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } });
+    assert.deepStrictEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
+    const before = await copyAndHistory(store, phone);
+    const reset = await call('DELETE', `${G}/working-copy`, { cookie });
+    assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
+    assert.deepStrictEqual(await copyAndHistory(store, phone), before, 'no working-copy write and no History event');
+    held.release();
+    hidden = await hiding;
+  } finally {
+    held.release();
+    held.restore();
+  }
+  assert.deepStrictEqual([hidden.status, hidden.body.syncedToGate], [200, 'sending'], JSON.stringify(hidden.body));
+  const job = await endedJob(call, cookie, G);
+  assert.deepStrictEqual([job.what, job.state, job.error ?? null], ['send', 'done', null], JSON.stringify(job.log));
+  assert.deepStrictEqual([residentOn(boardBuffers(board), '101').cards, residentOn(boardBuffers(board), '101').hidden], [['00504', '00777'], true]);
+}));
+
+test('server: a scheduled send whose gate record changed while it waited for the gate is skipped with a note, and nothing is sent', { timeout: 60000 }, withServer(async ({ app, store, call, dks }) => {
+  const { phone, G, cookie, board, sch } = await portalGateWithUnsentCard(store, call, dks);
+  const sent = { ...board };
+  // The gate is held as a relay call holds it; the scheduled run reads the gate record, then the working copy's status
+  // (its last query before it waits for the gate), and waits.
+  const record = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  let finish;
+  const holding = app.modules.jobs.withAccount(record, () => new Promise((resolve) => { finish = resolve; }));
+  const query = store.db.query;
+  try {
+    const waiting = new Promise((resolve) => {
+      store.db.query = async (sql, params) => {
+        const result = await query.call(store.db, sql, params);
+        if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) setImmediate(resolve);
+        return result;
+      };
+    });
+    assert.strictEqual((await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status, 202);
+    await waiting;
+    store.db.query = query;
+    await dk.updateGateLogin(store, phone, { masterCode: '9999' });
+  } finally {
+    store.db.query = query;
+    finish();
+    await holding;
+  }
+  const run = await finishedRun(store, phone, sch.id);
+  assert.deepStrictEqual([run.lastResult, run.lastError], ['done', 'Send skipped: the gate\'s connection or board profile changed while the schedule ran']);
+  assert.strictEqual(await sendEventCount(store, phone), 0);
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.ok(['names.bin', 'phone.bin', 'cards.bin'].every((name) => board[name] === sent[name]), 'nothing reached the board');
+}));
+
+test('server: a portal auto-send given the gate record before a Gate login save changed it starts no send, and the admins are emailed', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board, hide } = await portalGateWithUnsentCard(store, call, dks);
+  const sent = { ...board };
+  const emails = async () => (await dk.listEmails(store, { phone })).filter((e) => e.subject.includes('Resident updated directory visibility')).map((e) => e.to);
+  assert.deepStrictEqual(await emails(), []);
+  // The master code is saved right after the portal request has read the gate.
+  const gateRead = /^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/;
+  const query = store.db.query;
+  let armed = true;
+  store.db.query = async (sql, params) => {
+    if (armed && gateRead.test(sql)) {
+      armed = false;
+      const result = await query.call(store.db, sql, params);
+      await dk.updateGateLogin(store, phone, { masterCode: '9999' });
+      return result;
+    }
+    return query.call(store.db, sql, params);
+  };
+  let hidden;
+  try { hidden = await hide(); } finally { store.db.query = query; }
+  assert.deepStrictEqual([hidden.status, hidden.body.syncedToGate], [200, false], JSON.stringify(hidden.body));
+  assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
+  assert.strictEqual(await sendEventCount(store, phone), 0);
+  assert.ok(['names.bin', 'phone.bin', 'cards.bin'].every((name) => board[name] === sent[name]), 'nothing reached the board');
+  assert.deepStrictEqual(await emails(), ['ops@example.com']);
+}, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => ({ messageId: 'test' }) } }));
+
+test('server: edits saved while a send uploads that put the working copy back at the base exactly stay unsent after the send, and the working copy is not refreshed to the board', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+  const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
+  // A first send makes the base exactly what the app builds, so that an edit undone by hand gives the base's bytes back.
+  assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+  assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
+  assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '4321' } })).status, 200);
+  let backAtBase = null;
+  dks.onUpload(async () => {
+    if (backAtBase !== null) return;
+    assert.strictEqual((await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '5678' } })).status, 200);
+    backAtBase = !(await dk.cacheStatus(store, phone)).edited;
+  });
+  let job;
+  try {
+    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
+    job = await endedJob(call, cookie, G);
+  } finally { dks.onUpload(null); }
+  assert.strictEqual(backAtBase, true, 'the working copy was back at the base\'s bytes when the check pull landed');
+  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  assert.strictEqual(residentOn(boardBuffers(board), '102').entryCode, '4321', 'the board took the send');
+  assert.strictEqual(residentOn(await baseBoard(store), '102').entryCode, '4321', 'the base is what the board holds');
+  assert.strictEqual(residentOn(await working(store), '102').entryCode, '5678');
+  assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
+  assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.changes.map((row) => row.label), ['Vendor 102 (ACME Deliveries)']);
+  assert.strictEqual(pullLine(job), 'Working copy updated from this pull: 0 changes from the gate taken, 1 unsent change kept on top', JSON.stringify(job.log));
+}));

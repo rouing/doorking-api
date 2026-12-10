@@ -17,7 +17,7 @@ export type SoapConnType = (typeof SOAP_CONN_TYPES)[number];
 export type DirectConnType = (typeof DIRECT_CONN_TYPES)[number];
 export type ClientConnType = (typeof CLIENT_CONN_TYPES)[number];
 
-export const SYSTEM_FAMILIES = ['series30', 'series1812'] as const;
+export const SYSTEM_FAMILIES = ['series30', 'series4e', 'series1812'] as const;
 export type SystemFamily = (typeof SYSTEM_FAMILIES)[number];
 
 /** True when `value` is a recognized DoorKing hardware system family. */
@@ -31,8 +31,18 @@ export interface BoardInfo {
   compatSuffix: string;
 }
 
+/** A gate's board model, as a gate admin enters it (Series 30: 1833-1838; Series 4E: 1803PC-1818; none on 1812). */
+export type BoardModel = '1833' | '1834' | '1835' | '1837' | '1838' | '1803PC' | '1815' | '1817' | '1818';
+/** A board revision letter ('Z' stands for "Z or higher"). */
+export type BoardRevision = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q'
+  | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z';
+/** Whether a Series 4E board has MemPLUS ('Y' = On, 'N' = Off), the two values DoorKing32 sends. */
+export type MemPlus = 'Y' | 'N';
+
 /** Canonical cross-family board file buffers keyed by lowercase cache filename (`names.bin`, `data1812.bin`, ...). */
 export type BoardFiles = Record<string, Buffer>;
+/** A names.bin's area-code mode: 10 or 255 area codes (the image has no byte that names it). */
+export type AreaCodeMode = 10 | 255;
 
 export type GateSettingKind =
   | 'text'
@@ -50,7 +60,7 @@ export interface GateSettingOption {
   label: string;
 }
 
-/** What a gate's family and connection type allow. */
+/** What a gate's family, connection type and board profile allow. */
 export interface GateCapabilities {
   systemFamily: SystemFamily;
   liveRelays: boolean;
@@ -76,6 +86,22 @@ export interface GateCapabilities {
   supportsResidentTimeZones: boolean;
   entryCodeDigits: number;
   allowedConnTypes: ConnType[];
+  /** The "Area codes" settings the board can hold (empty on a family without area codes). */
+  areaCodeModes: AreaCodeMode[];
+  supportsOutsideLineDigit: boolean;
+  supportsDownloadStamps: boolean;
+  supportsMemPlus: boolean;
+  supportsRelay0: boolean;
+  supportsCards: boolean;
+  supportsSecurityLevels: boolean;
+  serialBauds: number[];
+  /** The on-site relay test from the browser over Web Serial. */
+  localRelays: boolean;
+  /**
+   * Present only when `liveRelays` is false: 'family' when the family has live relays on no connection type,
+   * 'connection' when another connection type of the family has them, 'boardRevision' when the board revision took them away.
+   */
+  liveRelaysReason?: 'connection' | 'family' | 'boardRevision';
 }
 
 /** True for the direct (non-DKS-Cloud) connection types. */
@@ -107,6 +133,16 @@ export interface GateLoginInfo {
   netPort?: number;
   serialDevice?: string;
   serialBaud?: number;
+  /** The board profile inputs as stored (null: Not set / Unknown). */
+  boardModel: BoardModel | null;
+  boardRevision: BoardRevision | null;
+  memPlus: MemPlus | null;
+  /** Advice from the last residents pull on whether the profile matches the board; nothing is blocked by it. */
+  profileCheck: ProfileCheck;
+  /** Every relay hold the server has recorded for the gate, timed or untimed. */
+  relayHolds: RelayHold[];
+  /** The board firmware revisions the gate's family accepts ([lowest, highest]; null for Series 1812). */
+  firmwareRange: [number, number] | null;
 }
 
 /** The direct-link options a staff session may use (GET /api/session); the allow lists themselves stay private. */
@@ -132,7 +168,8 @@ export interface GateFeatures { floors: boolean; elevators: boolean }
  * Tracker expansion boards, as in DoorKing32: the System Info "Tracker" box, and on the Relays screen "Additional
  * Relays For Tracker 1" (relays 11-18, commanded by relay 1) and "... Tracker 2" (relays 3-10, commanded by relay 2).
  * Page only: DoorKing32 keeps them in ACCOUNT.DAT (0x312, 0x449, 0x44a), not on the gate; missing = off.
- * prevTime1/prevTime2: the command relay's strike time before its box was ticked, put back when it is unticked.
+ * prevTime1/prevTime2: written only by the server: the command relay's strike time read when its switch was turned on,
+ * put back when it is turned off if the time still reads 0; never taken from a request, and not in the prefs replies.
  */
 export interface GateTracker { enabled: boolean; tracker1: boolean; tracker2: boolean; prevTime1?: string; prevTime2?: string }
 
@@ -361,6 +398,10 @@ export interface GateInfo {
   boardInfo?: BoardInfo | null;
   connType: ConnType;
   capabilities: GateCapabilities;
+  /** The board profile inputs as stored (null: Not set / Unknown). */
+  boardModel: BoardModel | null;
+  boardRevision: BoardRevision | null;
+  memPlus: MemPlus | null;
 }
 export type SsoAccessMode = 'off' | 'optional' | 'required';
 
@@ -403,6 +444,9 @@ export interface PasskeyInfo { id: string; name: string; site: string; synced: b
  */
 export interface SsoProviderInfo { id: string; name: string; googleClientId?: string; hostedDomain?: string }
 
+/** Why a job failed, where a client offers its own way out. */
+export type JobErrorCode = 'BOARD_CHANGED_OUT_OF_BAND';
+
 /** GET G/job: the gate connection (pull or send) and its log lines. */
 export interface Job {
   state: 'idle' | 'running' | 'done' | 'failed';
@@ -413,6 +457,7 @@ export interface Job {
   finishedAt?: string;
   log: string[];
   error?: string;
+  errorCode?: JobErrorCode; // a failure the client acts on: the board was programmed from another PC (Pull, or send again with forceOverwrite)
   adding?: boolean; // the connection that checks a gate being added
   busyElsewhere?: boolean; // idle, but another gate with the same DKS login has a connection running
   localSync?: boolean; // true while running or finished via client-bridged Web Serial sync
@@ -519,6 +564,15 @@ export interface RelayTimer {
   attempts: number;
   lastError: string | null;
 }
+
+/** A relay the server records as held: a timed row has an auto-release time, an untimed one (`releaseAt` null) has none. */
+export type RelayHold = Omit<RelayTimer, 'releaseAt'> & { releaseAt: string | null };
+
+/**
+ * Whether the Memory chips byte (names.bin 0xFB) of the last residents pull agrees with the gate's board model
+ * (Series 30) or MemPLUS input (Series 4E). chip is that byte, null when there is no base or the family has no check.
+ */
+export interface ProfileCheck { state: 'ok' | 'mismatch' | 'unknown'; chip: number | null }
 
 /** One archived residents pull available for diffing and rollback. */
 export interface PullArchiveEntry {

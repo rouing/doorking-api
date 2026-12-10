@@ -7,6 +7,7 @@
  * working-copy rebasing, audit history, SSE, webhooks, and alerts.
  */
 import { z } from 'zod';
+import * as dk from '../../index.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 
@@ -20,20 +21,25 @@ const LOCAL_SYNC_BODY_LIMIT = 512 * 1024;
  */
 export function localSyncRoutes(modules: Modules): Route[] {
   const { overLimit } = modules.auth;
+  const { capsOf } = modules.context;
   const { abortLocalSync, beginLocalSync, completeLocalRelay, completeLocalSync, heartbeatLocalSync } = modules.jobs;
 
   return [
     webOnly(route('POST', `${G}/local-sync/begin`, 'gate-admin', async ({ session, gate, body }) => {
-      const { what } = parseInput(
-        z.object({ what: z.enum(['residents', 'transactions', 'send', 'relays'], { message: 'what must be residents, transactions, send, or relays' }) }),
+      const { what, forceOverwrite } = parseInput(
+        z.object({
+          what: z.enum(['residents', 'transactions', 'send', 'relays'], { message: 'what must be residents, transactions, send, or relays' }),
+          forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
+        }),
         body,
       );
+      if (forceOverwrite !== undefined && what !== 'send') return [400, { error: 'forceOverwrite is allowed only with what: send' }];
       const rateKey = what === 'relays' ? `local-relay:${session.user}` : `local-sync:${session.user}`;
       const rateMax = what === 'relays' ? 60 : 20;
       if (await overLimit(rateKey, rateMax)) {
         return [429, { error: what === 'relays' ? 'Too many relay events. Try again in a moment.' : 'Too many local sync attempts. Try again in a few minutes.' }];
       }
-      return [200, await beginLocalSync(gate, session, what)];
+      return [200, await beginLocalSync(gate, session, what, { forceOverwrite })];
     })),
 
     webOnly(route('POST', `${G}/local-sync/:leaseId/heartbeat`, 'gate-admin', ({ session, gate, params, body }) => {
@@ -54,12 +60,12 @@ export function localSyncRoutes(modules: Modules): Route[] {
     webOnly(route('DELETE', `${G}/local-sync/:leaseId`, 'gate-admin', async ({ session, gate, params, body, req }) => {
       const query = (req.query || {}) as Record<string, string | undefined>;
       const error = body.error !== undefined ? body.error : query.reason;
-      return [200, await abortLocalSync(gate, session, params.leaseId, { error, log: body.log })];
+      return [200, await abortLocalSync(gate, session, params.leaseId, { error, log: body.log, errorCode: body.errorCode })];
     }, { leaseAuth: true })),
 
     webOnly(route('POST', `${G}/local-sync/relay-event`, 'gate-admin', async ({ session, gate, body }) => {
-      if (gate.systemFamily === 'series1812') {
-        return [409, { error: 'Local serial relay control is not supported on Series 1812 gates.' }];
+      if (!capsOf(gate).localRelays) {
+        return [409, { error: dk.localRelaysRefusal(gate) }];
       }
       const { leaseId, relay, on, command, codes } = parseInput(
         z.object({

@@ -6,7 +6,8 @@
  * arrive. Like DoorKing32's TRANS files, the history keeps them: each pull is matched against the saved tail via the
  * gate family's `dedupKey` and only the events after the overlap are added. Records keep the year inferred when they
  * were first saved (neither Series-30 `10`-byte nor 1812 `13`-byte records store a year). The pulled `rcv_out.bin`
- * itself isn't kept; `tx_pulls` records when the gate was last read.
+ * itself isn't kept; `tx_pulls` records when the gate was last read. Every record is saved; the reads leave out the
+ * ones the family hides (`adapter.transactions.hiddenRawPatterns`).
  */
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import type { RcvRecord } from './board-files.ts';
@@ -112,7 +113,8 @@ export async function txPulledAt(store: Store, phone: string): Promise<Date | nu
 
 /**
  * A page of the saved transactions: the newest `limit` (all when not given) older than seq `before`, oldest first, and
- * `next`: the `before` that asks for the page older than this one (`null` when there is none).
+ * `next`: the `before` that asks for the page older than this one (`null` when there is none). Hidden records are left
+ * out before the limit is applied.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
@@ -131,8 +133,9 @@ export async function readTransactionPage(
   const family: SystemFamily = systemFamily ?? await getGateFamily(store, phoneKey);
   const adapter = getFamilyAdapter(family);
   const rows = await all<{ raw: string; year: number; seq: number }>(store,
-    'SELECT raw, year, seq FROM tx_history WHERE phone = $1 AND ($2::integer IS NULL OR seq < $2) ORDER BY seq DESC LIMIT $3',
-    [phoneKey, before ?? null, limit ? limit + 1 : null]);
+    `SELECT raw, year, seq FROM tx_history WHERE phone = $1 AND ($2::integer IS NULL OR seq < $2)
+      AND NOT (raw LIKE ANY($4::text[])) ORDER BY seq DESC LIMIT $3`,
+    [phoneKey, before ?? null, limit ? limit + 1 : null, adapter.transactions.hiddenRawPatterns]);
   const more = Boolean(limit) && rows.length > limit!;
   if (more) rows.pop();
   rows.reverse();
@@ -144,7 +147,7 @@ export async function readTransactionPage(
 
 /**
  * Reads only the saved `tx_history` records that occurred in the given `YYYYMMDD-HHMM` minute, using the gate
- * family's indexed `minuteRawPrefix` when available.
+ * family's indexed `minuteRawPrefix` when available. Hidden records are left out.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
@@ -171,13 +174,13 @@ export async function readTransactionsForMinute(
   const rows = prefix !== null
     ? await all<{ raw: string; year: number }>(
       store,
-      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND raw LIKE $3',
-      [phoneKey, year, `${prefix}%`],
+      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND raw LIKE $3 AND NOT (raw LIKE ANY($4::text[]))',
+      [phoneKey, year, `${prefix}%`, adapter.transactions.hiddenRawPatterns],
     )
     : await all<{ raw: string; year: number }>(
       store,
-      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2',
-      [phoneKey, year],
+      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND NOT (raw LIKE ANY($3::text[]))',
+      [phoneKey, year, adapter.transactions.hiddenRawPatterns],
     );
   const matched: RcvRecord[] = [];
   for (const row of rows) {

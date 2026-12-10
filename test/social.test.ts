@@ -151,7 +151,7 @@ function syntheticGate(entries: Array<{ code: string; name: string; phone?: stri
   names[0x40] = 3; // 3-digit directory codes
   const phone = Buffer.alloc(30080, 0xff);
   const cards = Buffer.alloc(32000, 0xff);
-  let buffers = { names, phone, cards };
+  let buffers: dk.BoardBuffers = { names, phone, cards, areaCodeMode: 255 };
   const list = entries.length ? entries : [{ code: '101', name: 'Smith, J', area: '214', phone: '5550101', entryCode: '4821' }];
   for (const [idx, e] of list.entries()) {
     buffers = dk.addEntry(buffers, {
@@ -884,11 +884,11 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
       residentPortal: { enabled: true, allowSocialLogin: true },
     });
 
-    await dk.applyPull(store, GATE_A, syntheticGate([{ code: '101', name: 'Hybrid Unit A', phone: '5551111' }]));
+    await dk.applyPull(store, GATE_A, syntheticGate([{ code: '101', name: 'Hybrid Unit A', phone: '5551111' }]), 255);
     await dk.applyPull(store, GATE_B, syntheticGate([
       { code: '201', name: 'Hybrid Unit B', phone: '5552222' },
       { code: '202', name: 'Pure Unit B', phone: '5553333' },
-    ]));
+    ]), 255);
 
     await dk.grantAccess(store, GATE_A, 'superadmin', 'admin', 'setup');
     await dk.grantAccess(store, GATE_B, 'superadmin', 'admin', 'setup');
@@ -1006,8 +1006,8 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
     assert.equal(phoneUpdate.status, 200);
     const cacheA = await dk.readCacheFiles(store, GATE_A);
     const cacheB = await dk.readCacheFiles(store, GATE_B);
-    const resA = dk.decodeWorking({ names: cacheA['names.bin'].data, phone: cacheA['phone.bin'].data, cards: cacheA['cards.bin'].data }).residents[0];
-    const resB = dk.decodeWorking({ names: cacheB['names.bin'].data, phone: cacheB['phone.bin'].data, cards: cacheB['cards.bin'].data }).residents.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey('201'))!;
+    const resA = dk.decodeWorking({ names: cacheA['names.bin'].data, phone: cacheA['phone.bin'].data, cards: cacheA['cards.bin'].data, areaCodeMode: cacheA['names.bin'].mode }).residents[0];
+    const resB = dk.decodeWorking({ names: cacheB['names.bin'].data, phone: cacheB['phone.bin'].data, cards: cacheB['cards.bin'].data, areaCodeMode: cacheB['names.bin'].mode }).residents.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey('201'))!;
     assert.equal(resA.phone, '555-1111', 'Gate A unit phone must NOT be modified by hybrid social_resident');
     assert.equal(resB.phone, '555-7777', 'Gate B unit phone SHOULD be updated');
 
@@ -1420,7 +1420,7 @@ test('11. resident self-service auto-send routes completion alert to residentCha
     await linkUnit(store, GATE, 'res1', '101', 'res1@example.com');
 
     const files = syntheticGate([{ code: '101', name: 'Resident One', entryCode: '4821' }]);
-    await dk.applyPull(store, GATE, files);
+    await dk.applyPull(store, GATE, files, 255);
     dks.setResidentFiles(files);
 
     // Resident signs in & triggers self-service code reroll -> triggers auto-send!

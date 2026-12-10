@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { Modules } from '../modules.ts';
+import { antiPassBackOn } from '../editing.ts';
 import { decodeStrictBase64 } from '../jobs.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
@@ -47,13 +48,13 @@ function formatLogoReply(meta: dk.GateLogoMeta | null) {
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { asGate, capsOf, client, config, domainResolver, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, prefsOf, PUBLIC_HOSTS, siteNameOf, store, transportHooks } = modules.context;
+  const { areaCodesFallback, asGate, baseCapsOf, capsOf, client, connTypeChangeRefusal, config, defaults, domainResolver, effectiveRelayLabels, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, prefsOf, PUBLIC_HOSTS, siteNameOf, store, transportHooks } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
   const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
   const { snapRunOf } = modules.snapshots;
-  const { accountBusy, applyResidentsPull, lockKeyOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, recordGateState, roleText, startLoginCheck, startPull } = modules.jobs;
+  const { accountBusy, applyResidentsPull, lockKeyOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, pulledMode, recordGateState, roleText, startLoginCheck, startPull, withAccount } = modules.jobs;
   /**
    * Asks DKS Cloud whether a DKS login works: null when it does, else the reply to send (502: DKS Cloud failed).
    *
@@ -89,19 +90,152 @@ export function gatesRoutes(modules: Modules): Route[] {
    * The admin-only connection details of a gate (GET /api/gates/:phone/login).
    *
    * @param gate - The gate record.
-   * @returns GateLoginInfo.
+   * @returns Promise resolving to GateLoginInfo.
    */
-  function loginInfo(gate: Pick<dk.GateRecord, 'dksUser' | 'dksPassword' | 'connType' | 'systemFamily' | 'boardInfo' | 'dksPhone' | 'netHost' | 'netPort' | 'serialDevice' | 'serialBaud'>): dk.GateLoginInfo {
+  async function loginInfo(gate: Pick<dk.GateRecord, 'phoneNumber' | 'dksUser' | 'dksPassword' | 'connType' | 'systemFamily' | 'boardInfo' | 'dksPhone' | 'netHost'
+    | 'netPort' | 'serialDevice' | 'serialBaud' | 'boardModel' | 'boardRevision' | 'memPlus'>): Promise<dk.GateLoginInfo> {
     const systemFamily = gate.systemFamily;
+    const baseNames = dk.getFamilyAdapter(systemFamily).layout === 'series30-triad'
+      ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin')
+      : null;
     return {
       dksUser: gate.dksUser, dksPasswordSet: Boolean(gate.dksPassword), connType: gate.connType, systemFamily,
       boardInfo: gate.boardInfo ?? null,
-      capabilities: capsOf({ connType: gate.connType, systemFamily }),
+      capabilities: capsOf({ connType: gate.connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus }),
+      boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
+      profileCheck: dk.profileCheck(gate, baseNames),
+      relayHolds: await dk.listRelayHolds(store, gate.phoneNumber),
+      firmwareRange: firmwareRangeOf(systemFamily),
       ...(gate.dksPhone && { dksPhone: gate.dksPhone }),
       ...(gate.connType === 'network_tcp' && { netHost: gate.netHost, netPort: gate.netPort ?? dk.defaultNetPortFor(systemFamily) }),
       ...(gate.connType === 'rs232' && { serialDevice: gate.serialDevice, serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD }),
       ...(gate.connType === 'local_serial' && { serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD }),
     };
+  }
+
+  /**
+   * The firmware range a family's board reports in the direct-link handshake.
+   *
+   * @param systemFamily - The gate's family.
+   * @returns [lowest, highest], or null for a family without one (Series 1812).
+   */
+  function firmwareRangeOf(systemFamily: dk.SystemFamily): [number, number] | null {
+    const range = dk.getFamilyAdapter(systemFamily).firmwareRange;
+    return range ? [range[0], range[1]] : null;
+  }
+
+  /**
+   * The board profile inputs of a request, checked for the family. An absent key keeps the stored input when one is
+   * given and is Not set otherwise; null or a blank string clears it.
+   *
+   * @param systemFamily - The gate's family.
+   * @param raw - The request body or query.
+   * @param [stored] - The gate's stored inputs (Gate login).
+   * @returns The checked inputs.
+   * @throws HTTP 400 on a bad input or a revision without a model.
+   */
+  function checkedProfile(systemFamily: dk.SystemFamily, raw: Record<string, unknown>, stored?: dk.ProfileInputs): dk.ProfileInputs {
+    const profile: dk.ProfileInputs = {
+      boardModel: stored && raw.boardModel === undefined
+        ? stored.boardModel : dk.checkBoardModel(raw.boardModel, dk.getFamilyAdapter(systemFamily).models),
+      boardRevision: stored && raw.boardRevision === undefined ? stored.boardRevision : dk.checkBoardRevision(raw.boardRevision),
+      memPlus: stored && raw.memPlus === undefined
+        ? stored.memPlus : dk.checkMemPlus(raw.memPlus, baseCapsOf({ systemFamily }).supportsMemPlus),
+    };
+    dk.checkProfileCombination(profile);
+    return profile;
+  }
+
+  /**
+   * The refusal of an Add Gate serial baud rate the board profile does not offer.
+   *
+   * @param gate - The new gate's family, connection type and board profile.
+   * @param serialBaud - The checked rate, or null on a type without one.
+   * @returns The 400 reply, or null.
+   */
+  function addGateBaudRefusal(gate: Parameters<typeof capsOf>[0], serialBaud: number | null): Reply | null {
+    if (serialBaud === null || capsOf(gate).serialBauds.includes(serialBaud)) return null;
+    return [400, { error: dk.profileUnsupportedMessage(gate, 'serialBauds') }];
+  }
+
+  /**
+   * The refusal of a Gate login request whose board profile would take away what the gate uses: Anti-Pass Back or
+   * Tracker while on, 255 area codes while the gate's setting is 255, the serial baud rate the request leaves, or a
+   * relay that is recorded as held. Compared with the capabilities before the change; reads the database only, and
+   * runs inside the gate's lock (so it never asks whether the account is busy).
+   *
+   * @param gate - The stored gate.
+   * @param profile - The inputs the request leaves (checkedProfile with the stored gate).
+   * @param connType - The connection type the request leaves.
+   * @param serialBaud - The serial baud rate the request leaves, or null on a type without one.
+   * @returns The 409 text, or null.
+   */
+  async function profileChangeRefusal(gate: Gate, profile: dk.ProfileInputs, connType: dk.ConnType, serialBaud: number | null): Promise<string | null> {
+    const before = capsOf(gate);
+    const after = capsOf({ ...gate, ...profile });
+    const reasons: string[] = [];
+    const apbRemoved = before.supportsApb && !after.supportsApb;
+    const trackerRemoved = before.supportsTracker && !after.supportsTracker;
+    const mode255Removed = before.areaCodeModes.includes(255) && !after.areaCodeModes.includes(255);
+    if (apbRemoved || trackerRemoved || mode255Removed) {
+      const prefs = await prefsOf(gate.phoneNumber);
+      if (apbRemoved && antiPassBackOn(prefs.gateConfig)) {
+        reasons.push('Anti-Pass Back is on for this gate, and the new board profile does not have it. Turn Anti-Pass Back off first.');
+      }
+      if (trackerRemoved && prefs.tracker?.enabled) {
+        reasons.push('Tracker is on for this gate, and the new board profile does not have it. Turn Tracker off first.');
+      }
+      if (mode255Removed && dk.areaCodeLimit(prefs.gateConfig?.areaCodes || areaCodesFallback(gate)) === 255) {
+        reasons.push('This gate is set to 255 area codes, and the new board profile cannot hold them. Change Area codes to 10 first.');
+      }
+    }
+    if (serialBaud !== null && !capsOf({ ...gate, ...profile, connType }).serialBauds.includes(serialBaud)) {
+      reasons.push(dk.profileUnsupportedMessage({ ...gate, ...profile }, 'serialBauds'));
+    }
+    // The relays the current capabilities offer and the new ones do not.
+    const allRelays = (before.liveRelays && !after.liveRelays) || (before.localRelays && !after.localRelays);
+    const relay0 = before.supportsRelay0 && !after.supportsRelay0;
+    const fewer = after.maxRelays < before.maxRelays;
+    if (allRelays || relay0 || fewer) {
+      const holds = (await dk.listRelayHolds(store, gate.phoneNumber))
+        .filter(({ relay }) => allRelays || (relay0 && relay === 0) || (fewer && relay >= after.maxRelays));
+      if (holds.length) reasons.push(dk.relayHoldRefusal(holds, await effectiveRelayLabels(gate)));
+    }
+    return reasons.length ? reasons.join(' ') : null;
+  }
+
+  /** The History event, log line and admin alert of a saved board profile. */
+  async function auditProfileChange(user: string, phone: string): Promise<void> {
+    await dk.addEvent(store, phone, { user, action: 'login', summary: 'Changed the gate\'s board profile' });
+    logger('gates').info`${user} changed the board profile of gate ${phone}`;
+    await gateAlert(phone, 'Gate board profile changed', `${user} changed the gate's board profile.`, 'adminAudit')
+      .catch(logged('email', 'Admin audit alert not sent'));
+  }
+
+  /**
+   * The gate configuration a new gate is stored with. Anti-Pass Back on is refused when the board profile takes it
+   * away. On a family with area codes, an "Area codes" value the board cannot hold is refused (a blank one counts as
+   * the setting it falls back to), and a gate whose family cannot hold the server default stores that fallback.
+   *
+   * @param raw - The posted gateConfig.
+   * @param gate - The new gate's family, connection type and board profile.
+   * @returns The gate configuration.
+   * @throws HTTP 400 on a bad value.
+   */
+  function addGateConfig(raw: Record<string, unknown>, gate: Parameters<typeof capsOf>[0] & { boardModel: dk.BoardModel | null }): Record<string, string> {
+    const cfg = gateConfigFrom(raw, gate.boardModel);
+    const caps = capsOf(gate);
+    if (cfg.antiPassBack === 'Y' && baseCapsOf(gate).supportsApb && !caps.supportsApb) {
+      throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 400);
+    }
+    if (!caps.supportsAreaCodes) return cfg;
+    const fallback = areaCodesFallback(gate);
+    const setting = cfg.areaCodes || fallback;
+    if (!caps.areaCodeModes.includes(dk.areaCodeLimit(setting))) {
+      throw dk.httpError(`This gate's board cannot be set to ${setting}`, 400);
+    }
+    if (!cfg.areaCodes && fallback !== defaults.areaCodes) cfg.areaCodes = fallback;
+    return cfg;
   }
 
   // Best-effort sync of a user's updated E.164 phone into their enabled resident portal unit(s) on this gate.
@@ -176,8 +310,9 @@ export function gatesRoutes(modules: Modules): Route[] {
       }];
     }, { socialAllowed: 'all' }),
 
-    // Adds a gate: { phoneNumber?, masterCode, connType?, dksUser, dksPassword, dksPhone?, netHost?, netPort?, serialDevice?,
-    // serialBaud?, gateConfig }. DKS Cloud gates need the DKS login (checked first); network_tcp / rs232 gates need a target
+    // Adds a gate: { phoneNumber?, masterCode, systemFamily?, connType?, dksUser, dksPassword, dksPhone?, netHost?, netPort?,
+    // serialDevice?, serialBaud?, boardModel?, boardRevision?, memPlus?, gateConfig }. The board profile is optional; a
+    // serialBaud it does not offer is 400, and an omitted one is the highest it offers. DKS Cloud gates need the DKS login (checked first); network_tcp / rs232 gates need a target
     // the server allows (checked first) and no DKS login. A gate without its own phone (direct links, or the second panel
     // sharing a dksPhone System ID) gets a synthetic numeric key (900...). Refused (409) when it is managed here already or
     // currently being added. A pending (verified = false) row is staged and a residents pull runs; on success it is
@@ -195,12 +330,16 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (dk.isClientConnType(connType)) {
         return [400, { error: 'Local RS-232 gates must be added via POST /api/gates/local-serial with an initial Web Serial pull.' }];
       }
+      const profiled = { connType, systemFamily, ...checkedProfile(systemFamily, body) };
       const direct = dk.isDirectConnType(connType);
       const masterCode = dk.checkMasterCode(body.masterCode);
       if (!direct && (!String(body.dksUser || '').trim() || !body.dksPassword)) {
         return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
-      const link = dk.checkGateLink(body as Omit<dk.GateInput, 'phoneNumber' | 'masterCode'>, connType, systemFamily);
+      const link = dk.checkGateLink(body as Omit<dk.GateInput, 'phoneNumber' | 'masterCode'>, connType, systemFamily,
+        capsOf(profiled).serialBauds);
+      const baudRefused = addGateBaudRefusal(profiled, link.serialBaud);
+      if (baudRefused) return baudRefused;
       const target = linkFields(link);
       if (direct) await dk.validateGateTarget({ phoneNumber: '', systemFamily, connType, ...target }, config.transports, transportHooks);
       const given = body.phoneNumber === undefined || body.phoneNumber === null || body.phoneNumber === ''
@@ -215,8 +354,10 @@ export function gatesRoutes(modules: Modules): Route[] {
         phoneNumber = given ?? await dk.allocateSyntheticGateKey(store);
       }
       if (target.dksPhone === phoneNumber) delete target.dksPhone;
-      const gateConfig = gateConfigFrom(objectField(body, 'gateConfig') || {});
-      const record = { phoneNumber, masterCode, dksUser: link.user, dksPassword: link.pw, connType, systemFamily, boardInfo: null, ...target };
+      const record = {
+        phoneNumber, masterCode, dksUser: link.user, dksPassword: link.pw, boardInfo: null, ...profiled, ...target,
+      };
+      const gateConfig = addGateConfig(objectField(body, 'gateConfig') || {}, record);
       const adding = asGate({ ...record, addedBy: session.user, addedAt: new Date().toISOString() }, 'admin', session.user);
       const busyError = direct
         ? 'A gate connection is running on this connection target. Try again when it finishes.'
@@ -243,7 +384,8 @@ export function gatesRoutes(modules: Modules): Route[] {
     }),
 
     // Adds a Local RS-232 (Web Serial) gate synchronously using an initial board image pulled locally
-    // by the desktop browser. Dedicated 512 KB route so POST /api/gates keeps its strict 10 KB body limit.
+    // by the desktop browser. Dedicated 512 KB route so POST /api/gates keeps its strict 10 KB body limit. The board
+    // profile and serialBaud are checked as on POST /api/gates.
     webOnly(route('POST', '/api/gates/local-serial', 'user', async ({ session, body }) => {
       if (await dk.isResidentOnlyUser(store, session.user)) {
         return [403, { error: 'Staff access is required to add a gate.' }];
@@ -254,9 +396,11 @@ export function gatesRoutes(modules: Modules): Route[] {
       const systemFamily = dk.checkSystemFamily(body.systemFamily);
       dk.checkConnTypeForFamily('local_serial', systemFamily);
       const adapter = dk.getFamilyAdapter(systemFamily);
-      const caps = capsOf({ connType: 'local_serial', systemFamily });
       const masterCode = dk.checkMasterCode(body.masterCode);
-      const serialBaud = dk.checkSerialBaud(body.serialBaud);
+      const profiled = { connType: 'local_serial' as const, systemFamily, ...checkedProfile(systemFamily, body) };
+      const serialBaud = dk.checkSerialBaud(body.serialBaud, dk.highestSerialBaud(capsOf(profiled).serialBauds));
+      const baudRefused = addGateBaudRefusal(profiled, serialBaud);
+      if (baudRefused) return baudRefused;
       const imageBuf = decodeStrictBase64(body.initialImageB64, adapter.imageSizeBytes, 'initialImageB64');
       let files: dk.BoardFiles;
       try {
@@ -264,10 +408,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       } catch (err) {
         throw dk.httpError((err as Error).message, 400);
       }
-      const gateConfig = gateConfigFrom(objectField(body, 'gateConfig') || {});
-      if (caps.supportsAreaCodes && gateConfig.areaCodes && dk.areaCodeLimit(gateConfig.areaCodes) === 10) {
-        return [400, { error: 'Local RS-232 (Web Serial) requires 255-area-code mode.' }];
-      }
+      const gateConfig = addGateConfig(objectField(body, 'gateConfig') || {}, profiled);
       let boardInfo: dk.BoardInfo | null = null;
       if (body.boardInfo !== undefined && body.boardInfo !== null) {
         boardInfo = dk.parseBoardInfo(body.boardInfo);
@@ -280,18 +421,17 @@ export function gatesRoutes(modules: Modules): Route[] {
         return [409, { error: dk.ALREADY_ADDED }];
       }
       const phoneNumber = given ?? await dk.allocateSyntheticGateKey(store);
-      await dk.beginAddGate(store, {
-        phoneNumber, masterCode, dksUser: '', dksPassword: '', connType: 'local_serial', systemFamily, serialBaud,
-      }, session.user);
+      await dk.beginAddGate(store, { phoneNumber, masterCode, dksUser: '', dksPassword: '', serialBaud, ...profiled }, session.user);
       try {
         await dk.setPrefs(store, phoneNumber, { gateConfig });
         if (boardInfo) await dk.setGateBoardInfo(store, phoneNumber, boardInfo);
-        await recordGateState(phoneNumber, files, masterCode, systemFamily);
+        const mode = await pulledMode(phoneNumber, files);
+        await recordGateState(phoneNumber, files, mode, masterCode, systemFamily);
         const adding = asGate({
-          phoneNumber, masterCode, dksUser: '', dksPassword: '', connType: 'local_serial', systemFamily, boardInfo, serialBaud,
+          phoneNumber, masterCode, dksUser: '', dksPassword: '', boardInfo, serialBaud, ...profiled,
           addedBy: session.user, addedAt: new Date().toISOString(),
         }, 'admin', session.user);
-        await applyResidentsPull(adding, files, () => {});
+        await applyResidentsPull(adding, files, mode, () => {});
         await dk.confirmGate(store, phoneNumber, session.user);
         await dk.addEvent(store, phoneNumber, {
           user: session.user, action: 'pull', what: 'residents', summary: 'Pulled residents (gate added, Web Serial)', result: 'done',
@@ -310,6 +450,19 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!found) return [200, { job: null }];
       const { account: _account, lease: _lease, ...job } = found; // account: the DKS login
       return [200, { job }];
+    }),
+
+    // The capabilities a new gate would have: ?systemFamily=&connType=&boardModel=&boardRevision=&memPlus=, checked as
+    // Add Gate checks them; no gate is needed. An omitted connType answers for the family's first allowed type, so a
+    // form learns that list before it holds a valid type. { capabilities, firmwareRange } (firmwareRange null on 1812).
+    route('GET', '/api/gate-capabilities', 'user', ({ req }) => {
+      const query = (req.query || {}) as Record<string, unknown>;
+      const systemFamily = dk.checkSystemFamily(query.systemFamily);
+      const connType = query.connType === undefined || query.connType === ''
+        ? baseCapsOf({ systemFamily }).allowedConnTypes[0]
+        : dk.checkConnTypeForFamily(dk.checkConnType(query.connType), systemFamily);
+      const capabilities = capsOf({ connType, systemFamily, ...checkedProfile(systemFamily, query) });
+      return [200, { capabilities, firmwareRange: firmwareRangeOf(systemFamily) }];
     }),
 
     route('GET', G, 'gate', async ({ gate }) => [200, await gateInfo(gate)]),
@@ -346,14 +499,17 @@ export function gatesRoutes(modules: Modules): Route[] {
       return [200, { ok: true }];
     })),
 
-    // The gate's connection: GET GateLoginInfo { dksUser, dksPasswordSet, connType, capabilities, dksPhone?, netHost?, netPort?,
-    // serialDevice?, serialBaud? } (admins only; the direct-link target is never shown elsewhere). PUT { dksUser?,
-    // dksPassword? (blank keeps), masterCode?, connType?, dksPhone?, netHost?, netPort?, serialDevice?, serialBaud? }: a new DKS
-    // login is checked with DKS Cloud and saved at once (200); a new master code, connection type or target is checked
-    // (target against the server's transports settings first) by a residents pull and saved only when it succeeds (202;
-    // progress via G/job).
-    webOnly(route('GET', `${G}/login`, 'gate-admin', ({ gate }) => [200, loginInfo(gate)])),
+    // The gate's connection: GET GateLoginInfo { dksUser, dksPasswordSet, connType, capabilities, boardModel, boardRevision,
+    // memPlus, relayHolds, firmwareRange, dksPhone?, netHost?, netPort?, serialDevice?, serialBaud? } (admins only; the direct-link target is
+    // never shown elsewhere). PUT { dksUser?, dksPassword? (blank keeps), masterCode?, connType?, dksPhone?, netHost?, netPort?,
+    // serialDevice?, serialBaud?, boardModel?, boardRevision?, memPlus? (absent keeps; null or blank clears) }: the board
+    // profile is saved at once, inside the gate's lock and after its guards (409); a new DKS login is checked with DKS Cloud and
+    // saved at once (200); a new master code, connection type or target is checked (target against the server's transports
+    // settings first) by a residents pull and saved only when it succeeds (202; progress via G/job). A change to a connection
+    // type without live relays is 409 while a relay hold is recorded.
+    webOnly(route('GET', `${G}/login`, 'gate-admin', async ({ gate }) => [200, await loginInfo(gate)])),
     webOnly(route('PUT', `${G}/login`, 'gate-admin', async ({ session, gate, body }) => {
+      // Every 400 of the body comes first.
       if (body.systemFamily !== undefined && dk.checkSystemFamily(body.systemFamily) !== gate.systemFamily) {
         return [400, { error: 'Cannot change systemFamily of an existing gate; delete and re-add the gate instead.' }];
       }
@@ -364,50 +520,57 @@ export function gatesRoutes(modules: Modules): Route[] {
         const dksUser = body.dksUser === undefined ? gate.dksUser : String(body.dksUser).trim();
         if (!dksUser || !(body.dksPassword || gate.dksPassword)) return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
-      const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, body as dk.GateLoginChange);
-      if (clientLocal) {
-        if (masterCode !== gate.masterCode) {
-          return [400, { error: 'Changing the master code on a Local RS-232 gate requires a verified Web Serial pull via POST /api/gates/:phone/login/local-serial.' }];
-        }
-        const nextBaud = link.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
-        const typeChanged = connType !== gate.connType;
-        const baudChanged = (gate.serialBaud ?? null) !== nextBaud;
-        if (!typeChanged && !baudChanged) return [200, { ...loginInfo(gate), changed: false }];
-        if (capsOf({ connType: 'local_serial', systemFamily: gate.systemFamily }).supportsAreaCodes
-          && dk.areaCodeLimit((await prefsOf(gate.phoneNumber)).gateConfig?.areaCodes) === 10) {
-          return [400, { error: 'Local RS-232 (Web Serial) requires 255-area-code mode. Switch this gate to 255 area codes in Board Settings first.' }];
-        }
-        const busyReply = await busy(gate);
-        if (busyReply) return busyReply;
-        const updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
-        const timers = await dk.listRelayTimers(store, gate.phoneNumber);
-        for (const timer of timers) await dk.clearRelayTimer(store, gate.phoneNumber, timer.relay);
-        const typeLabel = dk.CONN_TYPE_META.local_serial.label;
-        const what = typeChanged ? `connection type (now ${typeLabel})` : `serial baud rate (${nextBaud})`;
-        await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'login', summary: `Changed the gate's ${what}` });
-        logger('gates').info`${session.user} changed the ${what} of gate ${gate.phoneNumber}`;
-        await gateAlert(
-          gate.phoneNumber,
-          typeChanged ? 'Gate connection type changed' : 'Gate connection updated',
-          `${session.user} changed the gate's ${what}.`,
-          'adminAudit',
-        ).catch(logged('email', 'Admin audit alert not sent'));
-        gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(asGate(updated, gate.role, session.user)) });
-        return [200, { ...loginInfo(updated), changed: true }];
+      const profile = checkedProfile(gate.systemFamily, body, gate);
+      const profileChanged = (['boardModel', 'boardRevision', 'memPlus'] as const).some((key) => profile[key] !== gate[key]);
+      const profiled: Gate = { ...gate, ...profile };
+      const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, body as dk.GateLoginChange,
+        capsOf({ ...profiled, connType: nextConnType }).serialBauds);
+      if (clientLocal && masterCode !== gate.masterCode) {
+        return [400, { error: 'Changing the master code on a Local RS-232 gate requires a verified Web Serial pull via POST /api/gates/:phone/login/local-serial.' }];
       }
       const target = linkFields(link);
       if (direct) await dk.validateGateTarget({ phoneNumber: gate.phoneNumber, systemFamily: gate.systemFamily, connType, ...target }, config.transports, transportHooks);
-      const next = { masterCode, connType, dksUser: link.user, dksPassword: link.pw, ...target };
-      const loginChanged = !direct && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
+      // Then the DKS Cloud login check.
+      const loginChanged = !direct && !clientLocal && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
       if (loginChanged) {
         const refused = await dksLoginRefusal(link.user, link.pw);
         if (refused) return refused;
       }
+      const next = { masterCode, connType, dksUser: link.user, dksPassword: link.pw, ...target };
+      const nextBaud = link.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
+      const typeChanged = connType !== gate.connType;
+      const baudChanged = (gate.serialBaud ?? null) !== nextBaud;
       const targetChanged = (['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud'] as const)
         .some((key) => (next[key] ?? null) !== (gate[key] ?? null));
-      if (masterCode === gate.masterCode && connType === gate.connType && !targetChanged) {
-        if (!loginChanged) return [200, { ...loginInfo({ ...gate, ...next }), changed: false }];
-        await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
+      const branch = clientLocal
+        ? (typeChanged || baudChanged ? 'local' : 'unchanged')
+        : masterCode === gate.masterCode && !typeChanged && !targetChanged ? (loginChanged ? 'dksLogin' : 'unchanged') : 'check';
+      const trial: Gate = {
+        ...profiled, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined,
+        ...next, user: link.user, password: link.pw,
+      };
+      // Under the gate's lock (busy: 409): the two guards, the profile save and the saves no job makes; database calls only.
+      let updated = null as dk.GateRecord | null;
+      const refused = await withAccount(gate, async (): Promise<Reply | null> => {
+        const refusal = await profileChangeRefusal(gate, profile, connType, link.serialBaud) ?? await connTypeChangeRefusal(gate, connType);
+        if (refusal) return [409, { error: refusal }];
+        if (profileChanged) await dk.setGateBoardProfile(store, gate.phoneNumber, profile);
+        if (branch === 'local') updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
+        else if (branch === 'dksLogin') await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
+        return null;
+      });
+      if (refused) return refused;
+      if (branch === 'check') {
+        // Decided before anything is awaited, so the account cannot become busy between the lock and the job's claim.
+        const started = busy(gate) || busy(trial) || (startLoginCheck(trial), [202, { checking: true }] as Reply);
+        if (profileChanged) await auditProfileChange(session.user, gate.phoneNumber);
+        return started;
+      }
+      if (profileChanged) await auditProfileChange(session.user, gate.phoneNumber);
+      if (branch === 'unchanged') {
+        return [200, { ...await loginInfo(clientLocal ? profiled : { ...profiled, ...next }), changed: profileChanged }];
+      }
+      if (branch === 'dksLogin') {
         await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'login', summary: 'Changed the gate\'s DKS login' });
         logger('gates').info`${session.user} changed the DKS login of gate ${gate.phoneNumber}`;
         await gateAlert(
@@ -416,13 +579,22 @@ export function gatesRoutes(modules: Modules): Route[] {
           `${session.user} changed the gate's DKS login.`,
           'adminAudit',
         ).catch(logged('email', 'Admin audit alert not sent'));
-        return [200, { ...loginInfo({ ...gate, ...next }), changed: true }];
+        return [200, { ...await loginInfo({ ...profiled, ...next }), changed: true }];
       }
-      const trial: Gate = {
-        ...gate, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined,
-        ...next, user: link.user, password: link.pw,
-      };
-      return busy(gate) || busy(trial) || (startLoginCheck(trial), [202, { checking: true }]);
+      const saved = updated!;
+      await dk.cancelRelayTimers(store, gate.phoneNumber);
+      const typeLabel = dk.CONN_TYPE_META.local_serial.label;
+      const what = typeChanged ? `connection type (now ${typeLabel})` : `serial baud rate (${nextBaud})`;
+      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'login', summary: `Changed the gate's ${what}` });
+      logger('gates').info`${session.user} changed the ${what} of gate ${gate.phoneNumber}`;
+      await gateAlert(
+        gate.phoneNumber,
+        typeChanged ? 'Gate connection type changed' : 'Gate connection updated',
+        `${session.user} changed the gate's ${what}.`,
+        'adminAudit',
+      ).catch(logged('email', 'Admin audit alert not sent'));
+      gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(asGate(saved, gate.role, session.user)) });
+      return [200, { ...await loginInfo(saved), changed: true }];
     })),
 
     // Switches a gate to Local RS-232 (Web Serial) or updates its masterCode/serialBaud on Local RS-232.
@@ -430,11 +602,12 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${G}/login/local-serial`, 'gate-admin', async ({ session, gate, body }) => {
       dk.checkConnTypeForFamily('local_serial', gate.systemFamily);
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
-      const caps = capsOf({ connType: 'local_serial', systemFamily: gate.systemFamily });
       const masterCode = body.masterCode !== undefined && body.masterCode !== null && body.masterCode !== ''
         ? dk.checkMasterCode(body.masterCode)
         : gate.masterCode;
-      const serialBaud = dk.checkSerialBaud(body.serialBaud !== undefined ? body.serialBaud : gate.serialBaud);
+      const serialBauds = capsOf({ ...gate, connType: 'local_serial' }).serialBauds;
+      const serialBaud = dk.checkSerialBaud(body.serialBaud !== undefined ? body.serialBaud : gate.serialBaud,
+        dk.highestSerialBaud(serialBauds));
       const codeChanged = masterCode !== gate.masterCode;
       const hasImage = body.verifiedImageB64 !== undefined && body.verifiedImageB64 !== null && body.verifiedImageB64 !== '';
       if (codeChanged && !hasImage) {
@@ -454,11 +627,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         boardInfo = dk.parseBoardInfo(body.boardInfo);
         if (!boardInfo) return [400, { error: 'Invalid boardInfo payload' }];
       }
-      if (caps.supportsAreaCodes && dk.areaCodeLimit((await prefsOf(gate.phoneNumber)).gateConfig?.areaCodes) === 10) {
-        return [400, { error: 'Local RS-232 (Web Serial) requires 255-area-code mode. Switch this gate to 255 area codes in Board Settings first.' }];
-      }
-      const busyReply = busy(gate);
-      if (busyReply) return await busyReply;
+      if (!serialBauds.includes(serialBaud)) return [409, { error: dk.profileUnsupportedMessage(gate, 'serialBauds') }];
       const priorLogin: dk.GateLoginChange = {
         connType: gate.connType,
         masterCode: gate.masterCode,
@@ -472,24 +641,34 @@ export function gatesRoutes(modules: Modules): Route[] {
       };
       const typeChanged = gate.connType !== 'local_serial';
       const baudChanged = (gate.serialBaud ?? null) !== serialBaud;
-      const updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType: 'local_serial', masterCode, serialBaud });
-      if (boardInfo) {
-        await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
-        updated.boardInfo = boardInfo;
-      }
-      const updatedGate = asGate(updated, gate.role, session.user);
-      if (files) {
-        try {
-          await recordGateState(gate.phoneNumber, files, masterCode, gate.systemFamily);
-          await applyResidentsPull(updatedGate, files, () => {});
-        } catch (err) {
-          await dk.updateGateLogin(store, gate.phoneNumber, priorLogin)
-            .catch(logged('gates', 'Failed to roll back gate login after local-serial pull error'));
-          throw err;
+      // The gate's lock (busy: 409) from the guard to the applied image, or to the roll-back when the apply fails.
+      let saved = null as dk.GateRecord | null;
+      const refused = await withAccount(gate, async (): Promise<Reply | null> => {
+        const refusal = await connTypeChangeRefusal(gate, 'local_serial');
+        if (refusal) return [409, { error: refusal }];
+        const record = await dk.updateGateLogin(store, gate.phoneNumber, { connType: 'local_serial', masterCode, serialBaud });
+        if (boardInfo) {
+          await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
+          record.boardInfo = boardInfo;
         }
-      }
-      const timers = await dk.listRelayTimers(store, gate.phoneNumber);
-      for (const timer of timers) await dk.clearRelayTimer(store, gate.phoneNumber, timer.relay);
+        if (files) {
+          try {
+            const mode = await pulledMode(gate.phoneNumber, files);
+            await recordGateState(gate.phoneNumber, files, mode, masterCode, gate.systemFamily);
+            await applyResidentsPull(asGate(record, gate.role, session.user), files, mode, () => {});
+          } catch (err) {
+            await dk.updateGateLogin(store, gate.phoneNumber, priorLogin)
+              .catch(logged('gates', 'Failed to roll back gate login after local-serial pull error'));
+            throw err;
+          }
+        }
+        saved = record;
+        return null;
+      });
+      if (refused) return refused;
+      const updated = saved!;
+      const updatedGate = asGate(updated, gate.role, session.user);
+      await dk.cancelRelayTimers(store, gate.phoneNumber);
       const typeLabel = dk.CONN_TYPE_META.local_serial.label;
       const changes = [
         ...(codeChanged ? ['master code'] : []),
@@ -506,7 +685,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
       gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(updatedGate) });
-      return [200, { ...loginInfo(updated), changed: true, checking: false }];
+      return [200, { ...await loginInfo(updated), changed: true, checking: false }];
     }, { bodyLimit: LOCAL_SERIAL_BODY_LIMIT })),
 
     // Gate users (admins only): GET the list; POST { username, password, role } creates an account with access to this

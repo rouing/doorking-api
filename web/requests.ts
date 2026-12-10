@@ -95,7 +95,7 @@ const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps
 const STEP_UP = [
   'POST /api/gates/local-serial',
   `POST ${G}/send`, `POST ${G}/local-sync/begin`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `DELETE ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
-  `PUT ${G}/login`, `POST ${G}/login/local-serial`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
+  `PUT ${G}/login`, `POST ${G}/login/local-serial`, `DELETE ${G}/relays/:relay/hold-record`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
   `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
   `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
   `PUT ${G}/logo`, `PUT ${G}/logo/settings`, `DELETE ${G}/logo`,

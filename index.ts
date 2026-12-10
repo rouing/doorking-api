@@ -27,6 +27,7 @@ export * from './src/gate-email.ts';
 export * from './src/audit.ts';
 export * from './src/schedules.ts';
 export * from './src/relay-timers.ts';
+export * from './src/board-profiles.ts';
 export * from './src/pull-archive.ts';
 export * from './src/tx-audit.ts';
 export * from './src/webhooks.ts';
@@ -49,7 +50,8 @@ export {
   isDirectConnType, isSoapConnType, isClientConnType, isSystemFamily,
 } from './src/types.ts';
 export type {
-  ConnType, SoapConnType, DirectConnType, ClientConnType, SystemFamily, BoardInfo, BoardFiles,
+  ConnType, SoapConnType, DirectConnType, ClientConnType, SystemFamily, BoardInfo, BoardFiles, AreaCodeMode,
+  BoardModel, BoardRevision, MemPlus, RelayHold,
   GateCapabilities, GateLoginInfo, GateSettingKind, GateSettingOption, TransportsInfo,
 } from './src/types.ts';
 export * from './src/families/index.ts';

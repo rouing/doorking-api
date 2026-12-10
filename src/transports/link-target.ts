@@ -16,9 +16,16 @@ export const DEFAULT_1812_NET_PORT = 1500;
 /** Default allowed TCP ports for direct gate connections (Series-30 + Series-1812 factory defaults). */
 export const DEFAULT_ALLOWED_PORTS = [DEFAULT_NET_PORT, DEFAULT_1812_NET_PORT] as const;
 
+// Series 4E has no TCP link; its entry only keeps the table complete.
+const DEFAULT_NET_PORTS: Record<SystemFamily, number> = {
+  series30: DEFAULT_NET_PORT,
+  series4e: DEFAULT_NET_PORT,
+  series1812: DEFAULT_1812_NET_PORT,
+};
+
 /** Returns the default TCP port for a gate family (`1500` for `series1812`, `1040` for `series30`). */
 export function defaultNetPortFor(systemFamily: SystemFamily): number {
-  return systemFamily === 'series1812' ? DEFAULT_1812_NET_PORT : DEFAULT_NET_PORT;
+  return DEFAULT_NET_PORTS[systemFamily];
 }
 export const SERIAL_BAUDS = [9600, 19200] as const;
 export const DEFAULT_SERIAL_BAUD = 19200;
@@ -85,12 +92,13 @@ export function checkSerialDevice(device: unknown): string {
 /**
  * Checks a serial baud rate.
  *
- * @param baud - The rate (blank = DEFAULT_SERIAL_BAUD).
+ * @param baud - The rate (blank = fallback).
+ * @param [fallback] - The rate of a blank value (default DEFAULT_SERIAL_BAUD).
  * @returns 9600 or 19200.
  * @throws HTTP 400 for any other rate.
  */
-export function checkSerialBaud(baud: unknown): number {
-  const rate = baud === undefined || baud === null || baud === '' ? DEFAULT_SERIAL_BAUD : Number(baud);
+export function checkSerialBaud(baud: unknown, fallback: number = DEFAULT_SERIAL_BAUD): number {
+  const rate = baud === undefined || baud === null || baud === '' ? fallback : Number(baud);
   if (!(SERIAL_BAUDS as readonly number[]).includes(rate)) throw httpError('The serial baud rate must be 9600 or 19200');
   return rate;
 }

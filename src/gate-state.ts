@@ -31,7 +31,7 @@ import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
   type BoardBuffers, type EditOptions,
 } from './residents-edit.ts';
-import type { ResidentRow, SystemFamily } from './types.ts';
+import type { AreaCodeMode, ResidentRow, SystemFamily } from './types.ts';
 import { httpError } from './errors.ts';
 
 const SCRAMBLE = 0xaa;
@@ -61,7 +61,7 @@ type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hid
 export interface WorkingState {
   systemFamily?: SystemFamily;
   dirDigits: number;
-  areaCodeMode: number;
+  areaCodeMode: AreaCodeMode;
   areaCodes: (string | null)[];
   middlePointer: string;
   residents: ResidentValues[];
@@ -85,10 +85,11 @@ const written = WRITTEN_FIELDS;
  * code digits, the middle-entry pointer and the area-code table.
  *
  * @param names - Raw `names.bin` buffer.
+ * @param mode - Its area-code mode.
  * @returns `Uint8Array` result.
  */
-function coveredHeader(names: Buffer): Uint8Array {
-  const { areaCodeOffset, areaCodeSlots, directoryOffset } = namesLayout(names);
+function coveredHeader(names: Buffer, mode: AreaCodeMode | null): Uint8Array {
+  const { areaCodeOffset, areaCodeSlots, directoryOffset } = namesLayout(names, mode);
   const covered = new Uint8Array(Math.min(directoryOffset, names.length));
   const mark = (from: number, to: number) => covered.fill(1, from, Math.min(to, covered.length));
   for (const field of GATE_SETTING_FIELDS) mark(field.offset, field.offset + field.type.size);
@@ -103,10 +104,11 @@ const blankByte = (offset: number): number => (BLANK_SPACES.some(([a, b]) => off
  * The undecoded, non-blank names.bin bytes before the directory, as runs: { "037": "01" }.
  *
  * @param names - Raw `names.bin` buffer.
+ * @param mode - Its area-code mode.
  * @returns `Record<string, string>` result.
  */
-function extraBytes(names: Buffer): Record<string, string> {
-  const covered = coveredHeader(names);
+function extraBytes(names: Buffer, mode: AreaCodeMode | null): Record<string, string> {
+  const covered = coveredHeader(names, mode);
   const odd = (offset: number) => !covered[offset] && names[offset] !== blankByte(offset);
   const out: Record<string, string> = {};
   for (let offset = 0; offset < covered.length; offset++) {
@@ -123,10 +125,11 @@ function extraBytes(names: Buffer): Record<string, string> {
  * Writes extra bytes back (only where nothing else is decoded).
  *
  * @param names - Raw `names.bin` buffer.
+ * @param mode - Its area-code mode.
  * @param [extra] - Additional text or options.
  */
-function writeExtra(names: Buffer, extra: Record<string, string> = {}): void {
-  const covered = coveredHeader(names);
+function writeExtra(names: Buffer, mode: AreaCodeMode | null, extra: Record<string, string> = {}): void {
+  const covered = coveredHeader(names, mode);
   for (const [off, hex] of Object.entries(extra)) {
     const at = parseInt(off, 16);
     Buffer.from(hex, 'hex').forEach((byte, i) => { if (at + i < covered.length && !covered[at + i]) names[at + i] = byte; });
@@ -175,8 +178,8 @@ export function buildCards(size: number, slots: GateCard[]): Buffer {
 export function decodeWorking(bufs: BoardBuffers): WorkingState {
   return {
     dirDigits: namesDirDigits(bufs.names),
-    areaCodeMode: namesLayout(bufs.names).areaCodeMode,
-    areaCodes: parseNamesBin(bufs.names).areaCodes,
+    areaCodeMode: namesLayout(bufs.names, bufs.areaCodeMode).areaCodeMode,
+    areaCodes: parseNamesBin(bufs.names, bufs.areaCodeMode).areaCodes,
     middlePointer: bufs.names.toString('hex', NAMES_MIDDLE_POINTER_OFFSET, NAMES_MIDDLE_POINTER_OFFSET + 3),
     residents: residentRows(bufs).rows.map((resident) => ({
       ...Object.fromEntries(VALUE_FIELDS.map((key) => [key, resident[key]])), directoryCode: resident.directoryCode,
@@ -184,7 +187,7 @@ export function decodeWorking(bufs: BoardBuffers): WorkingState {
     }) as ResidentValues),
     cards: cardSlots(bufs.cards),
     settings: Object.fromEntries(decodeGateSettings(bufs.names).filter((setting) => !setting.secret).map((setting) => [setting.key, setting.value])),
-    extra: extraBytes(bufs.names),
+    extra: extraBytes(bufs.names, bufs.areaCodeMode),
     sizes: { names: bufs.names.length, phone: bufs.phone.length, cards: bufs.cards.length },
   };
 }
@@ -199,10 +202,11 @@ const editOf = (resident: ResidentValues) => ({
  * The area-code table written in names.bin's current layout.
  *
  * @param names - Raw `names.bin` buffer.
+ * @param mode - Its area-code mode.
  * @param codes - `(string | null)[]` value.
  */
-function writeAreaCodes(names: Buffer, codes: (string | null)[]): void {
-  const { areaCodeOffset, areaCodeSlots } = namesLayout(names);
+function writeAreaCodes(names: Buffer, mode: AreaCodeMode | null, codes: (string | null)[]): void {
+  const { areaCodeOffset, areaCodeSlots } = namesLayout(names, mode);
   for (let i = 0; i < areaCodeSlots && areaCodeOffset + i * 2 + 2 <= names.length; i++) {
     (codes[i] ? encodeBcd(codes[i], 2) : Buffer.from([0xff, 0xff])).copy(names, areaCodeOffset + i * 2);
   }
@@ -213,15 +217,16 @@ function writeAreaCodes(names: Buffer, codes: (string | null)[]): void {
  * name order like any add, but where an entry ends up also depends on the names at the time it was added.
  *
  * @param names - Raw `names.bin` buffer.
+ * @param mode - Its area-code mode.
  * @param residents - `ResidentValues[]` value.
  */
-function orderDirectory(names: Buffer, residents: ResidentValues[]): void {
-  const dir = parseNamesBin(names).directory;
+function orderDirectory(names: Buffer, mode: AreaCodeMode | null, residents: ResidentValues[]): void {
+  const dir = parseNamesBin(names, mode).directory;
   const byCode = new Map(dir.map((entry) => [entry.directoryCode, names.subarray(entry.entryOffset, entry.entryOffset + NAMES_ENTRY_SIZE)]));
   const order = residents.filter((resident) => resident.entryOffset != null).sort((a, b) => a.entryOffset! - b.entryOffset!).map((resident) => resident.directoryCode);
   if (byCode.size !== dir.length || order.length !== dir.length || order.some((code) => !byCode.has(code))) return;
   const entries = order.map((code) => Buffer.from(byCode.get(code)!));
-  const start = namesLayout(names).directoryOffset;
+  const start = namesLayout(names, mode).directoryOffset;
   entries.forEach((entry, i) => entry.copy(names, start + i * NAMES_ENTRY_SIZE));
 }
 
@@ -248,10 +253,11 @@ function orderPhone(bufs: BoardBuffers, residents: ResidentValues[]): Buffer {
 
 /**
  * The board files of a working copy: the base files with the values written over them. Steps, in this order:
- * directory code digits; the area-code table (when the layout is unchanged); directory codes removed, entry codes
+ * directory code digits; a 10-mode base converted to 255 when the working copy is in 255 mode (the layout is then
+ * unchanged); the area-code table (when the layout is unchanged); directory codes removed, entry codes
  * that change cleared (so codes moved or swapped between residents never collide half-way), resident values that
  * differ, codes added (a blank name as the gate's empty slot); the area-code layout and then its table
- * (when the layout changed, with every resident's area code pointed at the new table); settings that differ (read-only ones too, from their stored values); the extra bytes;
+ * (when the layout changed, i.e. 255 to 10, with every resident's area code pointed at the new table); settings that differ (read-only ones too, from their stored values); the extra bytes;
  * the directory order and middle-entry pointer; the master code, when given (from managed_gates; it isn't in the
  * values tables; else the base's bytes stay); the phone records' positions; cards.bin from its slots.
  *
@@ -260,14 +266,19 @@ function orderPhone(bufs: BoardBuffers, residents: ResidentValues[]): Buffer {
  * @param [options] - Options object.
  * @param [options.masterCode] - 4-digit gate master code.
  * @param [options.opts] - Optional settings.
- * @returns `BoardBuffers` result.
+ * @returns `BoardBuffers` result, in the working copy's area-code mode.
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCode, ...opts }: BuildOptions = {}): BoardBuffers {
-  let bufs: BoardBuffers = { names: Buffer.from(base.names), phone: Buffer.from(base.phone), cards: Buffer.from(base.cards) };
+  let bufs: BoardBuffers = { names: Buffer.from(base.names), phone: Buffer.from(base.phone), cards: Buffer.from(base.cards), areaCodeMode: base.areaCodeMode };
   if (working.dirDigits !== namesDirDigits(bufs.names)) bufs = convertDirDigits(bufs, working.dirDigits);
-  const sameLayout = working.areaCodeMode === namesLayout(bufs.names).areaCodeMode;
-  if (sameLayout) writeAreaCodes(bufs.names, working.areaCodes);
+  // Growing to 255 first lets the edits use the larger table: a full 10-slot base would refuse a new area code.
+  if (working.areaCodeMode === 255 && namesLayout(bufs.names, bufs.areaCodeMode).areaCodeMode === 10) bufs = convertAreaCodeMode(bufs, 255);
+  const sameLayout = working.areaCodeMode === namesLayout(bufs.names, bufs.areaCodeMode).areaCodeMode;
+  if (sameLayout) {
+    bufs = { ...bufs, areaCodeMode: working.areaCodeMode };
+    writeAreaCodes(bufs.names, bufs.areaCodeMode, working.areaCodes);
+  }
   const want = new Set(working.residents.map((resident) => resident.directoryCode));
   const have = new Map(residentRows(bufs).rows.map((resident) => [resident.directoryCode, resident as ResidentValues]));
   for (const code of have.keys()) if (!want.has(code)) bufs = removeDirectoryCode(bufs, code);
@@ -284,7 +295,7 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
   }
   if (!sameLayout) {
     bufs = convertAreaCodeMode(bufs, working.areaCodeMode);
-    writeAreaCodes(bufs.names, working.areaCodes);
+    writeAreaCodes(bufs.names, bufs.areaCodeMode, working.areaCodes);
     // The residents' area codes were written against the old table; point each at its place in the new one.
     for (const resident of working.residents) if (resident.areaCode) bufs = applyResidentEdit(bufs, { directoryCode: resident.directoryCode, areaCode: resident.areaCode }, opts);
   }
@@ -295,11 +306,15 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
     try { field.type.encode!(v).copy(names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`, 400); }
   }
   clearRangeMirror(names, base.names, working);
-  writeExtra(names, working.extra);
-  orderDirectory(names, working.residents);
+  const mode = working.areaCodeMode;
+  writeExtra(names, mode, working.extra);
+  orderDirectory(names, mode, working.residents);
   Buffer.from(working.middlePointer, 'hex').copy(names, NAMES_MIDDLE_POINTER_OFFSET);
   if (masterCode) writeMasterCode(names, masterCode);
-  return { names, phone: orderPhone({ names, phone: bufs.phone, cards: bufs.cards }, working.residents), cards: buildCards(base.cards.length, working.cards) };
+  return {
+    names, phone: orderPhone({ names, phone: bufs.phone, cards: bufs.cards, areaCodeMode: mode }, working.residents),
+    cards: buildCards(base.cards.length, working.cards), areaCodeMode: mode,
+  };
 }
 
 // When Relay 1's range "to" differs from the base, blanks its 0x013-0x014 mirror; writeExtra then writes back a non-blank
@@ -339,7 +354,9 @@ export function buildFromValues(working: WorkingState, opts: BuildOptions = {}):
   const names = Buffer.alloc(working.sizes.names, 0xff);
   for (const [a, b] of BLANK_SPACES) names.fill(0x20, a, b);
   names[NAMES_DIR_DIGITS_OFFSET] = working.dirDigits;
-  const out = buildFiles({ names, phone: Buffer.alloc(working.sizes.phone, 0xff), cards: Buffer.alloc(working.sizes.cards, 0xff) }, working, opts);
+  const out = buildFiles({
+    names, phone: Buffer.alloc(working.sizes.phone, 0xff), cards: Buffer.alloc(working.sizes.cards, 0xff), areaCodeMode: working.areaCodeMode,
+  }, working, opts);
   // buildFiles keeps a setting's bytes when they already decode to its value; blank bytes can decode to a value whose
   // own encoding differs (e.g. 0xFF for ''), so each setting is written here in its encoded form.
   for (const field of written) {
@@ -569,18 +586,24 @@ function itemLabel(kind: ConflictKind, key: string, ...values: unknown[]): strin
  * working copy -> the gate's; changed only in the working copy, or both to the same -> the working copy's; changed
  * differently on both -> a conflict, keeping the working copy's. Earlier conflicts stay while their item still
  * differs from the gate. layoutChanged: the directory code digits or area-code mode changed on either side, so the
- * changes can't be put back item by item (the caller takes the gate's version).
+ * changes can't be put back item by item (the caller takes the gate's version). With keepLayout, a working copy whose
+ * digits or mode changed is not a layout change: its items are compared by value and the plan's gate carries the
+ * working copy's layout values, so that conversion stays unsent (the gate's layout must still be oldBase's).
  *
  * @param oldBase - `WorkingState` value.
  * @param mine - `WorkingState` value.
  * @param gate - Resolved managed gate record with role and DKS credentials.
  * @param [earlier] - `Conflict[]` value.
+ * @param [options] - keepLayout: keep a layout the working copy changed (see above).
  * @returns `RebasePlan` result.
  */
-export function rebasePlan(oldBase: WorkingState, mine: WorkingState, gate: WorkingState, earlier: Conflict[] = []): RebasePlan {
-  const layoutChanged = oldBase.dirDigits !== gate.dirDigits || oldBase.areaCodeMode !== gate.areaCodeMode
-    || oldBase.dirDigits !== mine.dirDigits || oldBase.areaCodeMode !== mine.areaCodeMode;
-  const plan: RebasePlan = { gate, changes: [], conflicts: [], fromGate: 0, layoutChanged };
+export function rebasePlan(
+  oldBase: WorkingState, mine: WorkingState, gate: WorkingState, earlier: Conflict[] = [], { keepLayout = false }: { keepLayout?: boolean } = {},
+): RebasePlan {
+  const mineMoved = oldBase.dirDigits !== mine.dirDigits || oldBase.areaCodeMode !== mine.areaCodeMode;
+  const layoutChanged = oldBase.dirDigits !== gate.dirDigits || oldBase.areaCodeMode !== gate.areaCodeMode || (mineMoved && !keepLayout);
+  const start = mineMoved && !layoutChanged ? { ...gate, ...Object.fromEntries(LAYOUT_KEYS.map((key) => [key, mine[key]])) } : gate;
+  const plan: RebasePlan = { gate: start, changes: [], conflicts: [], fromGate: 0, layoutChanged };
   if (layoutChanged) return plan;
   const [baseItems, mineItems, gateItems] = [itemsOf(oldBase), itemsOf(mine), itemsOf(gate)];
   for (const kind of ['resident', 'card', 'setting'] as const) {
@@ -673,7 +696,7 @@ const hex = (value: number) => `0x${value.toString(16)}`;
  * @param b - Second board buffer set to compare.
  * @returns `RoundTripProblem[]` result.
  */
-export function fileDifferences(a: BoardBuffers, b: BoardBuffers): RoundTripProblem[] {
+export function fileDifferences(a: Omit<BoardBuffers, 'areaCodeMode'>, b: Omit<BoardBuffers, 'areaCodeMode'>): RoundTripProblem[] {
   return (['names', 'phone', 'cards'] as const)
     .map((fileName) => ({ fileName, diff: differences(a[fileName], b[fileName]) }))
     .filter(({ diff }) => diff.bytes)
@@ -701,9 +724,9 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
       problems.push({ file: 'names.bin', bytes: field.type.size, offsets: [hex(field.offset)], settings: [field.key], error: (err as Error).message });
     }
   }
-  const extra = extraBytes(pulled.names);
+  const extra = extraBytes(pulled.names, pulled.areaCodeMode);
   for (const [off, bytes] of Object.entries(extra)) names.fill(SCRAMBLE, parseInt(off, 16), parseInt(off, 16) + bytes.length / 2);
-  writeExtra(names, extra);
+  writeExtra(names, pulled.areaCodeMode, extra);
 
   /** Residents: name and flag bits (vendor, shown) in names.bin, bytes 2-9 of each phone record. */
   const { rows } = residentRows(pulled);
@@ -713,7 +736,7 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
     names[resident.entryOffset! + 15] ^= 0x21;
     phone.fill(SCRAMBLE, resident.recordOffset! + 2, resident.recordOffset! + 10);
   }
-  let bufs: BoardBuffers = { names, phone, cards: pulled.cards };
+  let bufs: BoardBuffers = { names, phone, cards: pulled.cards, areaCodeMode: pulled.areaCodeMode };
   for (const resident of placed) {
     try { bufs = applyResidentEdit(bufs, editOf(resident), opts); } catch (err) {
       problems.push({ file: 'phone.bin', bytes: 0, offsets: [hex(resident.recordOffset!)], error: `Directory code ${resident.directoryCode}: ${(err as Error).message}` });
@@ -728,7 +751,7 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
   }
 
   /** Cards: built from their slots. */
-  const out: BoardBuffers = { names: bufs.names, phone: bufs.phone, cards: buildCards(pulled.cards.length, cardSlots(pulled.cards)) };
+  const out: BoardBuffers = { names: bufs.names, phone: bufs.phone, cards: buildCards(pulled.cards.length, cardSlots(pulled.cards)), areaCodeMode: pulled.areaCodeMode };
   problems.push(...labelled(pulled, out));
   const carried = GATE_SETTING_FIELDS.filter((field) => !written.includes(field)).map((field) => field.key);
   return { ok: !problems.length, problems, carried };
@@ -893,7 +916,7 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
     conflicts: head.conflicts,
     state: {
       dirDigits: head.dir_digits,
-      areaCodeMode: head.area_code_mode,
+      areaCodeMode: head.area_code_mode === 10 ? 10 : 255,
       areaCodes: head.area_codes,
       middlePointer: head.middle_pointer,
       residents: res.map((row) => ({

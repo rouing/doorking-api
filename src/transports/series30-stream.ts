@@ -63,13 +63,18 @@ export const DEFAULT_SERIES30_TIMING: Readonly<Series30Timing> = Object.freeze({
   relayPreFlushMs: 250, relaySetDelayMs: 50, relayResponseMs: 30_000, sendWireMs: Math.floor((S30_IMAGE_SIZE_BYTES * 10) / 9600) * 1000, abortDelayMs: 500, sessionRetries: 3,
 });
 
-/** A protocol failure; retryable = false for answers another attempt cannot change (wrong master code, wrong board). */
+/**
+ * A protocol failure; retryable = false for answers another attempt cannot change (wrong master code, wrong board).
+ * code names a failure the caller acts on ('BOARD_CHANGED_OUT_OF_BAND').
+ */
 export class Series30Error extends Error {
   readonly retryable: boolean;
-  constructor(message: string, retryable = true) {
+  readonly code?: string;
+  constructor(message: string, retryable = true, code?: string) {
     super(message);
     this.name = 'Series30Error';
     this.retryable = retryable;
+    if (code !== undefined) this.code = code;
   }
 }
 
@@ -93,6 +98,7 @@ const CHUNK = 0x400;
 const HEADER_TAIL = 0x380;
 const STAMP1_OFFSET = 0x15;
 const STAMP2_OFFSET = 0x19;
+const DEFAULT_FIRMWARE_RANGE: readonly [number, number] = [0x1f, 0x32];
 /** A 'G' reply that was not exactly 9 bytes is replaced by this "no board info" marker (FUN_004c9ed0). */
 const NO_BOARD_INFO = 0x3b;
 /** The send's completion status frame (FUN_004cc2b0): 22+ bytes with 0x16 at offset 16 (accepted like the final 'X'). */
@@ -127,6 +133,8 @@ export interface Series30Options {
   expectedCapacity?: number;
   /** Optional abort signal to cancel an in-flight transfer cleanly (sends 'E' before closing). */
   signal?: AbortSignal;
+  /** Firmware bytes ('A' reply byte 11) the gate's family accepts, inclusive; defaults to Series 30's 0x1f-0x32. */
+  firmwareRange?: readonly [number, number];
 }
 
 function checkAborted(signal?: AbortSignal): void {
@@ -363,8 +371,9 @@ export async function handshake(stream: ByteStream, options: Series30Options): P
   const echoed = board[0] < 0x50 ? digits : Uint8Array.of(S30.A, S30.A, S30.A, S30.A);
   if (!echoed.every((byte, i) => config[i] === byte)) throw new Series30Error('The gate rejected the master code', false);
   const firmware = config[11];
-  if (firmware < 0x1f || firmware > 0x32) {
-    throw new Series30Error(`The board in the field is not compatible (firmware ${hex(firmware)}; Series 30 needs 0x1f-0x32)`, false);
+  const [lo, hi] = options.firmwareRange ?? DEFAULT_FIRMWARE_RANGE;
+  if (firmware < lo || firmware > hi) {
+    throw new Series30Error(`The board in the field is not compatible (firmware ${hex(firmware)}; this gate needs ${hex(lo)}-${hex(hi)})`, false);
   }
   const capacity = Math.floor((((config[4] << 16) | (config[5] << 8) | config[6]) - S30_HEADER_LEN) / 20);
   if (options.expectedCapacity !== undefined && capacity !== options.expectedCapacity) {
@@ -479,6 +488,24 @@ export async function pullTransactionsImage(connect: StreamFactory, options: Ser
 export interface Series30SendOptions extends Series30Options {
   /** Download stamp 1 (Unix seconds) written at names 0x15; defaults to the time the send starts. */
   stamp1?: number;
+  /**
+   * The download stamps the board should still report (those of the last pull); a board that reports others was
+   * programmed elsewhere and is not overwritten. null or absent skips the check.
+   */
+  expectedStamps?: { stamp1: number; stamp2: number } | null;
+}
+
+const BOARD_CHANGED_OUT_OF_BAND = 'BOARD_CHANGED_OUT_OF_BAND';
+
+const isBlankStampPair = (stamp1: number, stamp2: number): boolean =>
+  (stamp1 === 0 && stamp2 === 0) || (stamp1 === 0xffffffff && stamp2 === 0xffffffff);
+
+/** Throws BOARD_CHANGED_OUT_OF_BAND when the board reports download stamps other than the expected ones. */
+function checkExpectedStamps(info: Series30BoardInfo, expected: { stamp1: number; stamp2: number } | null | undefined): void {
+  if (!expected || !info.hasBoardInfo || isBlankStampPair(info.stamp1, info.stamp2)) return;
+  if (info.stamp1 === expected.stamp1 && info.stamp2 === expected.stamp2) return;
+  throw new Series30Error('This system was programmed from another PC since the last pull. Pull residents first, or send again and choose to overwrite.',
+    false, BOARD_CHANGED_OUT_OF_BAND);
 }
 
 /** What a send did: 'sent' (all data and the final 'X'), or 'resumed' (a retry found the data already there and sent 'H'). */
@@ -503,12 +530,13 @@ export function series30VerifyIgnore(firmware?: number): Record<string, Array<[n
  * pieces 1-2, piece 3 (image 0xC00-0xF80 on firmware 0x32, else 0xFF), then the names body, 0xFF pad (4992), phone
  * and cards in 1 KB chunks paced at CommunicationTimer, each preceded by an 'E' check; then waits for the final 'X'.
  * A retry after a complete transmission whose stamps the board already reports sends 'H' instead (FUN_004c8f80).
+ * Before the first 'D', a board whose download stamps differ from options.expectedStamps is refused.
  *
  * @param connect - Opens the link.
  * @param image - The 131,072-byte image (FULLHTTP.BIN layout).
  * @param options - Master code, stamps, timers, progress.
  * @returns The outcome, firmware byte, and the stamps written.
- * @throws Series30Error when the board aborts or does not confirm.
+ * @throws Series30Error when the board aborts or does not confirm, or code BOARD_CHANGED_OUT_OF_BAND on a stamp mismatch.
  */
 export async function sendResidentsImage(connect: StreamFactory, image: Uint8Array, options: Series30SendOptions): Promise<Series30SendResult> {
   if (image.length !== S30_IMAGE_SIZE) throw new Series30Error(`A send needs a ${S30_IMAGE_SIZE}-byte image (got ${image.length})`, false);
@@ -517,6 +545,7 @@ export async function sendResidentsImage(connect: StreamFactory, image: Uint8Arr
   const nowSeconds = () => Math.floor((options.now ?? (() => new Date()))().getTime() / 1000);
   const stamp1 = options.stamp1 ?? nowSeconds();
   let transmitted: { stamp2: number } | null = null;
+  let wroteD = false;
   return runSession<Series30SendResult>(connect, options, async (stream, info, t) => {
     if (transmitted && info.hasBoardInfo && info.stamp1 === stamp1 && info.stamp2 === transmitted.stamp2) {
       await stream.write(one(S30.H));
@@ -524,8 +553,11 @@ export async function sendResidentsImage(connect: StreamFactory, image: Uint8Arr
       log('The gate already holds this send');
       return { value: { outcome: 'resumed' as const, stamp1, stamp2: transmitted.stamp2, firmware: info.firmware }, sentX: true };
     }
+    // After this send's first 'D' the board may report the stamps that attempt wrote in header piece 0.
+    if (!wroteD) checkExpectedStamps(info, options.expectedStamps);
     const stamp2 = nowSeconds();
     await stream.write(one(S30.D));
+    wroteD = true;
     const header = image.slice(0, CHUNK);
     putU32le(header, STAMP1_OFFSET, stamp1);
     putU32le(header, STAMP2_OFFSET, stamp2);

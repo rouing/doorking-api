@@ -21,7 +21,7 @@ export const GATE_CONFIG_KEYS: (keyof GateConfig)[] = ['siteName', 'memorySize',
 /** A schedule's transfers, in the order they run. */
 export const SCHEDULE_ACTIONS: ScheduleAction[] = ['send', 'residents', 'transactions', 'snapshots'];
 /** Device Association until a gate's ranges are saved: every card number is a "Cards" event. */
-export const DEFAULT_DEVICE_ASSOCIATION: DeviceRange[] = [{ name: 'Cards', from: '00001', to: '65407' }];
+export const DEFAULT_DEVICE_ASSOCIATION: DeviceRange[] = [{ name: 'Cards', from: '00000', to: '65405' }];
 
 /** Default per-gate Resident Portal preferences shared by server normalization and the admin UI. */
 export const DEFAULT_RESIDENT_PORTAL_PREFS: ResidentPortalPrefs = {

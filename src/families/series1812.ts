@@ -29,6 +29,10 @@ function notImplemented(area: string): never {
 
 export const series1812Adapter: GateFamilyAdapter = {
   family: 'series1812',
+  layout: '1812-flat',
+  firmwareRange: null,
+  models: [],
+  familyRules: [],
   cacheFiles: SERIES1812_CACHE_FILES,
   blockSize: SERIES1812_BLOCK_SIZE,
   imageSizeBytes: SERIES1812_IMAGE_SIZE,
@@ -50,7 +54,7 @@ export const series1812Adapter: GateFamilyAdapter = {
     decodeWorking() { return notImplemented('working-copy codec'); },
     buildFiles() { return notImplemented('working-copy builder'); },
     extractWorkingSecrets() { return null; },
-    withPointer(_base, built) { return built; },
+    withPointer(_base, _baseMode, built) { return built; },
     checkRoundTrip() { return notImplemented('round-trip verification'); },
     checkRebuild() { return notImplemented('rebuild verification'); },
     fileDifferences() { return notImplemented('binary diff'); },
@@ -105,6 +109,7 @@ export const series1812Adapter: GateFamilyAdapter = {
     minuteRawPrefix({ month, day, minute }) {
       return `${hex2(month)}${hex2(day)}${hex2(minute)}`;
     },
+    hiddenRawPatterns: [],
     buildTxMarker() { return null; },
   },
 
@@ -113,13 +118,14 @@ export const series1812Adapter: GateFamilyAdapter = {
     builtInRelays: SERIES1812_BUILT_IN_RELAYS,
     parseStatus() { return notImplemented('relay status codec'); },
     relayLabels() { return {}; },
-    openableRelays(base: BoardFiles | null): number[] {
+    openableRelays(base, _prefs, caps): number[] {
       const data = base?.['data1812.bin'];
       const raw = Buffer.isBuffer(data) && data.length > SERIES1812_EXPANSION_COUNT_OFFSET
         ? data[SERIES1812_EXPANSION_COUNT_OFFSET]
         : SERIES1812_DEFAULT_EXPANSION_RELAYS;
       const expansion = raw <= SERIES1812_DEFAULT_EXPANSION_RELAYS ? raw : SERIES1812_DEFAULT_EXPANSION_RELAYS;
-      return Array.from({ length: SERIES1812_BUILT_IN_RELAYS + expansion }, (_, i) => i);
+      return Array.from({ length: SERIES1812_BUILT_IN_RELAYS + expansion }, (_, i) => i)
+        .filter((relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays);
     },
     commandRelays(): number[] {
       return [];

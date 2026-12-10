@@ -1,6 +1,7 @@
 import { allFF, bcd, BLOCK_SIZE } from './board-files.ts';
+import { settingRequires } from './board-profiles.ts';
 import { httpError } from './errors.ts';
-import type { GateSettingKind, GateSettingOption } from './types.ts';
+import type { GateCapabilities, GateSettingKind, GateSettingOption } from './types.ts';
 
 /**
  * Gate settings read directly from names.bin (positions from DoorKing32's send builder, FUN_004aad40).
@@ -10,8 +11,14 @@ const DISPLAY_LINES_OFFSET = 0x190;
 const HOLIDAY_OFFSET = 0x9c3;
 const HOLIDAY_ROWS = 32;
 
-/** maxLength: text types only, the most characters encode accepts. */
-interface FieldType { size: number; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number }
+/**
+ * maxLength: text types only, the most characters encode accepts. checkEdit: a further rule for a value a user sets
+ * (throws when invalid), applied only when the value changes the stored bytes; encode itself takes every value decode
+ * gives, so pulled files rebuild exactly.
+ */
+interface FieldType {
+  size: number; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number; checkEdit?: (v: string) => void;
+}
 interface GateSettingField {
   key: string; group: string; name: string; offset: number; type: FieldType; editable?: boolean; secret?: boolean; note?: string;
 }
@@ -25,6 +32,8 @@ export interface GateSetting {
   minFwRev?: number;
   maxFwRev?: number;
   help?: string;
+  /** The capability the gate needs for this setting; clients hide the field when it is false. */
+  requires?: keyof GateCapabilities;
 }
 
 const toBcd = (value: number): number => ((Math.floor(value / 10) << 4) | (value % 10));
@@ -112,12 +121,16 @@ const TYPES = {
       return Buffer.from([secs]);
     },
   }),
+  /** Relay strike time in seconds. DoorKing32 takes two digits, so an edit is 0-99; a stored byte above 99 reads as is. */
   byte: fieldType({
     size: 1,
     decode: (buffer) => String(buffer[0]),
     encode: (value) => {
       if (!/^\d{1,3}$/.test(value) || Number(value) > 255) throw new Error('a number 0-255');
       return Buffer.from([Number(value)]);
+    },
+    checkEdit: (value) => {
+      if (!/^\d{1,3}$/.test(value) || Number(value) > 99) throw new Error('a number 0-99');
     },
   }),
   /** Facility code: 16-bit big-endian, 0xFFFF = blank. */
@@ -363,15 +376,23 @@ const TYPES = {
   }),
   /**
    * Scheduled re-sync days: 7 bytes Sun..Sat; day d (0=Sun..6=Sat) at byte d holds (d+1) (0x01..0x07) when ticked,
-   * 0xFF when not (DoorKing32 FUN_004aa810 / FUN_005582..). Value is a 7-char "0"/"1" string, Sun..Sat.
+   * 0xFF when not (DoorKing32 FUN_004aa810 / FUN_005582..). Value is a 7-char "0"/"1" string, Sun..Sat, or
+   * "? (...)" when a byte is neither, so the bytes are written back as pulled.
    */
   dayList: fieldType({
     size: 7,
-    decode: (buffer) => Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join(''),
+    decode: (buffer) => (buffer.every((byte, day) => byte === 0xff || byte === day + 1)
+      ? Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join('')
+      : `? (${buffer.toString('hex')})`),
     encode: (value) => {
+      const raw = rawValue(value, 7);
+      if (raw) return raw;
       const buf = Buffer.alloc(7, 0xff);
       for (let d = 0; d < 7; d++) if (value[d] === '1') buf[d] = d + 1;
       return buf;
+    },
+    checkEdit: (value) => {
+      if (!/^[01]{7}$/.test(value)) throw new Error('7 characters of 0 and 1, Sun to Sat');
     },
   }),
 };
@@ -510,11 +531,15 @@ function checkSize(buf: Buffer): void {
  */
 export function decodeGateSettings(buf: Buffer): GateSetting[] {
   checkSize(buf);
-  return FIELDS.map((field) => ({
-    key: field.key, group: field.group, name: field.name, offset: field.offset, size: field.type.size,
-    value: field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)),
-    editable: Boolean(field.editable), secret: Boolean(field.secret), note: field.note || null, maxLength: field.type.maxLength ?? null,
-  }));
+  return FIELDS.map((field) => {
+    const [requires] = settingRequires(field.key, field.group);
+    return {
+      key: field.key, group: field.group, name: field.name, offset: field.offset, size: field.type.size,
+      value: field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)),
+      editable: Boolean(field.editable), secret: Boolean(field.secret), note: field.note || null, maxLength: field.type.maxLength ?? null,
+      ...(requires && { requires }),
+    };
+  });
 }
 
 // DoorKing32 also writes Relay 1's entry code range "to" at 0x013-0x014 (write-only mirror, FUN_004aad40/FUN_004b0020).
@@ -522,15 +547,50 @@ export const RELAY1_RANGE_TO = 'relay1EntryCodeRangeTo';
 export const RELAY1_RANGE_TO_MIRROR = 0x13;
 
 /**
+ * Entry code ranges after an edit. A relay whose range the edit changed must have both ends blank, or from <= to and
+ * no overlap (ends included) with another relay's valid range. Ranges the edit left alone are not checked, so a
+ * half-set or overlapping range already on the board does not block other edits.
+ *
+ * @param buf - names.bin with the edit applied.
+ * @param changedKeys - Keys of the settings the edit changed.
+ * @throws HTTP 400 error when a changed range is invalid.
+ */
+function checkEntryCodeRanges(buf: Buffer, changedKeys: Set<string>): void {
+  const isCode = (value: string) => /^\d{4}$/.test(value);
+  const ranges = [0, 1, 2].map((relay) => {
+    const [from, to] = ['From', 'To'].map((end) => {
+      const field = BY_KEY.get(`relay${relay}EntryCodeRange${end}`)!;
+      return field.type.decode(buf.subarray(field.offset, field.offset + field.type.size));
+    });
+    return { relay, from, to, valid: isCode(from) && isCode(to) && Number(from) <= Number(to) };
+  });
+  for (const range of ranges) {
+    const { relay, from, to } = range;
+    if (!changedKeys.has(`relay${relay}EntryCodeRangeFrom`) && !changedKeys.has(`relay${relay}EntryCodeRangeTo`)) continue;
+    if (from === '' && to === '') continue;
+    const name = `Relay ${relay} entry code range`;
+    if (!isCode(from) || !isCode(to)) throw httpError(`${name}: set both from and to, or clear both`);
+    if (Number(from) > Number(to)) throw httpError(`${name}: from (${from}) is after to (${to})`);
+    const peer = ranges.find((other) => other !== range && other.valid
+      && Number(from) <= Number(other.to) && Number(other.from) <= Number(to));
+    if (peer) throw httpError(`${name} ${from}-${to} overlaps relay ${peer.relay}'s range ${peer.from}-${peer.to}`);
+  }
+}
+
+/**
  * Returns a copy of names.bin with the changed settings written in place, the list of changed bytes and a
  * names.map (one byte per 128-byte block, 1 = block changed). All other bytes stay as pulled from the gate.
  *
  * @param buf - Binary board file buffer.
  * @param changes - Map of setting keys to new values.
+ * @param [opts] - Options object.
+ * @param [opts.restore] - The values are ones the server writes itself for Tracker (the strike time it sets to 0 or
+ *   puts back), not a user's edit: the rules for an edit (`checkEdit`, entry code ranges) are not applied, only what
+ *   encode accepts.
  * @returns Operation result.
  * @throws HTTP 400 error on invalid input or conflict.
  */
-export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> | null | undefined) {
+export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> | null | undefined, { restore = false } = {}) {
   checkSize(buf);
   const out = Buffer.from(buf);
   const changed: { key: string; name: string; from: string; to: string }[] = [];
@@ -539,14 +599,22 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
     if (!field) throw httpError(`Unknown setting ${key}`);
     if (!field.editable) throw httpError(`${field.name} is read-only`);
     const value = String(raw ?? '');
+    const stored = buf.subarray(field.offset, field.offset + field.type.size);
     let bytes: Buffer;
-    try { bytes = field.type.encode!(value); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
-    const from = field.type.decode(buf.subarray(field.offset, field.offset + field.type.size));
+    try {
+      let encoded: Buffer | null = null;
+      try { encoded = field.type.encode!(value); } catch { /* reported below, after the edit rule */ }
+      // A value sent back as stored is not an edit, so a byte above an edit limit survives a save of other fields.
+      if (!restore && !encoded?.equals(stored)) field.type.checkEdit?.(value);
+      bytes = encoded ?? field.type.encode!(value);
+    } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
+    const from = field.type.decode(stored);
     bytes.copy(out, field.offset);
-    if (bytes.equals(buf.subarray(field.offset, field.offset + field.type.size))) continue;
+    if (bytes.equals(stored)) continue;
     changed.push({ key, name: field.name, from, to: value });
     if (key === RELAY1_RANGE_TO) bytes.copy(out, RELAY1_RANGE_TO_MIRROR);
   }
+  if (!restore) checkEntryCodeRanges(out, new Set(changed.map((change) => change.key)));
   const bytes: { offset: number; from: number; to: number }[] = [];
   for (let i = 0; i < out.length; i++) if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i], to: out[i] });
   const map = Buffer.alloc(Math.ceil(out.length / BLOCK_SIZE));

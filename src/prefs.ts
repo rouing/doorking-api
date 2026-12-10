@@ -9,6 +9,7 @@ import { one, phoneDigits, transaction, type Store } from './db.ts';
 import type { AlertCategory, AlertExtraRecipient, DeviceRange, GateAlertSettings, GatePrefs, RepeatedDeniedRule } from './types.ts';
 import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
+import { MAX_CARD_NUMBER, MIN_CARD_NUMBER } from './board-files.ts';
 
 export type { AlertExtraRecipient, GateAlertSettings, RepeatedDeniedRule };
 
@@ -130,11 +131,9 @@ export async function setPrefs(store: Store, phone: string, prefs: Record<string
 
 /**
  * Device Association (DoorKing32's "Dev Enable" window, kept only in ACCOUNT.DAT as CDeviceRecord): up to 10
- * named card-number ranges. Names up to 12 characters, device codes 00001-65407 (DoorKing manual 3.7.2), ranges
- * may not overlap.
+ * named card-number ranges. Names up to 12 characters, device codes are the user card numbers (MIN_CARD_NUMBER to
+ * MAX_CARD_NUMBER), ranges may not overlap.
  */
-const DEVICE_MIN = 1;
-const DEVICE_MAX = 65407;
 const DEVICE_NAME_MAX = 12;
 
 /**
@@ -158,8 +157,8 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
     if (!name) throw httpError(`Row ${rowNumber}: enter a device name`);
     if (name.length > DEVICE_NAME_MAX) throw httpError(`Row ${rowNumber}: device name is at most ${DEVICE_NAME_MAX} characters`);
     if (!/^\d{1,5}$/.test(from) || !/^\d{1,5}$/.test(to)) throw httpError(`Row ${rowNumber}: From and To must be numbers`);
-    if ([from, to].some((value) => Number(value) < DEVICE_MIN || Number(value) > DEVICE_MAX)) {
-      throw httpError(`Row ${rowNumber}: device codes are 00001-${DEVICE_MAX}`);
+    if ([from, to].some((value) => Number(value) < MIN_CARD_NUMBER || Number(value) > MAX_CARD_NUMBER)) {
+      throw httpError(`Row ${rowNumber}: device codes are ${String(MIN_CARD_NUMBER).padStart(5, '0')}-${MAX_CARD_NUMBER}`);
     }
     if (Number(from) > Number(to)) throw httpError(`Row ${rowNumber}: From is greater than To`);
     rows.push({ name, from: from.padStart(5, '0'), to: to.padStart(5, '0'), rowNumber });

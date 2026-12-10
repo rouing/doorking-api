@@ -2,11 +2,11 @@ import { all, decryptBytes, encryptBytes, one, run, transaction, type Store, pho
 import { getFamilyAdapter, type GateFamilyAdapter } from './families/index.ts';
 import { getGateAuthMeta } from './gate-list.ts';
 import {
-  deleteWorkingState, describeConflict, diffStates, itemsOf,
+  deleteWorkingState, describeConflict, itemsOf,
   loadWorkingState, rebasePlan, sameItem, saveWorkingState, setConflicts, withItem,
   type Conflict, type ConflictKind, type ItemChange, type RebasePlan, type WorkingState,
 } from './gate-state.ts';
-import type { BoardFiles } from './types.ts';
+import type { AreaCodeMode, BoardFiles } from './types.ts';
 import { httpError } from './errors.ts';
 
 /**
@@ -35,7 +35,8 @@ export interface ConflictView extends Conflict { gate: string; mine: string }
 export interface CacheStatus { exists: boolean; edited: boolean; conflicts: ConflictView[]; files: CacheFileStatus[] }
 interface StoredFile { data: Buffer; savedAt: Date }
 type Copy = 'pulled' | 'base' | 'working';
-type Copies = Record<Copy, Map<string, StoredFile>>;
+/** The stored files by copy; `baseMode`: the base's recorded area-code mode (`null`: not recorded). */
+type Copies = Record<Copy, Map<string, StoredFile>> & { baseMode: AreaCodeMode | null };
 
 const mapName = (name: string) => name.replace(/\.bin$/, '.map');
 
@@ -74,11 +75,29 @@ const changed = (map: Buffer): number[] => [...map.keys()].filter((i) => map[i])
  * @returns Promise resolving to `Copies`.
  */
 async function loadFiles(store: Store, phone: string, names: readonly string[]): Promise<Copies> {
-  const rows = await all<{ copy: Copy; name: string; data: Buffer; saved_at: string }>(store,
-    'SELECT copy, name, data, saved_at FROM gate_files WHERE phone = $1 AND name = ANY($2)', [phoneDigits(phone), [...names]]);
-  const out: Copies = { pulled: new Map(), base: new Map(), working: new Map() };
-  for (const row of rows) out[row.copy].set(row.name, { data: decryptBytes(store, row.data), savedAt: new Date(row.saved_at) });
+  const rows = await all<{ copy: Copy; name: string; data: Buffer; saved_at: string; area_code_mode: AreaCodeMode | null }>(store,
+    'SELECT copy, name, data, saved_at, area_code_mode FROM gate_files WHERE phone = $1 AND name = ANY($2)', [phoneDigits(phone), [...names]]);
+  const out: Copies = { pulled: new Map(), base: new Map(), working: new Map(), baseMode: null };
+  for (const row of rows) {
+    out[row.copy].set(row.name, { data: decryptBytes(store, row.data), savedAt: new Date(row.saved_at) });
+    // Every row of a copy carries the same mode.
+    if (row.copy === 'base' && row.area_code_mode !== null) out.baseMode = row.area_code_mode;
+  }
   return out;
+}
+
+/**
+ * The area-code mode a stored copy is read with: its recorded mode, or for a copy with none what the reader detects
+ * (what the files state, else 255). `null` on a family without area-code modes.
+ *
+ * @param adapter - Hardware family adapter for the gate.
+ * @param files - The copy's files.
+ * @param recorded - The copy's recorded mode.
+ * @returns The mode, or `null`.
+ */
+function modeReadAs(adapter: GateFamilyAdapter, files: BoardFiles, recorded: AreaCodeMode | null): AreaCodeMode | null {
+  if (recorded !== null || !adapter.directory.modeEvidence) return recorded;
+  return adapter.directory.modeEvidence(files) ?? 255;
 }
 
 const boardFilesOf = (adapter: GateFamilyAdapter, files: Map<string, StoredFile>): BoardFiles =>
@@ -136,7 +155,7 @@ async function saveWorkingSecrets(
 ): Promise<void> {
   const normalized = normalizeSecrets(secrets);
   if (normalized) {
-    await putFile(store, phone, 'working', WORKING_SECRETS_FILE, Buffer.from(JSON.stringify(normalized), 'utf8'), savedAt);
+    await putFile(store, phone, 'working', WORKING_SECRETS_FILE, Buffer.from(JSON.stringify(normalized), 'utf8'), null, savedAt);
   } else {
     await deleteWorkingSecrets(store, phone);
   }
@@ -146,9 +165,11 @@ async function saveWorkingSecrets(
  * The base from `gate_files`; working built from base and the working copy's values, with the master code saved with
  * the gate's login (`managed_gates`; for a gate not managed here the base's bytes stay) and any encrypted working-copy
  * secret overlay (`secrets1812.json`). `conflicts`: as stored; `hasWorking`: a working copy exists; `build: false`
- * skips building its files (`working` stays empty).
+ * skips building its files (`working` stays empty). `workingMode`: the working copy's recorded area-code mode
+ * (`gate_working.area_code_mode`), `null` without a working copy.
  */
 type Loaded = Copies & {
+  workingMode: AreaCodeMode | null;
   adapter: GateFamilyAdapter;
   baseOk: boolean;
   masterCode?: string;
@@ -178,6 +199,7 @@ async function loadCopies(
   if (working && hasWorking && build) {
     const built = adapter.directory.buildFiles(
       boardFilesOf(adapter, files.base),
+      files.baseMode,
       working.state,
       { masterCode, ...(workingSecrets ? { secrets: workingSecrets } : {}) },
     );
@@ -188,6 +210,7 @@ async function loadCopies(
   }
   return {
     ...files,
+    workingMode: working ? working.state.areaCodeMode : null,
     adapter,
     baseOk: Boolean(working && working.baseOk),
     masterCode,
@@ -197,10 +220,12 @@ async function loadCopies(
   };
 }
 
-async function putFile(store: Store, phone: string, copy: Copy, name: string, data: Buffer, savedAt: Date = new Date()): Promise<void> {
-  await run(store, `INSERT INTO gate_files (phone, copy, name, data, saved_at) VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (phone, copy, name) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at`,
-  [phoneDigits(phone), copy, name, encryptBytes(store, data), savedAt.toISOString()]);
+async function putFile(
+  store: Store, phone: string, copy: Copy, name: string, data: Buffer, mode: AreaCodeMode | null, savedAt: Date = new Date(),
+): Promise<void> {
+  await run(store, `INSERT INTO gate_files (phone, copy, name, data, saved_at, area_code_mode) VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (phone, copy, name) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at, area_code_mode = excluded.area_code_mode`,
+  [phoneDigits(phone), copy, name, encryptBytes(store, data), savedAt.toISOString(), mode]);
 }
 
 function statusOf(copies: Loaded): CacheStatus {
@@ -229,8 +254,8 @@ function statusOf(copies: Loaded): CacheStatus {
 function liveConflicts(copies: Loaded): ConflictView[] {
   if (!copies.conflicts.length || !hasAll(copies.adapter, copies.working) || !hasAll(copies.adapter, copies.base)) return [];
   const [mine, gate] = [
-    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.working))),
-    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.base))),
+    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.working), copies.workingMode)),
+    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.base), copies.baseMode)),
   ];
   return copies.conflicts.flatMap((conflict) => {
     const [yours, theirs] = [mine[conflict.kind].get(conflict.key) ?? null, gate[conflict.kind].get(conflict.key) ?? null];
@@ -269,16 +294,17 @@ export async function readBaseFile(store: Store, phone: string, name: string): P
 
 /**
  * The gate's base files as stored (the latest residents pull), keyed by the gate family's cache filenames
- * (`names.bin`/`phone.bin`/`cards.bin` for Series-30, `data1812.bin` for 1812), or `null` when one is missing.
+ * (`names.bin`/`phone.bin`/`cards.bin` for Series-30, `data1812.bin` for 1812), with their recorded area-code mode,
+ * or `null` when one is missing.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @returns Promise resolving to `BoardFiles | null`.
+ * @returns Promise resolving to `{ files, mode } | null`.
  */
-export async function readBaseFiles(store: Store, phone: string): Promise<BoardFiles | null> {
+export async function readBaseFiles(store: Store, phone: string): Promise<{ files: BoardFiles; mode: AreaCodeMode | null } | null> {
   const { adapter } = await adapterForGate(store, phone);
   const files = await loadFiles(store, phone, adapter.cacheFiles);
-  return hasAll(adapter, files.base) ? boardFilesOf(adapter, files.base) : null;
+  return hasAll(adapter, files.base) ? { files: boardFilesOf(adapter, files.base), mode: files.baseMode } : null;
 }
 
 /**
@@ -290,21 +316,22 @@ export async function readBaseFiles(store: Store, phone: string): Promise<BoardF
  * @param phone - Gate system phone number (digits or formatted).
  * @param adapter - Hardware family adapter for the gate.
  * @param files - Map of board filenames to stored files.
+ * @param mode - The files' area-code mode, recorded with the base and given to the working copy.
  */
-async function setBase(tx: Store, phone: string, adapter: GateFamilyAdapter, files: Map<string, StoredFile>): Promise<void> {
+async function setBase(tx: Store, phone: string, adapter: GateFamilyAdapter, files: Map<string, StoredFile>, mode: AreaCodeMode | null): Promise<void> {
   for (const name of adapter.cacheFiles) {
     const file = files.get(name);
     if (!file) {
       await run(tx, "DELETE FROM gate_files WHERE phone = $1 AND copy = 'base' AND name = $2", [phoneDigits(phone), name]);
       continue;
     }
-    await putFile(tx, phone, 'base', name, file.data, file.savedAt);
+    await putFile(tx, phone, 'base', name, file.data, mode, file.savedAt);
   }
   await run(tx, "DELETE FROM gate_files WHERE phone = $1 AND copy IN ('pulled', 'working')", [phoneDigits(phone)]);
   if (!hasAll(adapter, files)) { await deleteWorkingState(tx, phone); return; }
   const board = boardFilesOf(adapter, files);
-  await saveWorkingState(tx, phone, adapter.directory.decodeWorking(board), {
-    baseOk: adapter.directory.checkRoundTrip(board).ok,
+  await saveWorkingState(tx, phone, adapter.directory.decodeWorking(board, mode), {
+    baseOk: adapter.directory.checkRoundTrip(board, mode).ok,
     settingMeta: adapter.settings.settingMetadataByKey,
   });
   await setConflicts(tx, phone, []);
@@ -323,13 +350,14 @@ const fileMap = (adapter: GateFamilyAdapter, files: BoardFiles, at: Date) => new
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param files - Map of board filenames to binary buffers (`BoardFiles`).
+ * @param mode - The files' area-code mode.
  * @param [at] - Timestamp (`Date`).
  * @returns Promise resolving to `CacheStatus`.
  */
-export async function replaceBase(store: Store, phone: string, files: BoardFiles, at: Date = new Date()): Promise<CacheStatus> {
+export async function replaceBase(store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null, at: Date = new Date()): Promise<CacheStatus> {
   await transaction(store, async (tx) => {
     const { adapter } = await adapterForGate(tx, phone);
-    await setBase(tx, phone, adapter, fileMap(adapter, files, at));
+    await setBase(tx, phone, adapter, fileMap(adapter, files, at), mode);
   });
   return cacheStatus(store, phone);
 }
@@ -347,7 +375,7 @@ export async function resetCache(store: Store, phone: string): Promise<CacheStat
     const { adapter } = await adapterForGate(tx, phone);
     const files = await loadFiles(tx, phone, adapter.cacheFiles);
     if (!files.base.size) throw httpError('No resident files yet. Pull residents from the gate.', 404);
-    await setBase(tx, phone, adapter, files.base);
+    await setBase(tx, phone, adapter, files.base, files.baseMode);
   });
   return cacheStatus(store, phone);
 }
@@ -367,12 +395,19 @@ export interface PullResult {
 }
 
 /**
+ * What a send uploaded, for the check pull of that send: `prepareSend`'s `storedFiles` and `mode`; `verified`: the
+ * check found it on the board.
+ */
+export interface SentCopy { files: BoardFiles; mode: AreaCodeMode | null; verified: boolean }
+
+/**
  * Builds the working copy for a rebase: every change at once, else one at a time, leaving out those the files can't
  * take (for example an entry code the gate now gives to someone else). The middle-entry pointer is worked out again
  * when the directory differs from the pull's.
  *
  * @param adapter - Hardware family adapter for the gate.
  * @param base - Base (last-pulled) board files.
+ * @param baseMode - Their area-code mode.
  * @param plan - `RebasePlan` value.
  * @param [masterCode] - 4-digit gate master code.
  * @param [secrets] - Pending working-copy secret overlay to preserve across the rebase.
@@ -382,6 +417,7 @@ export interface PullResult {
 function buildRebase(
   adapter: GateFamilyAdapter,
   base: BoardFiles,
+  baseMode: AreaCodeMode | null,
   plan: RebasePlan,
   masterCode?: string,
   secrets?: Record<string, string> | null,
@@ -392,12 +428,15 @@ function buildRebase(
   } => {
     const built = adapter.directory.withPointer(
       base,
-      adapter.directory.buildFiles(base, working, { masterCode, ...(activeSecrets ? { secrets: activeSecrets } : {}) }),
+      baseMode,
+      adapter.directory.buildFiles(base, baseMode, working, { masterCode, ...(activeSecrets ? { secrets: activeSecrets } : {}) }),
+      working.areaCodeMode,
     );
-    const state = adapter.directory.decodeWorking(built);
+    const state = adapter.directory.decodeWorking(built, working.areaCodeMode);
     const extracted = normalizeSecrets(adapter.directory.extractWorkingSecrets?.(base, built));
     const rebuilt = adapter.directory.buildFiles(
       base,
+      baseMode,
       state,
       { masterCode, ...(extracted ? { secrets: extracted } : {}) },
     );
@@ -444,57 +483,124 @@ function buildRebase(
 }
 
 /**
- * How many items a values patch changes.
+ * How many items the unsent changes (from -> mine) give a value the gate does not hold: what replacing the working copy
+ * by the gate's loses. Residents are compared with the gate's only when it has the working copy's directory code
+ * digits; otherwise their codes name other entries, and every resident change is lost.
  *
- * @param working - Decoded working-copy state before.
- * @param after - Decoded working-copy state after.
+ * @param from - Decoded state the unsent changes were made on.
+ * @param mine - Decoded working-copy state.
+ * @param gate - Decoded state of the pull.
  * @returns `number` result.
  */
-const patchSize = (working: WorkingState, after: WorkingState): number => {
-  const patch = diffStates(working, after);
-  return patch ? ['residents', 'cards', 'settings'].reduce((total, key) => total + Object.keys((patch as Record<string, object>)[key] || {}).length, 0) : 0;
-};
+function lostChanges(from: WorkingState, mine: WorkingState, gate: WorkingState): number {
+  const [was, yours, theirs] = [itemsOf(from), itemsOf(mine), itemsOf(gate)];
+  let count = 0;
+  for (const kind of ['resident', 'card', 'setting'] as const) {
+    const comparable = kind !== 'resident' || gate.dirDigits === mine.dirDigits;
+    for (const key of new Set([...was[kind].keys(), ...yours[kind].keys()])) {
+      const value = yours[kind].get(key) ?? null;
+      if (sameItem(kind, value, was[kind].get(key) ?? null)) continue;
+      if (!comparable || !sameItem(kind, value, theirs[kind].get(key) ?? null)) count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * The rebase plan of a send's check pull. What the send left is the pull, plus, when the check did not verify, the
+ * sent changes the board did not take (as an ordinary pull of the copy that was sent would keep them). On top of that
+ * goes every item the working copy changed after the send was prepared, also one put back to its value before the
+ * send; a directory code digits or area-code mode saved meanwhile stays unsent. `fromGate` counts the items the gate
+ * changed that the working copy now shows.
+ *
+ * @param oldBase - The base the send was prepared on.
+ * @param sent - The working copy that was sent.
+ * @param mine - The working copy now.
+ * @param gate - The check pull.
+ * @param verified - Whether the check found what was sent on the board.
+ * @param earlier - The stored conflicts.
+ * @returns `RebasePlan` result.
+ */
+function sentRebasePlan(oldBase: WorkingState, sent: WorkingState, mine: WorkingState, gate: WorkingState, verified: boolean, earlier: Conflict[]): RebasePlan {
+  if (verified) return rebasePlan(sent, mine, gate, earlier, { keepLayout: true });
+  const left = rebasePlan(oldBase, sent, gate, earlier);
+  if (left.layoutChanged) return left;
+  const leftState = left.changes.reduce((state, change) => withItem(state, change.kind, change.key, change.value), gate);
+  const later = rebasePlan(sent, mine, leftState, [], { keepLayout: true });
+  if (later.layoutChanged) return later;
+  const keyOf = (item: { kind: ConflictKind; key: string }) => `${item.kind}:${item.key}`;
+  const redone = new Set(later.changes.map(keyOf));
+  const conflicted = new Set(left.conflicts.map(keyOf));
+  return {
+    gate: { ...later.gate, residents: gate.residents, cards: gate.cards, settings: gate.settings },
+    changes: [...left.changes.filter((change) => !redone.has(keyOf(change))), ...later.changes],
+    conflicts: [...left.conflicts, ...later.conflicts.filter((conflict) => !conflicted.has(keyOf(conflict)))],
+    fromGate: later.fromGate,
+    layoutChanged: false,
+  };
+}
 
 /**
  * A residents pull: its files become the base (what the gate holds) at once, and the working copy follows. Unsent
  * changes are put back on top of the pull (see `rebasePlan`); when the gate's or the working copy's directory code
  * digits or area-code mode changed, or the pull can't be edited (round-trip check), the gate's version is taken
- * and the changes are dropped. Other files (e.g. `rcv_out.bin`) are ignored. Run it while no edit is being saved.
+ * and the changes are dropped. Other files (e.g. `rcv_out.bin`) are ignored. The pull's area-code mode is recorded with
+ * the base, and the working copy gets it whenever it is rebuilt from the pull; a pull with the base's bytes is
+ * `unchanged` only when its mode is the one the base was read with. Run it while no edit is being saved.
+ * The check pull of a send passes what was sent (`sent`): the unsent changes are then worked out as `sentRebasePlan`
+ * says, so an edit saved while the send ran stays on top even when it puts an item back to its value before the send,
+ * and a directory code digits or area-code mode saved meanwhile stays a pending conversion.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param files - Map of board filenames to binary buffers (`BoardFiles`).
+ * @param mode - The pull's area-code mode (see `pulledAreaCodeMode`).
  * @param [at] - Timestamp (`Date`).
+ * @param [sent] - What the send this pull checks uploaded, and whether the check found it on the board.
  * @returns Promise resolving to `PullResult & { status: CacheStatus }`.
  */
-export async function applyPull(store: Store, phone: string, files: BoardFiles, at: Date = new Date()):
-  Promise<PullResult & { status: CacheStatus }> {
+export async function applyPull(
+  store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null, at: Date = new Date(), sent?: SentCopy,
+): Promise<PullResult & { status: CacheStatus }> {
   const none = { kept: 0, fromGate: 0, conflicts: [], notKept: [] };
   const result = await transaction(store, async (tx): Promise<PullResult> => {
     const copies = await loadCopies(tx, phone);
     const { adapter } = copies;
     const pulled = fileMap(adapter, files, at);
     if (!hasAll(adapter, pulled) || !hasAll(adapter, copies.base) || !hasAll(adapter, copies.working)) {
-      await setBase(tx, phone, adapter, pulled);
+      await setBase(tx, phone, adapter, pulled, mode);
       return { outcome: 'new', ...none };
     }
-    if (adapter.cacheFiles.every((file) => pulled.get(file)!.data.equals(copies.base.get(file)!.data))) {
-      for (const file of adapter.cacheFiles) await putFile(tx, phone, 'base', file, pulled.get(file)!.data, at);
+    const oldBaseFiles = boardFilesOf(adapter, copies.base);
+    if (adapter.cacheFiles.every((file) => pulled.get(file)!.data.equals(copies.base.get(file)!.data))
+      && mode === modeReadAs(adapter, oldBaseFiles, copies.baseMode)) {
+      for (const file of adapter.cacheFiles) await putFile(tx, phone, 'base', file, pulled.get(file)!.data, mode, at);
       return { outcome: 'unchanged', ...none };
     }
-    if (!statusOf(copies).edited) {
-      await setBase(tx, phone, adapter, pulled);
+    // After a send, a working copy back at the base's values still undoes what the board now holds.
+    if (!sent && !statusOf(copies).edited) {
+      await setBase(tx, phone, adapter, pulled, mode);
       return { outcome: 'refreshed', ...none };
     }
-    const oldBaseFiles = boardFilesOf(adapter, copies.base);
     const board = boardFilesOf(adapter, pulled);
     const mine = (await loadWorkingState(tx, phone))!;
-    const oldBase = adapter.directory.decodeWorking(oldBaseFiles);
-    const plan = rebasePlan(oldBase, mine.state, adapter.directory.decodeWorking(board), mine.conflicts);
-    const locked = !adapter.directory.checkRoundTrip(board).ok;
+    const oldBase = adapter.directory.decodeWorking(oldBaseFiles, copies.baseMode);
+    const gateState = adapter.directory.decodeWorking(board, mode);
+    const sentState = sent && adapter.directory.decodeWorking(sent.files, sent.mode);
+    const plan = sent
+      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, sent.verified, mine.conflicts)
+      : rebasePlan(oldBase, mine.state, gateState, mine.conflicts);
+    const locked = !adapter.directory.checkRoundTrip(board, mode).ok;
+    const secretsOf = (from: BoardFiles, to: BoardFiles) => normalizeSecrets(adapter.directory.extractWorkingSecrets?.(from, to));
+    // Pending secret edits, with the secrets the gate changed since the base. The check pull of a send carries none, as
+    // no extractor gives secrets today (Series 1812's gives none); one that did would need them worked out against what
+    // the send left.
+    const secretSteps: [Record<string, string> | null, Record<string, string> | null][] = [];
+    if (!sent) secretSteps.push([copies.workingSecrets, secretsOf(oldBaseFiles, board)]);
     if (plan.layoutChanged || locked) {
-      const count = patchSize(oldBase, mine.state) + Object.keys(copies.workingSecrets ?? {}).length;
-      await setBase(tx, phone, adapter, pulled);
+      const pendingSecrets = new Set(secretSteps.flatMap(([pending]) => Object.keys(pending ?? {})));
+      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState) + pendingSecrets.size;
+      await setBase(tx, phone, adapter, pulled, mode);
       return {
         outcome: 'dropped',
         ...none,
@@ -508,27 +614,28 @@ export async function applyPull(store: Store, phone: string, files: BoardFiles, 
     }
     const secretNotKept: PullResult['notKept'] = [];
     let carriedSecrets: Record<string, string> | null = null;
-    if (copies.workingSecrets && adapter.directory.extractWorkingSecrets) {
-      const gateChangedSecrets = normalizeSecrets(adapter.directory.extractWorkingSecrets(oldBaseFiles, board));
+    if (adapter.directory.extractWorkingSecrets) {
       const keptSecrets: Record<string, string> = {};
-      for (const [key, value] of Object.entries(copies.workingSecrets)) {
-        if (gateChangedSecrets && key in gateChangedSecrets) {
-          if (gateChangedSecrets[key] !== value) {
-            secretNotKept.push({
-              kind: 'setting',
-              key,
-              label: adapter.settings.settingMetadataByKey(key)?.name || key,
-              error: 'secret changed at the gate',
-            });
+      for (const [pending, gateChangedSecrets] of secretSteps) {
+        for (const [key, value] of Object.entries(pending ?? {})) {
+          if (gateChangedSecrets && key in gateChangedSecrets) {
+            if (gateChangedSecrets[key] !== value) {
+              secretNotKept.push({
+                kind: 'setting',
+                key,
+                label: adapter.settings.settingMetadataByKey(key)?.name || key,
+                error: 'secret changed at the gate',
+              });
+            }
+          } else {
+            keptSecrets[key] = value;
           }
-        } else {
-          keptSecrets[key] = value;
         }
       }
       if (Object.keys(keptSecrets).length) carriedSecrets = keptSecrets;
     }
-    const built = buildRebase(adapter, board, plan, copies.masterCode, carriedSecrets);
-    for (const name of adapter.cacheFiles) await putFile(tx, phone, 'base', name, pulled.get(name)!.data, at);
+    const built = buildRebase(adapter, board, mode, plan, copies.masterCode, carriedSecrets);
+    for (const name of adapter.cacheFiles) await putFile(tx, phone, 'base', name, pulled.get(name)!.data, mode, at);
     await saveWorkingState(tx, phone, built.state, {
       baseOk: true,
       savedAt: mine.savedAt,
@@ -539,11 +646,16 @@ export async function applyPull(store: Store, phone: string, files: BoardFiles, 
     }
     const notKept = [...built.notKept, ...secretNotKept];
     const skippedKeys = new Set(built.notKept.map((item) => `${item.kind}:${item.key}`));
-    const keptPlanChanges = plan.changes.filter((change) => !skippedKeys.has(`${change.kind}:${change.key}`)).length;
+    // A change saved during a send that puts an item back to what the board now holds is no unsent change.
+    const gateItems = itemsOf(gateState);
+    const keptPlanChanges = plan.changes.filter((change) => !skippedKeys.has(`${change.kind}:${change.key}`)
+      && !sameItem(change.kind, change.value, gateItems[change.kind].get(change.key) ?? null)).length;
     const keptSecretCount = Object.keys(built.secrets ?? {}).length;
+    // A conversion kept on top (see sentRebasePlan) is one unsent change.
+    const keptLayout = Number(built.state.areaCodeMode !== gateState.areaCodeMode || built.state.dirDigits !== gateState.dirDigits);
     const conflicts = plan.conflicts.filter((conflict) => !notKept.some((skipped) => skipped.kind === conflict.kind && skipped.key === conflict.key));
     await setConflicts(tx, phone, conflicts);
-    return { outcome: 'rebased', kept: keptPlanChanges + keptSecretCount, fromGate: plan.fromGate, conflicts, notKept };
+    return { outcome: 'rebased', kept: keptPlanChanges + keptSecretCount + keptLayout, fromGate: plan.fromGate, conflicts, notKept };
   });
   return { ...result, status: await cacheStatus(store, phone) };
 }
@@ -571,19 +683,23 @@ export async function resolveConflict(store: Store, phone: string, { kind, key, 
     if (choice === 'gate' && hasAll(adapter, copies.working)) {
       const baseBuffers = boardFilesOf(adapter, copies.base);
       const workBuffers = boardFilesOf(adapter, copies.working);
-      const gateValue = itemsOf(adapter.directory.decodeWorking(baseBuffers))[conflict.kind].get(conflict.key) ?? null;
+      const gateValue = itemsOf(adapter.directory.decodeWorking(baseBuffers, copies.baseMode))[conflict.kind].get(conflict.key) ?? null;
+      const state = withItem(adapter.directory.decodeWorking(workBuffers, copies.workingMode), conflict.kind, conflict.key, gateValue);
       let built: BoardFiles;
       try {
         built = adapter.directory.withPointer(
           workBuffers,
+          copies.workingMode,
           adapter.directory.buildFiles(
             baseBuffers,
-            withItem(adapter.directory.decodeWorking(workBuffers), conflict.kind, conflict.key, gateValue),
+            copies.baseMode,
+            state,
             { masterCode: copies.masterCode, ...(copies.workingSecrets ? { secrets: copies.workingSecrets } : {}) },
           ),
+          state.areaCodeMode,
         );
       } catch (err) { throw httpError(`Can't take the gate's value: ${(err as Error).message}`, 409); }
-      await writeCacheFiles(tx, phone, built);
+      await writeCacheFiles(tx, phone, built, state.areaCodeMode);
     }
     await setConflicts(tx, phone, copies.conflicts.filter((other) => other !== conflict));
     return cacheStatus(tx, phone);
@@ -603,7 +719,8 @@ export async function ensureCache(store: Store, phone: string): Promise<CacheSta
 }
 
 /**
- * `{ data, base, savedTime, baseTime }` for each working-copy file (throws 404 when one is missing).
+ * `{ data, base, savedTime, baseTime, mode, baseMode }` for each working-copy file (throws 404 when one is missing);
+ * `mode` and `baseMode` are the area-code modes of the working copy and the base.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
@@ -612,14 +729,16 @@ export async function ensureCache(store: Store, phone: string): Promise<CacheSta
 export async function readCacheFiles(store: Store, phone: string): Promise<CacheFiles> {
   return filesOf(await loadCopies(store, phone));
 }
-type CacheFiles = Record<string, { data: Buffer; base: Buffer; savedTime: Date; baseTime: Date }>;
+interface CacheFile { data: Buffer; base: Buffer; savedTime: Date; baseTime: Date; mode: AreaCodeMode | null; baseMode: AreaCodeMode | null }
+type CacheFiles = Record<string, CacheFile>;
 function filesOf(copies: Loaded): CacheFiles {
-  return Object.fromEntries(copies.adapter.cacheFiles.map((name) => {
-    const work = copies.working.get(name);
-    const base = copies.base.get(name);
-    if (!work || !base) throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
-    return [name, { data: work.data, base: base.data, savedTime: work.savedAt, baseTime: base.savedAt }];
-  }));
+  return Object.fromEntries(copies.adapter.cacheFiles.map((name) => [name, cacheFileOf(copies, name)]));
+}
+function cacheFileOf(copies: Loaded, name: string): CacheFile {
+  const work = copies.working.get(name);
+  const base = copies.base.get(name);
+  if (!work || !base) throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
+  return { data: work.data, base: base.data, savedTime: work.savedAt, baseTime: base.savedAt, mode: copies.workingMode, baseMode: copies.baseMode };
 }
 
 /**
@@ -637,25 +756,20 @@ export async function readCache(store: Store, phone: string): Promise<{ files: C
 }
 
 /**
- * `{ data, base, savedTime, baseTime }` for one cached file belonging to the gate's family.
+ * `{ data, base, savedTime, baseTime, mode, baseMode }` for one cached file belonging to the gate's family.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param name - Board filename (e.g. `'names.bin'` or `'data1812.bin'`).
- * @returns Promise resolving to `{ data: Buffer; base: Buffer; savedTime: Date; baseTime: Date }`.
+ * @returns Promise resolving to the file's `CacheFile` entry.
  * @throws HTTP 404 error when `name` is not valid for the gate's family or not cached.
  */
-export async function readCacheFile(store: Store, phone: string, name: string):
-  Promise<{ data: Buffer; base: Buffer; savedTime: Date; baseTime: Date }> {
+export async function readCacheFile(store: Store, phone: string, name: string): Promise<CacheFile> {
   const gateMeta = await adapterForGate(store, phone);
   if (!gateMeta.adapter.cacheFiles.includes(name)) {
     throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
   }
-  const copies = await loadCopies(store, phone, [name], { gateMeta });
-  const work = copies.working.get(name);
-  const base = copies.base.get(name);
-  if (!work || !base) throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
-  return { data: work.data, base: base.data, savedTime: work.savedAt, baseTime: base.savedAt };
+  return cacheFileOf(await loadCopies(store, phone, [name], { gateMeta }), name);
 }
 
 /**
@@ -668,10 +782,11 @@ export async function readCacheFile(store: Store, phone: string, name: string):
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param files - Map of board filenames to binary buffers (`BoardFiles`).
+ * @param mode - The area-code mode of the saved working copy.
  * @returns Promise resolving to `Record<string, number[]>`.
  */
-export async function writeCacheFiles(store: Store, phone: string, files: BoardFiles): Promise<Record<string, number[]>> {
-  return (await saveCacheFiles(store, phone, files)).blocks;
+export async function writeCacheFiles(store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null): Promise<Record<string, number[]>> {
+  return (await saveCacheFiles(store, phone, files, mode)).blocks;
 }
 
 /**
@@ -681,10 +796,11 @@ export async function writeCacheFiles(store: Store, phone: string, files: BoardF
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param files - Map of board filenames to binary buffers (`BoardFiles`).
+ * @param mode - The area-code mode of the saved working copy (recorded in `gate_working`).
  * @returns Promise resolving to `{ blocks: Record<string, number[]>; status: CacheStatus }`.
  * @throws HTTP 404/409 error on invalid input or conflict.
  */
-export async function saveCacheFiles(store: Store, phone: string, files: BoardFiles):
+export async function saveCacheFiles(store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null):
   Promise<{ blocks: Record<string, number[]>; status: CacheStatus }> {
   const gateMeta = await adapterForGate(store, phone);
   const { adapter } = gateMeta;
@@ -708,12 +824,13 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
   }
   const baseFiles = boardFilesOf(adapter, copies.base);
   const want = boardFilesOf(adapter, merged);
-  const state = adapter.directory.decodeWorking(want);
+  const state = adapter.directory.decodeWorking(want, mode);
   const secrets = normalizeSecrets(adapter.directory.extractWorkingSecrets?.(baseFiles, want));
   let rebuilt: BoardFiles;
   try {
     rebuilt = adapter.directory.buildFiles(
       baseFiles,
+      copies.baseMode,
       state,
       { masterCode: copies.masterCode, ...(secrets ? { secrets } : {}) },
     );
@@ -739,7 +856,7 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
       file,
       changed(blockMap(copies.base.get(file)!.data, merged.get(file)!.data, adapter.blockSize)),
     ])),
-    status: statusOf({ ...copies, working: merged, workingSecrets: secrets }),
+    status: statusOf({ ...copies, working: merged, workingMode: state.areaCodeMode, workingSecrets: secrets }),
   };
 }
 
@@ -750,10 +867,11 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
  * @param phone - Gate system phone number (digits or formatted).
  * @param name - Board filename.
  * @param data - Binary payload.
+ * @param mode - The area-code mode of the saved working copy.
  * @returns Promise resolving to `{ changedBlocks: number[] }`.
  */
-export async function writeCacheFile(store: Store, phone: string, name: string, data: Buffer): Promise<{ changedBlocks: number[] }> {
-  return { changedBlocks: (await writeCacheFiles(store, phone, { [name]: data }))[name] };
+export async function writeCacheFile(store: Store, phone: string, name: string, data: Buffer, mode: AreaCodeMode | null): Promise<{ changedBlocks: number[] }> {
+  return { changedBlocks: (await writeCacheFiles(store, phone, { [name]: data }, mode))[name] };
 }
 
 /**
@@ -777,14 +895,23 @@ export async function cacheFileData(store: Store, phone: string, name: string): 
 }
 
 /**
- * Files and maps (keyed by `.bin` name) for a send. Refused when nothing changed, a file is missing, or conflicts with
- * the gate are still to be decided (`Keep mine` or `Take the gate's`).
+ * Files and maps (keyed by `.bin` name) for a send, and the working copy's area-code mode. Refused when no byte
+ * changed, a file is missing, or conflicts with the gate are still to be decided (`Keep mine` or `Take the gate's`).
+ * `toSend`, when given, turns the base and the working bytes of each file into the shape the connection carries,
+ * before the size test and the change map; `files` are then the bytes to send and `storedFiles` the working copy
+ * as stored (the same buffers without `toSend`). `storedBaseFiles` and `baseMode` are the base copy as stored and its
+ * recorded area-code mode, from the same read, so what a send checks is what it sends.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @returns Promise resolving to `{ files, maps, changedBlocks }`.
+ * @param [toSend] - `(name, bytes, copy, mode) => Buffer`; `mode` is the copy's recorded area-code mode.
+ * @returns Promise resolving to `{ files, maps, changedBlocks, mode, storedFiles, storedBaseFiles, baseMode }`.
  */
-export async function prepareSend(store: Store, phone: string) {
+export async function prepareSend(
+  store: Store,
+  phone: string,
+  toSend?: (name: string, bytes: Buffer, copy: 'base' | 'working', mode: AreaCodeMode | null) => Buffer,
+) {
   const copies = await loadCopies(store, phone);
   const { adapter } = copies;
   const status = statusOf(copies);
@@ -795,18 +922,24 @@ export async function prepareSend(store: Store, phone: string) {
   }
   if (!status.edited) fail('The working copy has no changes to send.');
   const files: BoardFiles = {};
+  const storedFiles: BoardFiles = {};
+  const storedBaseFiles: BoardFiles = {};
   const maps: BoardFiles = {};
   const changedBlocks: Record<string, number[]> = {};
   for (const name of adapter.cacheFiles) {
-    const data = copies.working.get(name)!.data;
-    const base = copies.base.get(name)!.data;
+    const stored = copies.working.get(name)!.data;
+    const storedBase = copies.base.get(name)!.data;
+    const data = toSend ? toSend(name, stored, 'working', copies.workingMode) : stored;
+    const base = toSend ? toSend(name, storedBase, 'base', copies.baseMode) : storedBase;
     if (!adapter.sizeOk(name, base, data)) fail(`${name} must stay ${base.length} bytes`);
     const map = blockMap(base, data, adapter.blockSize);
     files[name] = data;
+    storedFiles[name] = stored;
+    storedBaseFiles[name] = storedBase;
     maps[name] = map;
     changedBlocks[name] = changed(map);
   }
-  return { files, maps, changedBlocks };
+  return { files, maps, changedBlocks, mode: copies.workingMode, storedFiles, storedBaseFiles, baseMode: copies.baseMode };
 }
 
 /**
@@ -841,19 +974,63 @@ export async function verifySend(
 }
 
 /**
- * After a send whose check pull holds what was sent: when the working copy is still what was sent, the pull becomes
- * the base and the working copy (`null`, clearing any pending secret overlay); when edits were saved during the send,
- * the pull is applied like any residents pull, so they stay on top as unsent changes (its result). Run it while no edit
- * is being saved.
+ * After a send whose check pull holds what was sent: when the working copy is still what was sent (its bytes and its
+ * area-code mode), the pull becomes the base and the working copy (`null`, clearing any pending secret overlay); when
+ * edits were saved during the send, the pull becomes the base and those edits, worked out against what was sent, stay
+ * on top as unsent changes (`applyPull` with `sent`; its result). Run it while no edit is being saved.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param pulled - Map of board filenames to pulled buffers (`BoardFiles`).
+ * @param mode - The pull's area-code mode.
  * @param sent - Map of board filenames to sent buffers (`BoardFiles`).
+ * @param sentMode - The area-code mode of the working copy that was sent (`prepareSend`).
  * @returns Promise resolving to `(PullResult & { status: CacheStatus }) | null`.
  */
-export async function acceptSentPull(store: Store, phone: string, pulled: BoardFiles, sent: BoardFiles):
-  Promise<(PullResult & { status: CacheStatus }) | null> {
-  if ((await verifySend(store, phone, sent)).matches) { await replaceBase(store, phone, pulled); return null; }
-  return applyPull(store, phone, pulled);
+export async function acceptSentPull(
+  store: Store, phone: string, pulled: BoardFiles, mode: AreaCodeMode | null, sent: BoardFiles, sentMode: AreaCodeMode | null,
+): Promise<(PullResult & { status: CacheStatus }) | null> {
+  const work = await readCacheFiles(store, phone);
+  const stillSent = Object.entries(work).every(([name, file]) => Boolean(sent[name]?.equals(file.data)) && file.mode === sentMode);
+  if (stillSent) { await replaceBase(store, phone, pulled, mode); return null; }
+  return applyPull(store, phone, pulled, mode, undefined, { files: sent, mode: sentMode, verified: true });
+}
+
+/**
+ * The area-code mode of a pulled image, worked out once per pull before it is stored. `null` on a family without
+ * area-code modes. Otherwise the first rule that decides:
+ *   1. what the image states itself;
+ *   2. on the check pull of a send (`from.sent`) whose base has a recorded mode or states one, when the check verified
+ *      or the pulled phone.bin is the uploaded one byte for byte and differs from the base's: the mode that was sent;
+ *   3. where the gate has a base: the base's recorded mode, else what the base states;
+ *   4. otherwise (no base, or a base stored before modes were recorded that states nothing): `from.configured`, the
+ *      gate's effective area-code setting.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @param files - The pulled files.
+ * @param from - The send this pull checks (`sent`), and the gate's effective area-code setting (`configured`).
+ * @returns Promise resolving to the mode, or `null`.
+ */
+export async function pulledAreaCodeMode(
+  store: Store,
+  phone: string,
+  files: BoardFiles,
+  from: { sent?: { mode: AreaCodeMode | null; verified: boolean; phone?: Buffer }; configured: AreaCodeMode },
+): Promise<AreaCodeMode | null> {
+  const { adapter } = await adapterForGate(store, phone);
+  const evidence = adapter.directory.modeEvidence;
+  if (!evidence) return null;
+  const stated = evidence(files);
+  if (stated !== null) return stated;
+  const stored = await loadFiles(store, phone, adapter.cacheFiles);
+  const base = hasAll(adapter, stored.base) ? boardFilesOf(adapter, stored.base) : null;
+  const baseMode = base ? stored.baseMode ?? evidence(base) : null;
+  const { sent } = from;
+  if (sent && baseMode !== null && sent.mode !== null) {
+    const pulledPhone = files['phone.bin'];
+    const phoneSent = Boolean(sent.phone && pulledPhone?.equals(sent.phone) && !pulledPhone.equals(base!['phone.bin']));
+    if (sent.verified || phoneSent) return sent.mode;
+  }
+  return baseMode ?? from.configured;
 }

@@ -341,7 +341,7 @@
         ],
         "summary": "Send the working copy to the gate",
         "x-role": "admin",
-        "description": "**Changes the gate.** Sends the changed blocks, then pulls residents to check the gate holds them. Refused (409) with duplicates, conflicts not yet decided, or a missing working copy.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "**Changes the gate.** Sends the changed blocks, then pulls residents to check the gate holds them. Refused (409) with duplicates, conflicts not yet decided, or a missing working copy.\n\n`forceOverwrite: true` (send even when the board's download stamps differ from the last pull's) is accepted only from a signed-in gate admin's session; from an API key or an AI client (MCP session) it is refused with 403.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1233,7 +1233,7 @@
         ],
         "summary": "Reset to gate",
         "x-role": "editor",
-        "description": "Throws away unsent changes and conflicts: the working copy becomes what the gate holds (the last pull).\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Throws away unsent changes and conflicts: the working copy becomes what the gate holds (the last pull). Refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1258,6 +1258,16 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "A send to this gate is running: from the moment the send claims the gate until its job or its Web Serial lease has ended (done, failed or expired), this is refused and changes nothing (no working-copy write, no History event).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -1346,7 +1356,7 @@
         ],
         "summary": "Change preferences",
         "x-role": "editor",
-        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Series-30-only `gateConfig` fields (`memorySize`, `areaCodes`, `antiPassBack`, `interface1816`), `tracker`, and `features` (`floors`, `elevators`) are refused with `409 Conflict` on Series 1812 gates.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2596,7 +2606,7 @@
         ],
         "summary": "Revert a change",
         "x-role": "editor",
-        "description": "Undoes that change in the working copy; refused (409) when a later change touched the same data or it was reverted already.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Undoes that change in the working copy; refused (409) when a later change touched the same data or it was reverted already. A revert that replaces the working copy as a whole (of an Area codes or directory code digits change, of a Reset to gate or a pull-archive restore or of a revert of one at any depth, or of an entry with whole-file patches written before 2026-11-12) is also refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended; other reverts are not.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2641,7 +2651,14 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "A later change touched the same data, the change was reverted already, or a send to this gate is running and the revert would replace the working copy as a whole: from the moment the send claims the gate until its job or its Web Serial lease has ended (done, failed or expired), such a revert is refused and changes nothing (no working-copy or prefs write, no History event).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -3791,9 +3808,67 @@
         "responses": {
           "200": {
             "description": "Remaining active timers."
+          },
+          "409": {
+            "description": "The gate's board profile has taken live relay control away; until it is offered again, a timer can only run out or be replaced by a release.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
+      }
+    },
+    "/api/gates/{phone}/relays/{relay}/hold-record": {
+      "delete": {
+        "tags": [
+          "Relays"
+        ],
+        "summary": "Remove the record that a relay is held open",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "description": "Removes the server's record that a relay is held open, for a hold that no release and no status read can clear. Nothing is sent to the gate and no relay changes state; a timed record loses its auto-release with it. Web sessions only, with a recent step-up confirmation.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/relay"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record was removed; `relayHolds` lists the holds that remain."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
       }
     },
     "/api/gates/{phone}/pull-archive": {
@@ -3848,7 +3923,7 @@
         ],
         "summary": "Restore an archived pull into the working copy",
         "x-role": "editor",
-        "description": "Replaces the working copy with an archived pull (recorded in History; does not touch the gate until Send).\n\n**Admin key only.**",
+        "description": "Replaces the working copy with an archived pull (recorded in History; does not touch the gate until Send). Refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended.\n\n**Admin key only.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3860,6 +3935,16 @@
         "responses": {
           "200": {
             "description": "Restored working copy status."
+          },
+          "409": {
+            "description": "A send to this gate is running: from the moment the send claims the gate until its job or its Web Serial lease has ended (done, failed or expired), this is refused and changes nothing (no working-copy write, no History event).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -7629,6 +7714,83 @@
         }
       }
     },
+    "/api/gate-capabilities": {
+      "get": {
+        "tags": [
+          "Gate"
+        ],
+        "summary": "Capabilities of a gate about to be added, for a family, connection type and board profile",
+        "description": "Answers the capability set a new gate would have, with no gate needed; the parameters are checked as on POST /api/gates (a blank systemFamily is series30). An omitted connType answers for the first entry of the family's allowedConnTypes. A connType the family does not allow, a bad profile input or a board revision without a board model is 400. firmwareRange is the range of board firmware the family accepts on a direct link, or null for series1812.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/systemFamily"
+          },
+          {
+            "$ref": "#/components/parameters/connType"
+          },
+          {
+            "$ref": "#/components/parameters/boardModel"
+          },
+          {
+            "$ref": "#/components/parameters/boardRevision"
+          },
+          {
+            "$ref": "#/components/parameters/memPlus"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "capabilities",
+                    "firmwareRange"
+                  ],
+                  "properties": {
+                    "capabilities": {
+                      "$ref": "#/components/schemas/GateCapabilities"
+                    },
+                    "firmwareRange": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "[lowest, highest] board firmware revision; null for series1812."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/login": {
       "get": {
         "tags": [
@@ -7877,7 +8039,7 @@
           "Gate Admin"
         ],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
-        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays) and sendImageB64 (for send). Refused with `409 Conflict` when `connType` is not `local_serial`, on Series 1812 gates, when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false`, or when another sync/job holds the gate lease.",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays) and sendImageB64 (for send). Works on a gate of any connection type. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false`, when `what: \"transactions\"` is requested on a Series 1812 gate, when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false`, or when another sync/job holds the gate lease.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8165,9 +8327,9 @@
                   },
                   "firmware": {
                     "type": "integer",
-                    "minimum": 31,
+                    "minimum": 21,
                     "maximum": 50,
-                    "description": "Board firmware byte (0x1f-0x32) reported by the Series-30 handshake."
+                    "description": "Board firmware byte reported by the board's handshake; must be within the gate family's firmware range (0x1f-0x32 on Series 30, 0x15-0x1e on Series 4E)."
                   },
                   "log": {
                     "type": "array",
@@ -10710,6 +10872,51 @@
           "type": "string"
         },
         "description": "Single-use social finish code."
+      },
+      "systemFamily": {
+        "name": "systemFamily",
+        "in": "query",
+        "required": false,
+        "description": "Hardware system family; blank or omitted is series30.",
+        "schema": {
+          "$ref": "#/components/schemas/SystemFamily"
+        }
+      },
+      "connType": {
+        "name": "connType",
+        "in": "query",
+        "required": false,
+        "description": "Connection type; omitted answers for the family's first allowed type.",
+        "schema": {
+          "$ref": "#/components/schemas/ConnType"
+        }
+      },
+      "boardModel": {
+        "name": "boardModel",
+        "in": "query",
+        "required": false,
+        "description": "Board model of the family; blank or omitted is Not set.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "boardRevision": {
+        "name": "boardRevision",
+        "in": "query",
+        "required": false,
+        "description": "Board revision, one letter A-Z (case-insensitive); blank or omitted is Unknown. Needs a board model.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "memPlus": {
+        "name": "memPlus",
+        "in": "query",
+        "required": false,
+        "description": "MemPLUS, Y or N (case-insensitive), only on a family with MemPLUS; blank or omitted is Not set.",
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -12691,6 +12898,7 @@
           },
           "tracker": {
             "type": "object",
+            "description": "Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.",
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -12700,12 +12908,6 @@
               },
               "tracker2": {
                 "type": "boolean"
-              },
-              "prevTime1": {
-                "type": "string"
-              },
-              "prevTime2": {
-                "type": "string"
               }
             }
           },
@@ -12774,6 +12976,10 @@
           "action": {
             "type": "string",
             "example": "change"
+          },
+          "what": {
+            "type": "string",
+            "description": "On pull and send events, what was transferred (`residents`, `transactions`, `send`); on a working-copy change, `reset` (Reset to gate) or `restore` (a pull-archive restore), since 2026-12-10."
           },
           "summary": {
             "type": "string"
@@ -14897,9 +15103,10 @@
         "type": "string",
         "enum": [
           "series30",
+          "series4e",
           "series1812"
         ],
-        "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series1812` = 1812 Plus / Access Plus)."
+        "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series4e` = 1803PC/1815/1817/1818, `series1812` = 1812 Plus / Access Plus)."
       },
       "BoardInfo": {
         "type": "object",

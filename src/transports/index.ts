@@ -6,10 +6,13 @@
  * relay calls the same shapes either way, so the jobs above do not care which link a gate uses.
  */
 
-import { packFullHttpBin, unpackFullHttpBin } from '../board-files.ts';
-import type { DksCloudClient, SessionSeries30Params } from '../dks-cloud.ts';
+import { BLOCK_SIZE, packFullHttpBin, STAMP1_OFFSET, STAMP2_OFFSET, STAMPS_END, unpackFullHttpBin } from '../board-files.ts';
+import type { DksCloudClient } from '../dks-cloud.ts';
 import { httpError } from '../errors.ts';
-import { checkRelays, controlRelays, LOCAL_SERIAL_ONLY, parseRelayStatus, pullFromGate, pushToGate, type PullKind } from '../gate-pull.ts';
+import {
+  checkRelays, controlRelays, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus, pullFromGate, pushToGate, type PullKind, type SessionParams,
+  type StartSession,
+} from '../gate-pull.ts';
 import type { TransportsConfig } from '../config.ts';
 import { isClientConnType, isDirectConnType, type BoardFiles, type BoardInfo, type ConnType, type SystemFamily } from '../types.ts';
 import { openTcpStream, validateNetworkTarget, type LookupFn } from './tcp-stream.ts';
@@ -51,13 +54,27 @@ export interface PushResult {
   verifyIgnore?: Record<string, Array<[number, number]>>;
 }
 
+/** The download stamps a direct send expects the board to report (read from the base `names.bin`); null skips the check. */
+export type ExpectedStamps = { stamp1: number; stamp2: number } | null;
+
+/** What a push sends, and the out-of-band protection values of the send. */
+export interface PushOptions {
+  files: BoardFiles;
+  maps?: Record<string, Buffer>;
+  onStatus?: OnStatus;
+  /** DKS Cloud: the OldSendStamp of the base copy (used on DKS Cellular and IM Server Modem while deps.sendOldStamp is on). */
+  oldSendStamp?: string;
+  /** Direct links: the stamps the board must still report before anything is written. */
+  expectedStamps?: ExpectedStamps;
+}
+
 /** A link to one gate. */
 export interface GateTransport {
   readonly kind: 'soap' | 'tcp' | 'serial';
   /** Pulls resident files (`names.bin`/`phone.bin`/`cards.bin` or `data1812.bin`) or transactions (`rcv_out.bin`). */
-  pull(what: PullKind, request: SessionSeries30Params, options?: { onStatus?: OnStatus; transactionBytes?: string }): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
+  pull(what: PullKind, request: SessionParams, options?: { onStatus?: OnStatus; transactionBytes?: string }): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
   /** Sends resident files (and, for DKS Cloud incremental sends, their change maps). */
-  push(request: SessionSeries30Params, options: { files: BoardFiles; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }): Promise<PushResult>;
+  push(request: SessionParams, options: PushOptions): Promise<PushResult>;
   checkRelays(): Promise<RelayStatus[]>;
   controlRelays(desired: Record<number, boolean>, options?: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean }):
     Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
@@ -72,8 +89,6 @@ export interface TransportHooks {
   serialLoader?: SerialPortLoader;
   /** process.platform for the serial COM / tty rules. */
   platform?: NodeJS.Platform;
-  /** Reads a persisted base board file (e.g. `data1812.bin` for 1812 expansion relay counts). */
-  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
 }
 
 /** What createGateTransport needs from the server. */
@@ -81,8 +96,12 @@ export interface TransportDeps {
   transports?: TransportsConfig;
   client: () => SoapClient | Pick<DksCloudClient, 'getRelays' | 'setRelays'>;
   hooks?: TransportHooks;
-  /** Reads a persisted base board file (e.g. `data1812.bin` for 1812 expansion relay counts). */
-  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
+  /** The firmware bytes a direct link accepts, set by the family's transport factory (absent = the stream's default). */
+  firmwareRange?: readonly [number, number];
+  /** Opens a DKS Cloud session, set by the family's transport factory (absent = StartSessionSeries30). */
+  startSession?: StartSession;
+  /** DKS Cloud: send OldSendStamp and write new download stamps (config dks.sendOldStamp; absent = off). */
+  sendOldStamp?: boolean;
 }
 
 const DISABLED: TransportsConfig = {
@@ -141,17 +160,49 @@ class SoapGateTransport implements GateTransport {
   readonly kind = 'soap' as const;
   private readonly gate: TransportGate;
   private readonly client: () => SoapClient;
-  constructor(gate: TransportGate, client: () => SoapClient) {
+  private readonly startSession?: StartSession;
+  private readonly sendOldStamp: boolean;
+  constructor(gate: TransportGate, client: () => SoapClient, startSession?: StartSession, sendOldStamp = false) {
     this.gate = { ...gate, phoneNumber: wirePhoneOf(gate) };
     this.client = client;
+    this.startSession = startSession;
+    this.sendOldStamp = sendOldStamp;
   }
-  async pull(what: PullKind, request: SessionSeries30Params, options: { onStatus?: OnStatus; transactionBytes?: string } = {}) {
-    const { files } = await pullFromGate(this.client(), what, request, { ...options, connType: this.gate.connType });
+  async pull(what: PullKind, request: SessionParams, options: { onStatus?: OnStatus; transactionBytes?: string } = {}) {
+    const { files } = await pullFromGate(this.client(), what, request, { ...options, connType: this.gate.connType, startSession: this.startSession });
     return { files };
   }
-  async push(request: SessionSeries30Params, options: { files: BoardFiles; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }) {
-    const { status } = await pushToGate(this.client(), request, { ...options, connType: this.gate.connType });
-    return { status };
+  /**
+   * While sendOldStamp is on, the upload carries new download stamps (the current time at 0x15 and 0x19 of a clone of
+   * names.bin, as a direct send writes them), so another PC can tell the board was changed; on the incremental types
+   * block 0 of a clone of the names.bin map is marked and the base's OldSendStamp is sent. The files and maps passed
+   * in are never changed.
+   */
+  async push(request: SessionParams, { files, maps, onStatus, oldSendStamp }: PushOptions): Promise<PushResult> {
+    const connType = this.gate.connType;
+    const startSession = this.startSession;
+    const names = files['names.bin'];
+    if (!this.sendOldStamp || !Buffer.isBuffer(names)) {
+      const { status } = await pushToGate(this.client(), request, { files, maps, onStatus, connType, startSession });
+      return { status };
+    }
+    const incremental = NON_IP_DKS_CONN_TYPES.includes(connType ?? 'dks_cellular');
+    const stamped = Buffer.from(names);
+    const now = Math.floor(Date.now() / 1000);
+    stamped.writeUInt32LE(now, STAMP1_OFFSET);
+    stamped.writeUInt32LE(now, STAMP2_OFFSET);
+    let sentMaps = maps;
+    const namesMap = maps?.['names.bin'];
+    if (incremental && Buffer.isBuffer(namesMap) && namesMap.length) {
+      const marked = Buffer.from(namesMap);
+      marked[Math.floor(STAMP1_OFFSET / BLOCK_SIZE)] = 1;
+      sentMaps = { ...maps, 'names.bin': marked };
+    }
+    const { status } = await pushToGate(this.client(), request, {
+      files: { ...files, 'names.bin': stamped }, maps: sentMaps, onStatus, connType, startSession,
+      oldSendStamp: incremental ? oldSendStamp ?? '' : '',
+    });
+    return { status, verifyIgnore: { 'names.bin': [[STAMP1_OFFSET, STAMPS_END]] } };
   }
   checkRelays() {
     return checkRelays(this.client(), this.gate);
@@ -167,11 +218,13 @@ class DirectGateTransport implements GateTransport {
   private readonly gate: TransportGate;
   private readonly transports: TransportsConfig;
   private readonly hooks: TransportHooks;
-  constructor(gate: TransportGate, transports: TransportsConfig, hooks: TransportHooks) {
+  private readonly firmwareRange?: readonly [number, number];
+  constructor(gate: TransportGate, transports: TransportsConfig, hooks: TransportHooks, firmwareRange?: readonly [number, number]) {
     this.kind = gate.connType === 'rs232' ? 'serial' : 'tcp';
     this.gate = gate;
     this.transports = transports;
     this.hooks = hooks;
+    this.firmwareRange = firmwareRange;
   }
   /** Validates the target once per operation (one DNS lookup) and opens a fresh link per connection attempt. */
   private async connector(): Promise<StreamFactory> {
@@ -191,18 +244,20 @@ class DirectGateTransport implements GateTransport {
     if (!/^\d{4}$/.test(code)) throw httpError('This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.', 409);
     return code;
   }
-  async pull(what: PullKind, _request: SessionSeries30Params, { onStatus }: { onStatus?: OnStatus } = {}) {
+  async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}) {
     const masterCode = this.masterCode();
     const connect = await this.connector();
-    const options = { masterCode, onStatus, timing: this.hooks.timing };
+    const options = { masterCode, onStatus, timing: this.hooks.timing, firmwareRange: this.firmwareRange };
     if (what === 'transactions') return { files: { 'rcv_out.bin': Buffer.from(await pullTransactionsImage(connect, options)) } };
     return { files: unpackFullHttpBin(Buffer.from(await pullResidentsImage(connect, options))) as Record<string, Buffer> };
   }
-  async push(_request: SessionSeries30Params, { files, onStatus }: { files: BoardFiles; onStatus?: OnStatus }): Promise<PushResult> {
+  async push(_request: SessionParams, { files, onStatus, expectedStamps }: PushOptions): Promise<PushResult> {
     const masterCode = this.masterCode();
     for (const name of ['names.bin', 'phone.bin', 'cards.bin']) if (!Buffer.isBuffer(files[name])) throw new Error(`A send needs ${name}`);
     const image = packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
-    const result = await sendResidentsImage(await this.connector(), new Uint8Array(image), { masterCode, onStatus, timing: this.hooks.timing });
+    const result = await sendResidentsImage(await this.connector(), new Uint8Array(image), {
+      masterCode, onStatus, timing: this.hooks.timing, firmwareRange: this.firmwareRange, expectedStamps,
+    });
     return {
       status: result.outcome === 'resumed' ? 'Complete (already on the gate)' : 'Complete',
       verifyIgnore: series30VerifyIgnore(result.firmware),
@@ -224,19 +279,17 @@ class DirectGateTransport implements GateTransport {
 }
 
 /**
- * The link to use for a gate.
+ * The link to use for a gate of a family with the Series 30 stream (called by that family's adapter; a family without
+ * a transport refuses in its own factory).
  *
  * @param gate - The gate (connection type, target, login, master code).
  * @param deps - Server transports settings, the DKS Cloud client, test hooks.
  * @returns The gate's transport.
  */
 export function createGateTransport(gate: TransportGate, deps: TransportDeps): GateTransport {
-  if (gate.systemFamily === 'series1812') {
-    throw httpError('DoorKing 1812 gate transport is not implemented yet.', 501);
-  }
   if (isClientConnType(gate.connType)) throw httpError(LOCAL_SERIAL_ONLY, 409);
-  if (isDirectConnType(gate.connType)) return new DirectGateTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {});
-  return new SoapGateTransport(gate, deps.client as () => SoapClient);
+  if (isDirectConnType(gate.connType)) return new DirectGateTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {}, deps.firmwareRange);
+  return new SoapGateTransport(gate, deps.client as () => SoapClient, deps.startSession, deps.sendOldStamp);
 }
 
 /** IPv4 / IPv6 literals (with an optional port) and serial device paths, as they could appear in a low-level error. */

@@ -1374,3 +1374,76 @@ describe('HTTP routes: GET/PUT/DELETE /api/gates/:phone/email and POST /api/gate
     await runTest();
   });
 });
+
+describe('sendEmails outbox runner', () => {
+  type MailModule = {
+    mailTo: (to: string, msg: { subject: string; text: string }, kind: string) => Promise<boolean>;
+    mailIdle: () => Promise<unknown>;
+  };
+  const mailOf = (app: Application) => (app as unknown as { modules: { mail: MailModule } }).modules.mail;
+  const within = (p: Promise<unknown>, ms: number): Promise<boolean> =>
+    Promise.race([p.then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), ms).unref(); })]);
+
+  // A mailer that holds the first delivery of `subject` until the test releases it.
+  function holdFirstDelivery(subject: string) {
+    const sent: CapturedMail[] = [];
+    let signalHeld!: () => void;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { signalHeld = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let holding = true;
+    const mailer: dk.Mailer = {
+      async sendMail(m) {
+        if (holding && m.subject === subject) {
+          holding = false;
+          signalHeld();
+          await released;
+        }
+        sent.push(m);
+      },
+    };
+    return { mailer, sent, held, release };
+  }
+
+  test('an email queued while a batch is delivering goes out in a further batch straight after it, and mailIdle waits for that batch', async () => {
+    const { mailer, sent, held, release } = holdFirstDelivery('First');
+    await withServer({ mailer }, async ({ app }) => {
+      const { mailTo, mailIdle } = mailOf(app);
+      await mailIdle();
+      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'test'));
+      assert.ok(await within(held, 6000), 'the first email was not picked up');
+      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'test'));
+      const idle = mailIdle();
+      release();
+      // Far below the 30-second timer that would otherwise be the next batch.
+      assert.ok(await within(idle, 6000), 'the outbox did not settle');
+      assert.deepEqual(sent.map((m) => m.subject), ['First', 'Second']);
+    })();
+  });
+
+  test('when the batch running fails, an email queued during it still goes out straight after, and the runner then stops', async () => {
+    const { mailer, sent, held, release } = holdFirstDelivery('First');
+    await withServer({ mailer }, async ({ app, store }) => {
+      const { mailTo, mailIdle } = mailOf(app);
+      await mailIdle();
+      // Recording the first email as sent fails once, so the batch that delivered it throws.
+      await store.pool.query('CREATE SEQUENCE fail_once');
+      await store.pool.query(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.status = 'sent' AND NEW.subject = 'First' AND nextval('fail_once') = 1 THEN RAISE EXCEPTION 'outbox write failed'; END IF;
+          RETURN NEW;
+        END $$`);
+      await store.pool.query('CREATE TRIGGER fail_once BEFORE UPDATE ON emails FOR EACH ROW EXECUTE FUNCTION fail_once()');
+      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'test'));
+      assert.ok(await within(held, 6000), 'the first email was not picked up');
+      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'test'));
+      const idle = mailIdle();
+      release();
+      assert.ok(await within(idle, 6000), 'the outbox did not settle');
+      // The first email is still queued after the failed batch, so the next batch delivers it again.
+      assert.deepEqual(sent.map((m) => m.subject), ['First', 'First', 'Second']);
+      const rows = await dk.all<{ subject: string; status: string }>(store, 'SELECT subject, status FROM emails ORDER BY id');
+      assert.deepEqual(rows.map((r) => [r.subject, r.status]), [['First', 'sent'], ['Second', 'sent']]);
+    })();
+  });
+});

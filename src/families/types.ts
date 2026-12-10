@@ -7,12 +7,13 @@
  * `web/jobs` dispatch uniformly without scattering `if (systemFamily === ...)` branches.
  */
 import type { RecordChange } from '../audit.ts';
+import type { BoardModelProfile, ProfileRule } from '../board-profiles.ts';
 import type { RcvEvent, RcvRecord, RelayLabels } from '../board-files.ts';
 import type { GateSetting } from '../gate-settings.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { parseRelayStatus } from '../gate-pull.ts';
 import type { GateTransport, TransportDeps, TransportGate } from '../transports/index.ts';
-import type { BoardFiles, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, GateCapabilities, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
 
 export type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 
@@ -48,27 +49,36 @@ export interface FamilySettingsCodec {
   settingMetadataByKey(key: string): { grp: string; name: string } | undefined;
 }
 
-/** 2. Directory, working-copy serialization, round-trip/rebuild verification, and summary counts. */
+/**
+ * 2. Directory, working-copy serialization, round-trip/rebuild verification, and summary counts.
+ * Every image comes with its area-code mode (`null`: not recorded, the reader detects it); a family without
+ * area-code modes ignores it. A built image is in `state.areaCodeMode`.
+ */
 export interface FamilyDirectoryCodec {
   /** Maximum digits accepted when parsing/printing an entry code (`4` for Series-30, `8` for Series-1812). */
   readonly maxEntryCodeLength: number;
   /** Standard digit length used when generating a new entry code (`4` for Series-30, `5` for Series-1812). */
   readonly entryCodeDigits: number;
-  parseDirectory(files: BoardFiles): { rows: ResidentRow[]; unassignedCards: string[] };
-  decodeWorking(files: BoardFiles): WorkingState;
-  buildFiles(base: BoardFiles, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles;
+  parseDirectory(files: BoardFiles, mode: AreaCodeMode | null): { rows: ResidentRow[]; unassignedCards: string[] };
+  decodeWorking(files: BoardFiles, mode: AreaCodeMode | null): WorkingState;
+  buildFiles(base: BoardFiles, baseMode: AreaCodeMode | null, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles;
   /** Extracts secret-only edits between `base` and `want` for families that store secrets outside `gate_settings`. */
   extractWorkingSecrets?(base: BoardFiles, want: BoardFiles): Record<string, string> | null;
-  withPointer(base: BoardFiles, built: BoardFiles): BoardFiles;
-  checkRoundTrip(files: BoardFiles, opts?: FamilyBuildOptions): FamilyRoundTripResult;
-  checkRebuild(files: BoardFiles, opts?: FamilyBuildOptions): FamilyRebuildResult;
+  withPointer(base: BoardFiles, baseMode: AreaCodeMode | null, built: BoardFiles, builtMode: AreaCodeMode | null): BoardFiles;
+  checkRoundTrip(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRoundTripResult;
+  checkRebuild(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRebuildResult;
   fileDifferences(a: BoardFiles, b: BoardFiles): RoundTripProblem[];
-  changeDetails(before: BoardFiles, after: BoardFiles): RecordChange[];
+  /** What changed, for History and the send preview; cut at 200 rows unless `opts.allRows`. */
+  changeDetails(
+    before: BoardFiles, beforeMode: AreaCodeMode | null, after: BoardFiles, afterMode: AreaCodeMode | null, opts?: { allRows?: boolean },
+  ): RecordChange[];
   unpackLocalSyncImage(image: Buffer): BoardFiles;
   packLocalSyncImage(files: BoardFiles): Buffer;
-  summaryCounts(files: BoardFiles): { residentsCount: number; cardsCount: number };
+  summaryCounts(files: BoardFiles, mode: AreaCodeMode | null): { residentsCount: number; cardsCount: number };
   /** Series-30 DKS Cloud SOAP `{residents,vendors}` UserID tag counts (omitted on families without SOAP counts). */
-  soapResidentCounts?(files: BoardFiles): [number, number];
+  soapResidentCounts?(files: BoardFiles, mode: AreaCodeMode | null): [number, number];
+  /** The area-code mode the files state by themselves, or `null` (omitted on families without area-code modes). */
+  modeEvidence?(files: BoardFiles): AreaCodeMode | null;
   phoneFields(raw: string, existing?: { phone?: string; areaCode?: string; keepLeadingOne?: boolean }): { phone: string; areaCode: string } | null;
   generateEntryCode(taken: Iterable<string>, files?: BoardFiles): string;
   portalEligible(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>): boolean;
@@ -89,6 +99,11 @@ export interface FamilyTransactionCodec {
   dedupKey(raw: string): string;
   /** SQL `LIKE` prefix (without trailing `%`) matching `tx_history.raw` for the given minute, or `null` if unindexed. */
   minuteRawPrefix(minute: { month: number; day: number; hour: number; minute: number }): string | null;
+  /**
+   * SQL `LIKE` patterns matching the `tx_history.raw` of records that are kept in the history (so a pull still lines
+   * up with the saved tail) but never listed, counted or alerted on.
+   */
+  readonly hiddenRawPatterns: readonly string[];
   buildTxMarker(buf: Buffer, prevMarker?: string | null): string | null;
 }
 
@@ -98,7 +113,8 @@ export interface FamilyRelayCodec {
   readonly builtInRelays: number;
   parseStatus(raw: string): RelayStatus[];
   relayLabels(working: BoardFiles | null, prefs?: GatePrefs | null): Record<string, string>;
-  openableRelays(base: BoardFiles | null, prefs?: GatePrefs | null): number[];
+  /** The relays a command may open; relay 0 and every relay at or above `caps.maxRelays` are left out when `caps` does not offer them. */
+  openableRelays(base: BoardFiles | null, prefs: GatePrefs | null | undefined, caps: Pick<GateCapabilities, 'supportsRelay0' | 'maxRelays'>): number[];
   commandRelays(prefs?: GatePrefs | null): number[];
 }
 
@@ -107,9 +123,17 @@ export interface FamilyTransportFactory {
   createTransport(gate: TransportGate, deps: TransportDeps): GateTransport;
 }
 
-/** Complete adapter for one DoorKing hardware family (`series30` or `series1812`). */
+/** Complete adapter for one DoorKing hardware family (`series30`, `series4e` or `series1812`). */
 export interface GateFamilyAdapter {
   readonly family: SystemFamily;
+  /** How the board image is laid out: `names.bin` + `phone.bin` + `cards.bin`, or one flat 1812 image. */
+  readonly layout: 'series30-triad' | '1812-flat';
+  /** Firmware bytes the family's boards report (inclusive), checked on a direct link; null when not checked. */
+  readonly firmwareRange: readonly [number, number] | null;
+  /** The board models a gate of this family may be given, each with its profile rules. */
+  readonly models: readonly BoardModelProfile[];
+  /** Profile rules that apply to every gate of the family, whatever its model. */
+  readonly familyRules: readonly ProfileRule[];
   readonly cacheFiles: readonly string[];
   readonly blockSize: number;
   readonly imageSizeBytes: number;
