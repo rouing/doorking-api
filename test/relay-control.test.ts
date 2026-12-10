@@ -114,7 +114,9 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
 
   const jobs = createJobs({
     asGate: () => { throw new Error('unused'); },
+    capsOf: (g) => dk.capabilitiesFor({ connType: g.connType ?? 'dks_cellular', systemFamily: g.systemFamily ?? 'series30' }, { enable1812Writes: false }),
     client: () => fakeDks,
+    effectiveRelayLabels: async () => ({}),
     transportFor: (g) => dk.createGateTransport(g, { client: () => fakeDks }),
     config: { schedules: { checkSeconds: 30 } },
     defaults: {},

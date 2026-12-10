@@ -195,8 +195,8 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     const login = await call('GET', `${G}/login`);
     assert.equal(login.status, 200);
     assert.deepEqual(login.body, {
-      dksUser: '', dksPasswordSet: false, connType: 'local_serial', serialBaud: 19200,
-      capabilities: { liveRelays: false, fullImageSync: true, incrementalTransactions: false, serverInitiated: false },
+      dksUser: '', dksPasswordSet: false, connType: 'local_serial', systemFamily: 'series30', boardInfo: null, serialBaud: 19200,
+      capabilities: dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series30' }, { enable1812Writes: false }),
     });
 
     // Server-initiated endpoints refuse local_serial with 409 and actionable messages.
@@ -214,7 +214,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     ] as const) {
       const r = await call(method, url, body as Record<string, unknown> | undefined);
       assert.equal(r.status, 409);
-      assert.equal(r.body.error, dk.liveRelaysUnsupportedMessage('local_serial'));
+      assert.equal(r.body.error, dk.liveRelaysUnsupportedMessage('local_serial', 'series30'));
     }
 
     // Schedules: snapshots allowed; residents/transactions/send rejected with 400.
@@ -228,7 +228,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     }
     // Even if a legacy send schedule row exists in DB, nextScheduledSend returns null for local_serial.
     await dk.saveSchedule(store, phone, 'admin', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
-    assert.equal(await dk.nextScheduledSend(store, phone), null);
+    assert.equal(await dk.nextScheduledSend(store, phone, { enable1812Writes: false }), null);
 
     // PUT /login: baud-only change succeeds synchronously (200) and clears relay timers.
     await dk.setRelayTimer(store, phone, 0, new Date(Date.now() + 60_000), 'admin');
@@ -272,7 +272,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     const residentCall = callWith({ Cookie: `sid=${residentToken}` });
     const buzz = await residentCall('POST', `/api/portal/gates/${phone}/buzz`, { relay: 0 });
     assert.equal(buzz.status, 409, JSON.stringify(buzz.body));
-    assert.equal(buzz.body.error, dk.liveRelaysUnsupportedMessage('local_serial'));
+    assert.equal(buzz.body.error, dk.liveRelaysUnsupportedMessage('local_serial', 'series30'));
     const reroll = await residentCall('POST', `/api/portal/gates/${phone}/reroll-code`, {});
     assert.equal(reroll.status, 200, JSON.stringify(reroll.body));
     assert.equal(reroll.body.syncedToGate, false);

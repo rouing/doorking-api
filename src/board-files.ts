@@ -19,11 +19,11 @@ export interface RcvRecord {
   month: number; day: number; hour: number; minute: number; pm: boolean; eventFlags: number;
   codeType: number; code: string | null; raw: string; year?: number;
 }
-interface RcvEvent {
+export interface RcvEvent {
   eventType: string; number: string | null; name: string; access: string; relay: string; apb: string;
   lookup: 'directory' | 'entryCode' | 'card' | null; alarm?: boolean;
 }
-type RelayLabels = Partial<Record<string, string>>; // prefs.relayLabels, keyed '0'-'18' by relay number
+export type RelayLabels = Partial<Record<string, string>>; // prefs.relayLabels, keyed '0'-'18' by relay number
 
 /** Record sizes and fixed offsets of the board files, used by every module that reads or writes them. */
 export const BLOCK_SIZE = 128; // a .map file has one byte per block of this size
@@ -34,16 +34,17 @@ export const MAX_CARD_NUMBER = 65405; // 0xFF7D: 0xFF7E-0xFF7F reserved, 0xFF80-
 export const MASS_ENABLE = 0xab; // cards.bin byte 2 of a Mass-Enable record; byte 3 = its security level
 export const NAMES_MIDDLE_POINTER_OFFSET = 0xf8; // 3-byte big-endian offset of the middle shown entry (DoorKing32.exe.c:119433)
 /**
- * names.bin layout depends on the gate's "Area codes" setting (DoorKing32 snapshots, 255 vs 10):
- *   255: area-code table at 0xA41 (255 entries), directory at 0xF80.
- *   10:  area-code table at 0x44 (10 entries), directory at 0xC00; the file is 0x380 bytes shorter.
+ * names.bin layout depends on the gate's "Area codes" setting and (in 10-AC mode) transport (DoorKing32.exe.c):
+ *   255 (FUN_004b2af0): area-code table at 0xA41 (255 entries), directory at 0xF80, always 64,000 B on every transport.
+ *   10 non-IP (FUN_004ac9f0): area-code table at 0x44 (10 entries), directory at 0xC00, 63,104 B (0x380 bytes shorter).
+ *   10 over IP (FUN_004ac9f0): area-code table at 0x44 (10 entries), directory at 0xF80, 64,000 B (handled by namesLayout).
  * The middle-entry pointer (0xF8) always counts as if the directory started at 0xF80.
  */
 export const NAMES_LAYOUTS: Record<255 | 10, NamesLayout> = {
   255: { areaCodeMode: 255, areaCodeOffset: 0xa41, areaCodeSlots: 255, directoryOffset: 0xf80 },
   10: { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xc00 },
 };
-export const NAMES_10_LENGTH = 63104; // DoorKing32 names.bin in 10-area-code mode (64000 in 255 mode)
+export const NAMES_10_LENGTH = 63104; // DoorKing32 non-IP names.bin in 10-area-code mode (64000 for IP or 255 mode)
 
 /**
  * "Num of Digits in Dir Code" (1-4, per the DoorKing manual) at names.bin 0x40. The entry's code field (bytes
@@ -84,13 +85,27 @@ const isNamesEntryAt = (buf: Buffer, offset: number): boolean => namesEntryCode(
 /**
  * Layout of a names.bin: from where the directory starts, else (empty directory) from the file length.
  *
+ * Note on 10-AC over IP (DoorKing32 FUN_004ac9f0): IP pulls always produce a 64,000-byte names.bin with the directory
+ * at 0xF80, even in 10-area-code mode. In 255-AC mode DoorKing32 fills 0x43..0x57 with 0xFF and stores area codes at
+ * 0xA41..0xC3E; in 10-AC mode it stores area codes at 0x44..0x57 and leaves 0xA41..0xC3E all 0xFF. Checking those
+ * two regions disambiguates 10-AC IP pulls from 255-AC pulls whenever any area code is set (callers may also pass
+ * an explicit modeHint when the area-code tables are empty).
+ *
  * @param buf - Binary board file buffer.
+ * @param [modeHint] - Optional explicit area-code mode (10 or 255).
  * @returns `NamesLayout` result.
  */
-export function namesLayout(buf: Buffer): NamesLayout {
-  if (isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset)) return NAMES_LAYOUTS[255];
-  if (isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset)) return NAMES_LAYOUTS[10];
-  return buf.length === NAMES_10_LENGTH ? NAMES_LAYOUTS[10] : NAMES_LAYOUTS[255];
+export function namesLayout(buf: Buffer, modeHint?: 10 | 255): NamesLayout {
+  const dirAtF80 = isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset);
+  const dirAtC00 = !dirAtF80 && isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset);
+  if (dirAtC00 || (!dirAtF80 && buf.length === NAMES_10_LENGTH)) return NAMES_LAYOUTS[10];
+  // Directory is at 0xF80 (or empty 64,000-byte image): distinguish 10-AC-over-IP from 255-AC.
+  const has10AcTable = buf.length >= 0x58 && !allFF(buf.subarray(0x44, 0x58));
+  const has255AcTable = buf.length >= 0xc3f && !allFF(buf.subarray(0xa41, 0xc3f));
+  const is10OverIp = modeHint === 10 || (modeHint !== 255 && has10AcTable && !has255AcTable);
+  return is10OverIp
+    ? { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 }
+    : NAMES_LAYOUTS[255];
 }
 
 /**
@@ -562,7 +577,7 @@ export const encodeFileText = (buf: Uint8Array): string => Buffer.from(buf).toSt
 
 /**
  * FULLHTTP.BIN: the whole Series 30 board image DKS Data over IP and DKS VoIP Voice + Data transfer as one names.bin
- * (DoorKing32.exe.c:119223, 238285): names.bin (always the 255-area-code size), an unused 0xFF gap, phone.bin, cards.bin.
+ * (DoorKing32.exe.c:119223, 238285): names.bin (always 64,000 B, dir @ 0xF80), an unused 0x1380 0xFF gap, phone.bin, cards.bin.
  */
 export const FULLHTTP_SIZE = 0x20000;
 export const FULLHTTP_NAMES_LEN = 64000;

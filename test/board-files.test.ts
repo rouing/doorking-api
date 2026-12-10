@@ -116,7 +116,7 @@ test('Anti-Pass Back: settings encode to the bytes DoorKing32 writes', () => {
   assert.strictEqual(b(0xa2b), 0xff);
   assert.strictEqual(buffer.subarray(0xa2c, 0xa37).toString('hex'), '002b67000000000000d903');
   assert.strictEqual(b(0xa37), 0x00);
-  // Sat..Sun: Sun, Mon, Fri, Sat ticked.
+  // Sun..Sat: Sun (01), Mon (02), Fri (06), Sat (07) ticked.
   assert.strictEqual(buffer.subarray(0xa38, 0xa3f).toString('hex'), '0102ffffff0607');
   assert.strictEqual(buffer.subarray(0xa3f, 0xa41).toString('hex'), 'b145');
   assert.ok(buffer.subarray(0xa1a, 0xa29).every((x) => x === 0xff), 'unmapped bytes untouched');
@@ -137,8 +137,27 @@ test('Anti-Pass Back: observed values for mode, re-sync all, days and time', () 
   assert.strictEqual(one({ apbResyncAll: 'Yes' })[0xa2b], 0x00);
   assert.strictEqual(one({ apbScheduleTime: '02:00' }).subarray(0xa3f, 0xa41).toString('hex'), '8200');
   assert.strictEqual(one({ apbScheduleTime: '14:30' }).subarray(0xa3f, 0xa41).toString('hex'), 'a230');
-  // Wed = 04 at 0xA3B.
+  // Sun..Sat asymmetric check: Sun = 01 at 0xA38, Mon = 02 at 0xA39, Wed = 04 at 0xA3B, Sat = 07 at 0xA3E.
+  assert.strictEqual(one({ apbScheduleDays: '1000000' }).subarray(0xa38, 0xa3f).toString('hex'), '01ffffffffffff');
+  assert.strictEqual(one({ apbScheduleDays: '0100000' }).subarray(0xa38, 0xa3f).toString('hex'), 'ff02ffffffffff');
   assert.strictEqual(one({ apbScheduleDays: '0001000' })[0xa3b], 0x04);
+  assert.strictEqual(one({ apbScheduleDays: '0000001' }).subarray(0xa38, 0xa3f).toString('hex'), 'ffffffffffff07');
+  assert.strictEqual(gateSettingsJson(one({ apbScheduleDays: '1000000' })).apbScheduleDays, '1000000');
+  assert.strictEqual(gateSettingsJson(one({ apbScheduleDays: '0000001' })).apbScheduleDays, '0000001');
+});
+
+test('namesLayout: detects 10-AC-over-IP names.bin (64,000 B, dir @ 0xF80, area codes @ 0x44)', () => {
+  const buf = Buffer.alloc(64000, 0xff);
+  buf[0x44] = 0xf2; buf[0x45] = 0x14; // area code "214" in 10-AC table; 0xA41..0xC3E remains 0xFF
+  buf.write('DOE, JOHN      ', 0xf80, 'latin1');
+  buf[0xf80 + 15] = 0x20;
+  buf.write(' 001', 0xf80 + 16, 'latin1');
+  const layout = dk.namesLayout(buf);
+  assert.deepStrictEqual(layout, { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 });
+  const parsed = dk.parseNamesBin(buf);
+  assert.strictEqual(parsed.areaCodeMode, 10);
+  assert.deepStrictEqual(parsed.areaCodes, ['214']);
+  assert.strictEqual(parsed.directory[0].directoryCode, '001');
 });
 
 test('Anti-Pass Back: clearing returns block 20 settings to 0xFF; bad values are rejected', () => {

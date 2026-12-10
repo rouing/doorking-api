@@ -13,6 +13,7 @@ import ipaddr from 'ipaddr.js';
 import { z } from 'zod';
 import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
+import { DEFAULT_ALLOWED_PORTS } from './transports/link-target.ts';
 import type { SocialProviderKind } from './types.ts';
 
 interface DatabaseConfig {
@@ -86,7 +87,7 @@ export interface ServerConfig {
   server: { host: string; port: number; publicHost: string; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
   paths: { media: string; logs: string; keyFile: string }; // absolute
   database: DatabaseConfig;
-  dks: { url: string };
+  dks: { url: string; enable1812Writes: boolean };
   /** stepUpMinutes: how long a passkey confirmation covers the sensitive actions (see STEP_UP in requests.ts). */
   security: { sessionIdleMinutes: number; sessionMaxHours: number; nativeSessionIdleDays: number; nativeSessionMaxDays: number; maxFailedSignIns: number; signInWindowMinutes: number; stepUpMinutes: number };
   schedules: { checkSeconds: number };
@@ -189,6 +190,7 @@ const ConfigSchema = z.strictObject({
   }, objError).prefault({}),
   dks: z.strictObject({
     url: textField(DEFAULT_URL),
+    enable1812Writes: z.boolean({ error: 'must be true or false' }).default(false),
   }, objError).prefault({}),
   security: z.strictObject({
     sessionIdleMinutes: intRange(1, 1440, 30),
@@ -248,7 +250,7 @@ const ConfigSchema = z.strictObject({
       }), { error: 'must be a list of CIDR ranges' }).default([]),
       allowedPorts: z.array(z.int({ error: 'must be a whole number from 1 to 65535' }).min(1).max(65535), {
         error: 'must be a list of TCP ports',
-      }).default([1040]),
+      }).default([...DEFAULT_ALLOWED_PORTS]),
     }, objError).prefault({}),
     serial: z.strictObject({
       enabled: z.boolean({ error: 'must be true or false' }).default(false),
@@ -353,6 +355,7 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['PGUSER', null, (s, v) => { s.database.user = v; }],
   ['PGPASSWORD', null, (s, v) => { s.database.password = v; }],
   ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
+  ['DKS_ENABLE_1812_WRITES', null, (s, v, k) => { s.dks.enable1812Writes = parseBool(v, k); }],
   ['FFMPEG_PATH', null, (s, v) => { s.cameras.ffmpeg = v; }, true],
   [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
   [null, '--memory', (s, v) => { s.gateDefaults.memorySize = v; }],

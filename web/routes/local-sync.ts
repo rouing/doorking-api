@@ -58,6 +58,9 @@ export function localSyncRoutes(modules: Modules): Route[] {
     }, { leaseAuth: true })),
 
     webOnly(route('POST', `${G}/local-sync/relay-event`, 'gate-admin', async ({ session, gate, body }) => {
+      if (gate.systemFamily === 'series1812') {
+        return [409, { error: 'Local serial relay control is not supported on Series 1812 gates.' }];
+      }
       const { leaseId, relay, on, command, codes } = parseInput(
         z.object({
           leaseId: z.string({ message: 'leaseId is required' }).min(1, 'leaseId is required'),

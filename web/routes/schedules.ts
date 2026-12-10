@@ -4,16 +4,20 @@
  * Scheduled transfers.
  */
 import * as dk from '../../index.ts';
+import { WRITES_1812_DISABLED } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route } from '../routing.ts';
 import { logger } from '../../src/logging.ts';
 
 const LOCAL_SERIAL_SCHEDULE_ERROR = 'Local RS-232 gates can only schedule camera snapshots; gate transfers require a connected desktop browser.';
 
-function assertAllowedScheduleActions(connType: dk.ConnType, body: unknown): void {
-  if (dk.capabilitiesFor(connType).serverInitiated) return;
+function assertAllowedScheduleActions(caps: dk.GateCapabilities, body: unknown): void {
+  if (caps.serverInitiated && caps.writesEnabled) return;
   const normalized = dk.normalizeSchedule(body);
-  if (normalized.actions.some((action) => action !== 'snapshots')) {
+  if (!caps.writesEnabled && normalized.actions.includes('send')) {
+    throw dk.httpError(WRITES_1812_DISABLED, 409);
+  }
+  if (!caps.serverInitiated && normalized.actions.some((action) => action !== 'snapshots')) {
     throw dk.httpError(LOCAL_SERIAL_SCHEDULE_ERROR, 400);
   }
 }
@@ -25,7 +29,7 @@ function assertAllowedScheduleActions(connType: dk.ConnType, body: unknown): voi
  * @returns Registered route definitions for this area.
  */
 export function schedulesRoutes(modules: Modules): Route[] {
-  const { store } = modules.context;
+  const { capsOf, store } = modules.context;
   const { isScheduleQueued, queueSchedule, scheduleText } = modules.jobs;
   return [
     // Scheduled transfers for this gate, run with the gate's DKS login; saving an entry makes the user its owner
@@ -35,14 +39,14 @@ export function schedulesRoutes(modules: Modules): Route[] {
     }]),
 
     route('POST', `${G}/schedules`, 'gate-admin', async ({ session, gate, body }) => {
-      assertAllowedScheduleActions(gate.connType, body);
+      assertAllowedScheduleActions(capsOf(gate), body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body);
       logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${out!.id} added by ${session.user} (${scheduleText(out!)})`;
       return [201, out];
     }),
 
     route('PUT', `${G}/schedules/:id`, 'gate-admin', async ({ session, gate, params, body }) => {
-      assertAllowedScheduleActions(gate.connType, body);
+      assertAllowedScheduleActions(capsOf(gate), body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body, params.id);
       logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${params.id} changed by ${session.user} (${scheduleText(out!)})`;
       return [200, out];

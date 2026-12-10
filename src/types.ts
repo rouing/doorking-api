@@ -17,12 +17,65 @@ export type SoapConnType = (typeof SOAP_CONN_TYPES)[number];
 export type DirectConnType = (typeof DIRECT_CONN_TYPES)[number];
 export type ClientConnType = (typeof CLIENT_CONN_TYPES)[number];
 
-/** What a gate's connection type allows. */
+export const SYSTEM_FAMILIES = ['series30', 'series1812'] as const;
+export type SystemFamily = (typeof SYSTEM_FAMILIES)[number];
+
+/** True when `value` is a recognized DoorKing hardware system family. */
+export const isSystemFamily = (value: unknown): value is SystemFamily =>
+  (SYSTEM_FAMILIES as readonly unknown[]).includes(value);
+
+/** Handshake hardware metadata reported by DoorKing 1812 boards (persisted in `managed_gates.board_info`). */
+export interface BoardInfo {
+  boardId: 1971 | 1974;
+  fwRev: number;
+  compatSuffix: string;
+}
+
+/** Canonical cross-family board file buffers keyed by lowercase cache filename (`names.bin`, `data1812.bin`, ...). */
+export type BoardFiles = Record<string, Buffer>;
+
+export type GateSettingKind =
+  | 'text'
+  | 'number'
+  | 'bool'
+  | 'enum'
+  | 'timeRange'
+  | 'dayMask'
+  | 'relayMask'
+  | 'date'
+  | 'device';
+
+export interface GateSettingOption {
+  value: string;
+  label: string;
+}
+
+/** What a gate's family and connection type allow. */
 export interface GateCapabilities {
+  systemFamily: SystemFamily;
   liveRelays: boolean;
   fullImageSync: boolean;
   incrementalTransactions: boolean;
   serverInitiated: boolean;
+  maxRelays: number;
+  builtInRelays: number;
+  maxDirectorySlots: number;
+  imageSizeBytes: number;
+  writesEnabled: boolean;
+  supportsTracker: boolean;
+  supportsElevators: boolean;
+  supportsApb: boolean;
+  supportsAreaCodes: boolean;
+  supportsDirDigits: boolean;
+  supportsHiddenDirectory: boolean;
+  supportsFlashCodes: boolean;
+  supportsCallForward: boolean;
+  supportsDnd: boolean;
+  supportsBoardEmail: boolean;
+  supportsDeviceTypes: boolean;
+  supportsResidentTimeZones: boolean;
+  entryCodeDigits: number;
+  allowedConnTypes: ConnType[];
 }
 
 /** True for the direct (non-DKS-Cloud) connection types. */
@@ -44,6 +97,8 @@ export const isClientConnType = (connType: unknown): connType is ClientConnType 
 export interface GateLoginInfo {
   dksUser: string;
   dksPasswordSet: boolean;
+  systemFamily: SystemFamily;
+  boardInfo?: BoardInfo | null;
   connType: ConnType;
   capabilities: GateCapabilities;
   /** The System Phone sent to DKS Cloud when it differs from the gate's key (two panels sharing one System ID). */
@@ -183,7 +238,7 @@ export interface GatePrefs {
 export interface ResidentRow {
   directoryCode: string;
   name: string;
-  type: 'Resident' | 'Vendor';
+  type: 'Resident' | 'Vendor' | 'Device';
   hidden: boolean;
   areaCode: string;
   areaCodeIndex: number | null;
@@ -195,6 +250,14 @@ export interface ResidentRow {
   cards: string[];
   entryOffset: number | null;
   recordOffset: number | null;
+  /** 1812 slot metadata (`0..49` resident slots, `50..99` device-only slots). */
+  slotIndex?: number;
+  dirCodeByte?: number;
+  deviceOnly?: boolean;
+  devType?: 'card' | 'transmitter' | 'access_code' | 'other' | '';
+  deviceNumber?: string;
+  timeZones?: number[];
+  relayMode?: 'momentary' | 'hold';
   note?: string; // GET G/residents: the local note (never on the gate)
   /** Local resident email (stored in `resident_portal`, never on the gate). */
   email?: string;
@@ -231,6 +294,8 @@ export interface TransactionRow {
   reported?: boolean;
   /** Saved snapshot/video filenames for this event's minute (populated for Resident Portal activity). */
   snapshotFiles?: string[];
+  /** True when the 1812 board's built-in email notification flag (`hourByte & 0x80`) was set. */
+  emailSent?: boolean;
 }
 
 /**
@@ -246,6 +311,13 @@ export interface ConflictView { kind: 'resident' | 'card' | 'setting'; key: stri
 export interface GateSettingRow {
   key: string; group: string; name: string; offset: number; size: number; value: string; gate: string;
   editable: boolean; secret: boolean; note: string | null; maxLength: number | null; // maxLength: text settings only
+  kind?: GateSettingKind;
+  min?: number;
+  max?: number;
+  options?: GateSettingOption[];
+  minFwRev?: number;
+  maxFwRev?: number;
+  help?: string;
 }
 /** One unsent change in the Send preview (resident, vendor, card, or gate setting). */
 export interface SendChange {
@@ -285,6 +357,8 @@ export interface GateInfo {
   logoMode: LogoMode;
   logoSlug: string | null;
   customDomain: string | null;
+  systemFamily: SystemFamily;
+  boardInfo?: BoardInfo | null;
   connType: ConnType;
   capabilities: GateCapabilities;
 }
@@ -631,6 +705,8 @@ export interface PortalMeReply {
     bannerUrl: string | null;
     bannerDarkUrl: string | null;
     logoMode: LogoMode;
+    systemFamily: SystemFamily;
+    boardInfo?: BoardInfo | null;
     connType: ConnType;
     capabilities: GateCapabilities;
   };

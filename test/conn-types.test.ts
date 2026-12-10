@@ -148,17 +148,64 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
     assert.throws(() => dk.checkConnType(bad), (err: Error & { status?: number }) =>
       err.status === 400 && /dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, or local_serial/.test(err.message));
   }
-  assert.deepEqual(dk.capabilitiesFor(), { liveRelays: true, fullImageSync: false, incrementalTransactions: false, serverInitiated: true });
-  assert.deepEqual(dk.capabilitiesFor('dks_data_ip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
-  assert.deepEqual(dk.capabilitiesFor('dks_voip'), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
-  assert.deepEqual(dk.capabilitiesFor('im_server_modem'), { liveRelays: false, fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
-  assert.deepEqual(dk.capabilitiesFor('local_serial'), { liveRelays: false, fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
+  const s30Base = {
+    systemFamily: 'series30',
+    maxRelays: 19,
+    builtInRelays: 3,
+    maxDirectorySlots: 3000,
+    imageSizeBytes: 131072,
+    writesEnabled: true,
+    supportsTracker: true,
+    supportsElevators: true,
+    supportsApb: true,
+    supportsAreaCodes: true,
+    supportsDirDigits: true,
+    supportsHiddenDirectory: true,
+    supportsFlashCodes: false,
+    supportsCallForward: false,
+    supportsDnd: false,
+    supportsBoardEmail: false,
+    supportsDeviceTypes: false,
+    supportsResidentTimeZones: false,
+    entryCodeDigits: 4,
+    allowedConnTypes: [...dk.CONN_TYPES],
+  };
+  const wOff = { enable1812Writes: false };
+  assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series30' }, wOff),
+    { ...s30Base, liveRelays: true, fullImageSync: false, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_data_ip', systemFamily: 'series30' }, wOff),
+    { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_voip', systemFamily: 'series30' }, wOff),
+    { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor({ connType: 'im_server_modem', systemFamily: 'series30' }, wOff),
+    { ...s30Base, liveRelays: false, fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
+  assert.deepEqual(dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series30' }, wOff),
+    { ...s30Base, liveRelays: false, fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
   assert.equal(dk.CONN_TYPE_META.im_server_modem.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.local_serial.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.dks_voip.relayComType, 'DKS VoIP Voice + Data');
   for (const t of ['network_tcp', 'rs232'] as const) {
-    assert.deepEqual(dk.capabilitiesFor(t), { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+    assert.deepEqual(dk.capabilitiesFor({ connType: t, systemFamily: 'series30' }, wOff),
+      { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   }
+  // Series-1812 capability matrix (writes gated by enable1812Writes; liveRelays enabled immediately on cellular + network_tcp).
+  const s1812Cell = dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series1812' }, wOff);
+  assert.equal(s1812Cell.systemFamily, 'series1812');
+  assert.equal(s1812Cell.liveRelays, true);
+  assert.equal(s1812Cell.fullImageSync, true);
+  assert.equal(s1812Cell.writesEnabled, false);
+  assert.equal(s1812Cell.maxRelays, 8);
+  assert.equal(s1812Cell.builtInRelays, 2);
+  assert.equal(s1812Cell.imageSizeBytes, 6144);
+  assert.equal(s1812Cell.entryCodeDigits, 5);
+  assert.deepEqual(s1812Cell.allowedConnTypes, [...dk.SERIES1812_CONN_TYPES]);
+  assert.equal(dk.capabilitiesFor({ connType: 'network_tcp', systemFamily: 'series1812' }, { enable1812Writes: true }).writesEnabled, true);
+  assert.equal(dk.capabilitiesFor({ connType: 'network_tcp', systemFamily: 'series1812' }, wOff).liveRelays, true);
+  assert.equal(dk.capabilitiesFor({ connType: 'rs232', systemFamily: 'series1812' }, wOff).liveRelays, false);
+  assert.throws(() => dk.checkConnTypeForFamily('dks_data_ip', 'series1812'), (err: Error & { status?: number }) => err.status === 400);
+  assert.throws(() => dk.checkConnTypeForFamily('dks_voip', 'series1812'), (err: Error & { status?: number }) => err.status === 400);
+  assert.equal(dk.defaultNetPortFor('series30'), 1040);
+  assert.equal(dk.defaultNetPortFor('series1812'), 1500);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -595,14 +642,15 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     const listed = (Array.isArray(list.body) ? list.body : (list.body.gates as Record<string, unknown>[]))
       .find((g: Record<string, unknown>) => g.phoneNumber === GATE.phoneNumber)!;
     assert.equal(listed.connType, 'dks_data_ip');
-    assert.deepEqual(listed.capabilities, { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+    assert.deepEqual(listed.capabilities, dk.capabilitiesFor({ connType: 'dks_data_ip', systemFamily: 'series30' }, { enable1812Writes: false }));
     const info = await call('GET', G);
     assert.equal(info.body.connType, 'dks_data_ip');
 
     const login = await call('GET', `${G}/login`);
     assert.deepEqual(login.body, {
-      dksUser: GATE.dksUser, dksPasswordSet: true, connType: 'dks_data_ip',
-      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true },
+      dksUser: GATE.dksUser, dksPasswordSet: true, connType: 'dks_data_ip', systemFamily: 'series30',
+      boardInfo: null,
+      capabilities: dk.capabilitiesFor({ connType: 'dks_data_ip', systemFamily: 'series30' }, { enable1812Writes: false }),
     });
 
     // Live relays go through the "/client" communication type.
@@ -645,7 +693,7 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     assert.equal(me.status, 200);
     const gate = me.body.gate as Record<string, unknown>;
     assert.equal(gate.connType, 'im_server_modem');
-    assert.deepEqual(gate.capabilities, { liveRelays: false, fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
+    assert.deepEqual(gate.capabilities, dk.capabilitiesFor({ connType: 'im_server_modem', systemFamily: 'series30' }, { enable1812Writes: false }));
     assert.equal((me.body.portal as Record<string, unknown>).buzzEnabled, false);
 
     // IM Server Modem transactions: the first pull asks for everything, the next one sends the saved marker; an

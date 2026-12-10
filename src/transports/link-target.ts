@@ -7,9 +7,19 @@
 
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
+import type { SystemFamily } from '../types.ts';
 
 /** The default Series-30 network module port. */
 export const DEFAULT_NET_PORT = 1040;
+/** The default DoorKing 1812 Plus / Access Plus network module port. */
+export const DEFAULT_1812_NET_PORT = 1500;
+/** Default allowed TCP ports for direct gate connections (Series-30 + Series-1812 factory defaults). */
+export const DEFAULT_ALLOWED_PORTS = [DEFAULT_NET_PORT, DEFAULT_1812_NET_PORT] as const;
+
+/** Returns the default TCP port for a gate family (`1500` for `series1812`, `1040` for `series30`). */
+export function defaultNetPortFor(systemFamily: SystemFamily): number {
+  return systemFamily === 'series1812' ? DEFAULT_1812_NET_PORT : DEFAULT_NET_PORT;
+}
 export const SERIAL_BAUDS = [9600, 19200] as const;
 export const DEFAULT_SERIAL_BAUD = 19200;
 /** Serial device names: POSIX tty devices or Windows COM ports. */
@@ -47,12 +57,13 @@ export function checkNetHost(host: unknown): string {
 /**
  * Checks a TCP port.
  *
- * @param port - The port (blank = DEFAULT_NET_PORT).
+ * @param port - The port (blank = defaultPort).
+ * @param [defaultPort] - Family default port when `port` is blank.
  * @returns The port.
  * @throws HTTP 400 when not 1-65535.
  */
-export function checkNetPort(port: unknown): number {
-  const value = port === undefined || port === null || port === '' ? DEFAULT_NET_PORT : Number(port);
+export function checkNetPort(port: unknown, defaultPort = DEFAULT_NET_PORT): number {
+  const value = port === undefined || port === null || port === '' ? defaultPort : Number(port);
   if (!Number.isInteger(value) || value < 1 || value > 65535) throw httpError('The gate port must be a whole number from 1 to 65535');
   return value;
 }

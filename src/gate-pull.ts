@@ -5,12 +5,28 @@
  * data), wait for the gate to finish, download the files and always end the session.
  */
 import { isTransientDksError, isTransientDksReply, type DksCloudClient, type SessionSeries30Params } from './dks-cloud.ts';
-import { packFullHttpBin, unpackFullHttpBin } from './board-files.ts';
+import { FULLHTTP_SIZE, packFullHttpBin, unpackFullHttpBin } from './board-files.ts';
 import { httpError } from './errors.ts';
 import { relayCommandLetter } from './transports/link-target.ts';
-import { CONN_TYPES, isClientConnType, type ConnType, type GateCapabilities } from './types.ts';
+import { CONN_TYPES, isClientConnType, type ConnType, type GateCapabilities, type SystemFamily } from './types.ts';
 
 export { isClientConnType };
+
+export const SERIES30_CONN_TYPES: readonly ConnType[] = [...CONN_TYPES];
+export const SERIES1812_CONN_TYPES: readonly ConnType[] = ['dks_cellular', 'im_server_modem', 'network_tcp', 'rs232', 'local_serial'];
+export const SERIES30_IMAGE_SIZE = FULLHTTP_SIZE;
+export const SERIES1812_IMAGE_SIZE = 6_144;
+export const SERIES30_MAX_RELAYS = 19;
+export const SERIES1812_MAX_RELAYS = 8;
+export const SERIES30_BUILT_IN_RELAYS = 3;
+export const SERIES1812_BUILT_IN_RELAYS = 2;
+export const SERIES30_ENTRY_CODE_DIGITS = 4;
+export const SERIES1812_ENTRY_CODE_DIGITS = 5;
+
+/** Maximum hardware relay count supported by a gate family (`19` for Series-30, `8` for 1812). */
+export function maxRelaysForFamily(systemFamily: SystemFamily): number {
+  return systemFamily === 'series1812' ? SERIES1812_MAX_RELAYS : SERIES30_MAX_RELAYS;
+}
 
 export type PullKind = 'transactions' | 'residents';
 type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'receiveTransactionData' | 'receiveResidentData'
@@ -57,10 +73,16 @@ export const CONN_TYPE_META = {
 export const LIVE_RELAYS_UNSUPPORTED = 'Live relay control is not supported for IM Server Modem connections.';
 export const LOCAL_SERIAL_ONLY = 'This gate uses Local RS-232 (Web Serial). Connect from a desktop Chrome or Edge browser with a USB-to-RS-232 adapter to sync or test relays.';
 
-/** Returns the appropriate 409 message when server-side live relays are not supported for a gate's connection type. */
-export function liveRelaysUnsupportedMessage(connType?: ConnType): string {
+/** Returns the appropriate 409 message when server-side live relays are not supported for a gate's family & connection type. */
+export function liveRelaysUnsupportedMessage(connType: ConnType | null | undefined, systemFamily: SystemFamily): string {
   if (isClientConnType(connType)) {
+    if (systemFamily === 'series1812') {
+      return 'Live relay control is not supported over Local RS-232 (Web Serial) for DoorKing 1812 gates.';
+    }
     return 'Server-side live relays are not available for Local RS-232 gates. Plug in via Web Serial from a desktop browser to test relays on-site.';
+  }
+  if (connType === 'rs232' && systemFamily === 'series1812') {
+    return 'Live relay control is not supported over RS-232 Direct for DoorKing 1812 gates. Use DKS Cellular or Network (TCP) for live relays.';
   }
   return LIVE_RELAYS_UNSUPPORTED;
 }
@@ -81,23 +103,74 @@ export function checkConnType(value: unknown): ConnType {
 }
 
 /**
- * What a connection type allows.
+ * What a gate's system family and connection type allow. Both `gate.systemFamily` and `opts.enable1812Writes`
+ * are required so TypeScript catches missed callers and 1812 flash writes remain fail-closed unless opted in.
  *
- * @param [connType] - The gate's connection type (DKS Cellular when not given).
- * @returns The gate's capabilities.
+ * @param gate - Gate connection type and system family.
+ * @param opts - Server feature gates (`enable1812Writes`).
+ * @returns The gate's full capability vector.
  */
-export function capabilitiesFor(connType: ConnType = 'dks_cellular'): GateCapabilities {
-  const meta = CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
+export function capabilitiesFor(
+  gate: { connType: ConnType; systemFamily: SystemFamily },
+  opts: { enable1812Writes: boolean },
+): GateCapabilities {
+  if (gate.systemFamily === 'series1812') {
+    const conn = gate.connType;
+    return {
+      systemFamily: 'series1812',
+      liveRelays: conn === 'dks_cellular' || conn === 'network_tcp',
+      fullImageSync: true,
+      incrementalTransactions: false,
+      serverInitiated: !isClientConnType(conn),
+      maxRelays: SERIES1812_MAX_RELAYS,
+      builtInRelays: SERIES1812_BUILT_IN_RELAYS,
+      maxDirectorySlots: 100,
+      imageSizeBytes: SERIES1812_IMAGE_SIZE,
+      writesEnabled: Boolean(opts.enable1812Writes),
+      supportsTracker: false,
+      supportsElevators: false,
+      supportsApb: false,
+      supportsAreaCodes: false,
+      supportsDirDigits: false,
+      supportsHiddenDirectory: false,
+      supportsFlashCodes: true,
+      supportsCallForward: true,
+      supportsDnd: true,
+      supportsBoardEmail: true,
+      supportsDeviceTypes: true,
+      supportsResidentTimeZones: true,
+      entryCodeDigits: SERIES1812_ENTRY_CODE_DIGITS,
+      allowedConnTypes: [...SERIES1812_CONN_TYPES],
+    };
+  }
+  const meta = CONN_TYPE_META[gate.connType] ?? CONN_TYPE_META.dks_cellular;
   return {
+    systemFamily: 'series30',
     liveRelays: meta.supportsLiveRelays,
     fullImageSync: meta.fullImageSync,
     incrementalTransactions: meta.incrementalTransactions,
     serverInitiated: meta.serverInitiated,
+    maxRelays: SERIES30_MAX_RELAYS,
+    builtInRelays: SERIES30_BUILT_IN_RELAYS,
+    maxDirectorySlots: 3000,
+    imageSizeBytes: SERIES30_IMAGE_SIZE,
+    writesEnabled: true,
+    supportsTracker: true,
+    supportsElevators: true,
+    supportsApb: true,
+    supportsAreaCodes: true,
+    supportsDirDigits: true,
+    supportsHiddenDirectory: true,
+    supportsFlashCodes: false,
+    supportsCallForward: false,
+    supportsDnd: false,
+    supportsBoardEmail: false,
+    supportsDeviceTypes: false,
+    supportsResidentTimeZones: false,
+    entryCodeDigits: SERIES30_ENTRY_CODE_DIGITS,
+    allowedConnTypes: [...SERIES30_CONN_TYPES],
   };
 }
-
-/** Alias of capabilitiesFor. */
-export const capabilitiesOf = capabilitiesFor;
 
 const metaOf = (connType: ConnType = 'dks_cellular') => CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
 type WaitOptions = Parameters<DksCloudClient['waitForSession']>[1];
@@ -363,7 +436,7 @@ export async function pushToGate(client: Client, request: SessionSeries30Params,
 }
 
 /** GetRelays reply: 19 characters, one per relay 0-18 ('0' off, '1' on, '2' unknown), or "Error: ...". */
-const RELAY_COUNT = 19;
+const RELAY_COUNT = SERIES30_MAX_RELAYS;
 const RELAY_STATES: Record<string, string> = { 0: 'Off', 1: 'On', 2: 'Unknown' };
 
 /**
@@ -400,7 +473,7 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
  */
 function relayUserId({ user, password, phoneNumber, masterCode, comType, connType }: RelayCredentials, what: string): string {
   const meta = metaOf(connType);
-  if (!meta.supportsLiveRelays) throw httpError(liveRelaysUnsupportedMessage(connType), 409);
+  if (!meta.supportsLiveRelays) throw httpError(liveRelaysUnsupportedMessage(connType, 'series30'), 409);
   comType ??= meta.relayComType!;
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);

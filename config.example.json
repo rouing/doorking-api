@@ -80,7 +80,7 @@
       "enabled": false,
       "allowPrivateIps": false,
       "allowedCidrs": [],
-      "allowedPorts": [1040]
+      "allowedPorts": [1040, 1500]
     },
     "serial": {
       "enabled": false,

@@ -18,7 +18,7 @@ const MAX_BULK = 500;
  * @returns Registered route definitions for this area.
  */
 export function residentsRoutes(modules: Modules): Route[] {
-  const { logged, prefsOf, store } = modules.context;
+  const { capsOf, config, logged, prefsOf, store } = modules.context;
   const { applyToCache, changeDetails, dropNote, editOpts, editResidentInCache, editorResidents, saveNote, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { notifyResidentCodeChanged, sendPortalBoundEmail, sendResidentInvite } = modules.mail;
 
@@ -107,6 +107,8 @@ export function residentsRoutes(modules: Modules): Route[] {
 
     // Generates a filled copy of docs/ResidentInstructions.pdf for a resident (download & print).
     route('POST', `${G}/residents/instructions.pdf`, 'gate', async ({ gate, body, reply }) => {
+      const adapter = dk.getFamilyAdapter(gate.systemFamily);
+      const maxCodeLen = adapter.directory.maxEntryCodeLength;
       const prefs = await prefsOf(gate.phoneNumber);
       const adminPhone = body.adminPhone !== undefined ? String(body.adminPhone ?? '').trim().slice(0, 30) : (prefs.adminPhone || '');
       if (body.saveAdminPhone === true && gate.role !== 'readonly' && adminPhone !== (prefs.adminPhone || '')) {
@@ -115,16 +117,16 @@ export function residentsRoutes(modules: Modules): Route[] {
       let grantAccessDigit = String(body.grantAccessDigit ?? '').trim().slice(0, 4);
       if (!grantAccessDigit) {
         try {
-          const names = (await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data;
-          grantAccessDigit = dk.decodeGateSettings(names).find((f) => f.key === 'relay0ToneMomentary')?.value || '9';
+          const cache = await dk.readCacheFiles(store, gate.phoneNumber);
+          grantAccessDigit = adapter.directory.grantAccessDigit(dk.extractFiles(adapter, cache, 'data'));
         } catch {
-          grantAccessDigit = '9';
+          grantAccessDigit = adapter.directory.grantAccessDigit();
         }
       }
       const rawCode = String(body.directoryCode ?? body.code ?? '').trim().slice(0, 8);
       let residentName = String(body.residentName ?? body.name ?? '').trim().slice(0, 30);
       let directoryCode = rawCode;
-      let entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, 4);
+      let entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, maxCodeLen);
       if (rawCode && (!residentName || body.entryCode === undefined)) {
         try {
           const [, list] = await editorResidents(gate);
@@ -133,7 +135,7 @@ export function residentsRoutes(modules: Modules): Route[] {
           if (match) {
             directoryCode = match.directoryCode;
             if (!residentName) residentName = String(match.name ?? '').trim().slice(0, 30);
-            if (body.entryCode === undefined) entryCode = String(match.entryCode ?? '').replace(/\D/g, '').slice(0, 4);
+            if (body.entryCode === undefined) entryCode = String(match.entryCode ?? '').replace(/\D/g, '').slice(0, maxCodeLen);
           }
         } catch { /* fall through with provided fields */ }
       }
@@ -183,6 +185,9 @@ export function residentsRoutes(modules: Modules): Route[] {
         body,
       );
       const action: BulkAction = parsed.action;
+      if (action === 'setSecurityLevel' && gate.systemFamily === 'series1812') {
+        return [409, { error: 'Bulk security levels are not supported on Series 1812 gates.' }];
+      }
       const digits = await workingDirDigitsOf(gate.phoneNumber);
       const codes = [...new Set(parsed.codes.map((c) => String(c ?? '').trim().padStart(digits, '0')))];
       const level = action === 'setSecurityLevel'
@@ -320,7 +325,7 @@ export function residentsRoutes(modules: Modules): Route[] {
           } catch { /* best-effort sync to linked portal user */ }
         }
         if (body.entryCode !== undefined && String(body.entryCode).trim() !== prevEntryCode) {
-          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes });
           await notifyResidentCodeChanged(gate.phoneNumber, wantCode, { synced: false, nextScheduledSend: nextSend })
             .catch(logged('gates', `Gate ${gate.phoneNumber}: resident code-change notice failed`));
         }
@@ -377,6 +382,9 @@ export function residentsRoutes(modules: Modules): Route[] {
 
     // "Num of Digits in Dir Code". Decreasing wipes all resident data, so it needs confirm: true.
     route('PUT', `${G}/dir-digits`, 'gate-editor', async ({ session, gate, body }) => {
+      if (!capsOf(gate).supportsDirDigits) {
+        return [409, { error: 'Directory code digit length cannot be changed on Series 1812 gates.' }];
+      }
       const from = dk.namesDirDigits((await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data);
       if (Number(body.digits) < from && body.confirm !== true) {
         return [400, { error: 'Decreasing the directory code digits destroys all resident data; confirm is required' }];

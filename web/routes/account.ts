@@ -17,7 +17,7 @@ import { logger } from '../../src/logging.ts';
  */
 export function accountRoutes(modules: Modules): Route[] {
   const {
-    asGate, config, eligibleSocialResidentGates, gateEvents, isSocialResidentGateEligible, logged, mailer, NO_EMAIL,
+    asGate, config, effectiveRelayLabels, eligibleSocialResidentGates, gateEvents, isSocialResidentGateEligible, logged, mailer, NO_EMAIL,
     permittedRelaysForUser, prefsOf, siteNameOf, SOCIAL_GATE_DISABLED, SOCIAL_STAFF_FORBIDDEN, STEP_UP_MS, store,
   } = modules.context;
   const {
@@ -48,8 +48,7 @@ export function accountRoutes(modules: Modules): Route[] {
     const enriched = await Promise.all(sessions.map(async (s) => {
       const relaySummary: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string }> }> = [];
       for (const [phone, relayList] of Object.entries(s.relays)) {
-        const [prefs, siteName] = await Promise.all([prefsOf(phone), siteNameOf(phone)]);
-        const labels = prefs.relayLabels || {};
+        const [labels, siteName] = await Promise.all([effectiveRelayLabels(phone), siteNameOf(phone)]);
         relaySummary.push({
           phone,
           siteName: siteName || `Gate ${phone}`,
@@ -90,7 +89,7 @@ export function accountRoutes(modules: Modules): Route[] {
       if (socialOnly && !await isSocialResidentGateEligible(username, gatePhone)) continue;
       const rec = await dk.getGate(store, gatePhone);
       if (!rec) continue;
-      const portal = dk.normalizeResidentPortalPrefs((await prefsOf(gatePhone)).residentPortal);
+      const portal = dk.normalizeResidentPortalPrefs((await prefsOf(gatePhone)).residentPortal, rec.systemFamily);
       if (!portal.enabled) continue;
       const working = await dk.loadWorkingState(store, gatePhone);
       const residents = working?.state.residents || [];
@@ -105,15 +104,15 @@ export function accountRoutes(modules: Modules): Route[] {
     return out;
   }
 
-  /** Syncs a resident's updated US/Canada phone directly into their linked gate directory unit(s). */
+  /** Syncs a resident's updated phone directly into their linked gate directory unit(s). */
   async function syncLinkedUnitPhones(
     session: Parameters<typeof withHistory>[0],
     e164Phone: string,
     socialOnly = false,
   ): Promise<{ sync?: { updatedUnits: string[]; nextScheduledSend: string | null }; warnings: string[] }> {
-    const nanp = dk.parseNanpPhone(e164Phone);
-    const linked = nanp ? await linkedResidentUnits(session.user, socialOnly) : [];
-    if (!nanp || !linked.length) return { warnings: [] };
+    const trimmedPhone = String(e164Phone ?? '').trim();
+    const linked = trimmedPhone ? await linkedResidentUnits(session.user, socialOnly) : [];
+    if (!trimmedPhone || !linked.length) return { warnings: [] };
     const updatedUnits: string[] = [];
     const nextSends: string[] = [];
     const warnings: string[] = [];
@@ -124,11 +123,12 @@ export function accountRoutes(modules: Modules): Route[] {
         const rec = await dk.getGate(store, gatePhone);
         if (!rec) continue;
         const gate = asGate(rec, 'resident', session.user);
+        const adapter = dk.getFamilyAdapter(gate.systemFamily);
         const opts = await editOpts(gate);
         for (const unit of units) {
-          const keepLeadingOne = /^1\d{3}$/.test(unit.areaCode) && unit.areaCode.slice(1) === nanp.areaCode;
-          const nextFields = keepLeadingOne ? { areaCode: unit.areaCode, phone: nanp.phone } : nanp;
-          const targetDigits = `${nextFields.areaCode}${nextFields.phone}`;
+          const nextFields = adapter.directory.phoneFields(trimmedPhone, { areaCode: unit.areaCode, phone: unit.phone });
+          if (!nextFields) continue;
+          const targetDigits = `${nextFields.areaCode}${nextFields.phone}`.replace(/\D/g, '');
           if (unit.phone === targetDigits) continue;
           const editReply = await withHistory(
             session,
@@ -142,7 +142,7 @@ export function accountRoutes(modules: Modules): Route[] {
             continue;
           }
           updatedUnits.push(unit.directoryCode);
-          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber);
+          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes });
           if (nextSend) nextSends.push(nextSend);
           await gateAlert(
             gate.phoneNumber,
@@ -171,9 +171,9 @@ export function accountRoutes(modules: Modules): Route[] {
     const out: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
     for (const g of gates) {
       const prefs = await prefsOf(g.phoneNumber);
-      const allowed = await permittedRelaysForUser(g.phoneNumber, g.role, username, { prefs });
+      const allowed = await permittedRelaysForUser(g.phoneNumber, g.role, username, { prefs, systemFamily: g.systemFamily });
       if (!allowed.length) continue;
-      const labels = prefs.relayLabels || {};
+      const labels = await effectiveRelayLabels(g.phoneNumber, { systemFamily: g.systemFamily, prefs });
       const hidden = new Set(hiddenRelays[g.phoneNumber] || []);
       const siteName = (await siteNameOf(g.phoneNumber)) || `Gate ${g.phoneNumber}`;
       out.push({

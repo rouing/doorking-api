@@ -1,5 +1,6 @@
 import { allFF, bcd, BLOCK_SIZE } from './board-files.ts';
 import { httpError } from './errors.ts';
+import type { GateSettingKind, GateSettingOption } from './types.ts';
 
 /**
  * Gate settings read directly from names.bin (positions from DoorKing32's send builder, FUN_004aad40).
@@ -17,6 +18,13 @@ interface GateSettingField {
 export interface GateSetting {
   key: string; group: string; name: string; offset: number; size: number; value: string;
   editable: boolean; secret: boolean; note: string | null; maxLength: number | null;
+  kind?: GateSettingKind;
+  min?: number;
+  max?: number;
+  options?: GateSettingOption[];
+  minFwRev?: number;
+  maxFwRev?: number;
+  help?: string;
 }
 
 const toBcd = (value: number): number => ((Math.floor(value / 10) << 4) | (value % 10));
@@ -336,7 +344,7 @@ const TYPES = {
     size: 11,
     decode: (buffer) => (buffer[0] === 0xff ? '' : Array.from({ length: 5 }, (_, i) => {
       const number = (buffer[1 + i * 2] << 8) | buffer[2 + i * 2];
-      return number ? String(number) : '';
+      return number && number !== 0xffff ? String(number) : '';
     }).join(',')),
     encode: (value) => {
       const buf = Buffer.alloc(11, 0xff);
@@ -354,15 +362,15 @@ const TYPES = {
     },
   }),
   /**
-   * Scheduled re-sync days: 7 bytes Sat..Sun; day d (0=Sun..6=Sat) at byte (6-d) holds (7-d) when ticked,
-   * 0xFF when not. Value is a 7-char "0"/"1" string, Sun..Sat.
+   * Scheduled re-sync days: 7 bytes Sun..Sat; day d (0=Sun..6=Sat) at byte d holds (d+1) (0x01..0x07) when ticked,
+   * 0xFF when not (DoorKing32 FUN_004aa810 / FUN_005582..). Value is a 7-char "0"/"1" string, Sun..Sat.
    */
   dayList: fieldType({
     size: 7,
-    decode: (buffer) => Array.from({ length: 7 }, (_, day) => (buffer[6 - day] === 0xff ? '0' : '1')).join(''),
+    decode: (buffer) => Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join(''),
     encode: (value) => {
       const buf = Buffer.alloc(7, 0xff);
-      for (let d = 0; d < 7; d++) if (value[d] === '1') buf[6 - d] = 7 - d;
+      for (let d = 0; d < 7; d++) if (value[d] === '1') buf[d] = d + 1;
       return buf;
     },
   }),

@@ -196,7 +196,7 @@ test('an edit is stored as values; the files and change map are built from base 
   assert.strictEqual(map.length, MAP_SIZE);
   assert.deepStrictEqual([...map.keys()].filter((i) => map[i]), [0]);
   assert.strictEqual((await store.db.query("SELECT value FROM gate_settings WHERE key = 'talkTime'")).rows[0].value, '2:30');
-  assert.ok((await dk.readBaseFiles(store, PHONE)).names.equals(syntheticGate().names), 'the gate\'s copy is unchanged');
+  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(syntheticGate().names), 'the gate\'s copy is unchanged');
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, true);
 }));
 
@@ -279,12 +279,12 @@ test('a residents pull updates the working copy at once, with unsent changes kep
   const res = (code) => w.residents.find((x) => x.directoryCode === code);
   assert.deepStrictEqual([res('101').name, res('102').phone], ['Smith, John', dk.decodeWorking(dk.applyResidentEdit(g2, { directoryCode: '102', phone: '5550142' })).residents[1].phone]);
   // The gate's copy is the pull, and only the unsent changes differ from it.
-  assert.ok((await dk.readBaseFiles(store, PHONE)).names.equals(g2.names));
+  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(g2.names));
   const unsent = dk.diffStates(dk.decodeWorking(g2), w);
   assert.deepStrictEqual([Object.keys(unsent.residents), Object.keys(unsent.settings)], [['102'], ['talkTime']]);
   // After a send the gate confirmed, nothing is unsent.
   await dk.replaceBase(store, PHONE, (await dk.prepareSend(store, PHONE)).files);
-  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, (await dk.readBaseFiles(store, PHONE)).names.equals(g2.names)], [false, false]);
+  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, (await dk.readBaseFiles(store, PHONE))['names.bin'].equals(g2.names)], [false, false]);
 }));
 
 test('an item changed differently at the gate and here is a conflict: the change here is kept until decided, sends wait', withPull(async (store) => {
@@ -409,7 +409,7 @@ test('after a send, an edit saved while it ran is kept on top of the check pull'
   assert.deepStrictEqual([r.outcome, r.kept, r.conflicts], ['rebased', 1, []]);
   const rows = dk.residentRows(await working(store)).rows;
   assert.deepStrictEqual([rows.find((x) => x.directoryCode === '101').name, rows.find((x) => x.directoryCode === '102').entryCode], ['Smith, Joan', '4321']);
-  assert.ok((await dk.readBaseFiles(store, PHONE)).names.equals(sent['names.bin']));
+  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(sent['names.bin']));
 }));
 
 test('a phone record whose directory code is not decimal is left out instead of breaking the gate', () => {
@@ -458,7 +458,7 @@ test('after a send with no edits meanwhile, the check pull becomes the base and 
   const sent = (await dk.prepareSend(store, PHONE)).files;
   assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...sent }, sent), null);
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
-  assert.ok((await dk.readBaseFiles(store, PHONE)).names.equals(sent['names.bin']));
+  assert.ok((await dk.readBaseFiles(store, PHONE))['names.bin'].equals(sent['names.bin']));
 }));
 
 test('cards are matched by card number, so re-packed slots never make a false conflict', withPull(async (store) => {
@@ -1280,7 +1280,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 45, 'expected 45 total foreign keys in schema');
+  assert.strictEqual(fkCount, 46, 'expected 46 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
@@ -1347,7 +1347,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => dk.checkPull(store, '5559999', syntheticGate(), new Date(T1)), (err) => err.code === '23503');
   await assert.rejects(() => store.db.query(`INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
     VALUES ('5559999', 3, 255, '[]', 'ffffff', true, $1)`, [T1]), (err) => err.code === '23503');
-  await assert.rejects(() => dk.archivePull(store, '5559999', syntheticGate(), { actor: 'owner' }), (err) => err.code === '23503');
+  const synMissing = syntheticGate();
+  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner' }), (err) => err.code === '23503');
   await assert.rejects(() => dk.queueEmail(store, { to: 'a@example.com', subject: 'Hi', text: 'x', kind: 'alert', gatePhone: '5559999', category: 'gateFailures' }),
     (err) => err.code === '23503');
 
@@ -1388,8 +1389,9 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await dk.setPrefs(store, '5550100', { relayLabels: { 0: 'Front' } });
   await dk.mergeTransactions(store, '5550100', rcv(10, 11), new Date(T1));
   await dk.checkPull(store, '5550100', syn, new Date(T1), { masterCode: '1234' });
-  await dk.applyPull(store, '5550100', { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
-  await dk.archivePull(store, '5550100', syn, { actor: 'owner' });
+  const synFiles = { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards };
+  await dk.applyPull(store, '5550100', synFiles);
+  await dk.archivePull(store, '5550100', synFiles, { actor: 'owner' });
   const gateEmailId = await dk.queueEmail(store, { to: 'owner@example.com', subject: 'Gate alert', text: 'x', kind: 'alert', gatePhone: '5550100', category: 'gateFailures' });
 
   // Deleting the gate from managed_gates cascades to all child tables (including gate_sso_providers) and nulls sessions.gate and emails.gate_phone.
@@ -2341,12 +2343,13 @@ test('server: pull archive dedupes identical pulls, diffs against working copy, 
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'alice');
   const gate = syntheticGate();
-  await dk.applyPull(store, GATE_A.phoneNumber, { 'names.bin': gate.names, 'phone.bin': gate.phone, 'cards.bin': gate.cards });
+  const gateFiles = { 'names.bin': gate.names, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
+  await dk.applyPull(store, GATE_A.phoneNumber, gateFiles);
   await dk.ensureCache(store, GATE_A.phoneNumber);
-  const first = await dk.archivePull(store, GATE_A.phoneNumber, gate, { actor: 'alice' });
+  const first = await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice' });
   assert.ok(first && first.residentsCount === 2 && first.cardsCount === 2);
   // Identical bytes are skipped.
-  assert.strictEqual(await dk.archivePull(store, GATE_A.phoneNumber, gate, { actor: 'alice' }), null);
+  assert.strictEqual(await dk.archivePull(store, GATE_A.phoneNumber, gateFiles, { actor: 'alice' }), null);
   const cookie = await signIn(call, 'alice', PW);
   assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie, body: { name: 'Smith, Edited' } })).status, 200);
   const list = await call('GET', `/api/gates/${GATE_A.phoneNumber}/pull-archive`, { cookie });
@@ -5110,21 +5113,21 @@ test('normalizeAlertPrefs, normalizeGateAlertSettings, and detectRepeatedDeniedC
     makeRec(at(1), 0x01, true),   // Admit ignored
     makeRec(at(2), 0x02, false),  // Card deny ignored
     makeRec(at(3), 0x01, false),
-  ], rule, 0), null);
+  ], rule, 0, 'series30'), null);
 
   // Outside window (spread over 25 mins, never 3 within 10 mins).
   assert.strictEqual(dk.detectRepeatedDeniedCodes([
     makeRec(at(0), 0x01, false),
     makeRec(at(8), 0x01, false),
     makeRec(at(19), 0x01, false),
-  ], rule, 0), null);
+  ], rule, 0, 'series30'), null);
 
   // Qualifying burst of 3 within 10 mins.
   const burst = dk.detectRepeatedDeniedCodes([
     makeRec(at(0), 0x01, false),
     makeRec(at(4), 0x01, false),
     makeRec(at(9), 0x01, false),
-  ], rule, 0);
+  ], rule, 0, 'series30');
   assert.deepStrictEqual(burst, { count: 3, firstTs: at(0).getTime(), lastTs: at(9).getTime() });
 
   // Deduplication: once afterTs = burst.lastTs, the same burst does not re-trigger.
@@ -5132,14 +5135,14 @@ test('normalizeAlertPrefs, normalizeGateAlertSettings, and detectRepeatedDeniedC
     makeRec(at(0), 0x01, false),
     makeRec(at(4), 0x01, false),
     makeRec(at(9), 0x01, false),
-  ], rule, burst!.lastTs), null);
+  ], rule, burst!.lastTs, 'series30'), null);
 
   // Disabled rule returns null.
   assert.strictEqual(dk.detectRepeatedDeniedCodes([
     makeRec(at(0), 0x01, false),
     makeRec(at(1), 0x01, false),
     makeRec(at(2), 0x01, false),
-  ], { ...rule, enabled: false }, 0), null);
+  ], { ...rule, enabled: false }, 0, 'series30'), null);
 });
 
 test('customizable alerts: /api/me alertPrefs, gate prefs alerts, category routing, adminAudit, test alert & gate email log', withServer(async ({ store, call }) => {

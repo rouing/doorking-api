@@ -242,10 +242,10 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
     assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: path.join(dir, 'by-id') }, 'linux'), `serial:${fs.realpathSync(path.join(dir, 'ttyUSB0'))}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   // checkGateLink stores the canonical host, so the saved target and the lock key agree.
-  assert.equal(dk.checkGateLink({ netHost: '[::FFFF:192.168.1.50]' }, 'network_tcp').netHost, '192.168.1.50');
-  assert.throws(() => dk.checkGateLink({ netHost: 'a[b]c' }, 'network_tcp'), status(400));
+  assert.equal(dk.checkGateLink({ netHost: '[::FFFF:192.168.1.50]' }, 'network_tcp', 'series30').netHost, '192.168.1.50');
+  assert.throws(() => dk.checkGateLink({ netHost: 'a[b]c' }, 'network_tcp', 'series30'), status(400));
   // A System Phone equal to the gate's own key is redundant and cleared.
-  const saved: dk.GateRecord = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'u', dksPassword: 'p', addedBy: 'a', addedAt: '', connType: 'dks_voip' };
+  const saved: dk.GateRecord = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'u', dksPassword: 'p', addedBy: 'a', addedAt: '', systemFamily: 'series30', boardInfo: null, connType: 'dks_voip' };
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550100' }).link.dksPhone, null);
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550199' }).link.dksPhone, '5550199');
   assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: '/dev/ttyUSB0' }), 'serial:/dev/ttyUSB0');
@@ -257,7 +257,7 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
   assert.equal(dk.isClientConnType('local_serial'), true);
   assert.equal(dk.isClientConnType('rs232'), false);
   assert.throws(
-    () => dk.createGateTransport({ phoneNumber: '9001234567', masterCode: '1234', connType: 'local_serial' }, {}),
+    () => dk.createGateTransport({ phoneNumber: '9001234567', masterCode: '1234', systemFamily: 'series30', connType: 'local_serial' }, {}),
     (err: Error & { status?: number }) => err.status === 409 && err.message === dk.LOCAL_SERIAL_ONLY,
   );
 });
@@ -510,8 +510,8 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
 
     // The target is shown to gate admins only.
     assert.deepEqual((await call('GET', `/api/gates/${tcpPhone}/login`)).body, {
-      dksUser: '', dksPasswordSet: false, connType: 'network_tcp', netHost: '192.168.1.50', netPort: 1040,
-      capabilities: { liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true },
+      dksUser: '', dksPasswordSet: false, connType: 'network_tcp', systemFamily: 'series30', boardInfo: null, netHost: '192.168.1.50', netPort: 1040,
+      capabilities: dk.capabilitiesFor({ connType: 'network_tcp', systemFamily: 'series30' }, { enable1812Writes: false }),
     });
     const serLogin = (await call('GET', `/api/gates/${serPhone}/login`)).body;
     assert.deepEqual([serLogin.serialDevice, serLogin.serialBaud], ['/dev/ttyUSB0', 9600]);
@@ -706,7 +706,7 @@ test('H1 regression: series30-stream masks master code bytes 0..3 in info.config
   board.configPrefix = [0x04, 0x08, 0x02, 0x01];
   const logs: string[] = [];
   await pullResidentsImage(
-    () => board.open({ phoneNumber: '5550100', masterCode: '4821', connType: 'network_tcp', netHost: '192.168.1.99' }),
+    () => board.open({ phoneNumber: '5550100', masterCode: '4821', systemFamily: 'series30', connType: 'network_tcp', netHost: '192.168.1.99' }),
     { masterCode: '4821', timing: FAST, onStatus: (line) => logs.push(line) },
   );
   const configLine = logs.find((l) => /config /.test(l));

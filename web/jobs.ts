@@ -6,10 +6,9 @@
  */
 import crypto from 'node:crypto';
 import * as dk from '../index.ts';
-import type { BoardBuffers } from '../src/residents-edit.ts';
 import type { RecordChange } from '../src/audit.ts';
 import type { GateConfig, GateRole, RelayTimer, Schedule, ScheduleAction } from '../src/types.ts';
-import type { Gate, JobEventPayload, JobInfo, JobState, LocalSyncLease, LocalSyncPhase, LocalSyncWhat, PortalStatus, PullSteps, Reply, SessionRequest } from './context.ts';
+import { WRITES_1812_DISABLED, type Gate, type JobEventPayload, type JobInfo, type JobState, type LocalSyncLease, type LocalSyncPhase, type LocalSyncWhat, type PortalStatus, type PullSteps, type Reply, type SessionRequest } from './context.ts';
 import type { ContextModule } from './context.ts';
 import type { EditingModule } from './editing.ts';
 import type { MailModule } from './mail.ts';
@@ -276,7 +275,7 @@ type Connections = ReturnType<typeof createConnections>;
  * @returns Operation result.
  */
 function createTransfers(deps: ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule, connections: Connections) {
-  const { asGate, defaults, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store } = deps;
+  const { asGate, capsOf, defaults, effectiveRelayLabels, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store } = deps;
   const { transportFor } = deps;
   const { jobs, accountBusy, busyMessage, lockKeyOf, acquireAccount, currentJob, isStopping, pruneAllExpiredLeases, pruneExpiredLease, releaseAccount, setLeaseExpiryHandler } = connections;
 
@@ -387,7 +386,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    */
   function startJob(gate: Gate, what: string, makeRequest: () => Promise<SessionRequest>,
     run: (log: (line: string) => void, request: SessionRequest) => Promise<void>, info: JobInfo = {}): Promise<JobState> {
-    if (!dk.capabilitiesFor(gate.connType).serverInitiated) {
+    if (!capsOf(gate).serverInitiated) {
       throw dk.httpError(dk.LOCAL_SERIAL_ONLY, 409);
     }
     const startedAt = new Date();
@@ -499,7 +498,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         ];
         const what = changes.length ? changes.join(' and ') : 'login';
         log(`New ${what} saved`);
-        if (!dk.capabilitiesFor(gate.connType).liveRelays) {
+        if (!capsOf(gate).liveRelays) {
           const timers = await dk.listRelayTimers(store, gate.phoneNumber);
           for (const timer of timers) await dk.clearRelayTimer(store, gate.phoneNumber, timer.relay);
           if (timers.length) log(`Cancelled ${timers.length} timed relay hold${timers.length === 1 ? '' : 's'} (${typeLabel} has no live relays)`);
@@ -551,33 +550,49 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   }
   const MAX_JOB_LOG = 500;
   /**
-   * The board files of a pull, or null when one is missing.
+   * Picks the canonical cache files for `systemFamily` from `files`, or `null` when any required file is missing.
    *
+   * @param systemFamily - Hardware family (`'series30'` or `'series1812'`).
    * @param files - Map of board filenames to binary buffers.
-   * @returns `BoardBuffers | null` result.
+   * @returns `dk.BoardFiles | null` result.
    */
-  const boardOf = (files: Record<string, Buffer>): BoardBuffers | null => (dk.CACHE_FILES.every((file) => files[file])
-    ? { names: files['names.bin'], phone: files['phone.bin'], cards: files['cards.bin'] } : null);
+  const pickFamilyFiles = (systemFamily: dk.SystemFamily, files: dk.BoardFiles): dk.BoardFiles | null => {
+    const adapter = dk.getFamilyAdapter(systemFamily);
+    if (!adapter.cacheFiles.every((file) => Buffer.isBuffer(files[file]))) return null;
+    return Object.fromEntries(adapter.cacheFiles.map((file) => [file, files[file]]));
+  };
   /**
    * Runs the round-trip and rebuild checks on a pull (gate-state.ts; files: the pull, else the gate's stored files) and
    * records them. masterCode: the one the pull used (a gate being added, or a new master code, isn't saved yet), else
    * the saved one. Returns a line for the job log.
    *
    * @param phone - Gate system phone number (digits or formatted).
-   * @param [files] - The pull, else the gate's stored files.
+   * @param [files] - The pull (`BoardFiles`), else the gate's stored base files.
    * @param [masterCode] - Master code used by the pull (needed when adding a gate or testing a new code).
+   * @param [systemFamily] - Explicit hardware family (resolved via `getGateFamily` when omitted).
    * @returns Promise resolving to `string`.
    */
-  async function recordGateState(phone: string, files?: BoardBuffers | null, masterCode?: string): Promise<string> {
-    const pulled = files === undefined ? await dk.readBaseFiles(store, phone) : files;
-    if (!pulled) return 'Round-trip check skipped: the pull is missing a file';
+  async function recordGateState(
+    phone: string,
+    files?: dk.BoardFiles | null,
+    masterCode?: string,
+    systemFamily?: dk.SystemFamily,
+  ): Promise<string> {
+    const family: dk.SystemFamily = systemFamily ?? await dk.getGateFamily(store, phone);
+    const adapter = dk.getFamilyAdapter(family);
+    const normalized: dk.BoardFiles | null = files === undefined
+      ? await dk.readBaseFiles(store, phone)
+      : files;
+    if (!normalized) return 'Round-trip check skipped: the pull is missing a file';
     const prefs = await prefsOf(phone);
     const code = masterCode ?? (await dk.getGate(store, phone))?.masterCode;
-    const check = await dk.checkPull(store, phone, pulled, new Date(),
-      { areaCodeSlots: dk.areaCodeLimit((prefs.gateConfig || {}).areaCodes || defaults.areaCodes), masterCode: code });
+    const opts = { areaCodeSlots: dk.areaCodeLimit((prefs.gateConfig || {}).areaCodes || defaults.areaCodes), masterCode: code };
+    const check = adapter.directory.checkRoundTrip(normalized, opts);
+    const rebuild = adapter.directory.checkRebuild(normalized, opts);
+    await dk.recordPullCheck(store, phone, new Date(), check, rebuild);
     const line = (check.ok ? 'Round-trip check passed: the files rebuild byte for byte from their values'
       : `Round-trip check FAILED (editing stays locked): ${JSON.stringify(check.problems).slice(0, 500)}`)
-      + (check.rebuild.ok ? '; rebuild from values alone passed' : `; rebuild from values alone differs: ${JSON.stringify(check.rebuild.problems).slice(0, 500)}`);
+      + (rebuild.ok ? '; rebuild from values alone passed' : `; rebuild from values alone differs: ${JSON.stringify(rebuild.problems).slice(0, 500)}`);
     logger('gate').info`Gate ${phone}: ${line}`;
     return line;
   }
@@ -609,11 +624,14 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @param files - Map of board filenames to binary buffers.
    * @param log - Callback receiving progress or diagnostic messages.
    */
-  async function applyResidentsPull(gate: Gate, files: Record<string, Buffer>, log: (line: string) => void): Promise<dk.PullResult & { status: dk.CacheStatus }> {
+  async function applyResidentsPull(gate: Gate, files: dk.BoardFiles, log: (line: string) => void): Promise<dk.PullResult & { status: dk.CacheStatus }> {
     const result = await serial(gate.phoneNumber, () => dk.applyPull(store, gate.phoneNumber, files));
     for (const line of pullLines(result)) log(line);
-    const board = boardOf(files);
-    if (board) await dk.archivePull(store, gate.phoneNumber, board, { actor: gate.actor }).catch(logged('gate', 'Pull archive failed'));
+    const familyFiles = pickFamilyFiles(gate.systemFamily, files);
+    if (familyFiles) {
+      await dk.archivePull(store, gate.phoneNumber, familyFiles, { actor: gate.actor, systemFamily: gate.systemFamily })
+        .catch(logged('gate', 'Pull archive failed'));
+    }
     return result;
   }
 
@@ -624,8 +642,9 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     log: (line: string) => void,
     { incremental = false, prevMarker = null }: { incremental?: boolean; prevMarker?: string | null } = {},
   ): Promise<{ added: number; kept: number; gap: boolean }> {
-    const nextMarker = dk.buildTxMarker(buf, prevMarker);
-    const merged = await dk.mergeTransactions(store, gate.phoneNumber, buf, new Date(), { incremental, nextMarker });
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    const nextMarker = adapter.transactions.buildTxMarker(buf, prevMarker);
+    const merged = await dk.mergeTransactions(store, gate.phoneNumber, buf, new Date(), { incremental, nextMarker, systemFamily: gate.systemFamily });
     if (incremental && !merged.added) log('No new events since the last pull');
     log(`Transaction history: ${merged.added} new event${merged.added === 1 ? '' : 's'}, ${merged.kept} already saved`);
     if (merged.gap) log('No overlap with the saved history: events may be missing since the last pull, or the gate\'s buffer was cleared');
@@ -643,7 +662,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           await dk.setMeta(store, metaKey, String(afterTs));
         }
         const { records } = await dk.readTransactionPage(store, gate.phoneNumber, { limit: 500 });
-        const burst = dk.detectRepeatedDeniedCodes(records, rule, afterTs);
+        const burst = dk.detectRepeatedDeniedCodes(records, rule, afterTs, gate.systemFamily);
         if (burst) {
           await dk.setMeta(store, metaKey, String(burst.lastTs));
           await gateAlert(
@@ -663,25 +682,33 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   /** Commits a verified send check-pull: updates base/working copy, archives pull, marks rerolls synced, and notifies code changes. */
   async function handleSendVerified(
     gate: Gate,
-    files: Record<string, Buffer>,
-    preparedFiles: Record<string, Buffer>,
+    files: dk.BoardFiles,
+    preparedFiles: dk.BoardFiles,
     cutoff: Date,
     log: (line: string) => void,
   ): Promise<(dk.PullResult & { status: dk.CacheStatus }) | null> {
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const beforeCache = await dk.readCacheFiles(store, gate.phoneNumber).catch(() => null);
     const later = await serial(gate.phoneNumber, () => dk.acceptSentPull(store, gate.phoneNumber, files, preparedFiles));
-    const board = boardOf(files);
-    if (board) await dk.archivePull(store, gate.phoneNumber, board, { actor: gate.actor }).catch(logged('gate', 'Pull archive failed'));
+    const familyFiles = pickFamilyFiles(gate.systemFamily, files);
+    if (familyFiles) {
+      await dk.archivePull(store, gate.phoneNumber, familyFiles, { actor: gate.actor, systemFamily: gate.systemFamily })
+        .catch(logged('gate', 'Pull archive failed'));
+    }
     await dk.markRerollsSynced(store, gate.phoneNumber, cutoff).catch(logged('gate', 'Could not mark rerolls synced'));
     // Notify any portal-enabled resident whose entryCode changed in this send (Push hides the digits).
     if (beforeCache) {
       try {
-        const beforeState = dk.decodeWorking({ names: beforeCache['names.bin'].base, phone: beforeCache['phone.bin'].base, cards: beforeCache['cards.bin'].base });
-        const afterState = dk.decodeWorking({ names: preparedFiles['names.bin'], phone: preparedFiles['phone.bin'], cards: preparedFiles['cards.bin'] });
-        const prevCodes = new Map(beforeState.residents.map((r) => [dk.noteKey(r.directoryCode), r.entryCode]));
-        for (const r of afterState.residents) {
-          if (r.entryCode !== (prevCodes.get(dk.noteKey(r.directoryCode)) || '')) {
-            await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, { synced: true });
+        const beforeFiles = dk.extractFiles(adapter, beforeCache, 'base');
+        const afterFiles = pickFamilyFiles(gate.systemFamily, preparedFiles);
+        if (afterFiles) {
+          const beforeState = adapter.directory.decodeWorking(beforeFiles);
+          const afterState = adapter.directory.decodeWorking(afterFiles);
+          const prevCodes = new Map(beforeState.residents.map((r) => [dk.noteKey(r.directoryCode), r.entryCode]));
+          for (const r of afterState.residents) {
+            if (r.entryCode !== (prevCodes.get(dk.noteKey(r.directoryCode)) || '')) {
+              await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, { synced: true });
+            }
           }
         }
       } catch (err) { logger('gate').warn`Resident code-change notice skipped: ${(err as Error).message}`; }
@@ -708,32 +735,37 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const pulled = (job: JobState) => { if (what === 'transactions' && job.state === 'done' && !isStopping()) queueSnapshots(gate.phoneNumber, gate.dir); return job; };
     const makeRequest = async () => { await prepare?.(); return sessionRequest(gate, what); };
     return startJob(gate, what, makeRequest, async (log, request) => {
-      const incremental = what === 'transactions' && dk.capabilitiesFor(gate.connType).incrementalTransactions;
+      const incremental = what === 'transactions' && capsOf(gate).incrementalTransactions;
       const prevMarker = incremental ? await dk.txLastMarker(store, gate.phoneNumber) : null;
-      const { files } = await transportFor(gate).pull(what, request, {
+      const { files, boardInfo } = await transportFor(gate).pull(what, request, {
         onStatus: log, transactionBytes: prevMarker ?? undefined,
       });
+      if (boardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
       for (const [name, data] of Object.entries(files)) log(`Read ${name} (${data.length} bytes)`);
       await afterPull?.(log);
       if (files['rcv_out.bin'] !== undefined) {
         await handleTransactionsPulled(gate, files['rcv_out.bin'], log, { incremental, prevMarker });
       }
       if (what === 'residents') {
-        log(await recordGateState(gate.phoneNumber, boardOf(files), gate.masterCode));
+        log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), gate.masterCode, gate.systemFamily));
         await applyResidentsPull(gate, files, log);
       }
     }, info).then(pulled);
   }
   /**
    * Resident counts for the send session's UserID (DoorKing32 FUN_004f7320: records with FL 0, FL 2).
-   * Derived from the working copy's names.bin directory, so no RESIDENT.DAT is needed.
+   * Derived from the working copy's directory via the gate's family adapter (`[0, 0]` on families without SOAP counts).
    *
    * @param phone - Gate system phone number (digits or formatted).
-   * @returns Promise resolving to the operation result.
+   * @param [systemFamily] - Explicit hardware family (resolved via `getGateFamily` when omitted).
+   * @returns Promise resolving to `[residents, vendors]`.
    */
-  async function residentCounts(phone: string) {
-    const { data } = await dk.readCacheFile(store, phone, 'names.bin'); // throws 404 "pull residents" if there is no working copy
-    return dk.namesResidentCounts(data);
+  async function residentCounts(phone: string, systemFamily?: dk.SystemFamily): Promise<[number, number]> {
+    const family: dk.SystemFamily = systemFamily ?? await dk.getGateFamily(store, phone);
+    const adapter = dk.getFamilyAdapter(family);
+    const work = await dk.readCacheFiles(store, phone);
+    const files = dk.extractFiles(adapter, work, 'data');
+    return adapter.directory.soapResidentCounts?.(files) ?? [0, 0];
   }
   /**
    * Everything a send needs from the working copy; throws (409/404) when it can't be sent.
@@ -743,8 +775,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    */
   async function prepareGateSend(gate: Gate): Promise<PreparedSend> {
     const preparedAt = new Date();
-    await refuseDuplicates(gate.phoneNumber);
-    return { ...await dk.prepareSend(store, gate.phoneNumber), counts: await residentCounts(gate.phoneNumber), preparedAt };
+    if (gate.systemFamily === 'series30') await refuseDuplicates(gate.phoneNumber);
+    return { ...await dk.prepareSend(store, gate.phoneNumber), counts: await residentCounts(gate.phoneNumber, gate.systemFamily), preparedAt };
   }
   /**
    * Sends the working copy, then pulls residents again to check the gate now holds what was sent.
@@ -759,15 +791,21 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @returns Promise resolving to `JobState`.
    */
   function startSend(gate: Gate, prepared: PreparedSend, info: JobInfo = {}): Promise<JobState> {
+    const caps = capsOf(gate);
+    if (!caps.writesEnabled) {
+      throw dk.httpError(WRITES_1812_DISABLED, 409);
+    }
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const cutoff = prepared.preparedAt ?? new Date();
     return startJob(gate, 'send', () => sessionRequest(gate, 'send', { residentCounts: prepared.counts }), async (log, request) => {
       const pullRequest = await sessionRequest(gate, 'residents');
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
-      if (dk.capabilitiesFor(gate.connType).fullImageSync) log(`Full board image sync (${dk.FULLHTTP_SIZE.toLocaleString('en-US')} bytes)`);
+      if (caps.fullImageSync) log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes)`);
       const pushed = await transportFor(gate).push(request, { files: prepared.files, maps: prepared.maps, onStatus: log });
       log('Send finished; pulling residents to check');
-      const { files } = await transportFor(gate).pull('residents', pullRequest, { onStatus: log });
-      log(await recordGateState(gate.phoneNumber, boardOf(files), gate.masterCode));
+      const { files, boardInfo } = await transportFor(gate).pull('residents', pullRequest, { onStatus: log });
+      if (boardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
+      log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), gate.masterCode, gate.systemFamily));
       const check = await dk.verifySend(store, gate.phoneNumber, files, prepared.files, { ignore: pushed.verifyIgnore });
       if (!check.matches) {
         await applyResidentsPull(gate, files, log);
@@ -783,7 +821,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   /**
    * Computes a resident-safe live availability + progress `%` snapshot for a gate (or another gate sharing its DKS login).
    *
-   * @param gate - Resolved gate record.
+   * @param what - Transfer kind (`residents`, `transactions`, `send`).
+   * @param lines - Current job log lines.
    * @returns Availability and estimated `%` progress.
    */
   function progressForJob(what: string | undefined, lines: string[]): { percent: number; phase: string } {
@@ -797,7 +836,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       return { percent: 20, phase: 'Preparing gate update…' };
     }
     if (what === 'residents') {
-      if (/working copy|read cards\.bin/i.test(last)) return { percent: 85, phase: 'Finishing sync…' };
+      if (/working copy|read (?:cards\.bin|data1812\.bin)/i.test(last)) return { percent: 85, phase: 'Finishing sync…' };
       if (/read phone\.bin/i.test(last)) return { percent: 65, phase: 'Reading directory…' };
       if (/read names\.bin/i.test(last)) return { percent: 45, phase: 'Reading directory…' };
       return { percent: Math.min(40, 15 + lines.length * 5), phase: 'Syncing with gate…' };
@@ -831,26 +870,30 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   }
 
   /**
-   * Fail-safe momentary gate pulse ("Buzz Me In"): checks `GetRelays` first (never touching an already-held relay),
-   * persists a `relay_timers` auto-release safety net, sends `SetRelays('1')` using the known current state without
-   * waiting on a readback `GetRelays`, and immediately resolves `{ alreadyOpen: false }` while a background task holds
-   * the DKS account slot, waits `pulseSeconds`, releases the relay, clears the safety timer, emits SSE updates, and
-   * dispatches a collapsed silent FCM `gate_sync` push.
+   * Fail-safe momentary gate pulse ("Buzz Me In"): checks `GetRelays` first (never touching an already-held relay, and
+   * refusing HTTP 502 when relay status is unknown `'2'`), persists a `relay_timers` auto-release safety net, sends
+   * `SetRelays('1')` using the known current state without waiting on a readback `GetRelays`, and immediately resolves
+   * `{ alreadyOpen: false }` while a background task holds the gate's lock slot, waits `pulseSeconds`, releases the
+   * relay, clears the safety timer, emits SSE updates, and dispatches a collapsed silent FCM `gate_sync` push.
    *
    * @param gate - Resolved gate record.
-   * @param relay - Relay index (0–18).
+   * @param relay - Relay index (`0–18` on Series-30, `0–7` on Series-1812).
    * @param pulseSeconds - Hold duration in seconds before releasing (2–15 s).
    * @returns Promise resolving to `{ alreadyOpen: boolean }`.
    */
   async function pulseRelay(gate: Gate, relay: number, pulseSeconds: number): Promise<{ alreadyOpen: boolean }> {
-    if (!dk.capabilitiesFor(gate.connType).serverInitiated) {
-      throw dk.httpError(dk.LOCAL_SERIAL_ONLY, 409);
+    const caps = capsOf(gate);
+    if (!caps.liveRelays) {
+      throw dk.httpError(dk.liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily), 409);
     }
     const seconds = Math.min(15, Math.max(2, Math.round(pulseSeconds || 4)));
     const account = await acquireAccount(gate);
     let releaseScheduled = false;
     try {
       const current = await transportFor(gate).checkRelays();
+      if (current[relay]?.code === '2') {
+        throw dk.httpError('Relay status unknown; refusing to pulse', 502);
+      }
       if (current[relay]?.code === '1') return { alreadyOpen: true };
       const safetyRelease = new Date(Date.now() + Math.max(seconds + 20, 30) * 1000);
       await dk.setRelayTimer(store, gate.phoneNumber, relay, safetyRelease, gate.actor);
@@ -904,7 +947,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   async function assert255AreaCodeModeForWebSerial(phone: string): Promise<void> {
     const [base, prefs] = await Promise.all([dk.readBaseFiles(store, phone), prefsOf(phone)]);
     const configured10 = Boolean(prefs.gateConfig?.areaCodes) && dk.areaCodeLimit(prefs.gateConfig?.areaCodes) === 10;
-    if ((base && base.names.length === dk.NAMES_10_LENGTH) || configured10) {
+    if ((base && base['names.bin']?.length === dk.NAMES_10_LENGTH) || configured10) {
       throw dk.httpError('This gate uses 10-area-code mode; switch it to 255 area codes in Gate Configuration before using Web Serial.', 409);
     }
   }
@@ -920,6 +963,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   ): Promise<{
     leaseId: string;
     what: LocalSyncWhat;
+    systemFamily: dk.SystemFamily;
+    imageSizeBytes: number;
     expiresAt: string;
     heartbeatMs: number;
     serialBaud: number;
@@ -929,10 +974,21 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     residentCounts?: number[];
   }> {
     if (isStopping()) throw dk.httpError('The server is restarting. Try again in a moment.', 503);
+    const caps = capsOf(gate);
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    if (what === 'relays' && gate.systemFamily === 'series1812') {
+      throw dk.httpError('Local serial relay control is not supported on Series 1812 gates.', 409);
+    }
+    if (what === 'transactions' && gate.systemFamily === 'series1812') {
+      throw dk.httpError('Local serial transaction pulls are not supported on Series 1812 gates yet.', 409);
+    }
+    if (what === 'send' && !caps.writesEnabled) {
+      throw dk.httpError(WRITES_1812_DISABLED, 409);
+    }
     if (what !== 'relays' && !/^\d{4}$/.test(String(gate.masterCode ?? ''))) {
       throw dk.httpError('This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.', 409);
     }
-    if (what === 'residents' || what === 'send') {
+    if (caps.supportsAreaCodes && (what === 'residents' || what === 'send')) {
       await assert255AreaCodeModeForWebSerial(gate.phoneNumber);
     }
     let preparedSend: PreparedSend | undefined;
@@ -940,7 +996,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     if (what === 'send') {
       preparedSend = await prepareGateSend(gate);
       try {
-        const packed = dk.packFullHttpBin(preparedSend.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
+        const packed = adapter.directory.packLocalSyncImage(preparedSend.files);
         sendImageB64 = packed.toString('base64');
       } catch (err) {
         throw dk.httpError((err as Error).message, 409);
@@ -994,6 +1050,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     return {
       leaseId,
       what,
+      systemFamily: gate.systemFamily,
+      imageSizeBytes: adapter.imageSizeBytes,
       expiresAt: new Date(lease.expiresAt).toISOString(),
       heartbeatMs,
       serialBaud,
@@ -1053,13 +1111,18 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const tag = localSyncTag(gate);
 
     // Strictly validate and decode payloads BEFORE mutating any DB or job state; reset completing on 400.
-    let residentsFiles: Record<string, Buffer> | null = null;
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    let residentsFiles: dk.BoardFiles | null = null;
     let txBuf: Buffer | null = null;
     let sendFirmware: number | undefined;
     try {
       if (lease.what === 'residents') {
-        const buf = decodeStrictBase64(body.imageB64, dk.FULLHTTP_SIZE, 'imageB64');
-        residentsFiles = unpackFullHttpBinChecked(buf);
+        const buf = decodeStrictBase64(body.imageB64, adapter.imageSizeBytes, 'imageB64');
+        try {
+          residentsFiles = adapter.directory.unpackLocalSyncImage(buf);
+        } catch (err) {
+          throw dk.httpError((err as Error).message, 400);
+        }
       } else if (lease.what === 'transactions') {
         txBuf = decodeStrictBase64(body.rcvOutB64, dk.S30_TRANSACTIONS_SIZE, 'rcvOutB64');
         if (!dk.hasRingTrailer(txBuf)) {
@@ -1075,8 +1138,12 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           }
           sendFirmware = body.firmware;
         }
-        const verifiedBuf = decodeStrictBase64(body.verifiedImageB64, dk.FULLHTTP_SIZE, 'verifiedImageB64');
-        residentsFiles = unpackFullHttpBinChecked(verifiedBuf);
+        const verifiedBuf = decodeStrictBase64(body.verifiedImageB64, adapter.imageSizeBytes, 'verifiedImageB64');
+        try {
+          residentsFiles = adapter.directory.unpackLocalSyncImage(verifiedBuf);
+        } catch (err) {
+          throw dk.httpError((err as Error).message, 400);
+        }
       }
     } catch (err) {
       lease.completing = false;
@@ -1093,7 +1160,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       if (lease.what === 'residents') {
         const files = residentsFiles!;
         for (const [name, data] of Object.entries(files)) log(`Read ${name} (${data.length} bytes)`);
-        log(await recordGateState(gate.phoneNumber, boardOf(files), gate.masterCode));
+        log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), gate.masterCode, gate.systemFamily));
         const result = await applyResidentsPull(gate, files, log);
         job.state = 'done';
         job.finishedAt = new Date();
@@ -1129,8 +1196,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const prepared = lease.preparedSend!;
       const cutoff = lease.cutoff ?? new Date();
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
-      log(`Full board image sync (${dk.FULLHTTP_SIZE.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);
-      log(await recordGateState(gate.phoneNumber, boardOf(files), gate.masterCode));
+      log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);
+      log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), gate.masterCode, gate.systemFamily));
       const check = await dk.verifySend(store, gate.phoneNumber, files, prepared.files, {
         ignore: dk.series30VerifyIgnore(sendFirmware),
       });
@@ -1213,7 +1280,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     lease.completing = true;
     const { relay, on, command, codes } = payload;
     try {
-      const labels: Record<string, string | undefined> = (await prefsOf(gate.phoneNumber)).relayLabels || {};
+      const labels = await effectiveRelayLabels(gate);
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
       const summary = `${label} turned ${on ? 'on' : 'off'}${tag}`;
@@ -1303,7 +1370,7 @@ type Transfers = ReturnType<typeof createTransfers>;
  * @returns Operation result.
  */
 function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
-  const { asGate, config, gateAlert, logged, prefsOf, scheduledSnapshots, store } = deps;
+  const { asGate, capsOf, config, effectiveRelayLabels, gateAlert, logged, scheduledSnapshots, store } = deps;
   const { transportFor } = deps;
   const { accountBusy, lockKeyOf, connectionsIdle, isStopping, pruneAllExpiredLeases, withAccount } = connections;
   const { broadcastRelayChange, prepareGateSend, startPull, startSend } = transfers;
@@ -1362,7 +1429,7 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
       timerBackoff.delete(key);
       return;
     }
-    if (!dk.capabilitiesFor(rec.connType).liveRelays) {
+    if (!capsOf(rec).liveRelays) {
       await dk.clearRelayTimer(store, timer.phone, timer.relay);
       timerBackoff.delete(key);
       return;
@@ -1370,7 +1437,7 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     const gate = asGate(rec, 'admin', 'timer');
     if (accountBusy(gate)) return; // try again on next tick once the DKS login is free
     runningTimers.add(key);
-    const labels: Record<string, string | undefined> = (await prefsOf(gate.phoneNumber)).relayLabels || {};
+    const labels = await effectiveRelayLabels(gate);
     const label = labels[timer.relay] || `Relay ${timer.relay}`;
     try {
       await withAccount(gate, () => transportFor(gate).controlRelays({ [timer.relay]: false }));
@@ -1484,7 +1551,9 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
   async function runScheduledAction(gate: Gate, what: ScheduleAction, since: Date): Promise<{ error?: string; note?: string }> {
     if (isStopping()) return { error: 'not run, the server was stopping' };
     if (what === 'snapshots') return scheduledSnapshots(gate.phoneNumber, gate.dir, since);
-    if (!dk.capabilitiesFor(gate.connType).serverInitiated) return { note: 'Skipped: Local RS-232 gates require a connected browser' };
+    const caps = capsOf(gate);
+    if (!caps.serverInitiated) return { note: 'Skipped: Local RS-232 gates require a connected browser' };
+    if (what === 'send' && !caps.writesEnabled) return { note: 'Send skipped: 1812 writes are disabled' };
     if (what === 'send' && !(await dk.cacheStatus(store, gate.phoneNumber)).edited) return { note: 'Send skipped: no changes' };
     let prepared: PreparedSend | null = null;
     do {

@@ -12,10 +12,13 @@ import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
 import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
 import { randomInt } from 'node:crypto';
-import { CONN_TYPES, isClientConnType, type ConnType, type GateRole, type GateUser, type SsoAccessMode } from './types.ts';
+import {
+  CONN_TYPES, SYSTEM_FAMILIES, isClientConnType,
+  type BoardInfo, type ConnType, type GateRole, type GateUser, type SsoAccessMode, type SystemFamily,
+} from './types.ts';
 import { httpError } from './errors.ts';
 import { checkConnType } from './gate-pull.ts';
-import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice } from './transports/link-target.ts';
+import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice, defaultNetPortFor } from './transports/link-target.ts';
 
 export type { GateRole, GateUser };
 const GATE_ROLES: GateRole[] = ['admin', 'editor', 'readonly'];
@@ -27,13 +30,16 @@ const GATE_ROLES: GateRole[] = ['admin', 'editor', 'readonly'];
  */
 export interface GateRecord {
   phoneNumber: string; masterCode: string; dksUser: string; dksPassword: string; addedBy: string; addedAt: string;
+  systemFamily: SystemFamily;
+  boardInfo: BoardInfo | null;
   connType: ConnType;
   dksPhone?: string; netHost?: string; netPort?: number; serialDevice?: string; serialBaud?: number;
 }
 
 /** What adding a gate takes. */
 export interface GateInput {
-  phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown; connType?: unknown;
+  phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown;
+  systemFamily?: unknown; connType?: unknown;
   dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown;
 }
 
@@ -52,13 +58,66 @@ interface GateUserRow {
   sso_provider_id: string | null; sso_mode: SsoAccessMode;
 }
 interface GateRow {
-  phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string; conn_type?: string | null;
+  phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string;
+  system_family?: string | null; board_info?: BoardInfo | null; conn_type?: string | null;
   dks_phone?: string | null; net_host?: string | null; net_port?: number | null; serial_device?: string | null; serial_baud?: number | null;
 }
 
 /** A stored conn_type, with anything unknown read as DKS Cellular. */
 const rowConnType = (value: unknown): ConnType =>
   (CONN_TYPES as readonly unknown[]).includes(value) ? value as ConnType : 'dks_cellular';
+
+/** A stored system_family, defaulting unknown/null rows to Series 30. */
+const rowSystemFamily = (value: unknown): SystemFamily =>
+  (SYSTEM_FAMILIES as readonly unknown[]).includes(value) ? value as SystemFamily : 'series30';
+
+/**
+ * Validates and normalizes handshake board metadata (`boardId` 1971/1974, `fwRev` 0..999, `compatSuffix` <= 8 chars).
+ *
+ * @param raw - Candidate JSON/JSONB value.
+ * @returns Normalized `BoardInfo`, or `null` when absent or invalid.
+ */
+export function parseBoardInfo(raw: unknown): BoardInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.boardId !== 'number' || typeof obj.fwRev !== 'number') return null;
+  const { boardId, fwRev } = obj;
+  if ((boardId !== 1971 && boardId !== 1974) || !Number.isInteger(fwRev) || fwRev < 0 || fwRev > 999) return null;
+  if (obj.compatSuffix !== undefined && obj.compatSuffix !== null && typeof obj.compatSuffix !== 'string') return null;
+  const compatSuffix = typeof obj.compatSuffix === 'string' ? obj.compatSuffix : '';
+  if (compatSuffix.length > 8) return null;
+  return { boardId, fwRev, compatSuffix };
+}
+
+/**
+ * Validates an incoming system family value (blank/omitted defaults to `'series30'`).
+ *
+ * @param value - Incoming system family value.
+ * @returns Validated `SystemFamily`.
+ * @throws HTTP 400 when not `'series30'` or `'series1812'`.
+ */
+export function checkSystemFamily(value: unknown): SystemFamily {
+  if (value === undefined || value === null || value === '') return 'series30';
+  if (!(SYSTEM_FAMILIES as readonly unknown[]).includes(value)) {
+    throw httpError('System family must be series30 or series1812', 400);
+  }
+  return value as SystemFamily;
+}
+
+/**
+ * Validates that a connection type is supported for a given gate system family.
+ *
+ * @param connType - Checked connection type.
+ * @param systemFamily - Checked system family.
+ * @returns The validated connection type.
+ * @throws HTTP 400 when the combination is unsupported (e.g. `dks_data_ip` / `dks_voip` on `series1812`).
+ */
+export function checkConnTypeForFamily(connType: ConnType, systemFamily: SystemFamily): ConnType {
+  if (systemFamily === 'series1812' && (connType === 'dks_data_ip' || connType === 'dks_voip')) {
+    throw httpError(`Connection type "${connType}" is not supported for DoorKing 1812 gates`, 400);
+  }
+  return connType;
+}
 
 export const ALREADY_ADDED = 'This gate is already managed here. Ask one of its gate admins to add you to it.';
 const LAST_ADMIN = 'A gate must keep at least one admin. Make someone else an admin first.';
@@ -109,17 +168,25 @@ const blank = (value: unknown): boolean => value === undefined || value === null
 
 /**
  * Checks the link fields for a connection type: DKS Cloud needs the DKS login (and takes an optional System Phone);
- * network_tcp needs a host (port 1040 by default); rs232 a device (19200 baud by default). Only the format is checked
- * here; whether the server allows the target is checked against its config by the routes (src/transports).
+ * network_tcp needs a host (port 1040 on Series-30 / 1500 on 1812 by default); rs232 a device (19200 baud by default).
+ * Only the format is checked here; whether the server allows the target is checked against its config by the routes (src/transports).
  *
  * @param input - The given fields.
  * @param connType - The checked connection type.
+ * @param systemFamily - The checked hardware system family.
  * @returns The fields to store.
  * @throws HTTP 400 on a missing or malformed field.
  */
-export function checkGateLink(input: Omit<GateInput, 'phoneNumber' | 'masterCode'>, connType: ConnType): GateLink {
+export function checkGateLink(
+  input: Omit<GateInput, 'phoneNumber' | 'masterCode'>,
+  connType: ConnType,
+  systemFamily: SystemFamily,
+): GateLink {
+  checkConnTypeForFamily(connType, systemFamily);
   const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null };
-  if (connType === 'network_tcp') return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort) };
+  if (connType === 'network_tcp') {
+    return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort, defaultNetPortFor(systemFamily)) };
+  }
   if (connType === 'rs232') return { ...none, serialDevice: checkSerialDevice(input.serialDevice), serialBaud: checkSerialBaud(input.serialBaud) };
   if (isClientConnType(connType)) return { ...none, serialBaud: checkSerialBaud(input.serialBaud) };
   const login = checkDksLogin(input.dksUser, input.dksPassword);
@@ -129,6 +196,8 @@ export function checkGateLink(input: Omit<GateInput, 'phoneNumber' | 'masterCode
 const fromRow = (store: Store, row: GateRow): GateRecord => ({
   phoneNumber: row.phone, masterCode: decrypt(store, row.master_code), dksUser: row.dks_user,
   dksPassword: row.dks_password ? decrypt(store, row.dks_password) : '', addedBy: row.added_by, addedAt: row.added_at,
+  systemFamily: rowSystemFamily(row.system_family),
+  boardInfo: parseBoardInfo(row.board_info),
   connType: rowConnType(row.conn_type),
   ...(row.dks_phone && { dksPhone: row.dks_phone }),
   ...(row.net_host && { netHost: row.net_host }),
@@ -179,6 +248,63 @@ export async function getGate(store: Store, phone: string): Promise<GateRecord |
 }
 
 /**
+ * Resolves a gate's `system_family` across BOTH verified and staged (`verified = false`) rows so initial onboarding
+ * (`beginAddGate -> recordGateState / applyPull -> confirmGate`) resolves `'series1812'` before verification finishes.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @returns Promise resolving to `'series30'` or `'series1812'` (defaults to `'series30'` if absent).
+ */
+export async function getGateFamily(store: Store, phone: string): Promise<SystemFamily> {
+  const row = await one<{ system_family: string | null }>(
+    store,
+    'SELECT system_family FROM managed_gates WHERE phone = $1',
+    [phoneDigits(phone)],
+  );
+  return rowSystemFamily(row?.system_family);
+}
+
+/**
+ * Resolves a gate's `system_family` and decrypted `master_code` across BOTH verified and staged (`verified = false`)
+ * rows so working-copy operations (`gate-cache.ts`) work during initial onboarding before `confirmGate`.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @returns Promise resolving to `{ systemFamily, masterCode }`, or `null` when no gate row exists.
+ */
+export async function getGateAuthMeta(
+  store: Store,
+  phone: string,
+): Promise<{ systemFamily: SystemFamily; masterCode: string } | null> {
+  const row = await one<{ system_family: string | null; master_code: string }>(
+    store,
+    'SELECT system_family, master_code FROM managed_gates WHERE phone = $1',
+    [phoneDigits(phone)],
+  );
+  if (!row) return null;
+  return {
+    systemFamily: rowSystemFamily(row.system_family),
+    masterCode: decrypt(store, row.master_code),
+  };
+}
+
+/**
+ * Persists handshake board metadata (`boardId`, `fwRev`, `compatSuffix`) onto `managed_gates.board_info` for both
+ * staged and verified gates.
+ *
+ * @param store - Database store handle.
+ * @param phone - Gate system phone number (digits or formatted).
+ * @param boardInfo - Board metadata to persist, or `null` to clear.
+ */
+export async function setGateBoardInfo(store: Store, phone: string, boardInfo: BoardInfo | null): Promise<void> {
+  await run(
+    store,
+    'UPDATE managed_gates SET board_info = $2 WHERE phone = $1',
+    [phoneDigits(phone), boardInfo ? JSON.stringify(boardInfo) : null],
+  );
+}
+
+/**
  * Gate exists.
  *
  * @param store - Database store handle.
@@ -212,14 +338,15 @@ export async function gateKeyTaken(store: Store, phone: string): Promise<boolean
 export async function beginAddGate(store: Store, gate: GateInput, admin: string): Promise<void> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
+  const systemFamily = checkSystemFamily(gate.systemFamily);
   const connType = checkConnType(gate.connType);
-  const link = checkGateLink(gate, connType);
+  const link = checkGateLink(gate, connType, systemFamily);
   const now = new Date().toISOString();
   const added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
-    dks_phone, net_host, net_port, serial_device, serial_baud)
-    VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12) ON CONFLICT (phone) DO NOTHING`,
+    system_family, dks_phone, net_host, net_port, serial_device, serial_baud)
+    VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (phone) DO NOTHING`,
   [phone, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), userKey(admin), now, connType,
-    link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
+    systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
   if (!added) {
     const existing = await one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
     throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
@@ -283,15 +410,16 @@ export async function cleanupPendingGates(store: Store): Promise<string[]> {
 export async function registerGate(store: Store, gate: GateInput, admin: string): Promise<GateRecord> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
+  const systemFamily = checkSystemFamily(gate.systemFamily);
   const connType = checkConnType(gate.connType);
-  const link = checkGateLink(gate, connType);
+  const link = checkGateLink(gate, connType, systemFamily);
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
     const added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
-      dks_phone, net_host, net_port, serial_device, serial_baud)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (phone) DO NOTHING`,
+      system_family, dks_phone, net_host, net_port, serial_device, serial_baud)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (phone) DO NOTHING`,
     [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
-      link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
+      systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
     if (!added) throw httpError(ALREADY_ADDED, 409);
     await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
       [phone, userKey(admin), now]);
@@ -311,6 +439,9 @@ export type GateLoginChange = Partial<Omit<GateInput, 'phoneNumber'>>;
  * @throws HTTP 400 on a missing or malformed field.
  */
 export function mergeGateLogin(gate: GateRecord, change: GateLoginChange): { code: string; type: ConnType; link: GateLink } {
+  if (!blank(change.systemFamily) && checkSystemFamily(change.systemFamily) !== gate.systemFamily) {
+    throw httpError('A gate\'s system family cannot be changed after creation', 400);
+  }
   const pick = (value: unknown, saved: unknown): unknown => (value === undefined ? saved : value);
   const code = !blank(change.masterCode) ? checkMasterCode(change.masterCode) : gate.masterCode;
   const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
@@ -320,7 +451,7 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange): { cod
     dksPhone: pick(change.dksPhone, gate.dksPhone), netHost: pick(change.netHost, gate.netHost),
     netPort: pick(change.netPort, gate.netPort), serialDevice: pick(change.serialDevice, gate.serialDevice),
     serialBaud: pick(change.serialBaud, gate.serialBaud),
-  }, type);
+  }, type, gate.systemFamily);
   if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
   return { code, type, link };
 }
@@ -368,11 +499,18 @@ export async function accessOf(store: Store, phone: string, username: string): P
  * @returns Promise resolving to `{ phoneNumber: string; role: GateRole; addedAt: string; connType: ConnType }[]`.
  */
 export async function userGates(store: Store, username: string):
-  Promise<{ phoneNumber: string; role: GateRole; addedAt: string; connType: ConnType }[]> {
-  return (await all<{ phone: string; conn_type: string | null; role: GateRole; added_at: string }>(store,
-    `SELECT g.phone, g.conn_type, a.role, g.added_at FROM gate_access a
+  Promise<{ phoneNumber: string; role: GateRole; addedAt: string; systemFamily: SystemFamily; boardInfo: BoardInfo | null; connType: ConnType }[]> {
+  return (await all<{ phone: string; system_family: string | null; board_info: BoardInfo | null; conn_type: string | null; role: GateRole; added_at: string }>(store,
+    `SELECT g.phone, g.system_family, g.board_info, g.conn_type, a.role, g.added_at FROM gate_access a
     JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 AND g.verified = true ORDER BY g.added_at, a.phone`, [userKey(username)]))
-    .map((row) => ({ phoneNumber: row.phone, role: row.role, addedAt: row.added_at, connType: rowConnType(row.conn_type) }));
+    .map((row) => ({
+      phoneNumber: row.phone,
+      role: row.role,
+      addedAt: row.added_at,
+      systemFamily: rowSystemFamily(row.system_family),
+      boardInfo: parseBoardInfo(row.board_info),
+      connType: rowConnType(row.conn_type),
+    }));
 }
 
 function formatResidentPhone(areaCode: string, phoneNumber: string): string {

@@ -777,7 +777,7 @@ export function convertAreaCodeMode(buffers: BoardBuffers, mode: number): BoardB
   const to = NAMES_LAYOUTS[mode as 255 | 10];
   if (!to) throw httpError(`Area-code mode must be 255 or 10 (got ${mode})`);
   const from = namesLayout(buffers.names);
-  if (from === to) return { names: Buffer.from(buffers.names), phone: Buffer.from(buffers.phone), cards: buffers.cards };
+  if (from.areaCodeMode === to.areaCodeMode) return { names: Buffer.from(buffers.names), phone: Buffer.from(buffers.phone), cards: buffers.cards };
   const usage = areaCodeUsage(buffers.names, buffers.phone);
   const kept = to.areaCodeMode === 10 ? usage.filter((areaCode) => areaCode.uses) : usage;
   if (kept.length > to.areaCodeSlots) {

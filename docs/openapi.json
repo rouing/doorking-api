@@ -993,7 +993,7 @@
         ],
         "summary": "Change the number of digits in directory codes",
         "x-role": "editor",
-        "description": "Decreasing **wipes all residents** and needs `confirm: true`.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Decreasing **wipes all residents** and needs `confirm: true`. Refused with `409 Conflict` on Series 1812 gates (fixed 1–2 digit directory codes).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1162,6 +1162,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "x-auth": "apikey"
@@ -1343,7 +1346,7 @@
         ],
         "summary": "Change preferences",
         "x-role": "editor",
-        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't).\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Series-30-only `gateConfig` fields (`memorySize`, `areaCodes`, `antiPassBack`, `interface1816`), `tracker`, and `features` (`floors`, `elevators`) are refused with `409 Conflict` on Series 1812 gates.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2689,9 +2692,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "502": {
-            "$ref": "#/components/responses/Upstream"
-          },
           "409": {
             "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
             "content": {
@@ -2701,6 +2701,9 @@
                 }
               }
             }
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
           }
         },
         "x-auth": "apikey"
@@ -2781,9 +2784,6 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
-          "502": {
-            "$ref": "#/components/responses/Upstream"
-          },
           "409": {
             "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
             "content": {
@@ -2793,6 +2793,9 @@
                 }
               }
             }
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
           }
         },
         "x-auth": "apikey"
@@ -2848,7 +2851,7 @@
         ],
         "summary": "Add a scheduled transfer",
         "x-role": "admin",
-        "description": "Runs on the server at the given days and time (server local time), with the gate's DKS login.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Runs on the server at the given days and time (server local time), with the gate's DKS login. Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2900,6 +2903,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "x-auth": "apikey"
@@ -2912,7 +2918,7 @@
         ],
         "summary": "Replace a scheduled transfer",
         "x-role": "admin",
-        "description": "**Admin key only** (403 for a read-only key).",
+        "description": "Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2953,6 +2959,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "x-auth": "apikey"
@@ -3887,7 +3896,7 @@
         ],
         "summary": "Bulk edit or delete directory entries",
         "x-role": "editor",
-        "description": "Applies setSecurityLevel, delete, or removeCode to up to 500 directory codes in one working-copy History entry.\n\n**Editor or admin key.**",
+        "description": "Applies setSecurityLevel, delete, or removeCode to up to 500 directory codes in one working-copy History entry. `setSecurityLevel` is refused with `409 Conflict` on Series 1812 gates.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3896,6 +3905,21 @@
         "responses": {
           "200": {
             "description": "Bulk update result."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "x-auth": "apikey"
@@ -7375,6 +7399,15 @@
                     ],
                     "description": "Defaults to dks_cellular."
                   },
+                  "systemFamily": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/SystemFamily"
+                      }
+                    ],
+                    "default": "series30",
+                    "description": "Controller hardware family (defaults to `series30`)."
+                  },
                   "gateConfig": {
                     "type": "object",
                     "additionalProperties": true
@@ -7435,14 +7468,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -7485,6 +7518,15 @@
                     "type": "string",
                     "pattern": "^\\d{4}$",
                     "description": "4-digit master code verified during the browser pull."
+                  },
+                  "systemFamily": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/SystemFamily"
+                      }
+                    ],
+                    "default": "series30",
+                    "description": "Controller hardware family (defaults to `series30`)."
                   },
                   "serialBaud": {
                     "type": "integer",
@@ -7672,6 +7714,10 @@
                     ],
                     "description": "Omit to keep the current connection type."
                   },
+                  "systemFamily": {
+                    "$ref": "#/components/schemas/SystemFamily",
+                    "description": "Must match the gate's existing `systemFamily`; changing `systemFamily` on an existing gate is rejected with `400 Bad Request`."
+                  },
                   "dksPhone": {
                     "type": "string",
                     "pattern": "^\\d{4,15}$",
@@ -7718,12 +7764,6 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "202": {
             "description": "Master code or connection type is being checked by a residents pull.",
             "content": {
@@ -7741,6 +7781,12 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -7831,7 +7877,7 @@
           "Gate Admin"
         ],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
-        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, plus masterCode (omitted for relays) and sendImageB64 (for send).",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays) and sendImageB64 (for send). Refused with `409 Conflict` when `connType` is not `local_serial`, on Series 1812 gates, when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false`, or when another sync/job holds the gate lease.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -7883,7 +7929,9 @@
                     "what",
                     "expiresAt",
                     "heartbeatMs",
-                    "serialBaud"
+                    "serialBaud",
+                    "systemFamily",
+                    "imageSizeBytes"
                   ],
                   "properties": {
                     "leaseId": {
@@ -7916,6 +7964,13 @@
                         9600,
                         19200
                       ]
+                    },
+                    "systemFamily": {
+                      "$ref": "#/components/schemas/SystemFamily"
+                    },
+                    "imageSizeBytes": {
+                      "type": "integer",
+                      "description": "Raw binary image size in bytes (`131072` for Series-30 `FULLHTTP.BIN`, `6144` for Series-1812 `data1812.bin`)."
                     },
                     "sendImageB64": {
                       "type": "string"
@@ -9635,6 +9690,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       }
@@ -9645,6 +9706,7 @@
           "Resident Portal"
         ],
         "summary": "Toggle resident unit visibility in the gate entry-panel directory",
+        "description": "Toggles `hidden` on the resident's directory listing in the working copy. Refused with `409 Conflict` when no working copy is loaded or on Series 1812 gates (`supportsHiddenDirectory: false`).",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -9734,6 +9796,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -11876,6 +11941,19 @@
           },
           "capabilities": {
             "$ref": "#/components/schemas/GateCapabilities"
+          },
+          "systemFamily": {
+            "$ref": "#/components/schemas/SystemFamily"
+          },
+          "boardInfo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -12006,9 +12084,11 @@
             "type": "string"
           },
           "type": {
+            "type": "string",
             "enum": [
               "Resident",
-              "Vendor"
+              "Vendor",
+              "Device"
             ]
           },
           "hidden": {
@@ -12092,6 +12172,48 @@
                 "type": "null"
               }
             ]
+          },
+          "slotIndex": {
+            "type": "integer",
+            "description": "1812 slot index (`0-49` resident slots, `50-99` device-only slots)."
+          },
+          "dirCodeByte": {
+            "type": "integer",
+            "description": "1812 raw directory-code byte."
+          },
+          "deviceOnly": {
+            "type": "boolean",
+            "description": "True for 1812 device-only slots (`50-99`)."
+          },
+          "devType": {
+            "type": "string",
+            "enum": [
+              "card",
+              "transmitter",
+              "access_code",
+              "other",
+              ""
+            ],
+            "description": "1812 per-slot device type."
+          },
+          "deviceNumber": {
+            "type": "string",
+            "description": "1812 per-slot device number."
+          },
+          "timeZones": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1812 per-resident 4-timezone assignments."
+          },
+          "relayMode": {
+            "type": "string",
+            "enum": [
+              "momentary",
+              "hold"
+            ],
+            "description": "1812 relay activation mode."
           },
           "note": {
             "type": "string",
@@ -12316,6 +12438,30 @@
                 "type": "null"
               }
             ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GateSettingKind"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateSettingOption"
+            }
+          },
+          "minFwRev": {
+            "type": "integer"
+          },
+          "maxFwRev": {
+            "type": "integer"
+          },
+          "help": {
+            "type": "string"
           }
         }
       },
@@ -12338,6 +12484,19 @@
           },
           "cache": {
             "type": "object"
+          },
+          "systemFamily": {
+            "$ref": "#/components/schemas/SystemFamily"
+          },
+          "boardInfo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -12413,6 +12572,10 @@
           },
           "raw": {
             "type": "string"
+          },
+          "emailSent": {
+            "type": "boolean",
+            "description": "True when the 1812 board's built-in email notification flag (`hourByte & 0x80`) was set."
           }
         }
       },
@@ -13910,6 +14073,19 @@
               },
               "capabilities": {
                 "$ref": "#/components/schemas/GateCapabilities"
+              },
+              "systemFamily": {
+                "$ref": "#/components/schemas/SystemFamily"
+              },
+              "boardInfo": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BoardInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           },
@@ -14489,29 +14665,135 @@
       },
       "GateCapabilities": {
         "type": "object",
+        "description": "What a gate's hardware family and connection type allow.",
         "required": [
+          "systemFamily",
           "liveRelays",
           "fullImageSync",
           "incrementalTransactions",
-          "serverInitiated"
+          "serverInitiated",
+          "maxRelays",
+          "builtInRelays",
+          "maxDirectorySlots",
+          "imageSizeBytes",
+          "writesEnabled",
+          "supportsTracker",
+          "supportsElevators",
+          "supportsApb",
+          "supportsAreaCodes",
+          "supportsDirDigits",
+          "supportsHiddenDirectory",
+          "supportsFlashCodes",
+          "supportsCallForward",
+          "supportsDnd",
+          "supportsBoardEmail",
+          "supportsDeviceTypes",
+          "supportsResidentTimeZones",
+          "entryCodeDigits",
+          "allowedConnTypes"
         ],
-        "description": "What the gate's connection type allows.",
         "properties": {
+          "systemFamily": {
+            "$ref": "#/components/schemas/SystemFamily"
+          },
           "liveRelays": {
             "type": "boolean",
-            "description": "Server-side live relay status and control (GetRelays/SetRelays). False for IM Server Modem and Local RS-232."
+            "description": "Server-side live relay status and control (Hold Open / Release / Momentary Open). True on Series-30 (`dks_cellular`, `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`) and Series-1812 (`dks_cellular` via `GetRelays1812`/`SetRelays1812` and `network_tcp` direct TCP); false on `im_server_modem`, `local_serial`, and 1812 `rs232`."
           },
           "fullImageSync": {
             "type": "boolean",
-            "description": "Resident data moves as one 131,072-byte FULLHTTP.BIN board image (DKS Data over IP, DKS VoIP Voice + Data, Network TCP, RS-232 Direct, Local RS-232)."
+            "description": "Whether resident/settings data transfers as a single full board memory image. Always true on Series-1812 (`data1812.bin`, 6,144-byte full image sync); on Series-30, false on `dks_cellular` and `im_server_modem` (individual file transfers: `names.bin`, `phone.bin`, `cards.bin`) and true on `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`, and `local_serial` (`FULLHTTP.BIN`, 131,072 bytes)."
           },
           "incrementalTransactions": {
             "type": "boolean",
-            "description": "Transaction pulls return only events newer than the saved marker (IM Server Modem)."
+            "description": "Whether transaction pulls return only events newer than the saved marker in incremental chunks. True on Series-30 `im_server_modem` (200-record incremental chunks); false on other Series-30 connection types and always false on Series-1812 (500-record full ring snapshot `RCV_OUT.BIN`)."
           },
           "serverInitiated": {
             "type": "boolean",
-            "description": "Whether the server can open connections to the gate itself. False for local_serial (transfers run from a desktop browser via /local-sync/* leases)."
+            "description": "Server can initiate connections on its own (scheduled jobs, background pulls, API /pull and /send)."
+          },
+          "maxRelays": {
+            "type": "integer",
+            "description": "Total relay count supported by the family (`19` for Series-30: relays `0-18`; `8` for Series-1812: relays `0-7`)."
+          },
+          "builtInRelays": {
+            "type": "integer",
+            "description": "Number of built-in board relays."
+          },
+          "maxDirectorySlots": {
+            "type": "integer",
+            "description": "Maximum directory/device slots supported by the family."
+          },
+          "imageSizeBytes": {
+            "type": "integer",
+            "description": "Raw binary image size in bytes (`131072` for Series-30 `FULLHTTP.BIN`, `6144` for Series-1812 `data1812.bin`)."
+          },
+          "writesEnabled": {
+            "type": "boolean",
+            "description": "Whether flash/board writes (`POST /send`, `Send1812` / opcode `0x05`) are enabled for this gate (always `true` on Series-30; controlled by `dks.enable1812Writes` / `DKS_ENABLE_1812_WRITES`, default `false` on Series-1812). Does not gate live relay pulses (`PUT /relays`, `POST /portal/buzz`)."
+          },
+          "supportsTracker": {
+            "type": "boolean",
+            "description": "Whether Tracker expansion boards are supported."
+          },
+          "supportsElevators": {
+            "type": "boolean",
+            "description": "Whether elevator control settings are supported."
+          },
+          "supportsApb": {
+            "type": "boolean",
+            "description": "Whether Anti-PassBack (APB) is supported."
+          },
+          "supportsAreaCodes": {
+            "type": "boolean",
+            "description": "Whether the Series-30 area-code lookup table is used."
+          },
+          "supportsDirDigits": {
+            "type": "boolean",
+            "description": "Whether variable 1-4 digit directory code length (`PUT /dir-digits`) is configurable."
+          },
+          "supportsHiddenDirectory": {
+            "type": "boolean",
+            "description": "Whether directory entries have a separate hidden flag."
+          },
+          "supportsFlashCodes": {
+            "type": "boolean",
+            "description": "Whether flash entry codes are supported."
+          },
+          "supportsCallForward": {
+            "type": "boolean",
+            "description": "Whether resident call-forwarding schedules (`callFwd`, `fwdNumber`, `fwdTime`) are supported."
+          },
+          "supportsDnd": {
+            "type": "boolean",
+            "description": "Whether resident Do Not Disturb (`dnd`) is supported."
+          },
+          "supportsBoardEmail": {
+            "type": "boolean",
+            "description": "Whether the controller hardware has built-in email notification settings (`1812`)."
+          },
+          "supportsDeviceTypes": {
+            "type": "boolean",
+            "description": "Whether per-slot device types (`card`, `transmitter`, `access_code`, `other`) and device-only slots are supported (`1812`)."
+          },
+          "supportsResidentTimeZones": {
+            "type": "boolean",
+            "description": "Whether per-resident 4-timezone assignments (`timeZones`) are supported (`1812`)."
+          },
+          "entryCodeDigits": {
+            "type": "integer",
+            "enum": [
+              4,
+              5
+            ],
+            "description": "Digits per entry code (`4` or `5`)."
+          },
+          "allowedConnTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnType"
+            },
+            "description": "Connection types supported by this hardware family."
           }
         }
       },
@@ -14521,7 +14803,9 @@
           "dksUser",
           "dksPasswordSet",
           "connType",
-          "capabilities"
+          "capabilities",
+          "systemFamily",
+          "boardInfo"
         ],
         "properties": {
           "dksUser": {
@@ -14569,6 +14853,19 @@
             ],
             "default": 19200,
             "description": "rs232 and local_serial only: baud rate."
+          },
+          "systemFamily": {
+            "$ref": "#/components/schemas/SystemFamily"
+          },
+          "boardInfo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud) appears only here, never on GateInfo, the portal or the session."
@@ -14593,6 +14890,74 @@
           },
           "serialEnabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "SystemFamily": {
+        "type": "string",
+        "enum": [
+          "series30",
+          "series1812"
+        ],
+        "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series1812` = 1812 Plus / Access Plus)."
+      },
+      "BoardInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "boardId",
+          "fwRev",
+          "compatSuffix"
+        ],
+        "description": "Handshake hardware metadata reported by DoorKing 1812 controller boards (persisted in `managed_gates.board_info`).",
+        "properties": {
+          "boardId": {
+            "type": "integer",
+            "enum": [
+              1971,
+              1974
+            ],
+            "description": "1812 board identifier (`1971` Classic / `1974` Access Plus)."
+          },
+          "fwRev": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999,
+            "description": "1812 firmware revision number."
+          },
+          "compatSuffix": {
+            "type": "string",
+            "maxLength": 8,
+            "description": "1812 compatibility suffix string."
+          }
+        }
+      },
+      "GateSettingKind": {
+        "type": "string",
+        "enum": [
+          "text",
+          "number",
+          "bool",
+          "enum",
+          "timeRange",
+          "dayMask",
+          "relayMask",
+          "date",
+          "device"
+        ]
+      },
+      "GateSettingOption": {
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
           }
         }
       }

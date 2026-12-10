@@ -11,10 +11,10 @@ import type { DksCloudClient, SessionSeries30Params } from '../dks-cloud.ts';
 import { httpError } from '../errors.ts';
 import { checkRelays, controlRelays, LOCAL_SERIAL_ONLY, parseRelayStatus, pullFromGate, pushToGate, type PullKind } from '../gate-pull.ts';
 import type { TransportsConfig } from '../config.ts';
-import { isClientConnType, isDirectConnType, type ConnType } from '../types.ts';
+import { isClientConnType, isDirectConnType, type BoardFiles, type BoardInfo, type ConnType, type SystemFamily } from '../types.ts';
 import { openTcpStream, validateNetworkTarget, type LookupFn } from './tcp-stream.ts';
 import { canonicalSerialDevice, openSerialStream, validateSerialTarget, type RealpathFn, type SerialPortLoader } from './serial-stream.ts';
-import { DEFAULT_NET_PORT, canonicalNetHost } from './link-target.ts';
+import { DEFAULT_ALLOWED_PORTS, canonicalNetHost, defaultNetPortFor } from './link-target.ts';
 import {
   getRelayCodes, pullResidentsImage, pullTransactionsImage, sendResidentsImage, series30VerifyIgnore, setRelayCodes,
   type ByteStream, type Series30Timing, type StreamFactory,
@@ -33,6 +33,7 @@ type SoapClient = Parameters<typeof pullFromGate>[0];
 /** The gate fields a transport needs (a web Gate or a GateRecord with its login). */
 export interface TransportGate {
   phoneNumber: string;
+  systemFamily: SystemFamily;
   connType?: ConnType;
   masterCode?: string;
   user?: string;
@@ -53,10 +54,10 @@ export interface PushResult {
 /** A link to one gate. */
 export interface GateTransport {
   readonly kind: 'soap' | 'tcp' | 'serial';
-  /** Pulls resident files (names.bin, phone.bin, cards.bin) or transactions (rcv_out.bin). */
-  pull(what: PullKind, request: SessionSeries30Params, options?: { onStatus?: OnStatus; transactionBytes?: string }): Promise<{ files: Record<string, Buffer> }>;
+  /** Pulls resident files (`names.bin`/`phone.bin`/`cards.bin` or `data1812.bin`) or transactions (`rcv_out.bin`). */
+  pull(what: PullKind, request: SessionSeries30Params, options?: { onStatus?: OnStatus; transactionBytes?: string }): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
   /** Sends resident files (and, for DKS Cloud incremental sends, their change maps). */
-  push(request: SessionSeries30Params, options: { files: Record<string, Buffer>; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }): Promise<PushResult>;
+  push(request: SessionSeries30Params, options: { files: BoardFiles; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }): Promise<PushResult>;
   checkRelays(): Promise<RelayStatus[]>;
   controlRelays(desired: Record<number, boolean>, options?: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean }):
     Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
@@ -71,6 +72,8 @@ export interface TransportHooks {
   serialLoader?: SerialPortLoader;
   /** process.platform for the serial COM / tty rules. */
   platform?: NodeJS.Platform;
+  /** Reads a persisted base board file (e.g. `data1812.bin` for 1812 expansion relay counts). */
+  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
 }
 
 /** What createGateTransport needs from the server. */
@@ -78,10 +81,12 @@ export interface TransportDeps {
   transports?: TransportsConfig;
   client: () => SoapClient | Pick<DksCloudClient, 'getRelays' | 'setRelays'>;
   hooks?: TransportHooks;
+  /** Reads a persisted base board file (e.g. `data1812.bin` for 1812 expansion relay counts). */
+  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
 }
 
 const DISABLED: TransportsConfig = {
-  network: { enabled: false, allowPrivateIps: false, allowedCidrs: [], allowedPorts: [DEFAULT_NET_PORT] },
+  network: { enabled: false, allowPrivateIps: false, allowedCidrs: [], allowedPorts: [...DEFAULT_ALLOWED_PORTS] },
   serial: { enabled: false, allowedDevices: [] },
 };
 
@@ -102,13 +107,13 @@ export const wirePhoneOf = (gate: Pick<TransportGate, 'phoneNumber' | 'dksPhone'
  * @param [platform] - process.platform (tests pass another).
  * @returns The lock key.
  */
-export function lockKeyOf(gate: { connType?: ConnType; phoneNumber?: string; netHost?: string; netPort?: number; serialDevice?: string; user?: string; dksUser?: string } | null | undefined,
+export function lockKeyOf(gate: { connType?: ConnType; systemFamily?: SystemFamily; phoneNumber?: string; netHost?: string; netPort?: number; serialDevice?: string; user?: string; dksUser?: string } | null | undefined,
   platform: NodeJS.Platform = process.platform): string {
   if (!gate) return '';
   if (isClientConnType(gate.connType)) return `local-serial:${gate.phoneNumber || ''}`;
   if (gate.connType === 'network_tcp') {
     const host = canonicalNetHost(gate.netHost);
-    return host ? `tcp:${host}:${gate.netPort ?? DEFAULT_NET_PORT}` : '';
+    return host ? `tcp:${host}:${gate.netPort ?? defaultNetPortFor(gate.systemFamily ?? 'series30')}` : '';
   }
   if (gate.connType === 'rs232') {
     const device = canonicalSerialDevice(gate.serialDevice, platform);
@@ -127,7 +132,7 @@ export function lockKeyOf(gate: { connType?: ConnType; phoneNumber?: string; net
  * @throws 400/403 when the target is not allowed.
  */
 export async function validateGateTarget(gate: TransportGate, transports: TransportsConfig = DISABLED, hooks: TransportHooks = {}): Promise<void> {
-  if (gate.connType === 'network_tcp') await validateNetworkTarget(gate.netHost ?? '', gate.netPort ?? DEFAULT_NET_PORT, transports.network, hooks.lookup);
+  if (gate.connType === 'network_tcp') await validateNetworkTarget(gate.netHost ?? '', gate.netPort ?? defaultNetPortFor(gate.systemFamily), transports.network, hooks.lookup);
   else if (gate.connType === 'rs232') await validateSerialTarget(gate.serialDevice ?? '', gate.serialBaud, transports.serial, hooks.realpath, hooks.platform);
 }
 
@@ -144,7 +149,7 @@ class SoapGateTransport implements GateTransport {
     const { files } = await pullFromGate(this.client(), what, request, { ...options, connType: this.gate.connType });
     return { files };
   }
-  async push(request: SessionSeries30Params, options: { files: Record<string, Buffer>; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }) {
+  async push(request: SessionSeries30Params, options: { files: BoardFiles; maps?: Record<string, Buffer>; onStatus?: OnStatus; oldSendStamp?: string }) {
     const { status } = await pushToGate(this.client(), request, { ...options, connType: this.gate.connType });
     return { status };
   }
@@ -175,7 +180,7 @@ class DirectGateTransport implements GateTransport {
       return () => open(this.gate);
     }
     if (this.kind === 'tcp') {
-      const target = await validateNetworkTarget(this.gate.netHost ?? '', this.gate.netPort ?? DEFAULT_NET_PORT, this.transports.network, this.hooks.lookup);
+      const target = await validateNetworkTarget(this.gate.netHost ?? '', this.gate.netPort ?? defaultNetPortFor(this.gate.systemFamily), this.transports.network, this.hooks.lookup);
       return () => openTcpStream(target);
     }
     const target = await validateSerialTarget(this.gate.serialDevice ?? '', this.gate.serialBaud, this.transports.serial, this.hooks.realpath, this.hooks.platform);
@@ -193,7 +198,7 @@ class DirectGateTransport implements GateTransport {
     if (what === 'transactions') return { files: { 'rcv_out.bin': Buffer.from(await pullTransactionsImage(connect, options)) } };
     return { files: unpackFullHttpBin(Buffer.from(await pullResidentsImage(connect, options))) as Record<string, Buffer> };
   }
-  async push(_request: SessionSeries30Params, { files, onStatus }: { files: Record<string, Buffer>; onStatus?: OnStatus }): Promise<PushResult> {
+  async push(_request: SessionSeries30Params, { files, onStatus }: { files: BoardFiles; onStatus?: OnStatus }): Promise<PushResult> {
     const masterCode = this.masterCode();
     for (const name of ['names.bin', 'phone.bin', 'cards.bin']) if (!Buffer.isBuffer(files[name])) throw new Error(`A send needs ${name}`);
     const image = packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
@@ -226,6 +231,9 @@ class DirectGateTransport implements GateTransport {
  * @returns The gate's transport.
  */
 export function createGateTransport(gate: TransportGate, deps: TransportDeps): GateTransport {
+  if (gate.systemFamily === 'series1812') {
+    throw httpError('DoorKing 1812 gate transport is not implemented yet.', 501);
+  }
   if (isClientConnType(gate.connType)) throw httpError(LOCAL_SERIAL_ONLY, 409);
   if (isDirectConnType(gate.connType)) return new DirectGateTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {});
   return new SoapGateTransport(gate, deps.client as () => SoapClient);

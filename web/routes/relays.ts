@@ -16,7 +16,7 @@ import { logger } from '../../src/logging.ts';
  * @returns Registered route definitions for this area.
  */
 export function relaysRoutes(modules: Modules): Route[] {
-  const { prefsOf, store, transportFor } = modules.context;
+  const { capsOf, effectiveRelayLabels, prefsOf, store, transportFor } = modules.context;
   const { broadcastRelayChange, withAccount } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
   return [
@@ -25,11 +25,19 @@ export function relaysRoutes(modules: Modules): Route[] {
     // Active/Inactive (SetRelays). Active holds the gate open; with holdMinutes/releaseAt, the server automatically
     // releases when time expires.
     route('GET', `${G}/relays`, 'gate', ({ gate }) => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
+      if (!capsOf(gate).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily) }];
       return withAccount(gate, async (): Promise<Reply> => {
         try {
-          const [relays, timers] = await Promise.all([transportFor(gate).checkRelays(), dk.listRelayTimers(store, gate.phoneNumber)]);
-          return [200, { checkedAt: new Date(), relays: relays.map((relay) => ({ ...relay, name: '' })), timers }];
+          const [relays, timers, labels] = await Promise.all([
+            transportFor(gate).checkRelays(),
+            dk.listRelayTimers(store, gate.phoneNumber),
+            effectiveRelayLabels(gate),
+          ]);
+          return [200, {
+            checkedAt: new Date(),
+            relays: relays.map((relay) => ({ ...relay, name: labels[String(relay.relay)] || '' })),
+            timers,
+          }];
         } catch (err) {
           const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
           return [status, { error }];
@@ -39,17 +47,21 @@ export function relaysRoutes(modules: Modules): Route[] {
 
     // Recorded in the history; not revertible (it changed the gate, not the working copy).
     route('PUT', `${G}/relays`, 'gate-admin', async ({ session, gate, body }) => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
+      if (!capsOf(gate).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily) }];
       const desired: Record<string, boolean> = {};
-      const prefs = await prefsOf(gate.phoneNumber);
-      const cmd = dk.commandRelaysOf(prefs);
-      const allowed = dk.allOpenableRelays(prefs);
+      const adapter = dk.getFamilyAdapter(gate.systemFamily);
+      const [prefs, base] = await Promise.all([prefsOf(gate.phoneNumber), dk.readBaseFiles(store, gate.phoneNumber)]);
+      const cmd = adapter.relays.commandRelays(prefs);
+      const allowed = adapter.relays.openableRelays(base, prefs);
+      const maxAllowed = allowed.length ? allowed[allowed.length - 1] : 0;
       for (const key of Object.keys(body)) {
         if (typeof body[key] !== 'boolean') continue;
         if (!allowed.includes(Number(key)) || !/^\d{1,2}$/.test(key)) {
-          return [400, { error: cmd.includes(Number(key))
-            ? `Relay ${key} is a Tracker command relay; use relays ${Number(key) === 1 ? '11-18' : '3-10'} instead`
-            : `Relay ${key} is not available (relays 3-18 need their Tracker box on the Relays page)` }];
+          return [400, { error: gate.systemFamily === 'series1812'
+            ? `Relay ${key} is not available on this 1812 gate (openable relays: 0-${maxAllowed})`
+            : cmd.includes(Number(key))
+              ? `Relay ${key} is a Tracker command relay; use relays ${Number(key) === 1 ? '11-18' : '3-10'} instead`
+              : `Relay ${key} is not available (relays 3-18 need their Tracker box on the Relays page)` }];
         }
         desired[key] = body[key];
       }
@@ -62,7 +74,7 @@ export function relaysRoutes(modules: Modules): Route[] {
         }
       }
       const releaseAt = dk.parseHoldDuration({ holdMinutes: body.holdMinutes, releaseAt: body.releaseAt });
-      const labels: Record<string, string | undefined> = prefs.relayLabels || {};
+      const labels = await effectiveRelayLabels(gate, { prefs });
       const untilText = releaseAt ? ` (auto-release ${releaseAt.toLocaleTimeString('en-US')})` : '';
       const summary = Object.entries(desired)
         .map(([key, on]) => `${labels[key] || `Relay ${key}`} ${on ? `held open${untilText}` : 'released'}`).join(', ');
@@ -101,10 +113,13 @@ export function relaysRoutes(modules: Modules): Route[] {
     // Cancels an active auto-release timer without changing the physical relay state.
     route('DELETE', `${G}/relays/:relay/timer`, 'gate-admin', async ({ session, gate, params }) => {
       const relay = Number(params.relay);
-      if (!Number.isInteger(relay) || relay < 0 || relay > 18) return [400, { error: 'Relay must be 0-18' }];
+      const maxRelay = dk.maxRelaysForFamily(gate.systemFamily) - 1;
+      if (!Number.isInteger(relay) || relay < 0 || relay > maxRelay) {
+        return [400, { error: `Relay must be 0-${maxRelay}` }];
+      }
       const removed = await dk.clearRelayTimer(store, gate.phoneNumber, relay);
       if (!removed) return [404, { error: 'No timer set for this relay' }];
-      const labels: Record<string, string | undefined> = (await prefsOf(gate.phoneNumber)).relayLabels || {};
+      const labels = await effectiveRelayLabels(gate);
       const summary = `Cancelled auto-release timer on ${labels[relay] || `Relay ${relay}`}`;
       logger('gate').info`Gate ${gate.phoneNumber}: ${summary} by ${session.user}`;
       await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'relay', summary, result: 'done' });

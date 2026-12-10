@@ -124,12 +124,14 @@ export class Application {
    */
   private async offerFirstSetup(modules: Modules): Promise<void> {
     if (await dk.userCount(modules.context.store) !== 0) return;
+    // ast-grep-ignore: ts-api-no-console
     console.log(`No account exists yet. First-account setup code: ${modules.auth.newSetupCode()} (enter it on the page to create the first account, or run: node cli.ts create-admin <username>)`);
   }
 
   private announce(modules: Modules): void {
     const { config, PUBLIC_HOSTS, ROOT } = modules.context;
     const publicText = PUBLIC_HOSTS.length ? ` and ${PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ')}` : '';
+    // ast-grep-ignore: ts-api-no-console
     console.log(`DoorKing REST API: http://localhost:${this.port()}${publicText}  (config ${config.file || 'none, defaults'}, media in ${ROOT})`);
     logger('server').info`Started on port ${this.port()}: ${JSON.stringify(dk.maskedConfig(config))}`;
   }

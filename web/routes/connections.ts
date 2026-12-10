@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
+import { WRITES_1812_DISABLED } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
 
@@ -15,7 +16,7 @@ import { G, parseInput, type Route, route } from '../routing.ts';
  * @returns Registered route definitions for this area.
  */
 export function connectionsRoutes(modules: Modules): Route[] {
-  const { store } = modules.context;
+  const { capsOf, store } = modules.context;
   const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
   const { busy, prepareGateSend, publicJobFor, startPull, startSend } = modules.jobs;
   return [
@@ -24,7 +25,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
     route('GET', `${G}/job`, 'gate', ({ gate }) => [200, publicJobFor(gate)]),
 
     route('POST', `${G}/pull`, 'gate', ({ gate, body }) => {
-      if (!dk.capabilitiesFor(gate.connType).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
+      if (!capsOf(gate).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       const { what } = parseInput(
         z.object({ what: z.enum(['transactions', 'residents'], { message: 'what must be transactions or residents' }) }),
         body,
@@ -38,7 +39,11 @@ export function connectionsRoutes(modules: Modules): Route[] {
     }),
 
     route('POST', `${G}/send`, 'gate-admin', async ({ gate, body }) => {
-      if (!dk.capabilitiesFor(gate.connType).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
+      const caps = capsOf(gate);
+      if (!caps.serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
+      if (!caps.writesEnabled) {
+        return [409, { error: WRITES_1812_DISABLED }];
+      }
       parseInput(z.object({ confirm: z.literal(true, { message: 'Send must be confirmed' }) }), body);
       const prepared = await prepareGateSend(gate);
       return busy(gate) || (startSend(gate, prepared), [202, { ok: true }]);

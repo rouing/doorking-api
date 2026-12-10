@@ -956,7 +956,7 @@ export async function isGateSocialLoginEnabled(store: Store, phone: string): Pro
   const rec = await getGate(store, digits);
   if (!rec) return false;
   const prefs = await getPrefs(store, rec.phoneNumber);
-  const portal = normalizeResidentPortalPrefs(prefs.residentPortal);
+  const portal = normalizeResidentPortalPrefs(prefs.residentPortal, rec.systemFamily);
   return portal.enabled && portal.allowSocialLogin !== false;
 }
 
@@ -967,7 +967,7 @@ export async function eligibleSocialResidentGatePhones(store: Store, username: s
   for (const g of gates) {
     if (g.role !== 'resident') continue;
     const prefs = await getPrefs(store, g.phoneNumber);
-    const portal = normalizeResidentPortalPrefs(prefs.residentPortal);
+    const portal = normalizeResidentPortalPrefs(prefs.residentPortal, g.systemFamily);
     if (portal.enabled && portal.allowSocialLogin !== false) eligible.push(g.phoneNumber);
   }
   return eligible;
@@ -1050,7 +1050,7 @@ export async function acceptInviteWithSocial(
     if (!gateRec) {
       throw httpError('The gate for this invitation is no longer available.', 404);
     }
-    const portal = normalizeResidentPortalPrefs((await getPrefs(tx, gateRec.phoneNumber)).residentPortal);
+    const portal = normalizeResidentPortalPrefs((await getPrefs(tx, gateRec.phoneNumber)).residentPortal, gateRec.systemFamily);
     if (!portal.enabled || portal.allowSocialLogin === false) {
       throw httpError(SOCIAL_GATE_DISABLED_ERROR, 403);
     }

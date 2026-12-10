@@ -21,7 +21,7 @@ const BUZZ_COOLDOWN_MS = 30000;
  * @returns Registered route definitions for the resident portal and admin review queues.
  */
 export function portalRoutes(modules: Modules): Route[] {
-  const { gateEvents, isSocialResidentGateEligible, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
+  const { capsOf, config, effectiveRelayLabels, gateEvents, isSocialResidentGateEligible, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
   const { openSseStream, overLimit, stepUpRefusal, strongUntil } = modules.auth;
   const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
@@ -44,7 +44,7 @@ export function portalRoutes(modules: Modules): Route[] {
   /** Fast portal access check (no binary rebuild) for high-frequency endpoints like /status and /requests. */
   async function verifyPortalAccess(gate: Gate, username: string) {
     const prefs = await prefsOf(gate.phoneNumber);
-    const portal = dk.normalizeResidentPortalPrefs(prefs.residentPortal);
+    const portal = dk.normalizeResidentPortalPrefs(prefs.residentPortal, gate.systemFamily);
     const isAdmin = gate.role === 'admin';
     if (!portal.enabled && !isAdmin) throw dk.httpError('The Resident Portal is currently turned off for this gate.', 403);
     const owned = await dk.ownedPortalUnits(store, gate.phoneNumber, username);
@@ -74,7 +74,7 @@ export function portalRoutes(modules: Modules): Route[] {
     const status = jobStatusFor(gate);
     const last = lastBuzzAt.get(`${gate.phoneNumber}:${username}`) || 0;
     const cooldownSeconds = Math.max(0, Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000));
-    return { ...status, cooldownSeconds, liveRelaysSupported: dk.capabilitiesFor(gate.connType).liveRelays };
+    return { ...status, cooldownSeconds, liveRelaysSupported: capsOf(gate).liveRelays };
   }
 
   /** Loads the gate's normalized portal prefs and resolves the resident's owned unit from SQL working state (no binary rebuild). */
@@ -128,10 +128,13 @@ export function portalRoutes(modules: Modules): Route[] {
     alertBody: string,
     category: dk.AlertCategory = 'residentChanges',
   ): Promise<{ syncing: boolean; nextSend: string | null }> {
-    const serverInitiated = dk.capabilitiesFor(gate.connType).serverInitiated;
-    const nextSend = serverInitiated ? await dk.nextScheduledSend(store, gate.phoneNumber) : null;
+    const caps = capsOf(gate);
+    const canAutoSend = caps.serverInitiated && caps.writesEnabled;
+    const nextSend = canAutoSend
+      ? await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes })
+      : null;
     let syncing = false;
-    if (serverInitiated && autoSend && !accountBusy(gate)) {
+    if (canAutoSend && autoSend && !accountBusy(gate)) {
       try {
         const prepared = await prepareGateSend(gate);
         if (!accountBusy(gate)) {
@@ -143,9 +146,11 @@ export function portalRoutes(modules: Modules): Route[] {
       }
     }
     if (!syncing) {
-      const suffix = !serverInitiated
+      const suffix = !caps.serverInitiated
         ? ' Connect via Web Serial from a desktop browser to send changes to the gate.'
-        : nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
+        : !caps.writesEnabled
+          ? ' Flash writes are currently disabled for this 1812 gate until hardware verification is complete.'
+          : nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
       await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`, category);
     }
     return { syncing, nextSend };
@@ -168,8 +173,9 @@ export function portalRoutes(modules: Modules): Route[] {
     const unitKey = dk.noteKey(unit.directoryCode);
     const unitCards = new Set(unit.cards.map((c) => String(Number(c))));
     const unitEntry = unit.entryCode ? Number(unit.entryCode) : null;
+    const txCodec = dk.getFamilyAdapter(await dk.getGateFamily(store, phone)).transactions;
     for (const rec of records) {
-      const ev = dk.decodeRcvEvent(rec);
+      const ev = txCodec.decodeEvent(rec);
       if (ev.lookup === 'directory' && ev.number && dk.noteKey(ev.number) === unitKey) return true;
       if (ev.lookup === 'card' && ev.number && unitCards.has(String(Number(ev.number)))) return true;
       if (ev.lookup === 'entryCode' && unitEntry !== null && ev.number && Number(ev.number) === unitEntry) return true;
@@ -208,11 +214,11 @@ export function portalRoutes(modules: Modules): Route[] {
       const code = String((req.query as Record<string, string | undefined>).code || '');
       const { prefs, portal, list, ownedRows, unit } = await resolveResidentContext(gate, session.user, code);
       const devices = prefs.deviceAssociation || dk.DEFAULT_DEVICE_ASSOCIATION;
-      const labels = prefs.relayLabels || {};
-      const [usedToday, pendingSend, nextSend, portalRec, siteName, userRec, logoMeta] = await Promise.all([
+      const [labels, usedToday, pendingSend, nextSend, portalRec, siteName, userRec, logoMeta] = await Promise.all([
+        effectiveRelayLabels(gate, { prefs }),
         dk.countRerollsToday(store, gate.phoneNumber, unit.directoryCode),
         dk.hasPendingReroll(store, gate.phoneNumber, unit.directoryCode),
-        dk.nextScheduledSend(store, gate.phoneNumber),
+        dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes }),
         dk.getResidentPortal(store, gate.phoneNumber, unit.directoryCode),
         siteNameOf(gate.phoneNumber),
         dk.getUser(store, session.user),
@@ -223,6 +229,7 @@ export function portalRoutes(modules: Modules): Route[] {
         prefs,
         requireBuzzEnabled: false,
         owned: ownedRows.map((r) => dk.noteKey(r.directoryCode)),
+        systemFamily: gate.systemFamily,
       });
       const hiddenRelays = userRec?.hiddenRelays?.[gate.phoneNumber] || [];
       const hiddenSet = new Set(hiddenRelays);
@@ -233,7 +240,7 @@ export function portalRoutes(modules: Modules): Route[] {
       const bannerUrl = logoMeta?.bannerUrl ?? null;
       const bannerDarkUrl = logoMeta?.bannerDarkUrl ?? null;
       const logoMode = logoMeta?.logoMode ?? 'with_name';
-      const capabilities = dk.capabilitiesFor(gate.connType);
+      const capabilities = capsOf(gate);
       const reply: PortalMeReply = {
         gate: {
           phoneNumber: gate.phoneNumber,
@@ -246,6 +253,8 @@ export function portalRoutes(modules: Modules): Route[] {
           bannerDarkUrl,
           logoMode,
           connType: gate.connType,
+          systemFamily: gate.systemFamily,
+          boardInfo: gate.boardInfo ?? null,
           capabilities,
         },
         logoUrl,
@@ -323,7 +332,7 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      if (!dk.capabilitiesFor(gate.connType).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType) }];
+      if (!capsOf(gate).liveRelays) return [409, { error: dk.liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily) }];
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
@@ -331,6 +340,7 @@ export function portalRoutes(modules: Modules): Route[] {
         prefs,
         requireBuzzEnabled: false,
         owned: [dk.noteKey(unit.directoryCode)],
+        systemFamily: gate.systemFamily,
       });
       const relay = Number(body.relay ?? allowedRelays[0] ?? 0);
       if (!allowedRelays.includes(relay)) return [403, { error: 'That entrance is not enabled for resident opening.' }];
@@ -351,7 +361,8 @@ export function portalRoutes(modules: Modules): Route[] {
       const waitSec = Math.ceil((prevBuzz + BUZZ_COOLDOWN_MS - now) / 1000);
       if (waitSec > 0) return [429, { error: `Please wait ${waitSec} seconds before opening the gate again.` }];
       lastBuzzAt.set(key, now);
-      const relayName = prefs.relayLabels?.[String(relay)] || `Relay ${relay}`;
+      const labels = await effectiveRelayLabels(gate, { prefs });
+      const relayName = labels[String(relay)] || `Relay ${relay}`;
       try {
         const res = await pulseRelay(gate, relay, portal.pulseSeconds);
         if (res.alreadyOpen) restoreBuzzCooldown(key, prevBuzz);
@@ -387,6 +398,10 @@ export function portalRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${P}/reroll-code`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
+      const adapter = dk.getFamilyAdapter(gate.systemFamily);
+      if (adapter.directory.deviceSlotHolds(unit)) {
+        return [409, { error: 'Entry code rerolling is not supported for device-only slots.' }];
+      }
       const opts = await editOpts(gate);
       let nextCode = '';
       let remainingToday = 0;
@@ -396,11 +411,15 @@ export function portalRoutes(modules: Modules): Route[] {
           if (usedToday >= portal.maxRerollsPerDay) {
             return [429, { error: `You have reached the limit of ${portal.maxRerollsPerDay} gate code change${portal.maxRerollsPerDay === 1 ? '' : 's'} per 24 hours. Contact management if you need another change.` }];
           }
-          const latestRows = ctx.before ? dk.residentRows(ctx.before).rows : [];
+          const beforeFiles = ctx.beforeFiles ?? null;
+          const latestRows = beforeFiles ? adapter.directory.parseDirectory(beforeFiles).rows : [];
           const latestUnit = latestRows.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey(unit.directoryCode)) || unit;
+          if (adapter.directory.deviceSlotHolds(latestUnit)) {
+            return [409, { error: 'Entry code rerolling is not supported for device-only slots.' }];
+          }
           const taken = latestRows.map((r) => r.entryCode).filter(Boolean);
           if (latestUnit.entryCode) taken.push(latestUnit.entryCode);
-          nextCode = dk.generateSafeEntryCode(taken);
+          nextCode = adapter.directory.generateEntryCode(taken, beforeFiles ?? undefined);
           const out = await editResidentInCache(gate.phoneNumber, unit.directoryCode, { entryCode: nextCode }, opts, ctx);
           if (out[0] < 300) {
             await dk.recordCodeReroll(ctx.tx, { phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user, oldCode: latestUnit.entryCode, newCode: nextCode });
@@ -421,6 +440,9 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // Toggle resident unit's own visibility in the gate entry-panel directory (hidden: true/false).
     webOnly(route('POST', `${P}/visibility`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
+      if (!capsOf(gate).supportsHiddenDirectory) {
+        return [409, { error: 'Hiding directory listings is not supported on Series 1812 gates.' }];
+      }
       if (typeof body.hidden !== 'boolean') return [400, { error: 'hidden must be a boolean' }];
       const hidden = body.hidden;
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
@@ -566,10 +588,11 @@ export function portalRoutes(modules: Modules): Route[] {
       const result = await serial(gate.phoneNumber, () => dk.transaction(store, async (tx): Promise<Reply | { request: ResidentRequest }> => {
         const pending = await dk.getPendingResidentRequest(tx, gate.phoneNumber, requestId);
         if (decision === 'approved' && body.apply !== false && pending.kind === 'phone') {
-          const nanp = dk.parseNanpPhone(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
-          if (nanp) {
+          const adapter = dk.getFamilyAdapter(gate.systemFamily);
+          const phoneUpdate = adapter.directory.phoneFields(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
+          if (phoneUpdate) {
             const ctx = { before: await workingBuffers(gate.phoneNumber, tx), tx, after: undefined as dk.BoardBuffers | undefined };
-            const editReply = await editResidentInCache(gate.phoneNumber, pending.directoryCode, nanp, opts, ctx);
+            const editReply = await editResidentInCache(gate.phoneNumber, pending.directoryCode, phoneUpdate, opts, ctx);
             if (editReply[0] >= 300) return editReply;
             await logChange(session, gate, { summary: `Approved resident phone update for unit ${pending.directoryCode}` }, ctx.before, null, ctx.after, tx);
           }

@@ -22,8 +22,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) 
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
+  system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812')),
+  board_info JSONB,
   dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER);
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS conn_type TEXT NOT NULL DEFAULT 'dks_cellular';
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812'));
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_info JSONB;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS dks_phone TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_host TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_port INTEGER;
@@ -56,7 +60,8 @@ CREATE TABLE IF NOT EXISTS notes (
   saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, code));
 CREATE TABLE IF NOT EXISTS tx_history (
   phone TEXT NOT NULL CONSTRAINT tx_history_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  seq INTEGER NOT NULL, raw TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  raw TEXT NOT NULL,
   year INTEGER NOT NULL, added_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, seq));
 CREATE INDEX IF NOT EXISTS tx_history_phone_year ON tx_history (phone, year, raw text_pattern_ops);
 CREATE TABLE IF NOT EXISTS tx_pulls (
@@ -72,7 +77,8 @@ CREATE TABLE IF NOT EXISTS gate_residents (
   seq INTEGER NOT NULL, directory_code TEXT NOT NULL,
   type TEXT NOT NULL, name TEXT NOT NULL, hidden BOOLEAN NOT NULL, area_code TEXT NOT NULL, phone_number TEXT NOT NULL,
   entry_code TEXT NOT NULL, security_level INTEGER, floor INTEGER, elevator_ref INTEGER, entry_offset INTEGER,
-  record_offset INTEGER, PRIMARY KEY (phone, seq));
+  record_offset INTEGER, slot_meta JSONB, PRIMARY KEY (phone, seq));
+ALTER TABLE gate_residents ADD COLUMN IF NOT EXISTS slot_meta JSONB;
 CREATE INDEX IF NOT EXISTS gate_residents_phone_code ON gate_residents (phone, directory_code);
 CREATE TABLE IF NOT EXISTS gate_cards (
   phone TEXT NOT NULL CONSTRAINT gate_cards_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -217,9 +223,19 @@ CREATE TABLE IF NOT EXISTS relay_timers (
 CREATE INDEX IF NOT EXISTS relay_timers_due ON relay_timers (release_at);
 CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812')),
   pulled_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL, hash TEXT NOT NULL,
   residents_count INTEGER NOT NULL, cards_count INTEGER NOT NULL,
-  names_bin BYTEA NOT NULL, phone_bin BYTEA NOT NULL, cards_bin BYTEA NOT NULL);
+  names_bin BYTEA, phone_bin BYTEA, cards_bin BYTEA);
+ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30' CHECK (system_family IN ('series30', 'series1812'));
+ALTER TABLE gate_pull_archive ALTER COLUMN names_bin DROP NOT NULL;
+ALTER TABLE gate_pull_archive ALTER COLUMN phone_bin DROP NOT NULL;
+ALTER TABLE gate_pull_archive ALTER COLUMN cards_bin DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS gate_pull_archive_files (
+  pull_id BIGINT NOT NULL REFERENCES gate_pull_archive(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  PRIMARY KEY (pull_id, name));
 CREATE INDEX IF NOT EXISTS gate_pull_archive_phone ON gate_pull_archive (phone, id DESC);
 CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT webhooks_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,

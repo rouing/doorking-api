@@ -24,13 +24,14 @@ import {
   namesLayout, parseNamesBin, PHONE_RECORD_SIZE, residentRows,
 } from './board-files.ts';
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
+import { series30Adapter } from './families/series30.ts';
 import { noteKey } from './notes.ts';
 import { GATE_SETTING_FIELDS, RELAY1_RANGE_TO, RELAY1_RANGE_TO_MIRROR, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
 import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
   type BoardBuffers, type EditOptions,
 } from './residents-edit.ts';
-import type { ResidentRow } from './types.ts';
+import type { ResidentRow, SystemFamily } from './types.ts';
 import { httpError } from './errors.ts';
 
 const SCRAMBLE = 0xaa;
@@ -48,7 +49,8 @@ interface RoundTrip { ok: boolean; problems: RoundTripProblem[]; carried: string
 interface RebuildCheck { ok: boolean; problems: RoundTripProblem[] }
 type BuildOptions = EditOptions & { masterCode?: string };
 type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hidden' | 'areaCode' | 'phone' | 'entryCode'
-  | 'securityLevel' | 'floor' | 'elevatorRef'> & Partial<Pick<ResidentRow, 'entryOffset' | 'recordOffset'>>;
+  | 'securityLevel' | 'floor' | 'elevatorRef'>
+  & Partial<Pick<ResidentRow, 'entryOffset' | 'recordOffset' | 'slotIndex' | 'dirCodeByte' | 'deviceOnly' | 'devType' | 'deviceNumber' | 'timeZones' | 'relayMode'>>;
 /**
  * The working copy as values.
  * areaCodes: the area-code table, one entry per slot (null = free); middlePointer: names.bin 0xF8-0xFA as hex.
@@ -57,6 +59,7 @@ type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hid
  * saved before 2026-11-13 until addMissingValues (gate-cache.ts) fills them.
  */
 export interface WorkingState {
+  systemFamily?: SystemFamily;
   dirDigits: number;
   areaCodeMode: number;
   areaCodes: (string | null)[];
@@ -65,7 +68,7 @@ export interface WorkingState {
   cards: GateCard[];
   settings: Record<string, string>;
   extra?: Record<string, string>;
-  sizes?: { names: number; phone: number; cards: number };
+  sizes?: { names: number; phone: number; cards: number } | Record<string, number>;
 }
 
 /** Display labels for resident/vendor fields shown in change diffs and conflict views. */
@@ -745,8 +748,31 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
 export async function checkPull(store: Store, phone: string, pulled: BoardBuffers, pulledAt: Date, opts: BuildOptions = {}):
   Promise<RoundTrip & { rebuild: RebuildCheck }> {
   const { masterCode, ...editOpts } = opts;
-  const check = checkRoundTrip(pulled, editOpts);
-  const rebuild = checkRebuild(pulled, { ...editOpts, masterCode });
+  return recordPullCheck(store, phone, pulledAt, checkRoundTrip(pulled, editOpts), checkRebuild(pulled, { ...editOpts, masterCode }));
+}
+
+const settingRows = (
+  settings: Record<string, string>,
+  settingMeta?: (key: string) => { grp: string; name: string } | undefined,
+): string => {
+  const lookup = settingMeta ?? series30Adapter.settings.settingMetadataByKey;
+  return JSON.stringify(Object.entries(settings).map(([key, value]) => {
+    const meta = lookup(key);
+    return { key, grp: meta?.grp ?? 'Settings', name: meta?.name ?? key, value };
+  }));
+};
+
+/**
+ * Records a pre-computed round-trip and rebuild check result for a pull in `gate_state`.
+ * Used by family-aware callers (`web/jobs.ts`) that run `adapter.directory.checkRoundTrip` / `checkRebuild`.
+ */
+export async function recordPullCheck(
+  store: Store,
+  phone: string,
+  pulledAt: Date,
+  check: RoundTrip,
+  rebuild: RebuildCheck,
+): Promise<RoundTrip & { rebuild: RebuildCheck }> {
   await run(store, `INSERT INTO gate_state (phone, pulled_at, checked_at, round_trip_ok, problems, rebuild_ok, rebuild_problems)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT (phone) DO UPDATE SET pulled_at = excluded.pulled_at, checked_at = excluded.checked_at,
@@ -757,9 +783,17 @@ export async function checkPull(store: Store, phone: string, pulled: BoardBuffer
   return { ...check, rebuild };
 }
 
-const FIELD_BY_KEY = new Map(GATE_SETTING_FIELDS.map((field) => [field.key, field]));
-const settingRows = (settings: Record<string, string>): string => JSON.stringify(Object.entries(settings)
-  .map(([key, value]) => ({ key, grp: FIELD_BY_KEY.get(key)!.group, name: FIELD_BY_KEY.get(key)!.name, value })));
+const SLOT_META_KEYS = ['slotIndex', 'dirCodeByte', 'deviceOnly', 'devType', 'deviceNumber', 'timeZones', 'relayMode'] as const;
+
+function pickSlotMeta(src: Partial<ResidentSlotMeta> | null | undefined): ResidentSlotMeta | null {
+  if (!src) return null;
+  const out: Record<string, unknown> = {};
+  for (const key of SLOT_META_KEYS) {
+    const val = src[key];
+    if (val !== undefined && val !== false && val !== '') out[key] = val;
+  }
+  return Object.keys(out).length ? out as ResidentSlotMeta : null;
+}
 
 /**
  * Saves the working copy's values (replacing the gate's earlier rows). baseOk: the base passed the round-trip check.
@@ -770,23 +804,26 @@ const settingRows = (settings: Record<string, string>): string => JSON.stringify
  * @param options - Options object.
  * @param options.baseOk - The base passed the round-trip check.
  * @param [options.savedAt] - Saved at.
+ * @param [options.settingMeta] - Optional per-family setting metadata lookup for `gate_settings` rows.
  */
-export async function saveWorkingState(store: Store, phone: string, working: WorkingState, { baseOk, savedAt = new Date() }:
-  { baseOk: boolean; savedAt?: Date }): Promise<void> {
+export async function saveWorkingState(store: Store, phone: string, working: WorkingState, { baseOk, savedAt = new Date(), settingMeta }:
+  { baseOk: boolean; savedAt?: Date; settingMeta?: (key: string) => { grp: string; name: string } | undefined }): Promise<void> {
   const phoneKey = phoneDigits(phone);
   await transaction(store, async (tx) => {
     for (const table of ['gate_residents', 'gate_cards', 'gate_settings']) await run(tx, `DELETE FROM ${table} WHERE phone = $1`, [phoneKey]);
     await run(tx, `INSERT INTO gate_residents (phone, seq, directory_code, type, name, hidden, area_code, phone_number, entry_code,
-      security_level, floor, elevator_ref, entry_offset, record_offset)
+      security_level, floor, elevator_ref, entry_offset, record_offset, slot_meta)
       SELECT $1, seq, directory_code, type, name, hidden, area_code, phone_number, entry_code, security_level, floor, elevator_ref,
-        entry_offset, record_offset
+        entry_offset, record_offset, slot_meta
       FROM jsonb_to_recordset($2) AS t(seq int, directory_code text, type text, name text, hidden boolean, area_code text,
-        phone_number text, entry_code text, security_level int, floor int, elevator_ref int, entry_offset int, record_offset int)`,
+        phone_number text, entry_code text, security_level int, floor int, elevator_ref int, entry_offset int, record_offset int,
+        slot_meta jsonb)`,
     [phoneKey, JSON.stringify(working.residents.map((resident, i) => ({
       seq: i + 1, directory_code: resident.directoryCode, type: resident.type, name: resident.name, hidden: resident.hidden, area_code: resident.areaCode,
       phone_number: resident.phone, entry_code: resident.entryCode, security_level: resident.securityLevel === '' ? null : resident.securityLevel,
       floor: resident.floor === '' ? null : resident.floor, elevator_ref: resident.elevatorRef === '' ? null : resident.elevatorRef,
       entry_offset: resident.entryOffset ?? null, record_offset: resident.recordOffset ?? null,
+      slot_meta: pickSlotMeta(resident),
     })))]);
     await run(tx, `INSERT INTO gate_cards (phone, slot, card_number, directory_code, raw_code)
       SELECT $1, slot, card_number, directory_code, raw_code
@@ -794,7 +831,7 @@ export async function saveWorkingState(store: Store, phone: string, working: Wor
     [phoneKey, JSON.stringify(working.cards.map((card) => ({ slot: card.slot, card_number: card.cardNumber, directory_code: card.directoryCode, raw_code: card.rawCode ?? null })))]);
     await run(tx, `INSERT INTO gate_settings (phone, key, grp, name, value)
       SELECT $1, key, grp, name, value FROM jsonb_to_recordset($2) AS t(key text, grp text, name text, value text)`,
-    [phoneKey, settingRows(working.settings)]);
+    [phoneKey, settingRows(working.settings, settingMeta)]);
     await run(tx, `INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at, extra, sizes)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT (phone) DO UPDATE SET dir_digits = excluded.dir_digits, area_code_mode = excluded.area_code_mode,
@@ -805,10 +842,21 @@ export async function saveWorkingState(store: Store, phone: string, working: Wor
   });
 }
 
+interface ResidentSlotMeta {
+  slotIndex?: number;
+  dirCodeByte?: number;
+  deviceOnly?: boolean;
+  devType?: ResidentValues['devType'];
+  deviceNumber?: string;
+  timeZones?: number[];
+  relayMode?: ResidentValues['relayMode'];
+}
+
 interface ResidentDbRow {
-  directory_code: string; type: 'Resident' | 'Vendor'; name: string; hidden: boolean; area_code: string; phone_number: string;
+  directory_code: string; type: 'Resident' | 'Vendor' | 'Device'; name: string; hidden: boolean; area_code: string; phone_number: string;
   entry_code: string; security_level: number | null; floor: number | null; elevator_ref: number | null;
   entry_offset: number | null; record_offset: number | null;
+  slot_meta: ResidentSlotMeta | null;
 }
 
 /** The working copy's values, { baseOk, savedAt, conflicts }, or null when there is none. */
@@ -852,6 +900,7 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
         directoryCode: row.directory_code, type: row.type, name: row.name, hidden: row.hidden, areaCode: row.area_code, phone: row.phone_number,
         entryCode: row.entry_code, securityLevel: row.security_level ?? '', floor: row.floor ?? '', elevatorRef: row.elevator_ref ?? '',
         entryOffset: row.entry_offset, recordOffset: row.record_offset,
+        ...(pickSlotMeta(row.slot_meta) ?? {}),
       })),
       cards: cards.map((card) => ({ slot: card.slot, cardNumber: card.card_number, directoryCode: card.directory_code,
         ...(card.raw_code && { rawCode: card.raw_code }) })),

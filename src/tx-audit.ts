@@ -4,12 +4,14 @@
  * Access hygiene and operational analytics over `tx_history`, `gate_residents`, `gate_cards`, and `snapshots`:
  * dormant credentials, active unassigned/unknown cards, high-frequency/possibly leaked entry codes, and traffic stats.
  */
-import { decodeRcvEvent, hasValidDate, recordTime, type RcvRecord } from './board-files.ts';
+import type { RcvEvent, RcvRecord } from './board-files.ts';
 import { minuteKey, listSnapshots } from './camera-log.ts';
+import { getFamilyAdapter, type FamilyTransactionCodec } from './families/index.ts';
+import { getGateFamily } from './gate-list.ts';
 import { loadWorkingState, type WorkingState } from './gate-state.ts';
 import { readTransactionPage } from './tx-history.ts';
 import type { Store } from './db.ts';
-import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, RepeatedDeniedRule, SnapshotMinute, UnknownCardActivity } from './types.ts';
+import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, RepeatedDeniedRule, SnapshotMinute, SystemFamily, UnknownCardActivity } from './types.ts';
 
 const DAY_MS = 86400000;
 
@@ -63,9 +65,7 @@ function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): Worki
   return { residents, cards, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
 }
 
-type DecodedEvent = ReturnType<typeof decodeRcvEvent>;
-
-function resolveRecordDirCode(event: DecodedEvent, index: WorkingIndex): string {
+function resolveRecordDirCode(event: RcvEvent, index: WorkingIndex): string {
   if (!event.number) return '';
   if (event.lookup === 'directory') return event.number;
   if (event.lookup === 'entryCode') return index.ownerByEntry.get(event.number) || '';
@@ -73,7 +73,7 @@ function resolveRecordDirCode(event: DecodedEvent, index: WorkingIndex): string 
   return '';
 }
 
-function recordTrafficEvent(stats: CollectedStats, event: DecodedEvent, hour24: number, dateKey: string, inTrafficWindow: boolean): void {
+function recordTrafficEvent(stats: CollectedStats, event: RcvEvent, hour24: number, dateKey: string, inTrafficWindow: boolean): void {
   stats.totalEvents++;
   stats.byHour[hour24]++;
   const isAdmit = event.access === 'Admit' || event.access === 'Open';
@@ -89,7 +89,7 @@ function recordTrafficEvent(stats: CollectedStats, event: DecodedEvent, hour24: 
   stats.byDayMap.set(dateKey, dayBucket);
 }
 
-function recordUnknownCardEvent(stats: CollectedStats, index: WorkingIndex, event: DecodedEvent, ts: number): void {
+function recordUnknownCardEvent(stats: CollectedStats, index: WorkingIndex, event: RcvEvent, ts: number): void {
   if (event.lookup !== 'card' || !event.number || index.ownerByCard.has(event.number)) return;
   const cur = stats.unknownCards.get(event.number) || { uses: 0, admits: 0, denies: 0, lastSeen: 0, lastMinute: '' };
   cur.uses++;
@@ -99,7 +99,7 @@ function recordUnknownCardEvent(stats: CollectedStats, index: WorkingIndex, even
   stats.unknownCards.set(event.number, cur);
 }
 
-function recordEntryCodeEvent(stats: CollectedStats, event: DecodedEvent, dateKey: string, hour24: number, ts: number): void {
+function recordEntryCodeEvent(stats: CollectedStats, event: RcvEvent, dateKey: string, hour24: number, ts: number): void {
   if (event.lookup !== 'entryCode' || !event.number || event.access !== 'Admit') return;
   const cur = stats.entryStats.get(event.number) || { uses: 0, days: new Set<string>(), offHours: 0, lastSeen: 0 };
   cur.uses++;
@@ -117,7 +117,13 @@ function recordLastSeen(map: Map<string, ActivityRecord>, key: string, ts: numbe
   });
 }
 
-function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cutoff: number, trafficCutoff: number): CollectedStats {
+function collectTransactionStats(
+  records: RcvRecord[],
+  index: WorkingIndex,
+  cutoff: number,
+  trafficCutoff: number,
+  txCodec: FamilyTransactionCodec,
+): CollectedStats {
   const stats: CollectedStats = {
     residentLastSeen: new Map(),
     cardLastSeen: new Map(),
@@ -134,11 +140,12 @@ function collectTransactionStats(records: RcvRecord[], index: WorkingIndex, cuto
   };
 
   for (const rec of records) {
-    if (!hasValidDate(rec) || !rec.year) continue;
-    const hour24 = (rec.hour % 12) + (rec.pm ? 12 : 0);
-    const ts = recordTime(rec);
+    if (!txCodec.hasValidDate(rec) || !rec.year) continue;
+    const hour24 = txCodec.hour24(rec);
+    if (hour24 === null) continue;
+    const ts = txCodec.recordTime(rec);
     const dateKey = `${rec.year}-${String(rec.month).padStart(2, '0')}-${String(rec.day).padStart(2, '0')}`;
-    const event = decodeRcvEvent(rec);
+    const event = txCodec.decodeEvent(rec);
 
     const dirCode = resolveRecordDirCode(event, index);
     if (dirCode) recordLastSeen(stats.residentLastSeen, dirCode, ts);
@@ -257,16 +264,18 @@ function summarizeEntryCodes(index: WorkingIndex, stats: CollectedStats): EntryC
 export async function buildAccessAudit(
   store: Store,
   phone: string,
-  { days = 90, now = Date.now() }: { days?: number; now?: number } = {},
+  { days = 90, now = Date.now(), systemFamily }: { days?: number; now?: number; systemFamily?: SystemFamily } = {},
 ): Promise<AccessAuditReply> {
+  const resolvedFamily = systemFamily ?? await getGateFamily(store, phone);
   const [{ records }, working, snapshots] = await Promise.all([
-    readTransactionPage(store, phone),
+    readTransactionPage(store, phone, { systemFamily: resolvedFamily }),
     loadWorkingState(store, phone),
     listSnapshots(store, phone),
   ]);
+  const txCodec = getFamilyAdapter(resolvedFamily).transactions;
   const index = indexWorkingCopy(working?.state.residents || [], working?.state.cards || []);
   const cutoff = now - days * DAY_MS;
-  const stats = collectTransactionStats(records, index, cutoff, now - 30 * DAY_MS);
+  const stats = collectTransactionStats(records, index, cutoff, now - 30 * DAY_MS, txCodec);
   const byDay = [...stats.byDayMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([date, counts]) => ({ date, ...counts }));
@@ -298,16 +307,18 @@ export function detectRepeatedDeniedCodes(
   records: RcvRecord[],
   rule: RepeatedDeniedRule,
   afterTs: number,
+  systemFamily: SystemFamily,
 ): { count: number; firstTs: number; lastTs: number } | null {
   if (!rule.enabled) return null;
+  const txCodec = getFamilyAdapter(systemFamily).transactions;
   const threshold = Math.max(2, Math.trunc(rule.threshold));
   const windowMs = Math.max(1, Math.trunc(rule.windowMinutes)) * 60_000;
   const timestamps: number[] = [];
   for (const rec of records) {
-    if (!hasValidDate(rec) || !rec.year) continue;
-    const ts = recordTime(rec);
+    if (!txCodec.hasValidDate(rec) || !rec.year) continue;
+    const ts = txCodec.recordTime(rec);
     if (ts <= afterTs) continue;
-    const ev = decodeRcvEvent(rec);
+    const ev = txCodec.decodeEvent(rec);
     if (ev.eventType === 'Entry Code' && ev.access === 'Deny') {
       timestamps.push(ts);
     }

@@ -174,14 +174,18 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       let hasPortalUnit = false;
       let effectivePhone = user.phone;
       if (rec && open) {
-        const portalPrefs = dk.normalizeResidentPortalPrefs((await prefsOf(rec.phoneNumber)).residentPortal);
+        const portalPrefs = dk.normalizeResidentPortalPrefs((await prefsOf(rec.phoneNumber)).residentPortal, rec.systemFamily);
         if (portalPrefs.enabled) {
           const ownedCodes = await dk.ownedPortalUnits(store, rec.phoneNumber, user.username);
           hasPortalUnit = ownedCodes.length > 0;
           if (!effectivePhone && ownedCodes.length) {
             const working = await dk.loadWorkingState(store, rec.phoneNumber);
             const firstUnit = (working?.state.residents || []).find((r) => dk.noteKey(r.directoryCode) === ownedCodes[0]);
-            const digits = firstUnit ? `${firstUnit.areaCode || ''}${firstUnit.phone || ''}`.replace(/\D/g, '') : '';
+            const rawUnitPhone = firstUnit ? `${firstUnit.areaCode || ''}${firstUnit.phone || ''}` : '';
+            const parsed = rawUnitPhone
+              ? dk.getFamilyAdapter(rec.systemFamily).directory.phoneFields(rawUnitPhone, { keepLeadingOne: true })
+              : null;
+            const digits = parsed ? `${parsed.areaCode}${parsed.phone}`.replace(/\D/g, '') : rawUnitPhone.replace(/\D/g, '');
             if (digits) effectivePhone = digits.length === 10 ? `+1${digits}` : digits;
           }
         }
@@ -332,7 +336,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       for (const g of gates) {
         const wantedRaw = rawRelays[g.phoneNumber];
         if (!Array.isArray(wantedRaw) || !wantedRaw.length) continue;
-        const permitted = await permittedRelaysForUser(g.phoneNumber, g.role, session.user);
+        const permitted = await permittedRelaysForUser(g.phoneNumber, g.role, session.user, { systemFamily: g.systemFamily });
         const permittedSet = new Set(permitted);
         const granted = [...new Set(wantedRaw.map(Number).filter((r) => permittedSet.has(r)))].sort((a, b) => a - b);
         if (granted.length) relays[g.phoneNumber] = granted;

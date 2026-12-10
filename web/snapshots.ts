@@ -216,7 +216,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
    */
   async function saveCameras(session: Session, gate: Gate, body: Body): Promise<Reply> {
     const was: Record<string, unknown> = { ...await dk.getCameraSettings(store, gate.phoneNumber) };
-    const out = await dk.saveCameraSettings(store, gate.phoneNumber, session.user, body);
+    const out = await dk.saveCameraSettings(store, gate.phoneNumber, session.user, body, dk.maxRelaysForFamily(gate.systemFamily));
     const now: Record<string, unknown> = { ...out };
     const fields = Object.keys(CAMERA_LABELS).map((key) => ({ field: CAMERA_LABELS[key], from: cameraText(key, was[key]), to: cameraText(key, now[key]) }))
       .filter((field) => field.from !== field.to);
