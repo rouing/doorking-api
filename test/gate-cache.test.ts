@@ -3288,6 +3288,80 @@ test('webhooks: SSRF URL blocking, HMAC-SHA256 signing, delivery, retry backoff,
   }
 }));
 
+// Runs fn against the server's webhook module with a receiver that holds its first request until the test releases it.
+function withHeldWebhook(fn) {
+  return withServer(async ({ app, store }) => {
+    const within = (p, ms) => Promise.race([p.then(() => true), new Promise((resolve) => { setTimeout(() => resolve(false), ms).unref(); })]);
+    const received = [];
+    let signalHeld;
+    let release;
+    const held = new Promise((resolve) => { signalHeld = resolve; });
+    const released = new Promise((resolve) => { release = resolve; });
+    const receiver = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', async () => {
+        if (!received.length) { signalHeld(); await released; }
+        received.push(JSON.parse(body).data.n);
+        res.end('ok');
+      });
+    });
+    await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
+    // The server delivers with the global fetch, which refuses loopback; this public literal is rewritten to the receiver.
+    const hookUrl = 'https://8.8.8.8/doorking-test-hook';
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input, init) => realFetch(String(input) === hookUrl ? `http://127.0.0.1:${receiver.address().port}/hook` : input, init);
+    try {
+      await dk.createUser(store, { username: 'alice', password: PW, createdBy: 't' });
+      await dk.registerGate(store, GATE_A, 'alice');
+      await dk.createWebhook(store, PHONE, { name: 'HA', url: hookUrl, events: ['relay.changed'] }, 'alice', true);
+      await app.modules.webhooks.webhooksIdle();
+      await fn({ store, webhooks: app.modules.webhooks, received, held, release, within });
+    } finally {
+      globalThis.fetch = realFetch;
+      release();
+      await new Promise((r) => receiver.close(r));
+    }
+  });
+}
+
+test('webhooks: an event queued while a delivery batch is running goes out in a further batch straight after it, and webhooksIdle waits for that batch', withHeldWebhook(async ({ store, webhooks, received, held, release, within }) => {
+  const { emitWebhook, deliverWebhooks, webhooksIdle } = webhooks;
+  emitWebhook(PHONE, 'relay.changed', { n: 1 });
+  assert.ok(await within(held, 6000), 'the first webhook was not picked up');
+  // What emitWebhook does, awaited so the second event is surely queued while the first is held.
+  assert.strictEqual(await dk.queueWebhookEvent(store, PHONE, 'relay.changed', { n: 2 }), 1);
+  deliverWebhooks();
+  const idle = webhooksIdle();
+  release();
+  // Far below the 30-second timer that would otherwise be the next batch.
+  assert.ok(await within(idle, 6000), 'webhook delivery did not settle');
+  assert.deepStrictEqual(received, [1, 2]);
+  assert.deepStrictEqual((await dk.listWebhookDeliveries(store, PHONE)).map((d) => d.status), ['sent', 'sent']);
+}));
+
+test('webhooks: when the delivery batch running fails, an event queued during it still goes out straight after, and the runner then stops', withHeldWebhook(async ({ store, webhooks, received, held, release, within }) => {
+  const { emitWebhook, deliverWebhooks, webhooksIdle } = webhooks;
+  // Recording the first delivery as sent fails once, so the batch that delivered it throws.
+  await store.pool.query('CREATE SEQUENCE fail_once');
+  await store.pool.query(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.status = 'sent' AND nextval('fail_once') = 1 THEN RAISE EXCEPTION 'outbox write failed'; END IF;
+      RETURN NEW;
+    END $$`);
+  await store.pool.query('CREATE TRIGGER fail_once BEFORE UPDATE ON webhook_deliveries FOR EACH ROW EXECUTE FUNCTION fail_once()');
+  emitWebhook(PHONE, 'relay.changed', { n: 1 });
+  assert.ok(await within(held, 6000), 'the first webhook was not picked up');
+  assert.strictEqual(await dk.queueWebhookEvent(store, PHONE, 'relay.changed', { n: 2 }), 1);
+  deliverWebhooks();
+  const idle = webhooksIdle();
+  release();
+  assert.ok(await within(idle, 6000), 'webhook delivery did not settle');
+  // The first delivery is still queued after the failed batch, so the next batch delivers it again.
+  assert.deepStrictEqual(received, [1, 1, 2]);
+  assert.deepStrictEqual((await dk.listWebhookDeliveries(store, PHONE)).map((d) => d.status), ['sent', 'sent']);
+}));
+
 test('server: editor role edits working copy + bulk/import, but cannot send, control relays, or manage users', withServer(async ({ store, call }) => {
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   await dk.createUser(store, { username: 'eddie', password: PW, createdBy: 'alice', mustChangePassword: false });
@@ -7352,8 +7426,13 @@ test('server: a send carrying an Area codes conversion whose check finds the boa
   assert.ok(jobLines(job).includes('Working copy converted to the Area codes setting (10 Area Codes) again; the conversion is unsent'), JSON.stringify(job.log));
   const drops = await dropEvents(store, phone);
   assert.deepStrictEqual(drops.map((e) => [e.user, e.action, e.summary, e.revertible]), [['alice', 'send', `Check after the send failed. ${outcome}`, false]]);
-  const sendEvent = (await dk.listHistory(store, phone)).find((e) => e.summary === 'Sent working copy to gate');
-  assert.deepStrictEqual([sendEvent.result, sendEvent.error], ['failed', job.error]);
+  // The job writes its own History entry after its state changes (and after queueing the alert), so wait for it.
+  let sendEvent;
+  for (const deadline = Date.now() + 5000; !sendEvent && Date.now() < deadline;) {
+    sendEvent = (await dk.listHistory(store, phone)).find((e) => e.summary === 'Sent working copy to gate');
+    if (!sendEvent) await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.deepStrictEqual([sendEvent?.result, sendEvent?.error], ['failed', job.error]);
   // The working copy is the board's, in 10 mode again: what the board did not take and the edit saved meanwhile are gone.
   assert.strictEqual((await dk.getPrefs(store, phone)).gateConfig.areaCodes, '10 Area Codes');
   assert.deepStrictEqual([await baseModes(store), await workingMode(store), (await dk.cacheStatus(store, phone)).edited], [[255], 10, true]);

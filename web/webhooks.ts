@@ -16,14 +16,29 @@ import { logger, logMessages } from '../src/logging.ts';
  */
 export function createWebhooks(deps: ContextModule) {
   const { store } = deps;
+  /**
+   * One delivery batch at a time. A call while a batch runs (its rows already selected) asks for one more batch straight
+   * after it, so the new webhook does not wait for the 30-second timer; a failed batch is not repeated for its own sake.
+   * `delivering` is cleared in the same step that sees no further request, so no call can fall between the two.
+   */
   let delivering: Promise<unknown> | null = null;
-
-  /** Processes due queued webhook deliveries (one batch runner at a time). */
+  let deliverAgain = false;
   function deliverWebhooks(): void {
-    if (delivering) return;
-    delivering = dk.deliverQueuedWebhooks(store, { log: logMessages('server') })
-      .catch((err) => logger('server').error`Webhook outbox failed: ${(err as Error).message}`)
-      .finally(() => { delivering = null; });
+    if (delivering) { deliverAgain = true; return; }
+    delivering = (async () => {
+      try {
+        do {
+          deliverAgain = false;
+          try {
+            await dk.deliverQueuedWebhooks(store, { log: logMessages('server') });
+          } catch (err) {
+            logger('server').error`Webhook outbox failed: ${(err as Error).message}`;
+          }
+        } while (deliverAgain);
+      } finally {
+        delivering = null;
+      }
+    })();
   }
 
   /**
