@@ -105,6 +105,8 @@ const STEP_UP = [
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
   `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`, `POST ${G}/bridge/revoke`,
+  `PUT ${G}/bridges/:id/config`, `POST ${G}/bridges/:id/restart`,
+  `PUT ${G}/bridges/:id/radio`, `POST ${G}/bridges/:id/radio/at`, `POST ${G}/bridges/:id/radio/recover`,
 ];
 
 /**
@@ -273,13 +275,31 @@ function registerNotFound(fastify: FastifyInstance, routes: Route[]): void {
  * @returns HTTP `[status, body]` reply tuple.
  */
 function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply {
-  const error = err as Error & { status?: unknown; statusCode?: unknown; code?: string };
+  const error = err as Error & {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: string;
+    field?: string;
+    index?: number;
+    radio?: unknown;
+    exitConfirmed?: boolean;
+    results?: unknown[];
+  };
   const status = typeof error.status === 'number' ? error.status
     : typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode
       : null;
   if (status) {
     const message = error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 'Request body too large' : error.message;
-    return [status, { error: message }];
+    const out: Record<string, unknown> = { error: message };
+    if (typeof error.code === 'string' && !error.code.startsWith('FST_')) {
+      out.code = error.code;
+      if (typeof error.field === 'string') out.field = error.field;
+      if (typeof error.index === 'number') out.index = error.index;
+      if (error.radio !== undefined) out.radio = error.radio;
+      if (typeof error.exitConfirmed === 'boolean') out.exitConfirmed = error.exitConfirmed;
+      if (Array.isArray(error.results)) out.results = error.results;
+    }
+    return [status, out];
   }
   logger('request').error`${req.method} ${pathname}: ${error && error.stack ? error.stack : String(err)}`;
   return [500, { error: SERVER_FAULT }];

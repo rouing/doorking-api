@@ -3,7 +3,7 @@
 Every action in the web page goes through this API. Scripts and other systems use it with a gate's **API key**
 (below); the routes are defined in `web/routes/` (one file per area) and joined in order by `createRoutes` in `web/modules.ts`.
 
-**OpenAPI:** all 159 `/api/*` paths (201 operations: public, user, API-key, and `webOnly`) are described in [`openapi.json`](openapi.json) (OpenAPI 3.1), served at
+**OpenAPI:** all 167 `/api/*` paths (211 operations: public, user, API-key, and `webOnly`) are described in [`openapi.json`](openapi.json) (OpenAPI 3.1), served at
 `GET /api/openapi.json` and browsable at **`/api/docs`** (Swagger UI: **Authorize** with a key or session, then **Try it out**).
 Both are public; they contain no data. A test keeps `docs/openapi.json` in step with `ROUTES` (every `/api/*` route, method, scope, and `webOnly` flag); update `docs/openapi.json` with any route change.
 
@@ -38,13 +38,15 @@ Both are public; they contain no data. A test keeps `docs/openapi.json` in step 
 | 403 | wrong host or origin, read-only user on an admin route, wrong setup code, or `{ mustChangePassword: true }` |
 | 404 | not found (gate, directory code, schedule, file, …) |
 | 405 | wrong method (with an `Allow` header) |
-| 409 | conflict (a gate connection or snapshot run is running, duplicate entry code, revert refused, …) |
+| 409 | conflict (a gate connection or snapshot run is running, duplicate entry code, revert refused, bridge in use or remote admin unsupported/unverified, …) |
 | 413 | request body over 10,000 bytes (or route-specific limit: 1.5 MB on `PUT /logo`, 512 KB on `POST /gates/local-serial`, `POST /login/local-serial`, and `POST /local-sync/{leaseId}/complete`, 256 KB on `POST /residents/import`) |
 | 415 | `POST`/`PUT` without a JSON content type |
-| 429 | too many failed sign-ins within 15 minutes: 5 for a user name from one client address, 20 from one address, or 50 for a user name from any address; 30 passkey or single sign-on sign-in starts from one address |
+| 422 | unprocessable entity: a Serial Bridge radio AT command is not allowed by the `RC-9` grammar (`BRIDGE_RADIO_REJECTED`, with `index`) |
+| 429 | too many failed sign-ins within 15 minutes: 5 for a user name from one client address, 20 from one address, or 50 for a user name from any address; 30 passkey or single sign-on sign-in starts from one address; or too many Serial Bridge registration, claim-code, or remote-admin requests (`BRIDGE_ADMIN_RATE`) |
 | 500 | unexpected server error (a fixed message; the details are only in the server log) |
-| 502 | DKS Cloud or the camera recorder failed |
-| 503 | service unavailable: email is off, optional `serialport` addon is missing for `rs232`, or a gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`, `BRIDGE_OFFLINE_RESIDENT`) |
+| 502 | DKS Cloud, the camera recorder, or a Serial Bridge remote-administration operation failed (`BRIDGE_RADIO_NO_ENTRY`, `BRIDGE_RADIO_NO_REPLY`, `BRIDGE_SAVE_FAILED`, `BRIDGE_ADMIN_REFUSED`, `BRIDGE_ADMIN_LOST`) |
+| 503 | service unavailable: email is off, optional `serialport` addon is missing for `rs232`, or a gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`, `BRIDGE_RADIO_LINE_BUSY`, `BRIDGE_USB_UNPLUGGED`, `BRIDGE_OFFLINE_RESIDENT`) |
+| 504 | gateway timeout: a Serial Bridge did not answer a remote-administration request within 30 seconds (`BRIDGE_ADMIN_TIMEOUT`) |
 
 ### Access levels
 
@@ -182,6 +184,16 @@ A user whose password was set by someone else (a new account, or the CLI's `rese
 | POST | `/bridges/{id}/identify` | gate-admin | `{ seconds? }` | sends `{"type":"identify","seconds":1..60}` (`DC-16`, default `10`) to an online Serial Bridge owned by this gate (`AC-6`, `AC-39`; 404 if not owned by this gate, 409 if offline): 202 `{ ok: true, ledSupported: boolean }` (`ledSupported` is `true` only when `features` includes `"identify_led"`) |
 | POST | `/bridges/{id}/revoke` | gate-admin | `{ confirm: true }` | immediately revokes a Serial Bridge device owned by this gate (`AC-10`, requires step-up; 404 if not owned by this gate): sets `revoked_at` and `revoked_by` (`DB-3`, ownership stays with the gate), closes the live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, and logs `Revoked bridge device "<name>" (<displayId>)` to gate History: `{ bridge: BridgeDeviceInfo }` |
 | DELETE | `/bridges/{id}` | gate-admin | | forgets (deletes) a Serial Bridge row owned by this gate (`AC-5`, requires step-up; 404 if not owned by this gate, 409 while it is the gate's active, non-revoked bridge), disconnects any live WebSocket (`1000`), and logs `Forgot bridge device "<name>" (<displayId>)` to gate History: `{ bridges: BridgeDeviceInfo[] }` |
+| GET | `/bridges/{id}/status` | gate-admin | | live remote `status_get` (`AC-19`, `RC-6`, `RC-26`, `Cache-Control: no-store`; 404 if not owned by this gate, 409 `BRIDGE_REVOKED` if revoked, takes no lock): returns flat `BridgeAdminStatus` (`200`, not wrapped in `{ status }`) containing `boardVariant` (`"p4-eth" \| "p4-wifi6"`), `chipRev`, `keySource` (`"ecdsa_efuse" \| "nvs_sw"`), `features` (`string[]`), `flashEncryptionEnabled` (`boolean`), `nvsEncrypted` (`boolean`), `firmware`, `idf`, `uptimeS`, `resetReason`, `diag` (`{ firmware, idf, uptimeS, resetReason, crash: { task, pc } \| null, heap: { internalFree, internalMinFree, psramFree }, stacks: { <task>: <bytes> }, config: { configured, linked, lastChange }, clock: { floorSet, lastServerTimeAt } }`), `usb` (`{ ready, baud, usbVid, usbPid, rxBytes, txBytes, dropped, radio: { state, profileVerified, lastResult } }`), `ws` (`{ url, state }`), and `network` (`{ link, ethLinkUp, ipv4Mode, ipv4, gateway, dns, wifiSsid, wifiRssi }` with `wifiSsid` and `wifiRssi` set to `null` when `!features.includes("wifi")`) |
+| GET | `/bridges/{id}/config` | gate-admin | | live remote `config_get` (`AC-20`, `RC-5`, `Cache-Control: no-store`; 404 if not owned by this gate, 409 `BRIDGE_REVOKED` if revoked, takes no lock): returns flat `BridgeConfig` (`200 { hostname, netMode: "dhcp" \| "static", ip, mask, gw, dns, serverUrl, configured, wifiSsid?, wifiPassSet? }`, not wrapped in `{ config }`; `wifiSsid` and `wifiPassSet` are included on `p4-wifi6` when `features.includes("wifi")` and omitted on `p4-eth`) |
+| PUT | `/bridges/{id}/config` | gate-admin | `{ hostname?, netMode? ("dhcp" \| "static"), ip?, mask?, gw?, dns?, serverUrl? }` | live remote `config_set` (`AC-21`, `RC-5`, `RC-7`, **requires step-up**, `Cache-Control: no-store`; takes the gate/bridge lock; also accepts `RC-5` wire aliases `ethUseStatic`, `ethIp`, `ethNetmask`, `ethGateway`, `ethDns`; Wi-Fi credentials are never accepted over remote admin per `INV-24`): validates `hostname` (`PC-7`: 1–32 lowercase letters, digits, hyphens), IPv4 addresses, `ip` + `mask` when `netMode: "static"`, and `wss://` `serverUrl` (`UD-F5`, `UD-F12`). When any field changes, the bridge saves its previous network and `serverUrl` settings (`prev_net`), arms a **300 s auto-revert trial** (`trial=1`), and restarts via `dks_restart` (committing `lastChange: "committed"` only if it completes `welcome` within 300 s, or automatically restoring `prev_net` with `lastChange: "reverted"` and restarting; `SB-21`): returns flat `BridgeConfigSetResult` `200 { ok: true, trialId: string, trialSeconds: 300, restarting: true }` (or `200 { ok: true, trialId: null, trialSeconds: 0, restarting: false }` when nothing changed; logs `SB-22` to gate History) |
+| GET | `/bridges/{id}/config/trial` | gate-admin | | polls the active or most recent 300 s `config_set` trial state for this bridge (`SB-21`, `RC-7`, `Cache-Control: no-store`; 404 if not owned by this gate, 409 `BRIDGE_REVOKED` if revoked): returns flat `BridgeConfigTrialStatus` `200 { status: "none" \| "pending" \| "committed" \| "reverted" \| "timed_out", trialId?, startedAt?, finishedAt?, error? }` (not wrapped in `{ trial }`) |
+| GET | `/bridges/{id}/logs` | gate-admin | `?since=<uint32>&max=<1..100>` | live remote `logs_get` (`AC-29`, `RC-12`, `Cache-Control: no-store`; `since` byte sequence cursor since boot, default `0`; `max` `1..100`, default `50`; 404 if not owned by this gate, 409 `BRIDGE_REVOKED` if revoked, takes no lock; never contains secrets, private keys, Wi-Fi passwords, or `claimCode`): returns flat `BridgeLogsResult` `200 { lines: string[], next: number, lost: boolean }` |
+| POST | `/bridges/{id}/restart` | gate-admin | `{ confirm?: true }` | live remote `restart` (`AC-28`, `RC-11`, **requires step-up**, `Cache-Control: no-store`; takes the gate/bridge lock): triggers a clean device restart after 500 ms through the `dks_restart` gate (`AD-38`, refused with 409 `BRIDGE_IN_USE` during a board session or 503 `BRIDGE_BUSY` during a radio command / pending restart) and logs `Restarted the bridge` to gate History: returns flat `BridgeRestartResult` `200 { ok: true, restarting: true }` |
+| GET | `/bridges/{id}/radio` | gate-admin | | live radio query & cached `DB-4` radio settings (`AC-23`, `AC-24`, `TC-5`, `Cache-Control: no-store`; 404 if not owned by this gate, 409 `BRIDGE_REVOKED` if revoked): returns flat `BridgeRadioGetResponse` `200 { readSupported: boolean, radio: "ok" \| "busy" \| "unknown" \| "updating" \| "replug_needed" \| null, cached: RadioSettingsValues \| null, cachedAt: string \| null, cachedSource: "read" \| "set" \| null, live: RadioSettingsValues \| null }` (not wrapped in `{ radio }`; returns 409 `BRIDGE_RADIO_UNVERIFIED` when `features` lacks `"radio_at"`) |
+| PUT | `/bridges/{id}/radio` | gate-admin | `{ farUnitAcknowledged: true, SF?, BW?, CR?, PWR?, NETID?, TXCH?, RXCH?, ADDR?, LBT?, KEY? }` | live `radio_at` set commands (`AC-25`, `RC-9`, **requires step-up**, `Cache-Control: no-store`; takes the gate/bridge lock): validates `RC-9` ranges (`SF: 7..12`, `BW: 0..2`, `CR: 1..4`, `PWR: 10..22`, `NETID: 0..65535`, `TXCH: 0..80`, `RXCH: 0..80`, `ADDR: 0..65535`, `LBT: 0..1`, `KEY: 0..65535`, also accepting lowercase keys `sf`, `bw`, `cr`, `pwr`, `netId`, `txCh`, `rxCh`, `addr`, `lbt`, `key`), requires `farUnitAcknowledged: true` (or `acknowledgeFarUnit: true`; 400 otherwise), sends only changed fields in fixed order (`SF`, `BW`, `CR`, `PWR`, `NETID`, `TXCH`, `RXCH`, `ADDR`, `LBT`, `KEY`, **max 8 commands**), saves `DB-4` (`cachedSource: "set"`) on full success, and logs `Changed the bridge radio's settings: …` to gate History: returns flat `BridgeRadioMutationResult` `200 { ok: true, radio: "ok" \| "unknown", exitConfirmed: boolean, results: RadioCommandResult[] }` |
+| POST | `/bridges/{id}/radio/at` | gate-admin | `{ commands: string[] (1..8, <= 48 chars each), farUnitAcknowledged: true }` | live advanced `radio_at` (`AC-26`, `RC-9`, **requires step-up**, `Cache-Control: no-store`; takes the gate/bridge lock; `farUnitAcknowledged: true` is required when any command contains `=` / modifies radio parameters): validates every command against the strict `RC-9` allow-list before sending (uppercased `[A-Z0-9+=?",]`, no CR/LF; set forms `AT+<NAME>=<value>` for allowed `RC-9` names/values including `MODE=1`, `RSSI=0`, `COMM="8N1"`, query forms `AT+<NAME>?` including `AT+BAUD?`, and bare forms `AT+VER` / `AT+HELP` with at most six 2-second `VER`/`HELP` commands; refuses `EXIT`, `+++`, `ATE`, `ALLP`, `RESTORE`, `BAUD=`, and any unknown command with `422 BRIDGE_RADIO_REJECTED` and `{ index }`) and logs command names (never replies) to gate History (`SB-22`): returns flat `BridgeRadioMutationResult` `200 { ok: true, radio: "ok" \| "unknown", exitConfirmed: boolean, results: [{ command, reply, ok }] }` |
+| POST | `/bridges/{id}/radio/recover` | gate-admin | `{}` | live `radio_recover` (`AC-27`, `RC-10`, **requires step-up**, `Cache-Control: no-store`; takes the gate/bridge lock): runs an empty radio command transaction (`+++\r\n` entry check followed by `AT+EXIT\r\n`) to exit AT command mode and return the USB LoRa stick to transparent stream mode, updates `radio` state (`SB-19`), and logs `Recovered the bridge's radio (<result>)` to gate History: returns flat `BridgeRadioMutationResult` `200 { ok: true, radio: BridgeRadioState, exitConfirmed: boolean, results: [] }` |
 | GET | `/bridge` | gate-admin | | returns the gate's active Serial Bridge status (`AC-7`): `{ bridge: BridgeDeviceInfo \| null, serialBaudWarning?: string }` (`serialBaudWarning` is present when the bridge's reported `19200` baud speed is not in the gate's `capabilities.serialBauds`) |
 | PUT | `/bridge` | gate-admin | `{ name }` | renames the gate's active Serial Bridge device (`AC-8`, records `Renamed bridge device to "<name>"` in gate History; 409 when the gate has no active bridge): `{ bridge: BridgeDeviceInfo }` |
 | POST | `/bridge/identify` | gate-admin | `{ seconds? }` | sends `{"type":"identify","seconds":1..60}` (`DC-16`, default `10`) to the gate's active online Serial Bridge (`AC-9`, `AC-39`; 409 when the gate has no active bridge or the bridge is offline): 202 `{ ok: true, ledSupported: boolean }` (`ledSupported` is `true` only when `features` includes `"identify_led"`) |
@@ -374,7 +386,7 @@ framesDone, current, byMinute }, result, log, error?, stopping? }`, or `null`.
 | POST | `/requests` | gate-resident | `{ kind, payload?, note?, code? }` | submits a self-service change request (`phone`, `directory`, `remote`, `other`): 201 `{ request }` |
 | POST | `/instructions.pdf` | gate-resident | `{ code? }` | downloads a pre-filled `ResidentInstructions.pdf` for the resident's unit |
 
-## ESP32-P4 Serial Bridge (`AC-1`–`AC-10`, `AC-16`, `AC-17`, `AC-39`, `DC-1`–`DC-21`, `DC-27`)
+## ESP32-P4 Serial Bridge (`AC-1`–`AC-10`, `AC-16`, `AC-17`, `AC-19`–`AC-30`, `AC-39`, `DC-1`–`DC-21`, `DC-27`, `RC-1`–`RC-14`, `RC-26`)
 
 A Waveshare **ESP32-P4 Rev 3.x (`ESP32-P4NRW32X`)** Serial Bridge (`p4-eth` = `ESP32-P4-POE-ETH` wired-only; `p4-wifi6` = `ESP32-P4-NANO-WIFI6-DB` with onboard `ESP32-C5-MINI-1U` Wi-Fi 6 + BLE 5 over SDIO) hosts a Waveshare USB-TO-LoRa stick (`1A86:55D3`) on its USB 2.0 HS OTG port (`19200` 8N1) and dials out to this server over `wss://<PUBLIC_HOST>/api/bridge/v1` (port 443).
 
@@ -458,6 +470,160 @@ Checked in order:
 | `503` | `The bridge device's serial adapter is not ready. Check that the USB-to-RS-232 or LoRa adapter is plugged into the bridge.` | `BRIDGE_NOT_READY` (`serialReady === false` or `radio !== "ok"`) |
 | `503` | `The bridge is busy with a radio command. Wait a moment and try again.` | `BRIDGE_BUSY` (`adminInFlight !== null` or `radio === "busy"`) |
 | `503` | `The gate is offline right now. Try again later or use your entry code.` | `BRIDGE_OFFLINE_RESIDENT` on `POST /api/portal/gates/{phone}/buzz` |
+
+### Remote administration schemas (`RC-5`–`RC-14`, `RC-26`, `DB-4`, `SB-18`–`SB-25`)
+
+All remote bridge administration routes (`/api/gates/{phone}/bridges/{id}/status`, `/config`, `/config/trial`, `/logs`, `/restart`, `/radio`, `/radio/at`, `/radio/recover`) are **gate-owned** (`gate-admin` + `webOnly`, refusing API keys and MCP grants), send `Cache-Control: no-store`, allow at most **one request in flight per bridge** (`SB-18`, 30 s timeout, zero automatic retries per `INV-23`), and never log LAN addresses, Wi-Fi SSIDs, `serverUrl`, or radio command replies (`SB-24`).
+
+- **`BridgeAdminStatus` (`GET /bridges/{id}/status`, `AC-19`, `RC-6`, `RC-26`):**
+  Returned as a flat object (not wrapped in `{ status }`):
+  - **Hardware & security identity (`RC-26`):** `boardVariant` (`"p4-eth" \| "p4-wifi6"`), `chipRev` (`"<major>.<minor>"`), `keySource` (`"ecdsa_efuse" \| "nvs_sw"`), `features` (`string[]`), `flashEncryptionEnabled` (`boolean`), `nvsEncrypted` (`boolean`), `firmware` (`string`), `idf` (`string`), `uptimeS` (`number`), `resetReason` (`string`).
+  - **Diagnostics (`diag`):** `{ firmware: string, idf: string, uptimeS: number, resetReason: string, crash: { task: string, pc: string } \| null, heap: { internalFree: number, internalMinFree: number, psramFree: number }, stacks: { <task>: <high-water bytes> }, config: { configured: boolean, linked: boolean, lastChange: "none" \| "committed" \| "reverted" }, clock: { floorSet: boolean, lastServerTimeAt: string \| number \| null } }`.
+  - **USB OTG serial & LoRa stick (`usb`):** `{ ready: boolean, baud: 19200, usbVid: string \| number \| null, usbPid: string \| number \| null, rxBytes: number, txBytes: number, dropped: number, radio: { state: "ok" \| "busy" \| "unknown" \| "updating" \| "replug_needed", profileVerified: boolean, lastResult: string } }`.
+  - **WebSocket uplink (`ws`):** `{ url: string \| null, state: string }`.
+  - **Network (`network`):** `{ link: "ethernet" \| "wifi", ethLinkUp: boolean, ipv4Mode: "dhcp" \| "static", ipv4: string \| null, gateway: string \| null, dns: string \| null, wifiSsid: string \| null, wifiRssi: number \| null }` — `wifiSsid` and `wifiRssi` are always `null` when `!features.includes("wifi")` (`p4-eth`).
+
+  ```json
+  {
+    "boardVariant": "p4-eth",
+    "chipRev": "3.1",
+    "keySource": "ecdsa_efuse",
+    "features": ["hw_ecdsa", "local_setup_page", "admin", "radio_at"],
+    "flashEncryptionEnabled": true,
+    "nvsEncrypted": true,
+    "firmware": "1.7.0",
+    "idf": "v6.1.1",
+    "uptimeS": 3600,
+    "resetReason": "POWERON",
+    "diag": {
+      "firmware": "1.7.0",
+      "idf": "v6.1.1",
+      "uptimeS": 3600,
+      "resetReason": "POWERON",
+      "crash": null,
+      "heap": { "internalFree": 245760, "internalMinFree": 212992, "psramFree": 31457280 },
+      "stacks": { "main": 2048, "ws_client": 3072 },
+      "config": { "configured": true, "linked": true, "lastChange": "none" },
+      "clock": { "floorSet": true, "lastServerTimeAt": "2026-12-14T12:00:00.000Z" }
+    },
+    "usb": {
+      "ready": true,
+      "baud": 19200,
+      "usbVid": "1a86",
+      "usbPid": "55d3",
+      "rxBytes": 131072,
+      "txBytes": 4096,
+      "dropped": 0,
+      "radio": { "state": "ok", "profileVerified": true, "lastResult": "ok" }
+    },
+    "ws": { "url": "wss://gate.example.com/api/bridge/v1", "state": "connected" },
+    "network": {
+      "link": "ethernet",
+      "ethLinkUp": true,
+      "ipv4Mode": "dhcp",
+      "ipv4": "192.0.2.50",
+      "gateway": "192.0.2.1",
+      "dns": "192.0.2.1",
+      "wifiSsid": null,
+      "wifiRssi": null
+    }
+  }
+  ```
+
+- **`BridgeConfig`, `BridgeConfigSetResult` & `BridgeConfigTrialStatus` (`GET/PUT /bridges/{id}/config` & `GET /bridges/{id}/config/trial`, `AC-20`, `AC-21`, `RC-5`, `RC-7`, `SB-21`, `INV-24`):**
+  - `GET /bridges/{id}/config` returns a flat `BridgeConfig` object (not wrapped in `{ config }`): `{ hostname, netMode: "dhcp" \| "static", ip, mask, gw, dns, serverUrl, configured }`, plus `wifiSsid` and `wifiPassSet` only on `p4-wifi6` (`features.includes("wifi")`); `wifiSsid` and `wifiPassSet` are omitted on `p4-eth`.
+    ```json
+    {
+      "hostname": "dks-bridge-north",
+      "netMode": "dhcp",
+      "ip": "",
+      "mask": "",
+      "gw": "",
+      "dns": "",
+      "serverUrl": "wss://gate.example.com/api/bridge/v1",
+      "configured": true
+    }
+    ```
+  - `PUT /bridges/{id}/config` (**step-up**) accepts `{ hostname?, netMode? ("dhcp" \| "static"), ip?, mask?, gw?, dns?, serverUrl? }` (or `RC-5` wire aliases `ethUseStatic`, `ethIp`, `ethNetmask`, `ethGateway`, `ethDns`; at least one field; Wi-Fi fields are never accepted over remote admin, `INV-24`). When a change is applied, the bridge snapshots `prev_net`, sets `trial = 1`, and restarts for a **300 s auto-revert trial**, returning a flat `BridgeConfigSetResult`: `200 { ok: true, trialId: string, trialSeconds: 300, restarting: true }` (or `200 { ok: true, trialId: null, trialSeconds: 0, restarting: false }` when nothing changed).
+  - `GET /bridges/{id}/config/trial` returns a flat `BridgeConfigTrialStatus` object (not wrapped in `{ trial }`): `{ status: "none" \| "pending" \| "committed" \| "reverted" \| "timed_out", trialId?, startedAt?, finishedAt?, error? }`. When the bridge reconnects and completes `welcome` within 300 s, `status_get` reports `config.lastChange === "committed"` (`Bridge network change kept` in History); if 300 s elapse without `welcome`, the bridge restores `prev_net` and restarts (`Bridge network change reverted after 300 s without reaching the server` in History + `gateFailures` alert; `timed_out` if it does not reconnect within 15 minutes, `SB-21`).
+    ```json
+    {
+      "status": "committed",
+      "trialId": "trial-0123456789abcdef-1797249600000",
+      "startedAt": "2026-12-14T12:00:00.000Z",
+      "finishedAt": "2026-12-14T12:00:12.000Z"
+    }
+    ```
+- **`BridgeLogsResult` (`GET /bridges/{id}/logs`, `AC-29`, `RC-12`):**
+  - Returns a flat `{ lines: string[], next: number, lost: boolean }` object (`since` `uint32` cursor, default `0`; `max` `1..100`, default `50`).
+    ```json
+    {
+      "lines": ["I (1042) bridge: link up", "I (1280) bridge: welcome assigned"],
+      "next": 68,
+      "lost": false
+    }
+    ```
+- **`BridgeRadioGetResponse`, `RadioSettingsValues`, `RadioCommandResult` & `BridgeRadioMutationResult` (`GET/PUT /bridges/{id}/radio`, `POST /bridges/{id}/radio/at`, `POST /bridges/{id}/radio/recover`, `AC-23`–`AC-27`, `RC-9`, `RC-10`, `DB-4`, `TC-5`):**
+  - `GET /bridges/{id}/radio` returns a flat `BridgeRadioGetResponse` object (not wrapped in `{ radio }`): `{ readSupported: boolean, radio: "ok" \| "busy" \| "unknown" \| "updating" \| "replug_needed" \| null, cached: RadioSettingsValues \| null, cachedAt: string \| null, cachedSource: "read" \| "set" \| null, live: RadioSettingsValues \| null }`, where `RadioSettingsValues` holds `{ SF?: 7..12, BW?: 0..2, CR?: 1..4, PWR?: 10..22, NETID?: 0..65535, TXCH?: 0..80, RXCH?: 0..80, ADDR?: 0..65535, LBT?: 0..1, KEY?: 0..65535 }` (or lowercase `sf`, `bw`, `cr`, `pwr`, `netId`, `txCh`, `rxCh`, `addr`, `lbt`, `key`).
+    ```json
+    {
+      "readSupported": false,
+      "radio": "ok",
+      "cached": { "sf": 7, "bw": 0, "cr": 1, "pwr": 22, "netId": 18, "txCh": 23, "rxCh": 23 },
+      "cachedAt": "2026-12-14T12:00:00.000Z",
+      "cachedSource": "set",
+      "live": null
+    }
+    ```
+  - `PUT /bridges/{id}/radio` (**step-up**) accepts `{ farUnitAcknowledged: true, SF?, BW?, CR?, PWR?, NETID?, TXCH?, RXCH?, ADDR?, LBT?, KEY? }` (also accepting lowercase keys and `acknowledgeFarUnit: true`), sends only changed fields (at most 8 `AT+<NAME>=<value>` commands in fixed order `SF`, `BW`, `CR`, `PWR`, `NETID`, `TXCH`, `RXCH`, `ADDR`, `LBT`, `KEY`), saves `DB-4` (`cachedSource: "set"`) on full success, and returns a flat `BridgeRadioMutationResult`: `{ ok: true, radio: "ok" \| "unknown", exitConfirmed: boolean, results: RadioCommandResult[] }`.
+  - `POST /bridges/{id}/radio/at` (**step-up**) accepts `{ commands: string[] (1..8, <= 48 chars each), farUnitAcknowledged: true }` (`farUnitAcknowledged: true` is required when any command contains `=` / modifies radio parameters) matching the `RC-9` allow-list (`AT+<NAME>=<value>` for the table above plus `MODE=1`, `RSSI=0`, `COMM="8N1"`; `AT+<NAME>?` including `AT+BAUD?`; bare `AT+VER` and `AT+HELP`, max six 2-second `VER`/`HELP` commands; refuses `EXIT`, `+++`, `ATE`, `ALLP`, `RESTORE`, `BAUD=`, and unknown names with `422 BRIDGE_RADIO_REJECTED` and `{ index }`), returning a flat `BridgeRadioMutationResult`: `{ ok: true, radio: "ok" \| "unknown", exitConfirmed: boolean, results: RadioCommandResult[] }` (`RadioCommandResult`: `{ command: string, reply: string, ok: boolean }`).
+  - `POST /bridges/{id}/radio/recover` (**step-up**) returns a flat `BridgeRadioMutationResult`: `{ ok: true, radio: BridgeRadioState, exitConfirmed: boolean, results: [] }`.
+  - Failed radio operations (`ok: false` from `radio_at` or `radio_recover`) include `radio`, `exitConfirmed` (when `AT+EXIT` was attempted), and any partial `results` collected before the failure in the error response body (`RC-5`, `SB-19`).
+
+### Statuses and error codes for remote bridge administration (`AC-30`, `SB-18`–`SB-25`)
+
+Checked in order (server-side checks first, then mapped device `RC-13` error codes):
+
+| Status | Code / constant | Error text | When |
+|---|---|---|---|
+| `403` | `BRIDGES_OFF` | `Serial bridge gate connections are turned off on this server` | `transports.bridge.enabled` (`BRIDGE_ENABLED`) is `false` |
+| `404` | — | `Bridge not found` | `{id}` does not exist or is not owned by gate `{phone}` (`bridge_devices.gate_phone !== phone`) |
+| `409` | `BRIDGE_NONE` | `This gate has no bridge device. A gate admin can choose one in System Settings → Gate login.` | gate has no bridge configured |
+| `409` | `BRIDGE_REVOKED` | `This gate's bridge device was revoked. A gate admin can choose a replacement in System Settings → Gate login.` | bridge is revoked (`revoked_at !== null`) on any state-changing op (`PUT /config`, `POST /restart`, `PUT /radio`, `POST /radio/at`, `POST /radio/recover`) |
+| `429` | `BRIDGE_ADMIN_RATE` | `Too many bridge requests. Try again in a minute.` | rate limit exceeded (`SB-23`: 10 changing ops/min per user and per bridge; 30 reads/min per user) |
+| `400` | — | field validation message (below) | invalid request body or query parameter |
+| `503` | `BRIDGE_OFFLINE` | `The gate's bridge device is offline. Check its power and network cable; the gate can be reached again as soon as the bridge reconnects.` | bridge is not connected (no startup grace on remote admin routes, `SB-17`) |
+| `409` | `BRIDGE_ADMIN_UNSUPPORTED` | `This bridge's firmware does not support remote administration. Update the bridge's firmware.` | `features` does not include `"admin"` |
+| `409` | `BRIDGE_RADIO_UNVERIFIED` | `AT control is disabled until the radio's replies are verified on the bench.` | radio AT / recover route called when `features` lacks `"radio_at"`, or device answered `radio_profile_unverified` |
+| `409` | `BRIDGE_RADIO_QUERY_UNSUPPORTED` | `Reading the radio's settings is not available yet. The settings shown are the last ones this server set.` | live radio query requested when `readSupported` is `false` (`config.transports.bridge.radioQueries !== true` or `"radio_at"` absent, `TC-5`) |
+| `409` | `BRIDGE_ADMIN_BUSY` / `BRIDGE_ADMIN_IN_FLIGHT` | `Another change to this bridge is in progress. Try again when it finishes.` | one-in-flight rule (`adminInFlight !== null`, `SB-18`) |
+| `409` | `BRIDGE_IN_USE` | `The gate's bridge is in use by a pull, send, relay call or update. Try again when it ends.` | gate/bridge lock held (`withAccount` / `withBridgeLock`, `SB-20`) or device answered `session_open` |
+| `409` | `BRIDGE_NOT_REGISTERED` | `The bridge has not yet learned that it is registered. Wait a moment and try again.` | device answered `not_registered` (`RC-2`) |
+| `503` | `BRIDGE_BUSY` | `The bridge is busy with a radio command. Try again in a moment.` | device answered `busy` (including when a console radio command is running or a restart is pending, `RC-3`) |
+| `422` | `BRIDGE_RADIO_REJECTED` | `Radio command <n> ("<command>") is not allowed: <reason>.` (with `index`) | server `RC-9` allow-list check or device answered `radio_command_rejected` |
+| `502` | `BRIDGE_RADIO_NO_ENTRY` | `The radio did not confirm command mode, so nothing was sent. It may be in command mode now: use Recover radio.` | device answered `radio_no_entry_reply` |
+| `502` | `BRIDGE_RADIO_NO_REPLY` | `The radio stopped answering during the commands. Nothing more was sent, and the radio may still be in command mode: use Recover radio.` | device answered `radio_no_reply` |
+| `503` | `BRIDGE_RADIO_LINE_BUSY` | `The serial line to the gate is not quiet, or a board session was cut short less than a minute ago. Nothing was sent. Try again in a minute.` | device answered `radio_line_busy` (`DC-11` 60 s post-cut guard or quiet-line pre-check) |
+| `409` | `BRIDGE_RADIO_UPDATE_MODE` | `The radio stick answered as if it were in firmware update mode. Nothing more was sent. Unplug the stick and plug it back in without pressing KEY.` | device answered `radio_update_mode` |
+| `503` | `BRIDGE_NOT_READY` | `The gate's bridge device is online but its serial adapter is not ready. Check the radio stick on the bridge.` | device answered `serial_unavailable` |
+| `503` | `BRIDGE_USB_UNPLUGGED` | `The radio stick was unplugged during the operation. Plug it back in and check the radio state.` | device answered `usb_disconnected` |
+| `502` | `BRIDGE_SAVE_FAILED` | `The bridge could not save the setting.` | device answered `save_failed` |
+| `502` | `BRIDGE_ADMIN_REFUSED` | `The bridge refused the request (<code>).` | device answered `invalid_request`, `invalid_field`, `unknown_op`, `internal_error`, or an unexpected code |
+| `502` | `BRIDGE_ADMIN_LOST` | `The bridge disconnected before it answered. The change may or may not have been applied; read the bridge's status before trying again.` | WebSocket closed while `adminCall` was waiting for `admin_result` (never retried, `INV-23`) |
+| `504` | `BRIDGE_ADMIN_TIMEOUT` | `The bridge did not answer in time. If you changed a setting, read the bridge's status before trying again.` | 30 s `adminCall` timeout elapsed (`RC-4`, `TC-5`) |
+
+**Field validation messages (`400`):**
+- `hostname`: `Use 1 to 32 characters: lowercase letters, digits and hyphens.` (`PC-7`)
+- `netMode`: `Network mode must be 'dhcp' or 'static'.`
+- IPv4 fields (`ip`/`ethIp`, `mask`/`ethNetmask`, `gw`/`ethGateway`, `dns`/`ethDns`): `Enter an IPv4 address such as 192.0.2.10.`
+- `netMode: "static"` (`ethUseStatic: true`) without `ip`/`ethIp` and `mask`/`ethNetmask`: `A static address needs an IP address and a netmask.`
+- Empty `PUT /config` or `PUT /radio`: `Change at least one setting.` (and `PUT /radio` with `> 8` changed fields: `Send 1 to 8 commands of at most 48 characters each.`)
+- `serverUrl`: `Enter a valid wss:// server address.` (`UD-F5`, `UD-F12`)
+- `PUT /radio` ranges (`RC-9`): `<Label> must be from <min> to <max>.`
+- `PUT /radio` or `POST /radio/at` without `farUnitAcknowledged: true` (`acknowledgeFarUnit: true`): `Confirm that the radio at the gate will be changed to match; this bridge cannot change it.`
+- `POST /radio/at` count/length: `Send 1 to 8 commands of at most 48 characters each.`
+- `GET /logs` `since`: `since must be a non-negative 32-bit integer.`
+- `GET /logs` `max`: `max must be from 1 to 100.`
 
 ## Example (`curl`)
 

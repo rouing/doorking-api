@@ -11181,6 +11181,831 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/{id}/status": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Get live status and diagnostics from a Serial Bridge owned by this gate (AC-19, RC-6, RC-26)",
+        "description": "Queries a connected Serial Bridge owned by this gate via `status_get` (`AC-19`, `RC-6`, `RC-26`, `AC-39`, web-only gate-admin) and returns hardware identity (`boardVariant`, `chipRev`, `keySource`, `features`, `flashEncryptionEnabled`, `nvsEncrypted`), diagnostic telemetry (`diag`), USB serial state (`usb`), WebSocket uplink state (`ws`), and LAN/Wi-Fi network configuration (`network`, where `wifiSsid` and `wifiRssi` are `null` when `!features.includes('wifi')`).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live Serial Bridge status and diagnostics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/config": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Get network and server configuration from a Serial Bridge owned by this gate (AC-20)",
+        "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverUrl`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Serial Bridge network and server configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Update network and server configuration on a Serial Bridge with 300 s auto-revert trial (AC-21, RC-7)",
+        "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverUrl` on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BridgeConfigUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Configuration applied (or unchanged when `restarting` is `false`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeConfigSetResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Configuration trial started; bridge is restarting (`trialSeconds: 300`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeConfigSetResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/config/trial": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Poll the status of a Serial Bridge configuration auto-revert trial (SB-21, RC-7)",
+        "description": "Returns the current or most recent 300-second `config_set` auto-revert trial state (`none`, `pending`, `committed`, `reverted`, or `timed_out`) for a Serial Bridge owned by this gate (`SB-21`, `RC-7`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configuration trial status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeConfigTrialStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The bridge has been revoked (`BRIDGE_REVOKED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/logs": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Read diagnostic log lines from a Serial Bridge owned by this gate (AC-29, RC-12)",
+        "description": "Reads buffered diagnostic log entries from a connected Serial Bridge owned by this gate via `logs_get` (`AC-29`, `RC-12`, web-only gate-admin). Never contains Wi-Fi passwords, private keys, nonces, signatures, `otaToken`, or plaintext `claimCode` (`UD-F22`).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/bridgeLogsSince"
+          },
+          {
+            "$ref": "#/components/parameters/bridgeLogsMax"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bridge diagnostic log page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeLogsResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/restart": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Restart a Serial Bridge owned by this gate (AC-28, RC-11)",
+        "description": "Restarts a connected Serial Bridge owned by this gate through the firmware `dks_restart` gate (`AC-28`, `RC-11`, `AD-38`, web-only gate-admin, requires step-up confirmation). Refused when a board session or radio command transaction is active.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Optional confirmation flag."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bridge restart initiated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRestartResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Bridge restart accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRestartResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/radio": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Get LoRa USB stick radio settings and cached DB-4 parameters for a Serial Bridge (AC-23, AC-24, DB-4)",
+        "description": "Returns cached `DB-4` LoRa radio settings (`cached`, `cachedAt`, `cachedSource`), whether live AT query commands are supported (`readSupported`), the current `radio` state, and live-queried settings (`live`) when available (`AC-23`, `AC-24`, `DB-4`, `TC-5`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "LoRa radio settings (cached DB-4 and live query status).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRadioGetResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_RADIO_UNVERIFIED`, `BRIDGE_RADIO_QUERY_UNSUPPORTED`, `BRIDGE_RADIO_UPDATE_MODE`, `BRIDGE_ADMIN_UNSUPPORTED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Update LoRa USB stick radio parameters on a Serial Bridge (AC-25, RC-9)",
+        "description": "Validates and applies `RC-9` LoRa radio parameter changes (`SF`, `BW`, `CR`, `PWR`, `NETID`, `TXCH`, `RXCH`, `ADDR`, `LBT`, `KEY`) via a guarded Radio Command Transaction (`radio_at`) at 19200 8N1 (`AC-25`, `RC-9`, `UD-F4`, web-only gate-admin, requires step-up confirmation and `farUnitAcknowledged: true`). Saves verified settings to `DB-4` (`radio_settings`, `source = 'set'`).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BridgeRadioUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Radio settings applied and AT command mode exited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRadioMutationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_RADIO_UNVERIFIED`, `BRIDGE_RADIO_UPDATE_MODE`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity (`AC-30`: `BRIDGE_RADIO_REJECTED` when an AT command is rejected by the `RC-9` allow-list grammar).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/radio/at": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Run advanced allow-listed RC-9 AT commands on a Serial Bridge's LoRa USB stick (AC-26, RC-9)",
+        "description": "Runs 1 to 8 allow-listed `RC-9` AT commands inside a guarded Radio Command Transaction (`radio_at`) on a Serial Bridge owned by this gate (`AC-26`, `RC-9`, web-only gate-admin, requires step-up confirmation). Commands that mutate radio link parameters require `farUnitAcknowledged: true`.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BridgeRadioAtRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "AT command results and post-transaction radio state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRadioMutationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_RADIO_UNVERIFIED`, `BRIDGE_RADIO_UPDATE_MODE`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity (`AC-30`: `BRIDGE_RADIO_REJECTED` when an AT command is rejected by the `RC-9` allow-list grammar).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/radio/recover": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Recover a Serial Bridge's LoRa USB stick from AT command mode (AC-27, RC-10)",
+        "description": "Runs a recovery Radio Command Transaction (`radio_recover`, `AC-27`, `RC-10`, `UD-B7`, web-only gate-admin, requires step-up confirmation) that enters AT command mode at 19200 8N1 and confirms `AT+EXIT` back to transparent stream mode.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Radio recovery transaction completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeRadioMutationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`AC-30`: `BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_RADIO_UNVERIFIED`, `BRIDGE_RADIO_UPDATE_MODE`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/bridge": {
       "get": {
         "tags": [
@@ -11812,6 +12637,30 @@
         "schema": {
           "type": "string"
         }
+      },
+      "bridgeLogsSince": {
+        "name": "since",
+        "in": "query",
+        "required": false,
+        "description": "Byte sequence cursor since boot (`uint32`, default `0` = oldest buffered log entry).",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "default": 0
+        }
+      },
+      "bridgeLogsMax": {
+        "name": "max",
+        "in": "query",
+        "required": false,
+        "description": "Maximum number of log bytes to return (`1` to `2048`, default `2048`).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048,
+          "default": 2048
+        }
       }
     },
     "responses": {
@@ -11881,6 +12730,36 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BridgeAdminLost": {
+        "description": "Bad Gateway (`AC-30`: `BRIDGE_ADMIN_LOST` when the bridge WebSocket disconnected before answering, or `BRIDGE_RADIO_NO_ENTRY` / `BRIDGE_RADIO_NO_REPLY` / `BRIDGE_SAVE_FAILED` / `BRIDGE_ADMIN_REFUSED`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BridgeAdminError"
+            }
+          }
+        }
+      },
+      "BridgeOffline": {
+        "description": "Service Unavailable (`AC-30`: `BRIDGE_OFFLINE` when the bridge is not connected, or `BRIDGE_NOT_READY` / `BRIDGE_BUSY` / `BRIDGE_RADIO_LINE_BUSY` / `BRIDGE_USB_UNPLUGGED`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BridgeAdminError"
+            }
+          }
+        }
+      },
+      "BridgeAdminTimeout": {
+        "description": "Gateway Timeout (`AC-30`: `BRIDGE_ADMIN_TIMEOUT` when the bridge did not answer within 30 seconds).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BridgeAdminError"
             }
           }
         }
@@ -16363,6 +17242,914 @@
               }
             ],
             "description": "Active or last USB LoRa stick firmware update state (`RF-15`), or `null`."
+          }
+        }
+      },
+      "BridgeAdminErrorCode": {
+        "type": "string",
+        "enum": [
+          "BRIDGES_OFF",
+          "BRIDGE_NONE",
+          "BRIDGE_REVOKED",
+          "BRIDGE_ADMIN_RATE",
+          "BRIDGE_OFFLINE",
+          "BRIDGE_ADMIN_UNSUPPORTED",
+          "BRIDGE_RADIO_UNVERIFIED",
+          "BRIDGE_RADIO_QUERY_UNSUPPORTED",
+          "BRIDGE_ADMIN_BUSY",
+          "BRIDGE_ADMIN_IN_FLIGHT",
+          "BRIDGE_IN_USE",
+          "BRIDGE_NOT_REGISTERED",
+          "BRIDGE_BUSY",
+          "BRIDGE_RADIO_REJECTED",
+          "BRIDGE_RADIO_NO_ENTRY",
+          "BRIDGE_RADIO_NO_REPLY",
+          "BRIDGE_RADIO_LINE_BUSY",
+          "BRIDGE_RADIO_UPDATE_MODE",
+          "BRIDGE_NOT_READY",
+          "BRIDGE_USB_UNPLUGGED",
+          "BRIDGE_SAVE_FAILED",
+          "BRIDGE_ADMIN_REFUSED",
+          "BRIDGE_ADMIN_LOST",
+          "BRIDGE_ADMIN_TIMEOUT"
+        ],
+        "description": "Machine-readable `AC-30` remote administration error code."
+      },
+      "BridgeAdminError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "description": "Error response for Serial Bridge remote administration (`AC-30`). Failed radio transactions also carry `radio`/`radioState`, `exitConfirmed`, and partial `results` (`RC-5`, `SB-19`).",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable `AC-30` error message."
+          },
+          "code": {
+            "$ref": "#/components/schemas/BridgeAdminErrorCode"
+          },
+          "field": {
+            "type": "string",
+            "description": "Field name when a specific configuration or radio field failed validation."
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based command index when an AT command is rejected (`BRIDGE_RADIO_REJECTED`)."
+          },
+          "radio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeRadioState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Post-failure LoRa USB stick state reported by the bridge (`RC-5`, `SB-19`)."
+          },
+          "exitConfirmed": {
+            "type": "boolean",
+            "description": "Whether `AT+EXIT` was confirmed before the failure."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioCommandResult"
+            },
+            "description": "AT command results collected prior to the failure."
+          }
+        }
+      },
+      "BridgeAdminStatus": {
+        "type": "object",
+        "required": [
+          "firmware",
+          "idf",
+          "boardVariant",
+          "chipRev",
+          "keySource",
+          "features",
+          "flashEncryptionEnabled",
+          "nvsEncrypted",
+          "uptimeS",
+          "resetReason",
+          "crash",
+          "heap",
+          "stacks",
+          "network",
+          "server",
+          "serial",
+          "radio",
+          "config",
+          "clock"
+        ],
+        "description": "Live Serial Bridge status and hardware diagnostics returned by `GET /api/gates/{phone}/bridges/{id}/status` (`AC-19`, `RC-6`, `RC-26`). `network.wifiSsid` and `network.wifiRssi` are `null` when `!features.includes('wifi')` (`p4-eth`).",
+        "properties": {
+          "firmware": {
+            "type": "string",
+            "description": "Bridge application firmware version (`RC-6`)."
+          },
+          "idf": {
+            "type": "string",
+            "description": "ESP-IDF version (`RC-6`)."
+          },
+          "boardVariant": {
+            "$ref": "#/components/schemas/BridgeBoardVariant"
+          },
+          "chipRev": {
+            "type": "string",
+            "description": "ESP32-P4 wafer revision `<major>.<minor>` (for example `\"3.1\"`, `RC-26`)."
+          },
+          "keySource": {
+            "$ref": "#/components/schemas/BridgeKeySource"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Capability flags reported by the bridge (`DC-6`, `DC-27`, `RC-26`)."
+          },
+          "flashEncryptionEnabled": {
+            "type": "boolean",
+            "description": "True when ESP32-P4 XTS-AES-256 hardware flash encryption is active (`RC-6`, `RC-26`)."
+          },
+          "nvsEncrypted": {
+            "type": "boolean",
+            "description": "True when NVS encryption (`nvs_keys`) is active (`RC-6`, `RC-26`)."
+          },
+          "uptimeS": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bridge uptime in seconds (`RC-6`)."
+          },
+          "resetReason": {
+            "type": "string",
+            "description": "Last ESP-IDF reset reason (`RC-6`)."
+          },
+          "crash": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "task",
+                  "pc"
+                ],
+                "properties": {
+                  "task": {
+                    "type": "string"
+                  },
+                  "pc": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heap": {
+            "type": "object",
+            "required": [
+              "internalFree",
+              "internalMinFree",
+              "psramFree"
+            ],
+            "properties": {
+              "internalFree": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "internalMinFree": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "psramFree": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "stacks": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "network": {
+            "type": "object",
+            "required": [
+              "link",
+              "ethLinkUp",
+              "ipv4Mode",
+              "ipv4",
+              "gateway",
+              "dns"
+            ],
+            "description": "Active uplink and IPv4 parameters (`RC-6`, `RC-26`). `wifiSsid` and `wifiRssi` are `null` when `!features.includes('wifi')`.",
+            "properties": {
+              "link": {
+                "$ref": "#/components/schemas/BridgeLinkType"
+              },
+              "ethLinkUp": {
+                "type": "boolean"
+              },
+              "ipv4Mode": {
+                "type": "string"
+              },
+              "ipv4": {
+                "type": "string"
+              },
+              "gateway": {
+                "type": "string"
+              },
+              "dns": {
+                "type": "string"
+              },
+              "wifiSsid": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Connected Wi-Fi SSID on `p4-wifi6`, or `null` when `!features.includes('wifi')`."
+              },
+              "wifiRssi": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": -127,
+                "maximum": 0,
+                "description": "Wi-Fi RSSI in dBm on `p4-wifi6`, or `null` when `!features.includes('wifi')`."
+              }
+            }
+          },
+          "server": {
+            "type": "object",
+            "required": [
+              "url",
+              "state"
+            ],
+            "description": "WebSocket server link status (`RC-6`).",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          "serial": {
+            "type": "object",
+            "required": [
+              "ready",
+              "baud",
+              "rxBytes",
+              "txBytes",
+              "dropped"
+            ],
+            "description": "USB 2.0 High-Speed OTG serial host status (`RC-6`).",
+            "properties": {
+              "ready": {
+                "type": "boolean"
+              },
+              "baud": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "usbVid": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ]
+              },
+              "usbPid": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ]
+              },
+              "rxBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "txBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "dropped": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "radio": {
+            "type": "object",
+            "required": [
+              "state",
+              "profileVerified",
+              "lastResult"
+            ],
+            "properties": {
+              "state": {
+                "$ref": "#/components/schemas/BridgeRadioState"
+              },
+              "profileVerified": {
+                "type": "boolean"
+              },
+              "lastResult": {
+                "type": "string"
+              }
+            }
+          },
+          "config": {
+            "type": "object",
+            "required": [
+              "configured",
+              "linked",
+              "lastChange"
+            ],
+            "properties": {
+              "configured": {
+                "type": "boolean"
+              },
+              "linked": {
+                "type": "boolean"
+              },
+              "lastChange": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "committed",
+                  "reverted"
+                ]
+              }
+            }
+          },
+          "clock": {
+            "type": "object",
+            "required": [
+              "floorSet",
+              "lastServerTimeAt"
+            ],
+            "properties": {
+              "floorSet": {
+                "type": "boolean"
+              },
+              "lastServerTimeAt": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "BridgeNetMode": {
+        "type": "string",
+        "enum": [
+          "dhcp",
+          "static"
+        ],
+        "description": "Ethernet IPv4 addressing mode (`dhcp` or `static`)."
+      },
+      "BridgeConfig": {
+        "type": "object",
+        "required": [
+          "hostname",
+          "netMode",
+          "ip",
+          "mask",
+          "gw",
+          "dns",
+          "serverUrl"
+        ],
+        "description": "Serial Bridge network and server configuration returned by `GET /api/gates/{phone}/bridges/{id}/config` (`AC-20`, `RC-5`). `wifiSsid` and `wifiPassSet` are read-only and present on `p4-wifi6` (`INV-24`).",
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Bridge mDNS / DHCP hostname (1 to 32 lowercase letters, digits, and hyphens, `PC-7`)."
+          },
+          "netMode": {
+            "$ref": "#/components/schemas/BridgeNetMode"
+          },
+          "ip": {
+            "type": "string",
+            "description": "Static IPv4 address (or `\"\"` when `netMode === \"dhcp\"`)."
+          },
+          "mask": {
+            "type": "string",
+            "description": "Static IPv4 netmask."
+          },
+          "gw": {
+            "type": "string",
+            "description": "Static IPv4 default gateway."
+          },
+          "dns": {
+            "type": "string",
+            "description": "Static IPv4 DNS server."
+          },
+          "serverUrl": {
+            "type": "string",
+            "description": "Target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Whether initial provisioning has been completed on the bridge."
+          },
+          "wifiSsid": {
+            "type": "string",
+            "description": "Configured Wi-Fi SSID on `p4-wifi6` (read-only over the server link, `INV-24`)."
+          },
+          "wifiPassSet": {
+            "type": "boolean",
+            "description": "Whether a Wi-Fi password is saved in NVS on `p4-wifi6` (`INV-24`)."
+          }
+        }
+      },
+      "BridgeConfigUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "description": "Remote configuration update payload (`AC-21`, `RC-5`, `RC-7`, `INV-24`). At least one field is required; Wi-Fi credentials cannot be changed remotely. Changes apply under a 300-second auto-revert trial.",
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[a-z0-9-]+$",
+            "description": "1 to 32 lowercase letters, digits, and hyphens (`PC-7`)."
+          },
+          "netMode": {
+            "$ref": "#/components/schemas/BridgeNetMode"
+          },
+          "ip": {
+            "type": "string",
+            "description": "Static IPv4 address (required with `mask` when `netMode === \"static\"`)."
+          },
+          "mask": {
+            "type": "string",
+            "description": "Static IPv4 netmask (required with `ip` when `netMode === \"static\"`)."
+          },
+          "gw": {
+            "type": "string",
+            "description": "Static IPv4 default gateway."
+          },
+          "dns": {
+            "type": "string",
+            "description": "Static IPv4 DNS server."
+          },
+          "serverUrl": {
+            "type": "string",
+            "description": "Target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
+          }
+        }
+      },
+      "BridgeConfigSetResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "trialId",
+          "trialSeconds",
+          "restarting"
+        ],
+        "description": "Result of `PUT /api/gates/{phone}/bridges/{id}/config` (`AC-21`, `RC-7`).",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "trialId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Identifier for the active 300-second auto-revert trial (`null` when `restarting` is `false`)."
+          },
+          "trialSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Auto-revert window in seconds (`300` when restarting into a trial, `0` when nothing changed)."
+          },
+          "restarting": {
+            "type": "boolean",
+            "description": "True when the bridge saved a change and is restarting into the 300-second auto-revert trial."
+          }
+        }
+      },
+      "BridgeConfigTrialStatus": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "description": "Status of a 300-second `config_set` auto-revert trial (`SB-21`, `RC-7`).",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending",
+              "committed",
+              "reverted",
+              "timed_out"
+            ]
+          },
+          "trialId": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "ISO 8601 UTC timestamp when the trial started."
+          },
+          "finishedAt": {
+            "type": "string",
+            "description": "ISO 8601 UTC timestamp when the trial committed, reverted, or timed out."
+          },
+          "error": {
+            "type": "string",
+            "description": "Optional reason when a trial reverted or timed out."
+          }
+        }
+      },
+      "BridgeLogsResult": {
+        "type": "object",
+        "required": [
+          "lines",
+          "next",
+          "lost"
+        ],
+        "description": "Buffered diagnostic log page from a Serial Bridge (`AC-29`, `RC-12`).",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sanitized UTF-8 log lines."
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Next byte sequence cursor (`uint32`) to pass as `since` on subsequent requests."
+          },
+          "lost": {
+            "type": "boolean",
+            "description": "True when `since` was older than the bridge's in-RAM ring buffer and earlier bytes were overwritten."
+          }
+        }
+      },
+      "BridgeRestartResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "restarting"
+        ],
+        "description": "Result of `POST /api/gates/{phone}/bridges/{id}/restart` (`AC-28`, `RC-11`).",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "restarting": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "RadioSettingsValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "LoRa USB stick parameter values (`RC-9`, `DB-4`).",
+        "properties": {
+          "SF": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 12,
+            "description": "Spreading factor (`7` to `12`)."
+          },
+          "BW": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2,
+            "description": "Bandwidth (`0` = 125 kHz, `1` = 250 kHz, `2` = 500 kHz)."
+          },
+          "CR": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "description": "Coding rate (`1` to `4`)."
+          },
+          "PWR": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 22,
+            "description": "Transmit power in dBm (`10` to `22`)."
+          },
+          "NETID": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Network ID (`0` to `65535`)."
+          },
+          "TXCH": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80,
+            "description": "Transmit channel (`0` to `80`)."
+          },
+          "RXCH": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80,
+            "description": "Receive channel (`0` to `80`)."
+          },
+          "ADDR": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Station address (`0` to `65535`)."
+          },
+          "LBT": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Listen-before-talk (`0` = off, `1` = on)."
+          },
+          "KEY": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Encryption key (`0` to `65535`)."
+          },
+          "sf": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 12
+          },
+          "bw": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "cr": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "pwr": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 22
+          },
+          "netId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "txCh": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "rxCh": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "addr": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "lbt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "key": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        }
+      },
+      "BridgeRadioGetResponse": {
+        "type": "object",
+        "required": [
+          "readSupported",
+          "radio",
+          "cached",
+          "cachedAt",
+          "cachedSource",
+          "live"
+        ],
+        "description": "LoRa USB stick radio state, cached `DB-4` parameters, and live query values (`AC-23`, `AC-24`, `DB-4`, `TC-5`).",
+        "properties": {
+          "readSupported": {
+            "type": "boolean",
+            "description": "True when both `features.includes('radio_at')` and `config.transports.bridge.radioQueries` are enabled (`TC-5`)."
+          },
+          "radio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeRadioState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current LoRa USB stick state reported by the bridge."
+          },
+          "cached": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RadioSettingsValues"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last known radio parameters stored in `bridge_devices.radio_settings` (`DB-4`), or `null`."
+          },
+          "cachedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601 UTC timestamp when `cached` was recorded (`bridge_devices.radio_settings_at`), or `null`."
+          },
+          "cachedSource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "read",
+              "set",
+              null
+            ],
+            "description": "How `cached` was recorded (`'read'`, `'set'`, or `null`)."
+          },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RadioSettingsValues"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live-queried radio parameters from the stick when `readSupported` is `true`, or `null`."
+          }
+        }
+      },
+      "BridgeRadioUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "farUnitAcknowledged"
+        ],
+        "description": "Typed `RC-9` LoRa radio parameter update request (`AC-25`). Requires `farUnitAcknowledged: true` confirming the gate-side radio will be matched on site.",
+        "properties": {
+          "farUnitAcknowledged": {
+            "type": "boolean",
+            "const": true,
+            "description": "Must be `true` to confirm that changing the bridge stick requires matching the far-unit radio at the gate on site."
+          },
+          "SF": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 12
+          },
+          "BW": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "CR": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "PWR": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 22
+          },
+          "NETID": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "TXCH": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "RXCH": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "ADDR": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "LBT": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "KEY": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        }
+      },
+      "BridgeRadioAtRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "commands"
+        ],
+        "description": "Advanced allow-listed `RC-9` AT command list (`AC-26`, 1 to 8 commands of at most 48 printable ASCII characters each).",
+        "properties": {
+          "commands": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
+            },
+            "description": "1 to 8 `RC-9` allow-listed AT commands (for example `\"AT+VER\"`, `\"AT+SF=7\"`)."
+          },
+          "farUnitAcknowledged": {
+            "type": "boolean",
+            "description": "Required (`true`) when any command modifies radio parameters."
+          }
+        }
+      },
+      "RadioCommandResult": {
+        "type": "object",
+        "required": [
+          "command",
+          "reply",
+          "ok"
+        ],
+        "description": "Single AT command execution result from a Radio Command Transaction (`RC-5`, `SB-22`).",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "reply": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BridgeRadioMutationResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "radio",
+          "exitConfirmed",
+          "results"
+        ],
+        "description": "Result of `PUT /api/gates/{phone}/bridges/{id}/radio`, `POST /api/gates/{phone}/bridges/{id}/radio/at`, or `POST /api/gates/{phone}/bridges/{id}/radio/recover` (`AC-25`, `AC-26`, `AC-27`, `RC-5`).",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "radio": {
+            "$ref": "#/components/schemas/BridgeRadioState"
+          },
+          "exitConfirmed": {
+            "type": "boolean",
+            "description": "True when `AT+EXIT` reply was confirmed and the stick returned to transparent stream mode."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioCommandResult"
+            },
+            "description": "Per-command replies in execution order (`[]` for `radio/recover`)."
           }
         }
       },

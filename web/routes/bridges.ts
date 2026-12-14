@@ -29,6 +29,46 @@ function parseIdentifySeconds(raw: unknown): number {
   return n;
 }
 
+function parseLogsQuery(query: unknown): { since: number; max: number } {
+  const q = (query && typeof query === 'object' ? query : {}) as Record<string, unknown>;
+  let since = 0;
+  if (q.since !== undefined && q.since !== '') {
+    const n = Number(q.since);
+    if (!Number.isInteger(n) || n < 0 || n > 0xFFFFFFFF) {
+      throw dk.bridgeAdminFailure('invalid_arg', { field: 'since', message: 'since must be a non-negative 32-bit integer.' });
+    }
+    since = n;
+  }
+  let max = 2048;
+  if (q.max !== undefined && q.max !== '') {
+    const n = Number(q.max);
+    if (!Number.isInteger(n) || n < 1 || n > 2048) {
+      throw dk.bridgeAdminFailure('invalid_arg', { field: 'max', message: 'max must be from 1 to 2048.' });
+    }
+    max = n;
+  }
+  return { since, max };
+}
+
+const UPPER_TO_LOWER_RADIO_KEY: Record<string, string> = {
+  SF: 'sf', BW: 'bw', CR: 'cr', PWR: 'pwr', NETID: 'netId',
+  TXCH: 'txCh', RXCH: 'rxCh', ADDR: 'addr', LBT: 'lbt', KEY: 'key',
+};
+
+function normalizeRadioUpdateBody(body: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...body };
+  for (const [upper, lower] of Object.entries(UPPER_TO_LOWER_RADIO_KEY)) {
+    if (out[lower] === undefined && out[upper] !== undefined) {
+      out[lower] = out[upper];
+    }
+  }
+  return out;
+}
+
+function summarizeAtCommands(commands: string[]): string {
+  return commands.map((cmd) => (cmd.includes('=') ? cmd : cmd.replace(/\?$/, ''))).join(', ');
+}
+
 /**
  * Checks a bridge claim (device ID plus the claim code shown by the bridge, or a recent boot-button press) against the
  * pending bridge connected to this server, with the claim-attempt rate limits. Registers nothing.
@@ -179,6 +219,26 @@ export function bridgesRoutes(modules: Modules): Route[] {
     return row && row.gate_phone === phone ? row : null;
   }
 
+  async function requireActiveOwnedBridge(phone: string, rawId: string): Promise<dk.BridgeDeviceRow> {
+    ensureEnabled();
+    const owned = await ownedBridge(phone, rawId);
+    if (!owned) throw dk.httpError('Bridge not found', 404);
+    if (owned.revoked_at !== null) throw dk.bridgeAdminFailure('revoked');
+    return owned;
+  }
+
+  function requireRadioAtFeature(bridgeId: string): dk.BridgeLiveStatus {
+    const live = bridgeLinks.statusOf(bridgeId);
+    if (!live) throw dk.bridgeAdminFailure('offline');
+    if (!live.features.includes('radio_at')) throw dk.bridgeAdminFailure('radio_unverified');
+    return live;
+  }
+
+  function errorCodeOf(err: unknown): string {
+    const code = (err as { code?: unknown } | null)?.code;
+    return typeof code === 'string' && code ? code : 'ERROR';
+  }
+
   async function gateBridgeInfos(phone: string): Promise<dk.BridgeDeviceInfo[]> {
     const [rows, activeId] = await Promise.all([dk.listGateBridgeDevices(store, phone), gateBridgeId(phone)]);
     return rows.map((row) => dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), row.id === activeId));
@@ -289,6 +349,7 @@ export function bridgesRoutes(modules: Modules): Route[] {
       const owned = await ownedBridge(gate.phoneNumber, params.id);
       if (!owned) return [404, { error: 'Bridge not found' }];
       if (!(await dk.forgetBridgeDevice(store, owned.id, gate.phoneNumber))) return [404, { error: 'Bridge not found' }];
+      bridges.clearConfigTrial(owned.id);
       bridges.disconnectLive(owned.id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
@@ -370,6 +431,273 @@ export function bridgesRoutes(modules: Modules): Route[] {
         return [409, { error: 'This gate has no bridge device.' }];
       }
       return revokeBridge(session, gate, bridgeId, body);
+    })),
+
+    // AC-19: live status & diagnostics (RC-6, RC-26)
+    webOnly(route('GET', `${G}/bridges/:id/status`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      const status = await bridgeLinks.adminCall(owned.id, 'status_get', {});
+      return [200, status];
+    })),
+
+    // AC-20: network & server configuration (RC-5, INV-24)
+    webOnly(route('GET', `${G}/bridges/:id/config`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      const raw = await bridgeLinks.adminCall(owned.id, 'config_get', {});
+      const live = bridgeLinks.statusOf(owned.id);
+      const hasWifi = Boolean(live?.features.includes('wifi'));
+      const out: Record<string, unknown> = {
+        hostname: raw.hostname,
+        netMode: raw.ethUseStatic ? 'static' : 'dhcp',
+        ip: raw.ethIp,
+        mask: raw.ethNetmask,
+        gw: raw.ethGateway,
+        dns: raw.ethDns,
+        serverUrl: raw.serverUrl,
+        configured: raw.configured,
+      };
+      if (hasWifi) {
+        if (raw.wifiSsid !== undefined) out.wifiSsid = raw.wifiSsid;
+        if (raw.wifiPassSet !== undefined) out.wifiPassSet = raw.wifiPassSet;
+      }
+      return [200, out];
+    })),
+
+    // AC-21: update network/server configuration with 300 s auto-revert trial (RC-7, SB-20..SB-23)
+    webOnly(route('PUT', `${G}/bridges/:id/config`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      const validated = dk.checkConfigSet(body);
+      const fieldList = Object.keys(validated).join(', ');
+
+      const result = await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'config_set', validated as Record<string, unknown>);
+        } catch (err) {
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session!.user,
+            action: 'bridge',
+            summary: `Changed the bridge's settings (${fieldList}) (failed: ${errorCodeOf(err)})`,
+          });
+          throw err;
+        }
+      });
+
+      if (result.restarting) {
+        const trial = bridges.startConfigTrial(owned.id, {
+          user: session!.user,
+          gatePhone: gate.phoneNumber,
+          fields: Object.keys(validated),
+        });
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: session!.user,
+          action: 'bridge',
+          summary: `Changed the bridge's settings (${fieldList}); the bridge restarts and keeps them only if it completes welcome within 5 minutes`,
+        });
+        return [200, { ok: true, trialId: trial.trialId, trialSeconds: 300, restarting: true }];
+      }
+
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: `Changed the bridge's settings (${fieldList})`,
+      });
+      return [200, { ok: true, trialId: null, trialSeconds: 0, restarting: false }];
+    })),
+
+    // SB-21: poll 300 s auto-revert trial status
+    webOnly(route('GET', `${G}/bridges/:id/config/trial`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      return [200, bridges.getConfigTrial(owned.id)];
+    })),
+
+    // AC-29: buffered diagnostic log lines (RC-12)
+    webOnly(route('GET', `${G}/bridges/:id/logs`, 'gate-admin', async ({ session, gate, params, req }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      const { since, max } = parseLogsQuery(req.query);
+      const res = await bridgeLinks.adminCall(owned.id, 'logs_get', { since, max });
+      const lines = res.text
+        ? res.text.split(/\r?\n/).filter((l, i, arr) => i < arr.length - 1 || l.length > 0)
+        : [];
+      return [200, { lines, next: res.next, lost: res.lost }];
+    })),
+
+    // AC-28: restart bridge (RC-11, SB-20, SB-22, SB-23)
+    webOnly(route('POST', `${G}/bridges/:id/restart`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'restart', {});
+        } catch (err) {
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session!.user,
+            action: 'bridge',
+            summary: `Restarted the bridge (failed: ${errorCodeOf(err)})`,
+          });
+          throw err;
+        }
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: 'Restarted the bridge',
+      });
+      return [200, { ok: true, restarting: true }];
+    })),
+
+    // AC-23 / AC-24: LoRa USB stick state & DB-4 cached settings
+    webOnly(route('GET', `${G}/bridges/:id/radio`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      const live = requireRadioAtFeature(owned.id);
+      return [200, {
+        readSupported: dk.RADIO_READ_SUPPORTED,
+        radio: live.radio ?? null,
+        cached: owned.radio_settings ?? null,
+        cachedAt: owned.radio_settings_at ?? null,
+        cachedSource: owned.radio_settings_source ?? null,
+        live: null,
+      }];
+    })),
+
+    // AC-25: update LoRa radio parameters (RC-9, DB-4, SB-20, SB-22, SB-23)
+    webOnly(route('PUT', `${G}/bridges/:id/radio`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      requireRadioAtFeature(owned.id);
+      const checked = dk.checkRadioSettings(normalizeRadioUpdateBody(body), owned.radio_settings);
+      const changeDesc = checked.changed
+        .map((c) => `${c.label} ${c.oldVal ?? '?'}→${c.newVal}`)
+        .join(', ');
+
+      const result = await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'radio_at', { commands: checked.commands });
+        } catch (err) {
+          if ((err as { radio?: unknown } | null)?.radio === 'unknown') {
+            await dk.clearRadioSettings(store, owned.id);
+          }
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session!.user,
+            action: 'bridge',
+            summary: `Changed the bridge radio's settings: ${changeDesc} (failed: ${errorCodeOf(err)})`,
+          });
+          throw err;
+        }
+      });
+
+      if (result.radio === 'unknown') {
+        await dk.clearRadioSettings(store, owned.id);
+      } else if (result.radio === 'ok' && result.exitConfirmed && result.results.every((r) => r.ok)) {
+        const merged: dk.RadioSettingsValues = { ...(owned.radio_settings ?? {}), ...checked.values };
+        await dk.saveRadioSettings(store, owned.id, merged, 'set');
+      }
+
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: `Changed the bridge radio's settings: ${changeDesc}`,
+      });
+      return [200, {
+        ok: true,
+        radio: result.radio,
+        exitConfirmed: result.exitConfirmed,
+        results: result.results,
+      }];
+    })),
+
+    // AC-26: run allow-listed RC-9 AT commands (SB-20, SB-22, SB-23)
+    webOnly(route('POST', `${G}/bridges/:id/radio/at`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      requireRadioAtFeature(owned.id);
+      const commands = dk.checkAtCommands(body.commands);
+      if (commands.some((c) => c.includes('=')) && body.farUnitAcknowledged !== true && body.acknowledgeFarUnit !== true) {
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: 'farUnitAcknowledged',
+          message: 'Confirm that the radio at the gate will be changed to match; this bridge cannot change it.',
+        });
+      }
+      const cmdDesc = summarizeAtCommands(commands);
+
+      const result = await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'radio_at', { commands });
+        } catch (err) {
+          if ((err as { radio?: unknown } | null)?.radio === 'unknown') {
+            await dk.clearRadioSettings(store, owned.id);
+          }
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session!.user,
+            action: 'bridge',
+            summary: `Sent radio commands: ${cmdDesc} (failed: ${errorCodeOf(err)})`,
+          });
+          throw err;
+        }
+      });
+
+      if (
+        result.radio === 'unknown'
+        || (commands.some((c) => c.includes('=')) && result.results.some((r, i) => commands[i]?.includes('=') && r.ok))
+      ) {
+        await dk.clearRadioSettings(store, owned.id);
+      }
+
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: `Sent radio commands: ${cmdDesc}`,
+      });
+      return [200, {
+        ok: true,
+        radio: result.radio,
+        exitConfirmed: result.exitConfirmed,
+        results: result.results,
+      }];
+    })),
+
+    // AC-27: recover LoRa USB stick from AT command mode (RC-10, SB-20, SB-22, SB-23)
+    webOnly(route('POST', `${G}/bridges/:id/radio/recover`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      requireRadioAtFeature(owned.id);
+
+      const result = await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'radio_recover', {});
+        } catch (err) {
+          if ((err as { radio?: unknown } | null)?.radio === 'unknown') {
+            await dk.clearRadioSettings(store, owned.id);
+          }
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session!.user,
+            action: 'bridge',
+            summary: `Recovered the bridge's radio (failed: ${errorCodeOf(err)})`,
+          });
+          throw err;
+        }
+      });
+
+      if (result.radio === 'unknown') {
+        await dk.clearRadioSettings(store, owned.id);
+      }
+
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: `Recovered the bridge's radio (${result.radio})`,
+      });
+      return [200, {
+        ok: true,
+        radio: result.radio,
+        exitConfirmed: result.exitConfirmed,
+        results: [],
+      }];
     })),
   ];
 }

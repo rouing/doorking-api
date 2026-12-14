@@ -28,6 +28,7 @@ const BOOT_BUTTON_WINDOW_MS = 120_000;
 const STARTUP_GRACE_MS = 60_000;
 const OFFLINE_ALERT_MS = 15 * 60_000;
 const SHUTDOWN_TERMINATE_MS = 2_000;
+const CONFIG_TRIAL_TIMEOUT_MS = 900_000;
 
 const MAX_UNAUTH_PER_ADDR = 8;
 const MAX_UNAUTH_TOTAL = 256;
@@ -96,6 +97,29 @@ function abortHandshake(socket: Duplex, status: number, message: string): void {
   socket.destroy();
 }
 
+export interface ConfigTrialStatus {
+  status: 'none' | 'pending' | 'committed' | 'reverted' | 'timed_out';
+  trialId?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+interface ConfigTrialEntry {
+  trialId: string;
+  status: 'pending' | 'committed' | 'reverted' | 'timed_out';
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  user: string;
+  gatePhone: string;
+  fields: string[];
+  connAtStart: dk.BridgeConnectionHandle | null;
+  reconnected: boolean;
+  checkingStatus: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export interface PendingBridgeDevice {
   deviceId: string;
   spkiBase64: string;
@@ -150,11 +174,15 @@ export function createBridges(
   const lastAuthFailHistoryAt = new Map<string, number>();
   const lastRadioAlertAt = new Map<string, number>();
   const usedNonces = new Set<string>();
+  const configTrials = new Map<string, ConfigTrialEntry>();
 
   const upgradeLimiter = new RateLimiterMemory({ points: 60, duration: UPGRADE_WINDOW_S });
   const authFailLimiter = new RateLimiterMemory({ points: 10, duration: UPGRADE_WINDOW_S });
   const claimFailLimiter = new RateLimiterMemory({ points: 5, duration: UPGRADE_WINDOW_S });
   const userRegisterLimiter = new RateLimiterMemory({ points: 5, duration: UPGRADE_WINDOW_S });
+  const adminReadUserLimiter = new RateLimiterMemory({ points: 30, duration: 60 });
+  const adminWriteUserLimiter = new RateLimiterMemory({ points: 10, duration: 60 });
+  const adminWriteDeviceLimiter = new RateLimiterMemory({ points: 10, duration: 60 });
 
   function isInStartupGrace(): boolean {
     return Date.now() - startedAt < STARTUP_GRACE_MS;
@@ -197,6 +225,122 @@ export function createBridges(
       return true;
     } catch {
       return false;
+    }
+  }
+
+  async function consumeAdminRead(username: string): Promise<void> {
+    try {
+      await adminReadUserLimiter.consume(dk.userKey(username));
+    } catch {
+      throw dk.bridgeAdminFailure('rate_limited');
+    }
+  }
+
+  async function consumeAdminWrite(username: string, deviceId: string): Promise<void> {
+    try {
+      await adminWriteUserLimiter.consume(dk.userKey(username));
+      await adminWriteDeviceLimiter.consume(deviceId);
+    } catch {
+      throw dk.bridgeAdminFailure('rate_limited');
+    }
+  }
+
+  async function finalizeConfigTrial(
+    deviceId: string,
+    outcome: 'committed' | 'reverted' | 'timed_out',
+    errorText?: string,
+  ): Promise<void> {
+    const entry = configTrials.get(deviceId);
+    if (!entry || entry.status !== 'pending') return;
+    clearTimeout(entry.timer);
+    entry.status = outcome;
+    entry.finishedAt = new Date().toISOString();
+    if (errorText) entry.error = errorText;
+
+    const summary = outcome === 'committed'
+      ? 'Bridge network change kept'
+      : outcome === 'reverted'
+        ? 'Bridge network change reverted after 300 s without reaching the server'
+        : 'Bridge did not reconnect after a network change';
+
+    await dk.addEvent(store, entry.gatePhone, {
+      user: entry.user,
+      action: 'bridge',
+      summary,
+    }).catch(logged('bridge', 'Config trial history failed'));
+
+    if (outcome === 'reverted') {
+      await gateAlert(
+        entry.gatePhone,
+        'Bridge network change reverted',
+        summary,
+        'gateFailures',
+      ).catch(logged('bridge', 'Config trial revert alert failed'));
+    }
+  }
+
+  function startConfigTrial(
+    deviceId: string,
+    opts: { user: string; gatePhone: string; fields: string[]; timeoutMs?: number },
+  ): { trialId: string; trialSeconds: number } {
+    const prev = configTrials.get(deviceId);
+    if (prev) clearTimeout(prev.timer);
+
+    const trialId = crypto.randomUUID();
+    const timeoutMs = opts.timeoutMs ?? CONFIG_TRIAL_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      void finalizeConfigTrial(deviceId, 'timed_out', 'Bridge did not reconnect within 900 seconds.');
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    configTrials.set(deviceId, {
+      trialId,
+      status: 'pending',
+      startedAt: new Date().toISOString(),
+      user: opts.user,
+      gatePhone: opts.gatePhone,
+      fields: [...opts.fields],
+      connAtStart: bridgeLinks.connectionOf(deviceId),
+      reconnected: false,
+      checkingStatus: false,
+      timer,
+    });
+    return { trialId, trialSeconds: 300 };
+  }
+
+  function getConfigTrial(deviceId: string): ConfigTrialStatus {
+    const entry = configTrials.get(deviceId);
+    if (!entry) return { status: 'none' };
+    return {
+      status: entry.status,
+      trialId: entry.trialId,
+      startedAt: entry.startedAt,
+      ...(entry.finishedAt !== undefined && { finishedAt: entry.finishedAt }),
+      ...(entry.error !== undefined && { error: entry.error }),
+    };
+  }
+
+  async function checkTrialAfterReconnect(deviceId: string): Promise<void> {
+    const entry = configTrials.get(deviceId);
+    if (!entry || entry.status !== 'pending' || entry.checkingStatus) return;
+    entry.checkingStatus = true;
+    try {
+      const status = await bridgeLinks.adminCall(deviceId, 'status_get', {});
+      const lastChange = status.config?.lastChange;
+      if (lastChange === 'committed') {
+        await finalizeConfigTrial(deviceId, 'committed');
+      } else if (lastChange === 'reverted') {
+        await finalizeConfigTrial(
+          deviceId,
+          'reverted',
+          'Bridge network change reverted after 300 s without reaching the server',
+        );
+      }
+    } catch {
+      // Bridge may still be settling or offline; timer or next status/hello will resolve.
+    } finally {
+      const current = configTrials.get(deviceId);
+      if (current === entry) entry.checkingStatus = false;
     }
   }
 
@@ -382,7 +526,15 @@ export function createBridges(
     }
   }
 
+  function clearConfigTrial(deviceId: string): void {
+    const entry = configTrials.get(deviceId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    configTrials.delete(deviceId);
+  }
+
   function revokeLive(deviceId: string): void {
+    clearConfigTrial(deviceId);
     disconnectLive(deviceId, dk.BRIDGE_CLOSE_CODES.REVOKED);
   }
 
@@ -471,6 +623,9 @@ export function createBridges(
 
   function closeAll(code: number = dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART): void {
     stopping = true;
+    for (const entry of configTrials.values()) {
+      clearTimeout(entry.timer);
+    }
     for (const ws of [...allSockets]) {
       try {
         ws.close(code);
@@ -865,6 +1020,10 @@ export function createBridges(
                 ws.terminate();
                 return;
               }
+              const pendingTrial = configTrials.get(verified.deviceId);
+              if (pendingTrial && pendingTrial.status === 'pending' && connHandle !== pendingTrial.connAtStart) {
+                pendingTrial.reconnected = true;
+              }
               startHeartbeat();
               return;
             }
@@ -973,6 +1132,14 @@ export function createBridges(
         }
 
         function handleRegisteredMessage(deviceId: string, parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>): void {
+          if (parsed.kind === 'admin_result') {
+            const { radioChangedToUnknown } = bridgeLinks.handleAdminResult(deviceId, parsed.msg, connHandle ?? undefined);
+            if (radioChangedToUnknown) {
+              void maybeSendRadioCommandModeAlert(deviceId);
+            }
+            return;
+          }
+
           if (parsed.kind === 'hello') {
             bridgeLinks.updateHello(deviceId, parsed.msg, connHandle ?? undefined);
             void dk.syncBridgeHardwareIdentity(store, deviceId, {
@@ -993,6 +1160,11 @@ export function createBridges(
               }
             }).catch(logged('bridge', 'Sync bridge hardware identity failed'));
             void dk.touchBridgeSeen(store, deviceId, parsed.msg.firmware).catch(logged('bridge', 'Touch bridge seen failed'));
+            const trial = configTrials.get(deviceId);
+            if (trial && trial.status === 'pending' && connHandle !== trial.connAtStart) {
+              trial.reconnected = true;
+              void checkTrialAfterReconnect(deviceId);
+            }
             return;
           }
 
@@ -1000,6 +1172,21 @@ export function createBridges(
             const { radioChangedToUnknown } = bridgeLinks.updateStatus(deviceId, parsed.msg, connHandle ?? undefined);
             if (radioChangedToUnknown) {
               void maybeSendRadioCommandModeAlert(deviceId);
+            }
+            const trial = configTrials.get(deviceId);
+            if (trial && trial.status === 'pending' && connHandle !== trial.connAtStart) {
+              const rawLastChange = (parsed.msg as { lastChange?: unknown }).lastChange;
+              if (rawLastChange === 'committed') {
+                void finalizeConfigTrial(deviceId, 'committed');
+              } else if (rawLastChange === 'reverted') {
+                void finalizeConfigTrial(
+                  deviceId,
+                  'reverted',
+                  'Bridge network change reverted after 300 s without reaching the server',
+                );
+              } else if (trial.reconnected && !trial.checkingStatus) {
+                void checkTrialAfterReconnect(deviceId);
+              }
             }
             return;
           }
@@ -1075,6 +1262,11 @@ export function createBridges(
     consumeClaimAttempt,
     resetClaimFailures,
     consumeUserRegistration,
+    consumeAdminRead,
+    consumeAdminWrite,
+    startConfigTrial,
+    getConfigTrial,
+    clearConfigTrial,
     isInStartupGrace,
     wasRecentlyConnected,
     pendingCount: () => pendingDevices.size,

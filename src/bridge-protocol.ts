@@ -204,8 +204,8 @@ export const StatusGetResultSchema = z.object({
     ipv4: z.string(),
     gateway: z.string(),
     dns: z.string(),
-    wifiSsid: z.string().optional(),
-    wifiRssi: z.int().min(-127).max(0).optional(),
+    wifiSsid: z.string().nullable().optional(),
+    wifiRssi: z.int().min(-127).max(0).nullable().optional(),
   }),
   server: z.object({
     url: z.string(),

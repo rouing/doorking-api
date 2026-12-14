@@ -302,6 +302,22 @@ function createConnections(deps: ContextModule) {
     }
   }
   /**
+   * Coordinates with running gate jobs targeting `deviceId` (`SB-20`): refuses with `BRIDGE_IN_USE` (409)
+   * while a pull/send/relay job holds `bridge:<deviceId>`, and holds `bridge:<deviceId>` for the duration.
+   */
+  async function withBridgeLock<T>(deviceId: string, fn: () => Promise<T>): Promise<T> {
+    const key = `bridge:${deviceId}`;
+    if (runningOn(key) || relayCalls.get(key)) {
+      throw dk.bridgeAdminFailure('session_open');
+    }
+    relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+    try {
+      return await fn();
+    } finally {
+      releaseAccount([key]);
+    }
+  }
+  /**
    * For a change that replaces the working copy as a whole (Reset to gate, a pull-archive restore, some History
    * reverts), which an edit saved during a send would keep on top of what the send left: refused (409) while a send of
    * the gate is claimed and being prepared, or runs as its job or Web Serial lease (until that ends). Otherwise the
@@ -402,7 +418,7 @@ function createConnections(deps: ContextModule) {
   const connectionsIdle = (): boolean => !runningJobs().length && !hasCriticalLocalSync() && !relayCalls.size;
   return {
     jobs, lockKeyOf, currentJob, accountBusy, addingJobOf, forgetJob, busy, busyMessage,
-    acquireAccount, releaseAccount, withAccount, holdUnlessSending, sameConnection, requireSameConnection, stopNewJobs, isStopping, runningJobs, connectionsIdle,
+    acquireAccount, releaseAccount, withAccount, withBridgeLock, holdUnlessSending, sameConnection, requireSameConnection, stopNewJobs, isStopping, runningJobs, connectionsIdle,
     hasCriticalLocalSync, cancelNonCriticalLocalSyncs,
     pruneExpiredLease, pruneAllExpiredLeases, setLeaseExpiryHandler,
   };
@@ -2130,14 +2146,14 @@ export function createJobs(deps: ContextModule & EditingModule & MailModule & Pu
   const connections = createConnections(deps);
   const transfers = createTransfers(deps, connections);
   const scheduler = createScheduler(deps, connections, transfers);
-  const { accountBusy, lockKeyOf, addingJobOf, busy, currentJob, forgetJob, holdUnlessSending, isStopping, pruneExpiredLease, requireSameConnection, runningJobs, sameConnection, stopNewJobs, withAccount, hasCriticalLocalSync, cancelNonCriticalLocalSyncs } = connections;
+  const { accountBusy, lockKeyOf, addingJobOf, busy, currentJob, forgetJob, holdUnlessSending, isStopping, pruneExpiredLease, requireSameConnection, runningJobs, sameConnection, stopNewJobs, withAccount, withBridgeLock, hasCriticalLocalSync, cancelNonCriticalLocalSyncs } = connections;
   const {
     applyResidentsPull, broadcastRelayChange, prepareGateSend, publicJobFor, pulledMode, recordGateState, roleText,
     startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay,
     beginLocalSync, heartbeatLocalSync, completeLocalSync, completeLocalRelay, abortLocalSync,
   } = transfers;
   return {
-    accountBusy, lockKeyOf, addingJobOf, busy, currentJob, forgetJob, holdUnlessSending, isStopping, pruneExpiredLease, requireSameConnection, runningJobs, sameConnection, stopNewJobs, withAccount,
+    accountBusy, lockKeyOf, addingJobOf, busy, currentJob, forgetJob, holdUnlessSending, isStopping, pruneExpiredLease, requireSameConnection, runningJobs, sameConnection, stopNewJobs, withAccount, withBridgeLock,
     hasCriticalLocalSync, cancelNonCriticalLocalSyncs,
     applyResidentsPull, broadcastRelayChange, prepareGateSend, publicJobFor, pulledMode, recordGateState, roleText,
     startLoginCheck, startPull, startSend, jobStatusFor, pulseRelay,
