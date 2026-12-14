@@ -746,7 +746,7 @@ export function createBridges(
             }
 
             const verified = dk.verifyBridgeAuth(authMsg, {
-              host: bridgeHostOf(PUBLIC_HOST),
+              host: reqHost,
               nonce,
               headerDeviceId,
             });
