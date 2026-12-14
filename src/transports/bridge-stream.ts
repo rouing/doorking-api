@@ -6,6 +6,7 @@
  * `TC-1` timing, `TC-3` trigger scanner, and `SB-11` error text constants.
  */
 import { EventEmitter } from 'node:events';
+import type { z } from 'zod';
 import {
   bridgeStateOf,
   displayIdOf,
@@ -19,6 +20,9 @@ import {
 } from '../bridge-devices.ts';
 import {
   BRIDGE_MAX_BINARY_BYTES,
+  BRIDGE_MAX_TEXT_BYTES,
+  RC_RESULT_SCHEMAS,
+  type AdminResultMsg,
   type CreditMsg,
   type HelloMsg,
   type SessionAckMsg,
@@ -126,6 +130,175 @@ export const BRIDGE_FAULT = (code: string): string => `The gate's bridge device 
 export const BRIDGE_IMAGE_UNSAFE = (section: 'header' | 'names' | 'phone' | 'cards'): string =>
   `This directory contains a byte sequence that switches the gate's radio link into command mode (in the ${section} section), so it cannot be sent over the bridge. Change the entry that contains it, or send on site over Web Serial.`;
 
+export type RcAdminOp = keyof typeof RC_RESULT_SCHEMAS;
+export type RcAdminResult<Op extends RcAdminOp> = z.infer<(typeof RC_RESULT_SCHEMAS)[Op]>;
+
+export interface BridgeAdminFailureExtra {
+  message?: string;
+  field?: string;
+  index?: number;
+  command?: string;
+  reason?: string;
+  radio?: BridgeRadioState;
+  exitConfirmed?: boolean;
+  results?: Array<{ command: string; reply: string; ok: boolean }>;
+}
+
+export type BridgeAdminError = Error & {
+  status: number;
+  code: string;
+  radio?: BridgeRadioState;
+  exitConfirmed?: boolean;
+  results?: Array<{ command: string; reply: string; ok: boolean }>;
+  field?: string;
+  index?: number;
+};
+
+const VALID_RADIO_STATES = new Set<string>(['ok', 'busy', 'unknown', 'updating', 'replug_needed']);
+
+/** Maps an `AC-30` / `RC-13` / transport failure code into an HTTP-status-carrying `BridgeAdminError`. */
+export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra): BridgeAdminError {
+  let status: number;
+  let constant: string;
+  let message: string;
+
+  switch (code) {
+    case 'offline':
+      status = 503;
+      constant = 'BRIDGE_OFFLINE';
+      message = BRIDGE_OFFLINE;
+      break;
+    case 'busy':
+    case 'in_flight':
+      status = 409;
+      constant = 'BRIDGE_ADMIN_BUSY';
+      message = 'Another change to this bridge is in progress. Try again when it finishes.';
+      break;
+    case 'session_open':
+      status = 409;
+      constant = 'BRIDGE_IN_USE';
+      message = BRIDGE_IN_USE;
+      break;
+    case 'unsupported':
+    case 'not_implemented':
+      status = 501;
+      constant = 'BRIDGE_ADMIN_UNSUPPORTED';
+      message = "This bridge's firmware does not support remote administration. Update the bridge's firmware.";
+      break;
+    case 'radio_unverified':
+    case 'radio_profile_unverified':
+      status = 409;
+      constant = 'BRIDGE_RADIO_UNVERIFIED';
+      message = "AT control is disabled until the radio's replies are verified on the bench.";
+      break;
+    case 'radio_query_unsupported':
+      status = 409;
+      constant = 'BRIDGE_RADIO_QUERY_UNSUPPORTED';
+      message = "Reading the radio's settings is not available yet. The settings shown are the last ones this server set.";
+      break;
+    case 'radio_update_mode':
+      status = 409;
+      constant = 'BRIDGE_RADIO_UPDATE_MODE';
+      message = BRIDGE_RADIO_UPDATE_MODE;
+      break;
+    case 'radio_no_entry_reply':
+      status = 502;
+      constant = 'BRIDGE_RADIO_NO_ENTRY';
+      message = 'The radio did not confirm command mode, so nothing was sent. It may be in command mode now: use Recover radio.';
+      break;
+    case 'radio_no_reply':
+    case 'radio_bad_reply':
+      status = 502;
+      constant = 'BRIDGE_RADIO_NO_REPLY';
+      message = 'The radio stopped answering during the commands. Nothing more was sent, and the radio may still be in command mode: use Recover radio.';
+      break;
+    case 'radio_line_busy':
+      status = 503;
+      constant = 'BRIDGE_RADIO_LINE_BUSY';
+      message = 'The serial line to the gate is not quiet, or a board session was cut short less than a minute ago. Nothing was sent. Try again in a minute.';
+      break;
+    case 'radio_command_rejected': {
+      status = 422;
+      constant = 'BRIDGE_RADIO_REJECTED';
+      const idx = extra?.index;
+      if (idx !== undefined) {
+        const cmdPart = extra?.command ? ` ("${extra.command}")` : '';
+        const reasonPart = extra?.reason ? `: ${extra.reason}` : '';
+        message = `Radio command ${idx + 1}${cmdPart} is not allowed${reasonPart}.`;
+      } else {
+        message = 'Radio command is not allowed.';
+      }
+      break;
+    }
+    case 'not_registered':
+      status = 409;
+      constant = 'BRIDGE_NOT_REGISTERED';
+      message = 'The bridge has not yet learned that it is registered. Wait a moment and try again.';
+      break;
+    case 'serial_unavailable':
+      status = 503;
+      constant = 'BRIDGE_NOT_READY';
+      message = BRIDGE_NOT_READY;
+      break;
+    case 'usb_disconnected':
+      status = 503;
+      constant = 'BRIDGE_USB_UNPLUGGED';
+      message = 'The radio stick was unplugged during the operation. Plug it back in and check the radio state.';
+      break;
+    case 'save_failed':
+      status = 502;
+      constant = 'BRIDGE_SAVE_FAILED';
+      message = 'The bridge could not save the setting.';
+      break;
+    case 'timeout':
+      status = 504;
+      constant = 'BRIDGE_ADMIN_TIMEOUT';
+      message = "The bridge did not answer in time. If you changed a setting, read the bridge's status before trying again.";
+      break;
+    case 'lost':
+      status = 502;
+      constant = 'BRIDGE_ADMIN_LOST';
+      message = "The bridge disconnected before it answered. The change may or may not have been applied; read the bridge's status before trying again.";
+      break;
+    case 'revoked':
+      status = 409;
+      constant = 'BRIDGE_REVOKED';
+      message = BRIDGE_REVOKED;
+      break;
+    case 'rate_limited':
+      status = 429;
+      constant = 'BRIDGE_ADMIN_RATE';
+      message = 'Too many bridge requests. Try again in a minute.';
+      break;
+    case 'invalid_arg':
+    case 'invalid_field':
+    case 'invalid_request':
+    case 'bad_request':
+      status = 400;
+      constant = 'BAD_REQUEST';
+      message = extra?.message || 'Invalid bridge admin request.';
+      break;
+    default:
+      status = 502;
+      constant = 'BRIDGE_ADMIN_REFUSED';
+      message = `The bridge refused the request (${code}).`;
+      logger('bridge').error`Bridge admin refused with code ${code}`;
+      break;
+  }
+
+  const err = new Error(message) as BridgeAdminError;
+  err.status = status;
+  err.code = constant;
+  if (extra?.radio !== undefined) {
+    err.radio = extra.radio;
+  }
+  if (extra?.exitConfirmed !== undefined) err.exitConfirmed = extra.exitConfirmed;
+  if (extra?.results !== undefined) err.results = extra.results;
+  if (extra?.field !== undefined) err.field = extra.field;
+  if (extra?.index !== undefined) err.index = extra.index;
+  return err;
+}
+
 export interface BridgeConnectionHandle {
   connectedSince: string;
   sendText: (msg: Record<string, unknown>) => boolean;
@@ -191,12 +364,16 @@ export interface BridgeLinks {
   markSerialUnavailable(deviceId: string, radioUnknown?: boolean): boolean;
   clearClaimCodeHash(deviceId: string): void;
   setAdminInFlight(deviceId: string, op: string | null): void;
+  isBridgeAdminInFlight(deviceId: string): boolean;
   setStickUpdate(deviceId: string, stickUpdate: StickUpdateState | null): void;
   isInStartupGrace(): boolean;
   onReady(listener: (deviceId: string) => void): () => void;
   sendControl(deviceId: string, msg: Record<string, unknown>): boolean;
   nextSessionId(deviceId: string): number;
   open(deviceId: string, options?: BridgeOpenOptions): Promise<ByteStream>;
+  adminCall<Op extends RcAdminOp>(deviceId: string, op: Op, payload?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<RcAdminResult<Op>>;
+  adminCall<T = unknown>(deviceId: string, op: string, payload?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<T>;
+  handleAdminResult(deviceId: string, msg: AdminResultMsg, conn?: BridgeConnectionHandle): { radioChangedToUnknown: boolean };
   handleSessionAck(deviceId: string, ack: SessionAckMsg, conn?: BridgeConnectionHandle): void;
   handleCredit(deviceId: string, credit: CreditMsg, conn?: BridgeConnectionHandle): void;
   handleBinary(deviceId: string, data: Uint8Array, conn?: BridgeConnectionHandle): boolean;
@@ -226,6 +403,15 @@ interface ActiveSession {
   closeWaiter?: () => void;
 }
 
+interface ActiveAdminCall {
+  id: number;
+  op: string;
+  conn: BridgeConnectionHandle;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+}
+
 /** Creates the in-memory registry of live authenticated registered bridge connections. */
 export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks {
   const defaultCreditWindowBytes = options.creditWindowBytes ?? 2048;
@@ -240,8 +426,10 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   const links = new Map<string, LinkRecord>();
   const readyListeners = new Set<(deviceId: string) => void>();
   const sessionCounters = new Map<string, number>();
+  const adminCounters = new Map<string, number>();
   const lastDetachedAt = new Map<string, number>();
   const sessions = new Map<string, ActiveSession>();
+  const adminCalls = new Map<string, ActiveAdminCall>();
 
   function isInStartupGrace(): boolean {
     if (options.isInGrace?.('')) return true;
@@ -267,6 +455,12 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   }
 
   function attach(deviceId: string, conn: BridgeConnectionHandle, initial: Partial<BridgeLiveStatus> = {}): void {
+    const staleAdmin = adminCalls.get(deviceId);
+    if (staleAdmin && staleAdmin.conn !== conn) {
+      clearTimeout(staleAdmin.timer);
+      adminCalls.delete(deviceId);
+      staleAdmin.reject(bridgeAdminFailure('lost'));
+    }
     const nowIso = new Date().toISOString();
     const status: BridgeLiveStatus = {
       online: true,
@@ -307,6 +501,13 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     rec.status.claimCodeHash = null;
     links.delete(deviceId);
     lastDetachedAt.set(deviceId, Date.now());
+
+    const activeAdmin = adminCalls.get(deviceId);
+    if (activeAdmin && (!conn || activeAdmin.conn === conn)) {
+      clearTimeout(activeAdmin.timer);
+      adminCalls.delete(deviceId);
+      activeAdmin.reject(bridgeAdminFailure('lost'));
+    }
 
     const session = sessions.get(deviceId);
     if (session && (!conn || session.conn === conn)) {
@@ -422,6 +623,168 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   function setAdminInFlight(deviceId: string, op: string | null): void {
     const rec = links.get(deviceId);
     if (rec) rec.status.adminInFlight = op;
+  }
+
+  function isBridgeAdminInFlight(deviceId: string): boolean {
+    if (adminCalls.has(deviceId)) return true;
+    const rec = links.get(deviceId);
+    return rec ? rec.status.adminInFlight !== null : false;
+  }
+
+  function nextAdminId(deviceId: string): number {
+    const prev = adminCounters.get(deviceId) ?? 0;
+    const next = prev >= 2147483647 ? 1 : prev + 1;
+    adminCounters.set(deviceId, next);
+    return next;
+  }
+
+  function handleAdminResult(deviceId: string, msg: AdminResultMsg, conn?: BridgeConnectionHandle): { radioChangedToUnknown: boolean } {
+    const active = adminCalls.get(deviceId);
+    if (!active || (conn && active.conn !== conn)) return { radioChangedToUnknown: false };
+    if (msg.id !== active.id) {
+      logger('bridge').warn`Ignoring mismatched admin_result id ${msg.id} for ${deviceId} (expected ${active.id})`;
+      return { radioChangedToUnknown: false };
+    }
+
+    clearTimeout(active.timer);
+    adminCalls.delete(deviceId);
+    const rec = links.get(deviceId);
+    if (rec && rec.conn === active.conn && rec.status.adminInFlight === active.op) {
+      rec.status.adminInFlight = null;
+    }
+
+    const prevRadio = rec?.status.radio;
+    let nextRadio: BridgeRadioState | null | undefined = prevRadio;
+
+    const raw = msg as Record<string, unknown>;
+    const rawRadio = typeof raw.radio === 'string' && VALID_RADIO_STATES.has(raw.radio)
+      ? (raw.radio as BridgeRadioState)
+      : undefined;
+
+    if (!msg.ok) {
+      if (rec && (active.op === 'radio_at' || active.op === 'radio_recover') && rawRadio) {
+        rec.status.radio = rawRadio;
+        nextRadio = rawRadio;
+      }
+      const extra: BridgeAdminFailureExtra = {};
+      if (rawRadio !== undefined) extra.radio = rawRadio;
+      if (typeof raw.exitConfirmed === 'boolean') extra.exitConfirmed = raw.exitConfirmed;
+      if (Array.isArray(raw.results)) {
+        extra.results = raw.results as Array<{ command: string; reply: string; ok: boolean }>;
+      }
+      if (msg.field !== undefined) extra.field = msg.field;
+      if (msg.index !== undefined) extra.index = msg.index;
+      if (typeof raw.command === 'string') extra.command = raw.command;
+      if (typeof raw.reason === 'string') extra.reason = raw.reason;
+      active.reject(bridgeAdminFailure(msg.error ?? 'internal_error', extra));
+      return { radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown') };
+    }
+
+    const schema = (RC_RESULT_SCHEMAS as Record<string, z.ZodType | undefined>)[active.op];
+    if (schema) {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) {
+        active.reject(bridgeAdminFailure('internal_error', { message: `Invalid ${active.op} result` }));
+        return { radioChangedToUnknown: false };
+      }
+      const result = parsed.data as Record<string, unknown>;
+      if (active.op === 'status_get') {
+        const statusResult = result as RcAdminResult<'status_get'>;
+        if (!statusResult.features.includes('wifi')) {
+          statusResult.network.wifiSsid = null;
+          statusResult.network.wifiRssi = null;
+        }
+        if (rec && rec.conn === active.conn) {
+          rec.status.boardVariant = statusResult.boardVariant;
+          rec.status.chipRev = statusResult.chipRev;
+          rec.status.keySource = statusResult.keySource;
+          rec.status.features = [...statusResult.features];
+          rec.status.firmware = statusResult.firmware;
+          rec.status.serialReady = statusResult.serial.ready;
+          rec.status.serialBaud = statusResult.serial.baud;
+          rec.status.link = statusResult.network.link;
+          rec.status.wifiRssi = statusResult.features.includes('wifi') ? (statusResult.network.wifiRssi ?? null) : null;
+          rec.status.radio = statusResult.radio.state;
+          nextRadio = statusResult.radio.state;
+          rec.status.linked = statusResult.config.linked;
+          rec.status.uptimeS = statusResult.uptimeS;
+          rec.status.counters = {
+            rxBytes: statusResult.serial.rxBytes,
+            txBytes: statusResult.serial.txBytes,
+            dropped: statusResult.serial.dropped,
+          };
+          rec.status.lastSeenAt = new Date().toISOString();
+        }
+      } else if ((active.op === 'radio_at' || active.op === 'radio_recover') && rec && rec.conn === active.conn) {
+        if (rawRadio) {
+          rec.status.radio = rawRadio;
+          nextRadio = rawRadio;
+        }
+      }
+      active.resolve(result);
+      return { radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown') };
+    }
+
+    active.resolve(raw);
+    return { radioChangedToUnknown: false };
+  }
+
+  async function adminCall<T = unknown>(
+    deviceId: string,
+    op: string,
+    payload: Record<string, unknown> = {},
+    opts: { timeoutMs?: number } = {},
+  ): Promise<T> {
+    const rec = links.get(deviceId);
+    if (!rec) {
+      throw bridgeAdminFailure('offline');
+    }
+    if (isBridgeAdminInFlight(deviceId)) {
+      throw bridgeAdminFailure('busy');
+    }
+
+    const id = nextAdminId(deviceId);
+    const wireMsg = { ...payload, type: 'admin', id, op };
+    if (Buffer.byteLength(JSON.stringify(wireMsg), 'utf8') > BRIDGE_MAX_TEXT_BYTES) {
+      throw bridgeAdminFailure('invalid_arg', { message: 'Admin request exceeds 4096 bytes.' });
+    }
+
+    const defaultTimeoutMs = (op === 'radio_at' || op === 'radio_recover') ? 30_000 : 15_000;
+    const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
+
+    return await new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const current = adminCalls.get(deviceId);
+        if (current && current.id === id) {
+          adminCalls.delete(deviceId);
+          const currentRec = links.get(deviceId);
+          if (currentRec && currentRec.conn === rec.conn && currentRec.status.adminInFlight === op) {
+            currentRec.status.adminInFlight = null;
+          }
+          reject(bridgeAdminFailure('timeout'));
+        }
+      }, timeoutMs);
+      timer.unref?.();
+
+      adminCalls.set(deviceId, {
+        id,
+        op,
+        conn: rec.conn,
+        timer,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      });
+      rec.status.adminInFlight = op;
+
+      if (!rec.conn.sendText(wireMsg)) {
+        clearTimeout(timer);
+        adminCalls.delete(deviceId);
+        if (rec.status.adminInFlight === op) {
+          rec.status.adminInFlight = null;
+        }
+        reject(bridgeAdminFailure('lost'));
+      }
+    });
   }
 
   function setStickUpdate(deviceId: string, stickUpdate: StickUpdateState | null): void {
@@ -713,12 +1076,15 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     markSerialUnavailable,
     clearClaimCodeHash,
     setAdminInFlight,
+    isBridgeAdminInFlight,
     setStickUpdate,
     isInStartupGrace,
     onReady,
     sendControl,
     nextSessionId,
     open,
+    adminCall: adminCall as BridgeLinks['adminCall'],
+    handleAdminResult,
     handleSessionAck,
     handleCredit,
     handleBinary,
