@@ -684,6 +684,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     if (schema) {
       const parsed = schema.safeParse(raw);
       if (!parsed.success) {
+        logger('bridge').warn`Invalid ${active.op} result schema: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
         active.reject(bridgeAdminFailure('internal_error', { message: `Invalid ${active.op} result` }));
         return { radioChangedToUnknown: false };
       }
