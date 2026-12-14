@@ -19287,7 +19287,8 @@
         "type": "object",
         "required": [
           "boardVariant",
-          "ota",
+          "version",
+          "filename",
           "size",
           "sha256",
           "alreadyImported",
@@ -19301,7 +19302,10 @@
               "p4-wifi6"
             ]
           },
-          "ota": {
+          "version": {
+            "type": "string"
+          },
+          "filename": {
             "type": "string"
           },
           "size": {
@@ -19370,14 +19374,9 @@
             ]
           },
           "variants": {
-            "type": "object",
-            "properties": {
-              "p4-eth": {
-                "$ref": "#/components/schemas/GithubOtaVariantStatus"
-              },
-              "p4-wifi6": {
-                "$ref": "#/components/schemas/GithubOtaVariantStatus"
-              }
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubOtaVariantStatus"
             }
           }
         }

@@ -636,11 +636,19 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
     assert.equal(first.tag, 'v2.1.0');
     assert.equal(first.version, '2.1.0');
     assert.equal(first.notes, 'Release v2.1.0 notes');
-    assert.equal(first.variants['p4-eth']?.alreadyImported, true);
-    assert.equal(first.variants['p4-eth']?.releaseId, existingEth.id);
-    assert.equal(first.variants['p4-wifi6']?.alreadyImported, false);
-    assert.equal(first.variants['p4-wifi6']?.releaseId, null);
-    assert.deepEqual(first.variants['p4-wifi6']?.pqSig, pqSig);
+    assert.ok(Array.isArray(first.variants));
+    assert.equal(first.variants.length, 2);
+    const ethVariant = first.variants.find((v) => v.boardVariant === 'p4-eth');
+    const wifiVariant = first.variants.find((v) => v.boardVariant === 'p4-wifi6');
+    assert.equal(ethVariant?.version, '2.1.0');
+    assert.equal(ethVariant?.filename, 'bridge-p4-eth.bin');
+    assert.equal(ethVariant?.alreadyImported, true);
+    assert.equal(ethVariant?.releaseId, existingEth.id);
+    assert.equal(wifiVariant?.version, '2.1.0');
+    assert.equal(wifiVariant?.filename, 'bridge-p4-wifi6.bin');
+    assert.equal(wifiVariant?.alreadyImported, false);
+    assert.equal(wifiVariant?.releaseId, null);
+    assert.deepEqual(wifiVariant?.pqSig, pqSig);
 
     // Second call uses 5-min cache.
     const second = await fetchGithubLatestBridgeRelease(store, { fetchImpl: mockFetch });
