@@ -250,7 +250,7 @@ export const StatusGetResultSchema = z.object({
   radio: z.object({
     state: BridgeRadioStateEnum,
     profileVerified: z.boolean(),
-    lastResult: z.string(),
+    lastResult: z.string().nullable(),
   }),
   config: z.object({
     configured: z.boolean(),
