@@ -1076,6 +1076,36 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return reply.send(fs.createReadStream(release.filePath));
     }),
 
+    // GitHub OTA release check (authenticated non-resident; ?refresh=1 bypasses 5-min cache)
+    webOnly(route('GET', '/api/bridge/ota-releases/github-latest', 'user', async ({ session, req }) => {
+      ensureEnabled();
+      if (await dk.isResidentOnlyUser(store, session.user)) {
+        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      }
+      const url = new URL(req.url, 'http://localhost');
+      const refresh = url.searchParams.get('refresh') === '1';
+      const latest = await dk.fetchGithubLatestBridgeRelease(store, { refresh });
+      return [200, latest];
+    })),
+
+    // GitHub OTA release one-click pull (authenticated non-resident + STEP_UP; body { tag?, boardVariant? })
+    webOnly(route('POST', '/api/bridge/ota-releases/github-import', 'user', async ({ session, body }) => {
+      ensureEnabled();
+      if (await dk.isResidentOnlyUser(store, session.user)) {
+        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      }
+      const tag = typeof body.tag === 'string' && body.tag.trim() ? body.tag.trim() : undefined;
+      const boardVariant = body.boardVariant !== undefined && body.boardVariant !== null && body.boardVariant !== ''
+        ? body.boardVariant
+        : undefined;
+      const result = await dk.importGithubBridgeRelease(store, session.user, {
+        tag,
+        boardVariant,
+        mediaDir: modules.context.ROOT,
+      });
+      return [200, result];
+    })),
+
     // AC-35: list bridge OTA releases (optionally filtered by ?boardVariant=)
     webOnly(route('GET', '/api/admin/bridge-ota/releases', 'user', async ({ session, req }) => {
       ensureEnabled();

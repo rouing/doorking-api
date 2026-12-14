@@ -16,10 +16,14 @@ import {
   BridgeOtaVariantMismatchError,
   assertOtaVariantMatch,
   buildOtaStartPayload,
+  clearGithubOtaCache,
   consumeOtaToken,
   createOtaRelease,
   deleteOtaRelease,
+  fetchGithubLatestBridgeRelease,
   getOtaRelease,
+  importGithubBridgeRelease,
+  isAllowedGithubAssetUrl,
   issueOtaToken,
   listOtaReleases,
   otaArtifactPathFor,
@@ -530,4 +534,232 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
     await store.pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('GitHub OTA: isAllowedGithubAssetUrl enforces HTTPS and GitHub hostnames', () => {
+  assert.equal(isAllowedGithubAssetUrl('https://github.com/rouing/doorking-lora-bridge/releases/download/v1.0.0/ota-manifest.json'), true);
+  assert.equal(isAllowedGithubAssetUrl('https://api.github.com/repos/rouing/doorking-lora-bridge/releases/latest'), true);
+  assert.equal(isAllowedGithubAssetUrl('https://objects.githubusercontent.com/github-production-release-asset/123'), true);
+  assert.equal(isAllowedGithubAssetUrl('https://release-assets.githubusercontent.com/asset.bin'), true);
+
+  for (const bad of [
+    'http://github.com/rouing/repo/releases/download/v1/ota-manifest.json',
+    'https://evil.com/ota-manifest.json',
+    'https://evilgithubusercontent.com/ota-manifest.json',
+    'https://169.254.169.254/latest/meta-data/',
+    'file:///etc/passwd',
+    'not-a-url',
+    '',
+  ]) {
+    assert.equal(isAllowedGithubAssetUrl(bad), false, `expected disallowed: ${bad}`);
+  }
+});
+
+function makeMockGithubFetch(opts: {
+  release: Record<string, unknown>;
+  assets: Record<string, Buffer | string>;
+  onCall?: (url: string) => void;
+}): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    opts.onCall?.(url);
+    if (url.includes('/releases/latest') || url.includes('/releases/tags/')) {
+      return new Response(JSON.stringify(opts.release), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    for (const [key, payload] of Object.entries(opts.assets)) {
+      if (url.endsWith(`/${key}`) || url === key) {
+        const body = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : payload;
+        return new Response(new Uint8Array(body), {
+          status: 200,
+          headers: { 'content-length': String(body.length) },
+        });
+      }
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+}
+
+test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refreshes, and marks alreadyImported', async () => {
+  clearGithubOtaCache();
+  await withTestStore(async ({ store, mediaDir }) => {
+    const ethBin = Buffer.from('GITHUB-ETH-BIN-V2');
+    const wifiBin = Buffer.from('GITHUB-WIFI-BIN-V2');
+    const ethSha = crypto.createHash('sha256').update(ethBin).digest('hex');
+    const wifiSha = crypto.createHash('sha256').update(wifiBin).digest('hex');
+    const pqSig = { alg: 'ML-DSA-65', keyId: 'gh-key-1', sigB64: 'AQIDBA==' };
+
+    const manifest = {
+      version: '2.1.0',
+      variants: {
+        'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha, pqSig: null },
+        'p4-wifi6': { boardVariant: 'p4-wifi6', ota: 'bridge-p4-wifi6.bin', size: wifiBin.length, sha256: wifiSha, pqSig },
+      },
+    };
+
+    const existingEth = await createOtaRelease(store, {
+      id: 'rel_existing_eth',
+      boardVariant: 'p4-eth',
+      version: '2.1.0',
+      binary: ethBin,
+      sha256: ethSha,
+      uploadedBy: 'admin@example.test',
+      mediaDir,
+    });
+
+    let apiCalls = 0;
+    const mockFetch = makeMockGithubFetch({
+      release: {
+        tag_name: 'v2.1.0',
+        html_url: 'https://github.com/rouing/doorking-lora-bridge/releases/tag/v2.1.0',
+        published_at: '2026-12-01T12:00:00Z',
+        body: 'Release v2.1.0 notes',
+        assets: [
+          {
+            name: 'ota-manifest.json',
+            browser_download_url: 'https://objects.githubusercontent.com/v2.1.0/ota-manifest.json',
+          },
+        ],
+      },
+      assets: {
+        'ota-manifest.json': JSON.stringify(manifest),
+      },
+      onCall: (url) => {
+        if (url.includes('/releases/latest')) apiCalls++;
+      },
+    });
+
+    const first = await fetchGithubLatestBridgeRelease(store, { fetchImpl: mockFetch });
+    assert.equal(apiCalls, 1);
+    assert.equal(first.tag, 'v2.1.0');
+    assert.equal(first.version, '2.1.0');
+    assert.equal(first.notes, 'Release v2.1.0 notes');
+    assert.equal(first.variants['p4-eth']?.alreadyImported, true);
+    assert.equal(first.variants['p4-eth']?.releaseId, existingEth.id);
+    assert.equal(first.variants['p4-wifi6']?.alreadyImported, false);
+    assert.equal(first.variants['p4-wifi6']?.releaseId, null);
+    assert.deepEqual(first.variants['p4-wifi6']?.pqSig, pqSig);
+
+    // Second call uses 5-min cache.
+    const second = await fetchGithubLatestBridgeRelease(store, { fetchImpl: mockFetch });
+    assert.equal(apiCalls, 1);
+    assert.equal(second.version, '2.1.0');
+
+    // refresh: true bypasses cache.
+    const refreshed = await fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: mockFetch });
+    assert.equal(apiCalls, 2);
+    assert.equal(refreshed.version, '2.1.0');
+  });
+});
+
+test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, deduplicates, filters variant, and rejects tampered/disallowed', async () => {
+  clearGithubOtaCache();
+  await withTestStore(async ({ store, mediaDir }) => {
+    const ethBin = Buffer.from('GITHUB-IMPORT-ETH-V3');
+    const wifiBin = Buffer.from('GITHUB-IMPORT-WIFI-V3');
+    const ethSha = crypto.createHash('sha256').update(ethBin).digest('hex');
+    const wifiSha = crypto.createHash('sha256').update(wifiBin).digest('hex');
+
+    const manifest = {
+      version: '3.0.0',
+      variants: {
+        'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha },
+        'p4-wifi6': { boardVariant: 'p4-wifi6', ota: 'bridge-p4-wifi6.bin', size: wifiBin.length, sha256: wifiSha },
+      },
+    };
+    const sha256Sums = `${ethSha}  bridge-p4-eth.bin\n${wifiSha}  bridge-p4-wifi6.bin\n`;
+
+    const baseRelease = {
+      tag_name: 'v3.0.0',
+      body: 'Release 3.0.0',
+      assets: [
+        { name: 'ota-manifest.json', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/ota-manifest.json' },
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/SHA256SUMS' },
+        { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-eth.bin' },
+        { name: 'bridge-p4-wifi6.bin', browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-wifi6.bin' },
+      ],
+    };
+
+    const goodFetch = makeMockGithubFetch({
+      release: baseRelease,
+      assets: {
+        'ota-manifest.json': JSON.stringify(manifest),
+        SHA256SUMS: sha256Sums,
+        'bridge-p4-eth.bin': ethBin,
+        'bridge-p4-wifi6.bin': wifiBin,
+      },
+    });
+
+    // Import only p4-eth first.
+    const ethOnlyRes = await importGithubBridgeRelease(store, 'admin@example.test', {
+      tag: 'v3.0.0',
+      boardVariant: 'p4-eth',
+      fetchImpl: goodFetch,
+      mediaDir,
+    });
+    assert.equal(ethOnlyRes.tag, 'v3.0.0');
+    assert.equal(ethOnlyRes.version, '3.0.0');
+    assert.equal(ethOnlyRes.imported.length, 1);
+    assert.equal(ethOnlyRes.imported[0]!.boardVariant, 'p4-eth');
+    assert.equal(ethOnlyRes.imported[0]!.sha256, ethSha);
+    assert.equal(ethOnlyRes.skipped.length, 0);
+
+    // Import all variants: p4-eth is deduplicated into skipped, p4-wifi6 is imported.
+    const allRes = await importGithubBridgeRelease(store, 'admin@example.test', {
+      fetchImpl: goodFetch,
+      mediaDir,
+    });
+    assert.equal(allRes.imported.length, 1);
+    assert.equal(allRes.imported[0]!.boardVariant, 'p4-wifi6');
+    assert.equal(allRes.skipped.length, 1);
+    assert.equal(allRes.skipped[0]!.boardVariant, 'p4-eth');
+    assert.equal(allRes.skipped[0]!.id, ethOnlyRes.imported[0]!.id);
+
+    // Tampered binary SHA-256 is rejected.
+    const tamperedFetch = makeMockGithubFetch({
+      release: {
+        ...baseRelease,
+        tag_name: 'v3.0.1',
+      },
+      assets: {
+        'ota-manifest.json': JSON.stringify({
+          version: '3.0.1',
+          variants: {
+            'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: 'f'.repeat(64) },
+          },
+        }),
+        SHA256SUMS: `${'f'.repeat(64)}  bridge-p4-eth.bin\n`,
+        'bridge-p4-eth.bin': ethBin,
+      },
+    });
+    await assert.rejects(
+      importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: tamperedFetch, mediaDir }),
+      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_sha256_mismatch',
+    );
+
+    // Non-GitHub asset URL is rejected (SSRF protection).
+    const ssrfFetch = makeMockGithubFetch({
+      release: {
+        tag_name: 'v3.0.2',
+        assets: [
+          { name: 'ota-manifest.json', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.2/ota-manifest.json' },
+          { name: 'bridge-p4-eth.bin', browser_download_url: 'https://169.254.169.254/bridge-p4-eth.bin' },
+        ],
+      },
+      assets: {
+        'ota-manifest.json': JSON.stringify({
+          version: '3.0.2',
+          variants: {
+            'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: '0'.repeat(64) },
+          },
+        }),
+      },
+    });
+    await assert.rejects(
+      importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: ssrfFetch, mediaDir }),
+      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+    );
+  });
 });
