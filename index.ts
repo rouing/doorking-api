@@ -35,6 +35,8 @@ export * from './src/push.ts';
 export * from './src/fcm.ts';
 export * from './src/biometric-keys.ts';
 export * from './src/bridge-devices.ts';
+export * from './src/bridge-local-auth.ts';
+export * from './src/bridge-ota.ts';
 export * from './src/bridge-protocol.ts';
 export * from './src/bridge-admin.ts';
 export * from './src/resident-pdf.ts';
