@@ -12667,16 +12667,7 @@
         ],
         "parameters": [
           {
-            "name": "refresh",
-            "in": "query",
-            "required": false,
-            "description": "Set to `1` to bypass the 5-minute in-memory GitHub release cache.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "1"
-              ]
-            }
+            "$ref": "#/components/parameters/githubReleaseRefresh"
           }
         ],
         "responses": {
@@ -12767,6 +12758,95 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/bridge/ota-releases/github-merged/{variant}": {
+      "get": {
+        "operationId": "getGithubMergedBridgeBinary",
+        "tags": [
+          "System"
+        ],
+        "summary": "Download SHA-256-verified merged bridge firmware binary from GitHub",
+        "description": "Downloads `dks-bridge-<variant>-merged.bin` and `SHA256SUMS` from the latest or specified GitHub release, verifies the binary's SHA-256 checksum, and streams the raw binary to the browser USB flasher with zero CORS issues.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/bridgeVariant"
+          },
+          {
+            "$ref": "#/components/parameters/githubReleaseTag"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SHA-256-verified merged firmware binary.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Version": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Variant": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "p4-eth",
+                    "p4-wifi6",
+                    "p4-nano"
+                  ]
+                }
+              },
+              "X-Bridge-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "description": "Unprocessable Entity (invalid variant, missing checksum, or checksum mismatch).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -13368,6 +13448,42 @@
             "p4-eth",
             "p4-wifi6",
             "p4-nano"
+          ]
+        }
+      },
+      "bridgeVariant": {
+        "name": "variant",
+        "in": "path",
+        "required": true,
+        "description": "Bridge board variant (`p4-eth`, `p4-wifi6`, or `p4-nano`).",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "p4-eth",
+            "p4-wifi6",
+            "p4-nano"
+          ]
+        }
+      },
+      "githubReleaseTag": {
+        "name": "tag",
+        "in": "query",
+        "required": false,
+        "description": "Optional GitHub release tag (defaults to latest release).",
+        "schema": {
+          "type": "string",
+          "pattern": "^v?[0-9A-Za-z._-]{1,40}$"
+        }
+      },
+      "githubReleaseRefresh": {
+        "name": "refresh",
+        "in": "query",
+        "required": false,
+        "description": "Set to `1` to bypass the 5-minute in-memory GitHub release cache.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "1"
           ]
         }
       },

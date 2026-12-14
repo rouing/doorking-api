@@ -1106,6 +1106,32 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return [200, result];
     })),
 
+    // GitHub merged firmware binary proxy for browser USB flasher (authenticated non-resident; optional ?tag=)
+    webOnly(route('GET', '/api/bridge/ota-releases/github-merged/:variant', 'user', async ({ session, params, req, reply }) => {
+      ensureEnabled();
+      if (await dk.isResidentOnlyUser(store, session.user)) {
+        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      }
+      const url = new URL(req.url, 'http://localhost');
+      const tagRaw = url.searchParams.get('tag');
+      const tag = tagRaw && tagRaw.trim() ? tagRaw.trim() : undefined;
+      const res = await dk.fetchGithubMergedBridgeBinary({
+        variant: params.variant as dk.BridgeBoardVariant,
+        tag,
+      });
+      reply
+        .code(200)
+        .header('Content-Type', 'application/octet-stream')
+        .header('Content-Length', String(res.bytes.length))
+        .header('Content-Disposition', `attachment; filename="dks-bridge-${res.variant}-merged.bin"`)
+        .header('X-Bridge-Version', res.version)
+        .header('X-Bridge-Variant', res.variant)
+        .header('X-Bridge-Sha256', res.sha256)
+        .header('Cache-Control', 'no-store')
+        .header('Access-Control-Expose-Headers', 'X-Bridge-Version, X-Bridge-Variant, X-Bridge-Sha256, Content-Disposition');
+      return reply.send(res.bytes);
+    })),
+
     // AC-35: list bridge OTA releases (optionally filtered by ?boardVariant=)
     webOnly(route('GET', '/api/admin/bridge-ota/releases', 'user', async ({ session, req }) => {
       ensureEnabled();

@@ -21,6 +21,7 @@ import {
   createOtaRelease,
   deleteOtaRelease,
   fetchGithubLatestBridgeRelease,
+  fetchGithubMergedBridgeBinary,
   getOtaRelease,
   importGithubBridgeRelease,
   isAllowedGithubAssetUrl,
@@ -803,4 +804,101 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
       (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
     );
   });
+});
+
+test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects mismatches, missing assets, and invalid variants', async () => {
+  const ethMerged = Buffer.from('ESP32-P4-ETH-MERGED-FLASH-IMAGE');
+  const ethSha = crypto.createHash('sha256').update(ethMerged).digest('hex');
+  const wifiMerged = Buffer.from('ESP32-P4-WIFI6-MERGED-FLASH-IMAGE');
+  const wifiSha = crypto.createHash('sha256').update(wifiMerged).digest('hex');
+
+  // 1. Valid SHA256SUMS match (with leading ./ and * prefixes)
+  const goodFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.4.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
+        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
+        { name: 'dks-bridge-p4-wifi6-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-wifi6-merged.bin' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${ethSha}  ./dks-bridge-p4-eth-merged.bin\n${wifiSha} *dks-bridge-p4-wifi6-merged.bin\n`,
+      'dks-bridge-p4-eth-merged.bin': ethMerged,
+      'dks-bridge-p4-wifi6-merged.bin': wifiMerged,
+    },
+  });
+
+  const ethRes = await fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: goodFetch });
+  assert.equal(ethRes.version, '2.4.0');
+  assert.equal(ethRes.tag, 'v2.4.0');
+  assert.equal(ethRes.variant, 'p4-eth');
+  assert.equal(ethRes.filename, 'dks-bridge-p4-eth-merged.bin');
+  assert.equal(ethRes.sha256, ethSha);
+  assert.equal(ethRes.bytes.equals(ethMerged), true);
+
+  const wifiRes = await fetchGithubMergedBridgeBinary({ variant: 'p4-wifi6', tag: 'v2.4.0', fetchImpl: goodFetch });
+  assert.equal(wifiRes.sha256, wifiSha);
+  assert.equal(wifiRes.bytes.equals(wifiMerged), true);
+
+  // 2. Checksum mismatch rejected
+  const mismatchFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.4.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
+        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${'0'.repeat(64)}  dks-bridge-p4-eth-merged.bin\n`,
+      'dks-bridge-p4-eth-merged.bin': ethMerged,
+    },
+  });
+  await assert.rejects(
+    fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: mismatchFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_mismatch',
+  );
+
+  // 3. Missing checksum entry in SHA256SUMS rejected
+  const missingSumEntryFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.4.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
+        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${wifiSha}  dks-bridge-p4-wifi6-merged.bin\n`,
+      'dks-bridge-p4-eth-merged.bin': ethMerged,
+    },
+  });
+  await assert.rejects(
+    fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: missingSumEntryFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_missing',
+  );
+
+  // 4. Missing asset rejected
+  const missingAssetFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.4.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${ethSha}  dks-bridge-p4-eth-merged.bin\n`,
+    },
+  });
+  await assert.rejects(
+    fetchGithubMergedBridgeBinary({ variant: 'p4-nano', fetchImpl: missingAssetFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_missing_asset',
+  );
+
+  // 5. Invalid variant rejected
+  await assert.rejects(
+    fetchGithubMergedBridgeBinary({ variant: 'esp32-s3' as never, fetchImpl: goodFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
+  );
 });
