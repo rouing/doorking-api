@@ -19,6 +19,7 @@ import { logger, withLogContext } from '../src/logging.ts';
 
 const P = '/api/portal/gates/:phone';
 const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
+const BRIDGE_OTA_RELEASE_PATH_RE = /^\/api\/admin\/bridge-ota\/releases(?:\?|$)/;
 const LOCAL_SYNC_INFLIGHT_POST_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
 const LOCAL_SYNC_INFLIGHT_DELETE_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?!begin$|relay-event$)[^/]+$/;
 
@@ -49,6 +50,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
     `GET ${G}/snapshots`,
     `GET ${G}/snapshots/:minute/:file`,
     `GET ${G}/resident-requests`,
+    `GET ${G}/bridge`,
     `POST ${G}/pull`,
   ]),
   'doorking:portal': new Set([
@@ -107,6 +109,9 @@ const STEP_UP = [
   `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`, `POST ${G}/bridge/revoke`,
   `PUT ${G}/bridges/:id/config`, `POST ${G}/bridges/:id/restart`,
   `PUT ${G}/bridges/:id/radio`, `POST ${G}/bridges/:id/radio/at`, `POST ${G}/bridges/:id/radio/recover`,
+  `POST ${G}/bridges/:id/local-auth-grant`, `POST ${G}/bridges/:id/local-user/reveal`, `POST ${G}/bridges/:id/ota/start`,
+  'POST /api/bridge/console-auth/:code/approve',
+  'POST /api/admin/bridge-ota/releases',
 ];
 
 /**
@@ -172,6 +177,12 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     }
     return done(null, out);
   });
+  fastify.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: dk.BRIDGE_OTA_MAX_BYTES }, (req, body, done) => {
+    if (req.method !== 'POST' || !BRIDGE_OTA_RELEASE_PATH_RE.test(req.url)) {
+      return done(dk.httpError('JSON required', 415));
+    }
+    return done(null, { rawBinary: body });
+  });
 }
 
 /**
@@ -220,7 +231,8 @@ function registerGlobalHooks(
       const ct = req.headers['content-type'] || '';
       const isJson = /^application\/json/i.test(ct);
       const isAppleFormPost = isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
-      if (!isJson && !isAppleFormPost) {
+      const isOtaBinaryPost = req.method === 'POST' && BRIDGE_OTA_RELEASE_PATH_RE.test(req.url) && /^application\/octet-stream/i.test(ct);
+      if (!isJson && !isAppleFormPost && !isOtaBinaryPost) {
         return reply.code(415).send({ error: 'JSON required' });
       }
     }
@@ -385,6 +397,7 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
    * @returns Promise resolving to `Session`, `null`, or a refusal `Reply`.
    */
   async function resolveCallerSession(req: FastifyRequest, route: Route, params: Record<string, string>, pathname: string): Promise<Session | null | Reply> {
+    if (route.pattern === '/api/bridge/v1/ota/:releaseId') return null;
     if (req.headers.authorization === undefined) return currentSession(req);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization);
     if (bearer && bearer[1].startsWith(NATIVE_SESSION_PREFIX)) {

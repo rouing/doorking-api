@@ -176,6 +176,33 @@ export const AdminResultMsgSchema = z.object({
   index: z.int().min(0).optional(),
 }).passthrough();
 
+export const ConsoleAuthStartMsgSchema = z.strictObject({
+  type: z.literal('console_auth_start'),
+  id: positiveInt32,
+});
+
+export const ConsoleGateAssignMsgSchema = z.strictObject({
+  type: z.literal('console_gate_assign'),
+  id: positiveInt32,
+  gatePhone: z.string().min(1).max(32),
+});
+
+export const OtaProgressMsgSchema = z.object({
+  type: z.literal('ota_progress'),
+  releaseId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  bytesWritten: uint32,
+  totalBytes: uint32,
+  percent: z.int().min(0).max(100),
+});
+
+export const OtaResultMsgSchema = z.object({
+  type: z.literal('ota_result'),
+  releaseId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  ok: z.boolean(),
+  error: printableAscii(1, 64).optional(),
+  restarting: z.boolean().optional(),
+});
+
 // --- Remote Admin Op Result Schemas (RC-5, RC-6, RC-12, RC-22..RC-26) ---
 // Each schema strips unknown fields when validating `ok: true` results.
 
@@ -298,13 +325,17 @@ export const OtaStartResultSchema = z.object({
 });
 
 export const OtaStatusResultSchema = z.object({
-  state: z.enum(['idle', 'downloading', 'verifying', 'restarting']),
+  state: z.enum(['idle', 'downloading', 'verifying', 'rebooting']),
   releaseId: z.string().optional(),
   version: z.string().optional(),
   percent: z.int().min(0).max(100),
   bytesWritten: z.int().min(0),
   totalBytes: z.int().min(0),
-  lastResult: z.string().optional(),
+  lastResult: z.object({
+    releaseId: z.string(),
+    ok: z.boolean(),
+    error: printableAscii(1, 64).optional(),
+  }).optional(),
 });
 
 export const OtaAbortResultSchema = z.object({
@@ -334,6 +365,10 @@ export type StatusMsg = z.infer<typeof StatusMsgSchema>;
 export type ErrorMsg = z.infer<typeof ErrorMsgSchema>;
 export type ButtonMsg = z.infer<typeof ButtonMsgSchema>;
 export type AdminResultMsg = z.infer<typeof AdminResultMsgSchema>;
+export type ConsoleAuthStartMsg = z.infer<typeof ConsoleAuthStartMsgSchema>;
+export type ConsoleGateAssignMsg = z.infer<typeof ConsoleGateAssignMsgSchema>;
+export type OtaProgressMsg = z.infer<typeof OtaProgressMsgSchema>;
+export type OtaResultMsg = z.infer<typeof OtaResultMsgSchema>;
 
 export type ParsedDeviceMsg =
   | { kind: 'auth'; msg: AuthMsg }
@@ -344,6 +379,10 @@ export type ParsedDeviceMsg =
   | { kind: 'error'; msg: ErrorMsg }
   | { kind: 'button'; msg: ButtonMsg }
   | { kind: 'admin_result'; msg: AdminResultMsg }
+  | { kind: 'console_auth_start'; msg: ConsoleAuthStartMsg }
+  | { kind: 'console_gate_assign'; msg: ConsoleGateAssignMsg }
+  | { kind: 'ota_progress'; msg: OtaProgressMsg }
+  | { kind: 'ota_result'; msg: OtaResultMsg }
   | { kind: 'unknown'; type: string }
   | { kind: 'invalid' };
 
@@ -356,6 +395,10 @@ const DEVICE_MSG_SCHEMAS = {
   error: ErrorMsgSchema,
   button: ButtonMsgSchema,
   admin_result: AdminResultMsgSchema,
+  console_auth_start: ConsoleAuthStartMsgSchema,
+  console_gate_assign: ConsoleGateAssignMsgSchema,
+  ota_progress: OtaProgressMsgSchema,
+  ota_result: OtaResultMsgSchema,
 } as const;
 
 /** Parses an incoming text frame from a bridge device without logging invalid payloads (`DC-6`, `DC-10`, `R1-19`). */

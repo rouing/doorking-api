@@ -72,6 +72,52 @@ ALTER TABLE bridge_devices DROP CONSTRAINT IF EXISTS bridge_devices_gate_phone_f
 ALTER TABLE bridge_devices ADD CONSTRAINT bridge_devices_gate_phone_fkey FOREIGN KEY (gate_phone) REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE bridge_devices ALTER COLUMN gate_phone SET NOT NULL;
 CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
+CREATE TABLE IF NOT EXISTS bridge_local_users (
+  device_id TEXT PRIMARY KEY REFERENCES bridge_devices(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  salt_hex TEXT NOT NULL,
+  verifier_hex TEXT NOT NULL,
+  password_enc TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 1,
+  revealed_at TIMESTAMPTZ,
+  pending_reroll BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS bridge_audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  gate_phone TEXT,
+  actor TEXT,
+  action TEXT NOT NULL,
+  detail JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS bridge_audit_log_device_created_idx ON bridge_audit_log (device_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS bridge_console_auth (
+  code TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  approved_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bridge_ota_releases (
+  id TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  board_variant TEXT NOT NULL CHECK (board_variant IN ('p4-eth', 'p4-wifi6')),
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  file_path TEXT NOT NULL,
+  pq_sig JSONB,
+  uploaded_by TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE bridge_ota_releases ADD COLUMN IF NOT EXISTS board_variant TEXT NOT NULL DEFAULT 'p4-eth'
+  CHECK (board_variant IN ('p4-eth', 'p4-wifi6'));
+ALTER TABLE bridge_ota_releases ALTER COLUMN board_variant DROP DEFAULT;
+CREATE INDEX IF NOT EXISTS bridge_ota_releases_variant_created_idx ON bridge_ota_releases (board_variant, created_at DESC);
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);

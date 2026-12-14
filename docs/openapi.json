@@ -12006,6 +12006,801 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/{id}/local-auth-grant": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Issue a one-time local Security 2 sign-in grant (AC-31, RC-22)",
+        "description": "Generates a single-use SRP6a local sign-in grant (`AC-31`, `RC-22`, `SB-29`, web-only gate-admin, requires step-up confirmation) and pushes it to the online bridge.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ttlS": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 600,
+                    "default": 300
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One-time local sign-in grant issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeLocalAuthGrantResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/local-user/reveal": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Reveal the offline break-glass local user credential (AC-32, DB-6)",
+        "description": "Reveals the encrypted break-glass local user credential (`AC-32`, `SB-28`, web-only gate-admin, requires step-up confirmation) ONLY when the bridge is offline; refuses `409 bridge_online` while online.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Break-glass credential revealed and flagged for re-roll on next reconnect.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeBreakGlassRevealResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/audit": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "List bridge security audit events (AC-38, DB-7)",
+        "description": "Returns paginated bridge security audit events (`AC-38`, `DB-7`, web-only gate-admin), newest first.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/auditLimit"
+          },
+          {
+            "$ref": "#/components/parameters/auditBefore"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bridge security audit events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "entries",
+                    "nextBefore"
+                  ],
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BridgeAuditEvent"
+                      }
+                    },
+                    "nextBefore": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/ota/start": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Start a variant-checked bridge firmware OTA update (AC-36, RC-24)",
+        "description": "Validates `release.boardVariant === device.boardVariant` (`409 bridge_ota_variant_mismatch`, `SB-34`), issues a single-use `otaToken`, and sends `ota_start` (`AC-36`, `RC-24`, web-only gate-admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "releaseId"
+                ],
+                "properties": {
+                  "releaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "confirm": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "OTA update started on the bridge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "releaseId",
+                    "version",
+                    "boardVariant",
+                    "status"
+                  ],
+                  "properties": {
+                    "releaseId": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "boardVariant": {
+                      "type": "string",
+                      "enum": [
+                        "p4-eth",
+                        "p4-wifi6"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "starting"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/ota/status": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Get bridge firmware OTA progress (AC-37)",
+        "description": "Returns the in-memory OTA progress state for this bridge (`AC-37`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current bridge OTA status, or null when idle.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ota"
+                  ],
+                  "properties": {
+                    "ota": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BridgeOtaStatus"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/ota/abort": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Abort an in-progress bridge firmware OTA update (AC-37, RC-25)",
+        "description": "Sends `ota_abort` to the bridge and revokes outstanding OTA tokens (`AC-37`, `RC-25`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OTA abort result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "aborted"
+                  ],
+                  "properties": {
+                    "aborted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          }
+        }
+      }
+    },
+    "/api/bridge/console-auth/{code}": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Inspect a bridge console device-code sign-in request (AC-33, DB-8)",
+        "description": "Returns pending or registered bridge details for an 8-character console sign-in code (`AC-33`, web-only authenticated staff).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Console sign-in challenge details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeConsoleAuthStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/bridge/console-auth/{code}/approve": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Approve or deny a bridge console sign-in request (AC-33, SB-30, SB-33)",
+        "description": "Approves or denies a bridge console `login` challenge (`AC-33`, web-only authenticated staff). When approved on an unlinked pending bridge, claims and registers it to the approving user and pushes their `gate-admin` gates over WebSocket.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/code"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "approve"
+                ],
+                "properties": {
+                  "approve": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "gatePhone": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Console sign-in challenge resolved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "gatesSent"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "approved",
+                        "denied"
+                      ]
+                    },
+                    "claimed": {
+                      "type": "boolean"
+                    },
+                    "gatesSent": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "description": "Console sign-in code expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bridge/v1/ota/{releaseId}": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Download a bridge firmware OTA binary (AC-34, SB-31)",
+        "description": "Streams the firmware `.bin` directly (`200`, `Content-Length`, `Cache-Control: no-store`, no redirects) after verifying the single-use `otaToken` (`AC-34`).",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/releaseId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Firmware binary stream.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/admin/bridge-ota/releases": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "List bridge firmware OTA releases (AC-35, DB-9, DB-10)",
+        "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth` or `p4-wifi6`).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/otaBoardVariant"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored OTA releases.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "releases"
+                  ],
+                  "properties": {
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BridgeOtaRelease"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Upload a bridge firmware OTA release (AC-35, DB-9, DB-10)",
+        "description": "Uploads a bridge firmware `.bin` (up to 4 MiB) as JSON (`binaryBase64`) or raw `application/octet-stream` with `X-DKS-OTA-*` headers (`AC-35`, web-only staff admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "boardVariant",
+                  "binaryBase64"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "boardVariant": {
+                    "type": "string",
+                    "enum": [
+                      "p4-eth",
+                      "p4-wifi6"
+                    ]
+                  },
+                  "binaryBase64": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "pqSig": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OTA release stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "release"
+                  ],
+                  "properties": {
+                    "release": {
+                      "$ref": "#/components/schemas/BridgeOtaRelease"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/bridge": {
       "get": {
         "tags": [
@@ -12405,6 +13200,51 @@
           "type": "string"
         },
         "example": "101"
+      },
+      "releaseId": {
+        "name": "releaseId",
+        "in": "path",
+        "required": true,
+        "description": "Bridge OTA release identifier (`^[A-Za-z0-9_-]{1,64}$`).",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "auditLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "Maximum number of audit events to return (1..200, default 50).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        }
+      },
+      "auditBefore": {
+        "name": "before",
+        "in": "query",
+        "required": false,
+        "description": "Return events with id strictly less than this cursor.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "otaBoardVariant": {
+        "name": "boardVariant",
+        "in": "query",
+        "required": false,
+        "description": "Optional board variant filter (`p4-eth` or `p4-wifi6`).",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "p4-eth",
+            "p4-wifi6"
+          ]
+        }
       },
       "historyId": {
         "name": "id",
@@ -18219,6 +19059,287 @@
           },
           "label": {
             "type": "string"
+          }
+        }
+      },
+      "BridgeLocalAuthGrantResult": {
+        "type": "object",
+        "required": [
+          "grantId",
+          "username",
+          "password",
+          "ttlS",
+          "expiresAt"
+        ],
+        "properties": {
+          "grantId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "ttlS": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BridgeBreakGlassRevealResult": {
+        "type": "object",
+        "required": [
+          "username",
+          "password",
+          "generation",
+          "revealedAt"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "revealedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "BridgeAuditEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "deviceId",
+          "gatePhone",
+          "actor",
+          "action",
+          "detail",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "gatePhone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "action": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BridgeOtaRelease": {
+        "type": "object",
+        "required": [
+          "id",
+          "boardVariant",
+          "version",
+          "sha256",
+          "sizeBytes",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "boardVariant": {
+            "type": "string",
+            "enum": [
+              "p4-eth",
+              "p4-wifi6"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "type": "integer"
+          },
+          "pqSig": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uploadedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BridgeOtaStatus": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "state",
+          "bytes",
+          "total",
+          "percent",
+          "restarting",
+          "updatedAt"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "starting",
+              "downloading",
+              "verifying",
+              "rebooting",
+              "succeeded",
+              "failed",
+              "aborted"
+            ]
+          },
+          "releaseId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "boardVariant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "p4-eth",
+              "p4-wifi6",
+              null
+            ]
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "percent": {
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "restarting": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BridgeConsoleAuthStatus": {
+        "type": "object",
+        "required": [
+          "code",
+          "deviceId",
+          "linked",
+          "status",
+          "expiresAt"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "deviceName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "boardVariant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "linked": {
+            "type": "boolean"
+          },
+          "gatePhone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }
