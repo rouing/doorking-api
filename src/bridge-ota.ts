@@ -25,7 +25,9 @@ const GITHUB_OTA_CACHE_TTL_MS = 5 * 60 * 1000;
 const GITHUB_OTA_API_TIMEOUT_MS = 10_000;
 const GITHUB_OTA_DOWNLOAD_TIMEOUT_MS = 15_000;
 const GITHUB_OTA_DOWNLOAD_MAX_BYTES = 8 * 1024 * 1024;
+const GITHUB_MERGED_DOWNLOAD_MAX_BYTES = 16 * 1024 * 1024;
 const GITHUB_OTA_TAG_RE = /^v?[0-9A-Za-z._-]{1,40}$/;
+const GITHUB_OTA_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_MEDIA_DIR = path.resolve(import.meta.dirname, '..');
 
 export interface BridgeOtaPqSig {
@@ -1144,5 +1146,104 @@ export async function importGithubBridgeRelease(
     version: manifest.version,
     imported,
     skipped,
+  };
+}
+
+export interface GithubMergedBridgeBinary {
+  version: string;
+  tag: string;
+  variant: BridgeBoardVariant;
+  filename: string;
+  sha256: string;
+  bytes: Buffer;
+}
+
+/**
+ * Downloads a SHA-256-verified merged firmware binary (`dks-bridge-<variant>-merged.bin`)
+ * from a GitHub release (latest or specific `tag`) using SSRF-safe GitHub fetch helpers.
+ */
+export async function fetchGithubMergedBridgeBinary(opts?: {
+  repo?: string;
+  variant: BridgeBoardVariant;
+  tag?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GithubMergedBridgeBinary> {
+  const variant = parseBoardVariant(opts?.variant);
+  const repo = (opts?.repo ?? GITHUB_OTA_REPO).trim();
+  if (!GITHUB_OTA_REPO_RE.test(repo)) {
+    throw new BridgeOtaValidationError('Invalid GitHub repository.', 'bridge_ota_invalid_repo', 'repo');
+  }
+  const fetchImpl = opts?.fetchImpl ?? fetch;
+
+  let releaseUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  if (opts?.tag !== undefined && opts.tag !== null && opts.tag !== '') {
+    const trimmedTag = typeof opts.tag === 'string' ? opts.tag.trim() : '';
+    if (!GITHUB_OTA_TAG_RE.test(trimmedTag)) {
+      throw new BridgeOtaValidationError(
+        'tag must match ^v?[0-9A-Za-z._-]{1,40}$.',
+        'bridge_ota_invalid_tag',
+        'tag',
+      );
+    }
+    releaseUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(trimmedTag)}`;
+  }
+
+  const release = await fetchGithubReleaseJson(releaseUrl, fetchImpl);
+  const filename = `dks-bridge-${variant}-merged.bin`;
+
+  const sha256SumsAsset = findGithubAsset(release, 'SHA256SUMS');
+  if (!sha256SumsAsset) {
+    throw new BridgeOtaValidationError(
+      'GitHub release is missing SHA256SUMS asset.',
+      'bridge_ota_missing_asset',
+    );
+  }
+  const binAsset = findGithubAsset(release, filename);
+  if (!binAsset) {
+    throw new BridgeOtaValidationError(
+      `GitHub release is missing asset ${filename}.`,
+      'bridge_ota_missing_asset',
+    );
+  }
+
+  const sumsBuf = await fetchGithubAssetBuffer(
+    sha256SumsAsset,
+    fetchImpl,
+    GITHUB_OTA_API_TIMEOUT_MS,
+    262_144,
+  );
+  const sha256Sums = parseSha256Sums(sumsBuf.toString('utf8'));
+  const expectedSha256 = sha256Sums.get(filename);
+  if (!expectedSha256) {
+    throw new BridgeOtaValidationError(
+      `SHA256SUMS does not list ${filename}.`,
+      'bridge_ota_checksum_missing',
+      'sha256',
+    );
+  }
+
+  const bytes = await fetchGithubAssetBuffer(
+    binAsset,
+    fetchImpl,
+    GITHUB_OTA_DOWNLOAD_TIMEOUT_MS,
+    GITHUB_MERGED_DOWNLOAD_MAX_BYTES,
+  );
+  const computedSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (computedSha256 !== expectedSha256) {
+    throw new BridgeOtaValidationError(
+      `Downloaded ${filename} SHA-256 (${computedSha256}) does not match SHA256SUMS (${expectedSha256}).`,
+      'bridge_ota_checksum_mismatch',
+      'sha256',
+    );
+  }
+
+  const version = release.tag_name.replace(/^v/i, '') || release.tag_name;
+  return {
+    version,
+    tag: release.tag_name,
+    variant,
+    filename,
+    sha256: computedSha256,
+    bytes,
   };
 }
