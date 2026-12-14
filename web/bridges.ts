@@ -129,7 +129,9 @@ export interface PendingBridgeSnapshot {
   lastButtonAt: number | null;
 }
 
-export function createBridges(deps: ContextModule & Pick<MailModule, 'gateAlert'>) {
+export function createBridges(
+  deps: ContextModule & Pick<MailModule, 'gateAlert'> & { isPublicHost?: (host: string) => boolean },
+) {
   const { bridgeLinks, config, gateAlert, logged, PUBLIC_HOST, store } = deps;
   const startedAt = Date.now();
   let stopping = false;
@@ -505,7 +507,14 @@ export function createBridges(deps: ContextModule & Pick<MailModule, 'gateAlert'
         return;
       }
 
-      if (!PUBLIC_HOST || bridgeHostOf(req.headers.host) !== bridgeHostOf(PUBLIC_HOST)) {
+      const reqHost = bridgeHostOf(req.headers.host);
+      const allowedHost = Boolean(
+        reqHost && (
+          (PUBLIC_HOST && reqHost === bridgeHostOf(PUBLIC_HOST))
+          || deps.isPublicHost?.(reqHost)
+        ),
+      );
+      if (!allowedHost) {
         abortHandshake(socket, 403, 'Forbidden host');
         return;
       }
