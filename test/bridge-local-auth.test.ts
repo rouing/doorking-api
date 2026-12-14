@@ -3,9 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
+import { bridgeHostOf, createBridges } from '../web/bridges.ts';
+import type { ContextModule } from '../web/context.ts';
+import { generateDeviceKeyPair, signAuthPayload } from './fixtures/bridge/protocol.mjs';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -220,5 +225,138 @@ test('DB-8 console auth creation, normalization, approval, denial, and expiry', 
     const req4 = await dk.createConsoleAuth(store, deviceId, 300);
     await dk.run(store, `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`, [req4.code]);
     await assert.rejects(() => dk.approveConsoleAuth(store, req4.code, 'alice'), { status: 410 });
+  });
+});
+
+test('console_auth_challenge.url uses connected Host / X-Forwarded-Host and rejects invalid host syntax', async () => {
+  assert.equal(bridgeHostOf('https://evil.com/path'), '');
+  assert.equal(bridgeHostOf('evil.com/approve'), '');
+  assert.equal(bridgeHostOf('evil.com?x=1'), '');
+  assert.equal(bridgeHostOf('custom.example.com:443'), 'custom.example.com');
+
+  await withTempStore(async (store) => {
+    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-bridge-cfg-'));
+    const cfgPath = path.join(cfgDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      server: { publicHost: 'hub.example.com' },
+      transports: { bridge: { enabled: true } },
+    }), { mode: 0o600 });
+    const bridgeLinks = dk.createBridgeLinks();
+    const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
+
+    const bridges = createBridges({
+      bridgeLinks,
+      config,
+      gateAlert: async () => {},
+      logged: () => () => {},
+      PUBLIC_HOST: 'hub.example.com',
+      store,
+      isPublicHost: (host) => host === 'hub.example.com' || host === 'custom.example.com',
+    } as unknown as ContextModule & { gateAlert: () => Promise<void>; isPublicHost: (h: string) => boolean });
+
+    const server = http.createServer();
+    server.on('upgrade', (req, socket, head) => {
+      void bridges.handleUpgrade(req, socket, head);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    async function connectAndRequestConsoleAuth(
+      keys: ReturnType<typeof generateDeviceKeyPair>,
+      headers: Record<string, string>,
+    ): Promise<Record<string, unknown>> {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${dk.BRIDGE_WS_PATH}`, {
+        headers: {
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+          ...headers,
+        },
+      });
+      const authHost = bridgeHostOf(headers.Host);
+      const challengePromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for console_auth_challenge')), 5000);
+        ws.on('message', (data, isBinary) => {
+          if (isBinary) return;
+          const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+          if (msg.type === 'challenge') {
+            ws.send(JSON.stringify({
+              type: 'auth',
+              v: 1,
+              deviceId: keys.deviceId,
+              publicKey: keys.publicKeySpkiBase64,
+              signature: signAuthPayload({
+                privateKey: keys.privateKey,
+                host: authHost,
+                deviceId: keys.deviceId,
+                nonce: msg.nonce as string,
+              }),
+            }));
+          } else if (msg.type === 'welcome') {
+            ws.send(JSON.stringify({ type: 'console_auth_start', id: 1 }));
+          } else if (msg.type === 'console_auth_challenge') {
+            clearTimeout(timer);
+            resolve(msg);
+          }
+        });
+        ws.on('error', reject);
+      });
+      try {
+        return await challengePromise;
+      } finally {
+        if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.terminate();
+      }
+    }
+
+    try {
+      // 1. Pending bridge connecting with Host: custom.example.com
+      const pendingKeys = generateDeviceKeyPair();
+      const pendingChallenge = await connectAndRequestConsoleAuth(pendingKeys, { Host: 'custom.example.com' });
+      assert.equal(pendingChallenge.url, 'https://custom.example.com/approve');
+
+      // 2. Registered bridge connecting with Host: custom.example.com
+      const regKeys = generateDeviceKeyPair();
+      await dk.run(
+        store,
+        `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
+         VALUES ('alice', 'hash', false, false, NOW(), 'setup', 0)
+         ON CONFLICT (username) DO NOTHING`,
+      );
+      await dk.run(
+        store,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
+         VALUES ('5551234567', 'enc', 'dks', 'enc', 'alice', NOW())`,
+      );
+      await dk.registerBridgeDevice(store, {
+        id: regKeys.deviceId,
+        spkiBase64: regKeys.publicKeySpkiBase64,
+        name: 'Custom Host Bridge',
+        owner: 'alice',
+        gatePhone: '5551234567',
+        boardVariant: 'p4-eth',
+        keySource: 'ecdsa_efuse',
+        firmware: '1.0.0',
+      });
+      const regChallenge = await connectAndRequestConsoleAuth(regKeys, { Host: 'custom.example.com' });
+      assert.equal(regChallenge.url, 'https://custom.example.com/approve');
+
+      // 3. X-Forwarded-Host first value overrides Host; invalid X-Forwarded-Host falls back to Host
+      const regKeys2 = generateDeviceKeyPair();
+      const xfhChallenge = await connectAndRequestConsoleAuth(regKeys2, {
+        Host: 'custom.example.com',
+        'X-Forwarded-Host': 'forwarded.example.com, proxy.example.com',
+      });
+      assert.equal(xfhChallenge.url, 'https://forwarded.example.com/approve');
+
+      const regKeys3 = generateDeviceKeyPair();
+      const badXfhChallenge = await connectAndRequestConsoleAuth(regKeys3, {
+        Host: 'custom.example.com',
+        'X-Forwarded-Host': 'https://evil.com/path',
+      });
+      assert.equal(badXfhChallenge.url, 'https://custom.example.com/approve');
+    } finally {
+      bridges.closeAll();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(cfgDir, { recursive: true, force: true });
+    }
   });
 });
