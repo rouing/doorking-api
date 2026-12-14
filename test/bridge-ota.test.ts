@@ -69,9 +69,10 @@ async function withTestStore(fn: (ctx: { store: Store; mediaDir: string }) => Pr
   }
 }
 
-test('DB-10: parseBoardVariant validates strictly p4-eth | p4-wifi6', () => {
+test('DB-10: parseBoardVariant validates strictly p4-eth | p4-wifi6 | p4-nano', () => {
   assert.equal(parseBoardVariant('p4-eth'), 'p4-eth');
   assert.equal(parseBoardVariant('p4-wifi6'), 'p4-wifi6');
+  assert.equal(parseBoardVariant('p4-nano'), 'p4-nano');
 
   for (const bad of [undefined, null, '', 'esp32-s3', 'p4', 'P4-ETH', 123, {}]) {
     assert.throws(
@@ -85,9 +86,20 @@ test('DB-10: parseBoardVariant validates strictly p4-eth | p4-wifi6', () => {
   }
 });
 
-test('SB-34: assertOtaVariantMatch refuses p4-eth <-> p4-wifi6 and null/missing with 409 bridge_ota_variant_mismatch', () => {
+test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 409 bridge_ota_variant_mismatch', () => {
   assert.doesNotThrow(() => assertOtaVariantMatch('p4-eth', 'p4-eth'));
   assert.doesNotThrow(() => assertOtaVariantMatch('p4-wifi6', 'p4-wifi6'));
+  assert.doesNotThrow(() => assertOtaVariantMatch('p4-nano', 'p4-nano'));
+
+  assert.throws(
+    () => assertOtaVariantMatch('p4-nano', 'p4-wifi6'),
+    (err: BridgeOtaVariantMismatchError) =>
+      err instanceof BridgeOtaVariantMismatchError &&
+      err.status === 409 &&
+      err.code === 'bridge_ota_variant_mismatch' &&
+      err.deviceVariant === 'p4-nano' &&
+      err.releaseVariant === 'p4-wifi6',
+  );
 
   assert.throws(
     () => assertOtaVariantMatch('p4-eth', 'p4-wifi6'),
@@ -310,6 +322,17 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     assert.equal(relWifi.boardVariant, 'p4-wifi6');
     assert.deepEqual(relWifi.pqSig, pqSig);
 
+    const nanoBin = Buffer.from('ESP32-P4-NANO-BIN-V1');
+    const relNano = await createOtaRelease(store, {
+      id: 'rel_nano_180',
+      boardVariant: 'p4-nano',
+      version: '1.8.0',
+      binary: nanoBin,
+      uploadedBy: 'admin@example.com',
+      mediaDir,
+    });
+    assert.equal(relNano.boardVariant, 'p4-nano');
+
     // getOtaRelease & listOtaReleases with ?boardVariant= filter.
     const fetched = await getOtaRelease(store, 'rel_eth_180');
     assert.ok(fetched);
@@ -317,13 +340,16 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     assert.equal(await getOtaRelease(store, '../bad'), null);
 
     const allReleases = await listOtaReleases(store);
-    assert.equal(allReleases.length, 2);
+    assert.equal(allReleases.length, 3);
 
     const ethOnly = await listOtaReleases(store, { boardVariant: 'p4-eth' });
     assert.deepEqual(ethOnly.map((r) => r.id), ['rel_eth_180']);
 
     const wifiOnly = await listOtaReleases(store, { boardVariant: 'p4-wifi6' });
     assert.deepEqual(wifiOnly.map((r) => r.id), ['rel_wifi_180']);
+
+    const nanoOnly = await listOtaReleases(store, { boardVariant: 'p4-nano' });
+    assert.deepEqual(nanoOnly.map((r) => r.id), ['rel_nano_180']);
 
     await assert.rejects(
       listOtaReleases(store, { boardVariant: 'bad-variant' }),
@@ -587,8 +613,10 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
   await withTestStore(async ({ store, mediaDir }) => {
     const ethBin = Buffer.from('GITHUB-ETH-BIN-V2');
     const wifiBin = Buffer.from('GITHUB-WIFI-BIN-V2');
+    const nanoBin = Buffer.from('GITHUB-NANO-BIN-V2');
     const ethSha = crypto.createHash('sha256').update(ethBin).digest('hex');
     const wifiSha = crypto.createHash('sha256').update(wifiBin).digest('hex');
+    const nanoSha = crypto.createHash('sha256').update(nanoBin).digest('hex');
     const pqSig = { alg: 'ML-DSA-65', keyId: 'gh-key-1', sigB64: 'AQIDBA==' };
 
     const manifest = {
@@ -596,6 +624,7 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
       variants: {
         'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha, pqSig: null },
         'p4-wifi6': { boardVariant: 'p4-wifi6', ota: 'bridge-p4-wifi6.bin', size: wifiBin.length, sha256: wifiSha, pqSig },
+        'p4-nano': { boardVariant: 'p4-nano', ota: 'bridge-p4-nano.bin', size: nanoBin.length, sha256: nanoSha, pqSig: null },
       },
     };
 
@@ -637,9 +666,13 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
     assert.equal(first.version, '2.1.0');
     assert.equal(first.notes, 'Release v2.1.0 notes');
     assert.ok(Array.isArray(first.variants));
-    assert.equal(first.variants.length, 2);
+    assert.equal(first.variants.length, 3);
     const ethVariant = first.variants.find((v) => v.boardVariant === 'p4-eth');
     const wifiVariant = first.variants.find((v) => v.boardVariant === 'p4-wifi6');
+    const nanoVariant = first.variants.find((v) => v.boardVariant === 'p4-nano');
+    assert.equal(nanoVariant?.version, '2.1.0');
+    assert.equal(nanoVariant?.filename, 'bridge-p4-nano.bin');
+    assert.equal(nanoVariant?.alreadyImported, false);
     assert.equal(ethVariant?.version, '2.1.0');
     assert.equal(ethVariant?.filename, 'bridge-p4-eth.bin');
     assert.equal(ethVariant?.alreadyImported, true);

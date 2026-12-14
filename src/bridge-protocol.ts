@@ -38,7 +38,7 @@ const deviceIdSchema = z.string().regex(/^[0-9a-f]{16}$/);
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const BridgeStateEnum = z.enum(['pending', 'unassigned', 'assigned']);
-export const BridgeBoardVariantEnum = z.enum(['p4-eth', 'p4-wifi6']);
+export const BridgeBoardVariantEnum = z.enum(['p4-eth', 'p4-wifi6', 'p4-nano']);
 export const BridgeKeySourceEnum = z.enum(['ecdsa_efuse', 'nvs_sw']);
 export const BridgeLinkEnum = z.enum(['ethernet', 'wifi']);
 export const BridgeRadioStateEnum = z.enum(['ok', 'busy', 'unknown', 'updating', 'replug_needed']);
