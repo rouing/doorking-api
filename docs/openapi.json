@@ -12648,6 +12648,127 @@
         }
       }
     },
+    "/api/bridge/ota-releases/github-latest": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Check latest GitHub bridge OTA release",
+        "description": "Fetches the latest GitHub release for the configured bridge firmware repository, parses `ota-manifest.json` (with a 5-minute in-memory cache unless `refresh=1`), and cross-checks local stored releases by `(boardVariant, sha256)`.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "description": "Set to `1` to bypass the 5-minute in-memory GitHub release cache.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest GitHub bridge OTA release metadata and per-variant import status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubLatestBridgeRelease"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/bridge/ota-releases/github-import": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Pull and import bridge OTA release from GitHub",
+        "description": "Downloads bridge firmware binaries from the latest or specified GitHub release tag, verifies SHA-256 against `ota-manifest.json` (and `SHA256SUMS` when present), deduplicates already-imported `(boardVariant, sha256)` releases, and stores new releases (requires staff access and step-up confirmation).",
+        "x-auth": "session",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "pattern": "^v?[0-9A-Za-z._-]{1,40}$",
+                    "description": "Optional GitHub release tag (defaults to latest release)."
+                  },
+                  "boardVariant": {
+                    "type": "string",
+                    "enum": [
+                      "p4-eth",
+                      "p4-wifi6"
+                    ],
+                    "description": "Optional board variant filter; imports all variants in the manifest when omitted."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GitHub release import summary with newly imported and skipped duplicate releases.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubImportBridgeReleaseResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/admin/bridge-ota/releases": {
       "get": {
         "tags": [
@@ -19159,6 +19280,138 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "GithubOtaVariantStatus": {
+        "type": "object",
+        "required": [
+          "boardVariant",
+          "ota",
+          "size",
+          "sha256",
+          "alreadyImported",
+          "releaseId"
+        ],
+        "properties": {
+          "boardVariant": {
+            "type": "string",
+            "enum": [
+              "p4-eth",
+              "p4-wifi6"
+            ]
+          },
+          "ota": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "pqSig": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "alreadyImported": {
+            "type": "boolean"
+          },
+          "releaseId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GithubLatestBridgeRelease": {
+        "type": "object",
+        "required": [
+          "repo",
+          "tag",
+          "version",
+          "publishedAt",
+          "releaseUrl",
+          "notes",
+          "variants"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "publishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "releaseUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "variants": {
+            "type": "object",
+            "properties": {
+              "p4-eth": {
+                "$ref": "#/components/schemas/GithubOtaVariantStatus"
+              },
+              "p4-wifi6": {
+                "$ref": "#/components/schemas/GithubOtaVariantStatus"
+              }
+            }
+          }
+        }
+      },
+      "GithubImportBridgeReleaseResult": {
+        "type": "object",
+        "required": [
+          "repo",
+          "tag",
+          "version",
+          "imported",
+          "skipped"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "imported": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BridgeOtaRelease"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BridgeOtaRelease"
+            }
           }
         }
       },

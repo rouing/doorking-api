@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { all, one, run, type Store } from './db.ts';
 import type { BridgeBoardVariant } from './bridge-devices.ts';
+import { httpError } from './errors.ts';
 
 export const BRIDGE_BOARD_VARIANTS = ['p4-eth', 'p4-wifi6'] as const;
 export const BRIDGE_OTA_MAX_BYTES = 4_194_304;
@@ -18,6 +19,14 @@ export const BRIDGE_OTA_RELEASE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const BRIDGE_OTA_SHA256_RE = /^[0-9a-f]{64}$/;
 export const BRIDGE_OTA_DEFAULT_TOKEN_TTL_MS = 600_000;
 const OTA_TOKEN_RE = /^[0-9a-f]{64}$/;
+
+export const GITHUB_OTA_REPO = (process.env.BRIDGE_OTA_GITHUB_REPO || 'rouing/doorking-lora-bridge').trim();
+const GITHUB_OTA_CACHE_TTL_MS = 5 * 60 * 1000;
+const GITHUB_OTA_API_TIMEOUT_MS = 10_000;
+const GITHUB_OTA_DOWNLOAD_TIMEOUT_MS = 15_000;
+const GITHUB_OTA_DOWNLOAD_MAX_BYTES = 8 * 1024 * 1024;
+const GITHUB_OTA_TAG_RE = /^v?[0-9A-Za-z._-]{1,40}$/;
+const DEFAULT_MEDIA_DIR = path.resolve(import.meta.dirname, '..');
 
 export interface BridgeOtaPqSig {
   alg: string;
@@ -652,4 +661,477 @@ export class BridgeOtaTracker {
   clear(): void {
     this.statuses.clear();
   }
+}
+
+export interface GithubOtaVariantManifest {
+  boardVariant: BridgeBoardVariant;
+  ota: string;
+  size: number;
+  sha256: string;
+  pqSig: BridgeOtaPqSig | null;
+}
+
+export interface GithubOtaVariantStatus extends GithubOtaVariantManifest {
+  alreadyImported: boolean;
+  releaseId: string | null;
+}
+
+export interface GithubLatestBridgeRelease {
+  repo: string;
+  tag: string;
+  version: string;
+  publishedAt: string | null;
+  releaseUrl: string | null;
+  notes: string | null;
+  variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantStatus>>;
+}
+
+export interface GithubImportBridgeReleaseResult {
+  repo: string;
+  tag: string;
+  version: string;
+  imported: BridgeOtaRelease[];
+  skipped: BridgeOtaRelease[];
+}
+
+interface GithubReleaseAsset {
+  name: string;
+  browser_download_url: string;
+  size?: number;
+}
+
+interface GithubReleasePayload {
+  tag_name: string;
+  html_url?: string | null;
+  published_at?: string | null;
+  body?: string | null;
+  assets?: GithubReleaseAsset[];
+}
+
+interface CachedGithubLatest {
+  expiresAt: number;
+  repo: string;
+  tag: string;
+  version: string;
+  publishedAt: string | null;
+  releaseUrl: string | null;
+  notes: string | null;
+  variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantManifest>>;
+}
+
+const githubLatestCache = new Map<string, CachedGithubLatest>();
+
+/** Clears the in-memory GitHub latest-release cache (intended for tests). */
+export function clearGithubOtaCache(): void {
+  githubLatestCache.clear();
+}
+
+/** SSRF-safe validator allowing only HTTPS URLs on `github.com`, `api.github.com`, or `*.githubusercontent.com`. */
+export function isAllowedGithubAssetUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'github.com' || host === 'api.github.com' || host.endsWith('.githubusercontent.com');
+  } catch {
+    return false;
+  }
+}
+
+function githubApiHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'doorking-api',
+  };
+  const token = process.env.BRIDGE_OTA_GITHUB_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function fetchGithubReleaseJson(
+  url: string,
+  fetchImpl: typeof fetch,
+): Promise<GithubReleasePayload> {
+  const res = await fetchImpl(url, {
+    headers: githubApiHeaders(),
+    signal: AbortSignal.timeout(GITHUB_OTA_API_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw httpError(
+      `GitHub release request failed (${res.status}).`,
+      res.status === 404 ? 404 : 502,
+    );
+  }
+  const data = await res.json() as unknown;
+  if (!isPlainObject(data) || typeof data.tag_name !== 'string' || !data.tag_name.trim()) {
+    throw new BridgeOtaValidationError('Invalid GitHub release payload.', 'bridge_ota_invalid_github_release');
+  }
+  return data as unknown as GithubReleasePayload;
+}
+
+function findGithubAsset(release: GithubReleasePayload, name: string): GithubReleaseAsset | null {
+  if (!Array.isArray(release.assets)) return null;
+  for (const asset of release.assets) {
+    if (asset && typeof asset.name === 'string' && asset.name === name && typeof asset.browser_download_url === 'string') {
+      return asset;
+    }
+  }
+  return null;
+}
+
+async function readResponseWithByteCap(res: Response, maxBytes: number): Promise<Buffer> {
+  const clRaw = res.headers?.get?.('content-length');
+  if (clRaw !== null && clRaw !== undefined) {
+    const cl = Number(clRaw);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      throw new BridgeOtaValidationError(
+        `GitHub asset exceeds maximum allowed size (${maxBytes} bytes).`,
+        'bridge_ota_invalid_size',
+        'file',
+      );
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new BridgeOtaValidationError(
+              `GitHub asset exceeds maximum allowed size (${maxBytes} bytes).`,
+              'bridge_ota_invalid_size',
+              'file',
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) {
+    throw new BridgeOtaValidationError(
+      `GitHub asset exceeds maximum allowed size (${maxBytes} bytes).`,
+      'bridge_ota_invalid_size',
+      'file',
+    );
+  }
+  return buf;
+}
+
+async function fetchGithubAssetBuffer(
+  asset: GithubReleaseAsset,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (!isAllowedGithubAssetUrl(asset.browser_download_url)) {
+    throw new BridgeOtaValidationError(
+      `Disallowed GitHub asset URL for ${asset.name}.`,
+      'bridge_ota_disallowed_url',
+      'url',
+    );
+  }
+  const res = await fetchImpl(asset.browser_download_url, {
+    headers: { 'User-Agent': 'doorking-api' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw httpError(`Failed to download GitHub asset ${asset.name} (${res.status}).`, 502);
+  }
+  return readResponseWithByteCap(res, maxBytes);
+}
+
+function parseOtaManifest(rawJson: unknown): {
+  version: string;
+  variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantManifest>>;
+} {
+  if (!isPlainObject(rawJson)) {
+    throw new BridgeOtaValidationError('ota-manifest.json must be a JSON object.', 'bridge_ota_invalid_manifest');
+  }
+  const version = validateOtaVersion(rawJson.version);
+  if (!isPlainObject(rawJson.variants)) {
+    throw new BridgeOtaValidationError('ota-manifest.json must contain a variants object.', 'bridge_ota_invalid_manifest');
+  }
+  const variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantManifest>> = {};
+  for (const key of BRIDGE_BOARD_VARIANTS) {
+    const entry = rawJson.variants[key];
+    if (entry === undefined || entry === null) continue;
+    if (!isPlainObject(entry)) {
+      throw new BridgeOtaValidationError(`Invalid manifest entry for ${key}.`, 'bridge_ota_invalid_manifest');
+    }
+    const boardVariant = entry.boardVariant !== undefined ? parseBoardVariant(entry.boardVariant) : key;
+    if (boardVariant !== key) {
+      throw new BridgeOtaValidationError(`Manifest variant key ${key} mismatches boardVariant ${boardVariant}.`, 'bridge_ota_invalid_manifest');
+    }
+    const ota = typeof entry.ota === 'string' ? entry.ota.trim() : '';
+    if (!ota || ota.includes('/') || ota.includes('\\')) {
+      throw new BridgeOtaValidationError(`Manifest entry for ${key} has invalid ota filename.`, 'bridge_ota_invalid_manifest');
+    }
+    const size = Number(entry.size);
+    if (!Number.isInteger(size) || size < 1 || size > BRIDGE_OTA_MAX_BYTES) {
+      throw new BridgeOtaValidationError(`Manifest entry for ${key} has invalid size.`, 'bridge_ota_invalid_manifest');
+    }
+    const sha256 = typeof entry.sha256 === 'string' ? entry.sha256.trim().toLowerCase() : '';
+    if (!BRIDGE_OTA_SHA256_RE.test(sha256)) {
+      throw new BridgeOtaValidationError(`Manifest entry for ${key} has invalid sha256.`, 'bridge_ota_invalid_manifest');
+    }
+    const pqSig = validatePqSig(entry.pqSig);
+    variants[key] = { boardVariant, ota, size, sha256, pqSig };
+  }
+  if (Object.keys(variants).length === 0) {
+    throw new BridgeOtaValidationError('ota-manifest.json contains no supported board variants.', 'bridge_ota_invalid_manifest');
+  }
+  return { version, variants };
+}
+
+function parseSha256Sums(text: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const hash = match[1]!.toLowerCase();
+    const filename = match[2]!.trim();
+    map.set(filename, hash);
+    const base = path.posix.basename(filename);
+    if (!map.has(base)) map.set(base, hash);
+  }
+  return map;
+}
+
+async function fetchManifestForRelease(
+  release: GithubReleasePayload,
+  fetchImpl: typeof fetch,
+): Promise<{ version: string; variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantManifest>> }> {
+  const manifestAsset = findGithubAsset(release, 'ota-manifest.json');
+  if (!manifestAsset) {
+    throw new BridgeOtaValidationError('GitHub release is missing ota-manifest.json asset.', 'bridge_ota_missing_manifest');
+  }
+  const buf = await fetchGithubAssetBuffer(
+    manifestAsset,
+    fetchImpl,
+    GITHUB_OTA_API_TIMEOUT_MS,
+    1_048_576,
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw new BridgeOtaValidationError('ota-manifest.json is not valid JSON.', 'bridge_ota_invalid_manifest');
+  }
+  return parseOtaManifest(parsed);
+}
+
+/**
+ * Checks the latest GitHub release for `GITHUB_OTA_REPO`, parses `ota-manifest.json`,
+ * caches the upstream result for 5 minutes (unless `refresh: true`), and cross-checks
+ * existing local `bridge_ota_releases` rows by `(boardVariant, sha256)`.
+ */
+export async function fetchGithubLatestBridgeRelease(
+  store: Store,
+  opts: { refresh?: boolean; fetchImpl?: typeof fetch } = {},
+): Promise<GithubLatestBridgeRelease> {
+  const repo = GITHUB_OTA_REPO;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const nowMs = Date.now();
+
+  let cached = !opts.refresh ? githubLatestCache.get(repo) : undefined;
+  if (cached && nowMs >= cached.expiresAt) {
+    githubLatestCache.delete(repo);
+    cached = undefined;
+  }
+
+  if (!cached) {
+    const release = await fetchGithubReleaseJson(
+      `https://api.github.com/repos/${repo}/releases/latest`,
+      fetchImpl,
+    );
+    const manifest = await fetchManifestForRelease(release, fetchImpl);
+    cached = {
+      expiresAt: nowMs + GITHUB_OTA_CACHE_TTL_MS,
+      repo,
+      tag: release.tag_name,
+      version: manifest.version,
+      publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+      releaseUrl: typeof release.html_url === 'string' ? release.html_url : null,
+      notes: typeof release.body === 'string' ? release.body : null,
+      variants: manifest.variants,
+    };
+    githubLatestCache.set(repo, cached);
+  }
+
+  const existing = await listOtaReleases(store);
+  const variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantStatus>> = {};
+  for (const key of BRIDGE_BOARD_VARIANTS) {
+    const v = cached.variants[key];
+    if (!v) continue;
+    const match = existing.find(
+      (r) => r.boardVariant === v.boardVariant && r.sha256.toLowerCase() === v.sha256,
+    );
+    variants[key] = {
+      ...v,
+      alreadyImported: Boolean(match),
+      releaseId: match ? match.id : null,
+    };
+  }
+
+  return {
+    repo: cached.repo,
+    tag: cached.tag,
+    version: cached.version,
+    publishedAt: cached.publishedAt,
+    releaseUrl: cached.releaseUrl,
+    notes: cached.notes,
+    variants,
+  };
+}
+
+/**
+ * Downloads and verifies bridge OTA firmware binaries from a GitHub release (latest or specific `tag`),
+ * checks SHA-256 against `ota-manifest.json` (and `SHA256SUMS` if present), deduplicates against
+ * existing `(boardVariant, sha256)` rows, and stores newly imported releases via `createOtaRelease`.
+ */
+export async function importGithubBridgeRelease(
+  store: Store,
+  userId: string,
+  opts: {
+    tag?: string;
+    boardVariant?: unknown;
+    fetchImpl?: typeof fetch;
+    mediaDir?: string;
+  } = {},
+): Promise<GithubImportBridgeReleaseResult> {
+  const repo = GITHUB_OTA_REPO;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const mediaDir = opts.mediaDir ?? DEFAULT_MEDIA_DIR;
+
+  let releaseUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  if (opts.tag !== undefined && opts.tag !== null && opts.tag !== '') {
+    const trimmedTag = typeof opts.tag === 'string' ? opts.tag.trim() : '';
+    if (!GITHUB_OTA_TAG_RE.test(trimmedTag)) {
+      throw new BridgeOtaValidationError(
+        'tag must match ^v?[0-9A-Za-z._-]{1,40}$.',
+        'bridge_ota_invalid_tag',
+        'tag',
+      );
+    }
+    releaseUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(trimmedTag)}`;
+  }
+
+  const release = await fetchGithubReleaseJson(releaseUrl, fetchImpl);
+  const manifest = await fetchManifestForRelease(release, fetchImpl);
+
+  let targetVariants: GithubOtaVariantManifest[];
+  if (opts.boardVariant !== undefined && opts.boardVariant !== null && opts.boardVariant !== '') {
+    const wanted = parseBoardVariant(opts.boardVariant);
+    const entry = manifest.variants[wanted];
+    if (!entry) {
+      throw new BridgeOtaValidationError(
+        `GitHub release does not contain firmware for ${wanted}.`,
+        'bridge_ota_missing_variant',
+        'boardVariant',
+      );
+    }
+    targetVariants = [entry];
+  } else {
+    targetVariants = BRIDGE_BOARD_VARIANTS
+      .map((k) => manifest.variants[k])
+      .filter((v): v is GithubOtaVariantManifest => Boolean(v));
+  }
+
+  const sha256SumsAsset = findGithubAsset(release, 'SHA256SUMS');
+  let sha256Sums: Map<string, string> | null = null;
+  if (sha256SumsAsset) {
+    const sumsBuf = await fetchGithubAssetBuffer(
+      sha256SumsAsset,
+      fetchImpl,
+      GITHUB_OTA_API_TIMEOUT_MS,
+      262_144,
+    );
+    sha256Sums = parseSha256Sums(sumsBuf.toString('utf8'));
+  }
+
+  const existingReleases = await listOtaReleases(store);
+  const imported: BridgeOtaRelease[] = [];
+  const skipped: BridgeOtaRelease[] = [];
+  const notes = typeof release.body === 'string' && release.body.trim()
+    ? release.body.trim().slice(0, 1000)
+    : null;
+
+  for (const variant of targetVariants) {
+    const existing = existingReleases.find(
+      (r) => r.boardVariant === variant.boardVariant && r.sha256.toLowerCase() === variant.sha256,
+    );
+    if (existing) {
+      skipped.push(existing);
+      continue;
+    }
+
+    const binAsset = findGithubAsset(release, variant.ota);
+    if (!binAsset) {
+      throw new BridgeOtaValidationError(
+        `GitHub release is missing asset ${variant.ota}.`,
+        'bridge_ota_missing_asset',
+      );
+    }
+
+    const binary = await fetchGithubAssetBuffer(
+      binAsset,
+      fetchImpl,
+      GITHUB_OTA_DOWNLOAD_TIMEOUT_MS,
+      GITHUB_OTA_DOWNLOAD_MAX_BYTES,
+    );
+    const computedSha256 = crypto.createHash('sha256').update(binary).digest('hex');
+    if (computedSha256 !== variant.sha256) {
+      throw new BridgeOtaValidationError(
+        `Downloaded ${variant.ota} SHA-256 (${computedSha256}) does not match manifest (${variant.sha256}).`,
+        'bridge_ota_sha256_mismatch',
+        'sha256',
+      );
+    }
+    if (sha256Sums !== null) {
+      const expectedFromSums = sha256Sums.get(variant.ota) ?? sha256Sums.get(path.posix.basename(variant.ota));
+      if (!expectedFromSums || expectedFromSums !== computedSha256) {
+        throw new BridgeOtaValidationError(
+          `Downloaded ${variant.ota} SHA-256 (${computedSha256}) does not match SHA256SUMS.`,
+          'bridge_ota_sha256_mismatch',
+          'sha256',
+        );
+      }
+    }
+
+    const created = await createOtaRelease(store, {
+      version: manifest.version,
+      boardVariant: variant.boardVariant,
+      binary,
+      sha256: computedSha256,
+      notes,
+      pqSig: variant.pqSig ?? null,
+      uploadedBy: userId,
+      mediaDir,
+    });
+    imported.push(created);
+  }
+
+  return {
+    repo,
+    tag: release.tag_name,
+    version: manifest.version,
+    imported,
+    skipped,
+  };
 }
