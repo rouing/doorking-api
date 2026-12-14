@@ -11187,7 +11187,7 @@
           "Gate Admin"
         ],
         "summary": "Get live status and diagnostics from a Serial Bridge owned by this gate (AC-19, RC-6, RC-26)",
-        "description": "Queries a connected Serial Bridge owned by this gate via `status_get` (`AC-19`, `RC-6`, `RC-26`, `AC-39`, web-only gate-admin) and returns hardware identity (`boardVariant`, `chipRev`, `keySource`, `features`, `flashEncryptionEnabled`, `nvsEncrypted`), diagnostic telemetry (`diag`), USB serial state (`usb`), WebSocket uplink state (`ws`), and LAN/Wi-Fi network configuration (`network`, where `wifiSsid` and `wifiRssi` are `null` when `!features.includes('wifi')`).",
+        "description": "Queries a connected Serial Bridge owned by this gate via `status_get` (`AC-19`, `RC-6`, `RC-26`, `AC-39`, web-only gate-admin) and returns a flat `BridgeAdminStatus` object (`StatusGetResultSchema`) with hardware identity (`boardVariant`, `chipRev`, `keySource`, `features`, `flashEncryptionEnabled`, `nvsEncrypted`), runtime/memory diagnostics (`crash`, `heap`, `stacks`, `config`, `clock`), LAN/Wi-Fi network configuration (`network`, where `wifiSsid` and `wifiRssi` are `null` when `!features.includes('wifi')`), WebSocket server link (`server`), USB OTG serial state (`serial`), and LoRa stick radio state (`radio`, with nullable `lastResult`).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -18526,7 +18526,10 @@
                 "type": "boolean"
               },
               "lastResult": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           },
