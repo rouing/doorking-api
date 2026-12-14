@@ -729,7 +729,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
 }
 
 /** Builds an `AC-16` `BridgeDeviceInfo` view from a database row and optional live status. */
-export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus | null): BridgeDeviceInfo {
+export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus | null, active?: boolean): BridgeDeviceInfo {
   const hasWifi = live ? live.features.includes('wifi') : false;
   return {
     id: row.id,
@@ -751,6 +751,8 @@ export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus 
     counters: live?.counters ? { ...live.counters } : null,
     registeredBy: row.registered_by,
     registeredAt: new Date(row.registered_at).toISOString(),
+    gatePhone: row.gate_phone ?? null,
+    ...(active !== undefined && { active }),
     revokedAt: row.revoked_at ? new Date(row.revoked_at).toISOString() : null,
     radio: live?.radio ?? null,
     features: live ? [...live.features] : null,

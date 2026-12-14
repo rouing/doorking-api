@@ -21,7 +21,7 @@ import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { capabilitiesFor, checkConnType, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
-import { normalizeDeviceId } from './bridge-devices.ts';
+import { normalizeDeviceId, registerBridgeDevice, soleGateBridge, type BridgeBoardVariant, type BridgeKeySource } from './bridge-devices.ts';
 import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice, defaultNetPortFor } from './transports/link-target.ts';
 
 export type { GateRole, GateUser };
@@ -312,13 +312,36 @@ export function checkGateLink(
   return { ...none, user: login.u, pw: login.pw, dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone) };
 }
 
+/** A pending bridge whose claim code was verified, to be registered to a gate as it is created. */
+export interface BridgeClaim {
+  id: string;
+  spkiBase64: string;
+  name: string;
+  boardVariant?: BridgeBoardVariant | null;
+  keySource?: BridgeKeySource | null;
+  firmware?: string | null;
+}
+
+/**
+ * Registers the claimed bridge to the just-inserted gate (`gate_phone`) and makes it the gate's active bridge.
+ * A `serial_bridge` gate can only be created together with its claimed bridge.
+ */
+async function attachClaimedBridge(tx: Store, phone: string, connType: ConnType, link: GateLink, admin: string, bridge?: BridgeClaim): Promise<void> {
+  if (connType !== 'serial_bridge') return;
+  if (!bridge || bridge.id !== link.bridgeDevice) {
+    throw httpError('Claim the bridge for this gate first (bridge ID and claim code).', 400);
+  }
+  await registerBridgeDevice(tx, { ...bridge, owner: admin, gatePhone: phone });
+  await run(tx, 'UPDATE managed_gates SET bridge_device = $2 WHERE phone = $1', [phone, bridge.id]);
+}
+
 function throwBridgeConstraintError(err: unknown): never {
   const pg = err as { code?: string; constraint?: string };
   if (pg?.code === '23505' && (!pg.constraint || pg.constraint.includes('bridge_device'))) {
     throw httpError('That bridge is already assigned to another gate.', 409);
   }
   if (pg?.code === '23503' && (!pg.constraint || pg.constraint.includes('bridge_device'))) {
-    throw httpError('That bridge is not one of your unassigned bridges.', 400);
+    throw httpError('That bridge is not registered to this gate.', 400);
   }
   throw err;
 }
@@ -492,7 +515,7 @@ export async function gateKeyTaken(store: Store, phone: string): Promise<boolean
  * @param admin - Username of the user adding the gate.
  * @throws HTTP 400 on invalid input, or 409 if the gate is already managed or currently being added.
  */
-export async function beginAddGate(store: Store, gate: GateInput, admin: string): Promise<void> {
+export async function beginAddGate(store: Store, gate: GateInput, admin: string, bridge?: BridgeClaim): Promise<void> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
   const systemFamily = checkSystemFamily(gate.systemFamily);
@@ -500,21 +523,24 @@ export async function beginAddGate(store: Store, gate: GateInput, admin: string)
   const link = checkGateLink(gate, connType, systemFamily);
   const profile = profileOf(gate);
   const now = new Date().toISOString();
-  let added = 0;
-  try {
-    added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
-      system_family, dks_phone, net_host, net_port, serial_device, serial_baud, bridge_device, board_model, board_revision, mem_plus)
-      VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (phone) DO NOTHING`,
-    [phone, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), userKey(admin), now, connType,
-      systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice,
-      profile.boardModel, profile.boardRevision, profile.memPlus]);
-  } catch (err) {
-    throwBridgeConstraintError(err);
-  }
-  if (!added) {
-    const existing = await one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
-    throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
-  }
+  await transaction(store, async (tx) => {
+    let added = 0;
+    try {
+      added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
+        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
+        VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
+      [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
+        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
+        profile.boardModel, profile.boardRevision, profile.memPlus]);
+    } catch (err) {
+      throwBridgeConstraintError(err);
+    }
+    if (!added) {
+      const existing = await one<{ verified: boolean }>(tx, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
+      throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
+    }
+    await attachClaimedBridge(tx, phone, connType, link, admin, bridge);
+  });
 }
 
 /**
@@ -571,7 +597,7 @@ export async function cleanupPendingGates(store: Store): Promise<string[]> {
  * @param admin - PostgreSQL admin connection config.
  * @returns Promise resolving to `GateRecord`.
  */
-export async function registerGate(store: Store, gate: GateInput, admin: string): Promise<GateRecord> {
+export async function registerGate(store: Store, gate: GateInput, admin: string, bridge?: BridgeClaim): Promise<GateRecord> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
   const systemFamily = checkSystemFamily(gate.systemFamily);
@@ -583,10 +609,10 @@ export async function registerGate(store: Store, gate: GateInput, admin: string)
     let added = 0;
     try {
       added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
-        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, bridge_device, board_model, board_revision, mem_plus)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (phone) DO NOTHING`,
+        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
       [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
-        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice,
+        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
         profile.boardModel, profile.boardRevision, profile.memPlus]);
     } catch (err) {
       throwBridgeConstraintError(err);
@@ -594,6 +620,7 @@ export async function registerGate(store: Store, gate: GateInput, admin: string)
     if (!added) throw httpError(ALREADY_ADDED, 409);
     await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
       [phone, userKey(admin), now]);
+    await attachClaimedBridge(tx, phone, connType, link, admin, bridge);
   });
   return (await getGate(store, phone))!;
 }
@@ -630,13 +657,27 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serial
 }
 
 /**
+ * Switching a gate that has no active bridge to `serial_bridge` without naming one picks the gate's only
+ * non-revoked bridge, when it owns exactly one.
+ *
+ * @param store - Database store handle.
+ * @param gate - The saved gate.
+ * @param change - The requested login change.
+ * @returns `change`, with `bridgeDevice` filled in when it could be auto-selected.
+ */
+export async function withAutoBridge(store: Store, gate: GateRecord, change: GateLoginChange): Promise<GateLoginChange> {
+  if (change.connType !== 'serial_bridge' || change.bridgeDevice !== undefined || gate.bridgeDevice) return change;
+  const sole = await soleGateBridge(store, gate.phoneNumber);
+  return sole ? { ...change, bridgeDevice: sole } : change;
+}
+
+/**
  * Changes the gate's master code, connection type, DKS login, System Phone and/or direct-link target (only the
  * values given; a blank password keeps the saved one). A direct link stores no DKS login.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param change - The values to change.
- * @param [opts] - Optional caller context (`actor` username) for `SB-5` ownership re-check.
  * @returns Promise resolving to `GateRecord`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
@@ -644,35 +685,22 @@ export async function updateGateLogin(
   store: Store,
   phone: string,
   change: GateLoginChange,
-  opts?: { actor?: string },
 ): Promise<GateRecord> {
   const apply = async (target: Store): Promise<GateRecord> => {
     const gate = await getGate(target, phone);
     if (!gate) throw httpError('Gate not found', 404);
-    const { code, type, link } = mergeGateLogin(gate, change);
+    const { code, type, link } = mergeGateLogin(gate, await withAutoBridge(target, gate, change));
     if (type === 'serial_bridge' && link.bridgeDevice) {
-      const device = await one<{
-        id: string;
-        owner: string | null;
-        revoked_at: string | null;
-        gate_phone: string | null;
-      }>(
+      const device = await one<{ revoked_at: string | null; gate_phone: string | null }>(
         target,
-        `SELECT b.id, b.owner, b.revoked_at,
-                (SELECT g.phone FROM managed_gates g WHERE g.bridge_device = b.id LIMIT 1) AS gate_phone
-           FROM bridge_devices b
-          WHERE b.id = $1
-          FOR UPDATE`,
+        'SELECT revoked_at, gate_phone FROM bridge_devices WHERE id = $1 FOR UPDATE',
         [link.bridgeDevice],
       );
       if (!device || device.revoked_at !== null) {
-        throw httpError('That bridge is not one of your unassigned bridges.', 400);
+        throw httpError('That bridge is not available. Register it on this gate first.', 400);
       }
-      if (device.gate_phone && device.gate_phone !== gate.phoneNumber) {
-        throw httpError('That bridge is already assigned to another gate.', 409);
-      }
-      if (device.gate_phone !== gate.phoneNumber && opts?.actor !== undefined && device.owner !== userKey(opts.actor)) {
-        throw httpError('That bridge is not one of your unassigned bridges.', 400);
+      if (device.gate_phone !== gate.phoneNumber) {
+        throw httpError(device.gate_phone ? 'That bridge belongs to another gate.' : 'That bridge is not registered to this gate.', device.gate_phone ? 409 : 400);
       }
     }
     try {

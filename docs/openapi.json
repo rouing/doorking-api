@@ -7584,10 +7584,19 @@
                   "bridgeDevice": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{16}$",
-                    "description": "serial_bridge only: 16-character lowercase hex ID of an unassigned registered Serial Bridge owned by the caller."
+                    "description": "serial_bridge only: 16-character lowercase hex ID of the pending Serial Bridge device to claim and attach to the new gate."
+                  },
+                  "bridgeClaimCode": {
+                    "type": "string",
+                    "description": "serial_bridge only: 8-character Crockford Base32 Local Claim Code (`XXXX-XXXX`, excluding `I`, `L`, `O`, `U`) shown on the unlinked bridge's USB-C console, local `info`, or `GET /` setup page (`DC-15`, `DC-27`, `AC-39`). Required unless an optional external `boot_button` press is active."
+                  },
+                  "bridgeName": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "serial_bridge only: optional human-readable label for the claimed bridge device (defaults to `\"Serial Bridge\"`)."
                   }
                 },
-                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; serial_bridge needs bridgeDevice; their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
+                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; serial_bridge needs bridgeDevice and bridgeClaimCode (plus optional bridgeName); their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
               }
             }
           }
@@ -7989,7 +7998,7 @@
                   "bridgeDevice": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{16}$",
-                    "description": "serial_bridge only: 16-character lowercase hex ID of the Serial Bridge device (omit to keep the gate's current bridge device)."
+                    "description": "serial_bridge only: 16-character lowercase hex ID of a non-revoked Serial Bridge device owned by this gate (omit to keep the gate's current bridge device or auto-select its sole non-revoked bridge)."
                   }
                 }
               }
@@ -10718,14 +10727,15 @@
         }
       }
     },
-    "/api/me/bridges": {
+    "/api/gates/{phone}/bridges": {
       "get": {
         "tags": [
-          "Account"
+          "Gate Admin"
         ],
-        "summary": "List unassigned or revoked Serial Bridge devices owned by the caller (AC-2)",
-        "description": "Returns Serial Bridge devices owned by the signed-in staff user that are not currently assigned to any gate (`AC-2`). Refuses API keys, MCP grants, and resident-only sessions.",
+        "summary": "List Serial Bridge devices owned by this gate (AC-2)",
+        "description": "Returns every Serial Bridge device owned by this gate (`bridge_devices.gate_phone = phone`, `AC-2`, web-only gate-admin), ordered by registration time (`registered_at ASC`), with `active: true` on the gate's currently active `managed_gates.bridge_device`.",
         "x-auth": "session",
+        "x-role": "admin",
         "security": [
           {
             "sessionCookie": []
@@ -10734,9 +10744,14 @@
             "nativeSession": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Owned unassigned or revoked bridge devices.",
+            "description": "Bridge devices owned by this gate.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10761,22 +10776,31 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
       "post": {
         "tags": [
-          "Account"
+          "Gate Admin"
         ],
-        "summary": "Register (claim) a pending Serial Bridge device (AC-3, AC-39)",
-        "description": "Claims a connected pending ESP32-P4 Serial Bridge device to the signed-in staff user (`AC-3`, `AC-39`, `SB-33`). Requires recent passkey/biometric/MFA step-up confirmation. Normalizes the 16-character hex `deviceId` and 8-character Crockford Base32 `claimCode` (`XXXX-XXXX`, required on ESP32-P4 unless an optional external `boot_button` press is active within 120 s) and compares `sha256(\"dks-claim-v1\\n\" + deviceId + \"\\n\" + canonicalClaimCode)` against the device's in-memory `claimCodeHash` (`DC-27`) in constant time, enforcing a 5-failure per-`deviceId` brute-force lockout (`429`) and persisting `board_variant` and `key_source` (`DB-10`, `SB-34`).",
+        "summary": "Register (claim) a pending Serial Bridge device for this gate (AC-3, AC-39)",
+        "description": "Claims a connected pending ESP32-P4 Serial Bridge device to this gate (`AC-3`, `AC-39`, `SB-33`, web-only gate-admin, requires recent passkey/biometric/MFA step-up confirmation). Normalizes the 16-character hex `deviceId` and 8-character Crockford Base32 `claimCode` (`XXXX-XXXX`, required on ESP32-P4 unless an optional external `boot_button` press is active within 120 s), compares `sha256(\"dks-claim-v1\\n\" + deviceId + \"\\n\" + canonicalClaimCode)` against the device's in-memory `claimCodeHash` (`DC-27`) in constant time (enforcing a 5-failure per-`deviceId` brute-force lockout per 15 minutes that returns `429`), persists `board_variant`, `key_source`, and `gate_phone`, and when `assign: true` also sets the gate's `connType` to `\"serial_bridge\"` and active `bridgeDevice` to this bridge.",
         "x-auth": "session",
+        "x-role": "admin",
         "security": [
           {
             "sessionCookie": []
           },
           {
             "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
           }
         ],
         "requestBody": {
@@ -10802,6 +10826,10 @@
                   "claimCode": {
                     "type": "string",
                     "description": "8-character Crockford Base32 Local Claim Code (`XXXX-XXXX`, excluding `I`, `L`, `O`, `U`) shown on the unlinked bridge's USB-C console, local `info`, or `GET /` setup page (`DC-15`, `DC-27`, `AC-39`). Required unless an optional external `boot_button` press is active."
+                  },
+                  "assign": {
+                    "type": "boolean",
+                    "description": "When `true`, also switches the gate's `connType` to `\"serial_bridge\"` and sets this bridge as the gate's active `bridgeDevice`."
                   }
                 }
               }
@@ -10810,7 +10838,7 @@
         },
         "responses": {
           "201": {
-            "description": "Bridge device registered to the caller.",
+            "description": "Bridge device registered to this gate.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10836,6 +10864,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
@@ -10845,14 +10876,15 @@
         }
       }
     },
-    "/api/me/bridges/{id}": {
+    "/api/gates/{phone}/bridges/{id}": {
       "put": {
         "tags": [
-          "Account"
+          "Gate Admin"
         ],
-        "summary": "Rename an unassigned Serial Bridge device owned by the caller (AC-4)",
-        "description": "Renames a Serial Bridge device owned by the caller that no gate currently refers to (`AC-4`; returns `409` if assigned to a gate).",
+        "summary": "Rename a Serial Bridge device owned by this gate (AC-4)",
+        "description": "Renames a Serial Bridge device owned by this gate (`AC-4`, web-only gate-admin) and logs the change to gate History.",
         "x-auth": "session",
+        "x-role": "admin",
         "security": [
           {
             "sessionCookie": []
@@ -10862,6 +10894,9 @@
           }
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
           {
             "$ref": "#/components/parameters/id"
           }
@@ -10915,19 +10950,17 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
           }
         }
       },
       "delete": {
         "tags": [
-          "Account"
+          "Gate Admin"
         ],
-        "summary": "Forget (delete) an unassigned or revoked Serial Bridge device (AC-5)",
-        "description": "Deletes an unassigned or revoked Serial Bridge row owned by the caller (`AC-5`; requires step-up confirmation; returns `409` if still referenced by a gate).",
+        "summary": "Forget (delete) a Serial Bridge device owned by this gate (AC-5)",
+        "description": "Deletes a Serial Bridge row owned by this gate (`AC-5`, web-only gate-admin, requires step-up confirmation; returns `409` while the bridge is the gate's active, non-revoked bridge).",
         "x-auth": "session",
+        "x-role": "admin",
         "security": [
           {
             "sessionCookie": []
@@ -10938,12 +10971,15 @@
         ],
         "parameters": [
           {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
             "$ref": "#/components/parameters/id"
           }
         ],
         "responses": {
           "200": {
-            "description": "Updated list of owned unassigned/revoked bridge devices.",
+            "description": "Updated list of bridge devices owned by this gate.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10978,14 +11014,15 @@
         }
       }
     },
-    "/api/me/bridges/{id}/identify": {
+    "/api/gates/{phone}/bridges/{id}/identify": {
       "post": {
         "tags": [
-          "Account"
+          "Gate Admin"
         ],
-        "summary": "Trigger an identify signal on an unassigned online Serial Bridge (AC-6, AC-39)",
-        "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to an online unassigned bridge owned by the caller (`AC-6`, `AC-39`). `ledSupported` is `true` only when `features` includes `\"identify_led\"` (optional external LED; otherwise logs an identify notice on the USB-C UART0 console and sets `identifying: true` in local `info` / `GET /`).",
+        "summary": "Trigger an identify signal on a Serial Bridge owned by this gate (AC-6, AC-39)",
+        "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to an online bridge owned by this gate (`AC-6`, `AC-39`, web-only gate-admin). `ledSupported` is `true` only when `features` includes `\"identify_led\"` (optional external LED; otherwise logs an identify notice on the USB-C UART0 console and sets `identifying: true` in local `info` / `GET /`).",
         "x-auth": "session",
+        "x-role": "admin",
         "security": [
           {
             "sessionCookie": []
@@ -10995,6 +11032,9 @@
           }
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
           {
             "$ref": "#/components/parameters/id"
           }
@@ -11036,6 +11076,87 @@
                     "ledSupported": {
                       "type": "boolean",
                       "description": "True when the bridge advertises `identify_led` in `features` (optional external status LED wired)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/revoke": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Revoke a Serial Bridge device owned by this gate immediately (AC-10)",
+        "description": "Immediately revokes a Serial Bridge device owned by this gate (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`, ownership stays with the gate), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, and records the revocation in gate History.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revoked bridge device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "$ref": "#/components/schemas/BridgeDeviceInfo"
                     }
                   }
                 }
@@ -11289,7 +11410,7 @@
           "Gate Admin"
         ],
         "summary": "Revoke the gate's Serial Bridge device immediately (AC-10)",
-        "description": "Immediately revokes the gate's Serial Bridge device (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, transfers `owner` to the revoking admin, and records the revocation in gate History.",
+        "description": "Immediately revokes the gate's active Serial Bridge device (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`, ownership stays with the gate), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, and records the revocation in gate History.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -16187,6 +16308,17 @@
           "registeredAt": {
             "type": "string",
             "description": "ISO 8601 UTC timestamp when the bridge was registered."
+          },
+          "gatePhone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "10-digit gate key (`managed_gates.phone`) of the gate that owns this bridge (`bridge_devices.gate_phone`), or `null`."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "True when this bridge is the gate's currently active bridge (`managed_gates.bridge_device = id`)."
           },
           "revokedAt": {
             "type": [

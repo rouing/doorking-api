@@ -60,7 +60,13 @@ ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_revision TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS mem_plus TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS bridge_device TEXT
   CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT;
+-- A gate's active bridge is cleared (not blocked) when the bridge row is forgotten.
+ALTER TABLE managed_gates DROP CONSTRAINT IF EXISTS managed_gates_bridge_device_fkey;
+ALTER TABLE managed_gates ADD CONSTRAINT managed_gates_bridge_device_fkey FOREIGN KEY (bridge_device) REFERENCES bridge_devices(id) ON DELETE SET NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS managed_gates_bridge_device_uniq ON managed_gates (bridge_device) WHERE bridge_device IS NOT NULL;
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE CASCADE;
+UPDATE bridge_devices b SET gate_phone = g.phone FROM managed_gates g WHERE g.bridge_device = b.id AND b.gate_phone IS NULL;
+CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);

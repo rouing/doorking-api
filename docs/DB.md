@@ -260,10 +260,11 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 |---|---|---|
 | `id` | TEXT, primary key | 16-character lowercase hex device ID (`CHECK (id ~ '^[0-9a-f]{16}$')`), derived from the first 8 bytes of `SHA-256` over the device's 91-byte P-256 SPKI DER public key (`DC-3`) |
 | `public_key_spki` | TEXT, NOT NULL | base64-encoded canonical 91-byte SPKI DER ECDSA P-256 public key presented during `auth` (`DC-5`; not marked `UNIQUE` because `id` is deterministically derived from this key) |
-| `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration or updated via `PUT /api/me/bridges/{id}` (`AC-4`) / `PUT /api/gates/{phone}/bridge` (`AC-8`) |
-| `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner` (`WHERE owner IS NOT NULL`); holds the owning staff user while unassigned or after revocation (`AC-10`) or gate unassignment (`SB-6`) |
+| `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration (`POST /api/gates/{phone}/bridges` or `POST /api/gates` with `bridgeName`) or updated via `PUT /api/gates/{phone}/bridges/{id}` (`AC-4`) / `PUT /api/gates/{phone}/bridge` (`AC-8`) |
+| `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner` (`WHERE owner IS NOT NULL`); records the staff user who registered the bridge |
+| `gate_phone` | TEXT, null | references `managed_gates(phone)` (`ON DELETE CASCADE`), index `bridge_devices_gate_phone_idx` on `(gate_phone)`. Bridges are owned by a gate (managed by any admin of that gate) and stay attached to that gate even when switching the gate's active `conn_type` away from `serial_bridge` |
 | `registered_by`, `registered_at` | TEXT, TIMESTAMPTZ | the staff username that claimed the bridge and when it was registered |
-| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridge/revoke`, `AC-10`) |
+| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridges/{id}/revoke` or `POST /api/gates/{phone}/bridge/revoke`, `AC-10`) |
 | `firmware` | TEXT, null | latest firmware version string (`<= 64` printable ASCII characters) reported in `hello.firmware` (`DC-6`) |
 | `last_seen_at` | TIMESTAMPTZ, null | when the device was last seen online (`touchBridgeSeen`, written at most once per minute, `DB-3`) |
 | `board_variant` | TEXT, null | ESP32-P4 hardware variant (`CHECK (board_variant IN ('p4-eth', 'p4-wifi6'))`, `DB-10`, `DC-27`): `'p4-eth'` (`ESP32-P4-POE-ETH` wired-only) or `'p4-wifi6'` (`ESP32-P4-NANO-WIFI6-DB` with onboard `ESP32-C5-MINI-1U` Wi-Fi 6 + BLE 5). Populated on registration and synced on `hello` when `NULL`; a later mismatch against a non-null stored variant is logged and blocked from OTA (`SB-34`) |
@@ -273,10 +274,10 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `radio_settings_source` | TEXT, null | `'read'` (from an explicit radio query) or `'set'` (from a confirmed radio configuration write); `CHECK (radio_settings_source IN ('read', 'set'))` (`DB-4`) |
 
 **Derived state (`DB-3`) & privacy invariants:**
-- `revoked` when `revoked_at IS NOT NULL` (takes precedence); `assigned` when referenced by `managed_gates.bridge_device` and `revoked_at IS NULL`; `unassigned` otherwise.
-- Unknown/unclaimed bridges that connect to `/api/bridge/v1` are held in memory only for up to 10 minutes (`AD-7`); nothing is written to `bridge_devices` until a staff user completes claim-code registration (`AC-3`, `SB-33`).
+- `revoked` when `revoked_at IS NOT NULL` (takes precedence); `assigned` when `gate_phone IS NOT NULL` and `revoked_at IS NULL`; `unassigned` otherwise (`active` on `BridgeDeviceInfo` is `true` when `managed_gates.bridge_device = id`).
+- Unknown/unclaimed bridges that connect to `/api/bridge/v1` are held in memory only for up to 10 minutes (`AD-7`); nothing is written to `bridge_devices` until a gate admin completes claim-code registration (`POST /api/gates/{phone}/bridges` or `POST /api/gates`, `AC-3`, `SB-33`).
 - `claimCode` and `claimCodeHash` (`DC-15`, `DC-27`) are **never** stored in PostgreSQL or written to logs.
-- A row with `owner IS NULL`, `revoked_at IS NULL`, and no referencing gate can be registered again (`AC-3`); a revoked row must first be forgotten by its `owner` (`DELETE /api/me/bridges/{id}`, `AC-5`). Each deployment has its own database.
+- A row with `gate_phone IS NULL` and `revoked_at IS NULL` can be registered again (`AC-3`); a revoked row or an inactive bridge owned by a gate can be forgotten by any admin of that gate (`DELETE /api/gates/{phone}/bridges/{id}`, `AC-5`). Each deployment has its own database.
 
 ### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`, `src/fcm.ts`)
 
@@ -302,7 +303,7 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `dks_password` | TEXT | its password, **encrypted** (`''` = not set yet, or unused for `network_tcp`, `rs232`, and `local_serial` connections) |
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
-| `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`), server-initiated direct stream (`'network_tcp'`, `'rs232'`), or client-bridged browser Web Serial (`'local_serial'`). No SQL schema migration was required to add `'local_serial'` because `conn_type` is `TEXT` and reuses `serial_baud` |
+| `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`), server-initiated direct stream (`'network_tcp'`, `'rs232'`, `'serial_bridge'`), or client-bridged browser Web Serial (`'local_serial'`). No SQL schema migration was required to add `'local_serial'` because `conn_type` is `TEXT` and reuses `serial_baud` |
 | `system_family` | TEXT, NOT NULL, default `'series30'` | DoorKing hardware family (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`): `'series30'` (1833/1834/1835/1837/1838), `'series4e'` (1803PC/1815/1817/1818) or `'series1812'` (1812 Plus / Access Plus) |
 | `board_info` | JSONB, null | hardware metadata reported by the board during handshake (e.g. `{ boardId: 1971\|1974, fwRev, compatSuffix }` on 1812 controllers) |
 | `dks_phone` | TEXT, null | optional 10-digit System Phone sent to DKS Cloud when two panels share one System ID (`phone` holds the gate's synthetic `900...` key; admin-only in `GET /api/gates/:phone/login`) |
@@ -310,7 +311,7 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `net_port` | INTEGER, null | direct TCP port when `conn_type = 'network_tcp'` (default `1040` for `series30`, `1500` for `series1812`; admin-only in `GET /api/gates/:phone/login`) |
 | `serial_device` | TEXT, null | server-attached serial port path (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyS0`, or `COM3`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
 | `serial_baud` | INTEGER, null | serial baud rate (`9600` or `19200`, default `19200`) reused by both server-attached `conn_type = 'rs232'` and browser-bridged `conn_type = 'local_serial'` (admin-only in `GET /api/gates/:phone/login`) |
-| `bridge_device` | TEXT, null | assigned Serial Bridge device ID (`DB-2`: `CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT`, with partial unique index `managed_gates_bridge_device_uniq` on `(bridge_device) WHERE bridge_device IS NOT NULL`). Ensures one bridge serves at most one gate and a gate's bridge row cannot be deleted while assigned |
+| `bridge_device` | TEXT, null | active Serial Bridge device ID (`DB-2`: `CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT`, with partial unique index `managed_gates_bridge_device_uniq` on `(bridge_device) WHERE bridge_device IS NOT NULL`). Points to the gate's currently active bridge when `conn_type = 'serial_bridge'`; bridges owned by the gate (`bridge_devices.gate_phone = managed_gates.phone`) stay attached to the gate even when switching `conn_type` away from `'serial_bridge'` |
 
 `POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows. (`POST /api/gates/local-serial` performs the same staging, round-trip check, working-copy decode, and confirmation synchronously in a single request using the `131,072`-byte `FULLHTTP.BIN` already pulled over Web Serial by the browser.)
 

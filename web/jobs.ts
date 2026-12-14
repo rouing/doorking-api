@@ -652,7 +652,6 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         if (refusal) throw dk.httpError(refusal, 409);
         if (gate.connType === 'serial_bridge') {
           const bridgeRefusal = await dk.bridgeChoiceRefusal(store, gate.bridgeDevice, {
-            user: gate.actor,
             phone: gate.phoneNumber,
             bridgeEnabled: config.transports.bridge.enabled,
           });
@@ -668,11 +667,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           masterCode: gate.masterCode, dksUser: gate.dksUser, dksPassword: gate.dksPassword, connType: gate.connType,
           dksPhone: gate.dksPhone ?? '', netHost: gate.netHost, netPort: gate.netPort, serialDevice: gate.serialDevice, serialBaud: gate.serialBaud,
           bridgeDevice: gate.bridgeDevice,
-        }, { actor: gate.actor });
-        if (before?.connType === 'serial_bridge' && before.bridgeDevice
-          && (gate.connType !== 'serial_bridge' || before.bridgeDevice !== gate.bridgeDevice)) {
-          await dk.setBridgeOwner(store, before.bridgeDevice, gate.actor);
-        }
+        });
         const codeChanged = !before || before.masterCode !== gate.masterCode;
         const typeChanged = !before || before.connType !== gate.connType;
         const targetChanged = !typeChanged && before && (before.netHost !== gate.netHost || before.netPort !== gate.netPort

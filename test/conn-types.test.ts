@@ -1808,16 +1808,14 @@ test('serial_bridge: Add Gate preserves buzzEnabled and portal settings (SB-2)',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const devId = '0123456789abcdef';
     const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-    await dk.registerBridgeDevice(store, {
-      id: devId,
-      spkiBase64: (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
-      name: 'Test Bridge',
-      owner: 'admin',
-    });
     const phone = '9000000055';
     await dk.registerGate(store, {
       phoneNumber: phone, masterCode: '1234', dksUser: '', dksPassword: '', connType: 'serial_bridge', bridgeDevice: devId,
-    }, 'admin');
+    }, 'admin', {
+      id: devId,
+      spkiBase64: (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
+      name: 'Test Bridge',
+    });
     await call('PUT', `/api/gates/${phone}/portal/settings`, { buzzEnabled: true });
     const me = await call('GET', `/api/portal/gates/${phone}/me`);
     assert.equal(me.status, 200);
@@ -1826,3 +1824,42 @@ test('serial_bridge: Add Gate preserves buzzEnabled and portal settings (SB-2)',
     assert.equal(gate.connType, 'serial_bridge');
     assert.equal((gate.capabilities as Record<string, unknown>).liveRelays, true);
   }));
+
+test('serial_bridge: a bridge stays owned by its gate across connection-type switches and is refused by other gates', withStore(async (store) => {
+  await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
+  const claim = (id: string, name: string) => ({
+    id,
+    spkiBase64: (crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
+    name,
+  });
+  const idA = '0123456789abcdef';
+  const idB = 'fedcba9876543210';
+  const gateA = await dk.registerGate(store, { ...GATE, phoneNumber: '5550100', connType: 'serial_bridge', bridgeDevice: idA }, 'admin', claim(idA, 'A'));
+  await dk.registerGate(store, { ...GATE, phoneNumber: '5550101', connType: 'serial_bridge', bridgeDevice: idB }, 'admin', claim(idB, 'B'));
+  assert.equal(gateA.bridgeDevice, idA);
+  // A serial_bridge gate cannot be created without claiming its bridge.
+  await assert.rejects(dk.registerGate(store, { ...GATE, phoneNumber: '5550102', connType: 'serial_bridge', bridgeDevice: idA }, 'admin'),
+    (err: Error & { status?: number }) => err.status === 400);
+  assert.deepEqual((await dk.listGateBridgeDevices(store, '5550100')).map((b) => [b.id, b.gate_phone]), [[idA, '5550100']]);
+
+  // Gate A cannot pick Gate B's bridge.
+  await assert.rejects(dk.updateGateLogin(store, '5550100', { bridgeDevice: idB }), (err: Error & { status?: number }) => err.status === 409);
+
+  // Away from serial_bridge: the active pointer clears, ownership stays.
+  const away = await dk.updateGateLogin(store, '5550100', { connType: 'dks_cellular', dksUser: 'dksuser', dksPassword: 'dks-secret' });
+  assert.equal(away.bridgeDevice, undefined);
+  assert.equal((await dk.getBridgeDevice(store, idA))!.gate_phone, '5550100');
+  assert.equal(await dk.one(store, 'SELECT 1 AS x FROM managed_gates WHERE bridge_device = $1', [idA]), undefined);
+
+  // Back to serial_bridge without naming a bridge: the gate's only bridge is auto-selected.
+  const back = await dk.updateGateLogin(store, '5550100', { connType: 'serial_bridge' });
+  assert.equal(back.bridgeDevice, idA);
+  assert.equal((await dk.getBridgeDevice(store, idA))!.gate_phone, '5550100');
+
+  // A revoked bridge cannot be chosen; forgetting the active one is refused, a revoked one is deleted.
+  await dk.revokeBridgeDevice(store, idA, 'admin');
+  assert.equal((await dk.bridgeChoiceRefusal(store, idA, { phone: '5550100' }))?.status, 400);
+  assert.equal(await dk.forgetBridgeDevice(store, idA, '5550101'), false);
+  assert.equal(await dk.forgetBridgeDevice(store, idA, '5550100'), true);
+  assert.equal((await dk.getGate(store, '5550100'))!.bridgeDevice, undefined);
+}));

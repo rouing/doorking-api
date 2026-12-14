@@ -398,7 +398,8 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
     assert.equal(wsRes.httpStatus, 503);
 
     const { cookie } = await signInUser(port, store, 'alice');
-    const meRes = await httpRequest(port, 'GET', '/api/me/bridges', { host: 'bridge.example.test', cookie });
+    await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' }, 'alice');
+    const meRes = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', { host: 'bridge.example.test', cookie });
     assert.equal(meRes.status, 403);
     assert.equal(meRes.body.error, dk.BRIDGES_OFF);
   });
@@ -565,23 +566,22 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       assert.equal(sim.serverState, 'pending');
 
       // Resident-only user refused (403)
-      const resPost = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const resPost = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: resident.cookie,
         body: { deviceId: sim.deviceId, name: 'Test Bridge', claimCode: sim.claimCode },
       });
       assert.equal(resPost.status, 403);
-      assert.equal(resPost.body.error, 'Staff access is required to register a bridge.');
 
       // Uniform 409 for unknown deviceId vs wrong claimCode
-      const unknownPost = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const unknownPost = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: otherAdmin.cookie,
         body: { deviceId: 'aaaaaaaaaaaaaaaa', name: 'Unknown', claimCode: '0000-0000' },
       });
       assert.equal(unknownPost.status, 409);
 
-      const wrongClaim = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const wrongClaim = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: admin.cookie,
         body: { deviceId: sim.deviceId, name: 'Test Bridge', claimCode: '0000-0000' },
@@ -591,14 +591,14 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
 
       // 4 more wrong claim codes -> 5th triggers 429 lockout & closes pending socket with 4004
       for (let i = 0; i < 3; i++) {
-        const r = await httpRequest(port, 'POST', '/api/me/bridges', {
+        const r = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
           host: 'bridge.example.test',
           cookie: admin.cookie,
           body: { deviceId: sim.deviceId, name: 'Test Bridge', claimCode: '0000-0000' },
         });
         assert.equal(r.status, 409);
       }
-      const fifth = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const fifth = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: admin.cookie,
         body: { deviceId: sim.deviceId, name: 'Test Bridge', claimCode: '0000-0000' },
@@ -619,7 +619,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       await sim2.connect();
       await sim2.waitFor('welcome');
 
-      const claimOk = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const claimOk = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: otherAdmin.cookie,
         body: { deviceId: sim2.deviceId, name: 'North Gate Bridge', claimCode: sim2.claimCode },
@@ -628,14 +628,16 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       const bridgeInfo = claimOk.body.bridge as Record<string, unknown>;
       assert.equal(bridgeInfo.boardVariant, 'p4-wifi6');
       assert.equal(bridgeInfo.keySource, 'ecdsa_efuse');
-      assert.equal(bridgeInfo.state, 'unassigned');
+      assert.equal(bridgeInfo.state, 'assigned');
+      assert.equal(bridgeInfo.gatePhone, '5551234567');
+      assert.equal(bridgeInfo.active, false);
 
       // Wait briefly for state push
       await new Promise((r) => setTimeout(r, 50));
-      assert.equal(sim2.serverState, 'unassigned');
+      assert.equal(sim2.serverState, 'assigned');
 
       // Identify unassigned bridge (ledSupported: true)
-      const idRes = await httpRequest(port, 'POST', `/api/me/bridges/${sim2.deviceId}/identify`, {
+      const idRes = await httpRequest(port, 'POST', `/api/gates/5551234567/bridges/${sim2.deviceId}/identify`, {
         host: 'bridge.example.test',
         cookie: otherAdmin.cookie,
         body: { seconds: 5 },
@@ -644,13 +646,22 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       assert.deepEqual(idRes.body, { ok: true, ledSupported: true });
 
       // Rename unassigned bridge
-      const renRes = await httpRequest(port, 'PUT', `/api/me/bridges/${sim2.deviceId}`, {
+      const renRes = await httpRequest(port, 'PUT', `/api/gates/5551234567/bridges/${sim2.deviceId}`, {
         host: 'bridge.example.test',
         cookie: otherAdmin.cookie,
         body: { name: 'Renamed Bridge' },
       });
       assert.equal(renRes.status, 200);
       assert.equal((renRes.body.bridge as Record<string, unknown>).name, 'Renamed Bridge');
+
+      // Gate A's other admin sees the bridge; the editor and resident cannot list or claim
+      const listed = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', { host: 'bridge.example.test', cookie: admin.cookie });
+      assert.equal(listed.status, 200);
+      assert.deepEqual((listed.body.bridges as Array<{ id: string }>).map((b) => b.id), [sim2.deviceId]);
+      for (const who of [editor, resident]) {
+        const denied = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', { host: 'bridge.example.test', cookie: who.cookie });
+        assert.equal(denied.status, 403);
+      }
 
       // Attach to gate in DB to test AC-7..AC-10
       await dk.run(store, "UPDATE managed_gates SET conn_type = 'serial_bridge', bridge_device = $1 WHERE phone = $2", [sim2.deviceId, '5551234567']);
@@ -687,7 +698,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
 
       // API key refused on user/gate bridge routes
       const { key: apiKey } = await dk.createApiKey(store, '5551234567', { name: 'test-key', role: 'admin' }, 'adminuser');
-      const apiKeyRes = await httpRequest(port, 'GET', '/api/me/bridges', {
+      const apiKeyRes = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         headers: { Authorization: `Bearer ${apiKey}` },
       });
@@ -759,7 +770,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       await simBtn.waitFor('welcome');
       simBtn.ws!.send(JSON.stringify({ type: 'button', press: 'short' }));
       await new Promise((r) => setTimeout(r, 50));
-      const btnClaim = await httpRequest(port, 'POST', '/api/me/bridges', {
+      const btnClaim = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: otherAdmin.cookie,
         body: { deviceId: simBtn.deviceId, name: 'Button Bridge' },
@@ -868,9 +879,9 @@ test('binary > 64 KiB/min closes 1008, SB-14 IPv6 /64 rate limit, and DC-9 75s i
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// 5. Malformed upgrade unauth counter leak & DELETE /api/me/bridges/:id closes live socket
+// 5. Malformed upgrade unauth counter leak & DELETE /api/gates/:phone/bridges/:id closes live socket
 
-test('malformed upgrades do not leak unauth counters and DELETE /api/me/bridges/:id closes live socket', async () => {
+test('malformed upgrades do not leak unauth counters and DELETE /api/gates/:phone/bridges/:id closes live socket', async () => {
   await withBridgeApp({ publicHost: 'bridge.example.test' }, async ({ port, store }) => {
     const keys = generateDeviceKeyPair();
 
@@ -907,7 +918,7 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/me/bridges/
     valid.ws.close();
     await waitForClose(valid.ws);
 
-    // (b) DELETE /api/me/bridges/:id closes the live socket immediately
+    // (b) DELETE /api/gates/:phone/bridges/:id closes the live socket immediately
     const admin = await signInUser(port, store, 'forgetadmin', { role: 'none' });
     const tlsProxy = await createTlsProxy(port, 'bridge.example.test');
     const sim = new SimDevice({
@@ -921,7 +932,8 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/me/bridges/
       await sim.connect();
       await sim.waitFor('welcome');
 
-      const claimRes = await httpRequest(port, 'POST', '/api/me/bridges', {
+      await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' }, 'forgetadmin');
+      const claimRes = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: admin.cookie,
         body: { deviceId: sim.deviceId, name: 'Forget Me Bridge', claimCode: sim.claimCode },
@@ -929,7 +941,7 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/me/bridges/
       assert.equal(claimRes.status, 201);
 
       const closePromise = sim.waitFor('close', 3000);
-      const delRes = await httpRequest(port, 'DELETE', `/api/me/bridges/${sim.deviceId}`, {
+      const delRes = await httpRequest(port, 'DELETE', `/api/gates/5551234567/bridges/${sim.deviceId}`, {
         host: 'bridge.example.test',
         cookie: admin.cookie,
       });

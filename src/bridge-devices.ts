@@ -7,7 +7,7 @@
  * last-known LoRa radio settings (`DB-4`).
  */
 import crypto from 'node:crypto';
-import { all, one, run, transaction, type Store } from './db.ts';
+import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
 
@@ -64,6 +64,9 @@ export interface BridgeDeviceInfo {
   counters: { rxBytes: number; txBytes: number; dropped: number } | null;
   registeredBy: string;
   registeredAt: string;
+  gatePhone?: string | null;
+  /** True when this is the gate's active bridge (`managed_gates.bridge_device`). */
+  active?: boolean;
   revokedAt: string | null;
   radio: BridgeRadioState | null;
   features: string[] | null;
@@ -87,7 +90,7 @@ export interface BridgeDeviceRow {
   radio_settings: RadioSettingsValues | null;
   radio_settings_at: string | null;
   radio_settings_source: RadioSettingsSource | null;
-  gate_phone?: string | null;
+  gate_phone: string | null;
 }
 
 const DEVICE_ID_RE = /^[0-9a-f]{16}$/;
@@ -138,7 +141,7 @@ export function bridgeStateOf(row: Pick<BridgeDeviceRow, 'revoked_at' | 'gate_ph
 
 const SELECT_BRIDGE_COLS = `b.id, b.public_key_spki, b.name, b.owner, b.registered_by, b.registered_at,
   b.revoked_at, b.revoked_by, b.firmware, b.last_seen_at, b.board_variant, b.key_source,
-  b.radio_settings, b.radio_settings_at, b.radio_settings_source`;
+  b.radio_settings, b.radio_settings_at, b.radio_settings_source, b.gate_phone`;
 
 /** Registers (claims) a bridge device in `bridge_devices` (`DB-1`, `DB-3`, `DB-10`, `AC-3`, `AC-17`). */
 export async function registerBridgeDevice(
@@ -148,12 +151,14 @@ export async function registerBridgeDevice(
     spkiBase64: string;
     name: string;
     owner: string;
+    gatePhone: string;
     boardVariant?: BridgeBoardVariant | null;
     keySource?: BridgeKeySource | null;
     firmware?: string | null;
   },
 ): Promise<BridgeDeviceRow> {
   const owner = userKey(params.owner);
+  const gatePhone = phoneDigits(params.gatePhone);
   const name = String(params.name ?? '').trim();
   const boardVariant = params.boardVariant ?? null;
   const keySource = params.keySource ?? null;
@@ -162,8 +167,7 @@ export async function registerBridgeDevice(
   return transaction(store, async (tx) => {
     const existing = await one<BridgeDeviceRow>(
       tx,
-      `SELECT ${SELECT_BRIDGE_COLS},
-              (SELECT g.phone FROM managed_gates g WHERE g.bridge_device = b.id LIMIT 1) AS gate_phone
+      `SELECT ${SELECT_BRIDGE_COLS}
          FROM bridge_devices b
         WHERE b.id = $1
         FOR UPDATE`,
@@ -174,9 +178,9 @@ export async function registerBridgeDevice(
       if (existing.revoked_at) {
         throw httpError('This bridge was revoked. Whoever revoked it can forget it; it can then be registered again.', 409);
       }
-      if (existing.owner !== null || existing.gate_phone) {
+      if (existing.gate_phone) {
         throw httpError(
-          'This bridge is already registered. If it should be yours, ask whoever registered it to forget it, or revoke it from the gate it serves.',
+          'This bridge is already registered. Ask an admin of the gate that owns it to forget it first.',
           409,
         );
       }
@@ -188,6 +192,7 @@ export async function registerBridgeDevice(
                 owner = $4,
                 registered_by = $4,
                 registered_at = NOW(),
+                gate_phone = $8,
                 firmware = $5,
                 last_seen_at = NOW(),
                 board_variant = $6,
@@ -197,21 +202,21 @@ export async function registerBridgeDevice(
                 radio_settings_source = NULL
           WHERE id = $1
         RETURNING *`,
-        [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource],
+        [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource, gatePhone],
       );
-      return { ...updated!, gate_phone: null };
+      return updated!;
     }
 
     try {
       const inserted = await one<BridgeDeviceRow>(
         tx,
         `INSERT INTO bridge_devices
-           (id, public_key_spki, name, owner, registered_by, registered_at, firmware, last_seen_at, board_variant, key_source)
-         VALUES ($1, $2, $3, $4, $4, NOW(), $5, NOW(), $6, $7)
+           (id, public_key_spki, name, owner, registered_by, registered_at, firmware, last_seen_at, board_variant, key_source, gate_phone)
+         VALUES ($1, $2, $3, $4, $4, NOW(), $5, NOW(), $6, $7, $8)
          RETURNING *`,
-        [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource],
+        [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource, gatePhone],
       );
-      return { ...inserted!, gate_phone: null };
+      return inserted!;
     } catch (err) {
       if ((err as { code?: string })?.code === '23505') {
         throw httpError('This bridge was just registered by someone else.', 409);
@@ -264,27 +269,23 @@ export async function syncBridgeHardwareIdentity(
   return { mismatch, storedVariant: row.board_variant, reportedVariant };
 }
 
-/** Lists bridge devices owned by `username` that no gate refers to (`AC-2`). */
-export async function listOwnedBridges(store: Store, username: string): Promise<BridgeDeviceRow[]> {
+/** Lists every bridge device owned by a gate (`gate_phone`), oldest registration first. */
+export async function listGateBridgeDevices(store: Store, gatePhone: string): Promise<BridgeDeviceRow[]> {
   return all<BridgeDeviceRow>(
     store,
-    `SELECT ${SELECT_BRIDGE_COLS}, NULL::text AS gate_phone
+    `SELECT ${SELECT_BRIDGE_COLS}
        FROM bridge_devices b
-      WHERE b.owner = $1
-        AND NOT EXISTS (SELECT 1 FROM managed_gates g WHERE g.bridge_device = b.id)
-      ORDER BY b.registered_at DESC, b.id ASC`,
-    [userKey(username)],
+      WHERE b.gate_phone = $1
+      ORDER BY b.registered_at ASC, b.id ASC`,
+    [phoneDigits(gatePhone)],
   );
 }
 
-/** Loads a single bridge device by ID along with its assigned gate phone if any. */
+/** Loads a single bridge device by ID (with its owning `gate_phone`, if any). */
 export async function getBridgeDevice(store: Store, id: string): Promise<BridgeDeviceRow | null> {
   const row = await one<BridgeDeviceRow>(
     store,
-    `SELECT ${SELECT_BRIDGE_COLS}, g.phone AS gate_phone
-       FROM bridge_devices b
-       LEFT JOIN managed_gates g ON g.bridge_device = b.id
-      WHERE b.id = $1`,
+    `SELECT ${SELECT_BRIDGE_COLS} FROM bridge_devices b WHERE b.id = $1`,
     [id],
   );
   return row ?? null;
@@ -298,50 +299,56 @@ export async function renameBridgeDevice(store: Store, id: string, name: string)
     `UPDATE bridge_devices SET name = $2 WHERE id = $1 RETURNING *`,
     [id, clean],
   );
-  if (!updated) return null;
-  const gate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE bridge_device = $1', [id]);
-  return { ...updated, gate_phone: gate?.phone ?? null };
+  return updated ?? null;
 }
 
-/** Deletes an unassigned or revoked bridge device owned by `owner` (`AC-5`, `AC-17`). */
-export async function forgetBridgeDevice(store: Store, id: string, owner: string): Promise<boolean> {
-  const row = await getBridgeDevice(store, id);
-  if (!row || row.owner !== userKey(owner)) return false;
-  if (row.gate_phone) {
-    throw httpError('This bridge serves a gate. Choose another connection for that gate first.', 409);
-  }
-  try {
-    const count = await run(store, 'DELETE FROM bridge_devices WHERE id = $1 AND owner = $2', [id, userKey(owner)]);
-    return count > 0;
-  } catch (err) {
-    if ((err as { code?: string })?.code === '23503') {
-      throw httpError('This bridge serves a gate. Choose another connection for that gate first.', 409);
+/**
+ * Deletes a bridge device owned by gate `gatePhone` (`AC-5`). Refuses (409) while the gate still uses it as its
+ * active, non-revoked bridge. Returns `false` when the gate owns no such bridge.
+ */
+export async function forgetBridgeDevice(store: Store, id: string, gatePhone: string): Promise<boolean> {
+  const phone = phoneDigits(gatePhone);
+  return transaction(store, async (tx) => {
+    const row = await one<BridgeDeviceRow & { active: boolean }>(
+      tx,
+      `SELECT b.id, b.revoked_at,
+              EXISTS (SELECT 1 FROM managed_gates g WHERE g.bridge_device = b.id) AS active
+         FROM bridge_devices b WHERE b.id = $1 AND b.gate_phone = $2 FOR UPDATE`,
+      [id, phone],
+    );
+    if (!row) return false;
+    if (row.active && !row.revoked_at) {
+      throw httpError('This bridge is in use by the gate. Choose another connection for the gate first, or revoke the bridge.', 409);
     }
-    throw err;
-  }
+    // The gate's active pointer (a revoked bridge) is cleared by the FK's ON DELETE SET NULL.
+    return (await run(tx, 'DELETE FROM bridge_devices WHERE id = $1 AND gate_phone = $2', [id, phone])) > 0;
+  });
 }
 
-/** Marks a bridge device as revoked and sets `owner` to the revoking admin (`AC-10`). */
+/** Marks a bridge device as revoked by `actor` (`AC-10`). Ownership stays with the gate. */
 export async function revokeBridgeDevice(store: Store, id: string, actor: string): Promise<BridgeDeviceRow | null> {
-  const who = userKey(actor);
   const updated = await one<BridgeDeviceRow>(
     store,
     `UPDATE bridge_devices
         SET revoked_at = COALESCE(revoked_at, NOW()),
-            revoked_by = COALESCE(revoked_by, $2),
-            owner = $2
+            revoked_by = COALESCE(revoked_by, $2)
       WHERE id = $1
       RETURNING *`,
-    [id, who],
+    [id, userKey(actor)],
   );
-  if (!updated) return null;
-  const gate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE bridge_device = $1', [id]);
-  return { ...updated, gate_phone: gate?.phone ?? null };
+  return updated ?? null;
 }
 
-/** Transfers ownership of a bridge device (`SB-6`). */
-export async function setBridgeOwner(store: Store, id: string, owner: string | null): Promise<void> {
-  await run(store, 'UPDATE bridge_devices SET owner = $2 WHERE id = $1', [id, owner ? userKey(owner) : null]);
+/**
+ * The gate's only non-revoked bridge, or `null` when it owns none or several (nothing to auto-select).
+ */
+export async function soleGateBridge(store: Store, gatePhone: string): Promise<string | null> {
+  const rows = await all<{ id: string }>(
+    store,
+    'SELECT id FROM bridge_devices WHERE gate_phone = $1 AND revoked_at IS NULL LIMIT 2',
+    [phoneDigits(gatePhone)],
+  );
+  return rows.length === 1 ? rows[0].id : null;
 }
 
 /** Updates `last_seen_at` (and optionally `firmware`) at most once per minute (`DB-3`). */
@@ -365,13 +372,13 @@ export async function touchBridgeSeen(
 }
 
 /**
- * Validates whether a gate may choose `id` as its `serial_bridge` device (`SB-5`).
- * Returns `{ status, message }` when refused, or `null` when allowed.
+ * Validates whether gate `opts.phone` may choose `id` as its `serial_bridge` device (`SB-5`): the bridge must exist,
+ * not be revoked, and belong to that gate. Returns `{ status, message }` when refused, or `null` when allowed.
  */
 export async function bridgeChoiceRefusal(
   store: Store,
   id: unknown,
-  opts: { user: string; phone?: string | null; bridgeEnabled?: boolean },
+  opts: { phone: string; bridgeEnabled?: boolean },
 ): Promise<{ status: number; message: string } | null> {
   if (opts.bridgeEnabled === false) {
     return { status: 403, message: 'Serial bridge gate connections are turned off on this server' };
@@ -382,14 +389,10 @@ export async function bridgeChoiceRefusal(
   }
   const row = await getBridgeDevice(store, clean);
   if (!row || row.revoked_at !== null) {
-    return { status: 400, message: 'That bridge is not one of your unassigned bridges.' };
+    return { status: 400, message: 'That bridge is not available. Register it on this gate first.' };
   }
-  if (row.gate_phone) {
-    if (opts.phone && row.gate_phone === opts.phone) return null;
-    return { status: 409, message: 'That bridge is already assigned to another gate.' };
-  }
-  if (row.owner !== userKey(opts.user)) {
-    return { status: 400, message: 'That bridge is not one of your unassigned bridges.' };
+  if (row.gate_phone !== phoneDigits(opts.phone)) {
+    return { status: row.gate_phone ? 409 : 400, message: row.gate_phone ? 'That bridge belongs to another gate.' : 'That bridge is not registered to this gate.' };
   }
   return null;
 }

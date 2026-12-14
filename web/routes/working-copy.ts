@@ -160,11 +160,10 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       if (scheduleRunningFor(gate.phoneNumber)) return [409, { error: 'Wait for the scheduled transfer to finish' }];
       dropQueuedSchedules(gate.phoneNumber);
       const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
+      const ownedBridges = await dk.listGateBridgeDevices(store, gate.phoneNumber);
       const removed = await dk.deleteGateData(store, gate.phoneNumber);
-      if (gate.bridgeDevice) {
-        await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
-        modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
-      }
+      // The gate's rows (and the bridges it owns, `bridge_devices.gate_phone ... ON DELETE CASCADE`) are gone; drop the live sockets.
+      for (const bridge of ownedBridges) modules.bridges.disconnectLive(bridge.id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
       await modules.auth.reloadSso();
       await modules.auth.reloadDomains();
       for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);

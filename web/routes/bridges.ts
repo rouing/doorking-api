@@ -1,12 +1,13 @@
 /**
  * @module web/routes/bridges
  *
- * Serial Bridge WebSocket fallback (`AC-1`), owner bridge management (`AC-2`..`AC-6`),
- * and gate bridge management (`AC-7`..`AC-10`, `AC-17`, `AC-39`).
+ * Serial Bridge WebSocket fallback (`AC-1`), gate-owned bridge management (`AC-2`..`AC-6`, `AC-10`),
+ * and active-bridge management (`AC-7`..`AC-10`, `AC-17`, `AC-39`).
  */
 import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
 import type { Modules } from '../modules.ts';
+import type { Gate } from '../context.ts';
 import { G, route, webOnly, type Route } from '../routing.ts';
 
 const DUMMY_SHA256 = Buffer.alloc(32);
@@ -26,6 +27,83 @@ function parseIdentifySeconds(raw: unknown): number {
     throw dk.httpError('Identify duration must be from 1 to 60 seconds.', 400);
   }
   return n;
+}
+
+/**
+ * Checks a bridge claim (device ID plus the claim code shown by the bridge, or a recent boot-button press) against the
+ * pending bridge connected to this server, with the claim-attempt rate limits. Registers nothing.
+ *
+ * @returns The verified claim to register to a gate, or a ready error reply.
+ */
+export async function verifyBridgeClaim(
+  modules: Modules,
+  user: string,
+  input: { deviceId: unknown; claimCode: unknown; name: unknown },
+): Promise<dk.BridgeClaim | [number, { error: string }]> {
+  const { store } = modules.context;
+  const { bridges } = modules;
+  if (!(await bridges.consumeUserRegistration(user))) {
+    return [429, { error: 'Too many bridge registrations. Try again in a few minutes.' }];
+  }
+  const deviceId = dk.normalizeDeviceId(input.deviceId);
+  const name = parseBridgeName(input.name);
+  const pending = bridges.getPending(deviceId);
+  const bootButtonActive = Boolean(
+    pending
+    && pending.features.includes('boot_button')
+    && pending.lastButtonAt !== null
+    && Date.now() - pending.lastButtonAt <= 120_000,
+  );
+
+  let canonicalCode: string | null = null;
+  const rawClaim = input.claimCode;
+  if (rawClaim !== undefined && rawClaim !== null && String(rawClaim).trim() !== '') {
+    canonicalCode = dk.normalizeClaimCode(rawClaim);
+  } else if (!bootButtonActive) {
+    return [400, { error: 'Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).' }];
+  }
+
+  const claimAttempt = await bridges.consumeClaimAttempt(deviceId);
+  if (!claimAttempt.allowed) {
+    bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
+    return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
+  }
+
+  const existing = await dk.getBridgeDevice(store, deviceId);
+  if (existing?.revoked_at) {
+    return [409, { error: 'This bridge was revoked. An admin of the gate that owns it can forget it; it can then be registered again.' }];
+  }
+  if (existing?.gate_phone) {
+    return [409, { error: 'This bridge is already registered to a gate. An admin of that gate must forget it first.' }];
+  }
+
+  let matched = false;
+  if (canonicalCode !== null) {
+    const candidateBuf = Buffer.from(dk.claimCodeHashOf(deviceId, canonicalCode), 'hex');
+    const expectedBuf = pending?.claimCodeHash ? Buffer.from(pending.claimCodeHash, 'hex') : DUMMY_SHA256;
+    const equal = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+    matched = Boolean(pending && pending.claimCodeHash && equal);
+  } else {
+    matched = Boolean(pending && bootButtonActive);
+  }
+
+  if (!matched) {
+    if (claimAttempt.isFifth) {
+      bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
+      return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
+    }
+    return [409, { error: 'This bridge is not ready to be registered or the claim code does not match. Make sure it is connected to this server and enter the 8-character claim code shown on its USB-C console or local setup page.' }];
+  }
+
+  await bridges.resetClaimFailures(deviceId);
+  return {
+    id: deviceId,
+    spkiBase64: pending!.spkiBase64,
+    name,
+    boardVariant: pending!.boardVariant,
+    keySource: pending!.keySource,
+    firmware: pending!.firmware,
+  };
 }
 
 export async function bridgeGatePrecheck(
@@ -95,6 +173,64 @@ export function bridgesRoutes(modules: Modules): Route[] {
     return row?.bridge_device ?? null;
   }
 
+  /** The bridge `id` when gate `phone` owns it, else `null`. */
+  async function ownedBridge(phone: string, rawId: string): Promise<dk.BridgeDeviceRow | null> {
+    const row = await dk.getBridgeDevice(store, dk.normalizeDeviceId(rawId));
+    return row && row.gate_phone === phone ? row : null;
+  }
+
+  async function gateBridgeInfos(phone: string): Promise<dk.BridgeDeviceInfo[]> {
+    const [rows, activeId] = await Promise.all([dk.listGateBridgeDevices(store, phone), gateBridgeId(phone)]);
+    return rows.map((row) => dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), row.id === activeId));
+  }
+
+  function identifyBridge(bridgeId: string, body: Record<string, unknown>): [number, Record<string, unknown>] {
+    const live = bridgeLinks.statusOf(bridgeId);
+    if (!live) {
+      return [409, { error: 'The bridge is offline.' }];
+    }
+    const seconds = parseIdentifySeconds(body.seconds);
+    if (!bridgeLinks.sendControl(bridgeId, { type: 'identify', seconds })) {
+      return [503, { error: 'The bridge is not ready.' }];
+    }
+    return [202, { ok: true, ledSupported: live.features.includes('identify_led') }];
+  }
+
+  async function revokeBridge(
+    session: { user: string },
+    gate: Gate,
+    bridgeId: string,
+    body: Record<string, unknown>,
+  ): Promise<[number, Record<string, unknown>]> {
+    if (body.confirm !== true) {
+      return [400, { error: 'Confirm that you want to revoke this bridge.' }];
+    }
+    const running = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber || j.account === `bridge:${bridgeId}`);
+    const revoked = await dk.revokeBridgeDevice(store, bridgeId, session.user);
+    if (!revoked) {
+      return [409, { error: 'This gate has no bridge device.' }];
+    }
+    bridges.revokeLive(bridgeId);
+    if (running) {
+      running.state = 'failed';
+      running.error = dk.BRIDGE_REVOKED;
+      running.finishedAt = new Date();
+      gateEvents.emit(running.phoneNumber ?? gate.phoneNumber, {
+        type: 'job',
+        job: publicJobFor(gate),
+        status: jobStatusFor(gate),
+      });
+    }
+    await dk.addEvent(store, gate.phoneNumber, {
+      user: session.user,
+      action: 'bridge',
+      summary: running
+        ? `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)}) (stopped ${running.what})`
+        : `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)})`,
+    });
+    return [200, { bridge: dk.toBridgeDeviceInfo(revoked, null, (await gateBridgeId(gate.phoneNumber)) === revoked.id) }];
+  }
+
   return [
     // AC-1: plain HTTP GET on WebSocket upgrade path
     route('GET', '/api/bridge/v1', 'public', () => [
@@ -102,153 +238,81 @@ export function bridgesRoutes(modules: Modules): Route[] {
       { error: 'This address accepts bridge devices over a WebSocket only.' },
     ]),
 
-    // AC-2: list unassigned bridges owned by caller
-    route('GET', '/api/me/bridges', 'user', async ({ session }) => {
+    // AC-2: list the bridges this gate owns (the active one is flagged)
+    webOnly(route('GET', `${G}/bridges`, 'gate-admin', async ({ gate }) => {
       ensureEnabled();
-      const rows = await dk.listOwnedBridges(store, session.user);
-      return [
-        200,
-        { bridges: rows.map((row) => dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id))) },
-      ];
-    }),
+      return [200, { bridges: await gateBridgeInfos(gate.phoneNumber) }];
+    })),
 
-    // AC-3: register (claim) a pending bridge via claimCode (or optional boot_button)
-    route('POST', '/api/me/bridges', 'user', async ({ session, body }) => {
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to register a bridge.' }];
-      }
+    // AC-3: claim a pending bridge for this gate (claimCode, or boot_button); `assign` also makes it the gate's connection
+    webOnly(route('POST', `${G}/bridges`, 'gate-admin', async ({ session, gate, body }) => {
       ensureEnabled();
-      if (!(await bridges.consumeUserRegistration(session.user))) {
-        return [429, { error: 'Too many bridge registrations. Try again in a few minutes.' }];
+      const assign = body.assign === true;
+      if (assign) {
+        dk.checkConnTypeForFamily('serial_bridge', gate.systemFamily);
+        const busyJob = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber);
+        if (busyJob) return [409, { error: 'A gate connection is running. Try again when it finishes.' }];
       }
-
-      const deviceId = dk.normalizeDeviceId(body.deviceId);
-      const name = parseBridgeName(body.name);
-
-      const pending = bridges.getPending(deviceId);
-      const bootButtonActive = Boolean(
-        pending
-        && pending.features.includes('boot_button')
-        && pending.lastButtonAt !== null
-        && Date.now() - pending.lastButtonAt <= 120_000,
-      );
-
-      let canonicalCode: string | null = null;
-      const rawClaim = body.claimCode;
-      if (rawClaim !== undefined && rawClaim !== null && String(rawClaim).trim() !== '') {
-        canonicalCode = dk.normalizeClaimCode(rawClaim);
-      } else if (!bootButtonActive) {
-        return [400, { error: 'Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).' }];
-      }
-
-      const claimAttempt = await bridges.consumeClaimAttempt(deviceId);
-      if (!claimAttempt.allowed) {
-        bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
-        return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
-      }
-
-      const existing = await dk.getBridgeDevice(store, deviceId);
-      if (existing?.revoked_at) {
-        return [409, { error: 'This bridge was revoked. Whoever revoked it can forget it; it can then be registered again.' }];
-      }
-      if (existing && (existing.owner !== null || existing.gate_phone)) {
-        return [409, { error: 'This bridge is already registered. If it should be yours, ask whoever registered it to forget it, or revoke it from the gate it serves.' }];
-      }
-
-      let matched = false;
-      if (canonicalCode !== null) {
-        const candidateBuf = Buffer.from(dk.claimCodeHashOf(deviceId, canonicalCode), 'hex');
-        const expectedBuf = pending?.claimCodeHash
-          ? Buffer.from(pending.claimCodeHash, 'hex')
-          : DUMMY_SHA256;
-        const equal = crypto.timingSafeEqual(candidateBuf, expectedBuf);
-        matched = Boolean(pending && pending.claimCodeHash && equal);
-      } else {
-        matched = Boolean(pending && bootButtonActive);
-      }
-
-      if (!matched) {
-        if (claimAttempt.isFifth) {
-          bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
-          return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
-        }
-        return [409, { error: 'This bridge is not ready to be registered or the claim code does not match. Make sure it is connected to this server and enter the 8-character claim code shown on its USB-C console or local setup page.' }];
-      }
-
-      await bridges.resetClaimFailures(deviceId);
-
-      const row = await dk.registerBridgeDevice(store, {
-        id: deviceId,
-        spkiBase64: pending!.spkiBase64,
-        name,
-        owner: session.user,
-        boardVariant: pending!.boardVariant,
-        keySource: pending!.keySource,
-        firmware: pending!.firmware,
+      const verified = await verifyBridgeClaim(modules, session.user, {
+        deviceId: body.deviceId, claimCode: body.claimCode, name: body.name,
       });
+      if (Array.isArray(verified)) return verified;
+      const row = await dk.registerBridgeDevice(store, { ...verified, owner: session.user, gatePhone: gate.phoneNumber });
+      bridges.promotePendingToRegistered(row.id, 'assigned');
+      if (assign) await dk.updateGateLogin(store, gate.phoneNumber, { connType: 'serial_bridge', bridgeDevice: row.id });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Registered bridge device "${row.name}" (${dk.displayIdOf(row.id)})${assign ? ' and switched the gate to it' : ''}`,
+      });
+      return [201, { bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), assign) }];
+    })),
 
-      bridges.promotePendingToRegistered(deviceId, 'unassigned');
-      return [201, { bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(deviceId)) }];
-    }),
-
-    // AC-4: rename an unassigned bridge owned by caller
-    route('PUT', '/api/me/bridges/:id', 'user', async ({ session, params, body }) => {
+    // AC-4: rename a bridge this gate owns
+    webOnly(route('PUT', `${G}/bridges/:id`, 'gate-admin', async ({ session, gate, params, body }) => {
       ensureEnabled();
-      const id = dk.normalizeDeviceId(params.id);
-      const name = parseBridgeName(body.name);
-      const row = await dk.getBridgeDevice(store, id);
-      if (!row || row.owner !== dk.userKey(session.user)) {
-        return [404, { error: 'Bridge not found' }];
-      }
-      if (row.gate_phone) {
-        return [409, { error: "This bridge serves a gate. Manage it from that gate's System Settings → Gate login." }];
-      }
-      const updated = await dk.renameBridgeDevice(store, id, name);
+      const owned = await ownedBridge(gate.phoneNumber, params.id);
+      if (!owned) return [404, { error: 'Bridge not found' }];
+      const updated = await dk.renameBridgeDevice(store, owned.id, parseBridgeName(body.name));
       if (!updated) return [404, { error: 'Bridge not found' }];
-      return [200, { bridge: dk.toBridgeDeviceInfo(updated, bridgeLinks.statusOf(id)) }];
-    }),
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Renamed bridge device to "${updated.name}"`,
+      });
+      return [200, { bridge: dk.toBridgeDeviceInfo(updated, bridgeLinks.statusOf(updated.id), updated.id === await gateBridgeId(gate.phoneNumber)) }];
+    })),
 
-    // AC-5: forget an unassigned or revoked bridge owned by caller
-    route('DELETE', '/api/me/bridges/:id', 'user', async ({ session, params }) => {
+    // AC-5: forget a bridge this gate owns (refused while it is the gate's active, non-revoked bridge)
+    webOnly(route('DELETE', `${G}/bridges/:id`, 'gate-admin', async ({ session, gate, params }) => {
       ensureEnabled();
-      const id = dk.normalizeDeviceId(params.id);
-      const row = await dk.getBridgeDevice(store, id);
-      if (!row || row.owner !== dk.userKey(session.user)) {
-        return [404, { error: 'Bridge not found' }];
-      }
-      if (row.gate_phone) {
-        return [409, { error: 'This bridge serves a gate. Choose another connection for that gate first.' }];
-      }
-      await dk.forgetBridgeDevice(store, id, session.user);
-      bridges.disconnectLive(id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
-      const rows = await dk.listOwnedBridges(store, session.user);
-      return [
-        200,
-        { bridges: rows.map((r) => dk.toBridgeDeviceInfo(r, bridgeLinks.statusOf(r.id))) },
-      ];
-    }),
+      const owned = await ownedBridge(gate.phoneNumber, params.id);
+      if (!owned) return [404, { error: 'Bridge not found' }];
+      if (!(await dk.forgetBridgeDevice(store, owned.id, gate.phoneNumber))) return [404, { error: 'Bridge not found' }];
+      bridges.disconnectLive(owned.id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Forgot bridge device "${owned.name}" (${dk.displayIdOf(owned.id)})`,
+      });
+      return [200, { bridges: await gateBridgeInfos(gate.phoneNumber) }];
+    })),
 
-    // AC-6: identify an unassigned bridge owned by caller
-    route('POST', '/api/me/bridges/:id/identify', 'user', async ({ session, params, body }) => {
+    // AC-6: identify a bridge this gate owns
+    webOnly(route('POST', `${G}/bridges/:id/identify`, 'gate-admin', async ({ gate, params, body }) => {
       ensureEnabled();
-      const id = dk.normalizeDeviceId(params.id);
-      const row = await dk.getBridgeDevice(store, id);
-      if (!row || row.owner !== dk.userKey(session.user)) {
-        return [404, { error: 'Bridge not found' }];
-      }
-      if (row.gate_phone) {
-        return [409, { error: "This bridge serves a gate. Manage it from that gate's System Settings → Gate login." }];
-      }
-      const live = bridgeLinks.statusOf(id);
-      if (!live) {
-        return [409, { error: 'The bridge is offline.' }];
-      }
-      const seconds = parseIdentifySeconds(body.seconds);
-      if (!bridgeLinks.sendControl(id, { type: 'identify', seconds })) {
-        return [503, { error: 'The bridge is not ready.' }];
-      }
-      return [202, { ok: true, ledSupported: live.features.includes('identify_led') }];
-    }),
+      const owned = await ownedBridge(gate.phoneNumber, params.id);
+      if (!owned) return [404, { error: 'Bridge not found' }];
+      return identifyBridge(owned.id, body);
+    })),
+
+    // AC-10: revoke a bridge this gate owns
+    webOnly(route('POST', `${G}/bridges/:id/revoke`, 'gate-admin', async ({ session, gate, params, body }) => {
+      ensureEnabled();
+      const owned = await ownedBridge(gate.phoneNumber, params.id);
+      if (!owned) return [404, { error: 'Bridge not found' }];
+      return revokeBridge(session, gate, owned.id, body);
+    })),
 
     // AC-7: get bridge attached to gate
     webOnly(route('GET', `${G}/bridge`, 'gate-admin', async ({ gate }) => {
@@ -295,51 +359,17 @@ export function bridgesRoutes(modules: Modules): Route[] {
       if (!bridgeId) {
         return [409, { error: 'This gate has no bridge device.' }];
       }
-      const live = bridgeLinks.statusOf(bridgeId);
-      if (!live) {
-        return [409, { error: 'The bridge is offline.' }];
-      }
-      const seconds = parseIdentifySeconds(body.seconds);
-      if (!bridgeLinks.sendControl(bridgeId, { type: 'identify', seconds })) {
-        return [503, { error: 'The bridge is not ready.' }];
-      }
-      return [202, { ok: true, ledSupported: live.features.includes('identify_led') }];
+      return identifyBridge(bridgeId, body);
     })),
 
     // AC-10: revoke bridge attached to gate
     webOnly(route('POST', `${G}/bridge/revoke`, 'gate-admin', async ({ session, gate, body }) => {
       ensureEnabled();
-      if (body.confirm !== true) {
-        return [400, { error: 'Confirm that you want to revoke this bridge.' }];
-      }
       const bridgeId = await gateBridgeId(gate.phoneNumber);
       if (!bridgeId) {
         return [409, { error: 'This gate has no bridge device.' }];
       }
-      const running = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber || j.account === `bridge:${bridgeId}`);
-      const revoked = await dk.revokeBridgeDevice(store, bridgeId, session.user);
-      if (!revoked) {
-        return [409, { error: 'This gate has no bridge device.' }];
-      }
-      bridges.revokeLive(bridgeId);
-      if (running) {
-        running.state = 'failed';
-        running.error = dk.BRIDGE_REVOKED;
-        running.finishedAt = new Date();
-        gateEvents.emit(running.phoneNumber ?? gate.phoneNumber, {
-          type: 'job',
-          job: publicJobFor(gate),
-          status: jobStatusFor(gate),
-        });
-      }
-      await dk.addEvent(store, gate.phoneNumber, {
-        user: session.user,
-        action: 'bridge',
-        summary: running
-          ? `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)}) (stopped ${running.what})`
-          : `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)})`,
-      });
-      return [200, { bridge: dk.toBridgeDeviceInfo(revoked, null) }];
+      return revokeBridge(session, gate, bridgeId, body);
     })),
   ];
 }

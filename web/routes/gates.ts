@@ -11,7 +11,7 @@ import { decodeStrictBase64 } from '../jobs.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
-import { bridgeGatePrecheck } from './bridges.ts';
+import { bridgeGatePrecheck, verifyBridgeClaim } from './bridges.ts';
 
 const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
 const LOGO_BODY_LIMIT = 1536 * 1024;
@@ -342,12 +342,14 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!direct && (!String(body.dksUser || '').trim() || !body.dksPassword)) {
         return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
+      let bridgeClaim: dk.BridgeClaim | undefined;
       if (connType === 'serial_bridge') {
-        const choiceRefusal = await dk.bridgeChoiceRefusal(store, body.bridgeDevice, {
-          user: session.user,
-          bridgeEnabled: config.transports.bridge.enabled,
+        if (!config.transports.bridge.enabled) return [403, { error: dk.BRIDGES_OFF }];
+        const verified = await verifyBridgeClaim(modules, session.user, {
+          deviceId: body.bridgeDevice, claimCode: body.bridgeClaimCode, name: body.bridgeName ?? 'Serial Bridge',
         });
-        if (choiceRefusal) return [choiceRefusal.status, { error: choiceRefusal.message }];
+        if (Array.isArray(verified)) return verified;
+        bridgeClaim = verified;
       }
       const link = dk.checkGateLink(body as Omit<dk.GateInput, 'phoneNumber' | 'masterCode'>, connType, systemFamily,
         capsOf(profiled).serialBauds);
@@ -355,10 +357,6 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (baudRefused) return baudRefused;
       const target = linkFields(link);
       if (direct) await dk.validateGateTarget({ phoneNumber: '', systemFamily, connType, ...target }, config.transports, transportHooks);
-      if (connType === 'serial_bridge') {
-        const bridgeBlocked = await bridgeGatePrecheck(modules, link.bridgeDevice, { allowStartupGrace: false });
-        if (bridgeBlocked) return bridgeBlocked;
-      }
       const given = body.phoneNumber === undefined || body.phoneNumber === null || body.phoneNumber === ''
         ? (direct || target.dksPhone ? null : dk.checkPhone(body.phoneNumber))
         : dk.checkPhone(body.phoneNumber);
@@ -384,7 +382,8 @@ export function gatesRoutes(modules: Modules): Route[] {
         const refused = await dksLoginRefusal(link.user, link.pw);
         if (refused) return refused;
       }
-      await dk.beginAddGate(store, { ...record, dksPhone: target.dksPhone ?? '' }, session.user);
+      await dk.beginAddGate(store, { ...record, dksPhone: target.dksPhone ?? '' }, session.user, bridgeClaim);
+      if (bridgeClaim) modules.bridges.promotePendingToRegistered(bridgeClaim.id, 'assigned');
       // Checked and claimed with nothing in between, so two adds at once can't both start.
       if (accountBusy(adding) || currentJob(phoneNumber).state === 'running') {
         await dk.deletePendingGate(store, phoneNumber);
@@ -543,16 +542,16 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (body.masterCode !== undefined && body.masterCode !== null && String(body.masterCode).trim() !== '') {
         dk.checkMasterCode(body.masterCode);
       }
+      const loginChange = await dk.withAutoBridge(store, gate, body as dk.GateLoginChange);
       if (nextConnType === 'serial_bridge') {
-        const candidateBridge = body.bridgeDevice === undefined ? gate.bridgeDevice : body.bridgeDevice;
+        const candidateBridge = loginChange.bridgeDevice === undefined ? gate.bridgeDevice : loginChange.bridgeDevice;
         const choiceRefusal = await dk.bridgeChoiceRefusal(store, candidateBridge, {
-          user: session.user,
           phone: gate.phoneNumber,
           bridgeEnabled: config.transports.bridge.enabled,
         });
         if (choiceRefusal) return [choiceRefusal.status, { error: choiceRefusal.message }];
       }
-      const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, body as dk.GateLoginChange,
+      const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, loginChange,
         capsOf({ ...profiled, connType: nextConnType }).serialBauds);
       if (clientLocal && masterCode !== gate.masterCode) {
         return [400, { error: 'Changing the master code on a Local RS-232 gate requires a verified Web Serial pull via POST /api/gates/:phone/login/local-serial.' }];
@@ -591,10 +590,6 @@ export function gatesRoutes(modules: Modules): Route[] {
         if (profileChanged) await dk.setGateBoardProfile(store, gate.phoneNumber, profile);
         if (branch === 'local') {
           updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
-          if (gate.connType === 'serial_bridge' && gate.bridgeDevice) {
-            await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
-            modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
-          }
         }
         else if (branch === 'dksLogin') await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
         return null;
@@ -702,10 +697,6 @@ export function gatesRoutes(modules: Modules): Route[] {
               .catch(logged('gates', 'Failed to roll back gate login after local-serial pull error'));
             throw err;
           }
-        }
-        if (gate.connType === 'serial_bridge' && gate.bridgeDevice) {
-          await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
-          modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
         }
         saved = record;
         return null;
