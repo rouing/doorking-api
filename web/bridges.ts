@@ -41,10 +41,17 @@ const TEXT_RATE_PER_S = 10;
 const TEXT_BURST = 20;
 
 const AUTH_HEADER_RE = /^DKS-Bridge ([0-9a-f]{16})$/;
+const VALID_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/;
+const VALID_IPV6_HOST_RE = /^\[[0-9a-f:]+\](?::\d{1,5})?$/;
 
 /** Normalizes a host header or `PUBLIC_HOST` to the bare lowercase hostname used by `DC-5`. */
 export function bridgeHostOf(raw: unknown): string {
-  return normalizeHostHeader(raw);
+  const normalized = normalizeHostHeader(raw);
+  if (!normalized) return '';
+  if (normalized.startsWith('[')) {
+    return VALID_IPV6_HOST_RE.test(normalized) ? normalized : '';
+  }
+  return VALID_HOST_RE.test(normalized) ? normalized : '';
 }
 
 /**
@@ -568,8 +575,8 @@ export function createBridges(
     return bridgeLinks.sendControl(deviceId, { type: 'state', state });
   }
 
-  function challengeUrl(): string {
-    const host = bridgeHostOf(PUBLIC_HOST);
+  function challengeUrl(hostOverride?: string | null): string {
+    const host = bridgeHostOf(hostOverride) || bridgeHostOf(PUBLIC_HOST);
     return host ? `https://${host}/approve` : '/approve';
   }
 
@@ -676,6 +683,7 @@ export function createBridges(
     requestId: number,
     isPending: boolean,
     addrKey: string,
+    connectedHost?: string,
   ): Promise<void> {
     const now = Date.now();
     for (const [k, ch] of consoleChallenges) {
@@ -715,7 +723,7 @@ export function createBridges(
         type: 'console_auth_challenge',
         id: requestId,
         code: formatConsoleCode(code),
-        url: challengeUrl(),
+        url: challengeUrl(connectedHost),
         expiresInS: 300,
       });
       return;
@@ -741,7 +749,7 @@ export function createBridges(
       type: 'console_auth_challenge',
       id: requestId,
       code: formatConsoleCode(record.code),
-      url: challengeUrl(),
+      url: challengeUrl(connectedHost),
       expiresInS: 300,
     });
   }
@@ -990,6 +998,11 @@ export function createBridges(
       wss.handleUpgrade(req, socket, head, (ws) => {
         socket.off('close', decrementUnauth);
         socket.off('error', decrementUnauth);
+
+        const xfh = typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0]
+          : undefined;
+        const connectedHost = bridgeHostOf(xfh) || bridgeHostOf(req.headers.host) || bridgeHostOf(PUBLIC_HOST);
 
         const onWsError = (err: Error) => {
           logger('bridge').debug`Bridge WebSocket error (${headerDeviceId}): ${err.message}`;
@@ -1491,7 +1504,7 @@ export function createBridges(
           }
 
           if (parsed.kind === 'console_auth_start') {
-            void handleConsoleAuthStart(deviceId, parsed.msg.id, false, addrKey).catch(
+            void handleConsoleAuthStart(deviceId, parsed.msg.id, false, addrKey, connectedHost).catch(
               logged('bridge', 'Console auth start failed'),
             );
             return;
@@ -1559,7 +1572,7 @@ export function createBridges(
           }
 
           if (parsed.kind === 'console_auth_start') {
-            void handleConsoleAuthStart(deviceId, parsed.msg.id, true, addrKey).catch(
+            void handleConsoleAuthStart(deviceId, parsed.msg.id, true, addrKey, connectedHost).catch(
               logged('bridge', 'Pending console auth start failed'),
             );
             return;
