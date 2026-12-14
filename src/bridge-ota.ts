@@ -671,7 +671,13 @@ export interface GithubOtaVariantManifest {
   pqSig: BridgeOtaPqSig | null;
 }
 
-export interface GithubOtaVariantStatus extends GithubOtaVariantManifest {
+export interface GithubOtaVariantStatus {
+  boardVariant: BridgeBoardVariant;
+  version: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  pqSig: BridgeOtaPqSig | null;
   alreadyImported: boolean;
   releaseId: string | null;
 }
@@ -683,7 +689,7 @@ export interface GithubLatestBridgeRelease {
   publishedAt: string | null;
   releaseUrl: string | null;
   notes: string | null;
-  variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantStatus>>;
+  variants: GithubOtaVariantStatus[];
 }
 
 export interface GithubImportBridgeReleaseResult {
@@ -975,18 +981,23 @@ export async function fetchGithubLatestBridgeRelease(
   }
 
   const existing = await listOtaReleases(store);
-  const variants: Partial<Record<BridgeBoardVariant, GithubOtaVariantStatus>> = {};
+  const variants: GithubOtaVariantStatus[] = [];
   for (const key of BRIDGE_BOARD_VARIANTS) {
     const v = cached.variants[key];
     if (!v) continue;
     const match = existing.find(
       (r) => r.boardVariant === v.boardVariant && r.sha256.toLowerCase() === v.sha256,
     );
-    variants[key] = {
-      ...v,
+    variants.push({
+      boardVariant: v.boardVariant,
+      version: cached.version,
+      filename: v.ota,
+      size: v.size,
+      sha256: v.sha256,
+      pqSig: v.pqSig,
       alreadyImported: Boolean(match),
       releaseId: match ? match.id : null,
-    };
+    });
   }
 
   return {
