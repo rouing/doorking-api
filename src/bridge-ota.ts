@@ -12,7 +12,7 @@ import { all, one, run, type Store } from './db.ts';
 import type { BridgeBoardVariant } from './bridge-devices.ts';
 import { httpError } from './errors.ts';
 
-export const BRIDGE_BOARD_VARIANTS = ['p4-eth', 'p4-wifi6'] as const;
+export const BRIDGE_BOARD_VARIANTS = ['p4-eth', 'p4-wifi6', 'p4-nano'] as const;
 export const BRIDGE_OTA_MAX_BYTES = 4_194_304;
 export const BRIDGE_OTA_MAX_VERSION_LEN = 32;
 export const BRIDGE_OTA_RELEASE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -149,11 +149,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Validates that `boardVariant` is strictly `'p4-eth'` or `'p4-wifi6'` (`DB-10`). */
+/** Validates that `boardVariant` is strictly `'p4-eth'`, `'p4-wifi6'`, or `'p4-nano'` (`DB-10`). */
 export function parseBoardVariant(value: unknown): BridgeBoardVariant {
-  if (value !== 'p4-eth' && value !== 'p4-wifi6') {
+  if (value !== 'p4-eth' && value !== 'p4-wifi6' && value !== 'p4-nano') {
     throw new BridgeOtaValidationError(
-      "boardVariant must be 'p4-eth' or 'p4-wifi6'.",
+      "boardVariant must be 'p4-eth', 'p4-wifi6', or 'p4-nano'.",
       'bridge_ota_invalid_variant',
       'boardVariant',
     );

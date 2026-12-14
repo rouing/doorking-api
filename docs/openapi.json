@@ -12295,7 +12295,8 @@
                       "type": "string",
                       "enum": [
                         "p4-eth",
-                        "p4-wifi6"
+                        "p4-wifi6",
+                        "p4-nano"
                       ]
                     },
                     "status": {
@@ -12734,7 +12735,8 @@
                     "type": "string",
                     "enum": [
                       "p4-eth",
-                      "p4-wifi6"
+                      "p4-wifi6",
+                      "p4-nano"
                     ],
                     "description": "Optional board variant filter; imports all variants in the manifest when omitted."
                   }
@@ -12775,7 +12777,7 @@
           "System"
         ],
         "summary": "List bridge firmware OTA releases (AC-35, DB-9, DB-10)",
-        "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth` or `p4-wifi6`).",
+        "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth`, `p4-wifi6`, or `p4-nano`).",
         "x-auth": "session",
         "security": [
           {
@@ -12864,7 +12866,8 @@
                     "type": "string",
                     "enum": [
                       "p4-eth",
-                      "p4-wifi6"
+                      "p4-wifi6",
+                      "p4-nano"
                     ]
                   },
                   "binaryBase64": {
@@ -13358,12 +13361,13 @@
         "name": "boardVariant",
         "in": "query",
         "required": false,
-        "description": "Optional board variant filter (`p4-eth` or `p4-wifi6`).",
+        "description": "Optional board variant filter (`p4-eth`, `p4-wifi6`, or `p4-nano`).",
         "schema": {
           "type": "string",
           "enum": [
             "p4-eth",
-            "p4-wifi6"
+            "p4-wifi6",
+            "p4-nano"
           ]
         }
       },
@@ -17879,9 +17883,10 @@
         "type": "string",
         "enum": [
           "p4-eth",
-          "p4-wifi6"
+          "p4-wifi6",
+          "p4-nano"
         ],
-        "description": "ESP32-P4 Rev 3.x hardware board variant (`p4-eth` = Waveshare ESP32-P4-POE-ETH wired-only; `p4-wifi6` = Waveshare ESP32-P4-NANO-WIFI6-DB with onboard ESP32-C5 Wi-Fi 6 + BLE 5)."
+        "description": "ESP32-P4 Rev 3.x hardware board variant (`p4-eth` = Waveshare ESP32-P4-POE-ETH wired-only; `p4-wifi6` = Waveshare ESP32-P4-NANO-WIFI6-DB with onboard ESP32-C5 Wi-Fi 6 + BLE 5; `p4-nano` = Waveshare ESP32-P4-NANO with ESP32-C6 Wi-Fi 6 + BLE 5 + IP101 Ethernet)."
       },
       "BridgeKeySource": {
         "type": "string",
@@ -19302,7 +19307,8 @@
             "type": "string",
             "enum": [
               "p4-eth",
-              "p4-wifi6"
+              "p4-wifi6",
+              "p4-nano"
             ]
           },
           "version": {
@@ -19435,7 +19441,8 @@
             "type": "string",
             "enum": [
               "p4-eth",
-              "p4-wifi6"
+              "p4-wifi6",
+              "p4-nano"
             ]
           },
           "version": {
@@ -19519,6 +19526,7 @@
             "enum": [
               "p4-eth",
               "p4-wifi6",
+              "p4-nano",
               null
             ]
           },

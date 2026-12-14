@@ -11,7 +11,7 @@ import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { userKey } from './users.ts';
 
-export type BridgeBoardVariant = 'p4-eth' | 'p4-wifi6';
+export type BridgeBoardVariant = 'p4-eth' | 'p4-wifi6' | 'p4-nano';
 export type BridgeKeySource = 'ecdsa_efuse' | 'nvs_sw';
 export type BridgeLinkType = 'ethernet' | 'wifi';
 export type BridgeDeviceState = 'unassigned' | 'assigned' | 'revoked';

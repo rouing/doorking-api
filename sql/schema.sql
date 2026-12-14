@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS bridge_devices (
   public_key_spki TEXT NOT NULL, name TEXT NOT NULL, owner TEXT REFERENCES users ON DELETE SET NULL,
   registered_by TEXT NOT NULL, registered_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ, revoked_by TEXT,
   firmware TEXT, last_seen_at TIMESTAMPTZ,
-  board_variant TEXT CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6')),
+  board_variant TEXT CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano')),
   key_source TEXT CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw')),
   radio_settings JSONB, radio_settings_at TIMESTAMPTZ,
   radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')),
@@ -35,9 +35,26 @@ ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_at TIMESTAMPT
 ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_source TEXT
   CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set'));
 ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS board_variant TEXT
-  CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6'));
+  CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
 ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS key_source TEXT
   CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw'));
+DO $$
+DECLARE
+  con RECORD;
+BEGIN
+  FOR con IN SELECT conname FROM pg_constraint
+    WHERE conrelid = to_regclass('bridge_devices') AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) NOT LIKE '%''p4-nano''%'
+  LOOP
+    EXECUTE format('ALTER TABLE bridge_devices DROP CONSTRAINT %I', con.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('bridge_devices') AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) LIKE '%''p4-nano''%') THEN
+    ALTER TABLE bridge_devices
+      ADD CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
@@ -105,7 +122,7 @@ CREATE TABLE IF NOT EXISTS bridge_console_auth (
 CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   id TEXT PRIMARY KEY,
   version TEXT NOT NULL,
-  board_variant TEXT NOT NULL CHECK (board_variant IN ('p4-eth', 'p4-wifi6')),
+  board_variant TEXT NOT NULL CONSTRAINT bridge_ota_releases_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano')),
   sha256 TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
   file_path TEXT NOT NULL,
@@ -115,8 +132,25 @@ CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE bridge_ota_releases ADD COLUMN IF NOT EXISTS board_variant TEXT NOT NULL DEFAULT 'p4-eth'
-  CHECK (board_variant IN ('p4-eth', 'p4-wifi6'));
+  CONSTRAINT bridge_ota_releases_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
 ALTER TABLE bridge_ota_releases ALTER COLUMN board_variant DROP DEFAULT;
+DO $$
+DECLARE
+  con RECORD;
+BEGIN
+  FOR con IN SELECT conname FROM pg_constraint
+    WHERE conrelid = to_regclass('bridge_ota_releases') AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) NOT LIKE '%''p4-nano''%'
+  LOOP
+    EXECUTE format('ALTER TABLE bridge_ota_releases DROP CONSTRAINT %I', con.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('bridge_ota_releases') AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) LIKE '%''p4-nano''%') THEN
+    ALTER TABLE bridge_ota_releases
+      ADD CONSTRAINT bridge_ota_releases_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS bridge_ota_releases_variant_created_idx ON bridge_ota_releases (board_variant, created_at DESC);
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
