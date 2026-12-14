@@ -751,7 +751,7 @@ export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus 
     counters: live?.counters ? { ...live.counters } : null,
     registeredBy: row.registered_by,
     registeredAt: new Date(row.registered_at).toISOString(),
-    gatePhone: row.gate_phone ?? null,
+    gatePhone: row.gate_phone,
     ...(active !== undefined && { active }),
     revokedAt: row.revoked_at ? new Date(row.revoked_at).toISOString() : null,
     radio: live?.radio ?? null,

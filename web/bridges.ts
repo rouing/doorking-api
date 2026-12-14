@@ -845,7 +845,7 @@ export function createBridges(
 
               const prevOfflineSince = offlineSince.get(verified.deviceId);
               offlineSince.delete(verified.deviceId);
-              if (offlineAlertSent.delete(verified.deviceId) && row.gate_phone && prevOfflineSince !== undefined) {
+              if (offlineAlertSent.delete(verified.deviceId) && prevOfflineSince !== undefined) {
                 const mins = Math.max(1, Math.round((Date.now() - prevOfflineSince) / 60_000));
                 await dk.addEvent(store, row.gate_phone, {
                   user: 'app',
@@ -859,9 +859,8 @@ export function createBridges(
                 return;
               }
 
-              const state = row.gate_phone ? 'assigned' : 'unassigned';
               try {
-                ws.send(JSON.stringify({ type: 'welcome', v: 1, state, pingSec: 30 }));
+                ws.send(JSON.stringify({ type: 'welcome', v: 1, state: 'assigned', pingSec: 30 }));
               } catch {
                 ws.terminate();
                 return;

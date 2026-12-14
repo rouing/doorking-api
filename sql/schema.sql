@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS bridge_devices (
   board_variant TEXT CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6')),
   key_source TEXT CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw')),
   radio_settings JSONB, radio_settings_at TIMESTAMPTZ,
-  radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')));
+  radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')),
+  gate_phone TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS bridge_devices_owner ON bridge_devices (owner) WHERE owner IS NOT NULL;
 ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings JSONB;
 ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_at TIMESTAMPTZ;
@@ -64,8 +65,12 @@ ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS bridge_device TEXT
 ALTER TABLE managed_gates DROP CONSTRAINT IF EXISTS managed_gates_bridge_device_fkey;
 ALTER TABLE managed_gates ADD CONSTRAINT managed_gates_bridge_device_fkey FOREIGN KEY (bridge_device) REFERENCES bridge_devices(id) ON DELETE SET NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS managed_gates_bridge_device_uniq ON managed_gates (bridge_device) WHERE bridge_device IS NOT NULL;
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE CASCADE;
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS gate_phone TEXT;
 UPDATE bridge_devices b SET gate_phone = g.phone FROM managed_gates g WHERE g.bridge_device = b.id AND b.gate_phone IS NULL;
+DELETE FROM bridge_devices WHERE gate_phone IS NULL;
+ALTER TABLE bridge_devices DROP CONSTRAINT IF EXISTS bridge_devices_gate_phone_fkey;
+ALTER TABLE bridge_devices ADD CONSTRAINT bridge_devices_gate_phone_fkey FOREIGN KEY (gate_phone) REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE bridge_devices ALTER COLUMN gate_phone SET NOT NULL;
 CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,

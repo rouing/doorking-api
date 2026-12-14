@@ -691,7 +691,7 @@ export async function updateGateLogin(
     if (!gate) throw httpError('Gate not found', 404);
     const { code, type, link } = mergeGateLogin(gate, await withAutoBridge(target, gate, change));
     if (type === 'serial_bridge' && link.bridgeDevice) {
-      const device = await one<{ revoked_at: string | null; gate_phone: string | null }>(
+      const device = await one<{ revoked_at: string | null; gate_phone: string }>(
         target,
         'SELECT revoked_at, gate_phone FROM bridge_devices WHERE id = $1 FOR UPDATE',
         [link.bridgeDevice],
@@ -700,7 +700,7 @@ export async function updateGateLogin(
         throw httpError('That bridge is not available. Register it on this gate first.', 400);
       }
       if (device.gate_phone !== gate.phoneNumber) {
-        throw httpError(device.gate_phone ? 'That bridge belongs to another gate.' : 'That bridge is not registered to this gate.', device.gate_phone ? 409 : 400);
+        throw httpError('That bridge belongs to another gate.', 409);
       }
     }
     try {

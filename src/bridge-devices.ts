@@ -64,7 +64,7 @@ export interface BridgeDeviceInfo {
   counters: { rxBytes: number; txBytes: number; dropped: number } | null;
   registeredBy: string;
   registeredAt: string;
-  gatePhone?: string | null;
+  gatePhone: string;
   /** True when this is the gate's active bridge (`managed_gates.bridge_device`). */
   active?: boolean;
   revokedAt: string | null;
@@ -90,7 +90,7 @@ export interface BridgeDeviceRow {
   radio_settings: RadioSettingsValues | null;
   radio_settings_at: string | null;
   radio_settings_source: RadioSettingsSource | null;
-  gate_phone: string | null;
+  gate_phone: string;
 }
 
 const DEVICE_ID_RE = /^[0-9a-f]{16}$/;
@@ -133,10 +133,8 @@ export function claimCodeHashOf(deviceId: string, canonicalClaimCode: string): s
 }
 
 /** Derives `BridgeDeviceState` from a database row (`DB-3`). */
-export function bridgeStateOf(row: Pick<BridgeDeviceRow, 'revoked_at' | 'gate_phone'>): BridgeDeviceState {
-  if (row.revoked_at) return 'revoked';
-  if (row.gate_phone) return 'assigned';
-  return 'unassigned';
+export function bridgeStateOf(row: Pick<BridgeDeviceRow, 'revoked_at'>): BridgeDeviceState {
+  return row.revoked_at ? 'revoked' : 'assigned';
 }
 
 const SELECT_BRIDGE_COLS = `b.id, b.public_key_spki, b.name, b.owner, b.registered_by, b.registered_at,
@@ -178,33 +176,12 @@ export async function registerBridgeDevice(
       if (existing.revoked_at) {
         throw httpError('This bridge was revoked. Whoever revoked it can forget it; it can then be registered again.', 409);
       }
-      if (existing.gate_phone) {
-        throw httpError(
-          'This bridge is already registered. Ask an admin of the gate that owns it to forget it first.',
-          409,
-        );
-      }
-      const updated = await one<BridgeDeviceRow>(
-        tx,
-        `UPDATE bridge_devices
-            SET public_key_spki = $2,
-                name = $3,
-                owner = $4,
-                registered_by = $4,
-                registered_at = NOW(),
-                gate_phone = $8,
-                firmware = $5,
-                last_seen_at = NOW(),
-                board_variant = $6,
-                key_source = $7,
-                radio_settings = NULL,
-                radio_settings_at = NULL,
-                radio_settings_source = NULL
-          WHERE id = $1
-        RETURNING *`,
-        [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource, gatePhone],
+      throw httpError(
+        existing.gate_phone !== gatePhone
+          ? 'This bridge is already registered. Ask an admin of the gate that owns it to forget it first.'
+          : 'This bridge is already registered to this gate.',
+        409,
       );
-      return updated!;
     }
 
     try {
@@ -392,7 +369,7 @@ export async function bridgeChoiceRefusal(
     return { status: 400, message: 'That bridge is not available. Register it on this gate first.' };
   }
   if (row.gate_phone !== phoneDigits(opts.phone)) {
-    return { status: row.gate_phone ? 409 : 400, message: row.gate_phone ? 'That bridge belongs to another gate.' : 'That bridge is not registered to this gate.' };
+    return { status: 409, message: 'That bridge belongs to another gate.' };
   }
   return null;
 }

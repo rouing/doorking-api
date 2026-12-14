@@ -16153,6 +16153,7 @@
           "counters",
           "registeredBy",
           "registeredAt",
+          "gatePhone",
           "revokedAt",
           "radio",
           "features",
@@ -16310,11 +16311,8 @@
             "description": "ISO 8601 UTC timestamp when the bridge was registered."
           },
           "gatePhone": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "10-digit gate key (`managed_gates.phone`) of the gate that owns this bridge (`bridge_devices.gate_phone`), or `null`."
+            "type": "string",
+            "description": "10-digit gate key (`managed_gates.phone`) of the gate that owns this bridge (`bridge_devices.gate_phone`)."
           },
           "active": {
             "type": "boolean",

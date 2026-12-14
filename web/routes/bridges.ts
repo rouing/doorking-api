@@ -73,7 +73,7 @@ export async function verifyBridgeClaim(
   if (existing?.revoked_at) {
     return [409, { error: 'This bridge was revoked. An admin of the gate that owns it can forget it; it can then be registered again.' }];
   }
-  if (existing?.gate_phone) {
+  if (existing) {
     return [409, { error: 'This bridge is already registered to a gate. An admin of that gate must forget it first.' }];
   }
 
