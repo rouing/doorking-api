@@ -21,6 +21,7 @@ import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { capabilitiesFor, checkConnType, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
+import { normalizeDeviceId } from './bridge-devices.ts';
 import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice, defaultNetPortFor } from './transports/link-target.ts';
 
 export type { GateRole, GateUser };
@@ -38,21 +39,21 @@ export interface GateRecord {
   connType: ConnType;
   /** The board profile a gate admin entered: null = Not set (model, MemPLUS) or Unknown (revision). */
   boardModel: BoardModel | null; boardRevision: BoardRevision | null; memPlus: MemPlus | null;
-  dksPhone?: string; netHost?: string; netPort?: number; serialDevice?: string; serialBaud?: number;
+  dksPhone?: string; netHost?: string; netPort?: number; serialDevice?: string; serialBaud?: number; bridgeDevice?: string;
 }
 
 /** What adding a gate takes (the board profile already checked with checkBoardModel, checkBoardRevision and checkMemPlus). */
 export interface GateInput {
   phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown;
   systemFamily?: unknown; connType?: unknown;
-  dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown;
+  dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown; bridgeDevice?: unknown;
   boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
 }
 
 /** The checked link fields stored with a gate (DKS login empty for direct links, target fields null for DKS Cloud). */
 interface GateLink {
   user: string; pw: string; dksPhone: string | null; netHost: string | null; netPort: number | null;
-  serialDevice: string | null; serialBaud: number | null;
+  serialDevice: string | null; serialBaud: number | null; bridgeDevice: string | null;
 }
 
 /** Synthetic gate keys (gates without a System Phone of their own) start with this prefix. */
@@ -68,6 +69,7 @@ interface GateRow {
   system_family?: string | null; board_info?: BoardInfo | null; conn_type?: string | null;
   board_model?: string | null; board_revision?: string | null; mem_plus?: string | null;
   dks_phone?: string | null; net_host?: string | null; net_port?: number | null; serial_device?: string | null; serial_baud?: number | null;
+  bridge_device?: string | null;
 }
 
 /** A stored conn_type, with anything unknown read as DKS Cellular. */
@@ -295,16 +297,30 @@ export function checkGateLink(
 ): GateLink {
   checkConnTypeForFamily(connType, systemFamily);
   const baudFallback = highestSerialBaud(serialBauds);
-  const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null };
+  const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null, bridgeDevice: null };
   if (connType === 'network_tcp') {
     return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort, defaultNetPortFor(systemFamily)) };
   }
   if (connType === 'rs232') {
     return { ...none, serialDevice: checkSerialDevice(input.serialDevice), serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
   }
+  if (connType === 'serial_bridge') {
+    return { ...none, bridgeDevice: normalizeDeviceId(input.bridgeDevice) };
+  }
   if (isClientConnType(connType)) return { ...none, serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
   const login = checkDksLogin(input.dksUser, input.dksPassword);
   return { ...none, user: login.u, pw: login.pw, dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone) };
+}
+
+function throwBridgeConstraintError(err: unknown): never {
+  const pg = err as { code?: string; constraint?: string };
+  if (pg?.code === '23505' && (!pg.constraint || pg.constraint.includes('bridge_device'))) {
+    throw httpError('That bridge is already assigned to another gate.', 409);
+  }
+  if (pg?.code === '23503' && (!pg.constraint || pg.constraint.includes('bridge_device'))) {
+    throw httpError('That bridge is not one of your unassigned bridges.', 400);
+  }
+  throw err;
 }
 
 const fromRow = (store: Store, row: GateRow): GateRecord => ({
@@ -319,6 +335,7 @@ const fromRow = (store: Store, row: GateRow): GateRecord => ({
   ...(row.net_port && { netPort: Number(row.net_port) }),
   ...(row.serial_device && { serialDevice: row.serial_device }),
   ...(row.serial_baud && { serialBaud: Number(row.serial_baud) }),
+  ...(row.bridge_device && { bridgeDevice: row.bridge_device }),
 });
 
 const encryptOrBlank = (store: Store, value: string): string => (value ? encrypt(store, value) : '');
@@ -483,12 +500,17 @@ export async function beginAddGate(store: Store, gate: GateInput, admin: string)
   const link = checkGateLink(gate, connType, systemFamily);
   const profile = profileOf(gate);
   const now = new Date().toISOString();
-  const added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
-    system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
-    VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
-  [phone, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), userKey(admin), now, connType,
-    systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
-    profile.boardModel, profile.boardRevision, profile.memPlus]);
+  let added = 0;
+  try {
+    added = await run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
+      system_family, dks_phone, net_host, net_port, serial_device, serial_baud, bridge_device, board_model, board_revision, mem_plus)
+      VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (phone) DO NOTHING`,
+    [phone, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), userKey(admin), now, connType,
+      systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice,
+      profile.boardModel, profile.boardRevision, profile.memPlus]);
+  } catch (err) {
+    throwBridgeConstraintError(err);
+  }
   if (!added) {
     const existing = await one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
     throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
@@ -558,12 +580,17 @@ export async function registerGate(store: Store, gate: GateInput, admin: string)
   const profile = profileOf(gate);
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
-    const added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
-      system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
-    [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
-      systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
-      profile.boardModel, profile.boardRevision, profile.memPlus]);
+    let added = 0;
+    try {
+      added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
+        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, bridge_device, board_model, board_revision, mem_plus)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) ON CONFLICT (phone) DO NOTHING`,
+      [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
+        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice,
+        profile.boardModel, profile.boardRevision, profile.memPlus]);
+    } catch (err) {
+      throwBridgeConstraintError(err);
+    }
     if (!added) throw httpError(ALREADY_ADDED, 409);
     await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
       [phone, userKey(admin), now]);
@@ -596,6 +623,7 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serial
     dksPhone: pick(change.dksPhone, gate.dksPhone), netHost: pick(change.netHost, gate.netHost),
     netPort: pick(change.netPort, gate.netPort), serialDevice: pick(change.serialDevice, gate.serialDevice),
     serialBaud: pick(change.serialBaud, gate.serialBaud),
+    bridgeDevice: pick(change.bridgeDevice, gate.bridgeDevice),
   }, type, gate.systemFamily, serialBauds);
   if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
   return { code, type, link };
@@ -608,18 +636,59 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serial
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param change - The values to change.
+ * @param [opts] - Optional caller context (`actor` username) for `SB-5` ownership re-check.
  * @returns Promise resolving to `GateRecord`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
-export async function updateGateLogin(store: Store, phone: string, change: GateLoginChange): Promise<GateRecord> {
-  const gate = await getGate(store, phone);
-  if (!gate) throw httpError('Gate not found', 404);
-  const { code, type, link } = mergeGateLogin(gate, change);
-  await run(store, `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
-    dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10 WHERE phone = $1`,
-  [gate.phoneNumber, encrypt(store, code), link.user, encryptOrBlank(store, link.pw), type,
-    link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud]);
-  return (await getGate(store, gate.phoneNumber))!;
+export async function updateGateLogin(
+  store: Store,
+  phone: string,
+  change: GateLoginChange,
+  opts?: { actor?: string },
+): Promise<GateRecord> {
+  const apply = async (target: Store): Promise<GateRecord> => {
+    const gate = await getGate(target, phone);
+    if (!gate) throw httpError('Gate not found', 404);
+    const { code, type, link } = mergeGateLogin(gate, change);
+    if (type === 'serial_bridge' && link.bridgeDevice) {
+      const device = await one<{
+        id: string;
+        owner: string | null;
+        revoked_at: string | null;
+        gate_phone: string | null;
+      }>(
+        target,
+        `SELECT b.id, b.owner, b.revoked_at,
+                (SELECT g.phone FROM managed_gates g WHERE g.bridge_device = b.id LIMIT 1) AS gate_phone
+           FROM bridge_devices b
+          WHERE b.id = $1
+          FOR UPDATE`,
+        [link.bridgeDevice],
+      );
+      if (!device || device.revoked_at !== null) {
+        throw httpError('That bridge is not one of your unassigned bridges.', 400);
+      }
+      if (device.gate_phone && device.gate_phone !== gate.phoneNumber) {
+        throw httpError('That bridge is already assigned to another gate.', 409);
+      }
+      if (device.gate_phone !== gate.phoneNumber && opts?.actor !== undefined && device.owner !== userKey(opts.actor)) {
+        throw httpError('That bridge is not one of your unassigned bridges.', 400);
+      }
+    }
+    try {
+      await run(target, `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
+        dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10, bridge_device = $11 WHERE phone = $1`,
+      [gate.phoneNumber, encrypt(target, code), link.user, encryptOrBlank(target, link.pw), type,
+        link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice]);
+    } catch (err) {
+      throwBridgeConstraintError(err);
+    }
+    return (await getGate(target, gate.phoneNumber))!;
+  };
+  if (change.connType === 'serial_bridge' || change.bridgeDevice !== undefined) {
+    return transaction(store, apply);
+  }
+  return apply(store);
 }
 
 /**

@@ -103,6 +103,10 @@ export const CONN_TYPE_META = {
     label: 'RS-232 Direct', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
     serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
   },
+  serial_bridge: {
+    label: 'Serial Bridge', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
+    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+  },
   // Client-bridged RS-232 over browser Web Serial API (no server-initiated transfers).
   local_serial: {
     label: 'Local RS-232 (Web Serial)', isClientMode: false, supportsLiveRelays: false, fullImageSync: true, incrementalTransactions: false,
@@ -185,7 +189,7 @@ export function localRelaysRefusal(gate: ProfiledGate): string {
 export function checkConnType(value: unknown): ConnType {
   if (value === undefined || value === null || value === '') return 'dks_cellular';
   if (!(CONN_TYPES as readonly unknown[]).includes(value)) {
-    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, or local_serial', 400);
+    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, serial_bridge, or local_serial', 400);
   }
   return value as ConnType;
 }

@@ -104,6 +104,7 @@ const STEP_UP = [
   `POST ${G}/sso`, `PUT ${G}/sso/:id`, `DELETE ${G}/sso/:id`, `POST ${G}/sso/:id/test`, `POST ${G}/sso/:id/apply-all`,
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
+  'POST /api/me/bridges', 'DELETE /api/me/bridges/:id', `POST ${G}/bridge/revoke`,
 ];
 
 /**
@@ -313,7 +314,13 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
   const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, SOCIAL_STAFF_FORBIDDEN, store } = modules.context;
   const { currentSession, isAllowedHost, isAllowedOrigin, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
-  const fastify = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES, routerOptions: { maxParamLength: 1400 }, exposeHeadRoutes: false });
+  const fastify = Fastify({
+    logger: false,
+    bodyLimit: MAX_BODY_BYTES,
+    routerOptions: { maxParamLength: 1400 },
+    exposeHeadRoutes: false,
+    http: { shouldUpgradeCallback: (req) => (req.url ?? '').split('?')[0] === dk.BRIDGE_WS_PATH },
+  });
 
   await registerPlugins(fastify);
   registerGlobalHooks(fastify, { isAllowedHost, isAllowedOrigin, isStopping, requestIds });

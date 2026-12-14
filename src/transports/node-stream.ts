@@ -45,6 +45,7 @@ export function linkError(message: string, status: number, detail?: string): Lin
  * @returns The safe error.
  */
 const linkFailure = (err: Error): LinkError => {
+  if (typeof (err as { status?: unknown }).status === 'number') return err as LinkError;
   const code = (err as { code?: string }).code;
   return linkError(`The gate connection failed${code ? ` (${code})` : ''}`, 502, err.message);
 };
@@ -62,6 +63,7 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
   let bufferedBytes = 0;
   let failure: Error | null = null;
   let closed = false;
+  let closePromise: Promise<void> | null = null;
   let waiter: (() => void) | null = null;
   const pendingWrites = new Set<(err: Error) => void>();
   const wake = () => { const w = waiter; waiter = null; w?.(); };
@@ -137,11 +139,13 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
       bufferedBytes = 0;
     },
     async close() {
-      if (closed) return;
-      closed = true;
-      failWrites(closedError());
-      wake();
-      await closeFn().catch(() => {});
+      if (!closed) {
+        closed = true;
+        failWrites(closedError());
+        wake();
+      }
+      closePromise ??= closeFn().catch(() => {});
+      await closePromise;
     },
   };
 }

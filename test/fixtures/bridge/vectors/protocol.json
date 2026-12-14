@@ -1,0 +1,180 @@
+{
+  "_comment": "TEST-ONLY GOLDEN VECTORS derived from Section 3.1 (DC-1..DC-20, DC-27). Do not auto-generate.",
+  "urls": {
+    "valid": [
+      {
+        "url": "wss://bridge.example.test/api/bridge/v1",
+        "signedHost": "bridge.example.test",
+        "port": 443
+      },
+      {
+        "url": "wss://BRIDGE.EXAMPLE.TEST:443/api/bridge/v1",
+        "signedHost": "bridge.example.test",
+        "port": 443
+      },
+      {
+        "url": "wss://192.0.2.10/api/bridge/v1",
+        "signedHost": "192.0.2.10",
+        "port": 443
+      },
+      {
+        "url": "wss://bridge.example.test./api/bridge/v1",
+        "signedHost": "bridge.example.test",
+        "port": 443
+      }
+    ],
+    "rejected": [
+      "",
+      "ws://bridge.example.test/api/bridge/v1",
+      "https://bridge.example.test/api/bridge/v1",
+      "wss://bridge.example.test:8443/api/bridge/v1",
+      "wss://bridge.example.test:80/api/bridge/v1",
+      "wss://bridge.example.test/api/bridge/v2",
+      "wss://bridge.example.test/",
+      "wss://bridge.example.test",
+      "wss://user@bridge.example.test/api/bridge/v1",
+      "wss://bridge.example.test/api/bridge/v1?foo=1",
+      "wss://bridge.example.test/api/bridge/v1#frag",
+      "wss://bridge.example.test/api/bridge/v1 ",
+      "wss://bridge.example.test\n/api/bridge/v1",
+      "wss:///api/bridge/v1",
+      "wss://:443/api/bridge/v1"
+    ]
+  },
+  "auth": {
+    "_note": "TEST-ONLY public key and signature for golden verification",
+    "deviceId": "822f24fd8fa33daa",
+    "publicKeySpkiBase64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6b8WboeQCGpW8hOyzbd1Znfh9aPcmFjLcwZnTvyHVy9hl4CBPbg+IAU6o0AbU2EvI6MeAnkqkREQZ5JdrlNkEg==",
+    "host": "bridge.example.test",
+    "nonce": "dGVzdC1ub25jZS1mb3ItZ29sZGVuLXZlY3Rvci0xMjM",
+    "signingInput": "dks-bridge-auth-v1\nbridge.example.test\n822f24fd8fa33daa\ndGVzdC1ub25jZS1mb3ItZ29sZGVuLXZlY3Rvci0xMjM",
+    "signatureBase64": "MEQCIEJ7XEXzxMGWnP/wbLX1G5j/2YCznY5+wDrMg3e9xKmhAiAxo58QxGjUKIK9tfaek4LkeTQN7KQNGZxgYrSr+IbqRg=="
+  },
+  "sessions": {
+    "valid": [
+      { "type": "session", "state": "open", "id": 1 },
+      { "type": "session", "state": "open", "id": 4294967295 },
+      { "type": "session", "state": "closed", "id": 4294967295 }
+    ],
+    "rejected": [
+      { "type": "session", "state": "open", "id": 0 },
+      { "type": "session", "state": "open", "id": -1 },
+      { "type": "session", "state": "open", "id": 4294967296 },
+      { "type": "session", "state": "open", "id": 1.5 },
+      { "type": "session", "state": "open", "id": "1" },
+      { "type": "session", "state": "open", "id": null },
+      { "type": "session", "state": "invalid", "id": 1 }
+    ],
+    "validAcks": [
+      { "type": "session_ack", "id": 1, "state": "open" },
+      { "type": "session_ack", "id": 4294967295, "state": "closed" },
+      { "type": "session_ack", "id": 42, "state": "busy", "reason": "radio_command" }
+    ],
+    "rejectedAcks": [
+      { "type": "session_ack", "id": 0, "state": "open" },
+      { "type": "session_ack", "id": 4294967296, "state": "open" },
+      { "type": "session_ack", "id": 1, "state": "unknown" }
+    ],
+    "validCredits": [
+      { "type": "credit", "id": 1, "written": 0 },
+      { "type": "credit", "id": 4294967295, "written": 16384 }
+    ],
+    "rejectedCredits": [
+      { "type": "credit", "id": 0, "written": 10 },
+      { "type": "credit", "id": 4294967296, "written": 10 },
+      { "type": "credit", "id": 1, "written": -1 },
+      { "type": "credit", "id": 1, "written": 1.5 }
+    ]
+  },
+  "hello": {
+    "valid": [
+      {
+        "type": "hello",
+        "protocol": 1,
+        "firmware": "0.1.0-test",
+        "board": "waveshare-esp32-p4-poe-eth",
+        "boardVariant": "p4-eth",
+        "chipRev": "3.0",
+        "keySource": "nvs_sw",
+        "link": "ethernet",
+        "serialReady": true,
+        "serialBaud": 19200,
+        "linked": false,
+        "localUserGen": 0,
+        "claimCodeHash": "6bd44204305d6d263177bca9b1454f91efd8986751f1bc910b2327cf3a6d793c",
+        "features": ["local_setup_page", "admin"]
+      },
+      {
+        "type": "hello",
+        "protocol": 1,
+        "firmware": "0.1.0-test",
+        "board": "waveshare-esp32-p4-nano-wifi6-db",
+        "boardVariant": "p4-wifi6",
+        "chipRev": "3.0",
+        "keySource": "ecdsa_efuse",
+        "link": "wifi",
+        "serialReady": true,
+        "serialBaud": 19200,
+        "linked": true,
+        "localUserGen": 1,
+        "features": ["wifi", "ble", "hw_ecdsa", "local_setup_page", "admin"]
+      }
+    ],
+    "rejected": [
+      {
+        "type": "hello",
+        "protocol": 1,
+        "firmware": "0.1.0-test",
+        "board": "waveshare-esp32-p4-poe-eth",
+        "boardVariant": "p4-eth",
+        "chipRev": "3.0",
+        "keySource": "nvs_sw",
+        "link": "ethernet",
+        "serialReady": true,
+        "serialBaud": 19200,
+        "linked": false,
+        "localUserGen": 0,
+        "features": ["wifi", "local_setup_page"]
+      },
+      {
+        "type": "hello",
+        "protocol": 1,
+        "firmware": "0.1.0-test",
+        "board": "waveshare-esp32-p4-nano-wifi6-db",
+        "boardVariant": "p4-wifi6",
+        "chipRev": "3.0",
+        "keySource": "nvs_sw",
+        "link": "wifi",
+        "serialReady": true,
+        "serialBaud": 19200,
+        "linked": true,
+        "localUserGen": 1,
+        "claimCodeHash": "6bd44204305d6d263177bca9b1454f91efd8986751f1bc910b2327cf3a6d793c",
+        "features": ["wifi", "ble"]
+      }
+    ]
+  },
+  "backoff": {
+    "closeCodes": [
+      { "code": 1000, "minS": 1, "maxS": 1, "persist": false },
+      { "code": 1001, "minS": 2, "maxS": 10, "persist": false },
+      { "code": 1012, "minS": 2, "maxS": 10, "persist": false },
+      { "code": 1008, "minS": 60, "maxS": 60, "persist": false },
+      { "code": 1009, "minS": 60, "maxS": 60, "persist": false },
+      { "code": 1013, "minS": 60, "maxS": 60, "persist": false },
+      { "code": 4001, "minS": 300, "maxS": 300, "persist": false },
+      { "code": 4002, "minS": 30, "maxS": 30, "persist": false },
+      { "code": 4003, "minS": 3600, "maxS": 3600, "persist": true },
+      { "code": 4004, "minS": 300, "maxS": 300, "persist": false },
+      { "code": 4009, "minS": 60, "maxS": 60, "persist": false }
+    ],
+    "httpStatuses": [
+      { "status": 400, "seconds": 300, "persist": false },
+      { "status": 403, "seconds": 1800, "persist": true },
+      { "status": 404, "seconds": 1800, "persist": true },
+      { "status": 302, "seconds": 1800, "persist": true },
+      { "status": 429, "seconds": 60, "persist": false },
+      { "status": 503, "seconds": 60, "persist": false }
+    ]
+  }
+}

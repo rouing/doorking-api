@@ -290,7 +290,24 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: a gate connection is running, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_PULL_UNSAFE` when the base image contains `+++\\r\\n`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -397,7 +414,24 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -2710,7 +2744,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "description": "Live relay control is not supported for IM Server Modem or Local RS-232 connections, a gate connection or stick update is running (`BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2721,6 +2755,16 @@
           },
           "502": {
             "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -2802,7 +2846,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "description": "Live relay control is not supported for IM Server Modem or Local RS-232 connections, a gate connection or stick update is running (`BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2813,6 +2857,16 @@
           },
           "502": {
             "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -7526,9 +7580,14 @@
                     ],
                     "default": 19200,
                     "description": "rs232 only: baud rate."
+                  },
+                  "bridgeDevice": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{16}$",
+                    "description": "serial_bridge only: 16-character lowercase hex ID of an unassigned registered Serial Bridge owned by the caller."
                   }
                 },
-                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
+                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; serial_bridge needs bridgeDevice; their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
               }
             }
           }
@@ -7563,7 +7622,24 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: the gate is already managed here, a connection is running on the DKS login or target, the chosen Serial Bridge is already assigned to another gate, or a radio stick update is running on the bridge (`SB-5`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -7908,7 +7984,12 @@
                       19200
                     ],
                     "default": 19200,
-                    "description": "rs232 only: baud rate."
+                    "description": "rs232 and local_serial only: baud rate."
+                  },
+                  "bridgeDevice": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{16}$",
+                    "description": "serial_bridge only: 16-character lowercase hex ID of the Serial Bridge device (omit to keep the gate's current bridge device)."
                   }
                 }
               }
@@ -7951,10 +8032,27 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: a gate connection or stick update is running, the chosen Serial Bridge is already assigned to another gate (`SB-5`), or a profile/connection change is blocked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
-        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). Switching to local_serial with an unchanged masterCode or updating local_serial baud rate saves synchronously (200) and clears relay timers; changing masterCode on local_serial must use POST /api/gates/{phone}/login/local-serial. Other master code, connection type, dksPhone or direct target changes are checked by a residents pull and saved only when it succeeds (202 { checking: true })."
+        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). Switching to local_serial with an unchanged masterCode or updating local_serial baud rate saves synchronously (200) and clears relay timers; changing masterCode on local_serial must use POST /api/gates/{phone}/login/local-serial. Other master code, connection type, dksPhone or direct target changes (including serial_bridge / bridgeDevice) are checked by a residents pull and saved only when it succeeds (202 { checking: true })."
       }
     },
     "/api/gates/{phone}/login/local-serial": {
@@ -9793,7 +9891,17 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Live relay control is not supported for IM Server Modem connections (or a gate connection is running).",
+            "description": "Live relay control is not supported for IM Server Modem or Local RS-232 connections (or a gate connection is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The gate is offline right now (`BRIDGE_OFFLINE_RESIDENT` when a Serial Bridge is offline, not ready, busy, missing, or revoked).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10583,6 +10691,672 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/bridge/v1": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Serial Bridge WebSocket endpoint (AC-1)",
+        "description": "WebSocket upgrade endpoint for ESP32-P4 Serial Bridge hardware (`wss://<PUBLIC_HOST>/api/bridge/v1`). Non-upgrade HTTP `GET` requests return `426 Upgrade Required`.",
+        "x-auth": "public",
+        "security": [],
+        "responses": {
+          "426": {
+            "description": "Upgrade Required — connect using WebSocket (`Upgrade: websocket`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/bridges": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "List unassigned or revoked Serial Bridge devices owned by the caller (AC-2)",
+        "description": "Returns Serial Bridge devices owned by the signed-in staff user that are not currently assigned to any gate (`AC-2`). Refuses API keys, MCP grants, and resident-only sessions.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owned unassigned or revoked bridge devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridges"
+                  ],
+                  "properties": {
+                    "bridges": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BridgeDeviceInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Register (claim) a pending Serial Bridge device (AC-3, AC-39)",
+        "description": "Claims a connected pending ESP32-P4 Serial Bridge device to the signed-in staff user (`AC-3`, `AC-39`, `SB-33`). Requires recent passkey/biometric/MFA step-up confirmation. Normalizes the 16-character hex `deviceId` and 8-character Crockford Base32 `claimCode` (`XXXX-XXXX`, required on ESP32-P4 unless an optional external `boot_button` press is active within 120 s) and compares `sha256(\"dks-claim-v1\\n\" + deviceId + \"\\n\" + canonicalClaimCode)` against the device's in-memory `claimCodeHash` (`DC-27`) in constant time, enforcing a 5-failure per-`deviceId` brute-force lockout (`429`) and persisting `board_variant` and `key_source` (`DB-10`, `SB-34`).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "deviceId",
+                  "name"
+                ],
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "description": "16-character hex bridge device ID (hyphens and spaces are stripped before validation)."
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "Human-readable label for the bridge device."
+                  },
+                  "claimCode": {
+                    "type": "string",
+                    "description": "8-character Crockford Base32 Local Claim Code (`XXXX-XXXX`, excluding `I`, `L`, `O`, `U`) shown on the unlinked bridge's USB-C console, local `info`, or `GET /` setup page (`DC-15`, `DC-27`, `AC-39`). Required unless an optional external `boot_button` press is active."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Bridge device registered to the caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "$ref": "#/components/schemas/BridgeDeviceInfo"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/api/me/bridges/{id}": {
+      "put": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Rename an unassigned Serial Bridge device owned by the caller (AC-4)",
+        "description": "Renames a Serial Bridge device owned by the caller that no gate currently refers to (`AC-4`; returns `409` if assigned to a gate).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed bridge device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "$ref": "#/components/schemas/BridgeDeviceInfo"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Forget (delete) an unassigned or revoked Serial Bridge device (AC-5)",
+        "description": "Deletes an unassigned or revoked Serial Bridge row owned by the caller (`AC-5`; requires step-up confirmation; returns `409` if still referenced by a gate).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated list of owned unassigned/revoked bridge devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridges"
+                  ],
+                  "properties": {
+                    "bridges": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BridgeDeviceInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/me/bridges/{id}/identify": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Trigger an identify signal on an unassigned online Serial Bridge (AC-6, AC-39)",
+        "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to an online unassigned bridge owned by the caller (`AC-6`, `AC-39`). `ledSupported` is `true` only when `features` includes `\"identify_led\"` (optional external LED; otherwise logs an identify notice on the USB-C UART0 console and sets `identifying: true` in local `info` / `GET /`).",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60,
+                    "default": 10,
+                    "description": "Identify duration in seconds (1 to 60; defaults to 10)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Identify command sent to the bridge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "ledSupported"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "ledSupported": {
+                      "type": "boolean",
+                      "description": "True when the bridge advertises `identify_led` in `features` (optional external status LED wired)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridge": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Get the gate's assigned Serial Bridge device status (AC-7)",
+        "description": "Returns the gate's assigned `BridgeDeviceInfo` (or `null` when the gate has no bridge device) and an optional `serialBaudWarning` when the bridge's 19200-baud line speed is not in the gate's `capabilities.serialBauds` (`AC-7`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gate bridge status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/BridgeDeviceInfo"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "serialBaudWarning": {
+                      "type": "string",
+                      "description": "Present when the bridge's reported line speed is not supported by this gate's board capabilities."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Rename the gate's assigned Serial Bridge device (AC-8)",
+        "description": "Renames the Serial Bridge device currently assigned to this gate (`AC-8`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed gate bridge device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "$ref": "#/components/schemas/BridgeDeviceInfo"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridge/identify": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Trigger an identify signal on the gate's Serial Bridge (AC-9, AC-39)",
+        "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to the gate's online Serial Bridge (`AC-9`, `AC-39`, web-only gate-admin). `ledSupported` is `true` only when `features` includes `\"identify_led\"`.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60,
+                    "default": 10,
+                    "description": "Identify duration in seconds (1 to 60; defaults to 10)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Identify command sent to the gate's bridge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "ledSupported"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "ledSupported": {
+                      "type": "boolean",
+                      "description": "True when the bridge advertises `identify_led` in `features`."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridge/revoke": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Revoke the gate's Serial Bridge device immediately (AC-10)",
+        "description": "Immediately revokes the gate's Serial Bridge device (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, transfers `owner` to the revoking admin, and records the revocation in gate History.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revoked bridge device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bridge"
+                  ],
+                  "properties": {
+                    "bridge": {
+                      "$ref": "#/components/schemas/BridgeDeviceInfo"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -12213,6 +12987,10 @@
           "localSync": {
             "type": "boolean",
             "description": "true when this job ran via client-bridged Local RS-232 (Web Serial)"
+          },
+          "linkOffline": {
+            "type": "boolean",
+            "description": "true when idle and the gate's Serial Bridge device is offline or not ready (AC-14)"
           }
         },
         "required": [
@@ -12278,6 +13056,20 @@
                 }
               }
             }
+          },
+          "bridgeUnsafeSection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "header",
+              "names",
+              "phone",
+              "cards",
+              null
+            ],
+            "description": "For serial_bridge gates in stream trigger-guard mode (AC-18, TC-3): the first board-image section containing the +++\\r\\n radio AT trigger sequence, or null/omitted when safe."
           }
         }
       },
@@ -14639,7 +15431,8 @@
             "type": "boolean"
           },
           "busyReason": {
-            "type": "string"
+            "type": "string",
+            "description": "Why the gate is unavailable (for example, `'offline'` when a Serial Bridge device is offline, missing, revoked, disabled, or updating its radio stick; AC-14, SB-7)."
           },
           "percent": {
             "type": [
@@ -14865,9 +15658,10 @@
           "im_server_modem",
           "network_tcp",
           "rs232",
-          "local_serial"
+          "local_serial",
+          "serial_bridge"
         ],
-        "description": "How the gate is reached: the four DKS Cloud types, a server-side direct Series-30 link (network_tcp or rs232), or a client-bridged browser Web Serial link (local_serial)."
+        "description": "How the gate is reached: the four DKS Cloud types, a server-side direct Series-30 link (network_tcp, rs232, or serial_bridge), or a client-bridged browser Web Serial link (local_serial)."
       },
       "GateCapabilities": {
         "type": "object",
@@ -14904,11 +15698,11 @@
           },
           "liveRelays": {
             "type": "boolean",
-            "description": "Server-side live relay status and control (Hold Open / Release / Momentary Open). True on Series-30 (`dks_cellular`, `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`) and Series-1812 (`dks_cellular` via `GetRelays1812`/`SetRelays1812` and `network_tcp` direct TCP); false on `im_server_modem`, `local_serial`, and 1812 `rs232`."
+            "description": "Server-side live relay status and control (Hold Open / Release / Momentary Open). True on Series-30 (`dks_cellular`, `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`, `serial_bridge`) and Series-1812 (`dks_cellular` via `GetRelays1812`/`SetRelays1812` and `network_tcp` direct TCP); false on `im_server_modem`, `local_serial`, and 1812 `rs232`."
           },
           "fullImageSync": {
             "type": "boolean",
-            "description": "Whether resident/settings data transfers as a single full board memory image. Always true on Series-1812 (`data1812.bin`, 6,144-byte full image sync); on Series-30, false on `dks_cellular` and `im_server_modem` (individual file transfers: `names.bin`, `phone.bin`, `cards.bin`) and true on `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`, and `local_serial` (`FULLHTTP.BIN`, 131,072 bytes)."
+            "description": "Whether resident/settings data transfers as a single full board memory image. Always true on Series-1812 (`data1812.bin`, 6,144-byte full image sync); on Series-30, false on `dks_cellular` and `im_server_modem` (individual file transfers: `names.bin`, `phone.bin`, `cards.bin`) and true on `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`, `local_serial`, and `serial_bridge` (`FULLHTTP.BIN`, 131,072 bytes)."
           },
           "incrementalTransactions": {
             "type": "boolean",
@@ -15060,6 +15854,9 @@
             "default": 19200,
             "description": "rs232 and local_serial only: baud rate."
           },
+          "bridge": {
+            "$ref": "#/components/schemas/BridgeDeviceInfo"
+          },
           "systemFamily": {
             "$ref": "#/components/schemas/SystemFamily"
           },
@@ -15074,14 +15871,17 @@
             ]
           }
         },
-        "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud) appears only here, never on GateInfo, the portal or the session."
+        "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud, bridge) appears only here, never on GateInfo, the portal or the session."
       },
       "TransportsInfo": {
         "type": "object",
         "required": [
           "networkEnabled",
           "allowedPorts",
-          "serialEnabled"
+          "serialEnabled",
+          "bridgeEnabled",
+          "bridgeUrl",
+          "radioUpdateEnabled"
         ],
         "description": "Which direct gate links this server allows (the allow lists themselves are never shown).",
         "properties": {
@@ -15096,6 +15896,343 @@
           },
           "serialEnabled": {
             "type": "boolean"
+          },
+          "bridgeEnabled": {
+            "type": "boolean",
+            "description": "Whether ESP32-P4 Serial Bridge connections are enabled on this server (`transports.bridge.enabled` / `BRIDGE_ENABLED`)."
+          },
+          "bridgeUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
+          },
+          "radioUpdateEnabled": {
+            "type": "boolean",
+            "description": "Whether USB LoRa stick firmware updates through the bridge are enabled on this server."
+          }
+        }
+      },
+      "BridgeBoardVariant": {
+        "type": "string",
+        "enum": [
+          "p4-eth",
+          "p4-wifi6"
+        ],
+        "description": "ESP32-P4 Rev 3.x hardware board variant (`p4-eth` = Waveshare ESP32-P4-POE-ETH wired-only; `p4-wifi6` = Waveshare ESP32-P4-NANO-WIFI6-DB with onboard ESP32-C5 Wi-Fi 6 + BLE 5)."
+      },
+      "BridgeKeySource": {
+        "type": "string",
+        "enum": [
+          "ecdsa_efuse",
+          "nvs_sw"
+        ],
+        "description": "Device P-256 identity key storage (`ecdsa_efuse` = hardware-sealed ECDSA peripheral eFuse key in `BLOCK_KEY5` on locked production units; `nvs_sw` = software PSA Crypto key in NVS on unlocked bench units)."
+      },
+      "BridgeLinkType": {
+        "type": "string",
+        "enum": [
+          "ethernet",
+          "wifi"
+        ],
+        "description": "Active network uplink reported by the bridge (`ethernet` on both variants; `wifi` on `p4-wifi6` only)."
+      },
+      "BridgeDeviceState": {
+        "type": "string",
+        "enum": [
+          "unassigned",
+          "assigned",
+          "revoked"
+        ],
+        "description": "Derived server-side registration state (`DB-3`: `revoked` when `revoked_at` is set, `assigned` when referenced by a gate, else `unassigned`)."
+      },
+      "BridgeRadioState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "busy",
+          "unknown",
+          "updating",
+          "replug_needed"
+        ],
+        "description": "LoRa USB stick state reported by the bridge (`DC-13`)."
+      },
+      "StickUpdateState": {
+        "type": "object",
+        "required": [
+          "state",
+          "image",
+          "stickPresent",
+          "blocksDone",
+          "blocks"
+        ],
+        "description": "Progress and status of a bridge-hosted USB LoRa stick firmware update (`RF-15`).",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stickPresent": {
+            "type": "boolean"
+          },
+          "blocksDone": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "result": {
+            "type": "string"
+          },
+          "block": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finalLine": {
+            "type": "string"
+          },
+          "statusSeen": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "inUpdateMode": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BridgeDeviceInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayId",
+          "name",
+          "state",
+          "online",
+          "serialReady",
+          "boardVariant",
+          "chipRev",
+          "keySource",
+          "connectedSince",
+          "lastSeenAt",
+          "firmware",
+          "link",
+          "wifiRssi",
+          "uptimeS",
+          "serialBaud",
+          "counters",
+          "registeredBy",
+          "registeredAt",
+          "revokedAt",
+          "radio",
+          "features",
+          "adminInFlight",
+          "stickUpdate"
+        ],
+        "description": "ESP32-P4 Serial Bridge status and hardware identity (`AC-16`, `AC-39`, `DC-27`). Never includes IP addresses, public keys, `claimCode`, or `claimCodeHash`.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "16-character lowercase hex device ID (first 8 bytes of SHA-256 over the 91-byte P-256 SPKI DER public key, `DC-3`)."
+          },
+          "displayId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$",
+            "description": "Hyphenated display form `xxxx-xxxx-xxxx-xxxx` (`DC-3`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "User-assigned bridge name."
+          },
+          "state": {
+            "$ref": "#/components/schemas/BridgeDeviceState"
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Whether the bridge currently has an authenticated WebSocket connection (`welcome` completed)."
+          },
+          "serialReady": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the USB LoRa stick (`1A86:55D3`) is enumerated and ready on the bridge's USB 2.0 HS OTG port (`null` when offline)."
+          },
+          "boardVariant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeBoardVariant"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Compiled-in ESP32-P4 board variant reported in `hello` and persisted in `bridge_devices.board_variant` (`DC-27`, `DB-10`)."
+          },
+          "chipRev": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ESP32-P4 wafer revision string `<major>.<minor>` (for example `\"3.1\"`, `DC-27`)."
+          },
+          "keySource": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeKeySource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device P-256 identity key source reported in `hello` and persisted in `bridge_devices.key_source` (`DC-27`, `DB-10`)."
+          },
+          "connectedSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601 UTC timestamp when the current WebSocket connection completed `welcome` (`null` when offline)."
+          },
+          "lastSeenAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601 UTC timestamp when the bridge was last seen online (`DB-3`)."
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bridge firmware version string reported in `hello`."
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeLinkType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active uplink (`ethernet` or `wifi`) when online."
+          },
+          "wifiRssi": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Wi-Fi RSSI in dBm when `link === \"wifi\"` on `p4-wifi6`; always `null` on `p4-eth`."
+          },
+          "uptimeS": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Bridge uptime in seconds from the latest `status` frame."
+          },
+          "serialBaud": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "USB serial line speed reported by the bridge (`19200` 8N1, `UD-F4`)."
+          },
+          "counters": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "rxBytes",
+                  "txBytes",
+                  "dropped"
+                ],
+                "properties": {
+                  "rxBytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "txBytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "dropped": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cumulative serial byte counters from the latest `status` frame (`null` when offline)."
+          },
+          "registeredBy": {
+            "type": "string",
+            "description": "Username of the staff user who registered the bridge."
+          },
+          "registeredAt": {
+            "type": "string",
+            "description": "ISO 8601 UTC timestamp when the bridge was registered."
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601 UTC timestamp when the bridge was revoked, or `null`."
+          },
+          "radio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BridgeRadioState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest LoRa USB stick state (`DC-13`)."
+          },
+          "features": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Capability flags advertised in `hello.features` (`DC-6`, `DC-27`, e.g. `wifi`, `ble`, `hw_ecdsa`, `local_setup_page`, `identify_led`, `boot_button`, `admin`, `radio_at`, `local_auth`, `console_auth`, `ota`, `stick_update`)."
+          },
+          "adminInFlight": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the remote administration (`RC`) operation currently in flight on this bridge, or `null` (`SB-18`)."
+          },
+          "stickUpdate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StickUpdateState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active or last USB LoRa stick firmware update state (`RF-15`), or `null`."
           }
         }
       },

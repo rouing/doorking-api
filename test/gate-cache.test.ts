@@ -1423,7 +1423,7 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 46, 'expected 46 total foreign keys in schema');
+  assert.strictEqual(fkCount, 48, 'expected 48 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);

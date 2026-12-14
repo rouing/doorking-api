@@ -161,6 +161,10 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       dropQueuedSchedules(gate.phoneNumber);
       const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
       const removed = await dk.deleteGateData(store, gate.phoneNumber);
+      if (gate.bridgeDevice) {
+        await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
+        modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
+      }
       await modules.auth.reloadSso();
       await modules.auth.reloadDomains();
       for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);

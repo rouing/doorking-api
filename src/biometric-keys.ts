@@ -33,9 +33,9 @@ interface BiometricKeyRow {
 }
 
 /** Validates a base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key and returns a `crypto.KeyObject`. */
-export function parseP256SpkiKey(publicKeySpkiBase64: unknown): { spkiBase64: string; keyObject: crypto.KeyObject } {
+export function parseP256SpkiKey(publicKeySpkiBase64: unknown, what = 'Biometric'): { spkiBase64: string; keyObject: crypto.KeyObject } {
   const raw = String(publicKeySpkiBase64 ?? '').trim();
-  if (!raw || raw.length > 512) throw httpError('Invalid biometric public key');
+  if (!raw || raw.length > 512) throw httpError(`Invalid ${what.toLowerCase()} public key`);
   let der: Buffer;
   try {
     der = Buffer.from(raw, 'base64');
@@ -46,7 +46,7 @@ export function parseP256SpkiKey(publicKeySpkiBase64: unknown): { spkiBase64: st
     }
     return { spkiBase64: der.toString('base64'), keyObject };
   } catch {
-    throw httpError('Biometric key must be a valid ECDSA P-256 SPKI public key');
+    throw httpError(`${what} key must be a valid ECDSA P-256 SPKI public key`);
   }
 }
 

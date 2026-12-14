@@ -252,6 +252,32 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `created_at`, `last_used_at` | TIMESTAMPTZ (null) | when registered and last used to sign a step-up or push passkey approval challenge |
 | `session_hash` | TEXT, null | references `sessions(token_hash)` (`ON DELETE CASCADE`); partial index `biometric_keys_session_hash` (`WHERE session_hash IS NOT NULL`) |
 
+### `bridge_devices`: registered ESP32-P4 Serial Bridge hardware devices (`src/bridge-devices.ts`, `DB-1`–`DB-4`, `DB-10`)
+
+Declared in `sql/schema.sql` after `users` and before `managed_gates` because `managed_gates.bridge_device` references `bridge_devices(id)`:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | TEXT, primary key | 16-character lowercase hex device ID (`CHECK (id ~ '^[0-9a-f]{16}$')`), derived from the first 8 bytes of `SHA-256` over the device's 91-byte P-256 SPKI DER public key (`DC-3`) |
+| `public_key_spki` | TEXT, NOT NULL | base64-encoded canonical 91-byte SPKI DER ECDSA P-256 public key presented during `auth` (`DC-5`; not marked `UNIQUE` because `id` is deterministically derived from this key) |
+| `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration or updated via `PUT /api/me/bridges/{id}` (`AC-4`) / `PUT /api/gates/{phone}/bridge` (`AC-8`) |
+| `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner` (`WHERE owner IS NOT NULL`); holds the owning staff user while unassigned or after revocation (`AC-10`) or gate unassignment (`SB-6`) |
+| `registered_by`, `registered_at` | TEXT, TIMESTAMPTZ | the staff username that claimed the bridge and when it was registered |
+| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridge/revoke`, `AC-10`) |
+| `firmware` | TEXT, null | latest firmware version string (`<= 64` printable ASCII characters) reported in `hello.firmware` (`DC-6`) |
+| `last_seen_at` | TIMESTAMPTZ, null | when the device was last seen online (`touchBridgeSeen`, written at most once per minute, `DB-3`) |
+| `board_variant` | TEXT, null | ESP32-P4 hardware variant (`CHECK (board_variant IN ('p4-eth', 'p4-wifi6'))`, `DB-10`, `DC-27`): `'p4-eth'` (`ESP32-P4-POE-ETH` wired-only) or `'p4-wifi6'` (`ESP32-P4-NANO-WIFI6-DB` with onboard `ESP32-C5-MINI-1U` Wi-Fi 6 + BLE 5). Populated on registration and synced on `hello` when `NULL`; a later mismatch against a non-null stored variant is logged and blocked from OTA (`SB-34`) |
+| `key_source` | TEXT, null | device P-256 identity key storage (`CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw'))`, `DB-10`, `DC-27`): `'ecdsa_efuse'` (hardware-sealed ECDSA peripheral eFuse key in `BLOCK_KEY5` on locked production units) or `'nvs_sw'` (software PSA Crypto key in NVS on unlocked bench units) |
+| `radio_settings` | JSONB, null | last known LoRa stick parameters (`{ sf?, bw?, cr?, pwr?, netId?, txCh?, rxCh?, addr?, lbt?, key? }`, numeric fields only, never raw AT replies; `DB-4`), cleared to `NULL` whenever the radio state becomes `'unknown'` or after a stick firmware update |
+| `radio_settings_at` | TIMESTAMPTZ, null | when `radio_settings` was last recorded (`DB-4`) |
+| `radio_settings_source` | TEXT, null | `'read'` (from an explicit radio query) or `'set'` (from a confirmed radio configuration write); `CHECK (radio_settings_source IN ('read', 'set'))` (`DB-4`) |
+
+**Derived state (`DB-3`) & privacy invariants:**
+- `revoked` when `revoked_at IS NOT NULL` (takes precedence); `assigned` when referenced by `managed_gates.bridge_device` and `revoked_at IS NULL`; `unassigned` otherwise.
+- Unknown/unclaimed bridges that connect to `/api/bridge/v1` are held in memory only for up to 10 minutes (`AD-7`); nothing is written to `bridge_devices` until a staff user completes claim-code registration (`AC-3`, `SB-33`).
+- `claimCode` and `claimCodeHash` (`DC-15`, `DC-27`) are **never** stored in PostgreSQL or written to logs.
+- A row with `owner IS NULL`, `revoked_at IS NULL`, and no referencing gate can be registered again (`AC-3`); a revoked row must first be forgotten by its `owner` (`DELETE /api/me/bridges/{id}`, `AC-5`). Each deployment has its own database.
+
 ### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`, `src/fcm.ts`)
 
 | Table | Columns |
@@ -284,6 +310,7 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `net_port` | INTEGER, null | direct TCP port when `conn_type = 'network_tcp'` (default `1040` for `series30`, `1500` for `series1812`; admin-only in `GET /api/gates/:phone/login`) |
 | `serial_device` | TEXT, null | server-attached serial port path (`/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyS0`, or `COM3`) when `conn_type = 'rs232'` (admin-only in `GET /api/gates/:phone/login`) |
 | `serial_baud` | INTEGER, null | serial baud rate (`9600` or `19200`, default `19200`) reused by both server-attached `conn_type = 'rs232'` and browser-bridged `conn_type = 'local_serial'` (admin-only in `GET /api/gates/:phone/login`) |
+| `bridge_device` | TEXT, null | assigned Serial Bridge device ID (`DB-2`: `CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT`, with partial unique index `managed_gates_bridge_device_uniq` on `(bridge_device) WHERE bridge_device IS NOT NULL`). Ensures one bridge serves at most one gate and a gate's bridge row cannot be deleted while assigned |
 
 `POST /api/gates` stages the row with `verified = false` before starting the initial residents pull so gate-scoped foreign keys are satisfied during the pull. When the pull succeeds, the server flips `verified = true` and grants `admin` `gate_access` to the adding user; if the pull fails or is interrupted (including across server restarts, cleaned up on startup by `cleanupPendingGates` in `src/gate-list.ts`), the staged row is deleted and `ON DELETE CASCADE` removes any partial gate rows. (`POST /api/gates/local-serial` performs the same staging, round-trip check, working-copy decode, and confirmation synchronously in a single request using the `131,072`-byte `FULLHTTP.BIN` already pulled over Web Serial by the browser.)
 
@@ -339,7 +366,7 @@ revertOf? }`.
 - `action`: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access` (gate users), `login` (gate login),
   `apikey` (API key created or revoked), `webhook`, `logo.upload`, `logo.settings`, `logo.delete`, `domain.set`,
   `domain.verify`, `domain.delete`, `sso.create`, `sso.update`, `sso.delete`, `sso.test`, `sso.apply_all`,
-  `email.update`, or `email.delete`.
+  `email.update`, `email.delete`, or `bridge`.
 - `user`: the local username, or `api:<key name>` for API key requests (DKS user names on events before 2026-11-13).
 - `details`: `[{ key, label, change: added|removed|changed|sent, fields: [{ field, from, to }] }]` for the History page.
 - `values`: the working-copy change that Revert undoes, as values (`diffStates` in `src/gate-state.ts`): `{ residents?:

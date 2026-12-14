@@ -494,7 +494,7 @@ test('Web Serial relay events keep the hold record: a hold writes a row, a confi
     // A release the codes confirm deletes the timed row; codes reporting a relay off remove its untimed row.
     await relayEvent(0, false, codes(1));
     assert.deepEqual(await holds(), [[1, 'untimed', 'admin']]);
-    // A row at the retry cap goes too.
+    // A timer that failed 10 times goes too.
     await dk.recordRelayHold(store, phone, 3, new Date(Date.now() - 1000), 'bob');
     await dk.run(store, 'UPDATE relay_timers SET attempts = 10 WHERE phone = $1 AND relay = 3', [phone]);
     await relayEvent(3, false, codes(1));

@@ -5,10 +5,12 @@
  * Times are ISO strings once sent as JSON.
  */
 
+import type { BridgeDeviceInfo } from './bridge-devices.ts';
+
 /** How the gate is reached through DKS Cloud (DoorKing32's DKS communication types). */
 export const SOAP_CONN_TYPES = ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem'] as const;
-/** Direct links from this server (DoorKing32's "Network" and "RS-232 Direct"): the Series-30 raw byte stream. */
-export const DIRECT_CONN_TYPES = ['network_tcp', 'rs232'] as const;
+/** Direct links from this server (DoorKing32's "Network", "RS-232 Direct", and ESP32 Serial Bridge): the Series-30 raw byte stream. */
+export const DIRECT_CONN_TYPES = ['network_tcp', 'rs232', 'serial_bridge'] as const;
 /** Client-bridged links (e.g. desktop browser Web Serial API): transfers run through /local-sync/* leases. */
 export const CLIENT_CONN_TYPES = ['local_serial'] as const;
 export const CONN_TYPES = [...SOAP_CONN_TYPES, ...DIRECT_CONN_TYPES, ...CLIENT_CONN_TYPES] as const;
@@ -133,6 +135,7 @@ export interface GateLoginInfo {
   netPort?: number;
   serialDevice?: string;
   serialBaud?: number;
+  bridge?: BridgeDeviceInfo;
   /** The board profile inputs as stored (null: Not set / Unknown). */
   boardModel: BoardModel | null;
   boardRevision: BoardRevision | null;
@@ -146,7 +149,14 @@ export interface GateLoginInfo {
 }
 
 /** The direct-link options a staff session may use (GET /api/session); the allow lists themselves stay private. */
-export interface TransportsInfo { networkEnabled: boolean; allowedPorts: number[]; serialEnabled: boolean }
+export interface TransportsInfo {
+  networkEnabled: boolean;
+  allowedPorts: number[];
+  serialEnabled: boolean;
+  bridgeEnabled: boolean;
+  bridgeUrl: string | null;
+  radioUpdateEnabled: boolean;
+}
 
 export interface GateConfig {
   siteName: string;
@@ -461,6 +471,7 @@ export interface Job {
   adding?: boolean; // the connection that checks a gate being added
   busyElsewhere?: boolean; // idle, but another gate with the same DKS login has a connection running
   localSync?: boolean; // true while running or finished via client-bridged Web Serial sync
+  linkOffline?: true; // true when idle and the gate's Serial Bridge device is offline
 }
 
 export interface HistoryEvent {
@@ -790,6 +801,7 @@ export interface PortalMeReply {
 /** GET /api/portal/gates/:phone/status response. */
 export interface PortalStatusReply {
   available: boolean;
+  /** e.g. `'offline'` when the gate's Serial Bridge device is offline or updating its radio stick. */
   busyReason?: string;
   percent: number | null;
   phase?: string;

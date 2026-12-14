@@ -93,6 +93,7 @@ export interface JobEventPayload {
   adding?: boolean;
   busyElsewhere?: boolean;
   localSync?: boolean;
+  linkOffline?: true;
 }
 
 interface SnapshotRunEventPayload {
@@ -260,6 +261,8 @@ export function createContext(deps: Services) {
     client,
     hooks: transportHooks,
     sendOldStamp: config.dks.sendOldStamp && capsOf(gate).supportsDownloadStamps,
+    bridges: bridgeLinks,
+    bridgeTiming: config.transports.bridge.timing,
   });
   const cameras = deps.cameras;
   /**
@@ -487,13 +490,14 @@ export function createContext(deps: Services) {
     return queued;
   }
   const gateEvents = createGateEventBus();
+  const bridgeLinks = dk.createBridgeLinks();
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
   const ssoFlowsOptions = deps.ssoFlowsOptions;
   const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, baseCapsOf, areaCodesFallback, connTypeChangeRefusal, effectiveRelayLabels, openableRelaysFor, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, baseCapsOf, areaCodesFallback, connTypeChangeRefusal, effectiveRelayLabels, openableRelaysFor, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, bridgeLinks, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

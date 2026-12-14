@@ -1,0 +1,9 @@
+Source: /home/ubuntu/doorkings/DKS-RS232-USB-BRIDGE (local git)
+Commit: 967d006 (v1.7.0)
+Files:
+- vectors/claim_code.json
+- vectors/protocol.json
+- protocol.mjs
+- sim-device.mjs
+
+Notice: All cryptographic keys, signatures, device IDs, and claim codes in these fixtures are TEST-ONLY vectors for automated testing and must never be used in production.

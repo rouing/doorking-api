@@ -1,0 +1,47 @@
+{
+  "_comment": "TEST-ONLY GOLDEN VECTORS derived from Section 3.1 (DC-15, DC-27). Do not auto-generate.",
+  "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+  "deviceId": "0123456789abcdef",
+  "cases": [
+    {
+      "name": "all_zero_5_bytes",
+      "bytesHex": "0000000000",
+      "claimCode": "0000-0000",
+      "hashInput": "dks-claim-v1\n0123456789abcdef\n0000-0000",
+      "claimCodeHash": "64a9e3ead6367de233f221e5893c6dfe755ff94e43312cb89f51e57f30c75420"
+    },
+    {
+      "name": "all_ff_5_bytes",
+      "bytesHex": "ffffffffff",
+      "claimCode": "ZZZZ-ZZZZ",
+      "hashInput": "dks-claim-v1\n0123456789abcdef\nZZZZ-ZZZZ",
+      "claimCodeHash": "fc2aee0d27f1ffa0d416d8e82f863aa652dc5b28fe9db1ac737cf9b5e832bd7f"
+    },
+    {
+      "name": "mixed_pattern_5_bytes",
+      "bytesHex": "0123456789",
+      "claimCode": "04HM-ASW9",
+      "hashInput": "dks-claim-v1\n0123456789abcdef\n04HM-ASW9",
+      "claimCodeHash": "6bd44204305d6d263177bca9b1454f91efd8986751f1bc910b2327cf3a6d793c"
+    }
+  ],
+  "negativeUnhyphenated": {
+    "name": "unhyphenated_gives_different_hash",
+    "canonicalClaimCode": "04HM-ASW9",
+    "canonicalHash": "6bd44204305d6d263177bca9b1454f91efd8986751f1bc910b2327cf3a6d793c",
+    "unhyphenatedClaimCode": "04HMASW9",
+    "unhyphenatedHash": "4214bc8c7c56bb14d36e400e5707349d2ac88bbb65e99615648190144c330fef"
+  },
+  "invalidFormats": [
+    "",
+    "04HMASW9",
+    "04hm-asw9",
+    "04HM-ASWI",
+    "04HM-ASWL",
+    "04HM-ASWO",
+    "04HM-ASWU",
+    "04HM-ASW",
+    "04HM-ASW99",
+    "04HM_ASW9"
+  ]
+}

@@ -19,6 +19,24 @@ CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT 
   hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, alert_prefs JSONB, reset_at TIMESTAMPTZ);
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bridge_devices (
+  id TEXT PRIMARY KEY CONSTRAINT bridge_devices_id_check CHECK (id ~ '^[0-9a-f]{16}$'),
+  public_key_spki TEXT NOT NULL, name TEXT NOT NULL, owner TEXT REFERENCES users ON DELETE SET NULL,
+  registered_by TEXT NOT NULL, registered_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ, revoked_by TEXT,
+  firmware TEXT, last_seen_at TIMESTAMPTZ,
+  board_variant TEXT CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6')),
+  key_source TEXT CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw')),
+  radio_settings JSONB, radio_settings_at TIMESTAMPTZ,
+  radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')));
+CREATE INDEX IF NOT EXISTS bridge_devices_owner ON bridge_devices (owner) WHERE owner IS NOT NULL;
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings JSONB;
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_at TIMESTAMPTZ;
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_source TEXT
+  CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set'));
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS board_variant TEXT
+  CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6'));
+ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS key_source TEXT
+  CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw'));
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
@@ -26,7 +44,8 @@ CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TE
     CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   board_info JSONB,
   board_model TEXT, board_revision TEXT, mem_plus TEXT,
-  dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER);
+  dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER,
+  bridge_device TEXT CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT);
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS conn_type TEXT NOT NULL DEFAULT 'dks_cellular';
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30'
   CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812'));
@@ -39,6 +58,9 @@ ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_baud INTEGER;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_model TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_revision TEXT;
 ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS mem_plus TEXT;
+ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS bridge_device TEXT
+  CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS managed_gates_bridge_device_uniq ON managed_gates (bridge_device) WHERE bridge_device IS NOT NULL;
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);

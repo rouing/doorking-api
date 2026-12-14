@@ -527,7 +527,14 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
       assert.doesNotMatch(res.raw, /192\.168\.1\.50|ttyUSB|netHost|netPort|serialDevice|serialBaud(?!s)|allowedCidrs|allowedDevices/, url);
     }
     const session = (await call('GET', '/api/session')).body;
-    assert.deepEqual(session.transports, { networkEnabled: true, allowedPorts: [1040], serialEnabled: true });
+    assert.deepEqual(session.transports, {
+      networkEnabled: true,
+      allowedPorts: [1040],
+      serialEnabled: true,
+      bridgeEnabled: false,
+      bridgeUrl: null,
+      radioUpdateEnabled: false,
+    });
 
     // Live relays over the stream: 'K' then 'M'/'P'/'R'/'T' + packed bytes.
     board.relays = '0'.repeat(19);
@@ -1101,3 +1108,310 @@ test('routes: a series4e gate on rs232 pulls from a board with firmware 0x15 and
     board.firmware = 0x14;
     await assert.rejects(s30.pull('residents', {} as dk.SessionParams), /firmware 0x14; this gate needs 0x1f-0x32/);
   }));
+
+// ---------------------------------------------------------------------------------------------------------------
+// Serial Bridge Wave 2 Track B (UD-B8, UD-B9, SB-3, SB-10, SB-11, SB-19, TC-1, TC-3, DC-11)
+
+test('UD-B8: byteStreamOf preserves error status and runs closeFn once even after duplex close', async () => {
+  const duplex = new EventEmitter() as EventEmitter & DuplexLike;
+  duplex.write = (_data, cb) => { cb(null); };
+  let closeCalls = 0;
+  const stream = byteStreamOf(duplex, async () => { closeCalls++; }, 100);
+
+  duplex.emit('error', linkError('Custom bridge error', 503));
+  await assert.rejects(stream.read(1, 50), (err: Error & { status?: number }) => err.status === 503 && err.message === 'Custom bridge error');
+
+  duplex.emit('close');
+  await stream.close();
+  await stream.close();
+  assert.equal(closeCalls, 1);
+
+  // Also test write callback preserving status on error.
+  const duplex2 = new EventEmitter() as EventEmitter & DuplexLike;
+  duplex2.write = (_data, cb) => { cb(linkError('Write status preserved', 409)); };
+  const stream2 = byteStreamOf(duplex2, async () => {}, 100);
+  await assert.rejects(stream2.write(Uint8Array.of(0x58)), (err: Error & { status?: number }) => err.status === 409);
+});
+
+test('TC-3: scanBridgeImageForTrigger detects trigger by section, handles stamp wildcards, 0xFF pad, and mode off', () => {
+  const clean = new Uint8Array(dk.S30_IMAGE_SIZE).fill(0x20);
+  assert.equal(dk.scanBridgeImageForTrigger(clean), null);
+
+  // Bare +++ is accepted.
+  const bare = new Uint8Array(clean);
+  bare.set(Buffer.from('+++'), 0x1000);
+  assert.equal(dk.scanBridgeImageForTrigger(bare), null);
+
+  // Header, names, phone, cards detection.
+  const inHeader = new Uint8Array(clean);
+  inHeader.set(dk.BRIDGE_TRIGGER, 0x200);
+  assert.equal(dk.scanBridgeImageForTrigger(inHeader), 'header');
+
+  const inHeaderTail = new Uint8Array(clean);
+  inHeaderTail.set(dk.BRIDGE_TRIGGER, 0xd00);
+  assert.equal(dk.scanBridgeImageForTrigger(inHeaderTail), 'header');
+
+  const inNames = new Uint8Array(clean);
+  inNames.set(dk.BRIDGE_TRIGGER, dk.S30_HEADER_LEN + 10);
+  assert.equal(dk.scanBridgeImageForTrigger(inNames), 'names');
+
+  const inPhone = new Uint8Array(clean);
+  inPhone.set(dk.BRIDGE_TRIGGER, dk.S30_NAMES_LEN + dk.S30_GAP_LEN + 5);
+  assert.equal(dk.scanBridgeImageForTrigger(inPhone), 'phone');
+
+  const inCards = new Uint8Array(clean);
+  inCards.set(dk.BRIDGE_TRIGGER, dk.S30_NAMES_LEN + dk.S30_GAP_LEN + dk.S30_PHONE_LEN + 5);
+  assert.equal(dk.scanBridgeImageForTrigger(inCards), 'cards');
+
+  // Pad bytes are overwritten with 0xFF on the wire, so trigger bytes placed in pad are ignored.
+  const inPad = new Uint8Array(clean);
+  inPad.set(dk.BRIDGE_TRIGGER, dk.S30_NAMES_LEN + 100);
+  assert.equal(dk.scanBridgeImageForTrigger(inPad), null);
+
+  // Stamp wildcard boundary: '+' at 0x14 followed by stamp bytes 0x15..0x18 triggers header.
+  const stampBoundary = new Uint8Array(clean);
+  stampBoundary[0x14] = 0x2b;
+  assert.equal(dk.scanBridgeImageForTrigger(stampBoundary), 'header');
+
+  // Literal match inside 0x15..0x1C triggers header.
+  const inStamp = new Uint8Array(clean);
+  inStamp.set(dk.BRIDGE_TRIGGER, 0x15);
+  assert.equal(dk.scanBridgeImageForTrigger(inStamp), 'header');
+
+  // Mode 'off' refuses nothing.
+  assert.equal(dk.scanBridgeImageForTrigger(inNames, 'off'), null);
+});
+
+test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, pre-ack drop, errors and close', async () => {
+  const deviceId = '0123456789abcdef';
+  const makeConn = () => {
+    const sentText: Array<Record<string, unknown>> = [];
+    const sentBinary: Buffer[] = [];
+    let closed = false;
+    let terminated = false;
+    const handle: dk.BridgeConnectionHandle = {
+      connectedSince: new Date().toISOString(),
+      sendText: (msg) => { if (closed) return false; sentText.push(msg); return true; },
+      sendBinary: (data) => { if (closed) return false; sentBinary.push(Buffer.from(data)); return true; },
+      ping: () => !closed,
+      close: () => { closed = true; },
+      terminate: () => { terminated = true; closed = true; },
+    };
+    return { handle, sentText, sentBinary, get terminated() { return terminated; }, markClosed: () => { closed = true; } };
+  };
+
+  // 1. Busy retry -> open early, pre-ack binary dropped, second open -> 502 BRIDGE_SESSION_OPEN, credit pacing, closeFn.
+  {
+    const links = dk.createBridgeLinks({ ackTimeoutMs: 50, busyTimeoutMs: 200, busyPollMs: 15, closeTimeoutMs: 50, creditWindowBytes: 1024 });
+    const conn = makeConn();
+    links.attach(deviceId, conn.handle, { serialReady: true, radio: 'ok' });
+
+    const openPromise = links.open(deviceId);
+    // Wait a tick for first session_open.
+    await new Promise((r) => setTimeout(r, 5));
+    const firstId = conn.sentText[0].id as number;
+    assert.equal(conn.sentText[0].type, 'session');
+    assert.equal(conn.sentText[0].state, 'open');
+
+    // Pre-ack binary frame should be dropped (returns true, not emitted after open).
+    assert.equal(links.handleBinary(deviceId, Buffer.from([0x99])), true);
+
+    // Reply busy once, then open on retry.
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: firstId, state: 'busy', reason: 'radio_command' });
+    await new Promise((r) => setTimeout(r, 25));
+    const secondId = conn.sentText[1].id as number;
+    assert.notEqual(secondId, firstId);
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: secondId, state: 'open' });
+
+    const stream = await openPromise;
+
+    // Second open while active fails 502 BRIDGE_SESSION_OPEN.
+    await assert.rejects(links.open(deviceId), (err: Error & { status?: number }) => err.status === 502 && err.message === dk.BRIDGE_SESSION_OPEN);
+
+    // Incoming binary after open is readable.
+    assert.equal(links.handleBinary(deviceId, Buffer.from([0x58])), true);
+    assert.deepEqual(await stream.read(1, 50), Uint8Array.of(0x58));
+
+    // Write > 1024 bytes: splits into <= 1024 chunks and waits for credit.
+    let writeDone = false;
+    const writePromise = stream.write(new Uint8Array(1500).fill(0x41)).then(() => { writeDone = true; });
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(writeDone, false);
+    assert.equal(conn.sentBinary.length, 2);
+    assert.equal(conn.sentBinary[0].length, 1024);
+    assert.equal(conn.sentBinary[1].length, 476);
+
+    links.handleCredit(deviceId, { type: 'credit', id: secondId, written: 500 });
+    await writePromise;
+    assert.equal(writeDone, true);
+
+    // Close sends session closed and waits for session_ack closed.
+    const closePromise = stream.close();
+    await new Promise((r) => setTimeout(r, 5));
+    const closeMsg = conn.sentText.at(-1)!;
+    assert.equal(closeMsg.state, 'closed');
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: secondId, state: 'closed' });
+    await closePromise;
+    assert.equal(conn.terminated, false);
+  }
+
+  // 2. No-ack terminates socket and throws BRIDGE_NO_ACK (502).
+  {
+    const links = dk.createBridgeLinks({ ackTimeoutMs: 20 });
+    const conn = makeConn();
+    links.attach(deviceId, conn.handle, { serialReady: true });
+    await assert.rejects(links.open(deviceId), (err: Error & { status?: number }) => err.status === 502 && err.message === dk.BRIDGE_NO_ACK);
+    assert.equal(conn.terminated, true);
+  }
+
+  // 3. Busy timeout -> 503 BRIDGE_BUSY; radio_update_mode -> 409; stick_update -> 409 BRIDGE_IN_USE.
+  {
+    const links = dk.createBridgeLinks({ ackTimeoutMs: 30, busyTimeoutMs: 35, busyPollMs: 10 });
+    const conn = makeConn();
+    links.attach(deviceId, conn.handle, { serialReady: true });
+
+    const p1 = assert.rejects(
+      links.open(deviceId),
+      (err: Error & { status?: number }) => err.status === 503 && err.message === dk.BRIDGE_BUSY,
+    );
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 8));
+      const last = conn.sentText.at(-1);
+      if (last) links.handleSessionAck(deviceId, { type: 'session_ack', id: last.id as number, state: 'busy' });
+    }
+    await p1;
+
+    const p2 = links.open(deviceId);
+    await new Promise((r) => setTimeout(r, 5));
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText.at(-1)!.id as number, state: 'busy', reason: 'radio_update_mode' });
+    await assert.rejects(p2, (err: Error & { status?: number }) => err.status === 409 && err.message === dk.BRIDGE_RADIO_UPDATE_MODE);
+
+    const p3 = links.open(deviceId);
+    await new Promise((r) => setTimeout(r, 5));
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText.at(-1)!.id as number, state: 'busy', reason: 'stick_update' });
+    await assert.rejects(p3, (err: Error & { status?: number }) => err.status === 409 && err.message === dk.BRIDGE_IN_USE);
+  }
+
+  // 4. Error radio_command_mode marks radio unknown (SB-19) and fails session with 502 BRIDGE_FAULT.
+  {
+    const links = dk.createBridgeLinks({ ackTimeoutMs: 50 });
+    const conn = makeConn();
+    links.attach(deviceId, conn.handle, { serialReady: true, radio: 'ok' });
+    const p = links.open(deviceId);
+    await new Promise((r) => setTimeout(r, 5));
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText[0].id as number, state: 'open' });
+    const stream = await p;
+
+    links.handleError(deviceId, 'radio_command_mode');
+    assert.equal(links.statusOf(deviceId)?.radio, 'unknown');
+    await assert.rejects(stream.read(1, 50), (err: Error & { status?: number }) => err.status === 502 && err.message === dk.BRIDGE_FAULT('radio_command_mode'));
+  }
+
+  // 5. Detach ends session without sending session_close; close timeout terminates socket.
+  {
+    const links = dk.createBridgeLinks({ ackTimeoutMs: 50, closeTimeoutMs: 20 });
+    const conn = makeConn();
+    links.attach(deviceId, conn.handle, { serialReady: true });
+    const p = links.open(deviceId);
+    await new Promise((r) => setTimeout(r, 5));
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText[0].id as number, state: 'open' });
+    const stream = await p;
+    links.detach(deviceId, conn.handle);
+    await stream.close();
+    assert.equal(conn.sentText.filter((m) => m.state === 'closed').length, 0);
+
+    // Close timeout terminates.
+    const conn2 = makeConn();
+    links.attach(deviceId, conn2.handle, { serialReady: true });
+    const p2 = links.open(deviceId);
+    await new Promise((r) => setTimeout(r, 5));
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn2.sentText[0].id as number, state: 'open' });
+    const stream2 = await p2;
+    await stream2.close();
+    assert.equal(conn2.terminated, true);
+  }
+});
+
+test('SB-3, UD-B9, residentGateFailure: bridge transport lockKey, push remapping, and resident errors', async () => {
+  const deviceId = 'fedcba9876543210';
+  assert.equal(dk.lockKeyOf({ connType: 'serial_bridge', bridgeDevice: deviceId }), `bridge:${deviceId}`);
+  assert.equal(dk.lockKeyOf({ connType: 'serial_bridge' }), '');
+
+  await assert.rejects(
+    dk.validateGateTarget({ phoneNumber: '9000000001', systemFamily: 'series30', connType: 'serial_bridge', bridgeDevice: deviceId }),
+    (err: Error & { status?: number }) => err.status === 403 && err.message === dk.BRIDGES_OFF,
+  );
+
+  // residentGateFailure maps 503 on serial_bridge and 409 BRIDGE_REVOKED/NONE/IN_USE/BUSY to BRIDGE_OFFLINE_RESIDENT.
+  assert.equal(dk.residentGateFailure(503, dk.BRIDGE_OFFLINE, 'serial_bridge'), dk.BRIDGE_OFFLINE_RESIDENT);
+  assert.equal(dk.residentGateFailure(503, dk.BRIDGE_BUSY), dk.BRIDGE_OFFLINE_RESIDENT);
+  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_REVOKED), dk.BRIDGE_OFFLINE_RESIDENT);
+  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_NONE), dk.BRIDGE_OFFLINE_RESIDENT);
+  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_IN_USE), dk.BRIDGE_OFFLINE_RESIDENT);
+
+  // DirectGateTransport push: TC-3 unsafe image refused before connecting, and post-body disconnect remaps to BRIDGE_LOST_DURING_SEND.
+  const bridgeGate: dk.TransportGate = {
+    phoneNumber: '9000000001',
+    systemFamily: 'series30',
+    connType: 'serial_bridge',
+    bridgeDevice: deviceId,
+    masterCode: '1234',
+  };
+  const unsafeFiles = syntheticFiles();
+  unsafeFiles['names.bin'] = Buffer.from(unsafeFiles['names.bin']);
+  unsafeFiles['names.bin'].set(dk.BRIDGE_TRIGGER, dk.S30_HEADER_LEN + 10);
+  let openCalls = 0;
+  const transport = dk.createGateTransport(bridgeGate, {
+    transports: {
+      network: NET,
+      serial: SERIAL,
+      bridge: { enabled: true, timing: {}, creditWindowBytes: 2048, radioQueries: false },
+    },
+    client: () => { throw new Error('no DKS Cloud'); },
+    hooks: {
+      timing: FAST,
+      openStream: async () => { openCalls++; throw new Error('should not connect'); },
+    },
+  });
+  assert.equal(transport.kind, 'bridge');
+  await assert.rejects(
+    transport.push({} as dk.SessionParams, { files: unsafeFiles }),
+    (err: Error & { status?: number }) => err.status === 409 && err.message.includes('names'),
+  );
+  assert.equal(openCalls, 0);
+
+  // Post-body disconnect remaps to BRIDGE_LOST_DURING_SEND (502).
+  const safeFiles = syntheticFiles();
+  const board = new Board(dk.packFullHttpBin(safeFiles));
+  let dropAfterBody = false;
+  const transport2 = dk.createGateTransport(bridgeGate, {
+    transports: {
+      network: NET,
+      serial: SERIAL,
+      bridge: { enabled: true, timing: {}, creditWindowBytes: 2048, radioQueries: false },
+    },
+    client: () => { throw new Error('no DKS Cloud'); },
+    hooks: {
+      timing: FAST,
+      openStream: async () => {
+        const inner = await board.open();
+        return {
+          read: (c, t) => inner.read(c, t),
+          write: async (d) => {
+            if (dropAfterBody && d.length >= 100) {
+              throw linkError(dk.BRIDGE_DISCONNECTED, 502);
+            }
+            if (d.length === 1 && d[0] === dk.S30.D) dropAfterBody = true;
+            return inner.write(d);
+          },
+          drain: (ms) => inner.drain(ms),
+          close: () => inner.close(),
+        };
+      },
+    },
+  });
+  await assert.rejects(
+    transport2.push({} as dk.SessionParams, { files: safeFiles }),
+    (err: Error & { status?: number }) => err.status === 502 && err.message === dk.BRIDGE_LOST_DURING_SEND,
+  );
+});

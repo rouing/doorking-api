@@ -10,6 +10,7 @@ import type { Modules } from '../modules.ts';
 import { G, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
+import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 
 const P = '/api/portal/gates/:phone';
 const BUZZ_COOLDOWN_MS = 30000;
@@ -134,7 +135,13 @@ export function portalRoutes(modules: Modules): Route[] {
       ? await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes })
       : null;
     let syncing = false;
-    if (canAutoSend && autoSend && !accountBusy(gate)) {
+    let bridgeOffline = false;
+    let bridgeUnsafe = false;
+    if (canAutoSend && autoSend && gate.connType === 'serial_bridge') {
+      const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, { allowStartupGrace: true });
+      if (bridgeBlocked) bridgeOffline = true;
+    }
+    if (canAutoSend && autoSend && !bridgeOffline && !accountBusy(gate)) {
       try {
         // The gate is claimed before the send is prepared and until its job is registered; a gate record read before a
         // Gate login save is not sent with, and the admins are emailed instead.
@@ -144,6 +151,10 @@ export function portalRoutes(modules: Modules): Route[] {
             return;
           }
           const prepared = await prepareGateSend(gate);
+          if (gate.connType === 'serial_bridge' && scanBridgeFilesForTrigger(prepared.files)) {
+            bridgeUnsafe = true;
+            return;
+          }
           void startSend(gate, prepared, { residentSelfService: true });
           syncing = true;
         }, { send: true });
@@ -156,7 +167,11 @@ export function portalRoutes(modules: Modules): Route[] {
         ? ' Connect via Web Serial from a desktop browser to send changes to the gate.'
         : !caps.writesEnabled
           ? ' Flash writes are currently disabled for this 1812 gate until hardware verification is complete.'
-          : nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
+          : bridgeUnsafe
+            ? " The change could not be sent over the bridge: the directory contains a byte sequence that the gate's radio link cannot carry."
+            : bridgeOffline
+              ? " The gate's bridge device is offline. Send to gate once it is back online."
+              : nextSend ? ` Next scheduled send: ${new Date(nextSend).toLocaleString('en-US')}.` : ' Please review and click Send to gate.';
       await gateAlert(gate.phoneNumber, alertTitle, `${alertBody}${suffix}`, category);
     }
     return { syncing, nextSend };
@@ -357,6 +372,9 @@ export function portalRoutes(modules: Modules): Route[] {
       }
       const status = jobStatusFor(gate);
       if (!status.available) {
+        if (status.busyReason === 'offline') {
+          return [503, { error: dk.BRIDGE_OFFLINE_RESIDENT }];
+        }
         return [409, { error: `The gate is currently ${status.busyReason || 'busy'}${status.percent !== null ? ` (${status.percent}%)` : ''}. Try again once it finishes.`, status }];
       }
       const now = Date.now();
@@ -384,7 +402,7 @@ export function portalRoutes(modules: Modules): Route[] {
       } catch (err) {
         restoreBuzzCooldown(key, prevBuzz);
         const failure = dk.gateCallFailure(err);
-        const msg = dk.isDirectConnType(gate.connType) ? dk.residentGateFailure(failure.status, failure.error) : failure.error;
+        const msg = dk.isDirectConnType(gate.connType) ? dk.residentGateFailure(failure.status, failure.error, gate.connType) : failure.error;
         if (failure.status === 409) {
           return [409, { error: msg, status: jobStatusFor(gate) }];
         }

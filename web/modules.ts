@@ -5,6 +5,7 @@
  * context <- auth, mail, editing <- snapshots <- jobs <- routes).
  */
 import { createAuth } from './auth.ts';
+import { createBridges } from './bridges.ts';
 import { createContext, type Services } from './context.ts';
 import { createEditing } from './editing.ts';
 import { createJobs } from './jobs.ts';
@@ -14,6 +15,7 @@ import { createSnapshots } from './snapshots.ts';
 import { createWebhooks } from './webhooks.ts';
 import { accountRoutes } from './routes/account.ts';
 import { authRoutes } from './routes/auth.ts';
+import { bridgesRoutes } from './routes/bridges.ts';
 import { camerasRoutes } from './routes/cameras.ts';
 import { connectionsRoutes } from './routes/connections.ts';
 import { docsRoutes } from './routes/docs.ts';
@@ -42,7 +44,8 @@ export function createModules(services: Services) {
   const editing = createEditing(context);
   const snapshots = createSnapshots({ ...context, ...editing });
   const jobs = createJobs({ ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks });
-  return { context, auth, push, mail, webhooks, editing, snapshots, jobs };
+  const bridges = createBridges({ ...context, ...mail });
+  return { context, auth, push, mail, webhooks, editing, snapshots, jobs, bridges };
 }
 
 export type Modules = ReturnType<typeof createModules>;
@@ -57,6 +60,7 @@ export function createRoutes(modules: Modules): Route[] {
   return [
     ...docsRoutes(modules),
     ...authRoutes(modules),
+    ...bridgesRoutes(modules),
     ...accountRoutes(modules),
     ...portalRoutes(modules),
     ...gatesRoutes(modules),

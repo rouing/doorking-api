@@ -11,6 +11,7 @@ import { decodeStrictBase64 } from '../jobs.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
+import { bridgeGatePrecheck } from './bridges.ts';
 
 const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
 const LOGO_BODY_LIMIT = 1536 * 1024;
@@ -48,7 +49,7 @@ function formatLogoReply(meta: dk.GateLogoMeta | null) {
  * @returns Registered route definitions for this area.
  */
 export function gatesRoutes(modules: Modules): Route[] {
-  const { areaCodesFallback, asGate, baseCapsOf, capsOf, client, connTypeChangeRefusal, config, defaults, domainResolver, effectiveRelayLabels, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, prefsOf, PUBLIC_HOSTS, siteNameOf, store, transportHooks } = modules.context;
+  const { areaCodesFallback, asGate, baseCapsOf, bridgeLinks, capsOf, client, connTypeChangeRefusal, config, defaults, domainResolver, effectiveRelayLabels, eligibleSocialResidentGates, gateEmailOptions, gateEvents, gateFor, gateInfo, HUB_ORIGIN, logged, mailer, NO_EMAIL, objectField, prefsOf, PUBLIC_HOSTS, siteNameOf, store, transportHooks } = modules.context;
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
@@ -76,13 +77,14 @@ export function gatesRoutes(modules: Modules): Route[] {
    * @param link - From dk.checkGateLink / dk.mergeGateLogin.
    * @returns dksPhone, netHost, netPort, serialDevice, serialBaud (only those set).
    */
-  function linkFields(link: ReturnType<typeof dk.checkGateLink>): Pick<dk.GateRecord, 'dksPhone' | 'netHost' | 'netPort' | 'serialDevice' | 'serialBaud'> {
+  function linkFields(link: ReturnType<typeof dk.checkGateLink>): Pick<dk.GateRecord, 'dksPhone' | 'netHost' | 'netPort' | 'serialDevice' | 'serialBaud' | 'bridgeDevice'> {
     return {
       ...(link.dksPhone && { dksPhone: link.dksPhone }),
       ...(link.netHost && { netHost: link.netHost }),
       ...(link.netPort && { netPort: link.netPort }),
       ...(link.serialDevice && { serialDevice: link.serialDevice }),
       ...(link.serialBaud && { serialBaud: link.serialBaud }),
+      ...(link.bridgeDevice && { bridgeDevice: link.bridgeDevice }),
     };
   }
 
@@ -93,10 +95,13 @@ export function gatesRoutes(modules: Modules): Route[] {
    * @returns Promise resolving to GateLoginInfo.
    */
   async function loginInfo(gate: Pick<dk.GateRecord, 'phoneNumber' | 'dksUser' | 'dksPassword' | 'connType' | 'systemFamily' | 'boardInfo' | 'dksPhone' | 'netHost'
-    | 'netPort' | 'serialDevice' | 'serialBaud' | 'boardModel' | 'boardRevision' | 'memPlus'>): Promise<dk.GateLoginInfo> {
+    | 'netPort' | 'serialDevice' | 'serialBaud' | 'bridgeDevice' | 'boardModel' | 'boardRevision' | 'memPlus'>): Promise<dk.GateLoginInfo> {
     const systemFamily = gate.systemFamily;
     const baseNames = dk.getFamilyAdapter(systemFamily).layout === 'series30-triad'
       ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin')
+      : null;
+    const bridgeRow = gate.connType === 'serial_bridge' && gate.bridgeDevice
+      ? await dk.getBridgeDevice(store, gate.bridgeDevice)
       : null;
     return {
       dksUser: gate.dksUser, dksPasswordSet: Boolean(gate.dksPassword), connType: gate.connType, systemFamily,
@@ -110,6 +115,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       ...(gate.connType === 'network_tcp' && { netHost: gate.netHost, netPort: gate.netPort ?? dk.defaultNetPortFor(systemFamily) }),
       ...(gate.connType === 'rs232' && { serialDevice: gate.serialDevice, serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD }),
       ...(gate.connType === 'local_serial' && { serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD }),
+      ...(bridgeRow && { bridge: dk.toBridgeDeviceInfo(bridgeRow, bridgeLinks.statusOf(bridgeRow.id)) }),
     };
   }
 
@@ -336,12 +342,23 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (!direct && (!String(body.dksUser || '').trim() || !body.dksPassword)) {
         return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
+      if (connType === 'serial_bridge') {
+        const choiceRefusal = await dk.bridgeChoiceRefusal(store, body.bridgeDevice, {
+          user: session.user,
+          bridgeEnabled: config.transports.bridge.enabled,
+        });
+        if (choiceRefusal) return [choiceRefusal.status, { error: choiceRefusal.message }];
+      }
       const link = dk.checkGateLink(body as Omit<dk.GateInput, 'phoneNumber' | 'masterCode'>, connType, systemFamily,
         capsOf(profiled).serialBauds);
       const baudRefused = addGateBaudRefusal(profiled, link.serialBaud);
       if (baudRefused) return baudRefused;
       const target = linkFields(link);
       if (direct) await dk.validateGateTarget({ phoneNumber: '', systemFamily, connType, ...target }, config.transports, transportHooks);
+      if (connType === 'serial_bridge') {
+        const bridgeBlocked = await bridgeGatePrecheck(modules, link.bridgeDevice, { allowStartupGrace: false });
+        if (bridgeBlocked) return bridgeBlocked;
+      }
       const given = body.phoneNumber === undefined || body.phoneNumber === null || body.phoneNumber === ''
         ? (direct || target.dksPhone ? null : dk.checkPhone(body.phoneNumber))
         : dk.checkPhone(body.phoneNumber);
@@ -523,6 +540,18 @@ export function gatesRoutes(modules: Modules): Route[] {
       const profile = checkedProfile(gate.systemFamily, body, gate);
       const profileChanged = (['boardModel', 'boardRevision', 'memPlus'] as const).some((key) => profile[key] !== gate[key]);
       const profiled: Gate = { ...gate, ...profile };
+      if (body.masterCode !== undefined && body.masterCode !== null && String(body.masterCode).trim() !== '') {
+        dk.checkMasterCode(body.masterCode);
+      }
+      if (nextConnType === 'serial_bridge') {
+        const candidateBridge = body.bridgeDevice === undefined ? gate.bridgeDevice : body.bridgeDevice;
+        const choiceRefusal = await dk.bridgeChoiceRefusal(store, candidateBridge, {
+          user: session.user,
+          phone: gate.phoneNumber,
+          bridgeEnabled: config.transports.bridge.enabled,
+        });
+        if (choiceRefusal) return [choiceRefusal.status, { error: choiceRefusal.message }];
+      }
       const { code: masterCode, type: connType, link } = dk.mergeGateLogin(gate, body as dk.GateLoginChange,
         capsOf({ ...profiled, connType: nextConnType }).serialBauds);
       if (clientLocal && masterCode !== gate.masterCode) {
@@ -540,13 +569,18 @@ export function gatesRoutes(modules: Modules): Route[] {
       const nextBaud = link.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
       const typeChanged = connType !== gate.connType;
       const baudChanged = (gate.serialBaud ?? null) !== nextBaud;
-      const targetChanged = (['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud'] as const)
+      const targetChanged = (['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud', 'bridgeDevice'] as const)
         .some((key) => (next[key] ?? null) !== (gate[key] ?? null));
       const branch = clientLocal
         ? (typeChanged || baudChanged ? 'local' : 'unchanged')
         : masterCode === gate.masterCode && !typeChanged && !targetChanged ? (loginChanged ? 'dksLogin' : 'unchanged') : 'check';
+      if (branch === 'check' && connType === 'serial_bridge') {
+        const isSameAssignedBridge = gate.connType === 'serial_bridge' && link.bridgeDevice === gate.bridgeDevice;
+        const bridgeBlocked = await bridgeGatePrecheck(modules, link.bridgeDevice, { allowStartupGrace: isSameAssignedBridge });
+        if (bridgeBlocked) return bridgeBlocked;
+      }
       const trial: Gate = {
-        ...profiled, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined,
+        ...profiled, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined, bridgeDevice: undefined,
         ...next, user: link.user, password: link.pw,
       };
       // Under the gate's lock (busy: 409): the two guards, the profile save and the saves no job makes; database calls only.
@@ -555,7 +589,13 @@ export function gatesRoutes(modules: Modules): Route[] {
         const refusal = await profileChangeRefusal(gate, profile, connType, link.serialBaud) ?? await connTypeChangeRefusal(gate, connType);
         if (refusal) return [409, { error: refusal }];
         if (profileChanged) await dk.setGateBoardProfile(store, gate.phoneNumber, profile);
-        if (branch === 'local') updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
+        if (branch === 'local') {
+          updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
+          if (gate.connType === 'serial_bridge' && gate.bridgeDevice) {
+            await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
+            modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
+          }
+        }
         else if (branch === 'dksLogin') await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
         return null;
       });
@@ -638,6 +678,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         netPort: gate.netPort ?? null,
         serialDevice: gate.serialDevice ?? null,
         serialBaud: gate.serialBaud ?? null,
+        bridgeDevice: gate.bridgeDevice ?? null,
       };
       const typeChanged = gate.connType !== 'local_serial';
       const baudChanged = (gate.serialBaud ?? null) !== serialBaud;
@@ -661,6 +702,10 @@ export function gatesRoutes(modules: Modules): Route[] {
               .catch(logged('gates', 'Failed to roll back gate login after local-serial pull error'));
             throw err;
           }
+        }
+        if (gate.connType === 'serial_bridge' && gate.bridgeDevice) {
+          await dk.setBridgeOwner(store, gate.bridgeDevice, session.user);
+          modules.bridges.pushState(gate.bridgeDevice, 'unassigned');
         }
         saved = record;
         return null;

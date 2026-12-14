@@ -6,6 +6,9 @@
  */
 import crypto from 'node:crypto';
 import * as dk from '../index.ts';
+import {
+  BRIDGE_BUSY, BRIDGE_IN_USE, BRIDGE_PULL_UNSAFE, BRIDGE_TRIGGER_MODE, scanBridgeImageForTrigger,
+} from '../src/transports/bridge-stream.ts';
 import type { RecordChange } from '../src/audit.ts';
 import type { GateConfig, GateRole, JobErrorCode, RelayTimer, Schedule, ScheduleAction } from '../src/types.ts';
 import { WRITES_1812_DISABLED, type Gate, type JobEventPayload, type JobInfo, type JobState, type LocalSyncLease, type LocalSyncPhase, type LocalSyncWhat, type PortalStatus, type PullSteps, type Reply, type SessionRequest } from './context.ts';
@@ -163,7 +166,7 @@ const STALE_SEND_TEXT = 'This gate\'s connection or board profile was changed wh
 function createConnections(deps: ContextModule) {
   const { siteNameOf, store } = deps;
   /** The gate values updateGateLogin stores. */
-  const CONNECTION_FIELDS = ['connType', 'masterCode', 'dksUser', 'dksPassword', 'dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud'] as const;
+  const CONNECTION_FIELDS = ['connType', 'masterCode', 'dksUser', 'dksPassword', 'dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud', 'bridgeDevice'] as const;
   /** The board profile inputs a Gate login save stores (setGateBoardProfile). */
   const PROFILE_FIELDS = ['boardModel', 'boardRevision', 'memPlus'] as const;
   const IDLE: JobState = { state: 'idle', log: [] };
@@ -414,13 +417,30 @@ type Connections = ReturnType<typeof createConnections>;
  * @returns Operation result.
  */
 function createTransfers(deps: ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule, connections: Connections) {
-  const { applyAreaCodeSetting, areaCodesFallback, asGate, baseCapsOf, capsOf, connTypeChangeRefusal, defaults, effectiveRelayLabels, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store, workingBuffers } = deps;
+  const { applyAreaCodeSetting, areaCodesFallback, asGate, baseCapsOf, bridgeLinks, capsOf, config, connTypeChangeRefusal, defaults, effectiveRelayLabels, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store, workingBuffers } = deps;
   const { transportFor } = deps;
   const { jobs, accountBusy, busyMessage, lockKeyOf, acquireAccount, currentJob, isStopping, pruneAllExpiredLeases, pruneExpiredLease, releaseAccount, requireSameConnection, setLeaseExpiryHandler } = connections;
 
+  function isBridgeStickUpdating(deviceId: string | undefined): boolean {
+    if (!deviceId) return false;
+    const live = bridgeLinks?.statusOf(deviceId);
+    return Boolean(live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed');
+  }
+
+  function bridgeOffline(gate: Gate): boolean {
+    if (gate.connType !== 'serial_bridge') return false;
+    if (!config.transports.bridge.enabled) return true;
+    if (!gate.bridgeDevice) return true;
+    if (isBridgeStickUpdating(gate.bridgeDevice)) return true;
+    if (bridgeLinks?.isReady(gate.bridgeDevice)) return false;
+    return !(bridgeLinks?.isInStartupGrace() ?? false);
+  }
+
   function publicJobFor(gate: Gate): JobEventPayload {
     const { account: _account, lease: _lease, ...job } = currentJob(gate.phoneNumber);
-    return job.state !== 'idle' && !job.adding ? job : { state: 'idle', log: [], busyElsewhere: accountBusy(gate) };
+    return job.state !== 'idle' && !job.adding
+      ? job
+      : { state: 'idle', log: [], busyElsewhere: accountBusy(gate), ...(bridgeOffline(gate) ? { linkOffline: true as const } : {}) };
   }
 
   function emitAccountStatus(gate: Gate, status: PortalStatus): void {
@@ -630,17 +650,34 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         const stored = await dk.getGate(store, gate.phoneNumber);
         const refusal = stored && await connTypeChangeRefusal(stored, gate.connType);
         if (refusal) throw dk.httpError(refusal, 409);
+        if (gate.connType === 'serial_bridge') {
+          const bridgeRefusal = await dk.bridgeChoiceRefusal(store, gate.bridgeDevice, {
+            user: gate.actor,
+            phone: gate.phoneNumber,
+            bridgeEnabled: config.transports.bridge.enabled,
+          });
+          if (bridgeRefusal) throw dk.httpError(bridgeRefusal.message, bridgeRefusal.status);
+          if (isBridgeStickUpdating(gate.bridgeDevice)) {
+            throw dk.httpError(BRIDGE_IN_USE, 409);
+          }
+        }
       },
       afterPull: async (log) => {
         const before = await dk.getGate(store, gate.phoneNumber);
         await dk.updateGateLogin(store, gate.phoneNumber, {
           masterCode: gate.masterCode, dksUser: gate.dksUser, dksPassword: gate.dksPassword, connType: gate.connType,
           dksPhone: gate.dksPhone ?? '', netHost: gate.netHost, netPort: gate.netPort, serialDevice: gate.serialDevice, serialBaud: gate.serialBaud,
-        });
+          bridgeDevice: gate.bridgeDevice,
+        }, { actor: gate.actor });
+        if (before?.connType === 'serial_bridge' && before.bridgeDevice
+          && (gate.connType !== 'serial_bridge' || before.bridgeDevice !== gate.bridgeDevice)) {
+          await dk.setBridgeOwner(store, before.bridgeDevice, gate.actor);
+        }
         const codeChanged = !before || before.masterCode !== gate.masterCode;
         const typeChanged = !before || before.connType !== gate.connType;
         const targetChanged = !typeChanged && before && (before.netHost !== gate.netHost || before.netPort !== gate.netPort
-          || before.serialDevice !== gate.serialDevice || before.serialBaud !== gate.serialBaud || before.dksPhone !== gate.dksPhone);
+          || before.serialDevice !== gate.serialDevice || before.serialBaud !== gate.serialBaud || before.dksPhone !== gate.dksPhone
+          || before.bridgeDevice !== gate.bridgeDevice);
         const typeLabel = dk.CONN_TYPE_META[gate.connType].label;
         const changes = [
           ...(codeChanged ? ['master code'] : []),
@@ -1013,7 +1050,19 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   function startPull(gate: Gate, what: dk.PullKind, info: JobInfo = {}, steps: PullSteps = {}): Promise<JobState> {
     const { prepare, afterPull } = steps;
     const pulled = (job: JobState) => { if (what === 'transactions' && job.state === 'done' && !isStopping()) queueSnapshots(gate.phoneNumber, gate.dir); return job; };
-    const makeRequest = async () => { await prepare?.(); return sessionRequest(gate, what); };
+    const makeRequest = async () => {
+      if (what === 'residents' && !info.adding && gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
+        const base = await dk.readBaseFiles(store, gate.phoneNumber);
+        if (base?.files['names.bin'] && base.files['phone.bin'] && base.files['cards.bin']) {
+          const image = dk.packFullHttpBin(base.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
+          if (scanBridgeImageForTrigger(image, 'stream')) {
+            throw dk.httpError(BRIDGE_PULL_UNSAFE, 409);
+          }
+        }
+      }
+      await prepare?.();
+      return sessionRequest(gate, what);
+    };
     return startJob(gate, what, makeRequest, async (log, request) => {
       const incremental = what === 'transactions' && capsOf(gate).incrementalTransactions;
       const prevMarker = incremental ? await dk.txLastMarker(store, gate.phoneNumber) : null;
@@ -1176,6 +1225,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const busyJob = [...jobs.values()].find((j) => j.state === 'running' && (j.phoneNumber === gate.phoneNumber || (key && j.account === key)));
     if (!busyJob) {
       if (accountBusy(gate)) return { available: false, busyReason: 'relay', percent: 50, phase: 'Gate command in progress…' };
+      if (bridgeOffline(gate)) return { available: false, busyReason: 'offline', percent: null, phase: 'Gate offline' };
       return { available: true, percent: null };
     }
     if (busyJob.lease) {
@@ -1727,10 +1777,10 @@ type Transfers = ReturnType<typeof createTransfers>;
  * @returns Operation result.
  */
 function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
-  const { asGate, baseCapsOf, capsOf, config, effectiveRelayLabels, gateAlert, logged, scheduledSnapshots, store } = deps;
+  const { asGate, baseCapsOf, bridgeLinks, capsOf, config, effectiveRelayLabels, gateAlert, gateEvents, logged, scheduledSnapshots, store } = deps;
   const { transportFor } = deps;
   const { accountBusy, lockKeyOf, connectionsIdle, isStopping, pruneAllExpiredLeases, sameConnection, withAccount } = connections;
-  const { broadcastRelayChange, prepareGateSend, startPull, startSend } = transfers;
+  const { broadcastRelayChange, jobStatusFor, prepareGateSend, publicJobFor, startPull, startSend } = transfers;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const scheduleText = (schedule: Schedule) => `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
   /**
@@ -1768,40 +1818,84 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     return true;
   }
   let checkingSchedules = false;
-  const MAX_TIMER_ATTEMPTS = 10;
+  const TIMER_ALERT_REPEAT_MS = 24 * 3600_000;
   const timerBackoff = new Map<string, { nextTryAt: number; failures: number }>();
+  const timerAlertAt = new Map<string, number>();
   const runningTimers = new Set<string>();
 
+  async function bridgeTimerUnusableReason(rec: dk.GateRecord): Promise<{ reason: string; silent?: boolean } | null> {
+    if (!config.transports.bridge.enabled) {
+      return { reason: 'serial bridge connections are turned off on this server. The relay is released once they are turned on again.' };
+    }
+    if (!rec.bridgeDevice) {
+      return { reason: 'this gate has no bridge device. Choose one in System Settings → Gate login; the relay is released as soon as that bridge is connected.' };
+    }
+    const bridgeRow = await dk.getBridgeDevice(store, rec.bridgeDevice);
+    if (!bridgeRow || bridgeRow.revoked_at !== null) {
+      return { reason: 'this gate\'s bridge device was revoked. Choose a replacement in System Settings → Gate login; the relay is released as soon as it is connected.' };
+    }
+    const live = bridgeLinks?.statusOf(rec.bridgeDevice);
+    if (live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed') {
+      return { reason: 'the gate\'s bridge is updating its radio stick. It will be released as soon as the update ends.' };
+    }
+    if (!bridgeLinks?.isReady(rec.bridgeDevice)) {
+      if (bridgeLinks?.isInStartupGrace()) return { reason: '', silent: true };
+      return { reason: 'the gate\'s bridge device is offline. It will be released as soon as the bridge reconnects.' };
+    }
+    return null;
+  }
+
   /**
-   * Releases one due relay timer with backoff, retry cap, and 409-busy immunity. The release is sent only while the
-   * relay's row still holds the time that was due; a hold renewed or a timer cancelled in the meantime is left alone,
+   * Releases one due relay timer with backoff and 409-busy immunity (never abandoned). The release is sent only while
+   * the relay's row still holds the time that was due; a hold renewed or a timer cancelled in the meantime is left alone,
    * and a failure is counted only against that timer. The row is deleted under the gate's lock, so a hold recorded
    * after the release cannot lose its row.
    */
   async function runOneRelayTimer(timer: RelayTimer): Promise<void> {
     if (isStopping()) return;
     const key = `${timer.phone}:${timer.relay}`;
+    const alertKey = `${timer.phone}:${timer.relay}:${timer.releaseAt}`;
     if (runningTimers.has(key)) return;
-    if (timer.attempts >= MAX_TIMER_ATTEMPTS) return;
     const backoff = timerBackoff.get(key);
     if (backoff && backoff.nextTryAt > Date.now()) return;
     const rec = await dk.getGate(store, timer.phone);
     if (!rec) {
       await dk.clearRelayHold(store, timer.phone, timer.relay);
       timerBackoff.delete(key);
+      timerAlertAt.delete(alertKey);
       return;
     }
     if (!baseCapsOf(rec).liveRelays) {
       // Not released: the hold stays recorded, without its timer.
       await dk.cancelRelayTimers(store, timer.phone, timer.relay);
       timerBackoff.delete(key);
+      timerAlertAt.delete(alertKey);
       return;
     }
     const gate = asGate(rec, 'admin', 'timer');
-    if (accountBusy(gate)) return; // try again on next tick once the DKS login is free
-    runningTimers.add(key);
     const labels = await effectiveRelayLabels(gate);
     const label = labels[timer.relay] || `Relay ${timer.relay}`;
+    if (rec.connType === 'serial_bridge') {
+      const unusable = await bridgeTimerUnusableReason(rec);
+      if (unusable) {
+        if (!unusable.silent) {
+          const now = Date.now();
+          const lastAlert = timerAlertAt.get(alertKey);
+          if (lastAlert === undefined || now - lastAlert >= TIMER_ALERT_REPEAT_MS) {
+            timerAlertAt.set(alertKey, now);
+            await gateAlert(
+              gate.phoneNumber,
+              'Relay release waiting for the bridge',
+              `${label} is due to be released but ${unusable.reason}`,
+              'gateFailures',
+            ).catch(logged('email', 'Gate alert not sent'));
+          }
+        }
+        return;
+      }
+    }
+    if (accountBusy(gate)) return; // try again on next tick once the DKS login is free
+    runningTimers.add(key);
     try {
       const sent = await withAccount(gate, async () => {
         const row = (await dk.listRelayHolds(store, gate.phoneNumber)).find((hold) => hold.relay === timer.relay);
@@ -1812,12 +1906,14 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
       });
       if (!sent) return;
       timerBackoff.delete(key);
+      timerAlertAt.delete(alertKey);
       const summary = `${label} auto-released (timed hold ended)`;
       logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
       await dk.addEvent(store, gate.phoneNumber, { user: 'app', action: 'relay', summary, result: 'done' });
       broadcastRelayChange(gate, 'relay_changed');
     } catch (err) {
       if ((err as { status?: number }).status === 409) return;
+      if (gate.connType === 'serial_bridge' && (err as Error).message === BRIDGE_BUSY) return;
       const message = dk.scrubLinkTargets((err as Error).message);
       const attempts = await dk.recordRelayTimerFailure(store, gate.phoneNumber, timer.relay, timer.releaseAt, message);
       if (!attempts) return;
@@ -1825,8 +1921,26 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
       const delayMs = Math.min(30 * 60_000, 30_000 * (2 ** Math.min(failures - 1, 6)));
       timerBackoff.set(key, { nextTryAt: Date.now() + delayMs, failures });
       logger('gate').error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
+      const now = Date.now();
       if (attempts === 3) {
-        await gateAlert(gate.phoneNumber, `Auto-release of ${label} failed`, `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
+        timerAlertAt.set(alertKey, now);
+        await gateAlert(
+          gate.phoneNumber,
+          `Auto-release of ${label} failed`,
+          `The timed hold set by ${timer.setBy} could not release the gate after 3 tries. Error: ${message} The server keeps trying, at most every 30 minutes, until it is released or the timer is cancelled.`,
+          'gateFailures',
+        ).catch(logged('email', 'Gate alert not sent'));
+      } else if (attempts > 3) {
+        const lastAlert = timerAlertAt.get(alertKey);
+        if (lastAlert === undefined || now - lastAlert >= TIMER_ALERT_REPEAT_MS) {
+          timerAlertAt.set(alertKey, now);
+          await gateAlert(
+            gate.phoneNumber,
+            `Auto-release of ${label} still failing`,
+            `The timed hold set by ${timer.setBy} has not been released after ${attempts} tries since ${timer.releaseAt}. The server keeps trying, at most every 30 minutes, until it is released or the timer is cancelled. Error: ${message}`,
+            'gateFailures',
+          ).catch(logged('email', 'Gate alert not sent'));
+        }
       }
     } finally {
       runningTimers.delete(key);
@@ -1839,12 +1953,35 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     const due = await dk.dueRelayTimers(store);
     const dueKeys = new Set(due.map((t) => `${t.phone}:${t.relay}`));
     for (const key of timerBackoff.keys()) if (!dueKeys.has(key)) timerBackoff.delete(key);
+    const dueAlertKeys = new Set(due.map((t) => `${t.phone}:${t.relay}:${t.releaseAt}`));
+    for (const key of timerAlertAt.keys()) if (!dueAlertKeys.has(key)) timerAlertAt.delete(key);
     const byGate = new Map<string, RelayTimer[]>();
     for (const timer of due) byGate.set(timer.phone, [...(byGate.get(timer.phone) || []), timer]);
     await Promise.allSettled([...byGate.values()].map(async (timers) => {
       for (const timer of timers) await runOneRelayTimer(timer);
     }));
   }
+
+  bridgeLinks?.onReady((deviceId) => {
+    if (isStopping()) return;
+    void (async () => {
+      try {
+        const row = await dk.one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE bridge_device = $1', [deviceId]);
+        if (!row || isStopping()) return;
+        const rec = await dk.getGate(store, row.phone);
+        if (!rec || isStopping()) return;
+        const prefix = `${rec.phoneNumber}:`;
+        for (const key of timerBackoff.keys()) {
+          if (key.startsWith(prefix)) timerBackoff.delete(key);
+        }
+        const gate = asGate(rec, 'admin', 'bridge');
+        gateEvents.emit(rec.phoneNumber, { type: 'job', job: publicJobFor(gate), status: jobStatusFor(gate) });
+        await checkRelayTimers();
+      } catch (err) {
+        logger('gate').error`Bridge ready handler failed (${deviceId}): ${(err as Error).message}`;
+      }
+    })();
+  });
   async function checkSchedules() {
     if (checkingSchedules || isStopping()) return;
     checkingSchedules = true;
@@ -1925,6 +2062,16 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     if (!caps.serverInitiated) return { note: 'Skipped: Local RS-232 gates require a connected browser' };
     if (what === 'send' && !caps.writesEnabled) return { note: 'Send skipped: 1812 writes are disabled' };
     if (what === 'send' && !(await dk.cacheStatus(store, gate.phoneNumber)).edited) return { note: 'Send skipped: no changes' };
+    if (gate.connType === 'serial_bridge') {
+      const live = gate.bridgeDevice ? bridgeLinks?.statusOf(gate.bridgeDevice) : null;
+      if (live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed') {
+        return { note: "Skipped: the gate's bridge was updating its radio stick" };
+      }
+      if (!config.transports.bridge.enabled || !gate.bridgeDevice
+        || (!bridgeLinks?.isReady(gate.bridgeDevice) && !(bridgeLinks?.isInStartupGrace() ?? false))) {
+        return { note: "Skipped: the gate's bridge device was offline" };
+      }
+    }
     while (accountBusy(gate)) await sleep(2000);
     if (isStopping()) return { error: 'not run, the server was stopping' };
     if (what !== 'send') {
@@ -1941,6 +2088,12 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
       if (isStopping()) return { error: 'not run, the server was stopping' };
       if (prepared.profileBlockers.length) {
         return { note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have` };
+      }
+      if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
+        const image = dk.packFullHttpBin(prepared.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
+        if (scanBridgeImageForTrigger(image)) {
+          return { note: "Send skipped: the directory contains a byte sequence that the gate's radio link cannot carry" };
+        }
       }
       return { job: startSend(gate, prepared, { scheduled: true }) };
     }, { send: true });

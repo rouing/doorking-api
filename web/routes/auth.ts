@@ -100,6 +100,11 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     networkEnabled: config.transports.network.enabled,
     allowedPorts: config.transports.network.enabled ? [...config.transports.network.allowedPorts] : [],
     serialEnabled: config.transports.serial.enabled,
+    bridgeEnabled: config.transports.bridge.enabled,
+    bridgeUrl: config.transports.bridge.enabled && config.server.publicHost
+      ? `wss://${config.server.publicHost}/api/bridge/v1`
+      : null,
+    radioUpdateEnabled: false,
   });
 
   const resolveSessionBranding = async (

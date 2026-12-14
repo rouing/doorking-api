@@ -493,6 +493,8 @@ export interface Series30SendOptions extends Series30Options {
    * programmed elsewhere and is not overwritten. null or absent skips the check.
    */
   expectedStamps?: { stamp1: number; stamp2: number } | null;
+  /** Invoked once when the send begins writing the 'D' command and image body (after handshake & stamp checks). */
+  onBodyStart?: () => void;
 }
 
 const BOARD_CHANGED_OUT_OF_BAND = 'BOARD_CHANGED_OUT_OF_BAND';
@@ -556,8 +558,10 @@ export async function sendResidentsImage(connect: StreamFactory, image: Uint8Arr
     // After this send's first 'D' the board may report the stamps that attempt wrote in header piece 0.
     if (!wroteD) checkExpectedStamps(info, options.expectedStamps);
     const stamp2 = nowSeconds();
+    const firstD = !wroteD;
     await stream.write(one(S30.D));
     wroteD = true;
+    if (firstD) options.onBodyStart?.();
     const header = image.slice(0, CHUNK);
     putU32le(header, STAMP1_OFFSET, stamp1);
     putU32le(header, STAMP2_OFFSET, stamp2);

@@ -15,6 +15,7 @@ import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
 import { DEFAULT_ALLOWED_PORTS } from './transports/link-target.ts';
 import type { SocialProviderKind } from './types.ts';
+import type { Series30Timing } from './transports/series30-stream.ts';
 
 interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used
@@ -81,6 +82,7 @@ export interface CustomDomainsConfig {
 export interface TransportsConfig {
   network: { enabled: boolean; allowPrivateIps: boolean; allowedCidrs: string[]; allowedPorts: number[] };
   serial: { enabled: boolean; allowedDevices: string[] };
+  bridge: { enabled: boolean; timing: Partial<Series30Timing>; creditWindowBytes: number; radioQueries: boolean };
 }
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
@@ -258,6 +260,24 @@ const ConfigSchema = z.strictObject({
       enabled: z.boolean({ error: 'must be true or false' }).default(false),
       allowedDevices: z.array(z.string({ error: 'must be text (in quotes)' }).trim().min(1), { error: 'must be a list of device paths' }).default([]),
     }, objError).prefault({}),
+    bridge: z.strictObject({
+      enabled: z.boolean({ error: 'must be true or false' }).default(false),
+      timing: z.strictObject({
+        preFlushMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        handshakeMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        commMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        retryTimeoutMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        idleTimeoutMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        relayPreFlushMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        relaySetDelayMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        relayResponseMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        sendWireMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        abortDelayMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+        sessionRetries: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
+      }, objError).prefault({}),
+      creditWindowBytes: intRange(2048, 16384, 2048),
+      radioQueries: z.boolean({ error: 'must be true or false' }).default(false),
+    }, objError).prefault({}),
   }, objError).prefault({}),
   gateDefaults: z.strictObject({
     siteName: textField(GATE_DEFAULTS.siteName),
@@ -359,6 +379,7 @@ const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k
   ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
   ['DKS_ENABLE_1812_WRITES', null, (s, v, k) => { s.dks.enable1812Writes = parseBool(v, k); }],
   ['DKS_SEND_OLD_STAMP', null, (s, v, k) => { s.dks.sendOldStamp = parseBool(v, k); }],
+  ['BRIDGE_ENABLED', null, (s, v, k) => { s.transports.bridge.enabled = parseBool(v, k); }],
   ['FFMPEG_PATH', null, (s, v) => { s.cameras.ffmpeg = v; }, true],
   [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
   [null, '--memory', (s, v) => { s.gateDefaults.memorySize = v; }],

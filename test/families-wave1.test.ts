@@ -725,6 +725,7 @@ test('9. transports: checkGateLink, lockKeyOf, and validateGateTarget default se
       allowedPorts: [...dk.DEFAULT_ALLOWED_PORTS],
     },
     serial: { enabled: false, allowedDevices: [] },
+    bridge: { enabled: false, timing: {}, creditWindowBytes: 2048, radioQueries: false },
   };
   assert.deepEqual(policy.network.allowedPorts, [1040, 1500]);
 

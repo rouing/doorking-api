@@ -51,6 +51,7 @@ export class Application {
     }
     await this.offerFirstSetup(modules);
     this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
+    this.fastify.server.on('upgrade', modules.bridges.handleUpgrade);
     await this.fastify.listen({ port: modules.context.PORT, host: modules.context.HOST });
     this.announce(modules);
     this.startBackgroundWork(modules);
@@ -65,8 +66,9 @@ export class Application {
    */
   async stop(reason = 'stop'): Promise<void> {
     if (!this.modules || this.stopping) return;
-    const { context, jobs, mail, snapshots, webhooks } = this.modules;
+    const { bridges, context, jobs, mail, snapshots, webhooks } = this.modules;
     this.stopping = true;
+    bridges.beginStop();
     for (const timer of this.timers) clearInterval(timer);
     jobs.stopNewJobs();
     jobs.cancelNonCriticalLocalSyncs();
@@ -90,6 +92,7 @@ export class Application {
     }
     context.cameras.stopAll();
     await Promise.race([Promise.all([mail.mailIdle(), webhooks.webhooksIdle()]), new Promise((resolve) => { setTimeout(resolve, Math.max(0, until - Date.now())).unref(); })]);
+    bridges.closeAll(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
     this.fastify?.server.closeAllConnections();
     await this.fastify?.close().catch(() => {});
     if (this.store) await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
@@ -151,6 +154,7 @@ export class Application {
     this.timers = [
       setInterval(checkSchedules, SCHEDULE_TICK_MS).unref(),
       setInterval(sweepSessions, 60000).unref(),
+      setInterval(() => { modules.bridges.checkOffline().catch(logged('bridge', 'Offline check failed')); }, 60000).unref(),
       setInterval(sendEmails, 30000).unref(),
       setInterval(deliverWebhooks, 30000).unref(),
       setInterval(() => {

@@ -148,12 +148,12 @@ test('decodeFileText: empty, whitespace and "None" replies are empty files; othe
 // 1.1 Connection type metadata
 
 test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
-  assert.deepEqual([...dk.CONN_TYPES], ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem', 'network_tcp', 'rs232', 'local_serial']);
+  assert.deepEqual([...dk.CONN_TYPES], ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem', 'network_tcp', 'rs232', 'serial_bridge', 'local_serial']);
   for (const blank of [undefined, null, '']) assert.equal(dk.checkConnType(blank), 'dks_cellular');
   for (const t of dk.CONN_TYPES) assert.equal(dk.checkConnType(t), t);
   for (const bad of ['DKS Cellular', 'modem', 3, {}]) {
     assert.throws(() => dk.checkConnType(bad), (err: Error & { status?: number }) =>
-      err.status === 400 && /dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, or local_serial/.test(err.message));
+      err.status === 400 && /dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, serial_bridge, or local_serial/.test(err.message));
   }
   const s30Base = {
     systemFamily: 'series30',
@@ -198,12 +198,17 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
   assert.deepEqual(dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series30' }, wOff),
     { ...s30Base, liveRelays: false, liveRelaysReason: 'connection', fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
   assert.equal(dk.CONN_TYPE_META.im_server_modem.relayComType, null);
+  assert.equal(dk.CONN_TYPE_META.serial_bridge.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.local_serial.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.dks_voip.relayComType, 'DKS VoIP Voice + Data');
-  for (const t of ['network_tcp', 'rs232'] as const) {
+  for (const t of ['network_tcp', 'rs232', 'serial_bridge'] as const) {
     assert.deepEqual(dk.capabilitiesFor({ connType: t, systemFamily: 'series30' }, wOff),
       { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   }
+  assert.throws(() => dk.checkConnTypeForFamily('serial_bridge', 'series4e'), (err: Error & { status?: number }) => err.status === 400);
+  assert.throws(() => dk.checkConnTypeForFamily('serial_bridge', 'series1812'), (err: Error & { status?: number }) => err.status === 400);
+  assert.equal(dk.lockKeyOf({ connType: 'serial_bridge', bridgeDevice: '0123456789abcdef' }), 'bridge:0123456789abcdef');
+  assert.equal(dk.lockKeyOf({ connType: 'serial_bridge' }), '');
   // Series-1812 capability matrix (writes gated by enable1812Writes; liveRelays enabled immediately on cellular + network_tcp).
   const s1812Cell = dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series1812' }, wOff);
   assert.equal(s1812Cell.systemFamily, 'series1812');
@@ -1597,7 +1602,7 @@ test('Gate login: a change to a connection type without live relays is refused w
     };
     const clear = () => dk.run(store, 'DELETE FROM relay_timers WHERE phone = $1', [phone]);
 
-    // Each kind of row refuses the change: timed, untimed, seen at the gate, and a timer at the retry cap.
+    // Each kind of row refuses the change: timed, untimed, seen at the gate, and a timer that failed 10 times.
     for (const [releaseAt, setBy] of [[new Date(Date.now() + 60_000), 'admin'], [null, 'admin'], [null, dk.RELAY_HOLD_SEEN_ON_BOARD]] as const) {
       await dk.recordRelayHold(store, phone, 1, releaseAt, setBy);
       const seen = setBy === 'admin' ? 'set by admin' : 'seen held at the gate';
@@ -1671,7 +1676,7 @@ test('Gate login: the check job refuses a row written after the route\'s guard; 
     await dk.run(store, 'DELETE FROM relay_timers WHERE phone = $1', [phone]);
     let written = false;
     const saved = await withQuery(async (sql) => {
-      if (written || !/^UPDATE managed_gates SET master_code/.test(sql)) return;
+      if (written || !/^UPDATE relay_timers SET release_at = NULL/.test(sql)) return;
       written = true;
       await dk.recordRelayHold(store, phone, 2, new Date(Date.now() + 60_000), 'admin');
     }, () => runJob(call, 'PUT', `${G_URL}/login`, { connType: 'im_server_modem' }));
@@ -1797,4 +1802,27 @@ test('GET /api/gate-capabilities answers for a family, a connection type and a p
     await dk.registerGate(store, { ...GATE, phoneNumber: '5550103', systemFamily: 'series1812' }, 'admin');
     assert.deepEqual((await call('GET', '/api/gates/5550102/login')).body.firmwareRange, [0x15, 0x1e]);
     assert.equal((await call('GET', '/api/gates/5550103/login')).body.firmwareRange, null);
+  }));
+
+test('serial_bridge: Add Gate preserves buzzEnabled and portal settings (SB-2)',
+  { timeout: 60000 }, () => withServer(async ({ store, call }) => {
+    const devId = '0123456789abcdef';
+    const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    await dk.registerBridgeDevice(store, {
+      id: devId,
+      spkiBase64: (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),
+      name: 'Test Bridge',
+      owner: 'admin',
+    });
+    const phone = '9000000055';
+    await dk.registerGate(store, {
+      phoneNumber: phone, masterCode: '1234', dksUser: '', dksPassword: '', connType: 'serial_bridge', bridgeDevice: devId,
+    }, 'admin');
+    await call('PUT', `/api/gates/${phone}/portal/settings`, { buzzEnabled: true });
+    const me = await call('GET', `/api/portal/gates/${phone}/me`);
+    assert.equal(me.status, 200);
+    assert.equal((me.body.portal as Record<string, unknown>).buzzEnabled, true);
+    const gate = me.body.gate as Record<string, unknown>;
+    assert.equal(gate.connType, 'serial_bridge');
+    assert.equal((gate.capabilities as Record<string, unknown>).liveRelays, true);
   }));

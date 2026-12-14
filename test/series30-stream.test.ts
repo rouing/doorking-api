@@ -7,6 +7,7 @@ import {
   pullResidentsImage, pullTransactionsImage, relayCommand, sendResidentsImage, setRelayCodes, unpackRelays,
   type ByteStream, type Series30Timing,
 } from '../src/transports/series30-stream.ts';
+import { SERIAL_BRIDGE_TIMING } from '../src/transports/bridge-stream.ts';
 
 const FAST: Partial<Series30Timing> = {
   preFlushMs: 1, handshakeMs: 1, commMs: 1, retryTimeoutMs: 20, idleTimeoutMs: 20, relayPreFlushMs: 1,
@@ -56,6 +57,7 @@ class SimBoard {
     const log: number[] = [];
     this.wire.push(log);
     let inbox: number[] = [];
+    let inboxHead = 0;
     let mode: { kind: 'idle' } | { kind: 'collect'; cmd: number; need: number; got: number[] } | { kind: 'recv'; got: number } = { kind: 'idle' };
     let payload = new Uint8Array(S30_IMAGE_SIZE);
     const board = this;
@@ -118,18 +120,22 @@ class SimBoard {
     };
     return {
       async read(count, ms) {
-        if (!inbox.length && ms > 0) await new Promise((resolve) => { setTimeout(resolve, ms); });
-        const out = inbox.slice(0, Math.min(count, board.readLimit));
-        inbox = inbox.slice(out.length);
+        if (inboxHead >= inbox.length && ms > 0) await new Promise((resolve) => { setTimeout(resolve, ms); });
+        const avail = inbox.length - inboxHead;
+        const take = Math.min(avail, count, board.readLimit);
+        const out = new Uint8Array(take);
+        for (let i = 0; i < take; i++) out[i] = inbox[inboxHead + i];
+        inboxHead += take;
+        if (inboxHead >= inbox.length) { inbox = []; inboxHead = 0; }
         await Promise.resolve();
-        return Uint8Array.from(out);
+        return out;
       },
       async write(data) {
         log.push(...data);
         if (data[0] === S30.I && data.length === 5) board.lastCode = [...data.subarray(1)].join('');
         for (const byte of data) onByte(byte);
       },
-      async drain() { inbox = []; },
+      async drain() { inbox = []; inboxHead = 0; },
       async close() {},
     };
   };
@@ -446,4 +452,129 @@ test('expectedStamps: after an attempt aborted past header piece 0, the retry se
   assert.equal(board.wire[1][board.wire[1].length - 1 - S30_IMAGE_SIZE], S30.D);
   assert.deepEqual(board.received!.subarray(0xf80, 64000), image.subarray(0xf80, 64000));
   assert.equal(board.stamp1, 1234567);
+});
+
+test('onBodyStart (UD-B9): fires once on first body write, not on stamp mismatch or wire callers without it', async () => {
+  const board = stampedBoard(STAMPED.stamp1, STAMPED.stamp2);
+  board.takesHeaderStamps = true;
+  board.abortSendAt = 0xf80 + 2 * 0x400;
+  let calls = 0;
+  await sendResidentsImage(board.connect, pattern(S30_IMAGE_SIZE, 18), {
+    masterCode: '1234',
+    timing: FAST,
+    expectedStamps: STAMPED,
+    onBodyStart: () => { calls++; },
+  });
+  assert.equal(calls, 1);
+
+  // Stamp mismatch aborts before 'D', so onBodyStart does not fire.
+  const mismatchBoard = stampedBoard(STAMPED.stamp1, STAMPED.stamp2 + 1);
+  let mismatchCalls = 0;
+  await assert.rejects(
+    sendResidentsImage(mismatchBoard.connect, pattern(S30_IMAGE_SIZE, 19), {
+      masterCode: '1234',
+      timing: FAST,
+      expectedStamps: STAMPED,
+      onBodyStart: () => { mismatchCalls++; },
+    }),
+  );
+  assert.equal(mismatchCalls, 0);
+
+  // Wire callers omitting onBodyStart work unchanged.
+  const wireBoard = stampedBoard(STAMPED.stamp1, STAMPED.stamp2);
+  const wireRes = await sendResidentsImage(wireBoard.connect, pattern(S30_IMAGE_SIZE, 20), {
+    masterCode: '1234',
+    timing: FAST,
+    expectedStamps: STAMPED,
+  });
+  assert.equal(wireRes.outcome, 'sent');
+});
+
+test('SimBoard over simulated slow half-duplex link (scaled 250 ms RTT, echo loss, 1920 B/s) passes with SERIAL_BRIDGE_TIMING', async () => {
+  // Verify exact TC-1 SERIAL_BRIDGE_TIMING budgets for a 250 ms RTT / 1920 B/s LoRa link.
+  assert.equal(SERIAL_BRIDGE_TIMING.preFlushMs, 1500);
+  assert.equal(SERIAL_BRIDGE_TIMING.handshakeMs, 400);
+  assert.equal(SERIAL_BRIDGE_TIMING.commMs, 400);
+  assert.equal(SERIAL_BRIDGE_TIMING.retryTimeoutMs, 10_000);
+  assert.equal(SERIAL_BRIDGE_TIMING.idleTimeoutMs, 20_000);
+  assert.equal(SERIAL_BRIDGE_TIMING.relayPreFlushMs, 500);
+  assert.equal(SERIAL_BRIDGE_TIMING.relaySetDelayMs, 50);
+  assert.equal(SERIAL_BRIDGE_TIMING.relayResponseMs, 30_000);
+  assert.equal(SERIAL_BRIDGE_TIMING.sendWireMs, 204_000);
+  assert.equal(SERIAL_BRIDGE_TIMING.abortDelayMs, 3000);
+  assert.equal(SERIAL_BRIDGE_TIMING.sessionRetries, 3);
+  assert.ok(SERIAL_BRIDGE_TIMING.handshakeMs > 250);
+  assert.ok(SERIAL_BRIDGE_TIMING.commMs > 250);
+
+  // Scale TC-1 timers and link delays down by 100x so the test exercises the exact
+  // half-duplex ratios in real wall-clock time (~150 ms) with zero mock-timer churn.
+  const SCALE = 100;
+  const SCALED_TIMING: Series30Timing = {
+    preFlushMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.preFlushMs / SCALE)),
+    handshakeMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.handshakeMs / SCALE)),
+    commMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.commMs / SCALE)),
+    retryTimeoutMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.retryTimeoutMs / SCALE)),
+    idleTimeoutMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.idleTimeoutMs / SCALE)),
+    relayPreFlushMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.relayPreFlushMs / SCALE)),
+    relaySetDelayMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.relaySetDelayMs / SCALE)),
+    relayResponseMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.relayResponseMs / SCALE)),
+    sendWireMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.sendWireMs / SCALE)),
+    abortDelayMs: Math.max(1, Math.round(SERIAL_BRIDGE_TIMING.abortDelayMs / SCALE)),
+    sessionRetries: SERIAL_BRIDGE_TIMING.sessionRetries,
+  };
+
+  const board = new SimBoard();
+  board.readLimit = 1024;
+  const RTT_MS = 2;
+  let dropOneWakeEcho = true;
+  const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
+
+  const slowHalfDuplexConnect = async (): Promise<ByteStream> => {
+    const inner = await board.connect();
+    let turnPending = false;
+    return {
+      async write(data: Uint8Array) {
+        turnPending = true;
+        if (data.length >= 256) await sleep(1);
+        await inner.write(data);
+        // Simulate losing the very first wake-up 'X' echo on the radio link.
+        if (dropOneWakeEcho && data.length === 1 && data[0] === S30.X) {
+          dropOneWakeEcho = false;
+          await inner.drain(0);
+        }
+      },
+      async read(count: number, timeoutMs: number) {
+        if (timeoutMs === 0) return inner.read(count, 0);
+        if (turnPending) {
+          turnPending = false;
+          if (RTT_MS > timeoutMs) return new Uint8Array(0);
+          await sleep(RTT_MS);
+          return inner.read(count, Math.max(1, timeoutMs - RTT_MS));
+        }
+        return inner.read(count, timeoutMs);
+      },
+      async drain(ms: number) {
+        await sleep(Math.min(ms, 5));
+        return inner.drain(0);
+      },
+      close: () => inner.close(),
+    };
+  };
+
+  // 1. Pull residents (handshake with lost echo + 128 KB download).
+  const pulled = await pullResidentsImage(slowHalfDuplexConnect, { masterCode: '1234', timing: SCALED_TIMING });
+  assert.equal(Buffer.compare(pulled, board.image), 0);
+
+  // 2. Send residents (handshake + 128 KB upload).
+  const nextImage = pattern(S30_IMAGE_SIZE, 99);
+  const sent = await sendResidentsImage(slowHalfDuplexConnect, nextImage, { masterCode: '1234', timing: SCALED_TIMING });
+  assert.equal(sent.outcome, 'sent');
+  assert.equal(Buffer.compare(board.received!.subarray(0xf80, 64000), nextImage.subarray(0xf80, 64000)), 0);
+
+  // 3. Relays (set + get).
+  const wanted = '1' + '0'.repeat(18);
+  const setRes = await setRelayCodes(slowHalfDuplexConnect, board.relays, wanted, { timing: SCALED_TIMING });
+  assert.equal(setRes.codes, wanted);
+  const getRes = await getRelayCodes(slowHalfDuplexConnect, { timing: SCALED_TIMING });
+  assert.equal(getRes, wanted);
 });
