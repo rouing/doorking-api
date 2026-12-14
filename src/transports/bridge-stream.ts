@@ -358,6 +358,7 @@ export interface BridgeLinks {
   connectionOf(deviceId: string): BridgeConnectionHandle | null;
   isOnline(deviceId: string): boolean;
   isReady(deviceId: string): boolean;
+  hasActiveSession(deviceId: string): boolean;
   statusOf(deviceId: string): BridgeLiveStatus | null;
   updateHello(deviceId: string, hello: HelloMsg, conn?: BridgeConnectionHandle): { becameReady: boolean };
   updateStatus(deviceId: string, status: StatusMsg, conn?: BridgeConnectionHandle): { becameReady: boolean; radioChangedToUnknown: boolean };
@@ -539,6 +540,10 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   function isReady(deviceId: string): boolean {
     const rec = links.get(deviceId);
     return Boolean(rec && rec.status.serialReady);
+  }
+
+  function hasActiveSession(deviceId: string): boolean {
+    return sessions.has(deviceId);
   }
 
   function statusOf(deviceId: string): BridgeLiveStatus | null {
@@ -1071,6 +1076,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     connectionOf,
     isOnline,
     isReady,
+    hasActiveSession,
     statusOf,
     updateHello,
     updateStatus,

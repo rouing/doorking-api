@@ -3,11 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { WebSocket } from 'ws';
+import * as dk from '../index.ts';
 import { closeStore, connectionSettings, createCameraRunner, loadConfig, openStore, type Store } from '../index.ts';
 import { Application } from '../web/app.ts';
+import { createBridges } from '../web/bridges.ts';
+import type { ContextModule } from '../web/context.ts';
 import {
   BRIDGE_OTA_MAX_BYTES,
   BridgeOtaTokenRegistry,
@@ -29,6 +34,7 @@ import {
   listOtaReleases,
   otaArtifactPathFor,
   parseBoardVariant,
+  resolveBridgeOtaRelease,
   revokeOtaTokensForDevice,
   validatePqSig,
 } from '../src/bridge-ota.ts';
@@ -901,4 +907,337 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
     fetchGithubMergedBridgeBinary({ variant: 'esp32-s3' as never, fetchImpl: goodFetch }),
     (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
   );
+});
+
+function generateDeviceKeyPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spkiDer = publicKey.export({ format: 'der', type: 'spki' });
+  return {
+    deviceId: dk.deviceIdOf(spkiDer),
+    publicKeySpkiBase64: spkiDer.toString('base64'),
+    privateKey,
+  };
+}
+
+function signAuthPayload(opts: { privateKey: crypto.KeyObject; host: string; deviceId: string; nonce: string }): string {
+  const input = Buffer.from(dk.authSigningInput(opts.host, opts.deviceId, opts.nonce), 'utf8');
+  return crypto.sign('sha256', input, opts.privateKey).toString('base64');
+}
+
+test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and WebSocket flow (latest, specific version, unknown version, busy/rate-limit)', async () => {
+  // 1. Protocol schema validation
+  assert.deepEqual(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest' })), {
+    kind: 'ota_request',
+    msg: { type: 'ota_request', version: 'latest' },
+  });
+  assert.deepEqual(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'v1.15.0' })), {
+    kind: 'ota_request',
+    msg: { type: 'ota_request', version: 'v1.15.0' },
+  });
+  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: '' })).kind, 'invalid');
+  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'x'.repeat(33) })).kind, 'invalid');
+  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest', extra: 1 })).kind, 'invalid');
+
+  clearGithubOtaCache();
+  await withTestStore(async ({ store, mediaDir }) => {
+    const bin114 = Buffer.from('ESP32-P4-ETH-V1.14.0');
+    const bin115 = Buffer.from('ESP32-P4-ETH-V1.15.0');
+    const bin116 = Buffer.from('ESP32-P4-ETH-V1.16.0');
+    const sha115 = crypto.createHash('sha256').update(bin115).digest('hex');
+    const sha116 = crypto.createHash('sha256').update(bin116).digest('hex');
+
+    // Seed 1.14.0 in DB as fallback for 'latest' when GitHub is unreachable
+    const dbRel114 = await createOtaRelease(store, {
+      id: 'rel_eth_114',
+      boardVariant: 'p4-eth',
+      version: '1.14.0',
+      binary: bin114,
+      uploadedBy: 'admin@example.test',
+      mediaDir,
+    });
+
+    // GitHub unreachable fallback for 'latest'
+    const failingFetch = (async () => new Response('Service Unavailable', { status: 503 })) as typeof fetch;
+    const fallbackLatest = await resolveBridgeOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: 'latest',
+      mediaDir,
+      fetchImpl: failingFetch,
+    });
+    assert.equal(fallbackLatest?.id, dbRel114.id);
+
+    // Mock GitHub serving /releases/latest (v1.16.0) and /releases/tags/v1.15.0 (v1.15.0)
+    const githubFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v1.16.0',
+          assets: [
+            { name: 'ota-manifest.json', browser_download_url: 'https://objects.githubusercontent.com/v1.16.0/ota-manifest.json' },
+            { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v1.16.0/bridge-p4-eth.bin' },
+          ],
+        }), { status: 200 });
+      }
+      if (url.includes('/releases/tags/v1.15.0')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v1.15.0',
+          assets: [
+            { name: 'ota-manifest.json', browser_download_url: 'https://objects.githubusercontent.com/v1.15.0/ota-manifest.json' },
+            { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v1.15.0/bridge-p4-eth.bin' },
+          ],
+        }), { status: 200 });
+      }
+      if (url.endsWith('/v1.16.0/ota-manifest.json')) {
+        return new Response(JSON.stringify({
+          version: '1.16.0',
+          variants: { 'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: bin116.length, sha256: sha116 } },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/v1.16.0/bridge-p4-eth.bin')) {
+        return new Response(new Uint8Array(bin116), { status: 200, headers: { 'content-length': String(bin116.length) } });
+      }
+      if (url.endsWith('/v1.15.0/ota-manifest.json')) {
+        return new Response(JSON.stringify({
+          version: '1.15.0',
+          variants: { 'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: bin115.length, sha256: sha115 } },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/v1.15.0/bridge-p4-eth.bin')) {
+        return new Response(new Uint8Array(bin115), { status: 200, headers: { 'content-length': String(bin115.length) } });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    // Unknown version returns null
+    const unknownRes = await resolveBridgeOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '99.99.99',
+      mediaDir,
+      fetchImpl: githubFetch,
+    });
+    assert.equal(unknownRes, null);
+
+    // WebSocket integration tests
+    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-ota-ws-cfg-'));
+    const cfgPath = path.join(cfgDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      server: { publicHost: 'hub.example.com' },
+      transports: { bridge: { enabled: true } },
+    }), { mode: 0o600 });
+    const bridgeLinks = dk.createBridgeLinks();
+    const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
+
+    const bridges = createBridges({
+      bridgeLinks,
+      config,
+      gateAlert: async () => {},
+      logged: () => () => {},
+      PUBLIC_HOST: 'hub.example.com',
+      ROOT: mediaDir,
+      store,
+      isPublicHost: (host) => host === 'hub.example.com',
+      otaFetch: githubFetch,
+    } as unknown as ContextModule & { gateAlert: () => Promise<void>; isPublicHost: (h: string) => boolean; otaFetch: typeof fetch });
+
+    const server = http.createServer();
+    server.on('upgrade', (req, socket, head) => {
+      void bridges.handleUpgrade(req, socket, head);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    async function registerDevice(keys: ReturnType<typeof generateDeviceKeyPair>, gatePhone: string) {
+      await dk.run(
+        store,
+        `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
+         VALUES ($1, 'hash', false, false, now(), 'test', 0)
+         ON CONFLICT (username) DO NOTHING`,
+        ['admin@example.test'],
+      );
+      await dk.run(
+        store,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
+         VALUES ($1, 'enc', 'dks', 'enc', 'admin@example.test', NOW())
+         ON CONFLICT (phone) DO NOTHING`,
+        [gatePhone],
+      );
+      await dk.registerBridgeDevice(store, {
+        id: keys.deviceId,
+        spkiBase64: keys.publicKeySpkiBase64,
+        name: `Bridge ${keys.deviceId.slice(0, 4)}`,
+        owner: 'admin@example.test',
+        gatePhone,
+        boardVariant: 'p4-eth',
+        keySource: 'nvs_sw',
+        firmware: '1.14.0',
+      });
+    }
+
+    async function connectBridge(keys: ReturnType<typeof generateDeviceKeyPair>): Promise<{
+      ws: WebSocket;
+      nextMsg: () => Promise<Record<string, unknown>>;
+    }> {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${dk.BRIDGE_WS_PATH}`, {
+        headers: {
+          Host: 'hub.example.com',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+        },
+      });
+      const queue: Record<string, unknown>[] = [];
+      const waiters: Array<(msg: Record<string, unknown>) => void> = [];
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        const waiter = waiters.shift();
+        if (waiter) waiter(msg);
+        else queue.push(msg);
+      });
+      const nextMsg = () => new Promise<Record<string, unknown>>((resolve, reject) => {
+        const queued = queue.shift();
+        if (queued) {
+          resolve(queued);
+          return;
+        }
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for WS message')), 5000);
+        waiters.push((msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        });
+      });
+
+      const challenge = await nextMsg();
+      assert.equal(challenge.type, 'challenge');
+      ws.send(JSON.stringify({
+        type: 'auth',
+        v: 1,
+        deviceId: keys.deviceId,
+        publicKey: keys.publicKeySpkiBase64,
+        signature: signAuthPayload({
+          privateKey: keys.privateKey,
+          host: 'hub.example.com',
+          deviceId: keys.deviceId,
+          nonce: challenge.nonce as string,
+        }),
+      }));
+      const welcome = await nextMsg();
+      assert.equal(welcome.type, 'welcome');
+
+      ws.send(JSON.stringify({
+        type: 'hello',
+        protocol: 1,
+        firmware: '1.14.0',
+        board: 'ESP32-P4-ETH',
+        boardVariant: 'p4-eth',
+        chipRev: '1',
+        keySource: 'nvs_sw',
+        link: 'ethernet',
+        serialReady: true,
+        serialBaud: 9600,
+        linked: true,
+        localUserGen: 0,
+        features: ['ota'],
+      }));
+      // Wait for hello to be processed by BridgeLinks
+      for (let i = 0; i < 40 && !bridgeLinks.statusOf(keys.deviceId)?.features.includes('ota'); i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return { ws, nextMsg };
+    }
+
+    try {
+      // Case A: 'latest' auto-pulls 1.16.0 from GitHub, sends ack + ota_start, writes audit log, and rate-limits repeat
+      const keysA = generateDeviceKeyPair();
+      await registerDevice(keysA, '5551110001');
+      const connA = await connectBridge(keysA);
+
+      connA.ws.send(JSON.stringify({ type: 'ota_request', version: 'latest' }));
+      const ackA = await connA.nextMsg();
+      assert.equal(ackA.type, 'ota_request_ack');
+      assert.equal(ackA.ok, true);
+      assert.equal(ackA.version, '1.16.0');
+      assert.ok(typeof ackA.releaseId === 'string' && ackA.releaseId.length > 0);
+
+      const adminCmdA = await connA.nextMsg();
+      assert.equal(adminCmdA.type, 'admin');
+      assert.equal(adminCmdA.op, 'ota_start');
+      assert.equal(adminCmdA.releaseId, ackA.releaseId);
+      assert.equal(adminCmdA.version, '1.16.0');
+      assert.equal(adminCmdA.boardVariant, 'p4-eth');
+      assert.equal(adminCmdA.sha256, sha116);
+      assert.match(String(adminCmdA.otaToken), /^[0-9a-f]{64}$/);
+      assert.equal(bridges.otaTracker.get(keysA.deviceId)?.state, 'starting');
+
+      connA.ws.send(JSON.stringify({
+        type: 'admin_result',
+        id: adminCmdA.id,
+        ok: true,
+        accepted: true,
+        releaseId: ackA.releaseId,
+      }));
+
+      // Wait briefly for audit log write
+      let auditEntries: Awaited<ReturnType<typeof dk.listBridgeAudit>> = [];
+      for (let i = 0; i < 40; i++) {
+        auditEntries = await dk.listBridgeAudit(store, keysA.deviceId);
+        if (auditEntries.length > 0) break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.equal(auditEntries.length, 1);
+      assert.equal(auditEntries[0]!.action, 'ota_start');
+      assert.equal(auditEntries[0]!.actor, 'bridge_console');
+      assert.equal(auditEntries[0]!.detail?.version, '1.16.0');
+
+      // Immediate second request hits per-device 10s rate limit
+      connA.ws.send(JSON.stringify({ type: 'ota_request', version: 'latest' }));
+      const rateAck = await connA.nextMsg();
+      assert.deepEqual(rateAck, { type: 'ota_request_ack', ok: false, error: 'rate_limited' });
+      connA.ws.terminate();
+
+      // Case B: specific version 'v1.15.0' auto-pulls tag v1.15.0 from GitHub
+      const keysB = generateDeviceKeyPair();
+      await registerDevice(keysB, '5551110002');
+      const connB = await connectBridge(keysB);
+
+      connB.ws.send(JSON.stringify({ type: 'ota_request', version: 'v1.15.0' }));
+      const ackB = await connB.nextMsg();
+      assert.equal(ackB.type, 'ota_request_ack');
+      assert.equal(ackB.ok, true);
+      assert.equal(ackB.version, '1.15.0');
+      const adminCmdB = await connB.nextMsg();
+      assert.equal(adminCmdB.type, 'admin');
+      assert.equal(adminCmdB.op, 'ota_start');
+      assert.equal(adminCmdB.sha256, sha115);
+      connB.ws.send(JSON.stringify({
+        type: 'admin_result',
+        id: adminCmdB.id,
+        ok: true,
+        accepted: true,
+        releaseId: ackB.releaseId,
+      }));
+      connB.ws.terminate();
+
+      // Case C: unknown version returns release_not_found
+      const keysC = generateDeviceKeyPair();
+      await registerDevice(keysC, '5551110003');
+      const connC = await connectBridge(keysC);
+      connC.ws.send(JSON.stringify({ type: 'ota_request', version: '99.99.99' }));
+      const ackC = await connC.nextMsg();
+      assert.deepEqual(ackC, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });
+      connC.ws.terminate();
+
+      // Case D: busy when OTA is already in progress
+      const keysD = generateDeviceKeyPair();
+      await registerDevice(keysD, '5551110004');
+      const connD = await connectBridge(keysD);
+      bridges.otaTracker.markStarting(keysD.deviceId, dbRel114);
+      connD.ws.send(JSON.stringify({ type: 'ota_request', version: '1.14.0' }));
+      const ackD = await connD.nextMsg();
+      assert.deepEqual(ackD, { type: 'ota_request_ack', ok: false, error: 'busy' });
+      connD.ws.terminate();
+    } finally {
+      bridges.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(cfgDir, { recursive: true, force: true });
+    }
+  });
 });

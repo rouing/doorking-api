@@ -203,6 +203,11 @@ export const OtaResultMsgSchema = z.object({
   restarting: z.boolean().optional(),
 });
 
+export const OtaRequestMsgSchema = z.strictObject({
+  type: z.literal('ota_request'),
+  version: z.string().min(1).max(32),
+});
+
 // --- Remote Admin Op Result Schemas (RC-5, RC-6, RC-12, RC-22..RC-26) ---
 // Each schema strips unknown fields when validating `ok: true` results.
 
@@ -369,6 +374,7 @@ export type ConsoleAuthStartMsg = z.infer<typeof ConsoleAuthStartMsgSchema>;
 export type ConsoleGateAssignMsg = z.infer<typeof ConsoleGateAssignMsgSchema>;
 export type OtaProgressMsg = z.infer<typeof OtaProgressMsgSchema>;
 export type OtaResultMsg = z.infer<typeof OtaResultMsgSchema>;
+export type OtaRequestMsg = z.infer<typeof OtaRequestMsgSchema>;
 
 export type ParsedDeviceMsg =
   | { kind: 'auth'; msg: AuthMsg }
@@ -383,6 +389,7 @@ export type ParsedDeviceMsg =
   | { kind: 'console_gate_assign'; msg: ConsoleGateAssignMsg }
   | { kind: 'ota_progress'; msg: OtaProgressMsg }
   | { kind: 'ota_result'; msg: OtaResultMsg }
+  | { kind: 'ota_request'; msg: OtaRequestMsg }
   | { kind: 'unknown'; type: string }
   | { kind: 'invalid' };
 
@@ -399,6 +406,7 @@ const DEVICE_MSG_SCHEMAS = {
   console_gate_assign: ConsoleGateAssignMsgSchema,
   ota_progress: OtaProgressMsgSchema,
   ota_result: OtaResultMsgSchema,
+  ota_request: OtaRequestMsgSchema,
 } as const;
 
 /** Parses an incoming text frame from a bridge device without logging invalid payloads (`DC-6`, `DC-10`, `R1-19`). */
