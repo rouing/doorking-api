@@ -1247,3 +1247,58 @@ export async function fetchGithubMergedBridgeBinary(opts?: {
     bytes,
   };
 }
+
+/**
+ * Resolves an OTA release for `boardVariant` by `'latest'` or a specific version string
+ * (with leading `'v'` stripped). Checks local DB and auto-pulls from GitHub Releases as needed;
+ * for `'latest'`, falls back to the newest DB release for `boardVariant` if GitHub is unreachable.
+ */
+export async function resolveBridgeOtaRelease(
+  store: Store,
+  opts: {
+    boardVariant: BridgeBoardVariant;
+    version: string;
+    mediaDir?: string;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<BridgeOtaRelease | null> {
+  const boardVariant = parseBoardVariant(opts.boardVariant);
+  const raw = opts.version.trim();
+  const isLatest = raw.toLowerCase() === 'latest';
+  const normalized = isLatest ? 'latest' : raw.replace(/^v/i, '');
+  if (!normalized) return null;
+
+  const mediaDir = opts.mediaDir ?? DEFAULT_MEDIA_DIR;
+
+  if (isLatest) {
+    try {
+      const pulled = await importGithubBridgeRelease(store, 'bridge_console', {
+        boardVariant,
+        mediaDir,
+        fetchImpl: opts.fetchImpl,
+      });
+      const hit = pulled.imported[0] ?? pulled.skipped[0];
+      if (hit) return hit;
+    } catch {
+      // Fall back to newest DB release for this boardVariant when GitHub is unreachable.
+    }
+    const existing = await listOtaReleases(store, { boardVariant });
+    return existing[0] ?? null;
+  }
+
+  const dbReleases = await listOtaReleases(store, { boardVariant });
+  const existing = dbReleases.find((r) => r.version.replace(/^v/i, '') === normalized);
+  if (existing) return existing;
+
+  try {
+    const pulled = await importGithubBridgeRelease(store, 'bridge_console', {
+      tag: `v${normalized}`,
+      boardVariant,
+      mediaDir,
+      fetchImpl: opts.fetchImpl,
+    });
+    return pulled.imported[0] ?? pulled.skipped[0] ?? null;
+  } catch {
+    return null;
+  }
+}

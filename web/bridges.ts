@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { RateLimiterMemory } from 'rate-limiter-flexible';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -176,7 +177,10 @@ export interface PendingBridgeSnapshot {
 }
 
 export function createBridges(
-  deps: ContextModule & Pick<MailModule, 'gateAlert'> & { isPublicHost?: (host: string) => boolean },
+  deps: ContextModule & Pick<MailModule, 'gateAlert'> & {
+    isPublicHost?: (host: string) => boolean;
+    otaFetch?: typeof fetch;
+  },
 ) {
   const { bridgeLinks, config, gateAlert, logged, PUBLIC_HOST, store } = deps;
   const startedAt = Date.now();
@@ -211,6 +215,7 @@ export function createBridges(
   const pendingConsoleAuthLimiter = new RateLimiterMemory({ points: 3, duration: UPGRADE_WINDOW_S });
   const pendingConsoleAuthAddrLimiter = new RateLimiterMemory({ points: 10, duration: UPGRADE_WINDOW_S });
   const registeredConsoleAuthLimiter = new RateLimiterMemory({ points: 3, duration: UPGRADE_WINDOW_S });
+  const otaRequestLimiter = new RateLimiterMemory({ points: 1, duration: 10 });
 
   function isInStartupGrace(): boolean {
     return Date.now() - startedAt < STARTUP_GRACE_MS;
@@ -819,6 +824,86 @@ export function createBridges(
       summary: `Assigned bridge device "${outcome.name}" (${dk.displayIdOf(deviceId)}) via console sign-in`,
     });
     sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: true });
+  }
+
+  async function handleOtaRequest(deviceId: string, rawVersion: string): Promise<void> {
+    try {
+      await otaRequestLimiter.consume(deviceId);
+    } catch {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'rate_limited' });
+      return;
+    }
+
+    const live = bridgeLinks.statusOf(deviceId);
+    const currentOta = otaTracker.get(deviceId);
+    const otaActive = Boolean(
+      currentOta && (
+        currentOta.state === 'starting'
+        || currentOta.state === 'downloading'
+        || currentOta.state === 'verifying'
+        || currentOta.state === 'rebooting'
+      ),
+    );
+    if (
+      bridgeLinks.hasActiveSession(deviceId)
+      || bridgeLinks.isBridgeAdminInFlight(deviceId)
+      || live?.stickUpdate?.state === 'running'
+      || otaActive
+    ) {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'busy' });
+      return;
+    }
+
+    if (!live || !live.features.includes('ota')) {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'unsupported' });
+      return;
+    }
+
+    const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
+    const boardVariant = live.boardVariant ?? row?.board_variant ?? null;
+    if (!boardVariant) {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });
+      return;
+    }
+
+    const mediaDir = deps.ROOT ?? path.resolve(import.meta.dirname, '..');
+    const release = await dk.resolveBridgeOtaRelease(store, {
+      boardVariant,
+      version: rawVersion,
+      mediaDir,
+      fetchImpl: deps.otaFetch,
+    });
+    if (!release) {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });
+      return;
+    }
+
+    const otaToken = dk.issueOtaToken(deviceId, release.id);
+    const payload = dk.buildOtaStartPayload(release, otaToken);
+    otaTracker.markStarting(deviceId, release);
+    sendToBridgeOrPending(deviceId, {
+      type: 'ota_request_ack',
+      ok: true,
+      version: release.version,
+      releaseId: release.id,
+    });
+
+    try {
+      await bridgeLinks.adminCall(deviceId, 'ota_start', payload as unknown as Record<string, unknown>);
+    } catch (err) {
+      dk.revokeOtaTokensForDevice(deviceId);
+      otaTracker.reset(deviceId);
+      logger('bridge').warn`Bridge ${deviceId} console ota_start failed: ${(err as Error).message}`;
+      return;
+    }
+
+    await dk.writeBridgeAudit(store, {
+      deviceId,
+      gatePhone: row?.gate_phone ?? null,
+      actor: 'bridge_console',
+      action: 'ota_start',
+      detail: { releaseId: release.id, version: release.version, boardVariant: release.boardVariant },
+    });
   }
 
   async function maybeRecordDupHistory(deviceId: string, gatePhone: string | null | undefined): Promise<void> {
@@ -1513,6 +1598,13 @@ export function createBridges(
           if (parsed.kind === 'console_gate_assign') {
             void handleConsoleGateAssign(deviceId, parsed.msg.id, parsed.msg.gatePhone).catch(
               logged('bridge', 'Console gate assign failed'),
+            );
+            return;
+          }
+
+          if (parsed.kind === 'ota_request') {
+            void handleOtaRequest(deviceId, parsed.msg.version).catch(
+              logged('bridge', 'Console OTA request failed'),
             );
             return;
           }
