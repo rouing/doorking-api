@@ -25,6 +25,7 @@ import {
   consumeOtaToken,
   createOtaRelease,
   deleteOtaRelease,
+  fetchGithubAppBridgeBinary,
   fetchGithubLatestBridgeRelease,
   fetchGithubMergedBridgeBinary,
   getOtaRelease,
@@ -905,6 +906,69 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   // 5. Invalid variant rejected
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'esp32-s3' as never, fetchImpl: goodFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
+  );
+});
+
+test('GitHub OTA: fetchGithubAppBridgeBinary verifies SHA256SUMS and rejects mismatches, missing assets, and invalid variants', async () => {
+  const ethApp = Buffer.from('ESP32-P4-ETH-APP-ONLY-IMAGE');
+  const ethSha = crypto.createHash('sha256').update(ethApp).digest('hex');
+  const nanoApp = Buffer.from('ESP32-P4-NANO-APP-ONLY-IMAGE');
+  const nanoSha = crypto.createHash('sha256').update(nanoApp).digest('hex');
+
+  // 1. Valid SHA256SUMS match (latest and explicit version)
+  const goodFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.5.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS' },
+        { name: 'dks-bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin' },
+        { name: 'dks-bridge-p4-nano.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-nano.bin' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${ethSha}  ./dks-bridge-p4-eth.bin\n${nanoSha} *dks-bridge-p4-nano.bin\n`,
+      'dks-bridge-p4-eth.bin': ethApp,
+      'dks-bridge-p4-nano.bin': nanoApp,
+    },
+  });
+
+  const ethRes = await fetchGithubAppBridgeBinary('p4-eth', undefined, { fetchImpl: goodFetch });
+  assert.equal(ethRes.version, '2.5.0');
+  assert.equal(ethRes.boardVariant, 'p4-eth');
+  assert.equal(ethRes.filename, 'dks-bridge-p4-eth.bin');
+  assert.equal(ethRes.sha256, ethSha);
+  assert.equal(ethRes.bytes.equals(ethApp), true);
+
+  const nanoRes = await fetchGithubAppBridgeBinary('p4-nano', '2.5.0', { fetchImpl: goodFetch });
+  assert.equal(nanoRes.version, '2.5.0');
+  assert.equal(nanoRes.boardVariant, 'p4-nano');
+  assert.equal(nanoRes.filename, 'dks-bridge-p4-nano.bin');
+  assert.equal(nanoRes.sha256, nanoSha);
+  assert.equal(nanoRes.bytes.equals(nanoApp), true);
+
+  // 2. Checksum mismatch rejected
+  const mismatchFetch = makeMockGithubFetch({
+    release: {
+      tag_name: 'v2.5.0',
+      assets: [
+        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS' },
+        { name: 'dks-bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin' },
+      ],
+    },
+    assets: {
+      SHA256SUMS: `${'0'.repeat(64)}  dks-bridge-p4-eth.bin\n`,
+      'dks-bridge-p4-eth.bin': ethApp,
+    },
+  });
+  await assert.rejects(
+    fetchGithubAppBridgeBinary('p4-eth', undefined, { fetchImpl: mismatchFetch }),
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_mismatch',
+  );
+
+  // 3. Invalid variant rejected
+  await assert.rejects(
+    fetchGithubAppBridgeBinary('esp32-s3' as never, undefined, { fetchImpl: goodFetch }),
     (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
   );
 });

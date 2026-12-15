@@ -1187,35 +1187,62 @@ export interface GithubMergedBridgeBinary {
  * Downloads a SHA-256-verified merged firmware binary (`dks-bridge-<variant>-merged.bin`)
  * from a GitHub release (latest or specific `tag`) using SSRF-safe GitHub fetch helpers.
  */
-export async function fetchGithubMergedBridgeBinary(opts?: {
+export interface GithubAppBridgeBinary {
+  version: string;
+  tag: string;
+  boardVariant: BridgeBoardVariant;
+  filename: string;
+  sha256: string;
+  bytes: Buffer;
+}
+
+async function fetchGithubVerifiedBridgeBinary(opts: {
   repo?: string;
   variant: BridgeBoardVariant;
   tag?: string;
+  filename: string;
+  maxBytes: number;
   fetchImpl?: typeof fetch;
-}): Promise<GithubMergedBridgeBinary> {
-  const variant = parseBoardVariant(opts?.variant);
-  const repo = (opts?.repo ?? GITHUB_OTA_REPO).trim();
+}): Promise<{ version: string; tag: string; variant: BridgeBoardVariant; filename: string; sha256: string; bytes: Buffer }> {
+  const variant = parseBoardVariant(opts.variant);
+  const repo = (opts.repo ?? GITHUB_OTA_REPO).trim();
   if (!GITHUB_OTA_REPO_RE.test(repo)) {
     throw new BridgeOtaValidationError('Invalid GitHub repository.', 'bridge_ota_invalid_repo', 'repo');
   }
-  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const fetchImpl = opts.fetchImpl ?? fetch;
 
   let releaseUrl = `https://api.github.com/repos/${repo}/releases/latest`;
-  if (opts?.tag !== undefined && opts.tag !== null && opts.tag !== '') {
+  let fallbackUrl: string | null = null;
+  if (opts.tag !== undefined && opts.tag !== null && opts.tag !== '') {
     const trimmedTag = typeof opts.tag === 'string' ? opts.tag.trim() : '';
-    if (!GITHUB_OTA_TAG_RE.test(trimmedTag)) {
-      throw new BridgeOtaValidationError(
-        'tag must match ^v?[0-9A-Za-z._-]{1,40}$.',
-        'bridge_ota_invalid_tag',
-        'tag',
-      );
+    if (trimmedTag && trimmedTag.toLowerCase() !== 'latest') {
+      if (!GITHUB_OTA_TAG_RE.test(trimmedTag)) {
+        throw new BridgeOtaValidationError(
+          'tag must match ^v?[0-9A-Za-z._-]{1,40}$.',
+          'bridge_ota_invalid_tag',
+          'tag',
+        );
+      }
+      const prefixed = /^v/i.test(trimmedTag) ? trimmedTag : `v${trimmedTag}`;
+      releaseUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(prefixed)}`;
+      if (prefixed !== trimmedTag) {
+        fallbackUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(trimmedTag)}`;
+      }
     }
-    releaseUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(trimmedTag)}`;
   }
 
-  const release = await fetchGithubReleaseJson(releaseUrl, fetchImpl);
-  const filename = `dks-bridge-${variant}-merged.bin`;
+  let release: GithubReleasePayload;
+  try {
+    release = await fetchGithubReleaseJson(releaseUrl, fetchImpl);
+  } catch (err) {
+    if (fallbackUrl && (err as { status?: number } | null)?.status === 404) {
+      release = await fetchGithubReleaseJson(fallbackUrl, fetchImpl);
+    } else {
+      throw err;
+    }
+  }
 
+  const { filename } = opts;
   const sha256SumsAsset = findGithubAsset(release, 'SHA256SUMS');
   if (!sha256SumsAsset) {
     throw new BridgeOtaValidationError(
@@ -1251,7 +1278,7 @@ export async function fetchGithubMergedBridgeBinary(opts?: {
     binAsset,
     fetchImpl,
     GITHUB_OTA_DOWNLOAD_TIMEOUT_MS,
-    GITHUB_MERGED_DOWNLOAD_MAX_BYTES,
+    opts.maxBytes,
   );
   const computedSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   if (computedSha256 !== expectedSha256) {
@@ -1270,6 +1297,65 @@ export async function fetchGithubMergedBridgeBinary(opts?: {
     filename,
     sha256: computedSha256,
     bytes,
+  };
+}
+
+/**
+ * Downloads a SHA-256-verified merged firmware binary (`dks-bridge-<variant>-merged.bin`)
+ * from a GitHub release (latest or specific `tag`) using SSRF-safe GitHub fetch helpers.
+ */
+export async function fetchGithubMergedBridgeBinary(opts?: {
+  repo?: string;
+  variant: BridgeBoardVariant;
+  tag?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GithubMergedBridgeBinary> {
+  const variant = parseBoardVariant(opts?.variant);
+  return fetchGithubVerifiedBridgeBinary({
+    repo: opts?.repo,
+    variant,
+    tag: opts?.tag,
+    filename: `dks-bridge-${variant}-merged.bin`,
+    maxBytes: GITHUB_MERGED_DOWNLOAD_MAX_BYTES,
+    fetchImpl: opts?.fetchImpl,
+  });
+}
+
+/**
+ * Downloads a SHA-256-verified app-only firmware binary (`dks-bridge-<variant>.bin`)
+ * from a GitHub release (latest or specific `version`/`tag`) for USB-C App-Only (`0x30000`)
+ * and BLE OTA flashing using SSRF-safe GitHub fetch helpers.
+ */
+export async function fetchGithubAppBridgeBinary(
+  variantOrOpts: BridgeBoardVariant | {
+    repo?: string;
+    variant: BridgeBoardVariant;
+    version?: string;
+    tag?: string;
+    fetchImpl?: typeof fetch;
+  },
+  version?: string,
+  opts?: { repo?: string; fetchImpl?: typeof fetch },
+): Promise<GithubAppBridgeBinary> {
+  const resolved = typeof variantOrOpts === 'object' && variantOrOpts !== null
+    ? variantOrOpts
+    : { variant: variantOrOpts, version, repo: opts?.repo, fetchImpl: opts?.fetchImpl };
+  const boardVariant = parseBoardVariant(resolved.variant);
+  const res = await fetchGithubVerifiedBridgeBinary({
+    repo: resolved.repo,
+    variant: boardVariant,
+    tag: resolved.tag ?? resolved.version,
+    filename: `dks-bridge-${boardVariant}.bin`,
+    maxBytes: GITHUB_OTA_DOWNLOAD_MAX_BYTES,
+    fetchImpl: resolved.fetchImpl,
+  });
+  return {
+    version: res.version,
+    tag: res.tag,
+    boardVariant: res.variant,
+    filename: res.filename,
+    sha256: res.sha256,
+    bytes: res.bytes,
   };
 }
 
