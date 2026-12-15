@@ -645,15 +645,29 @@ export class BridgeOtaTracker {
 
   markRebooted(deviceId: string): BridgeOtaStatus | null {
     const prev = this.statuses.get(deviceId);
-    if (!prev || prev.state !== 'rebooting') return prev ? { ...prev } : null;
-    const status: BridgeOtaStatus = {
-      ...prev,
-      state: 'succeeded',
-      restarting: false,
-      updatedAt: this.now().toISOString(),
-    };
-    this.statuses.set(deviceId, status);
-    return { ...status };
+    if (!prev) return null;
+    if (prev.state === 'rebooting') {
+      const status: BridgeOtaStatus = {
+        ...prev,
+        state: 'succeeded',
+        restarting: false,
+        updatedAt: this.now().toISOString(),
+      };
+      this.statuses.set(deviceId, status);
+      return { ...status };
+    }
+    if (prev.state === 'starting' || prev.state === 'downloading' || prev.state === 'verifying') {
+      const status: BridgeOtaStatus = {
+        ...prev,
+        state: 'failed',
+        restarting: false,
+        error: 'interrupted_by_reconnect',
+        updatedAt: this.now().toISOString(),
+      };
+      this.statuses.set(deviceId, status);
+      return { ...status };
+    }
+    return { ...prev };
   }
 
   reset(deviceId: string): void {

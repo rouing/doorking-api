@@ -871,13 +871,25 @@ export function bridgesRoutes(modules: Modules): Route[] {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
       await bridges.consumeAdminWrite(session!.user, owned.id);
       const live = bridgeLinks.statusOf(owned.id);
-      if (!live) throw dk.bridgeAdminFailure('offline');
-      if (!live.features.includes('ota')) throw dk.bridgeAdminFailure('unsupported');
-
       const current = bridges.otaTracker.get(owned.id);
-      const result = await modules.jobs.withBridgeLock(owned.id, () =>
-        bridgeLinks.adminCall(owned.id, 'ota_abort', current?.releaseId ? { releaseId: current.releaseId } : {}),
-      );
+      let aborted = true;
+      if (live) {
+        if (!live.features.includes('ota')) throw dk.bridgeAdminFailure('unsupported');
+        try {
+          const result = await modules.jobs.withBridgeLock(owned.id, () =>
+            bridgeLinks.adminCall(owned.id, 'ota_abort', current?.releaseId ? { releaseId: current.releaseId } : {}),
+          );
+          aborted = result.aborted;
+        } catch (err) {
+          // If the bridge already has no active OTA (e.g. it rebooted after a stall),
+          // still clear the server's stale otaTracker state so future OTAs aren't blocked.
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('ota_not_active')) throw err;
+          aborted = false;
+        }
+      } else if (!current || (current.state !== 'starting' && current.state !== 'downloading' && current.state !== 'verifying')) {
+        throw dk.bridgeAdminFailure('offline');
+      }
       dk.revokeOtaTokensForDevice(owned.id);
       bridges.otaTracker.markAborted(owned.id, current?.releaseId ?? null);
 
@@ -894,7 +906,7 @@ export function bridgesRoutes(modules: Modules): Route[] {
         summary: `Aborted firmware OTA on bridge "${owned.name}"`,
       });
 
-      return [200, { aborted: result.aborted }];
+      return [200, { aborted }];
     })),
 
     // AC-33: inspect console sign-in code (DB-8 or pending bridge)
