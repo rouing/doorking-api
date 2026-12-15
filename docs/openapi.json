@@ -12089,6 +12089,177 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/{id}/admin/e220": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Read E220 LoRa radio module configuration from a Serial Bridge",
+        "description": "Reads the live E220 LoRa radio module configuration (`e220_read`) over the bridge admin channel (web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current E220 LoRa radio module configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "e220"
+                  ],
+                  "properties": {
+                    "e220": {
+                      "$ref": "#/components/schemas/BridgeE220Config"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Write E220 LoRa radio module configuration on a Serial Bridge",
+        "description": "Validates and writes E220 LoRa radio module parameters (`e220_write`, web-only gate-admin, requires step-up confirmation). Records an audit event in `bridge_audit_log` without logging `key`.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BridgeE220WriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated E220 LoRa radio module configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "e220"
+                  ],
+                  "properties": {
+                    "e220": {
+                      "$ref": "#/components/schemas/BridgeE220Config"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/bridges/{id}/local-auth-grant": {
       "post": {
         "tags": [
@@ -19516,6 +19687,198 @@
               "$ref": "#/components/schemas/RadioCommandResult"
             },
             "description": "Per-command replies in execution order (`[]` for `radio/recover`)."
+          }
+        }
+      },
+      "BridgeE220Config": {
+        "type": "object",
+        "required": [
+          "address",
+          "baudIdx",
+          "parityIdx",
+          "airRateIdx",
+          "packetSizeIdx",
+          "channelRssi",
+          "powerIdx",
+          "channel",
+          "rssiByte",
+          "fixedMode",
+          "lbt",
+          "worTx",
+          "worCycleIdx",
+          "keySet",
+          "verMajor",
+          "verMinor",
+          "bandCode",
+          "capDbm",
+          "fwCode",
+          "devType",
+          "freqKhz"
+        ],
+        "description": "E220 LoRa radio module configuration and hardware metadata returned by `e220_read` and `e220_write`.",
+        "properties": {
+          "address": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "baudIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "parityIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "airRateIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "packetSizeIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "channelRssi": {
+            "type": "boolean"
+          },
+          "powerIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 83
+          },
+          "rssiByte": {
+            "type": "boolean"
+          },
+          "fixedMode": {
+            "type": "boolean"
+          },
+          "lbt": {
+            "type": "boolean"
+          },
+          "worTx": {
+            "type": "boolean"
+          },
+          "worCycleIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "keySet": {
+            "type": "boolean",
+            "description": "True when a non-zero encryption key is configured (key value is write-only)."
+          },
+          "verMajor": {
+            "type": "integer"
+          },
+          "verMinor": {
+            "type": "integer"
+          },
+          "bandCode": {
+            "type": "integer"
+          },
+          "capDbm": {
+            "type": "integer"
+          },
+          "fwCode": {
+            "type": "string"
+          },
+          "devType": {
+            "type": "string"
+          },
+          "freqKhz": {
+            "type": "integer"
+          }
+        }
+      },
+      "BridgeE220WriteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "address",
+          "baudIdx",
+          "parityIdx",
+          "airRateIdx",
+          "packetSizeIdx",
+          "channelRssi",
+          "powerIdx",
+          "channel",
+          "rssiByte",
+          "fixedMode",
+          "lbt",
+          "worTx",
+          "worCycleIdx"
+        ],
+        "description": "Writable E220 LoRa radio module parameters for `PUT /api/gates/{phone}/bridges/{id}/admin/e220` (`e220_write`).",
+        "properties": {
+          "address": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "baudIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "parityIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "airRateIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "packetSizeIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "channelRssi": {
+            "type": "boolean"
+          },
+          "powerIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 83
+          },
+          "rssiByte": {
+            "type": "boolean"
+          },
+          "fixedMode": {
+            "type": "boolean"
+          },
+          "lbt": {
+            "type": "boolean"
+          },
+          "worTx": {
+            "type": "boolean"
+          },
+          "worCycleIdx": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "key": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Optional write-only 16-bit encryption key."
           }
         }
       },

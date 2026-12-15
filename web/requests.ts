@@ -109,6 +109,7 @@ const STEP_UP = [
   `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`, `POST ${G}/bridge/revoke`,
   `PUT ${G}/bridges/:id/config`, `POST ${G}/bridges/:id/restart`,
   `PUT ${G}/bridges/:id/radio`, `POST ${G}/bridges/:id/radio/at`, `POST ${G}/bridges/:id/radio/recover`,
+  `PUT ${G}/bridges/:id/admin/e220`,
   `POST ${G}/bridges/:id/local-auth-grant`, `POST ${G}/bridges/:id/local-user/reveal`, `POST ${G}/bridges/:id/ota/start`,
   'POST /api/bridge/console-auth/:code/approve',
   'POST /api/bridge/ota-releases/github-import',
