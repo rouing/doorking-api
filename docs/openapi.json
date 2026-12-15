@@ -10876,6 +10876,89 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/pending/{id}": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Check pending Serial Bridge readiness",
+        "description": "Lightweight admin-only readiness check for a pending ESP32-P4 Serial Bridge device (`deviceId` as 16-character lowercase hex). Returns `{ deviceId, ready: true, boardVariant, firmware }` once the pending device has connected and sent `hello`, `{ deviceId, ready: false, alreadyRegistered: true }` if already registered, or `{ deviceId, ready: false }` otherwise.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending bridge readiness status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deviceId",
+                    "ready"
+                  ],
+                  "properties": {
+                    "deviceId": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{16}$"
+                    },
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "alreadyRegistered": {
+                      "type": "boolean"
+                    },
+                    "boardVariant": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/BridgeBoardVariant"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "firmware": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/bridges/{id}": {
       "put": {
         "tags": [

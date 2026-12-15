@@ -305,6 +305,29 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return [200, { bridges: await gateBridgeInfos(gate.phoneNumber) }];
     })),
 
+    // AC-3b: check whether a pending bridge is connected and ready to claim
+    webOnly(route('GET', `${G}/bridges/pending/:id`, 'gate-admin', async ({ params }) => {
+      ensureEnabled();
+      const deviceId = params.id;
+      if (!/^[0-9a-f]{16}$/.test(deviceId)) {
+        throw dk.httpError('Enter the 16-character lowercase hex bridge ID (digits 0-9 and letters a-f).', 400);
+      }
+      const existing = await dk.getBridgeDevice(store, deviceId);
+      if (existing) {
+        return [200, { deviceId, ready: false, alreadyRegistered: true }];
+      }
+      const info = bridges.getPendingInfo(deviceId);
+      if (!info.ready) {
+        return [200, { deviceId, ready: false }];
+      }
+      return [200, {
+        deviceId,
+        ready: true,
+        boardVariant: info.boardVariant,
+        firmware: info.firmware,
+      }];
+    })),
+
     // AC-3: claim a pending bridge for this gate (claimCode, or boot_button); `assign` also makes it the gate's connection
     webOnly(route('POST', `${G}/bridges`, 'gate-admin', async ({ session, gate, body }) => {
       ensureEnabled();

@@ -1171,3 +1171,114 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
     assert.ok(bridgeEvents.some((e) => e.summary === 'Bridge did not reconnect after a network change'));
   });
 });
+
+test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after pending hello and for registered bridges', async () => {
+  await withAdminApp(async ({ port, store, adminCookie, editorCookie, apiKey }) => {
+    const kpPending = generateDeviceKeyPair();
+    const kpRegistered = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kpRegistered.deviceId,
+      spkiBase64: kpRegistered.publicKeySpkiBase64,
+      name: 'Registered Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+      firmware: '1.7.0',
+    });
+
+    // Validation & RBAC
+    assert.equal((await httpJson(port, 'GET', '/api/gates/5551234567/bridges/pending/not-hex', { cookie: adminCookie })).status, 400);
+    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId.toUpperCase()}`, { cookie: adminCookie })).status, 400);
+    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: editorCookie })).status, 403);
+    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { bearer: apiKey })).status, 403);
+
+    // Already registered
+    const regRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpRegistered.deviceId}`, { cookie: adminCookie });
+    assert.equal(regRes.status, 200);
+    assert.deepEqual(regRes.body, {
+      deviceId: kpRegistered.deviceId,
+      ready: false,
+      alreadyRegistered: true,
+    });
+
+    // Before pending connect
+    const beforeRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: adminCookie });
+    assert.equal(beforeRes.status, 200);
+    assert.deepEqual(beforeRes.body, {
+      deviceId: kpPending.deviceId,
+      ready: false,
+    });
+
+    // Connect pending bridge and send hello (unlinked with claimCodeHash)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${dk.BRIDGE_WS_PATH}`, {
+      headers: {
+        Host: 'bridge.example.test',
+        Authorization: `DKS-Bridge ${kpPending.deviceId}`,
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.once('error', reject);
+      ws.once('close', (code) => reject(new Error(`Pending bridge closed early (${code})`)));
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        if (msg.type === 'challenge') {
+          const signature = signAuthPayload({
+            privateKey: kpPending.privateKey,
+            host: 'bridge.example.test',
+            deviceId: kpPending.deviceId,
+            nonce: String(msg.nonce),
+          });
+          ws.send(JSON.stringify({
+            type: 'auth',
+            v: 1,
+            deviceId: kpPending.deviceId,
+            publicKey: kpPending.publicKeySpkiBase64,
+            signature,
+          }));
+          return;
+        }
+        if (msg.type === 'welcome') {
+          ws.send(JSON.stringify({
+            type: 'hello',
+            protocol: 1,
+            firmware: '1.8.0',
+            board: 'waveshare-esp32-p4-poe-eth',
+            serialReady: true,
+            serialBaud: 19200,
+            link: 'ethernet',
+            boardVariant: 'p4-eth',
+            chipRev: '3.1',
+            keySource: 'ecdsa_efuse',
+            features: ['admin'],
+            linked: false,
+            claimCodeHash: dk.claimCodeHashOf(kpPending.deviceId, 'ABCD-EFGH'),
+          }));
+          resolve();
+        }
+      });
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      const afterRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: adminCookie });
+      assert.equal(afterRes.status, 200);
+      assert.deepEqual(afterRes.body, {
+        deviceId: kpPending.deviceId,
+        ready: true,
+        boardVariant: 'p4-eth',
+        firmware: '1.8.0',
+      });
+      assert.equal('claimCodeHash' in afterRes.body, false);
+      assert.equal('pubKey' in afterRes.body, false);
+      assert.equal('spkiBase64' in afterRes.body, false);
+    } finally {
+      await new Promise<void>((resolve) => {
+        if (ws.readyState === ws.CLOSED) return resolve();
+        ws.once('close', () => resolve());
+        ws.close();
+      });
+    }
+  });
+});
