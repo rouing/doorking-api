@@ -12547,6 +12547,204 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/github-ota/app-bin": {
+      "get": {
+        "operationId": "getGithubAppBridgeBinary",
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Download SHA-256-verified app-only bridge firmware binary from GitHub",
+        "description": "Downloads `dks-bridge-<variant>.bin` and `SHA256SUMS` from the latest or specified GitHub release, verifies the binary's SHA-256 checksum, and streams the raw app-only binary for USB-C App-Only (`0x30000`, preserves NVS) and BLE OTA flashing (web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "name": "variant",
+            "in": "query",
+            "required": true,
+            "description": "Target ESP32-P4 bridge hardware variant.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "p4-eth",
+                "p4-wifi6",
+                "p4-nano"
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "description": "Optional GitHub release version or tag (defaults to latest release).",
+            "schema": {
+              "type": "string",
+              "pattern": "^v?[0-9A-Za-z._-]{1,40}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SHA-256-verified app-only firmware binary.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Version": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Variant": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "p4-eth",
+                    "p4-wifi6",
+                    "p4-nano"
+                  ]
+                }
+              },
+              "X-Bridge-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "description": "Upstream GitHub release or asset download failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/ota/releases/{releaseId}/bin": {
+      "get": {
+        "operationId": "downloadBridgeOtaReleaseBinary",
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Download an imported bridge OTA release binary for local BLE or USB-C flashing",
+        "description": "Streams the stored `.bin` artifact of an already-imported server OTA release to the browser for local BLE or USB-C App-Only flashing (web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "name": "releaseId",
+            "in": "path",
+            "required": true,
+            "description": "Bridge OTA release ID.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored bridge OTA firmware binary.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Version": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Bridge-Variant": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "p4-eth",
+                    "p4-wifi6",
+                    "p4-nano"
+                  ]
+                }
+              },
+              "X-Bridge-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/bridge/console-auth/{code}": {
       "get": {
         "tags": [

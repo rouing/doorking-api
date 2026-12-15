@@ -1178,6 +1178,54 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return reply.send(res.bytes);
     })),
 
+    // GitHub app-only firmware binary proxy for browser USB-C App-Only (0x30000) & BLE OTA (?variant=...&version=...)
+    webOnly(route('GET', `${G}/bridges/github-ota/app-bin`, 'gate-admin', async ({ req, reply }) => {
+      ensureEnabled();
+      const url = new URL(req.url, 'http://localhost');
+      const variant = dk.parseBoardVariant(url.searchParams.get('variant'));
+      const versionRaw = url.searchParams.get('version');
+      const version = versionRaw && versionRaw.trim() ? versionRaw.trim() : undefined;
+      const res = await dk.fetchGithubAppBridgeBinary(variant, version);
+      const safeVer = res.version.replace(/[^A-Za-z0-9._-]/g, '_');
+      reply
+        .code(200)
+        .header('Content-Type', 'application/octet-stream')
+        .header('Content-Length', String(res.bytes.length))
+        .header('Content-Disposition', `attachment; filename="dks-bridge-${res.boardVariant}-v${safeVer}.bin"`)
+        .header('X-Bridge-Version', res.version)
+        .header('X-Bridge-Variant', res.boardVariant)
+        .header('X-Bridge-Sha256', res.sha256)
+        .header('Cache-Control', 'no-store')
+        .header('Access-Control-Expose-Headers', 'X-Bridge-Version, X-Bridge-Variant, X-Bridge-Sha256, Content-Disposition');
+      return reply.send(res.bytes);
+    })),
+
+    // Download an already-imported server OTA release .bin to the browser for BLE / USB-C local OTA
+    webOnly(route('GET', `${G}/bridges/ota/releases/:releaseId/bin`, 'gate-admin', async ({ params, reply }) => {
+      ensureEnabled();
+      const releaseId = dk.validateReleaseId(params.releaseId);
+      const release = await dk.getOtaRelease(store, releaseId);
+      if (!release) {
+        return [404, { error: 'OTA release not found.' }];
+      }
+      const stat = await fs.promises.stat(release.filePath).catch(() => null);
+      if (!stat || !stat.isFile()) {
+        return [404, { error: 'OTA release artifact not found.' }];
+      }
+      const safeVer = release.version.replace(/[^A-Za-z0-9._-]/g, '_');
+      reply
+        .code(200)
+        .header('Content-Type', 'application/octet-stream')
+        .header('Content-Length', String(stat.size))
+        .header('Content-Disposition', `attachment; filename="dks-bridge-${release.boardVariant}-v${safeVer}.bin"`)
+        .header('X-Bridge-Version', release.version)
+        .header('X-Bridge-Variant', release.boardVariant)
+        .header('X-Bridge-Sha256', release.sha256)
+        .header('Cache-Control', 'no-store')
+        .header('Access-Control-Expose-Headers', 'X-Bridge-Version, X-Bridge-Variant, X-Bridge-Sha256, Content-Disposition');
+      return reply.send(fs.createReadStream(release.filePath));
+    })),
+
     // AC-35: list bridge OTA releases (optionally filtered by ?boardVariant=)
     webOnly(route('GET', '/api/admin/bridge-ota/releases', 'user', async ({ session, req }) => {
       ensureEnabled();
