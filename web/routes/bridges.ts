@@ -863,7 +863,18 @@ export function bridgesRoutes(modules: Modules): Route[] {
     webOnly(route('GET', `${G}/bridges/:id/ota/status`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
       await bridges.consumeAdminRead(session!.user);
-      return [200, { ota: bridges.otaTracker.get(owned.id) }];
+      let ota = bridges.otaTracker.get(owned.id);
+      if (ota && ota.releaseId && (!ota.version || !ota.boardVariant)) {
+        const rel = await dk.getOtaRelease(store, ota.releaseId).catch(() => null);
+        if (rel) {
+          ota = bridges.otaTracker.enrichRelease(owned.id, rel) ?? {
+            ...ota,
+            version: rel.version,
+            boardVariant: rel.boardVariant,
+          };
+        }
+      }
+      return [200, { ota }];
     })),
 
     // AC-37: abort bridge OTA update (RC-25)
