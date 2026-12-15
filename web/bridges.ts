@@ -176,6 +176,16 @@ export interface PendingBridgeSnapshot {
   lastButtonAt: number | null;
 }
 
+export type PendingBridgeInfo =
+  | { ready: false }
+  | {
+    ready: true;
+    boardVariant: dk.BridgeBoardVariant | null;
+    chipRev: string | null;
+    firmware: string | null;
+    keySource: dk.BridgeKeySource | null;
+  };
+
 export function createBridges(
   deps: ContextModule & Pick<MailModule, 'gateAlert'> & {
     isPublicHost?: (host: string) => boolean;
@@ -471,6 +481,20 @@ export function createBridges(
       features: [...entry.features],
       claimCodeHash: entry.claimCodeHash,
       lastButtonAt: entry.lastButtonAt,
+    };
+  }
+
+  function getPendingInfo(deviceId: string): PendingBridgeInfo {
+    const entry = pendingDevices.get(deviceId);
+    if (!entry || entry.ws.readyState !== entry.ws.OPEN || entry.firmware === null) {
+      return { ready: false };
+    }
+    return {
+      ready: true,
+      boardVariant: entry.boardVariant,
+      chipRev: entry.chipRev,
+      firmware: entry.firmware,
+      keySource: entry.keySource,
     };
   }
 
@@ -1695,6 +1719,7 @@ export function createBridges(
     closeAll,
     checkOffline,
     getPending,
+    getPendingInfo,
     closePending,
     promotePendingToRegistered,
     disconnectLive,
