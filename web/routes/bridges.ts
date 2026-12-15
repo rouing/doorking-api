@@ -486,6 +486,13 @@ export function bridgesRoutes(modules: Modules): Route[] {
         if (raw.wifiSsid !== undefined) out.wifiSsid = raw.wifiSsid;
         if (raw.wifiPassSet !== undefined) out.wifiPassSet = raw.wifiPassSet;
       }
+      for (const extKey of [
+        'mdnsEnabled', 'mdnsHostname', 'dnsPrimary', 'dnsBackup', 'ethPhyMode',
+        'watchdogEnabled', 'watchdogTimeoutS', 'ntpEnabled', 'ntpServer', 'timezone',
+        'syslogEnabled', 'syslogHost', 'syslogPort',
+      ] as const) {
+        if (raw[extKey] !== undefined) out[extKey] = raw[extKey];
+      }
       return [200, out];
     })),
 
@@ -509,7 +516,11 @@ export function bridgesRoutes(modules: Modules): Route[] {
         }
       });
 
-      if (result.restarting) {
+      const isTrial = result.restarting && (
+        result.trial === true
+        || (result.trial === undefined && (result.trialSeconds ?? 0) > 0)
+      );
+      if (isTrial) {
         const trial = bridges.startConfigTrial(owned.id, {
           user: session!.user,
           gatePhone: gate.phoneNumber,
@@ -521,6 +532,15 @@ export function bridgesRoutes(modules: Modules): Route[] {
           summary: `Changed the bridge's settings (${fieldList}); the bridge restarts and keeps them only if it completes welcome within 5 minutes`,
         });
         return [200, { ok: true, trialId: trial.trialId, trialSeconds: 300, restarting: true }];
+      }
+
+      if (result.restarting) {
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: session!.user,
+          action: 'bridge',
+          summary: `Changed the bridge's settings (${fieldList}); the bridge is restarting`,
+        });
+        return [200, { ok: true, trialId: null, trialSeconds: 0, restarting: true }];
       }
 
       await dk.addEvent(store, gate.phoneNumber, {
@@ -769,6 +789,185 @@ export function bridgesRoutes(modules: Modules): Route[] {
         summary: `Updated E220 LoRa radio config on bridge "${owned.name}"`,
       });
       return [200, { e220 }];
+    })),
+
+    // Enable or disable BLE advertising on the bridge (ble_set)
+    webOnly(route('POST', `${G}/bridges/:id/admin/ble`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
+      if (typeof body.enabled !== 'boolean') {
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: 'enabled',
+          message: 'enabled must be a boolean.',
+        });
+      }
+      const enabled = body.enabled;
+      const ble = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'ble_set', { enabled }),
+      );
+      await dk.writeBridgeAudit(store, {
+        deviceId: owned.id,
+        gatePhone: gate.phoneNumber,
+        actor: session.user,
+        action: 'ble_set',
+        detail: { enabled: ble.enabled },
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `${ble.enabled ? 'Enabled' : 'Disabled'} BLE on bridge "${owned.name}"`,
+      });
+      return [200, { ble }];
+    })),
+
+    // Read bridge RTC clock & SNTP sync state (rtc_get)
+    webOnly(route('GET', `${G}/bridges/:id/admin/rtc`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session.user);
+      const rtc = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'rtc_get', {}),
+      );
+      return [200, { rtc }];
+    })),
+
+    // Set bridge RTC clock epoch (rtc_set)
+    webOnly(route('PUT', `${G}/bridges/:id/admin/rtc`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
+      if (typeof body.epoch !== 'number' || !Number.isInteger(body.epoch) || body.epoch < 0) {
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: 'epoch',
+          message: 'epoch must be a non-negative integer Unix timestamp.',
+        });
+      }
+      const epoch = body.epoch;
+      const rtc = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'rtc_set', { epoch }),
+      );
+      await dk.writeBridgeAudit(store, {
+        deviceId: owned.id,
+        gatePhone: gate.phoneNumber,
+        actor: session.user,
+        action: 'rtc_set',
+        detail: { epoch: rtc.epoch, iso: rtc.iso },
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Set RTC clock on bridge "${owned.name}" to ${rtc.iso}`,
+      });
+      return [200, { rtc }];
+    })),
+
+    // Set bridge ESP-IDF log level for a tag (loglevel_set)
+    webOnly(route('POST', `${G}/bridges/:id/admin/loglevel`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
+      const tag = typeof body.tag === 'string' ? body.tag.trim() : '';
+      if (!tag || tag.length > 64) {
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: 'tag',
+          message: 'tag must be a non-empty string (max 64 characters).',
+        });
+      }
+      const levelParsed = dk.LogLevelEnum.safeParse(body.level);
+      if (!levelParsed.success) {
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: 'level',
+          message: "level must be one of 'none', 'error', 'warn', 'info', 'debug', 'verbose'.",
+        });
+      }
+      const loglevel = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'loglevel_set', { tag, level: levelParsed.data }),
+      );
+      await dk.writeBridgeAudit(store, {
+        deviceId: owned.id,
+        gatePhone: gate.phoneNumber,
+        actor: session.user,
+        action: 'loglevel_set',
+        detail: { tag: loglevel.tag, level: loglevel.level },
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Set log level for "${loglevel.tag}" to ${loglevel.level} on bridge "${owned.name}"`,
+      });
+      return [200, { loglevel }];
+    })),
+
+    // Check coredump summary (?format=json) or download raw coredump .elf (coredump_get)
+    webOnly(route('GET', `${G}/bridges/:id/admin/coredump`, 'gate-admin', async ({ session, gate, params, req, reply }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session.user);
+      const q = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
+      if (q.format === 'json') {
+        const res = await modules.jobs.withBridgeLock(owned.id, () =>
+          bridgeLinks.adminCall(owned.id, 'coredump_get', { offset: 0, maxBytes: 1 }),
+        );
+        return [200, {
+          coredump: {
+            present: res.present,
+            totalBytes: res.totalBytes,
+            summary: res.summary ?? null,
+          },
+        }];
+      }
+
+      const MAX_COREDUMP_BYTES = 262_144;
+      const MAX_COREDUMP_PAGES = 150;
+      const PAGE_BYTES = 2048;
+
+      const elf = await modules.jobs.withBridgeLock(owned.id, async () => {
+        const chunks: Buffer[] = [];
+        let offset = 0;
+        let pages = 0;
+        while (pages < MAX_COREDUMP_PAGES && offset < MAX_COREDUMP_BYTES) {
+          const page = await bridgeLinks.adminCall(owned.id, 'coredump_get', { offset, maxBytes: PAGE_BYTES });
+          if (pages === 0 && !page.present) return null;
+          const chunk = page.b64 ? Buffer.from(page.b64, 'base64') : Buffer.alloc(0);
+          if (chunk.length > 0) {
+            chunks.push(chunk);
+            offset += chunk.length;
+          }
+          pages += 1;
+          if (page.done || chunk.length === 0 || offset >= page.totalBytes) break;
+        }
+        return Buffer.concat(chunks);
+      });
+
+      if (!elf) {
+        return [404, { error: 'No coredump present on this bridge.' }];
+      }
+
+      reply
+        .code(200)
+        .header('Content-Type', 'application/octet-stream')
+        .header('Content-Length', String(elf.length))
+        .header('Content-Disposition', `attachment; filename="coredump-${owned.id}.elf"`)
+        .header('Cache-Control', 'no-store');
+      return reply.send(elf);
+    })),
+
+    // Erase coredump partition on the bridge (coredump_get { erase: true })
+    webOnly(route('DELETE', `${G}/bridges/:id/admin/coredump`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
+      await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'coredump_get', { erase: true }),
+      );
+      await dk.writeBridgeAudit(store, {
+        deviceId: owned.id,
+        gatePhone: gate.phoneNumber,
+        actor: session.user,
+        action: 'coredump_erased',
+        detail: {},
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'bridge',
+        summary: `Erased coredump on bridge "${owned.name}"`,
+      });
+      return [200, { erased: true }];
     })),
 
     // AC-31: generate one-time local auth grant (RC-22, SB-29)
