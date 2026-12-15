@@ -536,6 +536,17 @@ export class BridgeOtaTracker {
     return entry ? { ...entry } : null;
   }
 
+  enrichRelease(
+    deviceId: string,
+    release: Pick<BridgeOtaRelease, 'id' | 'version' | 'boardVariant'>,
+  ): BridgeOtaStatus | null {
+    const entry = this.statuses.get(deviceId);
+    if (!entry || entry.releaseId !== release.id) return entry ? { ...entry } : null;
+    entry.version = release.version;
+    entry.boardVariant = release.boardVariant;
+    return { ...entry };
+  }
+
   markStarting(
     deviceId: string,
     release: Pick<BridgeOtaRelease, 'id' | 'version' | 'boardVariant' | 'sizeBytes'>,
