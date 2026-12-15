@@ -1345,3 +1345,337 @@ test('E220 LoRa config schemas validate e220_read and e220_write payloads', () =
   assert.throws(() => dk.E220WriteParamsSchema.parse({ ...writePayload, key: -1 }));
   assert.throws(() => dk.E220WriteParamsSchema.parse({ ...writePayload, keySet: true }));
 });
+
+test('Full appliance network & device settings schemas validate extended config and admin ops', () => {
+  // StatusGetResultSchema with & without bleActive
+  const baseStatus = {
+    firmware: '1.19.0',
+    idf: 'v6.1.1',
+    boardVariant: 'p4-eth',
+    chipRev: '3.1',
+    keySource: 'ecdsa_efuse',
+    features: ['admin'],
+    flashEncryptionEnabled: true,
+    nvsEncrypted: true,
+    uptimeS: 10,
+    resetReason: 'POWERON',
+    crash: null,
+    heap: { internalFree: 100000, internalMinFree: 90000, psramFree: 1000000 },
+    stacks: { main: 2048 },
+    network: { link: 'ethernet', ethLinkUp: true, ipv4Mode: 'dhcp', ipv4: '10.0.0.5', gateway: '10.0.0.1', dns: '10.0.0.1' },
+    server: { url: 'wss://bridge.example.test/api/bridge/v1', state: 'connected' },
+    serial: { ready: true, baud: 19200, rxBytes: 0, txBytes: 0, dropped: 0 },
+    radio: { state: 'ok', profileVerified: true, lastResult: null },
+    config: { configured: true, linked: true, lastChange: 'none' },
+    clock: { floorSet: true, lastServerTimeAt: '2026-12-15T00:00:00Z' },
+  };
+  assert.equal(dk.StatusGetResultSchema.parse(baseStatus).bleActive, undefined);
+  assert.equal(dk.StatusGetResultSchema.parse({ ...baseStatus, bleActive: true }).bleActive, true);
+
+  // ConfigGetResultSchema & ConfigSetParamsSchema backward-compat + extended fields
+  const baseCfg = {
+    hostname: 'dks-bridge',
+    ethUseStatic: false,
+    ethIp: '',
+    ethNetmask: '',
+    ethGateway: '',
+    ethDns: '',
+    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+    configured: true,
+  };
+  assert.equal(dk.ConfigGetResultSchema.parse(baseCfg).mdnsEnabled, undefined);
+
+  const extFields = {
+    mdnsEnabled: true,
+    mdnsHostname: 'gate-bridge',
+    dnsPrimary: '1.1.1.1',
+    dnsBackup: '8.8.8.8',
+    ethPhyMode: 2,
+    watchdogEnabled: true,
+    watchdogTimeoutS: 300,
+    ntpEnabled: true,
+    ntpServer: 'pool.ntp.org',
+    timezone: 'CST6CDT,M3.2.0,M11.1.0',
+    syslogEnabled: true,
+    syslogHost: 'syslog.example.test',
+    syslogPort: 514,
+  };
+  const parsedCfg = dk.ConfigGetResultSchema.parse({ ...baseCfg, ...extFields });
+  assert.equal(parsedCfg.syslogPort, 514);
+  assert.equal(dk.ConfigSetParamsSchema.parse(extFields).ethPhyMode, 2);
+  assert.throws(() => dk.ConfigSetParamsSchema.parse({ ethPhyMode: 5 }));
+  assert.throws(() => dk.ConfigSetParamsSchema.parse({ watchdogTimeoutS: 60 }));
+  assert.throws(() => dk.ConfigSetParamsSchema.parse({ syslogPort: 70000 }));
+
+  // checkConfigSet forwards all 13 extended fields
+  const checked = dk.checkConfigSet(extFields);
+  assert.deepEqual(checked, extFields);
+
+  // New admin op schemas registered in RC_RESULT_SCHEMAS / ADMIN_OP_RESULT_SCHEMAS
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.ble_set, dk.BleSetResultSchema);
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.rtc_get, dk.RtcResultSchema);
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.rtc_set, dk.RtcResultSchema);
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.loglevel_set, dk.LogLevelSetResultSchema);
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.coredump_get, dk.CoredumpGetResultSchema);
+
+  assert.deepEqual(dk.BleSetResultSchema.parse({ enabled: false, extra: 1 }), { enabled: false });
+  assert.deepEqual(
+    dk.RtcResultSchema.parse({ epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' }),
+    { epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' },
+  );
+  assert.deepEqual(dk.LogLevelSetResultSchema.parse({ tag: '*', level: 'debug' }), { tag: '*', level: 'debug' });
+  assert.throws(() => dk.LogLevelSetResultSchema.parse({ tag: '*', level: 'trace' }));
+  assert.deepEqual(
+    dk.CoredumpGetResultSchema.parse({
+      present: true,
+      totalBytes: 4096,
+      offset: 0,
+      b64: 'AAAA',
+      done: false,
+      summary: { task: 'main', pc: '0x40001234' },
+    }),
+    {
+      present: true,
+      totalBytes: 4096,
+      offset: 0,
+      b64: 'AAAA',
+      done: false,
+      summary: { task: 'main', pc: '0x40001234' },
+    },
+  );
+});
+
+test('Full appliance admin routes: extended config, non-trial restart, ble, rtc, loglevel, coredump', async () => {
+  await withAdminApp(async ({ port, store, adminCookie, noStepUpCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'Appliance Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+      firmware: '1.19.0',
+    });
+
+    const elfPayload = Buffer.concat([Buffer.from('\x7fELF'), Buffer.alloc(3000, 0x42)]);
+    let coredumpPresent = true;
+    const sentConfigs: Array<Record<string, unknown>> = [];
+
+    const sim = await connectSimBridge({
+      port,
+      host: 'bridge.example.test',
+      keyPair: kp,
+      variant: 'p4-eth',
+      features: ['admin'],
+      onAdmin: (msg, ws) => {
+        if (msg.op === 'config_get') {
+          ws.send(JSON.stringify({
+            type: 'admin_result',
+            id: msg.id,
+            ok: true,
+            hostname: 'eth-bridge',
+            ethUseStatic: false,
+            ethIp: '',
+            ethNetmask: '',
+            ethGateway: '',
+            ethDns: '',
+            serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+            configured: true,
+            mdnsEnabled: true,
+            mdnsHostname: 'gate-bridge',
+            dnsPrimary: '1.1.1.1',
+            dnsBackup: '8.8.8.8',
+            ethPhyMode: 0,
+            watchdogEnabled: true,
+            watchdogTimeoutS: 300,
+            ntpEnabled: true,
+            ntpServer: 'pool.ntp.org',
+            timezone: 'UTC0',
+            syslogEnabled: false,
+            syslogHost: '',
+            syslogPort: 514,
+          }));
+        } else if (msg.op === 'config_set') {
+          sentConfigs.push(msg);
+          if (msg.serverUrl !== undefined) {
+            ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: true, trialSeconds: 300 }));
+          } else {
+            ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: false }));
+          }
+        } else if (msg.op === 'ble_set') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, enabled: Boolean(msg.enabled) }));
+        } else if (msg.op === 'rtc_get') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' }));
+        } else if (msg.op === 'rtc_set') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, epoch: Number(msg.epoch), iso: '2026-12-15T01:00:00Z', sntpSynced: false, timezone: 'UTC0' }));
+        } else if (msg.op === 'loglevel_set') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, tag: String(msg.tag), level: String(msg.level) }));
+        } else if (msg.op === 'coredump_get') {
+          if (msg.erase === true) {
+            coredumpPresent = false;
+            ws.send(JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              present: false,
+              totalBytes: 0,
+              offset: 0,
+              b64: '',
+              done: true,
+              erased: true,
+              summary: null,
+            }));
+            return;
+          }
+          if (!coredumpPresent) {
+            ws.send(JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              present: false,
+              totalBytes: 0,
+              offset: 0,
+              b64: '',
+              done: true,
+              summary: null,
+            }));
+            return;
+          }
+          const offset = Number(msg.offset ?? 0);
+          const maxBytes = Number(msg.maxBytes ?? 2048);
+          const slice = elfPayload.subarray(offset, Math.min(elfPayload.length, offset + maxBytes));
+          ws.send(JSON.stringify({
+            type: 'admin_result',
+            id: msg.id,
+            ok: true,
+            present: true,
+            totalBytes: elfPayload.length,
+            offset,
+            b64: slice.toString('base64'),
+            done: offset + slice.length >= elfPayload.length,
+            summary: { task: 'dks_ws', pc: '0x4000abcd' },
+          }));
+        }
+      },
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      const base = `/api/gates/5551234567/bridges/${kp.deviceId}`;
+
+      // GET /config forwards extended fields
+      const cfgGet = await httpJson(port, 'GET', `${base}/config`, { cookie: adminCookie });
+      assert.equal(cfgGet.status, 200);
+      assert.equal(cfgGet.body.mdnsHostname, 'gate-bridge');
+      assert.equal(cfgGet.body.syslogPort, 514);
+
+      // PUT /config with extended fields + trial: false does NOT start a trial
+      const cfgNoTrial = await httpJson(port, 'PUT', `${base}/config`, {
+        cookie: adminCookie,
+        body: {
+          mdnsEnabled: false,
+          dnsPrimary: '9.9.9.9',
+          ethPhyMode: 1,
+          watchdogTimeoutS: 600,
+          ntpServer: 'time.cloudflare.com',
+          timezone: 'EST5EDT',
+          syslogEnabled: true,
+          syslogHost: 'logs.local',
+          syslogPort: 1514,
+        },
+      });
+      assert.equal(cfgNoTrial.status, 200);
+      assert.deepEqual(cfgNoTrial.body, { ok: true, trialId: null, trialSeconds: 0, restarting: true });
+      assert.equal(sentConfigs[0]?.syslogHost, 'logs.local');
+      assert.equal(sentConfigs[0]?.ethPhyMode, 1);
+      const trialAfterNoTrial = await httpJson(port, 'GET', `${base}/config/trial`, { cookie: adminCookie });
+      assert.equal(trialAfterNoTrial.body.status, 'none');
+
+      // PUT /config with trial: true starts 300s trial
+      const cfgWithTrial = await httpJson(port, 'PUT', `${base}/config`, {
+        cookie: adminCookie,
+        body: { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+      });
+      assert.equal(cfgWithTrial.status, 200);
+      assert.equal(cfgWithTrial.body.trialSeconds, 300);
+      assert.ok(typeof cfgWithTrial.body.trialId === 'string');
+
+      // Step-up enforced on mutating admin routes
+      assert.equal((await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: noStepUpCookie, body: { enabled: true } })).status, 403);
+      assert.equal((await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: noStepUpCookie, body: { epoch: 1765760400 } })).status, 403);
+      assert.equal((await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: noStepUpCookie, body: { tag: '*', level: 'info' } })).status, 403);
+      assert.equal((await httpJson(port, 'DELETE', `${base}/admin/coredump`, { cookie: noStepUpCookie })).status, 403);
+
+      // POST /admin/ble
+      const bleRes = await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: adminCookie, body: { enabled: false } });
+      assert.equal(bleRes.status, 200);
+      assert.deepEqual(bleRes.body, { ble: { enabled: false } });
+      assert.equal((await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: adminCookie, body: { enabled: 'yes' } })).status, 400);
+
+      // GET & PUT /admin/rtc
+      const rtcGet = await httpJson(port, 'GET', `${base}/admin/rtc`, { cookie: adminCookie });
+      assert.equal(rtcGet.status, 200);
+      assert.equal((rtcGet.body.rtc as Record<string, unknown>).sntpSynced, true);
+
+      const rtcPut = await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: adminCookie, body: { epoch: 1765760400 } });
+      assert.equal(rtcPut.status, 200);
+      assert.equal((rtcPut.body.rtc as Record<string, unknown>).epoch, 1765760400);
+      assert.equal((await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: adminCookie, body: { epoch: -5 } })).status, 400);
+
+      // POST /admin/loglevel
+      const logRes = await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: adminCookie, body: { tag: 'dks_ws', level: 'debug' } });
+      assert.equal(logRes.status, 200);
+      assert.deepEqual(logRes.body, { loglevel: { tag: 'dks_ws', level: 'debug' } });
+      assert.equal((await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: adminCookie, body: { tag: 'dks_ws', level: 'bad' } })).status, 400);
+
+      // GET /admin/coredump?format=json
+      const cdSummary = await httpJson(port, 'GET', `${base}/admin/coredump?format=json`, { cookie: adminCookie });
+      assert.equal(cdSummary.status, 200);
+      assert.deepEqual(cdSummary.body, {
+        coredump: { present: true, totalBytes: elfPayload.length, summary: { task: 'dks_ws', pc: '0x4000abcd' } },
+      });
+
+      // GET /admin/coredump (raw .elf binary download)
+      const cdBin = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port,
+          method: 'GET',
+          path: `${base}/admin/coredump`,
+          headers: { Host: 'bridge.example.test', Cookie: adminCookie },
+        }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(cdBin.status, 200);
+      assert.equal(cdBin.headers['content-type'], 'application/octet-stream');
+      assert.equal(cdBin.headers['content-disposition'], `attachment; filename="coredump-${kp.deviceId}.elf"`);
+      assert.equal(Buffer.compare(cdBin.body, elfPayload), 0);
+
+      // DELETE /admin/coredump -> then GET returns 404
+      const cdDel = await httpJson(port, 'DELETE', `${base}/admin/coredump`, { cookie: adminCookie });
+      assert.equal(cdDel.status, 200);
+      assert.deepEqual(cdDel.body, { erased: true });
+
+      const cdAfterDel = await httpJson(port, 'GET', `${base}/admin/coredump`, { cookie: adminCookie });
+      assert.equal(cdAfterDel.status, 404);
+
+      // Audit log recorded all 4 mutating admin ops
+      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, { cookie: adminCookie });
+      assert.equal(auditRes.status, 200);
+      const actions = (auditRes.body.entries as Array<{ action: string }>).map((e) => e.action);
+      assert.ok(actions.includes('ble_set'));
+      assert.ok(actions.includes('rtc_set'));
+      assert.ok(actions.includes('loglevel_set'));
+      assert.ok(actions.includes('coredump_erased'));
+    } finally {
+      await sim.close();
+    }
+  });
+});

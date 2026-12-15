@@ -266,7 +266,24 @@ export const StatusGetResultSchema = z.object({
     floorSet: z.boolean(),
     lastServerTimeAt: z.union([z.string(), z.int()]).nullable(),
   }),
+  bleActive: z.boolean().optional(),
 });
+
+const BridgeExtendedConfigFields = {
+  mdnsEnabled: z.boolean().optional(),
+  mdnsHostname: z.string().max(63).optional(),
+  dnsPrimary: z.string().max(15).optional(),
+  dnsBackup: z.string().max(15).optional(),
+  ethPhyMode: z.number().int().min(0).max(4).optional(),
+  watchdogEnabled: z.boolean().optional(),
+  watchdogTimeoutS: z.number().int().min(120).max(3600).optional(),
+  ntpEnabled: z.boolean().optional(),
+  ntpServer: z.string().max(128).optional(),
+  timezone: z.string().max(63).optional(),
+  syslogEnabled: z.boolean().optional(),
+  syslogHost: z.string().max(128).optional(),
+  syslogPort: z.number().int().min(1).max(65535).optional(),
+};
 
 export const ConfigGetResultSchema = z.object({
   hostname: z.string(),
@@ -279,11 +296,30 @@ export const ConfigGetResultSchema = z.object({
   configured: z.boolean(),
   wifiSsid: z.string().optional(),
   wifiPassSet: z.boolean().optional(),
+  ...BridgeExtendedConfigFields,
+});
+
+export const ConfigSetParamsSchema = z.object({
+  hostname: z.string().min(1).max(32).optional(),
+  ethUseStatic: z.boolean().optional(),
+  ethIp: z.string().max(15).optional(),
+  ethNetmask: z.string().max(15).optional(),
+  ethGateway: z.string().max(15).optional(),
+  ethDns: z.string().max(15).optional(),
+  serverUrl: z.string().max(256).optional(),
+  ...BridgeExtendedConfigFields,
 });
 
 export const ConfigSetResultSchema = z.union([
-  z.object({ restarting: z.literal(true), trialSeconds: z.int().min(1) }),
-  z.object({ restarting: z.literal(false) }),
+  z.object({
+    restarting: z.literal(true),
+    trial: z.boolean().optional(),
+    trialSeconds: z.int().min(0).optional(),
+  }),
+  z.object({
+    restarting: z.literal(false),
+    trial: z.boolean().optional(),
+  }),
 ]);
 
 export const RadioAtResultSchema = z.object({
@@ -388,6 +424,34 @@ export const E220WriteParamsSchema = z.strictObject({
   key: z.number().int().min(0).max(65535).optional(),
 });
 
+export const BleSetResultSchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const RtcResultSchema = z.object({
+  epoch: z.number().int(),
+  iso: z.string(),
+  sntpSynced: z.boolean(),
+  timezone: z.string(),
+});
+
+export const LogLevelEnum = z.enum(['none', 'error', 'warn', 'info', 'debug', 'verbose']);
+
+export const LogLevelSetResultSchema = z.object({
+  tag: z.string(),
+  level: LogLevelEnum,
+});
+
+export const CoredumpGetResultSchema = z.object({
+  present: z.boolean(),
+  totalBytes: z.number().int().min(0),
+  offset: z.number().int().min(0),
+  b64: z.string(),
+  done: z.boolean(),
+  erased: z.boolean().optional(),
+  summary: z.object({ task: z.string(), pc: z.string() }).nullable().optional(),
+});
+
 export const RC_RESULT_SCHEMAS = {
   status_get: StatusGetResultSchema,
   config_get: ConfigGetResultSchema,
@@ -403,12 +467,23 @@ export const RC_RESULT_SCHEMAS = {
   ota_abort: OtaAbortResultSchema,
   e220_read: E220ConfigResultSchema,
   e220_write: E220ConfigResultSchema,
+  ble_set: BleSetResultSchema,
+  rtc_get: RtcResultSchema,
+  rtc_set: RtcResultSchema,
+  loglevel_set: LogLevelSetResultSchema,
+  coredump_get: CoredumpGetResultSchema,
 } as const;
 
 export const ADMIN_OP_RESULT_SCHEMAS = RC_RESULT_SCHEMAS;
 export type BridgeAdminOp = keyof typeof RC_RESULT_SCHEMAS;
+export type ConfigSetParams = z.infer<typeof ConfigSetParamsSchema>;
 export type E220ConfigResult = z.infer<typeof E220ConfigResultSchema>;
 export type E220WriteParams = z.infer<typeof E220WriteParamsSchema>;
+export type BleSetResult = z.infer<typeof BleSetResultSchema>;
+export type RtcResult = z.infer<typeof RtcResultSchema>;
+export type LogLevel = z.infer<typeof LogLevelEnum>;
+export type LogLevelSetResult = z.infer<typeof LogLevelSetResultSchema>;
+export type CoredumpGetResult = z.infer<typeof CoredumpGetResultSchema>;
 
 export type AuthMsg = z.infer<typeof AuthMsgSchema>;
 export type HelloMsg = z.infer<typeof HelloMsgSchema>;

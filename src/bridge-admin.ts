@@ -16,9 +16,24 @@ export interface ConfigSetPayload {
   ethGateway?: string;
   ethDns?: string;
   serverUrl?: string;
+  mdnsEnabled?: boolean;
+  mdnsHostname?: string;
+  dnsPrimary?: string;
+  dnsBackup?: string;
+  ethPhyMode?: number;
+  watchdogEnabled?: boolean;
+  watchdogTimeoutS?: number;
+  ntpEnabled?: boolean;
+  ntpServer?: string;
+  timezone?: string;
+  syslogEnabled?: boolean;
+  syslogHost?: string;
+  syslogPort?: number;
 }
 
 const HOSTNAME_RE = /^[a-z0-9-]{1,32}$/;
+const MDNS_HOSTNAME_RE = /^[a-zA-Z0-9-]{0,63}$/;
+const NO_CTL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;
 
 function isValidIpv4(value: unknown): value is string {
   return typeof value === 'string' && ipaddr.IPv4.isValidFourPartDecimal(value);
@@ -143,6 +158,84 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
       });
     }
     out.serverUrl = body.serverUrl;
+  }
+
+  for (const boolField of ['mdnsEnabled', 'watchdogEnabled', 'ntpEnabled', 'syslogEnabled'] as const) {
+    if (body[boolField] !== undefined) {
+      if (typeof body[boolField] !== 'boolean') {
+        throw bridgeAdminFailure('invalid_arg', {
+          field: boolField,
+          message: `${boolField} must be a boolean.`,
+        });
+      }
+      out[boolField] = body[boolField];
+    }
+  }
+
+  if (body.mdnsHostname !== undefined) {
+    if (typeof body.mdnsHostname !== 'string' || !MDNS_HOSTNAME_RE.test(body.mdnsHostname)) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'mdnsHostname',
+        message: 'mDNS hostname must be 0 to 63 letters, digits, or hyphens.',
+      });
+    }
+    out.mdnsHostname = body.mdnsHostname;
+  }
+
+  for (const dnsField of ['dnsPrimary', 'dnsBackup'] as const) {
+    if (body[dnsField] !== undefined) {
+      const val = body[dnsField];
+      if (typeof val !== 'string' || val.length > 15 || (val !== '' && !isValidIpv4(val))) {
+        throw bridgeAdminFailure('invalid_arg', {
+          field: dnsField,
+          message: 'Enter an IPv4 address such as 1.1.1.1 (or leave empty to clear).',
+        });
+      }
+      out[dnsField] = val;
+    }
+  }
+
+  if (body.ethPhyMode !== undefined) {
+    if (typeof body.ethPhyMode !== 'number' || !Number.isInteger(body.ethPhyMode) || body.ethPhyMode < 0 || body.ethPhyMode > 4) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'ethPhyMode',
+        message: 'ethPhyMode must be an integer from 0 to 4.',
+      });
+    }
+    out.ethPhyMode = body.ethPhyMode;
+  }
+
+  if (body.watchdogTimeoutS !== undefined) {
+    if (typeof body.watchdogTimeoutS !== 'number' || !Number.isInteger(body.watchdogTimeoutS) || body.watchdogTimeoutS < 120 || body.watchdogTimeoutS > 3600) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'watchdogTimeoutS',
+        message: 'watchdogTimeoutS must be an integer from 120 to 3600.',
+      });
+    }
+    out.watchdogTimeoutS = body.watchdogTimeoutS;
+  }
+
+  for (const [strField, maxLen] of [['ntpServer', 128], ['timezone', 63], ['syslogHost', 128]] as const) {
+    if (body[strField] !== undefined) {
+      const val = body[strField];
+      if (typeof val !== 'string' || val.length > maxLen || NO_CTL_OR_WS_RE.test(val)) {
+        throw bridgeAdminFailure('invalid_arg', {
+          field: strField,
+          message: `${strField} must be a string of at most ${maxLen} non-whitespace characters.`,
+        });
+      }
+      out[strField] = val;
+    }
+  }
+
+  if (body.syslogPort !== undefined) {
+    if (typeof body.syslogPort !== 'number' || !Number.isInteger(body.syslogPort) || body.syslogPort < 1 || body.syslogPort > 65535) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'syslogPort',
+        message: 'syslogPort must be an integer from 1 to 65535.',
+      });
+    }
+    out.syslogPort = body.syslogPort;
   }
 
   if (Object.keys(out).length === 0) {

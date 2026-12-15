@@ -12260,6 +12260,574 @@
         }
       }
     },
+    "/api/gates/{phone}/bridges/{id}/admin/ble": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Enable or disable BLE advertising on a Serial Bridge",
+        "description": "Enables or disables BLE advertising on the bridge (`ble_set`, web-only gate-admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "Whether BLE advertising should be active."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated BLE state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ble"
+                  ],
+                  "properties": {
+                    "ble": {
+                      "$ref": "#/components/schemas/BridgeBleResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/admin/rtc": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Read bridge RTC clock and SNTP sync status",
+        "description": "Reads the bridge RTC epoch, ISO timestamp, SNTP sync flag, and timezone (`rtc_get`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current bridge RTC clock state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "rtc"
+                  ],
+                  "properties": {
+                    "rtc": {
+                      "$ref": "#/components/schemas/BridgeRtcState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Set bridge RTC clock epoch",
+        "description": "Sets the bridge RTC clock to the given Unix epoch (`rtc_set`, web-only gate-admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "epoch"
+                ],
+                "properties": {
+                  "epoch": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Unix timestamp in seconds."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated bridge RTC clock state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "rtc"
+                  ],
+                  "properties": {
+                    "rtc": {
+                      "$ref": "#/components/schemas/BridgeRtcState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/admin/loglevel": {
+      "post": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Set ESP-IDF log level on a Serial Bridge",
+        "description": "Sets the runtime ESP-IDF log verbosity for a component tag (or `*`) via `loglevel_set` (web-only gate-admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tag",
+                  "level"
+                ],
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "ESP-IDF log tag (or `\"*\"` for all tags)."
+                  },
+                  "level": {
+                    "$ref": "#/components/schemas/BridgeLogLevel"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applied log level.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "loglevel"
+                  ],
+                  "properties": {
+                    "loglevel": {
+                      "$ref": "#/components/schemas/BridgeLogLevelResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/{id}/admin/coredump": {
+      "get": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Check or download bridge coredump ELF",
+        "description": "When `?format=json`, returns coredump presence, size, and crash summary. Otherwise downloads the raw coredump ELF binary (`coredump_get`, web-only gate-admin).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json"
+              ]
+            },
+            "description": "Set to `json` to return summary metadata instead of downloading the `.elf` binary."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Coredump metadata JSON (`?format=json`) or raw ELF binary (`application/octet-stream`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "coredump"
+                  ],
+                  "properties": {
+                    "coredump": {
+                      "$ref": "#/components/schemas/BridgeCoredumpSummary"
+                    }
+                  }
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Gate Admin"
+        ],
+        "summary": "Erase bridge coredump partition",
+        "description": "Erases any stored coredump on the bridge (`coredump_get` with `{ erase: true }`, web-only gate-admin, requires step-up confirmation).",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Coredump erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "erased"
+                  ],
+                  "properties": {
+                    "erased": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict (`BRIDGE_IN_USE`, `BRIDGE_ADMIN_BUSY`, `BRIDGE_REVOKED`, `BRIDGE_ADMIN_UNSUPPORTED`, `BRIDGE_NOT_REGISTERED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeAdminError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "$ref": "#/components/responses/BridgeAdminLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/BridgeOffline"
+          },
+          "504": {
+            "$ref": "#/components/responses/BridgeAdminTimeout"
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/bridges/{id}/local-auth-grant": {
       "post": {
         "tags": [
@@ -19148,6 +19716,10 @@
                 ]
               }
             }
+          },
+          "bleActive": {
+            "type": "boolean",
+            "description": "Whether BLE advertising is currently active on the bridge."
           }
         }
       },
@@ -19212,6 +19784,70 @@
           "wifiPassSet": {
             "type": "boolean",
             "description": "Whether a Wi-Fi password is saved in NVS on `p4-wifi6` (`INV-24`)."
+          },
+          "mdnsEnabled": {
+            "type": "boolean",
+            "description": "Whether mDNS responder is enabled."
+          },
+          "mdnsHostname": {
+            "type": "string",
+            "maxLength": 63,
+            "description": "Custom mDNS hostname (up to 63 characters)."
+          },
+          "dnsPrimary": {
+            "type": "string",
+            "maxLength": 15,
+            "description": "Primary IPv4 DNS server override."
+          },
+          "dnsBackup": {
+            "type": "string",
+            "maxLength": 15,
+            "description": "Backup IPv4 DNS server override."
+          },
+          "ethPhyMode": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Ethernet PHY link speed/duplex mode (0–4)."
+          },
+          "watchdogEnabled": {
+            "type": "boolean",
+            "description": "Whether the connectivity watchdog is enabled."
+          },
+          "watchdogTimeoutS": {
+            "type": "integer",
+            "minimum": 120,
+            "maximum": 3600,
+            "description": "Connectivity watchdog timeout in seconds (120–3600)."
+          },
+          "ntpEnabled": {
+            "type": "boolean",
+            "description": "Whether SNTP time sync is enabled."
+          },
+          "ntpServer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "SNTP server hostname or IP."
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 63,
+            "description": "POSIX TZ string (e.g. `CST6CDT,M3.2.0,M11.1.0`)."
+          },
+          "syslogEnabled": {
+            "type": "boolean",
+            "description": "Whether remote syslog forwarding is enabled."
+          },
+          "syslogHost": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Remote syslog server hostname or IP."
+          },
+          "syslogPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Remote syslog UDP/TCP port (1–65535)."
           }
         }
       },
@@ -19219,7 +19855,7 @@
         "type": "object",
         "additionalProperties": false,
         "minProperties": 1,
-        "description": "Remote configuration update payload (`AC-21`, `RC-5`, `RC-7`, `INV-24`). At least one field is required; Wi-Fi credentials cannot be changed remotely. Changes apply under a 300-second auto-revert trial.",
+        "description": "Remote configuration update payload (`AC-21`, `RC-5`, `RC-7`, `INV-24`). At least one field is required; Wi-Fi credentials cannot be changed remotely. Network/server changes apply under a 300-second auto-revert trial when `trial: true`.",
         "properties": {
           "hostname": {
             "type": "string",
@@ -19250,6 +19886,70 @@
           "serverUrl": {
             "type": "string",
             "description": "Target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
+          },
+          "mdnsEnabled": {
+            "type": "boolean",
+            "description": "Whether mDNS responder is enabled."
+          },
+          "mdnsHostname": {
+            "type": "string",
+            "maxLength": 63,
+            "description": "Custom mDNS hostname (up to 63 characters)."
+          },
+          "dnsPrimary": {
+            "type": "string",
+            "maxLength": 15,
+            "description": "Primary IPv4 DNS server override (or empty string to clear)."
+          },
+          "dnsBackup": {
+            "type": "string",
+            "maxLength": 15,
+            "description": "Backup IPv4 DNS server override (or empty string to clear)."
+          },
+          "ethPhyMode": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Ethernet PHY link speed/duplex mode (0–4)."
+          },
+          "watchdogEnabled": {
+            "type": "boolean",
+            "description": "Whether the connectivity watchdog is enabled."
+          },
+          "watchdogTimeoutS": {
+            "type": "integer",
+            "minimum": 120,
+            "maximum": 3600,
+            "description": "Connectivity watchdog timeout in seconds (120–3600)."
+          },
+          "ntpEnabled": {
+            "type": "boolean",
+            "description": "Whether SNTP time sync is enabled."
+          },
+          "ntpServer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "SNTP server hostname or IP."
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 63,
+            "description": "POSIX TZ string."
+          },
+          "syslogEnabled": {
+            "type": "boolean",
+            "description": "Whether remote syslog forwarding is enabled."
+          },
+          "syslogHost": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Remote syslog server hostname or IP."
+          },
+          "syslogPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Remote syslog port (1–65535)."
           }
         }
       },
@@ -19879,6 +20579,118 @@
             "minimum": 0,
             "maximum": 65535,
             "description": "Optional write-only 16-bit encryption key."
+          }
+        }
+      },
+      "BridgeBleResult": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "description": "BLE advertising state returned by `ble_set`.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether BLE advertising is active."
+          }
+        }
+      },
+      "BridgeRtcState": {
+        "type": "object",
+        "required": [
+          "epoch",
+          "iso",
+          "sntpSynced",
+          "timezone"
+        ],
+        "description": "Bridge RTC clock state returned by `rtc_get` and `rtc_set`.",
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "description": "Current Unix timestamp in seconds."
+          },
+          "iso": {
+            "type": "string",
+            "description": "Formatted ISO-8601 timestamp."
+          },
+          "sntpSynced": {
+            "type": "boolean",
+            "description": "Whether SNTP has synced the clock."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Active POSIX TZ string."
+          }
+        }
+      },
+      "BridgeLogLevel": {
+        "type": "string",
+        "enum": [
+          "none",
+          "error",
+          "warn",
+          "info",
+          "debug",
+          "verbose"
+        ],
+        "description": "ESP-IDF log verbosity level."
+      },
+      "BridgeLogLevelResult": {
+        "type": "object",
+        "required": [
+          "tag",
+          "level"
+        ],
+        "description": "Applied log level returned by `loglevel_set`.",
+        "properties": {
+          "tag": {
+            "type": "string",
+            "description": "ESP-IDF log tag."
+          },
+          "level": {
+            "$ref": "#/components/schemas/BridgeLogLevel"
+          }
+        }
+      },
+      "BridgeCoredumpSummary": {
+        "type": "object",
+        "required": [
+          "present",
+          "totalBytes"
+        ],
+        "description": "Coredump metadata returned by `GET /api/gates/{phone}/bridges/{id}/admin/coredump?format=json`.",
+        "properties": {
+          "present": {
+            "type": "boolean",
+            "description": "Whether a coredump is stored on the bridge."
+          },
+          "totalBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Size of the stored coredump ELF in bytes."
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "task",
+                  "pc"
+                ],
+                "properties": {
+                  "task": {
+                    "type": "string"
+                  },
+                  "pc": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional crashed task name and program counter."
           }
         }
       },
