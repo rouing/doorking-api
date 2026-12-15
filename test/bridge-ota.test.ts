@@ -1305,3 +1305,141 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
     }
   });
 });
+
+test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 without Authorization, and rejects disallowed redirect host', async () => {
+  const prevToken = process.env.BRIDGE_OTA_GITHUB_TOKEN;
+  process.env.BRIDGE_OTA_GITHUB_TOKEN = 'ghp_test_private_token';
+  clearGithubOtaCache();
+
+  try {
+    await withTestStore(async ({ store, mediaDir }) => {
+      const ethBin = Buffer.from('PRIVATE-GITHUB-ETH-BIN-V4');
+      const ethSha = crypto.createHash('sha256').update(ethBin).digest('hex');
+      const manifest = {
+        version: '4.0.0',
+        variants: {
+          'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha },
+        },
+      };
+
+      const releasePayload = {
+        tag_name: 'v4.0.0',
+        assets: [
+          {
+            name: 'ota-manifest.json',
+            url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101',
+            browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/ota-manifest.json',
+          },
+          {
+            name: 'bridge-p4-eth.bin',
+            url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102',
+            browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/bridge-p4-eth.bin',
+          },
+        ],
+      };
+
+      const calls: Array<{ url: string; headers: Headers; redirect: RequestRedirect | undefined }> = [];
+      const privateFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        calls.push({ url, headers, redirect: init?.redirect });
+
+        if (url.includes('/releases/latest')) {
+          assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
+          return new Response(JSON.stringify(releasePayload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101') {
+          assert.equal(headers.get('accept'), 'application/octet-stream');
+          assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
+          assert.equal(init?.redirect, 'manual');
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://objects.githubusercontent.com/private/v4.0.0/ota-manifest.json' },
+          });
+        }
+        if (url === 'https://objects.githubusercontent.com/private/v4.0.0/ota-manifest.json') {
+          assert.equal(headers.has('authorization'), false);
+          const body = Buffer.from(JSON.stringify(manifest), 'utf8');
+          return new Response(new Uint8Array(body), {
+            status: 200,
+            headers: { 'content-length': String(body.length) },
+          });
+        }
+        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102') {
+          assert.equal(headers.get('accept'), 'application/octet-stream');
+          assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
+          assert.equal(init?.redirect, 'manual');
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin' },
+          });
+        }
+        if (url === 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin') {
+          assert.equal(headers.has('authorization'), false);
+          return new Response(new Uint8Array(ethBin), {
+            status: 200,
+            headers: { 'content-length': String(ethBin.length) },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      const latest = await fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: privateFetch });
+      assert.equal(latest.tag, 'v4.0.0');
+      assert.equal(latest.version, '4.0.0');
+      assert.equal(latest.variants.length, 1);
+      assert.equal(latest.variants[0]!.sha256, ethSha);
+
+      const imported = await importGithubBridgeRelease(store, 'admin@example.test', {
+        fetchImpl: privateFetch,
+        mediaDir,
+      });
+      assert.equal(imported.version, '4.0.0');
+      assert.equal(imported.imported.length, 1);
+      assert.equal(imported.imported[0]!.boardVariant, 'p4-eth');
+      assert.equal(imported.imported[0]!.sha256, ethSha);
+
+      // Verify 302 Location pointing to a disallowed host is rejected.
+      const disallowedRedirectFetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/releases/latest')) {
+          return new Response(JSON.stringify(releasePayload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://evil.example.com/ota-manifest.json' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: disallowedRedirectFetch }),
+        (err: BridgeOtaValidationError) =>
+          err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+      );
+      await assert.rejects(
+        importGithubBridgeRelease(store, 'admin@example.test', {
+          fetchImpl: disallowedRedirectFetch,
+          mediaDir,
+        }),
+        (err: BridgeOtaValidationError) =>
+          err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+      );
+    });
+  } finally {
+    if (prevToken === undefined) {
+      delete process.env.BRIDGE_OTA_GITHUB_TOKEN;
+    } else {
+      process.env.BRIDGE_OTA_GITHUB_TOKEN = prevToken;
+    }
+    clearGithubOtaCache();
+  }
+});

@@ -729,7 +729,8 @@ export interface GithubImportBridgeReleaseResult {
 
 interface GithubReleaseAsset {
   name: string;
-  browser_download_url: string;
+  browser_download_url?: string;
+  url?: string;
   size?: number;
 }
 
@@ -772,12 +773,16 @@ export function isAllowedGithubAssetUrl(rawUrl: string): boolean {
   }
 }
 
+function githubOtaToken(): string {
+  return (process.env.BRIDGE_OTA_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+}
+
 function githubApiHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'doorking-api',
   };
-  const token = process.env.BRIDGE_OTA_GITHUB_TOKEN?.trim();
+  const token = githubOtaToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -808,7 +813,12 @@ async function fetchGithubReleaseJson(
 function findGithubAsset(release: GithubReleasePayload, name: string): GithubReleaseAsset | null {
   if (!Array.isArray(release.assets)) return null;
   for (const asset of release.assets) {
-    if (asset && typeof asset.name === 'string' && asset.name === name && typeof asset.browser_download_url === 'string') {
+    if (
+      asset &&
+      typeof asset.name === 'string' &&
+      asset.name === name &&
+      (typeof asset.browser_download_url === 'string' || typeof asset.url === 'string')
+    ) {
       return asset;
     }
   }
@@ -864,20 +874,54 @@ async function readResponseWithByteCap(res: Response, maxBytes: number): Promise
   return buf;
 }
 
+const GITHUB_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 async function fetchGithubAssetBuffer(
   asset: GithubReleaseAsset,
   fetchImpl: typeof fetch,
   timeoutMs: number,
   maxBytes: number,
 ): Promise<Buffer> {
-  if (!isAllowedGithubAssetUrl(asset.browser_download_url)) {
+  const token = githubOtaToken();
+  if (token && typeof asset.url === 'string' && isAllowedGithubAssetUrl(asset.url)) {
+    let res = await fetchImpl(asset.url, {
+      headers: {
+        Accept: 'application/octet-stream',
+        'User-Agent': 'doorking-api',
+        Authorization: `Bearer ${token}`,
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (GITHUB_REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers?.get?.('location') ?? '';
+      if (!isAllowedGithubAssetUrl(location)) {
+        throw new BridgeOtaValidationError(
+          `Disallowed GitHub asset redirect URL for ${asset.name}.`,
+          'bridge_ota_disallowed_url',
+          'url',
+        );
+      }
+      res = await fetchImpl(location, {
+        headers: { 'User-Agent': 'doorking-api' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
+    if (!res.ok) {
+      throw httpError(`Failed to download GitHub asset ${asset.name} (${res.status}).`, 502);
+    }
+    return readResponseWithByteCap(res, maxBytes);
+  }
+
+  const downloadUrl = asset.browser_download_url ?? '';
+  if (!isAllowedGithubAssetUrl(downloadUrl)) {
     throw new BridgeOtaValidationError(
       `Disallowed GitHub asset URL for ${asset.name}.`,
       'bridge_ota_disallowed_url',
       'url',
     );
   }
-  const res = await fetchImpl(asset.browser_download_url, {
+  const res = await fetchImpl(downloadUrl, {
     headers: { 'User-Agent': 'doorking-api' },
     signal: AbortSignal.timeout(timeoutMs),
   });
