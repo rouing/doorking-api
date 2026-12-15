@@ -724,6 +724,53 @@ export function bridgesRoutes(modules: Modules): Route[] {
       }];
     })),
 
+    // E220 LoRa radio module configuration read (e220_read)
+    webOnly(route('GET', `${G}/bridges/:id/admin/e220`, 'gate-admin', async ({ session, gate, params }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminRead(session!.user);
+      const e220 = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'e220_read', {}),
+      );
+      return [200, { e220 }];
+    })),
+
+    // E220 LoRa radio module configuration write (e220_write)
+    webOnly(route('PUT', `${G}/bridges/:id/admin/e220`, 'gate-admin', async ({ session, gate, params, body }) => {
+      const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
+      await bridges.consumeAdminWrite(session!.user, owned.id);
+      const parsedResult = dk.E220WriteParamsSchema.safeParse(body);
+      if (!parsedResult.success) {
+        const issue = parsedResult.error.issues[0];
+        throw dk.bridgeAdminFailure('invalid_arg', {
+          field: issue?.path.join('.') || undefined,
+          message: issue?.message ?? 'Invalid E220 configuration.',
+        });
+      }
+      const parsed = parsedResult.data;
+      const e220 = await modules.jobs.withBridgeLock(owned.id, () =>
+        bridgeLinks.adminCall(owned.id, 'e220_write', parsed),
+      );
+      await dk.writeBridgeAudit(store, {
+        deviceId: owned.id,
+        gatePhone: gate.phoneNumber,
+        actor: session!.user,
+        action: 'e220_write',
+        detail: {
+          address: parsed.address,
+          channel: parsed.channel,
+          powerIdx: parsed.powerIdx,
+          airRateIdx: parsed.airRateIdx,
+          keyChanged: parsed.key !== undefined,
+        },
+      });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session!.user,
+        action: 'bridge',
+        summary: `Updated E220 LoRa radio config on bridge "${owned.name}"`,
+      });
+      return [200, { e220 }];
+    })),
+
     // AC-31: generate one-time local auth grant (RC-22, SB-29)
     webOnly(route('POST', `${G}/bridges/:id/local-auth-grant`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);

@@ -1282,3 +1282,66 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
     }
   });
 });
+
+test('E220 LoRa config schemas validate e220_read and e220_write payloads', () => {
+  const sampleResult = {
+    address: 0x1234,
+    baudIdx: 3,
+    parityIdx: 0,
+    airRateIdx: 2,
+    packetSizeIdx: 0,
+    channelRssi: true,
+    powerIdx: 0,
+    channel: 23,
+    rssiByte: false,
+    fixedMode: false,
+    lbt: true,
+    worTx: false,
+    worCycleIdx: 3,
+    keySet: true,
+    verMajor: 2,
+    verMinor: 1,
+    bandCode: 0x22,
+    capDbm: 22,
+    fwCode: 'E220-900T22D',
+    devType: 'E220',
+    freqKhz: 915000,
+  };
+
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.e220_read, dk.E220ConfigResultSchema);
+  assert.equal(dk.ADMIN_OP_RESULT_SCHEMAS.e220_write, dk.E220ConfigResultSchema);
+
+  const parsedRead = dk.E220ConfigResultSchema.parse({ ...sampleResult, extraField: 'ignored' });
+  assert.deepEqual(parsedRead, sampleResult);
+  assert.equal('extraField' in parsedRead, false);
+
+  assert.throws(() => dk.E220ConfigResultSchema.parse({ ...sampleResult, channel: 84 }));
+  assert.throws(() => dk.E220ConfigResultSchema.parse({ ...sampleResult, address: 65536 }));
+  assert.throws(() => dk.E220ConfigResultSchema.parse({ ...sampleResult, baudIdx: 8 }));
+  assert.throws(() => dk.E220ConfigResultSchema.parse({ ...sampleResult, powerIdx: 4 }));
+
+  const writePayload = {
+    address: 0x1234,
+    baudIdx: 3,
+    parityIdx: 0,
+    airRateIdx: 2,
+    packetSizeIdx: 0,
+    channelRssi: true,
+    powerIdx: 0,
+    channel: 23,
+    rssiByte: false,
+    fixedMode: false,
+    lbt: true,
+    worTx: false,
+    worCycleIdx: 3,
+  };
+
+  assert.deepEqual(dk.E220WriteParamsSchema.parse(writePayload), writePayload);
+  assert.deepEqual(dk.E220WriteParamsSchema.parse({ ...writePayload, key: 0xabcd }), {
+    ...writePayload,
+    key: 0xabcd,
+  });
+  assert.throws(() => dk.E220WriteParamsSchema.parse({ ...writePayload, key: 65536 }));
+  assert.throws(() => dk.E220WriteParamsSchema.parse({ ...writePayload, key: -1 }));
+  assert.throws(() => dk.E220WriteParamsSchema.parse({ ...writePayload, keySet: true }));
+});

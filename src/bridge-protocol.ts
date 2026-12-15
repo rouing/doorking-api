@@ -347,6 +347,47 @@ export const OtaAbortResultSchema = z.object({
   aborted: z.literal(true),
 });
 
+export const E220ConfigResultSchema = z.object({
+  address: z.int().min(0).max(65535),
+  baudIdx: z.int().min(0).max(7),
+  parityIdx: z.int().min(0).max(3),
+  airRateIdx: z.int().min(0).max(7),
+  packetSizeIdx: z.int().min(0).max(3),
+  channelRssi: z.boolean(),
+  powerIdx: z.int().min(0).max(3),
+  channel: z.int().min(0).max(83),
+  rssiByte: z.boolean(),
+  fixedMode: z.boolean(),
+  lbt: z.boolean(),
+  worTx: z.boolean(),
+  worCycleIdx: z.int().min(0).max(7),
+  keySet: z.boolean(),
+  verMajor: z.int(),
+  verMinor: z.int(),
+  bandCode: z.int(),
+  capDbm: z.int(),
+  fwCode: z.string(),
+  devType: z.string(),
+  freqKhz: z.int(),
+});
+
+export const E220WriteParamsSchema = z.strictObject({
+  address: z.int().min(0).max(65535),
+  baudIdx: z.int().min(0).max(7),
+  parityIdx: z.int().min(0).max(3),
+  airRateIdx: z.int().min(0).max(7),
+  packetSizeIdx: z.int().min(0).max(3),
+  channelRssi: z.boolean(),
+  powerIdx: z.int().min(0).max(3),
+  channel: z.int().min(0).max(83),
+  rssiByte: z.boolean(),
+  fixedMode: z.boolean(),
+  lbt: z.boolean(),
+  worTx: z.boolean(),
+  worCycleIdx: z.int().min(0).max(7),
+  key: z.number().int().min(0).max(65535).optional(),
+});
+
 export const RC_RESULT_SCHEMAS = {
   status_get: StatusGetResultSchema,
   config_get: ConfigGetResultSchema,
@@ -360,7 +401,14 @@ export const RC_RESULT_SCHEMAS = {
   ota_start: OtaStartResultSchema,
   ota_status: OtaStatusResultSchema,
   ota_abort: OtaAbortResultSchema,
+  e220_read: E220ConfigResultSchema,
+  e220_write: E220ConfigResultSchema,
 } as const;
+
+export const ADMIN_OP_RESULT_SCHEMAS = RC_RESULT_SCHEMAS;
+export type BridgeAdminOp = keyof typeof RC_RESULT_SCHEMAS;
+export type E220ConfigResult = z.infer<typeof E220ConfigResultSchema>;
+export type E220WriteParams = z.infer<typeof E220WriteParamsSchema>;
 
 export type AuthMsg = z.infer<typeof AuthMsgSchema>;
 export type HelloMsg = z.infer<typeof HelloMsgSchema>;
