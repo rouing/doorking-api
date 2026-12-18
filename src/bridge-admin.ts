@@ -115,14 +115,14 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     out.ethUseStatic = ethUseStatic;
   }
 
-  const ipPairs: Array<['ethIp' | 'ethNetmask' | 'ethGateway' | 'ethDns', string, string]> = [
-    ['ethIp', 'ethIp', 'ip'],
-    ['ethNetmask', 'ethNetmask', 'mask'],
-    ['ethGateway', 'ethGateway', 'gw'],
-    ['ethDns', 'ethDns', 'dns'],
+  const ipPairs: Array<['ethIp' | 'ethNetmask' | 'ethGateway' | 'ethDns', string, string, boolean]> = [
+    ['ethIp', 'ethIp', 'ip', false],
+    ['ethNetmask', 'ethNetmask', 'mask', false],
+    ['ethGateway', 'ethGateway', 'gw', true],
+    ['ethDns', 'ethDns', 'dns', true],
   ];
 
-  for (const [targetKey, primary, alias] of ipPairs) {
+  for (const [targetKey, primary, alias, allowEmpty] of ipPairs) {
     const hasPrimary = body[primary] !== undefined;
     const hasAlias = body[alias] !== undefined;
     const raw = hasPrimary ? body[primary] : body[alias];
@@ -133,10 +133,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
           message: `${primary} and ${alias} disagree.`,
         });
       }
-      if (!isValidIpv4(raw)) {
+      if (typeof raw !== 'string' || ((!allowEmpty || raw !== '') && !isValidIpv4(raw))) {
         throw bridgeAdminFailure('invalid_arg', {
           field: hasPrimary ? primary : alias,
-          message: 'Enter an IPv4 address such as 192.0.2.10.',
+          message: allowEmpty
+            ? 'Enter an IPv4 address such as 192.0.2.10 (or leave empty to clear).'
+            : 'Enter an IPv4 address such as 192.0.2.10.',
         });
       }
       out[targetKey] = raw;

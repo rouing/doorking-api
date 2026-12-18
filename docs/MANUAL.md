@@ -312,7 +312,7 @@ You can point a new bridge at this server (`wss://<PUBLIC_HOST>/api/bridge/v1`) 
 
 ### Remote Bridge Administration (System Settings → Bridge)
 
-When a gate has one or more registered ESP32-P4 Serial Bridge devices, any **Admin** of that gate can inspect and manage them from the web app under **System Settings → Bridge** (or by clicking **Manage** on a bridge in the gate's **Bridge Devices** card). Every remote-administration request runs directly over the bridge's authenticated WebSocket (`Cache-Control: no-store`), allows one command in flight per bridge with a 30-second timeout and zero automatic retries (`INV-23`), and requires **step-up confirmation** for all state-changing actions (**Network & server**, **Radio**, **Advanced AT**, **Recover radio**, and **Restart**).
+When a gate has one or more registered ESP32-P4 Serial Bridge devices, any **Admin** of that gate can inspect and manage them from the web app, Android app, or Windows app under **System Settings → Bridge** (or by opening a bridge in the gate's **Bridge Devices** card; see [Bridge Administration in the Android and Windows apps](#9-bridge-administration-in-the-android-and-windows-apps)). Every remote-administration request runs directly over the bridge's authenticated WebSocket (`Cache-Control: no-store`), allows one command in flight per bridge with a 30-second timeout and zero automatic retries (`INV-23`), and requires **step-up confirmation** for all state-changing actions (**Network & server**, **Radio**, **Advanced AT**, **Recover radio**, and **Restart**).
 
 #### 1. `p4-eth` vs. `p4-wifi6` capability differences (`RC-26`)
 The Bridge panel adapts automatically to the hardware variant and feature flags (`features`) reported by the bridge:
@@ -337,7 +337,7 @@ Reads the bridge's in-RAM boot log ring (`logs_get`, `RC-12`) in plain-text mono
 #### 4. Network & Server Settings + 300-Second Auto-Revert Trial (`GET/PUT /bridges/{id}/config`, `GET /bridges/{id}/config/trial`)
 Step-by-step procedure to change a bridge's hostname, Ethernet IPv4 settings, or server WebSocket URL remotely:
 1. Open the **Network & server** sub-card (`GET /bridges/{id}/config`).
-2. Edit the **Hostname** (1–32 lowercase letters, digits, and hyphens), switch **IPv4 mode** between **DHCP** and **Static** (entering IPv4 address, netmask, gateway, and DNS such as `192.0.2.10`), or update the **Server URL** (`wss://<host>/api/bridge/v1`).
+2. Edit the **Hostname** (1–32 lowercase letters, digits, and hyphens), switch **IPv4 mode** between **DHCP** and **Static** (entering IPv4 address, netmask, gateway, and DNS such as `192.0.2.10`; leave **Gateway** or **DNS** empty to clear a saved static gateway or DNS server), or update the **Server URL** (`wss://<host>/api/bridge/v1`).
 3. **Wi-Fi password restriction (`INV-24`):** Wi-Fi passwords are never accepted or sent over remote administration. On **`p4-wifi6`**, the current **Wi-Fi SSID** is shown read-only with the note: `Wi-Fi can be changed only at the bridge (Bluetooth, USB-C console/Web Serial, or encrypted local setup).` On **`p4-eth`**, Wi-Fi fields and hints are omitted completely.
 4. Click **Save** and complete **step-up confirmation** (`PUT /bridges/{id}/config`).
 5. **300-second (5-minute) auto-revert safety trial (`RC-7`, `SB-21`):**

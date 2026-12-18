@@ -623,7 +623,7 @@ Checked in order (server-side checks first, then mapped device `RC-13` error cod
 **Field validation messages (`400`):**
 - `hostname`: `Use 1 to 32 characters: lowercase letters, digits and hyphens.` (`PC-7`)
 - `netMode`: `Network mode must be 'dhcp' or 'static'.`
-- IPv4 fields (`ip`/`ethIp`, `mask`/`ethNetmask`, `gw`/`ethGateway`, `dns`/`ethDns`): `Enter an IPv4 address such as 192.0.2.10.`
+- IPv4 fields (`ip`/`ethIp`, `mask`/`ethNetmask`): `Enter an IPv4 address such as 192.0.2.10.`; optional clearable IPv4 fields (`gw`/`ethGateway`, `dns`/`ethDns`): `Enter an IPv4 address such as 192.0.2.10 (or leave empty to clear).`
 - `netMode: "static"` (`ethUseStatic: true`) without `ip`/`ethIp` and `mask`/`ethNetmask`: `A static address needs an IP address and a netmask.`
 - Empty `PUT /config` or `PUT /radio`: `Change at least one setting.` (and `PUT /radio` with `> 8` changed fields: `Send 1 to 8 commands of at most 48 characters each.`)
 - `serverUrl`: `Enter a valid wss:// server address.` (`UD-F5`, `UD-F12`)
