@@ -328,6 +328,22 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// s
   assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1\n' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/ bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({}), (e: dk.BridgeAdminError) => e.status === 400);
+
+  // Clearing gw/ethGateway and dns/ethDns with empty string is accepted; invalid non-empty is rejected.
+  assert.deepEqual(
+    dk.checkConfigSet({ gw: '', dns: '' }),
+    { ethGateway: '', ethDns: '' },
+  );
+  assert.deepEqual(
+    dk.checkConfigSet({ ethGateway: '', ethDns: '' }),
+    { ethGateway: '', ethDns: '' },
+  );
+  assert.throws(() => dk.checkConfigSet({ ethIp: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethIp');
+  assert.throws(() => dk.checkConfigSet({ ethNetmask: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethNetmask');
+  assert.throws(() => dk.checkConfigSet({ gw: 'not-an-ip' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'gw');
+  assert.throws(() => dk.checkConfigSet({ ethGateway: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethGateway');
+  assert.throws(() => dk.checkConfigSet({ dns: '1.2.3' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'dns');
+  assert.throws(() => dk.checkConfigSet({ ethDns: 'bad' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethDns');
 });
 
 test('Task 10.3: checkRadioSettings enforces RC-9 ranges, farUnitAcknowledged, fixed order, changed-only, max 8', () => {

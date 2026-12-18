@@ -12674,16 +12674,7 @@
             "$ref": "#/components/parameters/id"
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json"
-              ]
-            },
-            "description": "Set to `json` to return summary metadata instead of downloading the `.elf` binary."
+            "$ref": "#/components/parameters/coredumpFormat"
           }
         ],
         "responses": {
@@ -13309,28 +13300,10 @@
             "$ref": "#/components/parameters/phone"
           },
           {
-            "name": "variant",
-            "in": "query",
-            "required": true,
-            "description": "Target ESP32-P4 bridge hardware variant.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "p4-eth",
-                "p4-wifi6",
-                "p4-nano"
-              ]
-            }
+            "$ref": "#/components/parameters/githubReleaseVariant"
           },
           {
-            "name": "version",
-            "in": "query",
-            "required": false,
-            "description": "Optional GitHub release version or tag (defaults to latest release).",
-            "schema": {
-              "type": "string",
-              "pattern": "^v?[0-9A-Za-z._-]{1,40}$"
-            }
+            "$ref": "#/components/parameters/githubReleaseVersion"
           }
         ],
         "responses": {
@@ -13420,14 +13393,7 @@
             "$ref": "#/components/parameters/phone"
           },
           {
-            "name": "releaseId",
-            "in": "path",
-            "required": true,
-            "description": "Bridge OTA release ID.",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{1,64}$"
-            }
+            "$ref": "#/components/parameters/releaseId"
           }
         ],
         "responses": {
@@ -14506,6 +14472,42 @@
             "1"
           ]
         }
+      },
+      "githubReleaseVariant": {
+        "name": "variant",
+        "in": "query",
+        "required": true,
+        "description": "Target ESP32-P4 bridge hardware variant.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "p4-eth",
+            "p4-wifi6",
+            "p4-nano"
+          ]
+        }
+      },
+      "githubReleaseVersion": {
+        "name": "version",
+        "in": "query",
+        "required": false,
+        "description": "Optional GitHub release version or tag (defaults to latest release).",
+        "schema": {
+          "type": "string",
+          "pattern": "^v?[0-9A-Za-z._-]{1,40}$"
+        }
+      },
+      "coredumpFormat": {
+        "name": "format",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": [
+            "json"
+          ]
+        },
+        "description": "Set to `json` to return summary metadata instead of downloading the `.elf` binary."
       },
       "historyId": {
         "name": "id",
@@ -19877,11 +19879,11 @@
           },
           "gw": {
             "type": "string",
-            "description": "Static IPv4 default gateway."
+            "description": "Static IPv4 default gateway (or empty string to clear)."
           },
           "dns": {
             "type": "string",
-            "description": "Static IPv4 DNS server."
+            "description": "Static IPv4 DNS server (or empty string to clear)."
           },
           "serverUrl": {
             "type": "string",
