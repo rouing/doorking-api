@@ -371,6 +371,25 @@ If the USB LoRa stick was left in AT command mode (for example, if `radio` repor
 #### 8. Restart Bridge (`POST /api/gates/{phone}/bridges/{id}/restart`)
 Click **Restart** in the Bridge panel, confirm (`The bridge restarts. A running pull or send is not possible meanwhile.`), and complete **step-up confirmation**. The bridge performs a clean software restart after 500 ms via its `dks_restart` gate (`202 { restarting: true }`). Restart is refused with `409 BRIDGE_IN_USE` while a pull, send, or relay command is using the bridge.
 
+#### 9. Bridge Administration in the Android and Windows apps
+The Android app and the Windows 11 app include the same remote administration, so you can manage a bridge without a browser. Open **System Settings → Gate login / Bridge devices**, then tap or click a bridge (Windows: its **Manage** button). The admin panel has these tabs: **Status**, **Logs**, **Network & Server**, **Device Settings**, **Radio & AT**, **Firmware OTA**, and **Audit**. Changes use the same step-up confirmation, one-command-at-a-time rule, and 300-second network auto-revert as the web panel. If the bridge is busy with another request, the app shows a "busy" message; wait a moment and retry.
+
+- **Network & Server** adds Ethernet link speed, primary and backup DNS, mDNS name, network time (SNTP) and timezone, the server-link watchdog, remote syslog, and a Bluetooth provisioning radio switch (`p4-wifi6` only). Only hostname, IPv4, mDNS, and server URL changes restart the bridge and start the auto-revert trial; the other settings apply immediately.
+- **Device Settings** sets the bridge clock (sync from your phone or PC, or enter a Unix time), changes a log level by tag, downloads or erases a crash core dump, and shows the revoke and forget actions.
+- **Radio & AT** follows the USB radio stick the bridge detects. A DSD TECH SH-L1A shows an **E220 LoRa radio** card with a **DoorKing 19200** preset button; a Waveshare USB-TO-LoRa stick shows the radio settings and **Advanced AT** console described above. With no radio detected, the tab is disabled with "No detected USB DTU Transceiver". Leave the E220 key blank to keep the existing key, or enter `0` to clear it.
+- **Audit** lists the bridge's recent admin actions, newest first.
+- **Android Bluetooth permission:** scanning for a bridge asks for **Nearby devices** permission the first time.
+
+**Provision Bridge (LAN or Bluetooth).** In **Provision Bridge**, pick the **LAN** tab (find the bridge on your network, or type its IPv4 address or `<hostname>.local`) or the **Bluetooth** tab (`DKS-Bridge-*`, `p4-wifi6` only). Edit the network and server fields, then tap **Save & Claim**. The app writes the settings, waits up to about a minute for the bridge to reach the server (it shows the seconds elapsed), and registers it to the gate automatically. If the bridge is already configured, the button reads **Claim bridge**.
+
+**Updating firmware (OTA).**
+- **One tap:** when a bridge row shows an **Update** badge, tap or click it and confirm. The app pulls the latest bridge firmware release from GitHub (if the server does not already have it), starts the update, and follows progress on the **Firmware OTA** tab. The bridge restarts and shows its new version when it comes back online (the app waits up to about 40 seconds).
+- **Server releases:** on the **Firmware OTA** tab, import the latest GitHub release, pick a release, and **Start update** or **Abort update**.
+- **Local OTA without the server:** in **Provision Bridge**, after signing in to the bridge locally, choose GitHub, a server release, or a `.bin` file from your device and flash it over Bluetooth or the LAN. Wired-only `p4-eth` bridges use the LAN path.
+- Uploading your own `.bin` to the server and printing QR labels stay in the web app, as does flashing a blank board over USB-C.
+
+**Approve console sign-in.** When you sign in to a bridge's USB-C console, it shows an 8-character code (`XXXX-XXXX`). In the Android or Windows app, tap **Approve console sign-in**, enter the code, tap **Look up**, and approve (or **Deny**). For an unclaimed bridge you can name it and choose the gate to assign it to. The app also opens this dialog from a `doorking://approve?code=XXXX-XXXX` link. Approval needs a signed-in staff account and step-up confirmation.
+
 ### Gate users & Admin Edit User actions
 Lists everyone with access to this gate (both staff and Resident Portal accounts), their role, linked SSO status, enrolled MFA count (passkeys and biometric keys), and last sign-in time.
 - **Edit User dialog:** click **Edit** on any user row to:
@@ -519,10 +538,12 @@ Alongside the web app and installable PWA, DoorKing Gate Manager supports native
   - **Home-screen widgets & Quick Settings:** add resizable **4×2 Gate Control** widgets or compact **1×1 single-relay** widgets to your Android home screen, plus Android **Quick Settings tiles** in the notification shade for one-tap gate opening.
   - **Android Auto & Android 16+ AppFunctions:** open visible gate relays directly from your car's **Android Auto** dashboard display or through Android 16+ system assistant **AppFunctions**.
   - **Biometric security & Push Passkey Approval:** optional **Biometric App Lock** on launch, hardware-backed **Fingerprint step-up keys** for instant admin confirmations, and **Push Passkey Approval** (tap the matching 2-digit number in an Android push notification to approve adding a passkey on another computer or browser).
+  - **Serial Bridge administration:** manage ESP32-P4 bridges from the app, including status, logs, network and radio settings, Bluetooth or LAN provisioning with **Save & Claim**, firmware updates, and console sign-in approval. See [Bridge Administration in the Android and Windows apps](#9-bridge-administration-in-the-android-and-windows-apps).
   - **Wear OS companion:** buzz open visible relays right from your wrist via the Wear OS app and tile.
 - **Windows 11 desktop app:**
   - Native WinUI 3 desktop client with a **System Tray** icon and quick-buzz context menu for opening relays without opening a browser window.
   - Supports **Windows Hello** biometric app lock, native Windows 11 **WebAuthn passkey** sign-in and step-up verification, and `doorking://` universal deep links from invitation and welcome emails.
+  - Includes the same **Serial Bridge administration** (Bridge Admin tabs, LAN and Bluetooth provisioning, one-click and local firmware updates, and **Approve console sign-in**).
 - **MCP / AI Assistants (Gemini, Claude, ChatGPT, and MCP clients):**
   - The built-in Model Context Protocol (MCP) server lets you connect AI assistants using **OAuth 2.1 with PKCE**.
   - During the browser consent step, you can sign in with a passkey, password, staff SSO, or Resident Social Login and choose the exact permission level (**Read-only** inspection vs. **Working-copy staging & relays**) and tick the specific **gate relays** the AI assistant is allowed to buzz open. Sessions authenticated via Resident Social Login (`auth_class: 'social_resident'`) are strictly limited to minting `doorking:portal` grants for eligible resident gates.
