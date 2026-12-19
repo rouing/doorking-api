@@ -143,7 +143,6 @@ export function workingCopyRoutes(modules: Modules): Route[] {
         const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built, state.areaCodeMode);
         ctx.afterFiles = built;
         ctx.afterMode = state.areaCodeMode;
-        if (adapter.layout === 'series30-triad') ctx.after = dk.toBoardBuffers(built, state.areaCodeMode);
         return [200, { pull: archived.entry, status: await dk.cacheStatus(ctx.tx, gate.phoneNumber), ...saved }];
       }, () => holdUnlessSending(gate))),
 

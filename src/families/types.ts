@@ -13,7 +13,7 @@ import type { GateSetting } from '../gate-settings.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { parseRelayStatus } from '../gate-pull.ts';
 import type { GateTransport, TransportDeps, TransportGate } from '../transports/index.ts';
-import type { AreaCodeMode, BoardFiles, GateCapabilities, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, BoardInfo, GateCapabilities, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
 
 export type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 
@@ -44,8 +44,8 @@ export interface FamilyApplySettingsResult {
 
 /** 1. Board settings codec (decode fields, apply edits, look up field metadata for DB persistence). */
 export interface FamilySettingsCodec {
-  decodeSettings(files: BoardFiles): GateSetting[];
-  applySettingEdits(files: BoardFiles, changes: Record<string, unknown> | null | undefined): FamilyApplySettingsResult;
+  decodeSettings(files: BoardFiles, boardInfo?: BoardInfo | null): GateSetting[];
+  applySettingEdits(files: BoardFiles, changes: Record<string, unknown> | null | undefined, boardInfo?: BoardInfo | null): FamilyApplySettingsResult;
   settingMetadataByKey(key: string): { grp: string; name: string } | undefined;
 }
 
@@ -95,6 +95,7 @@ export interface FamilyTransactionCodec {
   decodeRelayNumbers(transaction: { raw: string }): number[];
   hasValidDate(record: RcvRecord): boolean;
   recordTime(record: RcvRecord): number;
+  formatTime(record: Pick<RcvRecord, 'hour' | 'minute' | 'pm'>): string;
   hour24(record: Pick<RcvRecord, 'hour' | 'pm'>): number | null;
   dedupKey(raw: string): string;
   /** SQL `LIKE` prefix (without trailing `%`) matching `tx_history.raw` for the given minute, or `null` if unindexed. */

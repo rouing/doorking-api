@@ -95,7 +95,7 @@ decode padding verified in §4a-2).
 | `0x000C` ✎ | CallWaiting | |
 | `0x000D` ✎ | AllowTT/Speaker | fwRev < 12 cannot be 0 |
 | `0x000E..0x0022` | DialAfter + PhoneDARH | 20 B phone |
-| `0x0023` ✎ | TalkTime | send `min*60+(min==0?10:0)+sec` ≤ 255; recv `min=v/60, sec=v%60` (−10 if min==0 && sec≥10) |
+| `0x0023` ✎ | TalkTime | true total seconds `10..255` (`0:10..4:15`); `FUN_004c8a80` deletes `"00".."09"` from the `TalkTimeSec` combo box when `min==0`, so `FUN_004944cc`/`FUN_004a2142`'s `+10`/`−10` converts only between combo-box index `0..49` and wire seconds `10..59` |
 | `0x0024` ✎ | NumberRings | 2..9; recv ≥100 → 3 |
 | `0x0025` ✎ | HangUp | recv ≥10 → 0 |
 | `0x0026` | OverrideSec | send-only |
@@ -321,9 +321,11 @@ Source: string literals adjacent to each image write in `FUN_004944cc` /
 
 ### §4a-2. Final decode pass (`FUN_004a2142`, gap dump) — last ⚠ items
 
-- **`0x23` = TalkTime in seconds (single byte `0..255`, `min = v/60`, `sec = v%60`)** —
-  read back and split by the settings page (`_itoa(v/0x3c)`, `_itoa(v%0x3c)`,
-  with a `−10` adjust when `min==0 && sec>=10`, matching §4 above).
+- **`0x23` = TalkTime in true total seconds (single byte `10..255`, `0:10..4:15`, `min = v/60`, `sec = v%60`)** —
+  `FUN_004c8a80` (`DKS1812.exe.c:129415-129466`) removes `"00".."09"` from the
+  `TalkTimeSec` combo box when `min==0`, leaving `"10".."59"` at indices `0..49`.
+  The `+10` on send (`FUN_004944cc`) and `−10` on receive (`FUN_004a2142`) convert
+  between the 0-based combo-box index and true wire seconds `10..59`.
 - **`0x24` = two-digit count (displayed only `< 100`)**; **`0x25` = single-
   digit count (displayed only `< 10`, else 0)** — small numeric settings
   read back with those clamps.

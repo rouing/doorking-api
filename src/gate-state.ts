@@ -27,6 +27,7 @@ import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { series30Adapter } from './families/series30.ts';
 import { noteKey } from './notes.ts';
 import { GATE_SETTING_FIELDS, RELAY1_RANGE_TO, RELAY1_RANGE_TO_MIRROR, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
+import { settingFields1812 } from './settings-1812.ts';
 import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
   type BoardBuffers, type EditOptions,
@@ -546,7 +547,16 @@ export interface Conflict { kind: ConflictKind; key: string; label: string }
 export interface ItemChange { kind: ConflictKind; key: string; label: string; value: ResidentValues | GateCard | string | null }
 export interface RebasePlan { gate: WorkingState; changes: ItemChange[]; conflicts: Conflict[]; fromGate: number; layoutChanged: boolean }
 
-const residentKey = (resident: ResidentValues | null) => resident && Object.fromEntries(([...VALUE_FIELDS, 'directoryCode'] as const).map((key) => [key, resident[key]]));
+const SLOT_META_KEYS = ['slotIndex', 'dirCodeByte', 'deviceOnly', 'devType', 'deviceNumber', 'timeZones', 'relayMode'] as const;
+const residentKey = (resident: ResidentValues | null): Record<string, unknown> | null => {
+  if (!resident) return null;
+  const out: Record<string, unknown> = Object.fromEntries(([...VALUE_FIELDS, 'directoryCode'] as const).map((key) => [key, resident[key]]));
+  for (const key of SLOT_META_KEYS) {
+    const val = resident[key];
+    if (val !== undefined && val !== false && val !== '') out[key] = val;
+  }
+  return out;
+};
 /**
  * Whether two values of an item are the same (residents compare values, not where they sit in the files).
  *
@@ -560,6 +570,9 @@ export function sameItem(kind: ConflictKind, a: unknown, b: unknown): boolean {
   return kind === 'resident' ? same(residentKey(a as ResidentValues | null), residentKey(b as ResidentValues | null)) : same(a, b);
 }
 const EDITABLE = new Set(GATE_SETTING_FIELDS.filter((field) => field.editable && !field.secret).map((field) => field.key));
+const SETTING_FIELDS_1812 = settingFields1812();
+const EDITABLE_1812 = new Set(SETTING_FIELDS_1812.filter((field) => field.editable && !field.secret).map((field) => field.key));
+const SETTING_NAME_1812 = new Map(SETTING_FIELDS_1812.map((field) => [field.key, field.name]));
 
 /**
  * The items of a working copy by kind and key (only editable settings: read-only ones always come from the gate).
@@ -567,16 +580,23 @@ const EDITABLE = new Set(GATE_SETTING_FIELDS.filter((field) => field.editable &&
  * @param working - Decoded working-copy state.
  * @returns `Record<ConflictKind, Map<string, ResidentValues | GateCard | string>>` result.
  */
-export function itemsOf(working: WorkingState): Record<ConflictKind, Map<string, ResidentValues | GateCard | string>> {
+export function itemsOf(
+  working: WorkingState,
+  systemFamily: SystemFamily,
+): Record<ConflictKind, Map<string, ResidentValues | GateCard | string>> {
+  const editable = systemFamily === 'series1812' ? EDITABLE_1812 : EDITABLE;
   return {
     resident: residentMap(working),
     card: cardMap(working),
-    setting: new Map(Object.entries(working.settings).filter(([k]) => EDITABLE.has(k))),
+    setting: new Map(Object.entries(working.settings).filter(([k]) => editable.has(k))),
   };
 }
-function itemLabel(kind: ConflictKind, key: string, ...values: unknown[]): string {
+function itemLabel(kind: ConflictKind, key: string, systemFamily: SystemFamily | undefined, ...values: unknown[]): string {
   if (kind === 'card') return `Card ${key.split('#')[0]}`;
-  if (kind === 'setting') return GATE_SETTING_FIELDS.find((field) => field.key === key)?.name || key;
+  if (kind === 'setting') {
+    if (systemFamily === 'series1812') return SETTING_NAME_1812.get(key) || key;
+    return GATE_SETTING_FIELDS.find((field) => field.key === key)?.name || key;
+  }
   const name = values.map((value) => (value as ResidentValues | null)?.name).find((given) => given && given.trim());
   return `Directory code ${key}${name ? ` (${name})` : ''}`;
 }
@@ -598,14 +618,23 @@ function itemLabel(kind: ConflictKind, key: string, ...values: unknown[]): strin
  * @returns `RebasePlan` result.
  */
 export function rebasePlan(
-  oldBase: WorkingState, mine: WorkingState, gate: WorkingState, earlier: Conflict[] = [], { keepLayout = false }: { keepLayout?: boolean } = {},
+  oldBase: WorkingState,
+  mine: WorkingState,
+  gate: WorkingState,
+  systemFamily: SystemFamily,
+  earlier: Conflict[] = [],
+  { keepLayout = false }: { keepLayout?: boolean } = {},
 ): RebasePlan {
   const mineMoved = oldBase.dirDigits !== mine.dirDigits || oldBase.areaCodeMode !== mine.areaCodeMode;
   const layoutChanged = oldBase.dirDigits !== gate.dirDigits || oldBase.areaCodeMode !== gate.areaCodeMode || (mineMoved && !keepLayout);
   const start = mineMoved && !layoutChanged ? { ...gate, ...Object.fromEntries(LAYOUT_KEYS.map((key) => [key, mine[key]])) } : gate;
   const plan: RebasePlan = { gate: start, changes: [], conflicts: [], fromGate: 0, layoutChanged };
   if (layoutChanged) return plan;
-  const [baseItems, mineItems, gateItems] = [itemsOf(oldBase), itemsOf(mine), itemsOf(gate)];
+  const [baseItems, mineItems, gateItems] = [
+    itemsOf(oldBase, systemFamily),
+    itemsOf(mine, systemFamily),
+    itemsOf(gate, systemFamily),
+  ];
   for (const kind of ['resident', 'card', 'setting'] as const) {
     for (const key of new Set([...baseItems[kind].keys(), ...mineItems[kind].keys(), ...gateItems[kind].keys()])) {
       const [was, yours, theirs] = [baseItems[kind].get(key) ?? null, mineItems[kind].get(key) ?? null, gateItems[kind].get(key) ?? null];
@@ -614,7 +643,7 @@ export function rebasePlan(
         continue;
       }
       if (sameItem(kind, yours, theirs)) continue;
-      const label = itemLabel(kind, key, yours, theirs, was);
+      const label = itemLabel(kind, key, systemFamily, yours, theirs, was);
       plan.changes.push({ kind, key, label, value: yours });
       const conflicted = !sameItem(kind, theirs, was) || earlier.some((conflict) => conflict.kind === kind && conflict.key === key);
       if (conflicted) plan.conflicts.push({ kind, key, label });
@@ -652,6 +681,13 @@ const FIELD_LABELS: Record<string, string> = {
   securityLevel: 'Security level',
   cardNumber: 'Card',
   directoryCode: 'Directory code',
+  slotIndex: 'Slot',
+  dirCodeByte: 'Directory byte',
+  deviceOnly: 'Device only',
+  devType: 'Device type',
+  deviceNumber: 'Device number',
+  timeZones: 'Time zones',
+  relayMode: 'Relay mode',
 };
 /**
  * How the gate's and the working copy's values of a conflicted item differ, in words: { gate, mine }.
@@ -669,7 +705,7 @@ export function describeConflict(kind: ConflictKind, gate: unknown, mine: unknow
   }
   if (kind === 'setting') return { gate: `"${gate}"`, mine: `"${mine}"` };
   const [theirs, yours] = [gate as Record<string, unknown>, mine as Record<string, unknown>];
-  const fields = Object.keys(FIELD_LABELS).filter((key) => key in theirs && !same(theirs[key], yours[key]));
+  const fields = Object.keys(FIELD_LABELS).filter((key) => (key in theirs || key in yours) && !same(theirs[key], yours[key]));
   const text = (value: Record<string, unknown>) => fields.map((key) => `${FIELD_LABELS[key]} ${JSON.stringify(value[key] ?? '')}`).join(', ');
   return { gate: text(theirs), mine: text(yours) };
 }
@@ -806,8 +842,6 @@ export async function recordPullCheck(
   return { ...check, rebuild };
 }
 
-const SLOT_META_KEYS = ['slotIndex', 'dirCodeByte', 'deviceOnly', 'devType', 'deviceNumber', 'timeZones', 'relayMode'] as const;
-
 function pickSlotMeta(src: Partial<ResidentSlotMeta> | null | undefined): ResidentSlotMeta | null {
   if (!src) return null;
   const out: Record<string, unknown> = {};
@@ -885,7 +919,7 @@ interface ResidentDbRow {
 /** The working copy's values, { baseOk, savedAt, conflicts }, or null when there is none. */
 interface GateWorkingRow {
   dir_digits: number; area_code_mode: number; area_codes: (string | null)[]; middle_pointer: string; base_ok: boolean; saved_at: string;
-  extra: Record<string, string> | null; sizes: WorkingState['sizes'] | null; conflicts: Conflict[];
+  extra: Record<string, string> | null; sizes: WorkingState['sizes'] | null; conflicts: Conflict[]; system_family: SystemFamily | null;
 }
 interface LoadedWorkingState {
   state: WorkingState;
@@ -904,7 +938,10 @@ interface CardDbRow {
 export async function loadWorkingState(store: Store, phone: string): Promise<LoadedWorkingState | null> {
   const phoneKey = phoneDigits(phone);
   const head = await one<GateWorkingRow>(store,
-    'SELECT dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at, extra, sizes, conflicts FROM gate_working WHERE phone = $1', [phoneKey]);
+    `SELECT w.dir_digits, w.area_code_mode, w.area_codes, w.middle_pointer, w.base_ok, w.saved_at, w.extra, w.sizes, w.conflicts, g.system_family
+     FROM gate_working w
+     LEFT JOIN managed_gates g ON g.phone = w.phone
+     WHERE w.phone = $1`, [phoneKey]);
   if (!head) return null;
   const res = await all<ResidentDbRow>(store, 'SELECT * FROM gate_residents WHERE phone = $1 ORDER BY seq', [phoneKey]);
   const cards = await all<CardDbRow>(store,
@@ -915,6 +952,7 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
     savedAt: new Date(head.saved_at),
     conflicts: head.conflicts,
     state: {
+      systemFamily: head.system_family ?? 'series30',
       dirDigits: head.dir_digits,
       areaCodeMode: head.area_code_mode === 10 ? 10 : 255,
       areaCodes: head.area_codes,

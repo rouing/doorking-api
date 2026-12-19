@@ -6,7 +6,7 @@ import {
   loadWorkingState, rebasePlan, sameItem, saveWorkingState, setConflicts, withItem,
   type Conflict, type ConflictKind, type ItemChange, type RebasePlan, type WorkingState,
 } from './gate-state.ts';
-import type { AreaCodeMode, BoardFiles } from './types.ts';
+import type { AreaCodeMode, BoardFiles, SystemFamily } from './types.ts';
 import { httpError } from './errors.ts';
 
 /**
@@ -254,8 +254,8 @@ function statusOf(copies: Loaded): CacheStatus {
 function liveConflicts(copies: Loaded): ConflictView[] {
   if (!copies.conflicts.length || !hasAll(copies.adapter, copies.working) || !hasAll(copies.adapter, copies.base)) return [];
   const [mine, gate] = [
-    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.working), copies.workingMode)),
-    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.base), copies.baseMode)),
+    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.working), copies.workingMode), copies.adapter.family),
+    itemsOf(copies.adapter.directory.decodeWorking(boardFilesOf(copies.adapter, copies.base), copies.baseMode), copies.adapter.family),
   ];
   return copies.conflicts.flatMap((conflict) => {
     const [yours, theirs] = [mine[conflict.kind].get(conflict.key) ?? null, gate[conflict.kind].get(conflict.key) ?? null];
@@ -492,8 +492,8 @@ function buildRebase(
  * @param gate - Decoded state of the pull.
  * @returns `number` result.
  */
-function lostChanges(from: WorkingState, mine: WorkingState, gate: WorkingState): number {
-  const [was, yours, theirs] = [itemsOf(from), itemsOf(mine), itemsOf(gate)];
+function lostChanges(from: WorkingState, mine: WorkingState, gate: WorkingState, systemFamily: SystemFamily): number {
+  const [was, yours, theirs] = [itemsOf(from, systemFamily), itemsOf(mine, systemFamily), itemsOf(gate, systemFamily)];
   let count = 0;
   for (const kind of ['resident', 'card', 'setting'] as const) {
     const comparable = kind !== 'resident' || gate.dirDigits === mine.dirDigits;
@@ -521,12 +521,20 @@ function lostChanges(from: WorkingState, mine: WorkingState, gate: WorkingState)
  * @param earlier - The stored conflicts.
  * @returns `RebasePlan` result.
  */
-function sentRebasePlan(oldBase: WorkingState, sent: WorkingState, mine: WorkingState, gate: WorkingState, verified: boolean, earlier: Conflict[]): RebasePlan {
-  if (verified) return rebasePlan(sent, mine, gate, earlier, { keepLayout: true });
-  const left = rebasePlan(oldBase, sent, gate, earlier);
+function sentRebasePlan(
+  oldBase: WorkingState,
+  sent: WorkingState,
+  mine: WorkingState,
+  gate: WorkingState,
+  systemFamily: SystemFamily,
+  verified: boolean,
+  earlier: Conflict[],
+): RebasePlan {
+  if (verified) return rebasePlan(sent, mine, gate, systemFamily, earlier, { keepLayout: true });
+  const left = rebasePlan(oldBase, sent, gate, systemFamily, earlier);
   if (left.layoutChanged) return left;
   const leftState = left.changes.reduce((state, change) => withItem(state, change.kind, change.key, change.value), gate);
-  const later = rebasePlan(sent, mine, leftState, [], { keepLayout: true });
+  const later = rebasePlan(sent, mine, leftState, systemFamily, [], { keepLayout: true });
   if (later.layoutChanged) return later;
   const keyOf = (item: { kind: ConflictKind; key: string }) => `${item.kind}:${item.key}`;
   const redone = new Set(later.changes.map(keyOf));
@@ -588,8 +596,8 @@ export async function applyPull(
     const gateState = adapter.directory.decodeWorking(board, mode);
     const sentState = sent && adapter.directory.decodeWorking(sent.files, sent.mode);
     const plan = sent
-      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, sent.verified, mine.conflicts)
-      : rebasePlan(oldBase, mine.state, gateState, mine.conflicts);
+      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, adapter.family, sent.verified, mine.conflicts)
+      : rebasePlan(oldBase, mine.state, gateState, adapter.family, mine.conflicts);
     const locked = !adapter.directory.checkRoundTrip(board, mode).ok;
     const secretsOf = (from: BoardFiles, to: BoardFiles) => normalizeSecrets(adapter.directory.extractWorkingSecrets?.(from, to));
     // Pending secret edits, with the secrets the gate changed since the base. The check pull of a send carries none, as
@@ -599,7 +607,7 @@ export async function applyPull(
     if (!sent) secretSteps.push([copies.workingSecrets, secretsOf(oldBaseFiles, board)]);
     if (plan.layoutChanged || locked) {
       const pendingSecrets = new Set(secretSteps.flatMap(([pending]) => Object.keys(pending ?? {})));
-      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState) + pendingSecrets.size;
+      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState, adapter.family) + pendingSecrets.size;
       await setBase(tx, phone, adapter, pulled, mode);
       return {
         outcome: 'dropped',
@@ -647,7 +655,7 @@ export async function applyPull(
     const notKept = [...built.notKept, ...secretNotKept];
     const skippedKeys = new Set(built.notKept.map((item) => `${item.kind}:${item.key}`));
     // A change saved during a send that puts an item back to what the board now holds is no unsent change.
-    const gateItems = itemsOf(gateState);
+    const gateItems = itemsOf(gateState, adapter.family);
     const keptPlanChanges = plan.changes.filter((change) => !skippedKeys.has(`${change.kind}:${change.key}`)
       && !sameItem(change.kind, change.value, gateItems[change.kind].get(change.key) ?? null)).length;
     const keptSecretCount = Object.keys(built.secrets ?? {}).length;
@@ -683,7 +691,7 @@ export async function resolveConflict(store: Store, phone: string, { kind, key, 
     if (choice === 'gate' && hasAll(adapter, copies.working)) {
       const baseBuffers = boardFilesOf(adapter, copies.base);
       const workBuffers = boardFilesOf(adapter, copies.working);
-      const gateValue = itemsOf(adapter.directory.decodeWorking(baseBuffers, copies.baseMode))[conflict.kind].get(conflict.key) ?? null;
+      const gateValue = itemsOf(adapter.directory.decodeWorking(baseBuffers, copies.baseMode), adapter.family)[conflict.kind].get(conflict.key) ?? null;
       const state = withItem(adapter.directory.decodeWorking(workBuffers, copies.workingMode), conflict.kind, conflict.key, gateValue);
       let built: BoardFiles;
       try {

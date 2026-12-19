@@ -266,6 +266,9 @@ export const series30Adapter: GateFamilyAdapter = {
     },
     hasValidDate,
     recordTime,
+    formatTime(record) {
+      return `${record.hour}:${String(record.minute).padStart(2, '0')} ${record.pm ? 'PM' : 'AM'}`;
+    },
     hour24(record) {
       if (!Number.isInteger(record.hour) || record.hour < 0 || record.hour > 12) return null;
       return (record.hour % 12) + (record.pm ? 12 : 0);

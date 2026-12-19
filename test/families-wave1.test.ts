@@ -252,25 +252,7 @@ test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 614
   assert.equal(s1812.directory.deviceSlotHolds({ type: 'Resident', devType: 'card' }), true);
   assert.equal(s1812.directory.deviceSlotHolds({ type: 'Resident', devType: 'access_code' }), false);
 
-  const emptyState: dk.WorkingState = {
-    dirDigits: 2, areaCodeMode: 0, areaCodes: [], middlePointer: '000000',
-    residents: [], cards: [], settings: {},
-  };
   const stubs: [string, () => unknown][] = [
-    ['settings.decodeSettings', () => s1812.settings.decodeSettings({})],
-    ['settings.applySettingEdits', () => s1812.settings.applySettingEdits({}, {})],
-    ['directory.parseDirectory', () => s1812.directory.parseDirectory({}, null)],
-    ['directory.decodeWorking', () => s1812.directory.decodeWorking({}, null)],
-    ['directory.buildFiles', () => s1812.directory.buildFiles({}, null, emptyState)],
-    ['directory.checkRoundTrip', () => s1812.directory.checkRoundTrip({}, null)],
-    ['directory.checkRebuild', () => s1812.directory.checkRebuild({}, null)],
-    ['directory.fileDifferences', () => s1812.directory.fileDifferences({}, {})],
-    ['directory.changeDetails', () => s1812.directory.changeDetails({}, null, {}, null)],
-    ['directory.summaryCounts', () => s1812.directory.summaryCounts({}, null)],
-    ['directory.generateEntryCode', () => s1812.directory.generateEntryCode([])],
-    ['transactions.parseRaw', () => s1812.transactions.parseRaw('00'.repeat(13))],
-    ['transactions.orderPull', () => s1812.transactions.orderPull(Buffer.alloc(0))],
-    ['transactions.decodeEvent', () => s1812.transactions.decodeEvent({ raw: '00'.repeat(13) })],
     ['relays.parseStatus', () => s1812.relays.parseStatus('00000000')],
     ['transports.createTransport', () => s1812.transports.createTransport({ phoneNumber: '5550100', systemFamily: 'series1812' }, { client: () => ({} as never) })],
   ];
@@ -477,13 +459,18 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   assert.ok(legacyRead.files['phone.bin'].equals(s30Files['phone.bin']));
   assert.ok(legacyRead.files['cards.bin'].equals(s30Files['cards.bin']));
 
-  // 5c. series1812: child-table row with data1812.bin and NULL legacy columns reads back byte-for-byte;
-  // archivePull itself currently hits the Wave-1 501 stub on series1812Adapter.directory.summaryCounts.
+  // 5c. series1812: archivePull succeeds using Wave 2 summaryCounts, and child-table rows read back byte-for-byte.
   const img1812 = Buffer.alloc(6144, 0xaa);
-  await assert.rejects(
-    dk.archivePull(store, '5550181', { 'data1812.bin': img1812 }, { actor: 'admin', systemFamily: 'series1812', mode: null }),
-    isHttpStatus(501),
+  const archived1812 = await dk.archivePull(
+    store,
+    '5550181',
+    { 'data1812.bin': img1812 },
+    { actor: 'admin', systemFamily: 'series1812', mode: null },
   );
+  assert.ok(archived1812);
+  const readArchived1812 = await dk.readPullArchive(store, '5550181', archived1812.id);
+  assert.equal(readArchived1812?.systemFamily, 'series1812');
+  assert.equal(readArchived1812?.files['data1812.bin'].equals(img1812), true);
   const inserted1812 = await dk.one<{ id: number }>(
     store,
     `INSERT INTO gate_pull_archive
@@ -648,11 +635,9 @@ test('7. tx-history: mergeTransactions & readTransactionPage work without duplic
   assert.equal(page.records.length, 3);
   assert.deepEqual(page.records.map((r) => r.minute), [10, 11, 12]);
 
-  // Passing series1812 dispatches through series1812Adapter.transactions.orderPull (Wave-1 501 stub).
-  await assert.rejects(
-    dk.mergeTransactions(store, '5550130', Buffer.alloc(13), at, { systemFamily: 'series1812' }),
-    isHttpStatus(501),
-  );
+  // Passing series1812 dispatches through series1812Adapter.transactions.orderPull (Wave 2: empty/short buffer yields 0 added).
+  const merged1812 = await dk.mergeTransactions(store, '5550130', Buffer.alloc(13), at, { systemFamily: 'series1812' });
+  assert.equal(merged1812.added, 0);
 }));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -831,6 +816,18 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
       gateConfig: { areaCodes: '255 Area Codes' },
     });
     assert.equal(prefsAreaCodes.status, 409);
+
+    // POST /residents/import on series1812 refuses cleanly with 409 before touching Series-30 buffers.
+    const importDryRun = await call('POST', '/api/gates/5550181/residents/import', {
+      rows: [{ directoryCode: '01', name: 'Test Resident' }],
+      dryRun: true,
+    });
+    assert.equal(importDryRun.status, 409);
+    assert.equal(importDryRun.body.error, "Importing a spreadsheet isn't available for this gate type yet.");
+    const importApply = await call('POST', '/api/gates/5550181/residents/import', {
+      rows: [{ directoryCode: '01', name: 'Test Resident' }],
+    });
+    assert.equal(importApply.status, 409);
 
     const prefsBuzz = await call('PUT', '/api/gates/5550181/prefs', {
       residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0, 3, 7, 8, 15] },

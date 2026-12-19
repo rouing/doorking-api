@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { phoneDigits, all, run, type Store } from './db.ts';
 import type { CameraChannel, SnapshotMinute } from './types.ts';
-import { channelsForRelays, frameJobs, NO_FOOTAGE_EVENTS } from './snapshot-files.ts';
+import { channelsForRelays, footageApplies, frameJobs } from './snapshot-files.ts';
+export { footageApplies };
 import { pad2 } from './shared.ts';
 import { type CameraConfig, type PendingMinute, SETTLE_MS, type Shifts, type TxRow } from './camera-settings.ts';
 
@@ -54,16 +55,7 @@ export const afterMs = (cfg: CameraConfig): number => (cfg.mode === 'video' || c
  * 1 hour, H/U) except a momentary open (System Admit, someone let in). They aren't fetched, even with events 'all',
  * nor for one minute on request.
  */
-const NO_FOOTAGE = new Set(NO_FOOTAGE_EVENTS);
 export const NO_FOOTAGE_MSG = 'Gate data transfers, hold-open events and other gate commands don\'t get camera footage';
-/**
- * Footage applies.
- *
- * @param transaction - Transaction record or row.
- * @returns True when the condition holds.
- */
-export const footageApplies = (transaction: { eventType?: string; access?: string }): boolean => !NO_FOOTAGE.has(transaction.eventType || '')
-  && !(transaction.eventType === 'System' && transaction.access !== 'Admit');
 /**
  * A minute whose transactions (rows) are all ones that never get footage (a minute with none isn't).
  *

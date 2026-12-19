@@ -5,7 +5,7 @@
  * login audit logs, suspicious activity reports, and resident self-service change requests.
  */
 import * as dk from '../../index.ts';
-import type { PortalActivityReply, PortalMeReply, PortalStatusReply, ResidentRequest, ResidentRow, SnapshotMinute } from '../../src/types.ts';
+import type { PortalMeReply, PortalStatusReply, ResidentRequest, ResidentRow, SnapshotMinute } from '../../src/types.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
@@ -24,7 +24,7 @@ const BUZZ_COOLDOWN_MS = 30000;
 export function portalRoutes(modules: Modules): Route[] {
   const { capsOf, config, effectiveRelayLabels, gateEvents, isSocialResidentGateEligible, logged, permittedRelaysForUser, prefsOf, serial, siteNameOf, store } = modules.context;
   const { openSseStream, overLimit, stepUpRefusal, strongUntil } = modules.auth;
-  const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingBuffers } = modules.editing;
+  const { editOpts, editResidentInCache, gateData, logChange, sendInstructionsPdf, withHistory, workingFiles } = modules.editing;
   const { gateAlert, notifyResidentCodeChanged, notifyResidentRequestReviewed } = modules.mail;
   const { sendMedia } = modules.snapshots;
   const { accountBusy, lockKeyOf, jobStatusFor, prepareGateSend, pulseRelay, sameConnection, startSend, withAccount } = modules.jobs;
@@ -78,11 +78,27 @@ export function portalRoutes(modules: Modules): Route[] {
     return { ...status, cooldownSeconds, liveRelaysSupported: capsOf(gate).liveRelays };
   }
 
+  function rerollRefusalMessage(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'devType'>): string {
+    if (row.type === 'Device' || row.deviceOnly) {
+      return 'Entry code rerolling is not supported for device-only slots.';
+    }
+    return `Entry code rerolling is not supported for slots holding a ${row.devType} device (only access codes can be rerolled).`;
+  }
+
+  function grantAccessDigitFromWorking(
+    systemFamily: Gate['systemFamily'],
+    working: { state: { settings?: Record<string, string> } } | null,
+  ): string {
+    const raw = working?.state.settings?.relay0ToneMomentary;
+    if (raw && /^[0-9]$/.test(raw)) return raw;
+    return dk.getFamilyAdapter(systemFamily).directory.grantAccessDigit();
+  }
+
   /** Loads the gate's normalized portal prefs and resolves the resident's owned unit from SQL working state (no binary rebuild). */
   async function resolveResidentContext(gate: Gate, username: string, requestedCode?: string) {
     const { prefs, portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
     const working = await dk.loadWorkingState(store, gate.phoneNumber);
-    const grantAccessDigit = working?.state.settings?.relay0ToneMomentary || '9';
+    const grantAccessDigit = grantAccessDigitFromWorking(gate.systemFamily, working);
     const ownedSet = new Set(owned);
     const cardsByCode = new Map<string, string[]>();
     for (const c of working?.state.cards || []) {
@@ -104,6 +120,13 @@ export function portalRoutes(modules: Modules): Route[] {
         areaCode: r.areaCode, areaCodeIndex: 0, phone: r.phone, entryCode: r.entryCode,
         securityLevel: r.securityLevel ?? 1, floor: r.floor ?? 0, elevatorRef: r.elevatorRef ?? 0,
         cards: cardsByCode.get(dk.noteKey(r.directoryCode)) || [], note: '', entryOffset: 0, recordOffset: 0,
+        ...(r.slotIndex !== undefined && { slotIndex: r.slotIndex }),
+        ...(r.dirCodeByte !== undefined && { dirCodeByte: r.dirCodeByte }),
+        ...(r.deviceOnly !== undefined && { deviceOnly: r.deviceOnly }),
+        ...(r.devType !== undefined && { devType: r.devType }),
+        ...(r.deviceNumber !== undefined && { deviceNumber: r.deviceNumber }),
+        ...(r.timeZones !== undefined && { timeZones: r.timeZones }),
+        ...(r.relayMode !== undefined && { relayMode: r.relayMode }),
       });
     }
     if (!ownedRows.length) {
@@ -423,7 +446,7 @@ export function portalRoutes(modules: Modules): Route[] {
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       if (adapter.directory.deviceSlotHolds(unit)) {
-        return [409, { error: 'Entry code rerolling is not supported for device-only slots.' }];
+        return [409, { error: rerollRefusalMessage(unit) }];
       }
       const opts = await editOpts(gate);
       let nextCode = '';
@@ -438,7 +461,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const latestRows = beforeFiles && ctx.beforeMode !== undefined ? adapter.directory.parseDirectory(beforeFiles, ctx.beforeMode).rows : [];
           const latestUnit = latestRows.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey(unit.directoryCode)) || unit;
           if (adapter.directory.deviceSlotHolds(latestUnit)) {
-            return [409, { error: 'Entry code rerolling is not supported for device-only slots.' }];
+            return [409, { error: rerollRefusalMessage(latestUnit) }];
           }
           const taken = latestRows.map((r) => r.entryCode).filter(Boolean);
           if (latestUnit.entryCode) taken.push(latestUnit.entryCode);
@@ -505,7 +528,7 @@ export function portalRoutes(modules: Modules): Route[] {
           return files.length ? { ...row, snapshotFiles: files } : row;
         })
         : rows;
-      return [200, { rows: enriched, showSnapshots: portal.showSnapshots } as PortalActivityReply];
+      return [200, { rows: enriched, showSnapshots: portal.showSnapshots }];
     })),
 
     // Own-unit snapshot image/video download: verify ownership BEFORE probing the filesystem so
@@ -614,10 +637,18 @@ export function portalRoutes(modules: Modules): Route[] {
           const adapter = dk.getFamilyAdapter(gate.systemFamily);
           const phoneUpdate = adapter.directory.phoneFields(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
           if (phoneUpdate) {
-            const ctx = { before: await workingBuffers(gate.phoneNumber, tx), tx, after: undefined as dk.BoardBuffers | undefined };
+            const before = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
+            const ctx = {
+              beforeFiles: before?.files ?? null,
+              beforeMode: before?.mode ?? null,
+              afterFiles: undefined as dk.BoardFiles | undefined,
+              afterMode: undefined as dk.AreaCodeMode | null | undefined,
+              tx,
+            };
             const editReply = await editResidentInCache(gate.phoneNumber, pending.directoryCode, phoneUpdate, opts, ctx);
             if (editReply[0] >= 300) return editReply;
-            await logChange(session, gate, { summary: `Approved resident phone update for unit ${pending.directoryCode}` }, ctx.before, null, ctx.after, tx);
+            const after = ctx.afterFiles ? { files: ctx.afterFiles, mode: ctx.afterMode ?? null } : undefined;
+            await logChange(session, gate, { summary: `Approved resident phone update for unit ${pending.directoryCode}` }, before, null, after, tx);
           }
         }
         const request = await dk.reviewResidentRequest(tx, gate.phoneNumber, requestId, decision, session.user, reviewNote);

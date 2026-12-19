@@ -48,6 +48,8 @@ interface CollectedStats {
 }
 
 function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): WorkingIndex {
+  const allCards: CardState[] = [...cards];
+  const seenCardNumbers = new Set(cards.map((card) => card.cardNumber));
   const cardsByCode = new Map<string, string[]>();
   const ownerByCard = new Map<string, string>();
   for (const card of cards) {
@@ -61,8 +63,18 @@ function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): Worki
   const ownerByEntry = new Map<string, string>();
   for (const res of residents) {
     if (res.entryCode) ownerByEntry.set(res.entryCode, res.directoryCode);
+    if ((res.devType === 'card' || res.devType === 'transmitter') && res.deviceNumber) {
+      ownerByCard.set(res.deviceNumber, res.directoryCode);
+      const list = cardsByCode.get(res.directoryCode) || [];
+      if (!list.includes(res.deviceNumber)) list.push(res.deviceNumber);
+      cardsByCode.set(res.directoryCode, list);
+      if (!seenCardNumbers.has(res.deviceNumber)) {
+        seenCardNumbers.add(res.deviceNumber);
+        allCards.push({ slot: res.slotIndex ?? -1, cardNumber: res.deviceNumber, directoryCode: res.directoryCode });
+      }
+    }
   }
-  return { residents, cards, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
+  return { residents, cards: allCards, residentByCode, cardsByCode, ownerByCard, ownerByEntry };
 }
 
 function resolveRecordDirCode(event: RcvEvent, index: WorkingIndex): string {
@@ -319,7 +331,7 @@ export function detectRepeatedDeniedCodes(
     const ts = txCodec.recordTime(rec);
     if (ts <= afterTs) continue;
     const ev = txCodec.decodeEvent(rec);
-    if (ev.eventType === 'Entry Code' && ev.access === 'Deny') {
+    if ((ev.eventType === 'Entry Code' || ev.eventType === 'Access Code') && ev.access === 'Deny') {
       timestamps.push(ts);
     }
   }

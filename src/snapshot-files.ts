@@ -24,8 +24,19 @@ export const frameOffsets = (count: number): number[] => Array.from({ length: co
  */
 export const posterFile = (file: string): string => String(file).replace(/\.mp4$/, '.jpg');
 
-/** Transaction event types that never get camera footage (camera-log.ts footageApplies says which and why). */
-export const NO_FOOTAGE_EVENTS = ['RS232', 'Modem-to-Modem', 'Modem', 'Hold Begin', 'Hold End', 'APB Re-Sync', 'APB Counter'];
+/** Transaction event types that never get camera footage (Series-30 and Series-1812). */
+export const NO_FOOTAGE_EVENTS = [
+  'RS232', 'Modem-to-Modem', 'Modem', 'Hold Begin', 'Hold End', 'APB Re-Sync', 'APB Counter',
+  'Network', 'Relay Schedule', 'RS485', 'Ethernet', 'LAN Down', 'LAN Up', 'DNS Unresolved', 'DNS Resolved', 'Email Queue',
+];
+
+const NO_FOOTAGE = new Set(NO_FOOTAGE_EVENTS);
+
+/**
+ * Whether camera footage applies to a transaction event (excludes data transfers, hold-open, and non-Admit System events).
+ */
+export const footageApplies = (transaction: { eventType?: string; access?: string }): boolean => !NO_FOOTAGE.has(transaction.eventType || '')
+  && !(transaction.eventType === 'System' && transaction.access !== 'Admit');
 
 /**
  * Filters configured camera channels to those mapped to any of the given relay(s).
