@@ -6521,6 +6521,8 @@
                         "required": [
                           "phone",
                           "siteName",
+                          "systemFamily",
+                          "connType",
                           "relays"
                         ],
                         "properties": {
@@ -6529,6 +6531,18 @@
                           },
                           "siteName": {
                             "type": "string"
+                          },
+                          "systemFamily": {
+                            "type": "string",
+                            "enum": [
+                              "series30",
+                              "series1812"
+                            ],
+                            "description": "The gate's board family, so widgets and tiles can pick relay bounds without a separate gate lookup."
+                          },
+                          "connType": {
+                            "type": "string",
+                            "description": "The gate's connection type. Clients use it to skip background status polling on direct-TCP 1812 gates."
                           },
                           "relays": {
                             "type": "array",

@@ -168,7 +168,7 @@ export function accountRoutes(modules: Modules): Route[] {
     const gates = socialOnly
       ? await eligibleSocialResidentGates(username)
       : await dk.userGates(store, username);
-    const out: Array<{ phone: string; siteName: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
+    const out: Array<{ phone: string; siteName: string; systemFamily: string; connType: string; relays: Array<{ relay: number; name: string; hidden: boolean }> }> = [];
     for (const g of gates) {
       const prefs = await prefsOf(g.phoneNumber);
       const allowed = await permittedRelaysForUser(g, g.role, username, { prefs });
@@ -179,6 +179,8 @@ export function accountRoutes(modules: Modules): Route[] {
       out.push({
         phone: g.phoneNumber,
         siteName,
+        systemFamily: g.systemFamily,
+        connType: g.connType,
         relays: allowed.map((relay) => ({
           relay,
           name: labels[String(relay)] || `Relay ${relay}`,

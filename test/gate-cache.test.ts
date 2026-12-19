@@ -4425,6 +4425,12 @@ test('resident portal E2E: strict isolation, Buzz Me In Portal Open (tx_history 
   const meBefore = await call('GET', '/api/me', { cookie: resCookie });
   assert.strictEqual(meBefore.status, 200);
   assert.strictEqual(meBefore.body.phone, '+12145550177');
+  // portalRelays tells widgets and tiles each gate's board family and connection type.
+  const meAdmin = await call('GET', '/api/me', { cookie: adminCookie });
+  const gateAEntry = (meAdmin.body.portalRelays as Array<{ phone: string; systemFamily: string; connType: string }>).find((entry) => entry.phone === GATE_A.phoneNumber);
+  assert.ok(gateAEntry, 'admin sees gate A in portalRelays');
+  assert.strictEqual(gateAEntry.systemFamily, 'series30');
+  assert.strictEqual(typeof gateAEntry.connType, 'string');
   const mePhonePut = await call('PUT', '/api/me', { cookie: resCookie, body: { phone: '(469) 555-0199' } });
   assert.strictEqual(mePhonePut.status, 200);
   assert.strictEqual(mePhonePut.body.phone, '+14695550199');
