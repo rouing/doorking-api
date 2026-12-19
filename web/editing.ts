@@ -356,7 +356,7 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
       const duplicates = findDuplicates1812(dataFile.data);
       const grantAccessDigit = adapter.directory.grantAccessDigit({ [DATA1812_FILE]: dataFile.data });
       return [200, {
-        updated, rows, unassignedCards: [], areaCodes: [], emptyCodes, dirDigits: 2, duplicates, grantAccessDigit,
+        systemFamily: gate.systemFamily, updated, rows, unassignedCards: [], areaCodes: [], emptyCodes, dirDigits: 2, duplicates, grantAccessDigit,
         cache, pulled: dataFile.baseTime, saved: dataFile.savedTime,
       }] as const;
     }
@@ -371,7 +371,7 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
     const duplicates = dk.findDuplicates(bufs);
     const toneField = dk.decodeGateSettings(names.data).find((field) => field.key === 'relay0ToneMomentary');
     const grantAccessDigit = toneField && toneField.value ? toneField.value : '9';
-    return [200, { updated, rows, unassignedCards, areaCodes, emptyCodes, dirDigits, duplicates, grantAccessDigit, cache, pulled: names.baseTime, saved: names.savedTime }] as const;
+    return [200, { systemFamily: gate.systemFamily, updated, rows, unassignedCards, areaCodes, emptyCodes, dirDigits, duplicates, grantAccessDigit, cache, pulled: names.baseTime, saved: names.savedTime }] as const;
   }
   const WORK_FILES: ('names' | 'phone' | 'cards')[] = ['names', 'phone', 'cards'];
   /**

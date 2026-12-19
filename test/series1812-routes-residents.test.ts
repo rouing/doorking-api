@@ -285,7 +285,8 @@ test('residents routes on 1812: GET, POST, note, history, bulk, import (dry-run 
   // GET /residents
   const listRes = await call('GET', '/residents');
   assert.equal(listRes[0], 200);
-  const list = listRes[1] as { dirDigits: number; grantAccessDigit: string; emptyCodes: string[]; rows: ResidentRow[] };
+  const list = listRes[1] as { systemFamily: string; dirDigits: number; grantAccessDigit: string; emptyCodes: string[]; rows: ResidentRow[] };
+  assert.equal(list.systemFamily, 'series1812');
   assert.equal(list.dirDigits, 2);
   assert.equal(list.grantAccessDigit, '9');
   assert.equal(list.rows.length, 3);

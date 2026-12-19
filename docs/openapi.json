@@ -16570,6 +16570,14 @@
       "ResidentsReply": {
         "type": "object",
         "properties": {
+          "systemFamily": {
+            "type": "string",
+            "enum": [
+              "series30",
+              "series1812"
+            ],
+            "description": "The gate's board family, so a client can pick the matching directory editor from this reply alone."
+          },
           "rows": {
             "type": "array",
             "items": {
