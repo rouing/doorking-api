@@ -150,6 +150,8 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `database.poolSize` | `5` | database connections |
 | `database.testName` | `doorking_test` | database the tests use (same login) |
 | `dks.url` | `https://dksdb.dksoftware.com/DkWebService.asmx` | DKS Cloud address (env override `DKS_URL`) |
+| `dks.enable1812Writes` | `false` | allow flash writes (`Send1812`, direct TCP/RS-232 sends, Web Serial `send`, and `send` schedules) to DoorKing 1812 gates; when `false`, pulls and live relays still work while writes return HTTP `409` (env override `DKS_ENABLE_1812_WRITES`). Keep `false` until verified on real 1812 hardware (Wave 6.1) |
+| `dks.sendOldStamp` | `true` | send the last pull's download stamps as `OldSendStamp` and write new ones on DKS Cloud Series-30 sends |
 | `security.sessionIdleMinutes` | `30` | browser session sign-out after this long without activity |
 | `security.sessionMaxHours` | `168` | browser session sign-out this long after signing in, even when active (7 days) |
 | `security.nativeSessionIdleDays` | `90` | native mobile/desktop bearer session idle timeout in days |
@@ -169,11 +171,11 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `apps.androidPlayUrl` | `"https://play.google.com/store/apps/details?id=com.doorking.gate"` | Google Play URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `ANDROID_PLAY_URL`) |
 | `apps.windowsStoreUrl` | `""` | optional Microsoft Store URL for the Windows desktop app (`https://` required when non-empty; env override `WINDOWS_STORE_URL`) |
 | `apps.windowsDownloadUrl` | `"https://github.com/rouing/doorking-win/releases/latest"` | Windows installer download URL surfaced on `GET /api/session` and in welcome emails (`https://` required when non-empty; env override `WINDOWS_DOWNLOAD_URL`) |
-| `transports.network.enabled` | `false` | allow direct TCP/IP Series-30 connections (`conn_type = "network_tcp"`, e.g. to a DoorKing 1830-185 network adapter); **disabled (`false`) by default** |
+| `transports.network.enabled` | `false` | allow direct TCP/IP connections (`conn_type = "network_tcp"`, e.g. Series-30 1830-185 on port `1040` or DoorKing 1812 on port `1500`); **disabled (`false`) by default** |
 | `transports.network.allowPrivateIps` | `false` | allow RFC 1918 / IPv6 Unique Local private LAN addresses (such as `192.168.1.50`) for `network_tcp` gates when not narrowed by `allowedCidrs` (loopback, link-local, and cloud metadata IPs remain hard-blocked) |
 | `transports.network.allowedCidrs` | `[]` | optional allowlist of CIDR subnets (e.g. `["192.168.1.0/24"]` or `["198.51.100.0/24"]`) that `network_tcp` gate hosts must resolve into; every resolved IP is vetted and DNS-pinned on connect to prevent SSRF and DNS rebinding |
 | `transports.network.allowedPorts` | `[1040, 1500]` | allowed TCP destination ports for `network_tcp` gate connections (defaults to `[1040, 1500]`: Series-30 factory default `1040` and Series-1812 factory default `1500`; omitting the port uses the gate family's default port) |
-| `transports.serial.enabled` | `false` | allow direct RS-232 serial connections (`conn_type = "rs232"`, 8N1 with RTS/CTS at `9600` or `19200` baud) on a serial port attached to this server; **disabled (`false`) by default** |
+| `transports.serial.enabled` | `false` | allow direct RS-232 serial connections (`conn_type = "rs232"`, 8N1 at `9600` or `19200` baud; `rtscts: true` on Series-30, `rtscts: false` on DoorKing 1812 by default—confirmed in Wave 6.1) on a serial port attached to this server; **disabled (`false`) by default** |
 | `transports.serial.allowedDevices` | `[]` | optional allowlist of permitted serial device paths (e.g. `["/dev/ttyUSB0"]` on Linux or `["COM3"]` on Windows; symlinks are resolved via `realpath` before checking) |
 | `transports.bridge.enabled` | `false` | allow inbound ESP32-P4 Serial Bridge WebSocket connections at `/api/bridge/v1` and `/api/me/bridges*` / `/api/gates/:phone/bridge*` management routes (env override `BRIDGE_ENABLED=true\|false`); **disabled (`false`) by default** |
 | `transports.bridge.timing` | `{}` | optional operator overrides (`Partial<Series30Timing>`) merged on top of `SERIAL_BRIDGE_TIMING` (`TC-1`) |
@@ -183,7 +185,8 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 
 **Direct TCP, RS-232 & ESP32-P4 Serial Bridge transports (`transports` in `config.json`):**
 - `transports.network.enabled`, `transports.serial.enabled`, and `transports.bridge.enabled` (`BRIDGE_ENABLED`) all default to **`false`**. When signed in as staff, `GET /api/session` surfaces `{ transports: { networkEnabled, allowedPorts, serialEnabled, bridgeEnabled, bridgeUrl, radioUpdateEnabled } }` (`AC-13`) so clients only offer transports the server operator has enabled.
-- **Direct Network TCP (`network_tcp`) SSRF hardening:** before opening a socket, the server checks that `netPort` (defaulting when omitted to the gate family's default port: `1040` for `series30` and `1500` for `series1812`) is in `transports.network.allowedPorts`, resolves `netHost` once, verifies every resolved IP against `allowedCidrs` and `allowPrivateIps` (permanently blocking loopback `127.0.0.0/8` / `::1`, link-local `169.254.0.0/16` / `fe80::/10`, and cloud metadata `fd00:ec2::254/128`), and pins the TCP connection to the vetted IP.
+- **Direct Network TCP (`network_tcp`) SSRF hardening:** before opening a socket, the server checks that `netPort` (defaulting when omitted to the gate family's default port: `1040` for `series30` and `1500` for `series1812`) is in `transports.network.allowedPorts`, resolves `netHost` once, verifies every resolved IP against `allowedCidrs` and `allowPrivateIps` (permanently blocking loopback `127.0.0.0/8` / `::1`, link-local `169.254.0.0/16` / `fe80::/10`, and cloud metadata `fd00:ec2::254/128`), and pins the TCP connection to the vetted IP. On `series1812` gates, direct TCP live relays open a fresh socket per call and disconnect immediately on teardown so the panel resumes transaction email alerts.
+- **DoorKing 1812 flash-write gate (`dks.enable1812Writes`):** defaults to **`false`** (fail-closed) until verified against physical 1812 hardware (Wave 6.1). While `false`, pulls, `dks_cellular` live relays, and direct TCP live relays work normally, whereas `POST /send`, `POST /local-sync/begin { what: "send" }`, and creating/updating `send` schedules return HTTP `409`. Existing `send` schedules skip cleanly without failing.
 - **Direct RS-232 (`rs232`) optional `serialport` addon:** `doorking-api` ships with **zero native addons by default**. Operators who want server-attached RS-232 connections install the optional `serialport` package in the `api/` directory:
   ```sh
   npm install serialport
@@ -205,7 +208,7 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 
 **Overrides**, highest first: command-line flags (`--host`, `--port`, `--public-host`, `--media`, `--logs`, `--key-file`, `--site-name`,
 `--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`HOST`, `PORT`,
-`PUBLIC_HOST`, `PUBLIC_IP`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `BRIDGE_ENABLED`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `DKS_URL`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
+`PUBLIC_HOST`, `PUBLIC_IP`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `BRIDGE_ENABLED`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `DKS_URL`, `DKS_ENABLE_1812_WRITES`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
 `DOORKING_CONFIG`) reads another config file.
 
 The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`, then the command-line flags,

@@ -51,7 +51,7 @@ test('controlRelays: retries on timeout reply, then succeeds', async () => {
   let n = 0;
   const c = {
     getRelays: () => Promise.resolve('0000000000000000000'),
-    setRelays: (u, p, ph, m, s) => { n += 1; return Promise.resolve(n < 3 ? 'Error: a network timeout error has occurred.' : 'OK'); },
+    setRelays: () => { n += 1; return Promise.resolve(n < 3 ? 'Error: a network timeout error has occurred.' : 'OK'); },
   };
   const r = await dk.controlRelays(c, cred, { 1: true });
   assert.strictEqual(r.reply, 'OK');
@@ -218,4 +218,19 @@ test('GateEventBus: delivers gate and shared-account events and closes cleanly o
   // Emitting after closeAll delivers nothing.
   bus.emit('5550100', { type: 'relay', reason: 'buzz_done' });
   assert.strictEqual(aEvents.length, 1);
+});
+
+test('commandRelaysOf / allOpenableRelays: 1812 8-relay bounds vs Series-30 unchanged', () => {
+  const trackerPrefs = { tracker: { enabled: true, tracker1: true, tracker2: true } };
+  assert.deepStrictEqual(dk.commandRelaysOf(trackerPrefs, 'series1812'), []);
+  assert.deepStrictEqual(dk.allOpenableRelays(trackerPrefs, 'series1812'), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepStrictEqual(dk.allOpenableRelays(null, 'series1812', 0), [0, 1]);
+  assert.deepStrictEqual(dk.allOpenableRelays(null, 'series1812', 3), [0, 1, 2, 3, 4]);
+  assert.deepStrictEqual(dk.allOpenableRelays(null, 'series1812', 99), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepStrictEqual(dk.allOpenableRelays(null, 'series1812', -1), [0, 1, 2, 3, 4, 5, 6, 7]);
+
+  assert.deepStrictEqual(dk.commandRelaysOf(trackerPrefs), [1, 2]);
+  assert.deepStrictEqual(dk.commandRelaysOf(trackerPrefs, 'series30'), [1, 2]);
+  assert.deepStrictEqual(dk.allOpenableRelays(null), [0, 1, 2]);
+  assert.deepStrictEqual(dk.allOpenableRelays(trackerPrefs), [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
 });

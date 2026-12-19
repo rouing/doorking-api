@@ -13,8 +13,9 @@ import {
   FLASH_CODE_COUNT, FLASH_CODE_STRIDE, FLASH_CODE_TZ_MORH_OFF, FLASH_CODES_OFFSET,
   GMT_OFFSET_OFFSET, HANG_UP_OFFSET, INTERCOM_MODE_OFFSET, MASTER_CODE_NEEDED_OFFSET,
   NUMBER_RINGS_OFFSET, OVERRIDE_SEC_OFFSET, PASSWORD_OFFSET, PASSWORD_SIZE, REBOOT_REQUIRED_OFFSET,
-  RELAY_COUNT, RELAY_NAME_SIZE, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET, RESIDENT_DIR_CODE_OFF,
-  SHARED_OFFSET, SLAVE_MODE_OFFSET, slotOffset1812, STRIKE_TIME_MIN_OFFSET, STRIKE_TIME_TRIES_OFFSET,
+  RELAY_COUNT, RELAY_NAME_SIZE, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET, RESIDENT_DEVICE_OFF,
+  RESIDENT_DIR_CODE_OFF, SHARED_OFFSET, SLAVE_MODE_OFFSET, slotOffset1812, STRIKE_TIME_MIN_OFFSET,
+  STRIKE_TIME_TRIES_OFFSET,
   SYSTEM_ATT_NUM_OFFSET, TALK_TIME_OFFSET, TCP_SUPPORT_OFFSET, TX_NOTIFY_COUNT, TX_NOTIFY_OFFSET,
   VERIFY_IGNORE_1812, writeAscii1812,
 } from '../src/board-1812.ts';
@@ -345,14 +346,14 @@ test('series1812Adapter: G-11 boardInfo firmware gates through FamilySettingsCod
   const adapter = dk.getFamilyAdapter('series1812');
   const files = { [DATA1812_FILE]: makeValid1812Image() };
   assert.throws(
-    () => adapter.settings.applySettingEdits(files, { emailSmtpPort: '587' }, { fwRev: 5 }),
+    () => adapter.settings.applySettingEdits(files, { emailSmtpPort: '587' }, { boardId: 1971, fwRev: 5, compatSuffix: 'AP' }),
     hasHttpStatus(400),
   );
   assert.throws(
-    () => adapter.settings.applySettingEdits(files, { speakerDuringDialing: 'No' }, { fwRev: 11 }),
+    () => adapter.settings.applySettingEdits(files, { speakerDuringDialing: 'No' }, { boardId: 1971, fwRev: 11, compatSuffix: 'AP' }),
     hasHttpStatus(400),
   );
-  const fw21 = adapter.settings.decodeSettings(files, { fwRev: 21 });
+  const fw21 = adapter.settings.decodeSettings(files, { boardId: 1971, fwRev: 21, compatSuffix: 'AP' });
   assert.ok(fw21.some((field) => /above 20/i.test(field.help ?? '')));
 });
 
@@ -593,7 +594,8 @@ test('series1812Adapter: N-3 buildAccessAudit detects dormant 1812 card and tran
   rcv[5 + 8] = (42001 >> 16) & 0xff;
   rcv[5 + 9] = 0x1b; // Card Admit
   rcv[5 + 10] = 0x80; // relay 0
-  await dk.mergeTransactions(store, '5550185', rcv, now, 'series1812');
+  const merged = await dk.mergeTransactions(store, '5550185', rcv, now, { systemFamily: 'series1812' });
+  assert.equal(merged.added, 1);
 
   const audit = await buildAccessAudit(store, '5550185', { days: 30, now: now.getTime() });
   assert.equal(audit.dormantCards.some((card) => card.cardNumber === '42001'), false);
@@ -643,3 +645,31 @@ test('series1812Adapter: working copy save, diff, secrets isolation, and revert 
   assert.ok(undone);
   assert.equal(undone.settings.relay0Name, 'Main Gate');
 }));
+
+test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and DirCode anomaly preserves byte while failing checkRoundTrip', () => {
+  const adapter = dk.getFamilyAdapter('series1812');
+  // Hand-built image with card 42001 assigned to both slot 0 (01) and slot 23 (24).
+  const dupBuf = Buffer.from(makeValid1812Image());
+  dupBuf.copy(dupBuf, slotOffset1812(0) + RESIDENT_DEVICE_OFF - 1, slotOffset1812(23) + RESIDENT_DEVICE_OFF - 1, slotOffset1812(23) + RESIDENT_DEVICE_OFF + 3);
+  const rt = adapter.directory.checkRoundTrip({ [DATA1812_FILE]: dupBuf }, null);
+  assert.equal(rt.ok, true, JSON.stringify(rt.problems));
+  const rb = adapter.directory.checkRebuild({ [DATA1812_FILE]: dupBuf }, null);
+  assert.equal(rb.ok, true, JSON.stringify(rb.problems));
+  const state = adapter.directory.decodeWorking({ [DATA1812_FILE]: dupBuf }, null);
+  const built = adapter.directory.buildFiles({ [DATA1812_FILE]: dupBuf }, null, state);
+  assert.equal(built[DATA1812_FILE].equals(dupBuf), true);
+
+  // User edit path remains strict against creating a duplicate device.
+  assert.throws(
+    () => addEntry1812(makeValid1812Image(), { slotIndex: 2, name: 'Dup User', devType: 'card', deviceNumber: '42001' }),
+    hasHttpStatus(409),
+  );
+
+  // DirCode anomaly still fails checkRoundTrip (baseOk: false) and buildFiles preserves the pulled dirCodeByte.
+  const badDir = Buffer.from(makeValid1812Image());
+  badDir[slotOffset1812(23) + RESIDENT_DIR_CODE_OFF] = 1;
+  assert.equal(adapter.directory.checkRoundTrip({ [DATA1812_FILE]: badDir }, null).ok, false);
+  const badState = adapter.directory.decodeWorking({ [DATA1812_FILE]: badDir }, null);
+  const rebuiltBad = adapter.directory.buildFiles({ [DATA1812_FILE]: badDir }, null, badState);
+  assert.equal(rebuiltBad[DATA1812_FILE][slotOffset1812(23) + RESIDENT_DIR_CODE_OFF], 1);
+});

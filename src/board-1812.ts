@@ -6,17 +6,13 @@
  * Offsets and encodings follow `api/docs/BITMAP-1812.md` and `plans/1812-support.md` §3.3.
  */
 import { httpError } from './errors.ts';
-import {
-  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
-} from './gate-pull.ts';
 import { pad2 } from './shared.ts';
 
-export {
-  SERIES1812_BUILT_IN_RELAYS,
-  SERIES1812_ENTRY_CODE_DIGITS,
-  SERIES1812_IMAGE_SIZE,
-  SERIES1812_MAX_RELAYS,
-};
+export const SERIES1812_IMAGE_SIZE = 6_144;
+export const SERIES1812_MAX_RELAYS = 8;
+export const SERIES1812_BUILT_IN_RELAYS = 2;
+export const SERIES1812_ENTRY_CODE_DIGITS = 5;
+
 
 /** Canonical lowercase cache filename and image geometry. */
 export const DATA1812_FILE = 'data1812.bin';
@@ -477,6 +473,16 @@ export function parseRelayMask1812(value: string): number {
     return Number(token);
   });
   return encodeRelayMask1812(relays);
+}
+
+const DEFAULT_EXPANSION_RELAYS_1812 = SERIES1812_MAX_RELAYS - SERIES1812_BUILT_IN_RELAYS;
+
+// Resolves total 1812 relay count (`2..8`) from base `data1812.bin[0x17C2]`; defaults to `8` (`6` expansion) when missing or out of range.
+export function maxRelaysFromData1812(base: Buffer | null | undefined): number {
+  if (!Buffer.isBuffer(base) || base.length <= EXPANSION_RELAY_COUNT_OFFSET) return SERIES1812_MAX_RELAYS;
+  const raw = base[EXPANSION_RELAY_COUNT_OFFSET];
+  const expansion = raw <= DEFAULT_EXPANSION_RELAYS_1812 ? raw : DEFAULT_EXPANSION_RELAYS_1812;
+  return SERIES1812_BUILT_IN_RELAYS + expansion;
 }
 
 // Decodes shared SOAP `GetRelays1812` / direct `01 10 03` MSB-first `stateByte` and expansion `errorByte`.

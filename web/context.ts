@@ -261,6 +261,8 @@ export function createContext(deps: Services) {
     client,
     hooks: transportHooks,
     sendOldStamp: config.dks.sendOldStamp && capsOf(gate).supportsDownloadStamps,
+    enable1812Writes: config.dks.enable1812Writes,
+    readBaseFile: (phone, name) => dk.readBaseFile(store, phone, name),
     bridges: bridgeLinks,
     bridgeTiming: config.transports.bridge.timing,
   });

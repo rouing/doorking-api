@@ -358,6 +358,30 @@ async function resolveOrCreateResidentUser(
   return { username, action, inviteUsername, boundUsername };
 }
 
+// Rejects linking a Series 1812 device-only slot (`50..99`, `'dev-51'..'dev-100'`) to a Resident Portal account.
+async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: string, rawCode: string): Promise<void> {
+  const gate = await getGate(tx, phoneKey);
+  if (gate?.systemFamily !== 'series1812') return;
+  const trimmed = rawCode.trim();
+  const numeric = Number(codeKey);
+  if (/^dev-/i.test(trimmed) || (Number.isInteger(numeric) && numeric >= 51)) {
+    throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
+  }
+  const row = await one<{ type: string; slot_meta: { deviceOnly?: boolean; slotIndex?: number } | null }>(
+    tx,
+    `SELECT type, slot_meta FROM gate_residents
+      WHERE phone = $1
+        AND (directory_code = $2
+          OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = $3)
+      ORDER BY seq LIMIT 1`,
+    [phoneKey, trimmed, codeKey],
+  );
+  if (!row) return;
+  if (row.type === 'Device' || row.slot_meta?.deviceOnly === true || (row.slot_meta?.slotIndex !== undefined && row.slot_meta.slotIndex >= 50)) {
+    throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
+  }
+}
+
 /**
  * Synchronizes a resident's email and Resident Portal access in one atomic transaction.
  */
@@ -381,6 +405,9 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
 
     const nextEmail = options.email !== undefined ? checkEmail(options.email) : (existing?.email || '');
     const wantsEnabled = !nextEmail ? false : options.enabled !== undefined ? Boolean(options.enabled) : Boolean(existing?.enabled);
+    if (wantsEnabled || (options.email !== undefined && nextEmail)) {
+      await assertPortalBindableSlot(tx, phoneKey, codeKey, options.code);
+    }
     const oldUsername = existing?.username || null;
     const emailChanged = Boolean(existing?.email && nextEmail && existing.email !== nextEmail);
 

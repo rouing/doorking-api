@@ -94,6 +94,30 @@ export function portalRoutes(modules: Modules): Route[] {
     return dk.getFamilyAdapter(systemFamily).directory.grantAccessDigit();
   }
 
+  // Validates a Series 1812 phone change request against raw 20-char rules and DirCode 24..50.
+  function validate1812PhoneRequest(unit: ResidentRow, rawPayload: unknown): Record<string, unknown> {
+    if (unit.deviceOnly || unit.type === 'Device' || (unit.slotIndex !== undefined && unit.slotIndex >= 50)) {
+      throw dk.httpError('Device-only slots cannot store a phone number.', 400);
+    }
+    const dirCode = unit.dirCodeByte ?? (unit.slotIndex !== undefined ? unit.slotIndex + 1 : Number(dk.noteKey(unit.directoryCode)));
+    if (Number.isInteger(dirCode) && dirCode >= 1 && dirCode <= 23) {
+      throw dk.httpError('Phone numbers are only supported on directory codes 24..50 on Series 1812 gates.', 400);
+    }
+    const payloadObj = rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+      ? rawPayload as Record<string, unknown>
+      : {};
+    if (payloadObj.phone !== undefined && typeof payloadObj.phone !== 'string' && typeof payloadObj.phone !== 'number') {
+      throw dk.httpError('Phone number must be text or digits.', 400);
+    }
+    const phone = String(payloadObj.phone ?? '').trim();
+    if (!phone) throw dk.httpError('A phone number is required.', 400);
+    if (phone.length > 20) throw dk.httpError('Phone number must be at most 20 characters.', 400);
+    if (!/^[0-9*#,\-()]+$/.test(phone)) {
+      throw dk.httpError('Phone number may only contain digits and * # , - ( ).', 400);
+    }
+    return { ...payloadObj, phone };
+  }
+
   /** Loads the gate's normalized portal prefs and resolves the resident's owned unit from SQL working state (no binary rebuild). */
   async function resolveResidentContext(gate: Gate, username: string, requestedCode?: string) {
     const { prefs, portal, isAdmin, owned } = await verifyPortalAccess(gate, username);
@@ -119,7 +143,8 @@ export function portalRoutes(modules: Modules): Route[] {
         directoryCode: r.directoryCode, type: r.type, name: r.name, hidden: r.hidden,
         areaCode: r.areaCode, areaCodeIndex: 0, phone: r.phone, entryCode: r.entryCode,
         securityLevel: r.securityLevel ?? 1, floor: r.floor ?? 0, elevatorRef: r.elevatorRef ?? 0,
-        cards: cardsByCode.get(dk.noteKey(r.directoryCode)) || [], note: '', entryOffset: 0, recordOffset: 0,
+        cards: cardsByCode.get(dk.noteKey(r.directoryCode)) || (r.devType === 'card' && r.deviceNumber ? [r.deviceNumber] : []),
+        note: '', entryOffset: 0, recordOffset: 0,
         ...(r.slotIndex !== undefined && { slotIndex: r.slotIndex }),
         ...(r.dirCodeByte !== undefined && { dirCodeByte: r.dirCodeByte }),
         ...(r.deviceOnly !== undefined && { deviceOnly: r.deviceOnly }),
@@ -578,9 +603,12 @@ export function portalRoutes(modules: Modules): Route[] {
       }
       const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.allowRequests) return [403, { error: 'Change requests are not enabled on this gate.' }];
+      const payload = gate.systemFamily === 'series1812' && body.kind === 'phone'
+        ? validate1812PhoneRequest(unit, body.payload)
+        : body.payload;
       const request = await dk.createResidentRequest(store, {
         phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user,
-        kind: body.kind, payload: body.payload, note: body.note,
+        kind: body.kind, payload, note: body.note,
       });
       await gateAlert(gate.phoneNumber, `Resident request from Unit ${unit.directoryCode}`,
         `${unit.name || session.user} submitted a "${request.kind}" request.${request.note ? `\nNote: ${request.note}` : ''}`,

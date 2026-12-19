@@ -1,16 +1,19 @@
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
 import { decodeFileText, encodeFileText } from './board-files.ts';
+import { httpError } from './errors.ts';
 
 /**
- * Client for the DKS Cloud SOAP service (DkWebService.asmx). The operations that change the gate are
- * SendResidentData and SetRelays; SetRelays1812, SetAmazonRelays1800, Send1812, ... are intentionally not exposed.
+ * Client for the DKS Cloud SOAP service (DkWebService.asmx). Covers Series-30 / 4E sessions and relays
+ * (SendResidentData, GetRelays, SetRelays) plus DoorKing 1812 sessions and relays (StartSessionSystem1812*,
+ * Send1812, GetRelays1812, SetRelays1812). SetAmazonRelays1800 and other unrelated families are not exposed.
  */
 const NAMESPACE = 'http://offbyone.org/DkRemoteModemWebService';
 /**
  * HTTPS, so the DKS password and master code are encrypted on the way (the service answers on http and https).
  */
 export const DEFAULT_URL = 'https://dksdb.dksoftware.com/DkWebService.asmx';
-const DATA_FILES = ['rcv_out.bin', 'names.bin', 'phone.bin', 'cards.bin'];
+const DATA_FILES = ['rcv_out.bin', 'names.bin', 'phone.bin', 'cards.bin', 'data1812.BIN', 'RCV_OUT.BIN'];
+const DATA1812_BYTE_LENGTH = 6_144;
 
 type Param = string | number | null | undefined;
 type ResidentFile = 'names.bin' | 'phone.bin' | 'cards.bin';
@@ -24,6 +27,17 @@ export interface SessionSeries30Params {
 export interface SessionSeries4eParams {
   userId: Param; password: Param; userTime: Param; dialDelay: Param; masterCode: Param; memorySize: Param;
   phoneNumber: Param; relay012Hold: Param; interface1816: Param; memPlus: Param;
+}
+
+// StartSessionSystem1812 / StartSessionSystem1812Cell parameters (raw UserID, lowercase password, unpadded decimal MasterCode).
+export interface Session1812Params {
+  userId: Param;
+  password: Param;
+  userTime: Param;
+  dialDelay?: Param;
+  masterCode: Param;
+  modelNumber: Param;
+  phoneNumber: Param;
 }
 
 const xmlBuilder = new XMLBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', processEntities: true, suppressEmptyNode: false });
@@ -261,6 +275,43 @@ export class DksCloudClient {
     });
   }
 
+  // Opens a cloud session for a DoorKing 1812 board over IM Server Modem (includes DialDelay).
+  startSessionSystem1812(params: Session1812Params): Promise<string> {
+    return this.callWithRetry('StartSessionSystem1812', {
+      UserID: params.userId,
+      password: params.password,
+      UserTime: params.userTime,
+      DialDelay: params.dialDelay,
+      MasterCode: params.masterCode,
+      ModelNumber: params.modelNumber,
+      PhoneNumber: params.phoneNumber,
+    });
+  }
+
+  // Opens a cloud session for a DoorKing 1812 board over DKS Cellular (no DialDelay element).
+  startSessionSystem1812Cell(params: Session1812Params): Promise<string> {
+    return this.callWithRetry('StartSessionSystem1812Cell', {
+      UserID: params.userId,
+      password: params.password,
+      UserTime: params.userTime,
+      MasterCode: params.masterCode,
+      ModelNumber: params.modelNumber,
+      PhoneNumber: params.phoneNumber,
+    });
+  }
+
+  // Uploads a 6,144-byte data1812.bin image as lowercase hex (`data1812_bin`, 12,288 chars).
+  send1812(sessionId: Param, data1812Bin: Uint8Array): Promise<string> {
+    if (!(data1812Bin instanceof Uint8Array) || data1812Bin.byteLength !== DATA1812_BYTE_LENGTH) {
+      throw httpError(`data1812_bin must be ${DATA1812_BYTE_LENGTH} bytes (got ${data1812Bin?.byteLength ?? 'none'})`, 400);
+    }
+    const hex = Buffer.from(data1812Bin.buffer, data1812Bin.byteOffset, data1812Bin.byteLength).toString('hex');
+    return this.callWithRetry('Send1812', {
+      SessionID: sessionId,
+      data1812_bin: hex,
+    }, (reply) => /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply));
+  }
+
   /**
    * Get session status.
    *
@@ -327,14 +378,14 @@ export class DksCloudClient {
    * Downloads a file produced by a session; returns the decoded bytes.
    *
    * @param sessionId - Active DKS Cloud session identifier.
-   * @param fileType - Board filename to download (`rcv_out.bin`, `names.bin`, `phone.bin`, or `cards.bin`).
+   * @param fileType - Board filename to download (`rcv_out.bin`, `names.bin`, `phone.bin`, `cards.bin`, `data1812.BIN`, or `RCV_OUT.BIN`).
    * @returns Promise resolving to `Buffer`.
    * @throws Error when validation or the underlying operation fails.
    */
   async getDataFile(sessionId: Param, fileType: string): Promise<Buffer> {
     if (!DATA_FILES.includes(fileType)) throw new Error(`fileType must be one of ${DATA_FILES.join(', ')}`);
     const text = await this.call('GetDataFile', { SessionID: sessionId, fileType });
-    try { return decodeFileText(text); } catch (err) { throw new Error(`GetDataFile ${fileType}: ${(err as Error).message}`); }
+    try { return decodeFileText(text); } catch (err) { throw new Error(`GetDataFile ${fileType}: ${(err as Error).message}`, { cause: err }); }
   }
 
   /**
@@ -363,6 +414,16 @@ export class DksCloudClient {
    */
   setRelays(userId: Param, password: Param, phoneNumber: Param, masterCode: Param, settings: Param): Promise<string> {
     return this.call('SetRelays', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode, Settings: settings });
+  }
+
+  // Reads current DoorKing 1812 relay states straight from the gate (no session; Password capitalised).
+  getRelays1812(userId: Param, password: Param, phoneNumber: Param, masterCode: Param): Promise<string> {
+    return this.call('GetRelays1812', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode });
+  }
+
+  // Sets DoorKing 1812 relay states (no session; Password capitalised; Settings is 10-char lowercase hex).
+  setRelays1812(userId: Param, password: Param, phoneNumber: Param, masterCode: Param, settings: Param): Promise<string> {
+    return this.call('SetRelays1812', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode, Settings: settings });
   }
 
   /**

@@ -96,20 +96,11 @@ export async function validateSerialTarget(device: string, baud: number | undefi
   return { device: canonical, baud: rate };
 }
 
-/**
- * Opens a vetted serial port (8N1, RTS/CTS flow control, as DoorKing32's RS-232 Direct link), giving up after
- * SERIAL_OPEN_TIMEOUT_MS.
- *
- * @param target - From validateSerialTarget.
- * @param [loader] - Loads the SerialPort class (tests inject one).
- * @param [openTimeoutMs] - Open timeout (tests shrink it).
- * @returns The ByteStream.
- * @throws 503 when 'serialport' is not installed; 502 when the port cannot be opened.
- */
+// Opens a vetted serial port (8N1, per-family RTS/CTS flow control: true Series-30, false 1812), giving up after openTimeoutMs.
 export async function openSerialStream(target: SerialTarget, loader: SerialPortLoader = defaultLoader,
-  openTimeoutMs = SERIAL_OPEN_TIMEOUT_MS): Promise<ByteStream> {
+  openTimeoutMs = SERIAL_OPEN_TIMEOUT_MS, { rtscts = true }: { rtscts?: boolean } = {}): Promise<ByteStream> {
   const SerialPort = await loader();
-  const port = new SerialPort({ path: target.device, baudRate: target.baud, dataBits: 8, stopBits: 1, parity: 'none', rtscts: true, autoOpen: false });
+  const port = new SerialPort({ path: target.device, baudRate: target.baud, dataBits: 8, stopBits: 1, parity: 'none', rtscts, autoOpen: false });
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = (err: Error | null, why?: string) => {

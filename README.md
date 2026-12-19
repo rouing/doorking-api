@@ -22,7 +22,7 @@
 
 ## About
 
-`doorking-api` is the headless backend for **DoorKing Gate Manager**, a self-hosted replacement for the discontinued DoorKing32 desktop software. It runs TypeScript directly on Node.js 24 with Fastify 5 and PostgreSQL 18, communicating with physical DoorKing telephone-entry controllers over DKS Cloud (**DKS Cellular**, **DKS Data over IP**, **DKS VoIP Voice + Data**, and **IM Server Modem**), optional server-initiated direct Series-30 links (**Network (TCP)** and **RS-232 Direct**), and browser-bridged **Local RS-232 (Web Serial)** (`local_serial`—both for standalone offline gates and as an on-site USB-to-RS-232 fallback on any existing gate).
+`doorking-api` is the headless backend for **DoorKing Gate Manager**, a self-hosted replacement for the discontinued DoorKing32 desktop software. It runs TypeScript directly on Node.js 24 with Fastify 5 and PostgreSQL 18, communicating with physical DoorKing telephone-entry controllers (**Series 30**, **Series 4E**, and **DoorKing 1812 Plus / Access Plus**) over DKS Cloud (**DKS Cellular**, **DKS Data over IP**, **DKS VoIP Voice + Data**, and **IM Server Modem**), optional server-initiated direct links (**Network (TCP)** and **RS-232 Direct**), and browser-bridged **Local RS-232 (Web Serial)** (`local_serial`—both for standalone offline gates and as an on-site USB-to-RS-232 fallback on any existing gate).
 
 It pulls residents and transactions from the gate, maintains a local working copy for editing residents, vendors, and board settings, and uploads only changed memory blocks back to the controller. It also drives live relay actions, captures Dahua/Amcrest P2P camera clips for gate events, and serves the REST API consumed by the [Web UI](https://github.com/rouing/doorking-webui), [MCP server](https://github.com/rouing/doorking-mcp), [Android app](https://github.com/rouing/doorking-android), and [Windows desktop client](https://github.com/rouing/doorking-win).
 
@@ -42,6 +42,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 
 ### Gate Synchronization & Hardware Control
 - **Seven connection types, on-site Web Serial fallback & dual-panel support:** Supports DKS Cloud SOAP (**DKS Cellular** `dks_cellular`, **DKS Data over IP** `dks_data_ip`, **DKS VoIP Voice + Data** `dks_voip`, and **IM Server Modem** `im_server_modem` with incremental `last_tx_marker` transaction pulls), opt-in server-side Series-30 streams (**Network (TCP)** `network_tcp` for 1830-185 TCP/IP adapters and **RS-232 Direct** `rs232` for server-attached serial ports), client-bridged **Local RS-232 (Web Serial)** (`local_serial`, syncing `131,072`-byte `FULLHTTP.BIN` board images, `100,006`-byte `rcv_out.bin` transaction buffers, and live relay commands from a desktop Chromium browser with a USB-to-RS-232 adapter—both for offline `local_serial` gates and as an on-site fallback on any existing gate), and dual-panel sites sharing one DKS System Phone (`dksPhone` with synthetic `900...` gate keys).
+- **DoorKing 1812 Plus / Access Plus support:** Supports `series1812` gates over **DKS Cellular**, **IM Server Modem**, direct **Network (TCP)** (default port `1500`), **RS-232 Direct** (flow control off by default), and browser **Web Serial** (`local_serial`)—with 100 slots (50 directory + 50 device-only), 5-digit entry codes, 8 relays (`0`–`7`, board-derived relay names, Hold/Release live relays over `dks_cellular` and `network_tcp` including `'Unknown'` communication-error state), and 12 firmware-gated settings groups. Flash writes are gated off by default (`dks.enable1812Writes: false`: pulls and live relays work; sends and send schedules return `409`) pending verification on physical 1812 hardware (Wave 6.1).
 - **Residents & vendors:** Manage directory codes, names, phone numbers, entry codes, card numbers, security levels, elevator floors, and local notes. Duplicate codes or numbers are flagged immediately, and sends are blocked until duplicates are resolved. Supports DoorKing Cloud CSV export.
 - **Board settings:** Configure display messages, relay behavior, hold-open schedules, holidays, security levels, facility codes, elevators, and anti-passback rules.
 - **Safe working copy:** Edits remain staged in PostgreSQL until **Send to gate**. Sending uploads only modified memory blocks, then re-pulls the gate's residents to verify the board state and surface any concurrent on-device conflicts.
@@ -146,7 +147,8 @@ node cli.ts emails           # inspect outbound email delivery history
 | [docs/API.md](docs/API.md) | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Contributors | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure |
 | [docs/DB.md](docs/DB.md) | Contributors | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference |
-| [docs/BITMAP.md](docs/BITMAP.md) | Hardware Developers | Byte-level layout of DoorKing controller memory blocks |
+| [docs/BITMAP.md](docs/BITMAP.md) | Hardware Developers | Byte-level layout of Series-30 controller memory blocks |
+| [docs/BITMAP-1812.md](docs/BITMAP-1812.md) | Hardware Developers | Byte-level layout of DoorKing 1812 `data1812.BIN` images |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Users & Administrators | Privacy policy, telemetry opt-in details, and data retention |
 | [docs/openapi.json](docs/openapi.json) | Tooling & Codegen | Complete OpenAPI 3.1 specification |
 
@@ -156,7 +158,7 @@ node cli.ts emails           # inspect outbound email delivery history
 - **Encryption at rest:** DKS Cloud credentials, gate master codes, camera passwords, per-gate SMTP passwords, and raw board snapshots are encrypted in PostgreSQL with AES-256-GCM using `doorking.key`. Keep `doorking.key` and `config.json` mode `0600` and backed up separately from database dumps.
 - **Hashed credentials:** User passwords use `scrypt`; session tokens and API keys are stored strictly as SHA-256 digests. Authentication endpoints enforce per-IP and per-account rate limits.
 - **Step-up verification:** Sensitive actions—sending changes to a gate, managing users or API keys, and editing DKS credentials—require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session.
-- **SSRF & direct-transport protection:** Outbound OIDC discovery, per-gate SMTP, and direct `network_tcp` gate connections resolve and pin DNS records while blocking loopback, link-local, and cloud metadata IP ranges. Direct TCP (`transports.network`) and RS-232 (`transports.serial`) links default to disabled (`false`), enforce CIDR/port/device allowlists, and keep direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`) restricted to `GET/PUT /api/gates/:phone/login`.
+- **SSRF & direct-transport protection:** Outbound OIDC discovery, per-gate SMTP, and direct `network_tcp` gate connections resolve and pin DNS records while blocking loopback, link-local, and cloud metadata IP ranges. Direct TCP (`transports.network`, `allowedPorts` default `[1040, 1500]`) and RS-232 (`transports.serial`) links default to disabled (`false`), enforce CIDR/port/device allowlists, and keep direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`) restricted to `GET/PUT /api/gates/:phone/login`. DoorKing 1812 flash writes default to disabled (`dks.enable1812Writes: false`) pending real-board verification.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 
@@ -198,3 +200,5 @@ This is an independent open-source project and is not affiliated with, endorsed 
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+*Last reviewed: 2026-12-19*

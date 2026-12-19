@@ -4,10 +4,18 @@
  * Gate sessions through DKS Cloud: start a session, request transactions or resident data (or send resident
  * data), wait for the gate to finish, download the files and always end the session.
  */
-import { isTransientDksError, isTransientDksReply, type DksCloudClient, type SessionSeries30Params, type SessionSeries4eParams } from './dks-cloud.ts';
+import {
+  isTransientDksError, isTransientDksReply, type DksCloudClient, type Session1812Params,
+  type SessionSeries30Params, type SessionSeries4eParams,
+} from './dks-cloud.ts';
+import {
+  ALLOW_TT_OFFSET, DATA1812_FILE, decode1812RelayBytes, EMAIL_DSBL_OFFSET, EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE,
+  readAscii1812, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
+} from './board-1812.ts';
 import { FULLHTTP_SIZE, isBlankStampPair, packFullHttpBin, readDownloadStamps, unpackFullHttpBin } from './board-files.ts';
 import { httpError } from './errors.ts';
 import { applyBoardProfile, familyLabel, profileRules, profileUnsupportedMessage, removedBy } from './board-profiles.ts';
+import { pad2 } from './shared.ts';
 import { relayCommandLetter, SERIAL_BAUDS } from './transports/link-target.ts';
 import {
   CONN_TYPES, isClientConnType, type BoardModel, type BoardRevision, type ConnType, type GateCapabilities, type MemPlus, type SystemFamily,
@@ -20,13 +28,9 @@ export const SERIES1812_CONN_TYPES: readonly ConnType[] = ['dks_cellular', 'im_s
 /** Series 4E boards have no TCP/IP link: IM Server Modem through DKS Cloud, RS-232 Direct or Web Serial only. */
 export const SERIES4E_CONN_TYPES: readonly ConnType[] = ['im_server_modem', 'rs232', 'local_serial'];
 export const SERIES30_IMAGE_SIZE = FULLHTTP_SIZE;
-export const SERIES1812_IMAGE_SIZE = 6_144;
 export const SERIES30_MAX_RELAYS = 19;
-export const SERIES1812_MAX_RELAYS = 8;
 export const SERIES30_BUILT_IN_RELAYS = 3;
-export const SERIES1812_BUILT_IN_RELAYS = 2;
 export const SERIES30_ENTRY_CODE_DIGITS = 4;
-export const SERIES1812_ENTRY_CODE_DIGITS = 5;
 
 const FAMILY_MAX_RELAYS: Record<SystemFamily, number> = {
   series30: SERIES30_MAX_RELAYS,
@@ -45,6 +49,10 @@ export function maxRelaysForFamily(systemFamily: SystemFamily): number {
 export type PullKind = 'transactions' | 'residents';
 type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'startSessionSeries4e' | 'receiveTransactionData' | 'receiveResidentData'
   | 'waitForSession' | 'getDataFile' | 'endSession' | 'sendResidentData' | 'getRelays' | 'setRelays'>
+  & Partial<Pick<DksCloudClient, 'cancelSession'>>;
+
+type Client1812 = Pick<DksCloudClient, 'startSessionSystem1812' | 'startSessionSystem1812Cell' | 'receiveTransactionData'
+  | 'receiveResidentData' | 'waitForSession' | 'getDataFile' | 'endSession' | 'send1812' | 'getRelays1812' | 'setRelays1812'>
   & Partial<Pick<DksCloudClient, 'cancelSession'>>;
 
 /** What a session is started with: the StartSessionSeries30 parameters, and the MemPLUS flag StartSessionSeries4e also sends. */
@@ -452,7 +460,10 @@ export function maskRequest<T extends { userId: string }>(request: T, user?: str
  * @param failed - Whether the transfer failed while the session was open.
  * @param onStatus - Callback receiving progress lines.
  */
-async function closeSession(client: Client, sessionId: string, failed: boolean, onStatus: OnStatus): Promise<void> {
+async function closeSession(
+  client: Pick<DksCloudClient, 'endSession'> & Partial<Pick<DksCloudClient, 'cancelSession'>>,
+  sessionId: string, failed: boolean, onStatus: OnStatus,
+): Promise<void> {
   if (failed && client.cancelSession) {
     onStatus(`CancelSession: ${await client.cancelSession(sessionId).catch((error: Error) => error.message)}`);
   }
@@ -715,5 +726,350 @@ export async function controlRelays(
   const after = verifyAfter
     ? parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode))
     : parseRelayStatus(wanted);
+  return { before, settings, reply, after };
+}
+
+const CTIME_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const CTIME_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+// Formats a Date like C `ctime()` without the trailing newline (e.g. "Sat Dec  5 12:34:56 2026").
+export function formatCtime(date: Date = new Date()): string {
+  const day = CTIME_DAYS[date.getDay()];
+  const month = CTIME_MONTHS[date.getMonth()];
+  const dom = String(date.getDate()).padStart(2, ' ');
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad2).join(':');
+  return `${day} ${month} ${dom} ${time} ${date.getFullYear()}`;
+}
+
+// Formats a 4-digit 1812 master code (`^\d{4}$`, matching checkMasterCode) as an unpadded decimal string (`_itoa(code, 10)`).
+function formatMasterCode1812(raw: unknown): string {
+  const text = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  if (!/^\d{4}$/.test(text)) throw httpError('Master code must be 4 digits', 400);
+  return String(parseInt(text, 10));
+}
+
+export interface ModelNumber1812State {
+  dns2?: string;
+  smtp?: string;
+  emailDsbl?: string | number;
+  allowTT?: number | boolean;
+  setClock?: boolean;
+}
+
+// Builds the 8-char 1812 ModelNumber string: "012AA000" on Receive, or [5..7] flags on Send per FUN_004e1c10.
+// In data1812.bin, 0x17BF === 0x00 means email enabled (Access DB EmailDsbl !== '0') and 0x01/0xFF means disabled
+// (verified 2026-12-19: FUN_004944cc .text:0049637e..004963b8 and FUN_0049cb60). data1812.bin has no DNS2 field,
+// so [5] is always '0' when built from a raw board image.
+export function build1812ModelNumber(
+  state: ModelNumber1812State | Buffer = {},
+  { send = false, setClock = true }: { send?: boolean; setClock?: boolean } = {},
+): string {
+  if (!send) return '012AA000';
+  const fromBuf = Buffer.isBuffer(state);
+  const dns2 = fromBuf ? '' : (state.dns2 ?? '');
+  const smtp = fromBuf ? readAscii1812(state, EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE) : (state.smtp ?? '');
+  const emailEnabled = fromBuf ? state[EMAIL_DSBL_OFFSET] === 0x00 : String(state.emailDsbl ?? '') !== '0';
+  const allowTT = fromBuf ? (state[ALLOW_TT_OFFSET] === 0 ? 0 : 1) : state.allowTT;
+  const clockFlag = fromBuf ? setClock : (state.setClock ?? setClock);
+
+  const f5 = dns2 !== '' && !dns2.includes('.') && emailEnabled ? '1' : '0';
+  let f6 = smtp !== '' && smtp.includes('192.168.') && emailEnabled ? '1' : '0';
+  if (allowTT === 0 || allowTT === false) f6 = f6 === '1' ? '3' : '2';
+  const f7 = clockFlag ? '1' : '0';
+  return `012AA${f5}${f6}${f7}`;
+}
+
+export interface Session1812Options {
+  user?: string;
+  password?: string;
+  masterCode?: string | number;
+  phoneNumber?: string;
+  connType?: ConnType;
+  numberRings?: number;
+  now?: Date;
+  modelState?: ModelNumber1812State | Buffer;
+  setClock?: boolean;
+}
+
+// Builds Session1812Params (raw UserID, unpadded decimal MasterCode, ctime UserTime without newline, DialDelay = 3*rings+8 on modem).
+export function buildSession1812Request(what: string, options: Session1812Options): Session1812Params {
+  if (!PULL_FILES[what as PullKind] && what !== 'send') throw new Error('what must be "transactions", "residents" or "send"');
+  for (const key of ['user', 'password', 'masterCode', 'phoneNumber'] as const) {
+    if (options[key] === undefined || options[key] === null || options[key] === '') throw new Error(`Missing ${key}`);
+  }
+  const numberRings = options.numberRings ?? 3;
+  const isModem = options.connType === 'im_server_modem';
+  return {
+    userId: options.user,
+    password: options.password,
+    userTime: formatCtime(options.now),
+    ...(isModem && { dialDelay: String(3 * numberRings + 8) }),
+    masterCode: formatMasterCode1812(options.masterCode),
+    modelNumber: build1812ModelNumber(options.modelState, { send: what === 'send', setClock: options.setClock }),
+    phoneNumber: options.phoneNumber,
+  };
+}
+
+// Starts a 1812 DKS Cloud session using StartSessionSystem1812 (modem) or StartSessionSystem1812Cell (cellular).
+async function openSession1812(client: Client1812, request: Session1812Params, connType?: ConnType): Promise<string> {
+  const isModem = connType === 'im_server_modem';
+  const operation = isModem ? 'StartSessionSystem1812' : 'StartSessionSystem1812Cell';
+  const reply = isModem
+    ? client.startSessionSystem1812(request)
+    : client.startSessionSystem1812Cell(request);
+  const sessionId = String(await reply).trim();
+  if (!sessionId || /error|fail|invalid/i.test(sessionId)) throw new Error(`${operation}: ${sessionId}`);
+  return sessionId;
+}
+
+interface PullFromGate1812Options {
+  onStatus?: OnStatus;
+  waitOptions?: WaitOptions;
+  connType?: ConnType;
+}
+
+// Runs a DoorKing 1812 pull over DKS Cloud. Wire filenames are case-sensitive (`data1812.BIN` / `RCV_OUT.BIN`), mapped to lowercase cache keys.
+export async function pullFromGate1812(
+  client: Client1812,
+  what: PullKind,
+  request: Session1812Params,
+  { onStatus = () => {}, waitOptions, connType }: PullFromGate1812Options = {},
+): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
+  const meta = metaOf(connType);
+  const sessionId = await openSession1812(client, request, connType);
+  onStatus(`Session ${sessionId}`);
+  let failed = true;
+  try {
+    const reply = what === 'transactions'
+      ? await client.receiveTransactionData(sessionId, '500')
+      : await client.receiveResidentData(sessionId);
+    onStatus(`Request reply: ${reply}`);
+    const { status, success } = await client.waitForSession(sessionId,
+      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    if (!success) throw new Error(`Session finished without success: ${status}`);
+    const files: Record<string, Buffer> = what === 'transactions'
+      ? { 'rcv_out.bin': await client.getDataFile(sessionId, 'RCV_OUT.BIN') }
+      : { [DATA1812_FILE]: await client.getDataFile(sessionId, 'data1812.BIN') };
+    failed = false;
+    return { sessionId, status, files };
+  } finally {
+    await closeSession(client, sessionId, failed, onStatus);
+  }
+}
+
+interface PushToGate1812Options {
+  files?: Record<string, Buffer>;
+  enable1812Writes?: boolean;
+  onStatus?: OnStatus;
+  waitOptions?: WaitOptions;
+  attempts?: number;
+  retryMs?: number;
+  connType?: ConnType;
+}
+
+// Sends a 6,144-byte data1812.bin image over DKS Cloud (`Send1812`). Fails closed with HTTP 409 unless `enable1812Writes` is true.
+export async function pushToGate1812(
+  client: Client1812,
+  request: Session1812Params,
+  { files, enable1812Writes = false, onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType }: PushToGate1812Options = {},
+): Promise<{ sessionId: string; status: string }> {
+  if (!enable1812Writes) throw httpError('1812 flash writes are currently disabled', 409);
+  const image = files?.[DATA1812_FILE];
+  if (!Buffer.isBuffer(image) || image.length !== SERIES1812_IMAGE_SIZE) {
+    throw httpError(`${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`, 400);
+  }
+  const meta = metaOf(connType);
+  const sessionId = await openSession1812(client, request, connType);
+  onStatus(`Session ${sessionId}`);
+  let failed = true;
+  try {
+    let reply: string;
+    for (let i = 1; ; i++) {
+      try {
+        reply = String(await client.send1812(sessionId, image));
+        onStatus(`Send1812 reply: ${reply}`);
+        if (sendAccepted(reply)) break;
+        if (i >= attempts || !isTransientDksReply(reply)) {
+          throw new Error(`Send1812 not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`);
+        }
+      } catch (err) {
+        if (i >= attempts || !isTransientDksError(err)) throw err;
+        reply = (err as Error).message;
+        onStatus(`Send1812 failed: ${reply}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryMs));
+    }
+    const { status, success } = await client.waitForSession(sessionId,
+      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    if (!success) throw new Error(`Session finished without success: ${status}`);
+    failed = false;
+    return { sessionId, status };
+  } finally {
+    await closeSession(client, sessionId, failed, onStatus);
+  }
+}
+
+// Parses a GetRelays1812 reply (>= 12 chars, MSB-first stateByte at chars 8..9 and errorByte at 10..11).
+export function parseRelayStatus1812(reply: unknown, maxRelays = SERIES1812_MAX_RELAYS): RelayStatus[] {
+  if (typeof reply !== 'string' && typeof reply !== 'number') throw new Error('GetRelays1812: empty reply');
+  const text = String(reply).trim();
+  if (!text) throw new Error('GetRelays1812: empty reply');
+  if (/error/i.test(text)) throw new Error(`GetRelays1812: ${text}`);
+  if (text.length < 12) {
+    throw new Error(`GetRelays1812: reply is ${text.length} chars, expected at least 12.`);
+  }
+  const hexSlice = text.slice(8, 12);
+  if (!/^[0-9a-f]{4}$/i.test(hexSlice)) {
+    throw new Error(`GetRelays1812: non-hex status bytes "${hexSlice}".`);
+  }
+  const stateByte = parseInt(text.slice(8, 10), 16);
+  const errorByte = parseInt(text.slice(10, 12), 16);
+  return decode1812RelayBytes(stateByte, errorByte, maxRelays).map(({ relay, code, state }) => ({ relay, code, state }));
+}
+
+const hex2 = (value: number): string => (value & 0xff).toString(16).padStart(2, '0');
+const clampMaxRelays1812 = (maxRelays = SERIES1812_MAX_RELAYS): number =>
+  Math.max(0, Math.min(SERIES1812_MAX_RELAYS, Math.floor(maxRelays)));
+
+// Encodes SetRelays1812's 10-char lowercase hex Settings string bounded by `maxRelays`; returns null when both masks are 0.
+export function buildSetRelays1812Settings(
+  desired: Record<number, boolean>,
+  maxRelays = SERIES1812_MAX_RELAYS,
+): string | null {
+  const limit = clampMaxRelays1812(maxRelays);
+  let actMask = 0;
+  let deactMask = 0;
+  for (const [key, active] of Object.entries(desired)) {
+    const relay = Number(key);
+    if (!Number.isInteger(relay) || relay < 0 || relay >= limit) {
+      throw httpError(`Relay ${key} is out of range for this gate (0..${limit - 1}).`, 400);
+    }
+    const bit = 0x80 >> relay;
+    if (active) {
+      actMask |= bit;
+      continue;
+    }
+    deactMask |= bit;
+  }
+  if (actMask === 0 && deactMask === 0) return null;
+  if (actMask !== 0 && deactMask === 0) return `01${hex2(actMask)}000000`;
+  if (actMask === 0 && deactMask !== 0) return `00${hex2(deactMask)}000000`;
+  return `01${hex2(actMask)}0100${hex2(deactMask)}`;
+}
+
+export interface Relay1812Credentials {
+  user?: string;
+  password?: string;
+  phoneNumber?: string;
+  masterCode?: string;
+  maxRelays?: number;
+  attempts?: number;
+  retryMs?: number;
+  onStatus?: OnStatus;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function requireRelay1812Creds(cred: Relay1812Credentials): {
+  userId: string; password: string; phoneNumber: string; masterCode: string;
+} {
+  for (const key of ['user', 'password', 'phoneNumber', 'masterCode'] as const) {
+    if (cred[key] === undefined || cred[key] === null || cred[key] === '') throw new Error(`Missing ${key}`);
+  }
+  return {
+    userId: String(cred.user),
+    password: String(cred.password),
+    phoneNumber: String(cred.phoneNumber),
+    masterCode: formatMasterCode1812(cred.masterCode),
+  };
+}
+
+const defaultRelaySleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Retries a sessionless 1812 relay SOAP call on transient errors/replies (4 attempts, 2.5 s backoff by default).
+// Reply classification runs outside try/catch so non-transient error replies fail immediately on attempt 1.
+async function callRelay1812WithRetry<T>(
+  operation: string,
+  fn: () => Promise<T>,
+  isErrorReply: (value: T) => boolean,
+  isTransientReply: (value: T) => boolean,
+  { attempts = 4, retryMs = 2500, onStatus = () => {}, sleep = defaultRelaySleep }:
+  Pick<Relay1812Credentials, 'attempts' | 'retryMs' | 'onStatus' | 'sleep'>,
+): Promise<T> {
+  for (let i = 1; ; i++) {
+    let outcome: { ok: true; value: T } | { ok: false; reason: string };
+    try {
+      outcome = { ok: true, value: await fn() };
+    } catch (err) {
+      if (i >= attempts || !isTransientDksError(err)) throw err;
+      outcome = { ok: false, reason: (err as Error).message };
+    }
+    if (outcome.ok && !isErrorReply(outcome.value)) return outcome.value;
+    if (outcome.ok && !isTransientReply(outcome.value)) throw new Error(`${operation}: ${String(outcome.value)}`);
+    const reason = outcome.ok ? String(outcome.value) : outcome.reason;
+    onStatus(`${operation} attempt ${i}: ${reason}`);
+    if (i >= attempts) throw new Error(`${operation} failed after ${i} tries: ${reason}`);
+    if (retryMs > 0) await sleep(retryMs);
+  }
+}
+
+// Instant 1812 relay status check over DKS Cloud (no session; raw UserID, capitalised Password).
+export async function checkRelays1812(
+  client: Pick<Client1812, 'getRelays1812'>,
+  cred: Relay1812Credentials,
+): Promise<RelayStatus[]> {
+  const { userId, password, phoneNumber, masterCode } = requireRelay1812Creds(cred);
+  const reply = await callRelay1812WithRetry(
+    'GetRelays1812',
+    () => client.getRelays1812(userId, password, phoneNumber, masterCode),
+    (text) => /error/i.test(String(text)),
+    (text) => isTransientDksReply(String(text)),
+    cred,
+  );
+  return parseRelayStatus1812(reply, cred.maxRelays);
+}
+
+// Sessionless 1812 live relay control (SetRelays1812). Bounds by cred.maxRelays, refuses Unknown ('2') relays with 502,
+// transmits only relays whose state differs from before (NOOP when unchanged), and retries transient errors.
+export async function controlRelays1812(
+  client: Pick<Client1812, 'getRelays1812' | 'setRelays1812'>,
+  cred: Relay1812Credentials,
+  desired: Record<number, boolean>,
+  options: ControlRelaysOptions = {},
+): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }> {
+  const { userId, password, phoneNumber, masterCode } = requireRelay1812Creds(cred);
+  const limit = clampMaxRelays1812(cred.maxRelays);
+  const { knownCurrent, verifyAfter = true } = options;
+  const before = knownCurrent
+    ? knownCurrent.map((relay) => ({ ...relay }))
+    : await checkRelays1812(client, cred);
+  const diff: Record<number, boolean> = {};
+  for (const [key, want] of Object.entries(desired)) {
+    const relay = Number(key);
+    if (!Number.isInteger(relay) || relay < 0 || relay >= limit) {
+      throw httpError(`Relay ${key} is out of range for this gate (0..${limit - 1}).`, 400);
+    }
+    const existing = before.find((entry) => entry.relay === relay);
+    if (existing?.code === '2') {
+      throw httpError(`Relay ${relay} status is unknown; refusing to change state.`, 502);
+    }
+    const active = Boolean(want);
+    if ((existing?.code === '1') !== active) diff[relay] = active;
+  }
+  const settings = buildSetRelays1812Settings(diff, limit);
+  if (settings === null) {
+    return { before, settings: '', reply: 'NOOP', after: before.map((relay) => ({ ...relay })) };
+  }
+  const reply = String(await callRelay1812WithRetry(
+    'SetRelays1812',
+    () => client.setRelays1812(userId, password, phoneNumber, masterCode, settings),
+    (text) => /^error/i.test(String(text).trim()),
+    (text) => isTransientDksReply(String(text)),
+    cred,
+  )).trim();
+  const after = verifyAfter
+    ? await checkRelays1812(client, cred)
+    : before.map((relay) => (relay.relay in diff
+      ? { ...relay, code: diff[relay.relay] ? '1' : '0', state: diff[relay.relay] ? 'On' : 'Off' }
+      : { ...relay }));
   return { before, settings, reply, after };
 }

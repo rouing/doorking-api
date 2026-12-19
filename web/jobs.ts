@@ -10,6 +10,10 @@ import {
   BRIDGE_BUSY, BRIDGE_IN_USE, BRIDGE_PULL_UNSAFE, BRIDGE_TRIGGER_MODE, scanBridgeImageForTrigger,
 } from '../src/transports/bridge-stream.ts';
 import type { RecordChange } from '../src/audit.ts';
+import { DATA1812_FILE } from '../src/board-1812.ts';
+import { RCV_1812_FILE_SIZE, RCV_1812_HEADER_SIZE, RCV_1812_RING_RECORDS } from '../src/board-1812-events.ts';
+import { findDuplicates1812 } from '../src/residents-1812.ts';
+import { series1812VerifyIgnore } from '../src/transports/series1812-stream.ts';
 import type { GateConfig, GateRole, JobErrorCode, RelayTimer, Schedule, ScheduleAction } from '../src/types.ts';
 import { WRITES_1812_DISABLED, type Gate, type JobEventPayload, type JobInfo, type JobState, type LocalSyncLease, type LocalSyncPhase, type LocalSyncWhat, type PortalStatus, type PullSteps, type Reply, type SessionRequest } from './context.ts';
 import type { ContextModule } from './context.ts';
@@ -1060,7 +1064,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    */
   function startPull(gate: Gate, what: dk.PullKind, info: JobInfo = {}, steps: PullSteps = {}): Promise<JobState> {
     const { prepare, afterPull } = steps;
-    const pulled = (job: JobState) => { if (what === 'transactions' && job.state === 'done' && !isStopping()) queueSnapshots(gate.phoneNumber, gate.dir); return job; };
+    const pulled = (job: JobState) => { if (what === 'transactions' && job.state === 'done' && !isStopping()) void queueSnapshots(gate.phoneNumber, gate.dir); return job; };
     const makeRequest = async () => {
       if (what === 'residents' && !info.adding && gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
         const base = await dk.readBaseFiles(store, gate.phoneNumber);
@@ -1102,6 +1106,14 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @param [opts] - preview: report profileBlockers instead of refusing.
    * @returns Promise resolving to `PreparedSend`.
    */
+  // Refuses (409) a 1812 send while the working copy holds duplicate directory codes or devices.
+  function refuseDuplicates1812(files: dk.BoardFiles): void {
+    const data1812 = files[DATA1812_FILE];
+    if (!data1812) return;
+    const dups = findDuplicates1812(data1812);
+    if (!dups.length) return;
+    throw dk.httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409);
+  }
   async function prepareGateSend(gate: Gate, { preview = false }: { preview?: boolean } = {}): Promise<PreparedSend> {
     const preparedAt = new Date();
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
@@ -1113,7 +1125,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const { storedFiles, storedBaseFiles, mode, baseMode } = prepared;
     const workingBufs = triad ? dk.toBoardBuffers(storedFiles, mode) : null;
     if (workingBufs) refuseDuplicates(workingBufs);
-    const blankLevel = triad ? dk.blankSecurityLevel(storedFiles['names.bin']!) : '';
+    if (adapter.layout === '1812-flat') refuseDuplicates1812(storedFiles);
+    const blankLevel = triad ? dk.blankSecurityLevel(storedFiles['names.bin']) : '';
     const blankCodes = workingBufs ? dk.blankEntryCodes(workingBufs) : new Set<string>();
     const caps = capsOf(gate);
     const recordBlockers = triad
@@ -1136,8 +1149,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
           key: 'tracker', label: 'Tracker', change: 'changed', fields: [{ field: 'Tracker', from: '', to: 'On' }],
         } });
       }
-      const workingAreaCodes = dk.namesLayout(storedFiles['names.bin']!, mode).areaCodeMode;
-      const baseAreaCodes = dk.namesLayout(storedBaseFiles['names.bin']!, baseMode).areaCodeMode;
+      const workingAreaCodes = dk.namesLayout(storedFiles['names.bin'], mode).areaCodeMode;
+      const baseAreaCodes = dk.namesLayout(storedBaseFiles['names.bin'], baseMode).areaCodeMode;
       if (workingAreaCodes !== baseAreaCodes && !caps.areaCodeModes.includes(workingAreaCodes)) {
         configBlockers.push({ capability: 'areaCodeModes', row: {
           key: 'areaCodeMode', label: 'Area-code mode of the working copy', change: 'changed',
@@ -1172,6 +1185,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       throw dk.httpError(WRITES_1812_DISABLED, 409);
     }
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    if (adapter.layout === '1812-flat') refuseDuplicates1812(prepared.storedFiles[DATA1812_FILE] ? prepared.storedFiles : prepared.files);
     const cutoff = prepared.preparedAt ?? new Date();
     // The upload session states the mode of the files it uploads; the check pull keeps the gate's setting.
     return startJob(gate, 'send', () => sessionRequest(gate, 'send', {
@@ -1190,9 +1204,11 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       });
       log('Send finished; pulling residents to check');
       const { files, boardInfo } = await transportFor(gate).pull('residents', pullRequest, { onStatus: log });
-      if (boardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
+      const nextBoardInfo = boardInfo ?? pushed.boardInfo;
+      if (nextBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, nextBoardInfo);
+      const defaultIgnore = adapter.layout === '1812-flat' ? series1812VerifyIgnore() : undefined;
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
-        ignore: pushed.verifyIgnore,
+        ignore: pushed.verifyIgnore ?? defaultIgnore,
       });
       const mode = await pulledMode(gate.phoneNumber, files, { mode: prepared.mode, verified: check.matches, phone: prepared.files['phone.bin'] });
       log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
@@ -1279,10 +1295,11 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     try {
       await requireSameConnection(gate);
       const current = await transportFor(gate).checkRelays();
-      if (current[relay]?.code === '2') {
+      const target = current.find((entry) => entry.relay === relay);
+      if (target?.code === '2') {
         throw dk.httpError('Relay status unknown; refusing to pulse', 502);
       }
-      if (current[relay]?.code === '1') return { alreadyOpen: true };
+      if (target?.code === '1') return { alreadyOpen: true };
       const safetyRelease = new Date(Date.now() + Math.max(seconds + 20, 30) * 1000);
       await dk.recordRelayHold(store, gate.phoneNumber, relay, safetyRelease, gate.actor);
       // Leave the safety timer armed if controlRelays throws: SetRelays may have opened the gate before
@@ -1360,9 +1377,6 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     if (what === 'relays' && !caps.localRelays) {
       throw dk.httpError(dk.localRelaysRefusal(gate), 409);
-    }
-    if (what === 'transactions' && adapter.layout !== 'series30-triad') {
-      throw dk.httpError('Local serial transaction pulls are not supported on Series 1812 gates yet.', 409);
     }
     if (what === 'send' && !caps.writesEnabled) {
       throw dk.httpError(WRITES_1812_DISABLED, 409);
@@ -1505,6 +1519,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       sendOutcome?: unknown;
       verifiedImageB64?: unknown;
       firmware?: unknown;
+      boardInfo?: unknown;
       log?: unknown;
     },
   ): Promise<Reply> {
@@ -1521,13 +1536,29 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     let residentsFiles: dk.BoardFiles | null = null;
     let txBuf: Buffer | null = null;
     let sendFirmware: number | undefined;
+    let parsedBoardInfo: dk.BoardInfo | null = null;
     try {
+      if (body.boardInfo !== undefined && body.boardInfo !== null) {
+        parsedBoardInfo = dk.parseBoardInfo(body.boardInfo);
+        if (!parsedBoardInfo) throw dk.httpError('Invalid boardInfo payload', 400);
+      }
       if (lease.what === 'residents') {
         const buf = decodeStrictBase64(body.imageB64, adapter.imageSizeBytes, 'imageB64');
         try {
           residentsFiles = adapter.directory.unpackLocalSyncImage(buf);
         } catch (err) {
           throw dk.httpError((err as Error).message, 400);
+        }
+      } else if (lease.what === 'transactions' && adapter.layout === '1812-flat') {
+        txBuf = decodeStrictBase64(body.rcvOutB64, RCV_1812_FILE_SIZE, 'rcvOutB64');
+        if (txBuf.length < RCV_1812_HEADER_SIZE) {
+          throw dk.httpError('rcvOutB64 must include a valid 1812 ring-buffer header', 400);
+        }
+        const status = txBuf[0];
+        const head = txBuf.readUInt16LE(1);
+        const tail = txBuf.readUInt16LE(3);
+        if (status !== 0xff && (head > RCV_1812_RING_RECORDS || tail > RCV_1812_RING_RECORDS)) {
+          throw dk.httpError('rcvOutB64 must start with a valid 1812 ring-buffer header', 400);
         }
       } else if (lease.what === 'transactions') {
         txBuf = decodeStrictBase64(body.rcvOutB64, dk.S30_TRANSACTIONS_SIZE, 'rcvOutB64');
@@ -1565,6 +1596,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     for (const line of clientLog) appendJobLog(job, line);
 
     try {
+      if (parsedBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, parsedBoardInfo);
       if (lease.what === 'residents') {
         const files = residentsFiles!;
         for (const [name, data] of Object.entries(files)) log(`Read ${name} (${data.length} bytes)`);
@@ -1585,13 +1617,13 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
 
       if (lease.what === 'transactions') {
         const buf = txBuf!;
-        log(`Read rcv_out.bin (${buf.length} bytes)`);
+        log(`Read ${adapter.layout === '1812-flat' ? 'RCV_OUT.BIN' : 'rcv_out.bin'} (${buf.length} bytes)`);
         const merged = await handleTransactionsPulled(gate, buf, log, { incremental: false, prevMarker: null });
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
         emitJobAndStatus(gate);
-        if (!isStopping()) queueSnapshots(gate.phoneNumber, gate.dir);
+        if (!isStopping()) void queueSnapshots(gate.phoneNumber, gate.dir);
         void sendGateSyncPush(gate.phoneNumber, 'job_done');
         emitWebhook(gate.phoneNumber, 'pull.completed', { what: 'transactions', actor: gate.actor, scheduled: false, localSync: true });
         const summary = `Pulled transactions${tag}`;
@@ -1606,8 +1638,11 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const cutoff = lease.cutoff ?? new Date();
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
       log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);
+      const verifyIgnore = adapter.layout === '1812-flat'
+        ? series1812VerifyIgnore()
+        : dk.series30VerifyIgnore(sendFirmware);
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
-        ignore: dk.series30VerifyIgnore(sendFirmware),
+        ignore: verifyIgnore,
       });
       const mode = await pulledMode(gate.phoneNumber, files, { mode: prepared.mode, verified: check.matches, phone: prepared.files['phone.bin'] });
       log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
@@ -1825,7 +1860,7 @@ function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & Ma
     const rec = await dk.getGate(store, schedule.phoneNumber);
     if (isStopping() || isScheduleQueued(schedule.id)) return false;
     scheduleQueue.push({ schedule, account: lockKeyOf(rec), now });
-    for (const { account } of scheduleQueue) if (!runningSchedules.has(account)) runAccountQueue(account);
+    for (const { account } of scheduleQueue) if (!runningSchedules.has(account)) void runAccountQueue(account);
     return true;
   }
   let checkingSchedules = false;

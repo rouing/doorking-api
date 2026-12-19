@@ -4,6 +4,7 @@
  * Adapts a Node duplex (TCP socket, serialport) to the buffered ByteStream the Series-30 engine reads from.
  */
 
+import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
 import { logger } from '../logging.ts';
 import type { ByteStream } from './series30-stream.ts';
@@ -19,6 +20,44 @@ export interface DuplexLike {
 
 /** The most a link may buffer unread: well above the 131,072-byte board image plus protocol overhead. */
 export const MAX_BUFFER_BYTES = 256 * 1024;
+
+// Linear-time (star-height 1, non-overlapping) patterns for bracketed/bare IPv6, IPv4[:port], hostname:port, and serial paths.
+const BRACKETED_IPV6_RE = /\[([0-9a-f]{0,4}:[0-9a-f:.]*)\]:\d+|\[([0-9a-f]{0,4}:[0-9a-f:.]*)\]/gi;
+const BARE_IPV6_CANDIDATE_RE = /(?<![a-z0-9_.-])(?:[0-9a-f]{1,4}:|::)[0-9a-f:.]*(?![a-z0-9_.-])/gi;
+const LINK_TARGET_RE = /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{1,5}\b|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b[a-z0-9-]+\.[a-z0-9.-]+:\d{1,5}\b|\/dev\/[\w./-]+|\bCOM\d+\b/gi;
+const MAX_IPV6_LEN = 45; // full IPv4-mapped IPv6 literal
+const MAX_IPV6_WITH_PORT_LEN = 51; // 45-char IPv4-mapped IPv6 + ":65535"
+
+// Returns true when a bare colon-separated token is a valid IPv6 literal (optionally followed by `:port`).
+function isBareIpv6Target(token: string): boolean {
+  if (token.length > MAX_IPV6_WITH_PORT_LEN) return false;
+  if (ipaddr.IPv6.isValid(token)) return true;
+  const colon = token.lastIndexOf(':');
+  if (colon <= 0) return false;
+  const port = token.slice(colon + 1);
+  if (!/^\d{1,5}$/.test(port)) return false;
+  return ipaddr.IPv6.isValid(token.slice(0, colon));
+}
+
+// Removes IP addresses, host:port pairs and serial device paths from a message (job logs, history and non-admin replies).
+export function scrubLinkTargets(message: string): string {
+  return String(message ?? '')
+    .replace(BRACKETED_IPV6_RE, (match, withPort?: string, bare?: string) => {
+      const inner = withPort ?? bare ?? '';
+      return inner.length <= MAX_IPV6_LEN && ipaddr.IPv6.isValid(inner) ? '[gate address]' : match;
+    })
+    .replace(BARE_IPV6_CANDIDATE_RE, (match) => (isBareIpv6Target(match) ? '[gate address]' : match))
+    .replace(LINK_TARGET_RE, '[gate address]');
+}
+
+// Validates a gate's stored 4-digit decimal Master Code (`^\d{4}$`, matching `checkMasterCode`); throws 409 if missing/invalid.
+export function requireGateMasterCode(raw: unknown): string {
+  const code = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  if (!/^\d{4}$/.test(code)) {
+    throw httpError('This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.', 409);
+  }
+  return code;
+}
 
 /** An HttpError whose message is safe for any gate user; detail (the target) is for admins and the server log. */
 export type LinkError = Error & { status: number; detail?: string };
@@ -117,7 +156,6 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
       if (failure) throw failure;
       if (closed) throw closedError();
       await new Promise<void>((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
         const settle = (err?: Error | null) => {
           if (!pendingWrites.delete(fail)) return;
           clearTimeout(timer);
@@ -125,7 +163,7 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
         };
         const fail = (err: Error) => settle(err);
         pendingWrites.add(fail);
-        timer = setTimeout(() => {
+        const timer = setTimeout(() => {
           settle(new Error('Timed out writing to the gate'));
           duplex.destroy?.();
         }, opMs);

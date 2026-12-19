@@ -188,7 +188,7 @@ test('1. family constants & helpers: SYSTEM_FAMILIES, isSystemFamily, SERIES1812
 // ---------------------------------------------------------------------------------------------------------------
 // 2. Adapter registry
 
-test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 6144 B metadata & HTTP 501 Wave-2/3 stubs', () => {
+test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 6144 B metadata, relay codec & transport factory', () => {
   const s30 = dk.getFamilyAdapter('series30');
   assert.equal(s30.family, 'series30');
   assert.deepEqual([...s30.cacheFiles], ['names.bin', 'phone.bin', 'cards.bin']);
@@ -252,13 +252,24 @@ test('2. adapter registry: series30 exposes all 5 codecs; series1812 exposes 614
   assert.equal(s1812.directory.deviceSlotHolds({ type: 'Resident', devType: 'card' }), true);
   assert.equal(s1812.directory.deviceSlotHolds({ type: 'Resident', devType: 'access_code' }), false);
 
-  const stubs: [string, () => unknown][] = [
-    ['relays.parseStatus', () => s1812.relays.parseStatus('00000000')],
-    ['transports.createTransport', () => s1812.transports.createTransport({ phoneNumber: '5550100', systemFamily: 'series1812' }, { client: () => ({} as never) })],
-  ];
-  for (const [label, invoke] of stubs) {
-    assert.throws(invoke, isHttpStatus(501), `series1812.${label} should throw HTTP 501`);
-  }
+  const parsedRelays = s1812.relays.parseStatus('000000008000');
+  assert.equal(parsedRelays.length, 8);
+  assert.deepEqual(parsedRelays[0], { relay: 0, code: '1', state: 'On' });
+  assert.deepEqual(parsedRelays[1], { relay: 1, code: '0', state: 'Off' });
+  assert.equal(
+    s1812.transports.createTransport(
+      { phoneNumber: '5550100', systemFamily: 'series1812', connType: 'dks_cellular' },
+      { client: () => ({} as never) },
+    ).kind,
+    'soap',
+  );
+  assert.equal(
+    s1812.transports.createTransport(
+      { phoneNumber: '5550100', systemFamily: 'series1812', connType: 'network_tcp', netHost: '192.168.1.50' },
+      { client: () => ({} as never) },
+    ).kind,
+    'tcp',
+  );
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -817,17 +828,18 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     });
     assert.equal(prefsAreaCodes.status, 409);
 
-    // POST /residents/import on series1812 refuses cleanly with 409 before touching Series-30 buffers.
+    // POST /residents/import on series1812 runs the real 1812 import handler and returns 404 without a working copy.
     const importDryRun = await call('POST', '/api/gates/5550181/residents/import', {
       rows: [{ directoryCode: '01', name: 'Test Resident' }],
       dryRun: true,
     });
-    assert.equal(importDryRun.status, 409);
-    assert.equal(importDryRun.body.error, "Importing a spreadsheet isn't available for this gate type yet.");
+    assert.equal(importDryRun.status, 404);
+    assert.equal(importDryRun.body.error, 'There is no working copy. Pull residents from the gate.');
     const importApply = await call('POST', '/api/gates/5550181/residents/import', {
       rows: [{ directoryCode: '01', name: 'Test Resident' }],
     });
-    assert.equal(importApply.status, 409);
+    assert.equal(importApply.status, 404);
+    assert.equal(importApply.body.error, 'There is no working copy. Pull residents from the gate.');
 
     const prefsBuzz = await call('PUT', '/api/gates/5550181/prefs', {
       residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0, 3, 7, 8, 15] },
@@ -872,7 +884,13 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     })).status, 409);
     assert.equal((await call('POST', '/api/gates/5550182/local-sync/begin', { what: 'relays' })).status, 409);
     assert.equal((await call('POST', '/api/gates/5550182/local-sync/begin', { what: 'send' })).status, 409);
-    assert.equal((await call('POST', '/api/gates/5550182/local-sync/begin', { what: 'transactions' })).status, 409);
+    const txBegin = await call('POST', '/api/gates/5550182/local-sync/begin', { what: 'transactions' });
+    assert.equal(txBegin.status, 200);
+    assert.equal(txBegin.body.systemFamily, 'series1812');
+    assert.equal(txBegin.body.imageSizeBytes, 6144);
+    if (typeof txBegin.body.leaseId === 'string') {
+      await call('DELETE', `/api/gates/5550182/local-sync/${txBegin.body.leaseId}`, {});
+    }
 
     // POST /schedules & PUT /schedules/:id reject 'send' on series1812 when writesEnabled is false.
     assert.equal((await call('POST', '/api/gates/5550181/schedules', {

@@ -6,11 +6,16 @@
  * relay calls the same shapes either way, so the jobs above do not care which link a gate uses.
  */
 
+import {
+  DATA1812_FILE, maxRelaysFromData1812, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
+} from '../board-1812.ts';
 import { BLOCK_SIZE, packFullHttpBin, STAMP1_OFFSET, STAMP2_OFFSET, STAMPS_END, unpackFullHttpBin } from '../board-files.ts';
 import type { DksCloudClient } from '../dks-cloud.ts';
 import { httpError } from '../errors.ts';
 import {
-  checkRelays, controlRelays, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus, pullFromGate, pushToGate, type PullKind, type SessionParams,
+  buildSession1812Request, capabilitiesFor, checkRelays, checkRelays1812, controlRelays, controlRelays1812,
+  liveRelaysUnsupportedMessage, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus, pullFromGate,
+  pullFromGate1812, pushToGate, pushToGate1812, SERIES1812_CONN_TYPES, type PullKind, type SessionParams,
   type StartSession,
 } from '../gate-pull.ts';
 import type { TransportsConfig } from '../config.ts';
@@ -18,7 +23,7 @@ import { isClientConnType, isDirectConnType, type BoardFiles, type BoardInfo, ty
 import { openTcpStream, validateNetworkTarget, type LookupFn } from './tcp-stream.ts';
 import { canonicalSerialDevice, openSerialStream, validateSerialTarget, type RealpathFn, type SerialPortLoader } from './serial-stream.ts';
 import { DEFAULT_ALLOWED_PORTS, canonicalNetHost, defaultNetPortFor } from './link-target.ts';
-import { linkError } from './node-stream.ts';
+import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
 import {
   BRIDGE_BUSY, BRIDGE_DISCONNECTED, BRIDGE_IMAGE_UNSAFE, BRIDGE_IN_USE, BRIDGE_LOST_DURING_SEND,
   BRIDGE_NO_ACK, BRIDGE_NONE, BRIDGE_NOT_READY, BRIDGE_OFFLINE, BRIDGE_OFFLINE_RESIDENT, BRIDGE_REVOKED,
@@ -28,17 +33,22 @@ import {
   getRelayCodes, pullResidentsImage, pullTransactionsImage, sendResidentsImage, series30VerifyIgnore, setRelayCodes,
   type ByteStream, type Series30Timing, type StreamFactory,
 } from './series30-stream.ts';
+import {
+  pullResidents1812, pullTransactions1812, sendResidents1812, series1812VerifyIgnore, type Series1812Timing,
+} from './series1812-stream.ts';
+import { checkRelays1812Direct, controlRelays1812Direct, type Series1812RelayTiming } from './series1812-relays.ts';
 
 export * from './series30-stream.ts';
 export * from './link-target.ts';
 export { validateNetworkTarget, openTcpStream, type NetworkTarget, type LookupFn } from './tcp-stream.ts';
 export { canonicalSerialDevice, validateSerialTarget, openSerialStream, type SerialTarget } from './serial-stream.ts';
-export { byteStreamOf, linkError, MAX_BUFFER_BYTES, type LinkError } from './node-stream.ts';
+export { byteStreamOf, linkError, MAX_BUFFER_BYTES, requireGateMasterCode, scrubLinkTargets, type LinkError } from './node-stream.ts';
 export * from './bridge-stream.ts';
 
 type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 type OnStatus = (line: string) => void;
 type SoapClient = Parameters<typeof pullFromGate>[0];
+type Soap1812Client = Parameters<typeof pullFromGate1812>[0];
 
 /** The gate fields a transport needs (a web Gate or a GateRecord with its login). */
 export interface TransportGate {
@@ -60,6 +70,7 @@ export interface TransportGate {
 export interface PushResult {
   status: string;
   verifyIgnore?: Record<string, Array<[number, number]>>;
+  boardInfo?: BoardInfo;
 }
 
 /** The download stamps a direct send expects the board to report (read from the base `names.bin`); null skips the check. */
@@ -92,6 +103,8 @@ export interface GateTransport {
 export interface TransportHooks {
   openStream?: (gate: TransportGate) => Promise<ByteStream>;
   timing?: Partial<Series30Timing>;
+  series1812Timing?: Partial<Series1812Timing>;
+  series1812RelayTiming?: Partial<Series1812RelayTiming>;
   lookup?: LookupFn;
   realpath?: RealpathFn;
   serialLoader?: SerialPortLoader;
@@ -102,7 +115,7 @@ export interface TransportHooks {
 /** What createGateTransport needs from the server. */
 export interface TransportDeps {
   transports?: TransportsConfig;
-  client: () => SoapClient | Pick<DksCloudClient, 'getRelays' | 'setRelays'>;
+  client: () => SoapClient | Soap1812Client | Pick<DksCloudClient, 'getRelays' | 'setRelays'>;
   hooks?: TransportHooks;
   /** The firmware bytes a direct link accepts, set by the family's transport factory (absent = the stream's default). */
   firmwareRange?: readonly [number, number];
@@ -110,6 +123,10 @@ export interface TransportDeps {
   startSession?: StartSession;
   /** DKS Cloud: send OldSendStamp and write new download stamps (config dks.sendOldStamp; absent = off). */
   sendOldStamp?: boolean;
+  /** DKS Cloud & direct 1812: allow flash writes (config dks.enable1812Writes; absent = false, fail-closed). */
+  enable1812Writes?: boolean;
+  /** Reads a base board file (e.g. `data1812.bin`) for expansion relay count (`0x17C2`). */
+  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
   /** Live ESP32-P4 Serial Bridge connection registry. */
   bridges?: BridgeLinks;
   /** Configured Serial Bridge timing overrides (`config.transports.bridge.timing`). */
@@ -294,20 +311,15 @@ class DirectGateTransport implements GateTransport {
     const target = await validateSerialTarget(this.gate.serialDevice ?? '', this.gate.serialBaud, this.transports.serial, this.hooks.realpath, this.hooks.platform);
     return () => openSerialStream(target, this.hooks.serialLoader);
   }
-  private masterCode(): string {
-    const code = String(this.gate.masterCode ?? '');
-    if (!/^\d{4}$/.test(code)) throw httpError('This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.', 409);
-    return code;
-  }
   async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}) {
-    const masterCode = this.masterCode();
+    const masterCode = requireGateMasterCode(this.gate.masterCode);
     const connect = await this.connector();
     const options = { masterCode, onStatus, timing: this.effectiveTiming(), firmwareRange: this.firmwareRange };
     if (what === 'transactions') return { files: { 'rcv_out.bin': Buffer.from(await pullTransactionsImage(connect, options)) } };
     return { files: unpackFullHttpBin(Buffer.from(await pullResidentsImage(connect, options))) as Record<string, Buffer> };
   }
   async push(_request: SessionParams, { files, onStatus, expectedStamps }: PushOptions): Promise<PushResult> {
-    const masterCode = this.masterCode();
+    const masterCode = requireGateMasterCode(this.gate.masterCode);
     for (const name of ['names.bin', 'phone.bin', 'cards.bin']) if (!Buffer.isBuffer(files[name])) throw new Error(`A send needs ${name}`);
     const image = packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
     if (this.kind === 'bridge') {
@@ -350,6 +362,199 @@ class DirectGateTransport implements GateTransport {
   }
 }
 
+const WRITES_1812_DISABLED = '1812 flash writes are currently disabled';
+
+// Resolves total 1812 relay count (2..8) from base `data1812.bin[0x17C2]`; defaults to 8 when missing or out of range.
+async function resolve1812MaxRelays(
+  phone: string,
+  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>,
+): Promise<number> {
+  if (!readBaseFile) return SERIES1812_MAX_RELAYS;
+  return maxRelaysFromData1812(await readBaseFile(phone, DATA1812_FILE));
+}
+
+// Validates that a 1812 push carries a 6,144-byte `data1812.bin` buffer.
+function requireData1812Image(files: BoardFiles): Buffer {
+  const image = files[DATA1812_FILE];
+  if (!Buffer.isBuffer(image) || image.length !== SERIES1812_IMAGE_SIZE) {
+    throw httpError(`${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`, 400);
+  }
+  return image;
+}
+
+interface Series1812TransportOptions {
+  enable1812Writes?: boolean;
+  readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
+}
+
+// DoorKing 1812 DKS Cloud transport (`dks_cellular` and `im_server_modem`). Builds raw Session1812Params from gate credentials.
+class Series1812SoapTransport implements GateTransport {
+  readonly kind = 'soap' as const;
+  private readonly gate: TransportGate;
+  private readonly client: () => Soap1812Client;
+  private readonly enable1812Writes: boolean;
+  private readonly readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
+  constructor(gate: TransportGate, client: () => Soap1812Client, options: Series1812TransportOptions = {}) {
+    this.gate = { ...gate, phoneNumber: wirePhoneOf(gate) };
+    this.client = client;
+    this.enable1812Writes = Boolean(options.enable1812Writes);
+    this.readBaseFile = options.readBaseFile;
+  }
+  private assertRelayCapable(): void {
+    const connType = this.gate.connType;
+    if (!connType) return;
+    if (!capabilitiesFor({ connType, systemFamily: 'series1812' }, { enable1812Writes: this.enable1812Writes }).liveRelays) {
+      throw httpError(liveRelaysUnsupportedMessage(connType, 'series1812'), 409);
+    }
+  }
+  private sessionRequest(what: PullKind | 'send', modelState?: Buffer) {
+    return buildSession1812Request(what, {
+      user: this.gate.user,
+      password: this.gate.password,
+      masterCode: this.gate.masterCode,
+      phoneNumber: wirePhoneOf(this.gate),
+      connType: this.gate.connType,
+      modelState,
+      setClock: what === 'send',
+    });
+  }
+  async pull(what: PullKind, _request: SessionParams, options: { onStatus?: OnStatus } = {}) {
+    const req = this.sessionRequest(what);
+    const { files } = await pullFromGate1812(this.client(), what, req, {
+      onStatus: options.onStatus,
+      connType: this.gate.connType,
+    });
+    return { files };
+  }
+  async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
+    if (!this.enable1812Writes) throw httpError(WRITES_1812_DISABLED, 409);
+    const image = requireData1812Image(files);
+    const req = this.sessionRequest('send', image);
+    const { status } = await pushToGate1812(this.client(), req, {
+      files,
+      enable1812Writes: this.enable1812Writes,
+      onStatus,
+      connType: this.gate.connType,
+    });
+    return { status, verifyIgnore: series1812VerifyIgnore() };
+  }
+  async checkRelays() {
+    this.assertRelayCapable();
+    const maxRelays = await resolve1812MaxRelays(this.gate.phoneNumber, this.readBaseFile);
+    return checkRelays1812(this.client(), {
+      user: this.gate.user,
+      password: this.gate.password,
+      phoneNumber: wirePhoneOf(this.gate),
+      masterCode: this.gate.masterCode,
+      maxRelays,
+    });
+  }
+  async controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
+    this.assertRelayCapable();
+    const maxRelays = await resolve1812MaxRelays(this.gate.phoneNumber, this.readBaseFile);
+    return controlRelays1812(this.client(), {
+      user: this.gate.user,
+      password: this.gate.password,
+      phoneNumber: wirePhoneOf(this.gate),
+      masterCode: this.gate.masterCode,
+      maxRelays,
+    }, desired, options);
+  }
+}
+
+// DoorKing 1812 direct transport (`network_tcp` and `rs232`; RS-232 uses `rtscts: false` and has no live relays).
+class Series1812DirectTransport implements GateTransport {
+  readonly kind: 'tcp' | 'serial';
+  private readonly gate: TransportGate;
+  private readonly transports: TransportsConfig;
+  private readonly hooks: TransportHooks;
+  private readonly enable1812Writes: boolean;
+  private readonly readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
+  constructor(
+    gate: TransportGate,
+    transports: TransportsConfig,
+    hooks: TransportHooks,
+    options: Series1812TransportOptions = {},
+  ) {
+    this.kind = gate.connType === 'rs232' ? 'serial' : 'tcp';
+    this.gate = gate;
+    this.transports = transports;
+    this.hooks = hooks;
+    this.enable1812Writes = Boolean(options.enable1812Writes);
+    this.readBaseFile = options.readBaseFile;
+  }
+  private async connector(): Promise<StreamFactory> {
+    if (this.hooks.openStream) {
+      const open = this.hooks.openStream;
+      return () => open(this.gate);
+    }
+    if (this.kind === 'tcp') {
+      const target = await validateNetworkTarget(
+        this.gate.netHost ?? '',
+        this.gate.netPort ?? defaultNetPortFor('series1812'),
+        this.transports.network,
+        this.hooks.lookup,
+      );
+      return () => openTcpStream(target);
+    }
+    const target = await validateSerialTarget(
+      this.gate.serialDevice ?? '',
+      this.gate.serialBaud,
+      this.transports.serial,
+      this.hooks.realpath,
+      this.hooks.platform,
+    );
+    return () => openSerialStream(target, this.hooks.serialLoader, undefined, { rtscts: false });
+  }
+  async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}): Promise<{ files: BoardFiles; boardInfo: BoardInfo }> {
+    const masterCode = requireGateMasterCode(this.gate.masterCode);
+    const connect = await this.connector();
+    const options = {
+      masterCode,
+      mode: this.kind === 'serial' ? 'serial' as const : 'network' as const,
+      onStatus,
+      timing: this.hooks.series1812Timing,
+    };
+    if (what === 'transactions') {
+      const result = await pullTransactions1812(connect, options);
+      return { files: { 'rcv_out.bin': Buffer.from(result.data) }, boardInfo: result.boardInfo };
+    }
+    const result = await pullResidents1812(connect, options);
+    return { files: { [DATA1812_FILE]: Buffer.from(result.data) }, boardInfo: result.boardInfo };
+  }
+  async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
+    if (!this.enable1812Writes) throw httpError(WRITES_1812_DISABLED, 409);
+    const masterCode = requireGateMasterCode(this.gate.masterCode);
+    const image = requireData1812Image(files);
+    const connect = await this.connector();
+    const result = await sendResidents1812(connect, new Uint8Array(image), {
+      masterCode,
+      mode: this.kind === 'serial' ? 'serial' : 'network',
+      onStatus,
+      timing: this.hooks.series1812Timing,
+    });
+    return { status: 'Complete', verifyIgnore: series1812VerifyIgnore(), boardInfo: result.boardInfo };
+  }
+  async checkRelays() {
+    if (this.kind !== 'tcp') throw httpError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    return checkRelays1812Direct(this.gate, {
+      network: this.transports.network,
+      readBaseFile: this.readBaseFile,
+      lookup: this.hooks.lookup,
+      timing: this.hooks.series1812RelayTiming,
+    });
+  }
+  async controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
+    if (this.kind !== 'tcp') throw httpError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    return controlRelays1812Direct(this.gate, desired, {
+      network: this.transports.network,
+      readBaseFile: this.readBaseFile,
+      lookup: this.hooks.lookup,
+      timing: this.hooks.series1812RelayTiming,
+    }, options);
+  }
+}
+
 /**
  * The link to use for a gate of a family with the Series 30 stream (called by that family's adapter; a family without
  * a transport refuses in its own factory).
@@ -366,17 +571,21 @@ export function createGateTransport(gate: TransportGate, deps: TransportDeps): G
   return new SoapGateTransport(gate, deps.client as () => SoapClient, deps.startSession, deps.sendOldStamp);
 }
 
-/** IPv4 / IPv6 literals (with an optional port) and serial device paths, as they could appear in a low-level error. */
-const LINK_TARGET_RE = /\[?\b(?:[0-9a-f]{0,4}:){2,}[0-9a-f]{0,4}\]?(?::\d+)?|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\/dev\/[\w./-]+|\bCOM\d+\b/gi;
-
-/**
- * Removes IP addresses, host:port pairs and serial device paths from a message (job logs, history and non-admin
- * replies must not show a gate's direct-link target).
- *
- * @param message - Error text.
- * @returns The text with targets replaced by "[gate address]".
- */
-export const scrubLinkTargets = (message: string): string => String(message ?? '').replace(LINK_TARGET_RE, '[gate address]');
+// Creates the DoorKing 1812 transport for DKS Cloud (`dks_cellular`/`im_server_modem`) or direct links (`network_tcp`/`rs232`).
+export function createSeries1812Transport(gate: TransportGate, deps: TransportDeps): GateTransport {
+  if (isClientConnType(gate.connType)) throw httpError(LOCAL_SERIAL_ONLY, 409);
+  if (gate.connType && !SERIES1812_CONN_TYPES.includes(gate.connType)) {
+    throw httpError(`Connection type ${gate.connType} is not supported for DoorKing 1812 gates.`, 400);
+  }
+  const options: Series1812TransportOptions = {
+    enable1812Writes: deps.enable1812Writes,
+    readBaseFile: deps.readBaseFile,
+  };
+  if (isDirectConnType(gate.connType)) {
+    return new Series1812DirectTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {}, options);
+  }
+  return new Series1812SoapTransport(gate, deps.client as () => Soap1812Client, options);
+}
 
 /** Client and configuration statuses passed through to the caller; anything else is a gate connection failure (502). */
 const PASSED_STATUSES = new Set([400, 403, 409, 503]);

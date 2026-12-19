@@ -115,6 +115,8 @@ test("openSerialStream: a missing 'serialport' package is a clear 503; options a
   const loader = (async () => FakePort) as unknown as Parameters<typeof openSerialStream>[1];
   await assert.rejects(openSerialStream({ device: '/dev/ttyUSB0', baud: 9600 }, loader), status(502));
   assert.deepEqual(opened, { path: '/dev/ttyUSB0', baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none', rtscts: true, autoOpen: false });
+  await assert.rejects(openSerialStream({ device: '/dev/ttyUSB0', baud: 9600 }, loader, 1000, { rtscts: false }), status(502));
+  assert.deepEqual(opened, { path: '/dev/ttyUSB0', baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none', rtscts: false, autoOpen: false });
 });
 
 test('openSerialStream: an open that never completes times out (port closed) and an error before open rejects cleanly', async () => {

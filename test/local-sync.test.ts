@@ -17,6 +17,13 @@ import path from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import {
+  ANSWER_ON_RINGS_OFFSET, blankData1812, EMAIL_SMTP_PORT_OFFSET, EXPANSION_RELAY_COUNT_OFFSET,
+  HANG_UP_OFFSET, NUMBER_RINGS_OFFSET, RELAY_COUNT, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET,
+  RESIDENT_DEVICE_OFF, RESIDENT_DIR_CODE_OFF, slotOffset1812, STRIKE_TIME_MIN_OFFSET, STRIKE_TIME_TRIES_OFFSET,
+  SYSTEM_ATT_NUM_OFFSET, TALK_TIME_OFFSET,
+} from '../src/board-1812.ts';
+import { addEntry1812 } from '../src/residents-1812.ts';
 import { encrypt } from '../src/db.ts';
 import { Application } from '../web/app.ts';
 import { sanitizeClientLine } from '../web/jobs.ts';
@@ -104,7 +111,7 @@ async function withServer(
     callWith: (authHeader: Record<string, string>) => Caller;
     createUserAndCall: (username: string, opts?: { strong?: boolean; confirmed?: boolean }) => Promise<{ caller: Caller; token: string }>;
   }) => Promise<void>,
-  opts: { localSyncLeaseMs?: number } = {},
+  opts: { localSyncLeaseMs?: number; enable1812Writes?: boolean } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-local-serial-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -113,6 +120,7 @@ async function withServer(
   fs.writeFileSync(file, JSON.stringify({
     server: { port, publicHost: 'hub.example.com' },
     paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    ...(opts.enable1812Writes !== undefined && { dks: { enable1812Writes: opts.enable1812Writes } }),
   }), { mode: 0o600 });
   const app = new Application({
     config: dk.loadConfig({ file, env: {}, args: [] }),
@@ -1556,3 +1564,237 @@ test('Web Serial send: Reset to gate is refused from begin until complete, and w
     assert.match(String((await call('GET', `${G}/job`)).body.error), /timed out/i);
     assert.deepEqual(await copiesOf(store, phone), { working: { 101: '9999', 105: '7788' }, base: { 101: '9999', 105: '7788' } });
   }));
+
+test('series1812 local-sync: residents/transactions images, rcvOut header validation, boardInfo persistence, and send write gate',
+  { timeout: 60000 }, () => withServer(async ({ app, store }) => {
+    const phone = '2145551812';
+    await dk.registerGate(store, {
+      phoneNumber: phone,
+      systemFamily: 'series1812',
+      connType: 'local_serial',
+      masterCode: '1234',
+      dksUser: '',
+      dksPassword: '',
+      serialBaud: 19200,
+    }, 'admin');
+
+    const baseData = blankData1812();
+    baseData.fill(0, 0x000b, 0x0049);
+    baseData.fill(0, 0x0110, 0x0239);
+    baseData.fill(0, 0x023b, 0x0270);
+    baseData.fill(0, 0x02d1, 0x0321);
+    baseData.fill(0, 0x0321, 0x053d);
+    baseData.fill(0, 0x053d, 0x06c1);
+    baseData.fill(0, 0x178d, 0x17d2);
+    for (let i = 0; i < 4; i++) {
+      baseData.fill(0xff, 0x053d + i * 7 + 1, 0x053d + i * 7 + 5);
+      baseData.fill(0xff, 0x0588 + i * 7 + 1, 0x0588 + i * 7 + 5);
+    }
+    baseData.fill(0xff, 0x057d, 0x0581);
+    baseData.fill(0xff, 0x0583, 0x0587);
+    for (let i = 0; i < 30; i++) baseData.fill(0xff, 0x0321 + i * 18 + 0x0f, 0x0321 + i * 18 + 0x12);
+    for (let i = 0; i < 10; i++) baseData.fill(0xff, 0x05b8 + i * 24 + 0x0f, 0x05b8 + i * 24 + 0x17);
+    for (let i = 0; i < 20; i++) baseData.fill(0xff, 0x02d1 + i * 4, 0x02d1 + i * 4 + 4);
+    baseData[TALK_TIME_OFFSET] = 60;
+    baseData[NUMBER_RINGS_OFFSET] = 4;
+    baseData[HANG_UP_OFFSET] = 3;
+    baseData[ANSWER_ON_RINGS_OFFSET] = 2;
+    baseData[SYSTEM_ATT_NUM_OFFSET] = 5;
+    baseData[STRIKE_TIME_TRIES_OFFSET] = 3;
+    baseData[STRIKE_TIME_MIN_OFFSET] = 2;
+    baseData.writeUInt16LE(587, EMAIL_SMTP_PORT_OFFSET);
+    baseData[EXPANSION_RELAY_COUNT_OFFSET] = 2;
+    for (let i = 0; i < RELAY_COUNT; i++) {
+      const off = RELAYS_OFFSET + i * RELAY_STRIDE;
+      baseData[off + 0x0f] = 5;
+      baseData[off + 0x10] = RELAY_TONE_NONE;
+      baseData[off + 0x11] = RELAY_TONE_NONE;
+      baseData[off + 0x12] = RELAY_TONE_NONE;
+      baseData[off + 0x13] = RELAY_TONE_NONE;
+    }
+    baseData.writeUInt16LE(1234, 0);
+    await dk.applyPull(store, phone, { 'data1812.bin': baseData }, 255);
+    const gate = { ...(await dk.getGate(store, phone))!, role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
+    const session = { user: 'admin', tokenHash: 'test-token-hash' };
+    const jobs = app.modules.jobs;
+
+    // beginLocalSync returns 1812 family and 6,144-byte image size; send is refused with 409 while writes are off.
+    const beginResidents = await jobs.beginLocalSync(gate, session, 'residents');
+    assert.equal(beginResidents.systemFamily, 'series1812');
+    assert.equal(beginResidents.imageSizeBytes, 6144);
+    await assert.rejects(
+      () => jobs.beginLocalSync(gate, session, 'send'),
+      (err: Error & { status?: number }) => err.status === 409,
+    );
+
+    // Invalid boardInfo is rejected with 400 before mutating state.
+    await assert.rejects(
+      () => jobs.completeLocalSync(gate, session, beginResidents.leaseId, {
+        imageB64: baseData.toString('base64'),
+        boardInfo: { boardId: 9999, fwRev: 12, compatSuffix: 'A' },
+      }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
+
+    // Valid residents pull persists boardInfo.
+    const validBoardInfo = { boardId: 1971, fwRev: 14, compatSuffix: 'A' };
+    const residentsDone = await jobs.completeLocalSync(gate, session, beginResidents.leaseId, {
+      imageB64: baseData.toString('base64'),
+      boardInfo: validBoardInfo,
+    });
+    assert.equal(residentsDone[0], 200);
+    assert.deepEqual((await dk.getGate(store, phone))?.boardInfo, validBoardInfo);
+
+    // Transactions pull is no longer blocked by the Wave 1 temporary 409 guard.
+    const beginTx = await jobs.beginLocalSync(gate, session, 'transactions');
+    assert.equal(beginTx.systemFamily, 'series1812');
+
+    // Wrong length (Series-30 size) is rejected with 400.
+    await assert.rejects(
+      () => jobs.completeLocalSync(gate, session, beginTx.leaseId, {
+        rcvOutB64: syntheticTxBuffer().toString('base64'),
+      }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
+
+    // Header with head > 500 and status !== 0xFF is rejected with 400.
+    const badHeader = Buffer.alloc(6528, 0xff);
+    badHeader[0] = 0x00;
+    badHeader.writeUInt16LE(501, 1);
+    badHeader.writeUInt16LE(0, 3);
+    await assert.rejects(
+      () => jobs.completeLocalSync(gate, session, beginTx.leaseId, {
+        rcvOutB64: badHeader.toString('base64'),
+      }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
+
+    // Header with status === 0xFF is accepted.
+    const emptyTx = Buffer.alloc(6528, 0xff);
+    const txDone = await jobs.completeLocalSync(gate, session, beginTx.leaseId, {
+      rcvOutB64: emptyTx.toString('base64'),
+    });
+    assert.equal(txDone[0], 200);
+
+    // Also verify valid non-0xFF header (head <= 500 && tail <= 500) is accepted.
+    const beginTx2 = await jobs.beginLocalSync(gate, session, 'transactions');
+    const validTx = Buffer.alloc(6528, 0xff);
+    validTx[0] = 0x00;
+    validTx.writeUInt16LE(1, 1);
+    validTx.writeUInt16LE(1, 3);
+    const txDone2 = await jobs.completeLocalSync(gate, session, beginTx2.leaseId, {
+      rcvOutB64: validTx.toString('base64'),
+    });
+    assert.equal(txDone2[0], 200);
+  }));
+
+test('series1812 send duplicate guard: pulled duplicate devices survive round-trip, show in GET /residents, and refuse POST /send + local-sync begin send with 409',
+  { timeout: 60000 }, () => withServer(async ({ store, call }) => {
+    const makeBase1812 = () => {
+      const buf = blankData1812();
+      buf.fill(0, 0x000b, 0x0049);
+      buf.fill(0, 0x0110, 0x0239);
+      buf.fill(0, 0x023b, 0x0270);
+      buf.fill(0, 0x02d1, 0x0321);
+      buf.fill(0, 0x0321, 0x053d);
+      buf.fill(0, 0x053d, 0x06c1);
+      buf.fill(0, 0x178d, 0x17d2);
+      for (let i = 0; i < 4; i++) {
+        buf.fill(0xff, 0x053d + i * 7 + 1, 0x053d + i * 7 + 5);
+        buf.fill(0xff, 0x0588 + i * 7 + 1, 0x0588 + i * 7 + 5);
+      }
+      buf.fill(0xff, 0x057d, 0x0581);
+      buf.fill(0xff, 0x0583, 0x0587);
+      for (let i = 0; i < 30; i++) buf.fill(0xff, 0x0321 + i * 18 + 0x0f, 0x0321 + i * 18 + 0x12);
+      for (let i = 0; i < 10; i++) buf.fill(0xff, 0x05b8 + i * 24 + 0x0f, 0x05b8 + i * 24 + 0x17);
+      for (let i = 0; i < 20; i++) buf.fill(0xff, 0x02d1 + i * 4, 0x02d1 + i * 4 + 4);
+      buf[TALK_TIME_OFFSET] = 60;
+      buf[NUMBER_RINGS_OFFSET] = 4;
+      buf[HANG_UP_OFFSET] = 3;
+      buf[ANSWER_ON_RINGS_OFFSET] = 2;
+      buf[SYSTEM_ATT_NUM_OFFSET] = 5;
+      buf[STRIKE_TIME_TRIES_OFFSET] = 3;
+      buf[STRIKE_TIME_MIN_OFFSET] = 2;
+      buf.writeUInt16LE(587, EMAIL_SMTP_PORT_OFFSET);
+      buf[EXPANSION_RELAY_COUNT_OFFSET] = 2;
+      for (let i = 0; i < RELAY_COUNT; i++) {
+        const off = RELAYS_OFFSET + i * RELAY_STRIDE;
+        buf[off + 0x0f] = 5;
+        buf[off + 0x10] = RELAY_TONE_NONE;
+        buf[off + 0x11] = RELAY_TONE_NONE;
+        buf[off + 0x12] = RELAY_TONE_NONE;
+        buf[off + 0x13] = RELAY_TONE_NONE;
+      }
+      buf.writeUInt16LE(1234, 0);
+      return buf;
+    };
+
+    // Hand-built board image holding card 42001 in both slot 0 (Alice) and slot 1 (Bob).
+    const makeDupDeviceImage = () => {
+      let valid = addEntry1812(makeBase1812(), { slotIndex: 0, name: 'Alice', devType: 'card', deviceNumber: '42001', relayMode: 'momentary' });
+      valid = addEntry1812(valid, { slotIndex: 1, name: 'Bob', devType: 'card', deviceNumber: '42002', relayMode: 'momentary' });
+      const dup = Buffer.from(valid);
+      dup.copy(dup, slotOffset1812(1) + RESIDENT_DEVICE_OFF, slotOffset1812(0) + RESIDENT_DEVICE_OFF, slotOffset1812(0) + RESIDENT_DEVICE_OFF + 3);
+      return dup;
+    };
+
+    // 1) HTTP POST /send on a server-initiated 1812 gate with a real pulled duplicate-device image refuses with 409.
+    const httpPhone = '2145551813';
+    await dk.registerGate(store, {
+      phoneNumber: httpPhone,
+      systemFamily: 'series1812',
+      connType: 'dks_cellular',
+      masterCode: '1234',
+      dksUser: 'dksuser',
+      dksPassword: 'pw',
+    }, 'admin');
+    const dupDeviceImage = makeDupDeviceImage();
+    await dk.applyPull(store, httpPhone, { 'data1812.bin': dupDeviceImage }, null);
+    assert.equal((await dk.loadWorkingState(store, httpPhone))?.baseOk, true);
+    const httpResList = await call('GET', `/api/gates/${httpPhone}/residents`);
+    assert.equal(httpResList.status, 200);
+    assert.equal((httpResList.body.duplicates as { kind: string; value: string }[]).some((d) => d.kind === 'device' && d.value === '42001'), true);
+    const httpEdit = await call('PUT', `/api/gates/${httpPhone}/settings`, { relay0Name: 'Edited Main' });
+    assert.equal(httpEdit.status, 200, JSON.stringify(httpEdit.body));
+    const httpSend = await call('POST', `/api/gates/${httpPhone}/send`, { confirm: true });
+    assert.equal(httpSend.status, 409);
+    assert.match(String(httpSend.body.error), /^Fix these before sending:.*card 42001/i);
+
+    // 2) HTTP POST /local-sync/begin { what: 'send' } on a local_serial 1812 gate with a real pulled duplicate-device image refuses with 409.
+    const added = await call('POST', '/api/gates/local-serial', {
+      systemFamily: 'series1812',
+      masterCode: '1234',
+      serialBaud: 19200,
+      gateConfig: {},
+      initialImageB64: makeDupDeviceImage().toString('base64'),
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    const serialPhone = String(added.body.phoneNumber);
+    const serialEdit = await call('PUT', `/api/gates/${serialPhone}/settings`, { relay0Name: 'Edited Main' });
+    assert.equal(serialEdit.status, 200, JSON.stringify(serialEdit.body));
+    const localSend = await call('POST', `/api/gates/${serialPhone}/local-sync/begin`, { what: 'send' });
+    assert.equal(localSend.status, 409);
+    assert.match(String(localSend.body.error), /^Fix these before sending:.*card 42001/i);
+    assert.equal((await dk.cacheStatus(store, serialPhone)).edited, true);
+
+    // 3) Pulled DirCode anomaly (slot 1 with dirCodeByte = 1) locks editing (baseOk: false) yet stays readable on GET /residents.
+    const anomalyPhone = '2145551815';
+    await dk.registerGate(store, {
+      phoneNumber: anomalyPhone,
+      systemFamily: 'series1812',
+      connType: 'dks_cellular',
+      masterCode: '1234',
+      dksUser: 'dksuser',
+      dksPassword: 'pw',
+    }, 'admin');
+    let anomalyImage = addEntry1812(makeBase1812(), { slotIndex: 0, name: 'Alice', devType: 'card', deviceNumber: '42001', relayMode: 'momentary' });
+    anomalyImage = addEntry1812(anomalyImage, { slotIndex: 1, name: 'Bob', devType: 'card', deviceNumber: '42002', relayMode: 'momentary' });
+    anomalyImage[slotOffset1812(1) + RESIDENT_DIR_CODE_OFF] = 1;
+    await dk.applyPull(store, anomalyPhone, { 'data1812.bin': anomalyImage }, null);
+    assert.equal((await dk.loadWorkingState(store, anomalyPhone))?.baseOk, false);
+    const anomalyList = await call('GET', `/api/gates/${anomalyPhone}/residents`);
+    assert.equal(anomalyList.status, 200);
+    assert.equal((anomalyList.body.duplicates as { kind: string; value: string }[]).some((d) => d.kind === 'directoryCode' && d.value === '01'), true);
+    const anomalyLocked = await call('PUT', `/api/gates/${anomalyPhone}/settings`, { relay0Name: 'Locked' });
+    assert.equal(anomalyLocked.status, 409);
+  }, { enable1812Writes: true }));

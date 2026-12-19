@@ -77,6 +77,7 @@ export interface ResidentRowsResult1812 {
 export interface ResidentEdit1812 {
   directoryCode?: unknown;
   slotIndex?: unknown;
+  deviceOnly?: unknown;
   name?: unknown;
   phone?: unknown;
   entryCode?: unknown;
@@ -496,14 +497,25 @@ function findFirstEmptySlot(buf: Buffer, start: number, end: number): number {
   return -1;
 }
 
-// Adds a new resident or device entry into an explicit empty slot or the first vacant slot `0..49`.
-export function addEntry1812(buf: Buffer, entry: ResidentEdit1812): Buffer {
+// Adds a new resident or device entry into an explicit empty slot or the first vacant slot (`50..99` when `deviceOnly: true`, else `0..49`).
+// `opts.allowDuplicateDevices` is internal to `buildData1812` so pulled boards with pre-existing duplicate devices rebuild without throwing.
+export function addEntry1812(buf: Buffer, entry: ResidentEdit1812, opts?: { allowDuplicateDevices?: boolean }): Buffer {
   assertData1812(buf);
   const hasSlot = (entry.slotIndex !== undefined && entry.slotIndex !== null && entry.slotIndex !== '')
     || (entry.directoryCode !== undefined && entry.directoryCode !== null && entry.directoryCode !== '');
-  const slot = hasSlot ? resolveTargetSlot(entry) : findFirstEmptySlot(buf, 0, RESIDENT_DIR_SLOTS);
+  const wantDeviceOnly = !hasSlot && entry.deviceOnly === true;
+  const slot = hasSlot
+    ? resolveTargetSlot(entry)
+    : wantDeviceOnly
+      ? findFirstEmptySlot(buf, RESIDENT_DIR_SLOTS, RESIDENT_SLOT_COUNT)
+      : findFirstEmptySlot(buf, 0, RESIDENT_DIR_SLOTS);
   if (slot < 0) {
-    throw httpError(`All ${RESIDENT_DIR_SLOTS} resident slots are full. Remove one first.`, 409);
+    throw httpError(
+      wantDeviceOnly
+        ? `All ${RESIDENT_SLOT_COUNT - RESIDENT_DIR_SLOTS} device-only slots are full. Remove one first.`
+        : `All ${RESIDENT_DIR_SLOTS} resident slots are full. Remove one first.`,
+      409,
+    );
   }
   if (!isSlotEmpty1812(buf, slot)) {
     throw httpError(`Slot ${slotKey1812(slot)} is already in use.`, 409);
@@ -519,7 +531,7 @@ export function addEntry1812(buf: Buffer, entry: ResidentEdit1812): Buffer {
   const timeZones = entry.timeZones !== undefined ? normalizeTimeZones1812(entry.timeZones) : [];
   const relayMode = entry.relayMode !== undefined ? normalizeRelayMode1812(entry.relayMode) : 'momentary';
 
-  assertNoDuplicateDevice(buf, slot, devType, device);
+  if (!opts?.allowDuplicateDevices) assertNoDuplicateDevice(buf, slot, devType, device);
 
   const out = Buffer.from(buf);
   writeSlotFields1812(out, slot, { name, phone, devType, device, timeZones, relayMode });

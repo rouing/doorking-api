@@ -266,6 +266,7 @@ Each gate has its own list of scheduled jobs (`src/schedules.ts`, table `schedul
   copy to gate**, **Pull residents**, **Pull transactions**, and **Get camera snapshots**, executed in that order.
   Send is skipped when the working copy has no unsent changes. On `local_serial` gates (`capabilities.serverInitiated === false`),
   schedules can only include `snapshots` because gate transfers require a connected desktop browser.
+- On DoorKing 1812 gates while `dks.enable1812Writes` is `false`, creating or updating a schedule with `send` returns HTTP `409`, and `runScheduledAction` skips any pre-existing `send` action cleanly (`{ note: 'Send skipped: 1812 writes are disabled' }`).
 - The server checks every 30 seconds (`schedules.checkSeconds`). A time missed while the server was stopped runs once
   on startup. **Run now** queues an entry immediately.
 - Due entries queue per DKS login and run one at a time on that login; gates with different DKS logins run in parallel.
@@ -312,10 +313,11 @@ base + values ──build──> files ──send──> gate ──verify pull�
   copy fails the round-trip check is locked against editing so corrupted buffers can never be uploaded.
 - Edits modify only the working copy; `writeCacheFiles` verifies that rebuilding the `.bin` buffers from the decoded
   values reproduces the exact bytes before committing.
-- **Send to gate** uploads only modified 128-byte blocks (`.map` change maps) or the full `131,072`-byte `FULLHTTP.BIN` image, then immediately re-pulls the gate's
+- **Send to gate** uploads only modified 128-byte blocks (`.map` change maps) or the full `131,072`-byte `FULLHTTP.BIN` image on Series-30 (on DoorKing 1812: `6,144`-byte `data1812.bin`, blocked with HTTP `409` while `dks.enable1812Writes` is `false` pending real-board verification in Wave 6.1), then immediately re-pulls the gate's
   residents to verify that the controller memory matches what was sent.
-- Transactions (`rcv_out.bin`) are merged incrementally into `tx_history` under a per-gate transaction advisory lock
-  (`pg_advisory_xact_lock`) so history persists indefinitely after the hardware's 10,000-event ring buffer wraps.
+- Direct **DoorKing 1812** links use `src/transports/series1812-stream.ts` (platform-agnostic `ByteStream` programming protocol for board handshake, master-code authentication, data/transaction transfers, and clock sync; `rtscts: false` by default on RS-232, confirmed in Wave 6.1) and `src/transports/series1812-relays.ts` (TCP-only live relays on default port `1500` pinned via `validateNetworkTarget`, opening a fresh socket per call and disconnecting immediately on teardown so the panel resumes transaction email alerts).
+- Transactions (`rcv_out.bin` / `RCV_OUT.BIN`, 10-byte Series-30 or 13-byte 1812 records) are merged incrementally into `tx_history` under a per-gate transaction advisory lock
+  (`pg_advisory_xact_lock`) so history persists indefinitely after the hardware's ring buffer wraps.
 - **Web Serial local-sync bridge & lease-backed jobs (`web/routes/local-sync.ts`, `web/jobs.ts`):** For offline
   `local_serial` gates—and as an on-site USB-to-RS-232 fallback on any existing gate—a gate admin's desktop Chromium
   browser drives the Series-30 RS-232 serial wire directly while the server remains the single source of truth for
@@ -355,8 +357,9 @@ base + values ──build──> files ──send──> gate ──verify pull�
 ```sh
 npm test   # runs node --test across test/*.test.ts
 ```
-Suites in `api/test/`: `biometric-keys`, `board-files`, `branding-wave2`, `dual-host-wave1`, `fcm`, `features`,
-`gate-cache`, `gate-domains`, `gate-email`, `gate-sso-wave3`, `relay-control`, `residents-edit`, and `sso-native`.
+Suites in `api/test/` include: `biometric-keys`, `board-files`, `branding-wave2`, `dual-host-wave1`, `fcm`, `features`,
+`gate-cache`, `gate-domains`, `gate-email`, `gate-sso-wave3`, `local-sync`, `relay-control`, `residents-edit`,
+`series1812-relays`, `series1812-soap`, `series1812-stream`, and `sso-native`.
 Binary board encodings are verified byte-for-byte against hardware captures, and database tests run in isolated
 per-test PostgreSQL schemas (`t_<random>`) inside `doorking_test` (see [DB.md](DB.md)).
 
@@ -420,7 +423,8 @@ api/
     PRIVACY.md           privacy policy across Android, Wear OS, Windows, Web UI, and MCP (GET /privacy)
     API.md               REST API guide and curl examples
     DB.md                PostgreSQL 18 schema, encryption boundaries, and table reference
-    BITMAP.md            DoorKing controller binary memory map (names.bin, phone.bin, cards.bin, rcv_out.bin)
+    BITMAP.md            Series-30 controller binary memory map (names.bin, phone.bin, cards.bin, rcv_out.bin)
+    BITMAP-1812.md       DoorKing 1812 binary memory map (data1812.BIN, RCV_OUT.BIN)
     openapi.json         OpenAPI 3.1 specification (served at GET /api/openapi.json and /api/docs)
     ResidentInstructions.pdf  template/sample resident instructions PDF
     screenshots/         sample-data screenshots used in README.md
@@ -432,7 +436,11 @@ api/
     logging.ts           LogTape structured logger (console + rotating logs/server.jsonl with redaction)
     db.ts                PostgreSQL pool (pg), schema loader, query helpers, AES-256-GCM encryption, setupDatabase
     board-files.ts       binary parsers and builders for names.bin, phone.bin, cards.bin, and rcv_out.bin
-    gate-settings.ts     board settings field table (byte offsets, encodings, limits in names.bin)
+    board-1812.ts        binary primitives and layouts for DoorKing 1812 data1812.bin and RCV_OUT.BIN
+    gate-settings.ts     Series-30 board settings field table (byte offsets, encodings, limits in names.bin)
+    settings-1812.ts     DoorKing 1812 settings codec across 12 groups (with firmware gates & secret masking)
+    families/            hardware family adapters (series30, series4e, series1812)
+    transports/          direct TCP/RS-232/bridge/SOAP transports (incl. series1812-stream.ts, series1812-relays.ts)
     residents-edit.ts    pure functions for editing residents/vendors/cards and duplicate detection
     entry-codes.ts       entry-code generation and collision checks
     holidays.ts          built-in fixed-date holiday helpers

@@ -4,7 +4,7 @@
  * Constants, defaults, and browser-safe helpers shared by the server and web UI (no Node imports).
  * Re-exports phone helpers (`src/phone.ts`) and entry-code helpers (`src/entry-codes.ts`).
  */
-import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction } from './types.ts';
+import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction, SystemFamily } from './types.ts';
 
 export { fmtPhone, parseNanpPhone, type NanpPhoneParts } from './phone.ts';
 export { generateSafeEntryCode, isWeakEntryCode } from './entry-codes.ts';
@@ -38,25 +38,30 @@ export const DEFAULT_RESIDENT_PORTAL_PREFS: ResidentPortalPrefs = {
   allowSocialLogin: true,
 };
 
-/**
- * Returns active Tracker command relays for a gate (relay 1 with Tracker 1, relay 2 with Tracker 2).
- */
+// Returns active Tracker command relays (relay 1/2 on Series-30; always [] on Series-1812).
 export function commandRelaysOf(
   prefs?: { tracker?: { enabled?: boolean; tracker1?: boolean; tracker2?: boolean } } | null,
+  systemFamily: SystemFamily = 'series30',
 ): number[] {
+  if (systemFamily === 'series1812') return [];
   const tracker = prefs?.tracker?.enabled === true ? prefs.tracker : null;
   if (!tracker) return [];
   return [...(tracker.tracker1 ? [1] : []), ...(tracker.tracker2 ? [2] : [])];
 }
 
-/**
- * Returns every openable relay index for a gate: relays 0–2 (excluding any Tracker command relay) plus
- * enabled Tracker expansion relays (3–10 for Tracker 2, 11–18 for Tracker 1).
- */
+// Returns openable relay indices (0..18 on Series-30; 0..(1+expansionCount) on Series-1812, default 0..7).
 export function allOpenableRelays(
   prefs?: { tracker?: { enabled?: boolean; tracker1?: boolean; tracker2?: boolean } } | null,
+  systemFamily: SystemFamily = 'series30',
+  expansionCount?: number | null,
 ): number[] {
-  const cmd = commandRelaysOf(prefs);
+  if (systemFamily === 'series1812') {
+    const raw = typeof expansionCount === 'number' && Number.isInteger(expansionCount) && expansionCount >= 0 && expansionCount <= 6
+      ? expansionCount
+      : 6;
+    return Array.from({ length: 2 + raw }, (_, i) => i);
+  }
+  const cmd = commandRelaysOf(prefs, systemFamily);
   const relays = [0, 1, 2].filter((r) => !cmd.includes(r));
   if (cmd.includes(2)) for (let r = 3; r <= 10; r++) relays.push(r);
   if (cmd.includes(1)) for (let r = 11; r <= 18; r++) relays.push(r);

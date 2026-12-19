@@ -4,17 +4,17 @@
  * `GateFamilyAdapter` for DoorKing 1812 Plus / Access Plus systems (boards `1971` / `1974`).
  * Delegates settings, 100-slot directory/devices, `RCV_OUT.BIN` transactions, and board relay
  * labels to `board-1812.ts`, `board-1812-events.ts`, `settings-1812.ts`, and `residents-1812.ts`.
- * `relays.parseStatus` and `transports.createTransport` remain HTTP `501` until Wave 3.
+ * Delegates live relay parsing and transports to `gate-pull.ts` and `transports/index.ts`.
  */
 import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
 import {
   allBytesEqual, applyExtraBytes1812, assertData1812, checkRebuild1812, checkRoundTrip1812, DATA1812_BLOCK_SIZE, DATA1812_FILE,
   DATA1812_FILL_BYTE, DATA1812_SIZE, decodeCellPass1812, decodeMasterCode1812, diffBuffers1812,
-  DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, encodeMasterCode1812, EXPANSION_RELAY_COUNT_OFFSET, extraBytes1812,
-  MASTER_CODE_OFFSET, MASTER_CODE_SIZE, PASSWORD_OFFSET, PASSWORD_SIZE, readAscii1812, RELAY_COUNT, RELAY_MOMENTARY_OFF,
-  RELAY_NAME_SIZE, RELAY_STRIDE, RELAYS_OFFSET, RESIDENT_DIR_CODE_OFF, RESIDENT_SLOT_COUNT,
-  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
-  slotOffset1812,
+  DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, encodeMasterCode1812, extraBytes1812,
+  MASTER_CODE_OFFSET, MASTER_CODE_SIZE, maxRelaysFromData1812, PASSWORD_OFFSET, PASSWORD_SIZE, readAscii1812,
+  RELAY_COUNT, RELAY_MOMENTARY_OFF, RELAY_NAME_SIZE, RELAY_STRIDE, RELAYS_OFFSET, RESIDENT_DIR_CODE_OFF,
+  RESIDENT_DIR_SLOTS, RESIDENT_SLOT_COUNT, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE,
+  SERIES1812_MAX_RELAYS, slotOffset1812,
 } from '../board-1812.ts';
 import {
   buildTxMarker1812, dedupKey1812, decodeRcv1812Event, decodeRcv1812RelayNumbers, formatTime1812,
@@ -22,8 +22,9 @@ import {
   recordTime1812,
 } from '../board-1812-events.ts';
 import { GATE_SETTING_CHANGE_LABEL } from '../board-profiles.ts';
-import { httpError } from '../errors.ts';
+import { parseRelayStatus1812 } from '../gate-pull.ts';
 import { logger } from '../logging.ts';
+import { createSeries1812Transport } from '../transports/index.ts';
 import {
   addEntry1812, deleteResident1812, deviceSlotHolds1812, generateEntryCode1812, isSlotEmpty1812,
   parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812, workingResidents1812,
@@ -38,7 +39,6 @@ import type { FamilyBuildOptions, FamilyRebuildResult, FamilyRoundTripResult, Ga
 
 const SERIES1812_CACHE_FILES = [DATA1812_FILE] as const;
 const SERIES1812_MAX_ENTRY_CODE_LENGTH = 8;
-const SERIES1812_DEFAULT_EXPANSION_RELAYS = SERIES1812_MAX_RELAYS - SERIES1812_BUILT_IN_RELAYS;
 const MAX_CHANGE_DETAILS = 200;
 const FIELD_META_BY_KEY = new Map(settingFields1812().map((field) => [field.key, field]));
 const SECRET_SLICES_1812 = [
@@ -65,10 +65,6 @@ const RESIDENT_1812_FIELD_LABELS: Record<string, string> = {
   timeZones: 'Time zones',
   relayMode: 'Relay mode',
 };
-
-function notImplemented(area: string): never {
-  throw httpError(`DoorKing 1812 ${area} is not implemented yet.`, 501);
-}
 
 function requireData1812(files: BoardFiles): Buffer {
   const buf = files[DATA1812_FILE];
@@ -167,7 +163,10 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
       entryCode: r.entryCode,
       timeZones: r.timeZones ?? [],
       relayMode: r.relayMode ?? 'momentary',
-    });
+    }, { allowDuplicateDevices: true });
+    if (slot < RESIDENT_DIR_SLOTS && r.dirCodeByte !== undefined) {
+      out[slotOffset1812(slot) + RESIDENT_DIR_CODE_OFF] = r.dirCodeByte;
+    }
   }
   return out;
 }
@@ -421,7 +420,9 @@ export const series1812Adapter: GateFamilyAdapter = {
   relays: {
     maxRelays: SERIES1812_MAX_RELAYS,
     builtInRelays: SERIES1812_BUILT_IN_RELAYS,
-    parseStatus() { return notImplemented('relay status codec'); },
+    parseStatus(raw: string) {
+      return parseRelayStatus1812(raw, SERIES1812_MAX_RELAYS);
+    },
     relayLabels(working: BoardFiles | null): Record<string, string> {
       const data = working?.[DATA1812_FILE];
       if (!Buffer.isBuffer(data) || data.length !== DATA1812_SIZE) return {};
@@ -433,12 +434,7 @@ export const series1812Adapter: GateFamilyAdapter = {
       return out;
     },
     openableRelays(base, _prefs, caps): number[] {
-      const data = base?.[DATA1812_FILE];
-      const raw = Buffer.isBuffer(data) && data.length > EXPANSION_RELAY_COUNT_OFFSET
-        ? data[EXPANSION_RELAY_COUNT_OFFSET]
-        : SERIES1812_DEFAULT_EXPANSION_RELAYS;
-      const expansion = raw <= SERIES1812_DEFAULT_EXPANSION_RELAYS ? raw : SERIES1812_DEFAULT_EXPANSION_RELAYS;
-      return Array.from({ length: SERIES1812_BUILT_IN_RELAYS + expansion }, (_, i) => i)
+      return Array.from({ length: maxRelaysFromData1812(base?.[DATA1812_FILE]) }, (_, i) => i)
         .filter((relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays);
     },
     commandRelays(): number[] {
@@ -447,6 +443,8 @@ export const series1812Adapter: GateFamilyAdapter = {
   },
 
   transports: {
-    createTransport() { return notImplemented('gate transport'); },
+    createTransport(gate, deps) {
+      return createSeries1812Transport({ ...gate, systemFamily: 'series1812' }, deps);
+    },
   },
 };
