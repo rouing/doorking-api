@@ -155,7 +155,7 @@ Primary key (`provider`, `subject`). Every sign-in through `user_social_identiti
 | `logo_mode` | TEXT, default `'with_name'` | `'with_name'` (logo beside `siteName`) or `'replace_name'` (logo replaces header text); `CHECK (logo_mode IN ('with_name', 'replace_name'))` |
 | `updated_at` | TIMESTAMPTZ | when any branding slot or setting was last updated |
 
-`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos`, `gate_domains` (`status = 'verified'`), and `prefs.gateConfig.siteName` to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoDarkUrl, bannerUrl, bannerDarkUrl, logoMode, logoSlug, customDomain, connType, capabilities }` (each image URL is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's light-mode banner (`banner_bytes`) or icon (`bytes`) inline (`cid:gate-logo`).
+`GET /api/gates` and `GET /api/gates/:phone` join `gate_logos`, `gate_domains` (`status = 'verified'`), and `prefs.gateConfig.siteName` to return `{ phoneNumber, siteName, addedAt, role, logoUrl, logoDarkUrl, bannerUrl, bannerDarkUrl, logoMode, logoSlug, customDomain, connType, capabilities, systemFamily, boardInfo }` (`systemFamily` and `boardInfo` come from `managed_gates.system_family` / `board_info`; `capabilities` is derived from the family, `conn_type`, and the server's `dks.enable1812Writes`, never stored; each image URL is `/api/branding/<token>` or `null`). Outgoing gate-scoped HTML emails embed the gate's light-mode banner (`banner_bytes`) or icon (`bytes`) inline (`cid:gate-logo`).
 
 ### `gate_domains`: per-gate custom domain bindings (`src/domains.ts`)
 
@@ -439,7 +439,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `seq` | INTEGER | order within the gate, oldest first |
-| `raw` | TEXT | the 10-byte (`series30`) or 13-byte (`series1812`) `rcv_out.bin` record as hex (the 10-byte layout is in [BITMAP.md](BITMAP.md)) |
+| `raw` | TEXT | the 10-byte (`series30`, 20 hex characters) or 13-byte (`series1812`, 26 hex characters) `rcv_out.bin` record as hex (the 10-byte layout is in [BITMAP.md](BITMAP.md)); on `series1812` the two padding bytes are stored as `0000` and an overlap pull is matched on the first 11 bytes, so padding noise never makes duplicate rows, and the board's `Email Sent` flag stays in the record (returned as `emailSent` by `GET /data`) |
 | `year` | INTEGER | year worked out when the record was first saved (neither `series30` nor `series1812` stores a year on the board) |
 | `added_at` | TIMESTAMPTZ | when the pull that added it ran |
 
@@ -466,7 +466,7 @@ pulled `rcv_out.bin` itself isn't kept.
 | `saved_at` | TIMESTAMPTZ | when it was pulled |
 
 Primary key (`phone`, `copy`, `name`). Change maps (`.map`) are not stored: they're worked out from `base` and the
-built working copy. The layouts of the files are in [BITMAP.md](BITMAP.md).
+built working copy. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file; the working-only `secrets1812.json` holds the not-yet-sent board password and DSL password edits (they are never written to `gate_settings`, masked in History, and dropped when the working copy is reset, pulled over, or verified). The layouts of the files are in [BITMAP.md](BITMAP.md).
 
 ### `gate_residents`, `gate_cards`, `gate_settings`, `gate_working`: the working copy as values (`src/gate-state.ts`)
 

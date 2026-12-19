@@ -1,6 +1,6 @@
 # COMPATABILITY.MD — DoorKing Model, Control Board, Software & Bitmap Compatibility Matrix
 
-*Updated 2026-12-06.* Authoritative cross-reference for humans and AI agents
+*Updated 2026-12-19.* Authoritative cross-reference for humans and AI agents
 mapping **Entry-System Model × Control Board P/N × Board Revision × Software
 Version × UI Account Combo × Wire Transport × Bitmap Spec**.
 
@@ -20,7 +20,7 @@ and which bitmap doc/decoder to use.
 |---|---|---|---|---|---|---|---|---|---|
 | **1803PC** | `1844-010` | **All Revs (A & B)** *(jumper ON)* | **40E / Enhanced 40** (`0x2A` `'*'`) | `0x15–0x1E` | **RAM 5.6** *(or 1998 v4.2/5.0; 6.5b works as generic 4E)* | `ENHANCED 40` (`4E`) · 10 Area Codes | RS-232 (9600), Modem (2400) — **NO TCP/IP** | **10 only** | `docs/BITMAP-40E.MD` + `docs/BITMAP-1803PC.MD` §8: `NAMES` 64,000 (non-IP 63,104 in 6.x), `PAD` 4,992 `0xFF`, `PHONE` 30,080, `CARDS` 32,000 |
 | **1803PC** | `1844-010` | *(only if security jumper OFF)* | **Plain 40** (`0x28` `'('`) | `0x0A–0x14` | **RAM 5.6** *(or 1998 v4.2/5.0)* — **6.x CANNOT program** | `"40"` series | RS-232 (9600), Modem (**2400 forced**) — **NO TCP/IP** | 10 AAC slots (`+0x44..0x57`) | `docs/BITMAP-1803PC.MD` §8: `NAMES` 61,056 disk (dir @`0x0400`) / 64,000 wire (dir @`0x0F80`), `PHONE` 27,008 (`3,000×9 B`), `CARDS` 40,064 (`10,000×4 B`), no `0x1380` gap |
-| **1812** | 1812 Classic / Plus board | All | **1812** *(own family)* | n/a | **DKS1812** (`Access Plus Account Manager` 1.04A–1.08A) + SOAP | 1812 Classic / Plus | RS-232, Modem, DKS Cloud/SOAP | own | `docs/BITMAP-1812.md`: `data1812.BIN` 96×64 B (`0x17D4..0x17E8` Net/MAC), `RCV_OUT.BIN` 500×13 B |
+| **1812** | 1812 Classic / Plus board | All | **1812** *(own family)* | n/a | **DKS1812** (`Access Plus Account Manager` 1.04A–1.08A) + SOAP | 1812 Classic / Plus | RS-232, Modem, DKS Cloud/SOAP, direct TCP (port `1500`) | own | `docs/BITMAP-1812.md`: `data1812.BIN` 96×64 B (`0x17D4..0x17E8` Net/MAC), `RCV_OUT.BIN` 500×13 B |
 | **1815** | `1852–1857` | All | **50 Series** *(own EPROM protocol)* | own | **RAM 5.6** *(or 4.0–5.2)* — **6.x CANNOT program** | `"50"` series | RS-232, Modem (1200/2400) — **NO TCP/IP** | 5 AAC slots (`+0x19..0x22`) | `docs/BITMAP-1803PC.MD` §8.2: **EPROM + `.MAP`** — `PHONE` 8,192 B, `NAMES` 8,192 (<256) or 32,768 B (≥256; 22 B/dir), `CARDS` 24,576 B (optional) |
 | **1815** | `1840-010` | **Rev C or lower** *(or Rev D+ jumper OFF)* | **Plain 40** (`0x28` `'('`) | `0x0A–0x14` | **RAM 5.6** *(or 4.0–5.2)* — **6.x CANNOT program** | `"40"` series | RS-232, Modem (**2400 forced**) — **NO TCP/IP** | 10 AAC slots (`+0x44..0x57`) | `docs/BITMAP-1803PC.MD` §8: `NAMES` 61,056/64,000, `PHONE` 27,008, `CARDS` 40,064 |
 | **1815** | `1840-010` | **Rev D or higher** *(jumper ON)* | **40E / Enhanced 40** (`0x2A` `'*'`) | `0x15–0x1E` | **DoorKing32 6.5b** *(or RAM 5.6)* | **`1815` + `4E`** *(auto-mapped at VA `0x222180`)* | RS-232 (9600), Modem-to-Modem, IM Server Modem — **NO TCP/IP** | **10 only** | `docs/BITMAP-40E.MD`: `NAMES` 63,104 (non-IP, dir @`0xC00`), `PHONE` 30,080, `CARDS` 32,000 |
@@ -153,8 +153,11 @@ All five binary references agree: Add-Account wizard (`DoorKing32.exe.c:113124`)
 - **Plain 40 & 50 Series:** verified consistent across **1998 v4.2 (`DOORKING.EXE`)** → **2005 RAM 5.6 (`DOORKING.EXE`)** (`0xEE80/0x9C80/0x6980`, `0x5DC0/0x5E20`, `0x1E00/0x1800`), plus Plain 40 verified byte-for-byte against live offline packer output (`~/research/legacy40-capture/`).
 - **1812:** verified consistent across **Access Plus 1.04A (~2005)** → **Access Plus 1.08A (2020)** (`0x1800` total, `0x0110` SystemRelayTimes, `0x02D1` DevicestoNotifyOn, `0x0321` Holiday, `0x06C1` Residents, `0x17D4..0x17E8` 21 B Network/MAC block).
 
+**DoorKing Gate Manager (this server) and the 1812:** `series1812` gates are supported over DKS Cellular, IM Server Modem, direct TCP (default port `1500`), RS-232, and Web Serial; DKS Data over IP, DKS VoIP, and Serial Bridge are refused. Sending changes to a 1812 board is disabled by default (`dks.enable1812Writes`, env `DKS_ENABLE_1812_WRITES`) and has not yet been verified on physical `1971`/`1974` boards; pulls, live relays, and working-copy editing do not depend on it.
+
 **Only remaining non-static items:**
 - **No physical gate capture yet** for Plain 40, 50 Series, 1803PC, or 1818 (static RE complete; hardware smoke-test pending).
+- **1812 sends:** the post-send check pull and the board's behaviour on write (`0x0002..0x0005`, `0x17C0`) have not been observed on a physical 1812 board.
 - In `docs/BITMAP-1812.md`: unmapped holes `0x0049–0x010F` (199 B), `0x0239–0x023A` (2 B), `0x0270–0x02D0` (97 B), `0x17D2–0x17D3` (2 B), and `0x17E9–0x17FF` (23 B) are verified untouched (`0xFF` / preserved verbatim); `0x0002–0x0009` IS written by `DKS1812.exe` (`sprintf(buf+2,"  %4d",rand())`, 7–8 B) and preserved verbatim by our encoder; `0x17D4–0x17E8` (21 B, opcode `0x19`) holds `IPAddress`, `GateWayAddress`, `Mask`, `PortNumber` (BE16), `MultipleSystem`, and reverse-order `MAC_Address`.
 - Inside Series 30 (`docs/BITMAP-VALIDATION.md`): 8 queued doc corrections held in `BITMAP-VALIDATION.md` because `docs/BITMAP.md` is frozen by user rule.
 
