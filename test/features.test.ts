@@ -60,7 +60,7 @@ test('channelsForRelays: filters by relay, unions multi-relay minutes, and respe
   assert.deepEqual(channelsForRelays(strictMapped, new Set([4])).map((c) => c.channel), []);
 });
 
-test('channelsForRelays: null relay includes relay 0 channels, falling back to all when none include 0', () => {
+test('channelsForRelays: null relay includes relay 0 or lowest mapped relay, plus catch-all channels', () => {
   const withRelay0: CameraChannel[] = [
     { channel: 1, name: 'Main', relays: [0] },
     { channel: 2, name: 'Side', relays: [1] },
@@ -71,7 +71,14 @@ test('channelsForRelays: null relay includes relay 0 channels, falling back to a
     { channel: 2, name: 'Side', relays: [1] },
     { channel: 3, name: 'Rear', relays: [2] },
   ];
-  assert.deepEqual(channelsForRelays(withoutRelay0, new Set([null])).map((c) => c.channel), [2, 3]);
+  assert.deepEqual(channelsForRelays(withoutRelay0, new Set([null])).map((c) => c.channel), [2]);
+
+  const withoutRelay0AndCatchAll: CameraChannel[] = [
+    { channel: 2, name: 'Side', relays: [1] },
+    { channel: 3, name: 'Rear', relays: [2] },
+    { channel: 4, name: 'Overview' },
+  ];
+  assert.deepEqual(channelsForRelays(withoutRelay0AndCatchAll, new Set([null])).map((c) => c.channel), [2, 4]);
 });
 
 test('normalizeCameraSettings validates and normalizes optional channel relays', () => {

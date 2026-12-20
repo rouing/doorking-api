@@ -42,8 +42,9 @@ export const footageApplies = (transaction: { eventType?: string; access?: strin
  * Filters configured camera channels to those mapped to any of the given relay(s).
  * - Empty `relays` or when no channel has `relays` configured: returns all `channels`.
  * - Channels with omitted/empty `relays` match every relay.
- * - When `relays` includes `null` (e.g. denied entry code with no relay), channels mapped to relay 0 are also included;
- *   if no channel matches, falls back to all `channels`.
+ * - When `relays` includes `null` (e.g. denied entry code with no relay), channels mapped to the entry relay
+ *   are also included (relay 0 if any channel maps it, otherwise the lowest mapped relay); if no channel matches,
+ *   falls back to all `channels`.
  *
  * @param channels - Configured camera channels.
  * @param relays - Set of relay numbers (or `null` when a transaction had no relay) triggered in a minute.
@@ -52,11 +53,20 @@ export const footageApplies = (transaction: { eventType?: string; access?: strin
 export function channelsForRelays(channels: CameraChannel[], relays: Set<number | null>): CameraChannel[] {
   if (relays.size === 0 || channels.every((ch) => !ch.relays?.length)) return channels;
   const hasNull = relays.has(null);
+  let entryRelay: number | null = null;
+  if (hasNull) {
+    if (channels.some((ch) => ch.relays?.includes(0))) {
+      entryRelay = 0;
+    }
+    if (entryRelay === null) {
+      const mappedRelays = channels.flatMap((ch) => ch.relays ?? []);
+      entryRelay = mappedRelays.length > 0 ? Math.min(...mappedRelays) : null;
+    }
+  }
   const matched = channels.filter((ch) => {
     if (!ch.relays?.length) return true;
     if (ch.relays.some((r) => relays.has(r))) return true;
-    if (hasNull && ch.relays.includes(0)) return true;
-    return false;
+    return entryRelay !== null && ch.relays.includes(entryRelay);
   });
   if (!matched.length && hasNull) return channels;
   return matched;
