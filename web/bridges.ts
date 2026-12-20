@@ -1108,10 +1108,7 @@ export function createBridges(
         socket.off('close', decrementUnauth);
         socket.off('error', decrementUnauth);
 
-        const xfh = typeof req.headers['x-forwarded-host'] === 'string'
-          ? req.headers['x-forwarded-host'].split(',')[0]
-          : undefined;
-        const connectedHost = bridgeHostOf(xfh) || bridgeHostOf(req.headers.host) || bridgeHostOf(PUBLIC_HOST);
+        const connectedHost = reqHost;
 
         const onWsError = (err: Error) => {
           logger('bridge').debug`Bridge WebSocket error (${headerDeviceId}): ${err.message}`;

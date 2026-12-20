@@ -52,7 +52,6 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
     `GET ${G}/snapshots/:minute/:file`,
     `GET ${G}/resident-requests`,
     `GET ${G}/bridge`,
-    `POST ${G}/pull`,
   ]),
   'doorking:portal': new Set([
     `GET ${P}/me`,
@@ -61,6 +60,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
     `POST ${P}/buzz`,
   ]),
   'doorking:stage': new Set([
+    `POST ${G}/pull`,
     `POST ${G}/residents`,
     `PUT ${G}/residents/:code`,
     `DELETE ${G}/residents/:code`,
@@ -384,8 +384,8 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
     }
     if (!isKeyInfo && apiKey.scopes) {
       const required = dk.requiredApiKeyScope(route.method, route.pattern);
-      if (required && !apiKey.scopes.includes(required)) {
-        return [403, { error: `This API key does not have the required "${required}" scope` }];
+      if (!required || !apiKey.scopes.includes(required)) {
+        return [403, { error: required ? `This API key does not have the required "${required}" scope` : 'This route is not permitted for scoped API keys' }];
       }
     }
     return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, authClass: 'full', apiKey: { id: apiKey.id, name: apiKey.name, phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };

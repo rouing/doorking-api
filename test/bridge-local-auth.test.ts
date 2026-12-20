@@ -228,7 +228,7 @@ test('DB-8 console auth creation, normalization, approval, denial, and expiry', 
   });
 });
 
-test('console_auth_challenge.url uses connected Host / X-Forwarded-Host and rejects invalid host syntax', async () => {
+test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-Host', async () => {
   assert.equal(bridgeHostOf('https://evil.com/path'), '');
   assert.equal(bridgeHostOf('evil.com/approve'), '');
   assert.equal(bridgeHostOf('evil.com?x=1'), '');
@@ -338,13 +338,13 @@ test('console_auth_challenge.url uses connected Host / X-Forwarded-Host and reje
       const regChallenge = await connectAndRequestConsoleAuth(regKeys, { Host: 'custom.example.com' });
       assert.equal(regChallenge.url, 'https://custom.example.com/approve');
 
-      // 3. X-Forwarded-Host first value overrides Host; invalid X-Forwarded-Host falls back to Host
+      // 3. Spoofed X-Forwarded-Host (even syntactically valid) is ignored; allowlisted Host is used
       const regKeys2 = generateDeviceKeyPair();
       const xfhChallenge = await connectAndRequestConsoleAuth(regKeys2, {
         Host: 'custom.example.com',
         'X-Forwarded-Host': 'forwarded.example.com, proxy.example.com',
       });
-      assert.equal(xfhChallenge.url, 'https://forwarded.example.com/approve');
+      assert.equal(xfhChallenge.url, 'https://custom.example.com/approve');
 
       const regKeys3 = generateDeviceKeyPair();
       const badXfhChallenge = await connectAndRequestConsoleAuth(regKeys3, {

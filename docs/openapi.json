@@ -1861,8 +1861,8 @@
           "Gate Admin"
         ],
         "summary": "List per-gate staff SSO providers",
-        "description": "Returns configured per-gate OIDC SSO providers for this gate (staff/admin only). Client secrets are never returned.",
-        "x-auth": "apikey",
+        "description": "Returns configured per-gate OIDC SSO providers for this gate (staff/admin only, web-only). Client secrets are never returned.",
+        "x-auth": "session",
         "x-role": "admin",
         "security": [
           {
@@ -1870,9 +1870,6 @@
           },
           {
             "nativeSession": []
-          },
-          {
-            "apiKey": []
           }
         ],
         "parameters": [
@@ -13691,7 +13688,7 @@
           "System"
         ],
         "summary": "Inspect a bridge console device-code sign-in request (AC-33, DB-8)",
-        "description": "Returns pending or registered bridge details for an 8-character console sign-in code (`AC-33`, web-only authenticated staff).",
+        "description": "Returns pending or registered bridge details for an 8-character console sign-in code (`AC-33`, web-only gate admin).",
         "x-auth": "session",
         "security": [
           {
@@ -13735,8 +13732,9 @@
           "System"
         ],
         "summary": "Approve or deny a bridge console sign-in request (AC-33, SB-30, SB-33)",
-        "description": "Approves or denies a bridge console `login` challenge (`AC-33`, web-only authenticated staff). When approved on an unlinked pending bridge, claims and registers it to the approving user and pushes their `gate-admin` gates over WebSocket.",
+        "description": "Approves or denies a bridge console `login` challenge (`AC-33`, web-only gate admin, step-up confirmation required). When approved on an unlinked pending bridge, claims and registers it to the approving user and pushes their `gate-admin` gates over WebSocket.",
         "x-auth": "session",
+        "x-step-up": true,
         "security": [
           {
             "sessionCookie": []
@@ -13920,7 +13918,7 @@
           "System"
         ],
         "summary": "Pull and import bridge OTA release from GitHub",
-        "description": "Downloads bridge firmware binaries from the latest or specified GitHub release tag, verifies SHA-256 against `ota-manifest.json` (and `SHA256SUMS` when present), deduplicates already-imported `(boardVariant, sha256)` releases, and stores new releases (requires staff access and step-up confirmation).",
+        "description": "Downloads bridge firmware binaries from the latest or specified GitHub release tag, verifies SHA-256 against `ota-manifest.json` (and `SHA256SUMS` when present), deduplicates already-imported `(boardVariant, sha256)` releases, and stores new releases (requires gate-admin access and step-up confirmation).",
         "x-auth": "session",
         "x-step-up": true,
         "security": [

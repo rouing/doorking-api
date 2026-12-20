@@ -21,6 +21,11 @@ function parseBridgeName(raw: unknown): string {
   return name;
 }
 
+async function requireAnyGateAdmin(store: dk.Store, username: string) {
+  const userGates = await dk.userGates(store, username);
+  return userGates.filter((g) => g.role === 'admin');
+}
+
 function parseIdentifySeconds(raw: unknown): number {
   if (raw === undefined || raw === null) return 10;
   const n = Number(raw);
@@ -1169,8 +1174,8 @@ export function bridgesRoutes(modules: Modules): Route[] {
     // AC-33: inspect console sign-in code (DB-8 or pending bridge)
     webOnly(route('GET', '/api/bridge/console-auth/:code', 'user', async ({ session, params }) => {
       ensureEnabled();
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to approve bridge console sign-in.' }];
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
+        return [403, { error: 'Gate admin access is required to inspect bridge console sign-in.' }];
       }
       const pendingChallenge = bridges.getPendingConsoleAuth(params.code);
       if (pendingChallenge) {
@@ -1208,8 +1213,9 @@ export function bridgesRoutes(modules: Modules): Route[] {
     // AC-33: approve or deny console sign-in code (with one-step unlinked claim, SB-30, SB-33)
     webOnly(route('POST', '/api/bridge/console-auth/:code/approve', 'user', async ({ session, params, body }) => {
       ensureEnabled();
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to approve bridge console sign-in.' }];
+      const adminGates = await requireAnyGateAdmin(store, session.user);
+      if (adminGates.length === 0) {
+        return [403, { error: 'Gate admin access is required to approve bridge console sign-in.' }];
       }
       if (typeof body.approve !== 'boolean') {
         return [400, { error: 'Specify approve: true or approve: false.' }];
@@ -1226,12 +1232,6 @@ export function bridgesRoutes(modules: Modules): Route[] {
         if (!body.approve) {
           bridges.resolveConsoleAuthChallenge(pendingChallenge.code, { status: 'denied' });
           return [200, { status: 'denied', claimed: false, gatesSent: 0 }];
-        }
-
-        const allGates = await dk.userGates(store, session.user);
-        const adminGates = allGates.filter((g) => g.role === 'admin');
-        if (adminGates.length === 0) {
-          return [403, { error: 'You must be an admin of at least one gate to claim a bridge.' }];
         }
         const selectedPhone = body.gatePhone ? dk.phoneDigits(String(body.gatePhone)) : adminGates[0]!.phoneNumber;
         if (!adminGates.some((g) => g.phoneNumber === selectedPhone)) {
@@ -1307,8 +1307,6 @@ export function bridgesRoutes(modules: Modules): Route[] {
         return [200, { status: 'denied', claimed: false, gatesSent: 0 }];
       }
 
-      const allGates = await dk.userGates(store, session.user);
-      const adminGates = allGates.filter((g) => g.role === 'admin');
       const device = await dk.getBridgeDevice(store, record.deviceId);
       const gates = await Promise.all(adminGates.map(async (g) => {
         const activeId = await gateBridgeId(g.phoneNumber);
@@ -1368,11 +1366,11 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return reply.send(fs.createReadStream(release.filePath));
     }),
 
-    // GitHub OTA release check (authenticated non-resident; ?refresh=1 bypasses 5-min cache)
+    // GitHub OTA release check (gate admin on at least one gate; ?refresh=1 bypasses 5-min cache)
     webOnly(route('GET', '/api/bridge/ota-releases/github-latest', 'user', async ({ session, req }) => {
       ensureEnabled();
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
+        return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
       }
       const url = new URL(req.url, 'http://localhost');
       const refresh = url.searchParams.get('refresh') === '1';
@@ -1380,11 +1378,11 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return [200, latest];
     })),
 
-    // GitHub OTA release one-click pull (authenticated non-resident + STEP_UP; body { tag?, boardVariant? })
+    // GitHub OTA release one-click pull (gate admin on at least one gate + STEP_UP; body { tag?, boardVariant? })
     webOnly(route('POST', '/api/bridge/ota-releases/github-import', 'user', async ({ session, body }) => {
       ensureEnabled();
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
+        return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
       }
       const tag = typeof body.tag === 'string' && body.tag.trim() ? body.tag.trim() : undefined;
       const boardVariant = body.boardVariant !== undefined && body.boardVariant !== null && body.boardVariant !== ''
@@ -1398,11 +1396,11 @@ export function bridgesRoutes(modules: Modules): Route[] {
       return [200, result];
     })),
 
-    // GitHub merged firmware binary proxy for browser USB flasher (authenticated non-resident; optional ?tag=)
+    // GitHub merged firmware binary proxy for browser USB flasher (gate admin on at least one gate; optional ?tag=)
     webOnly(route('GET', '/api/bridge/ota-releases/github-merged/:variant', 'user', async ({ session, params, req, reply }) => {
       ensureEnabled();
-      if (await dk.isResidentOnlyUser(store, session.user)) {
-        return [403, { error: 'Staff access is required to manage bridge OTA releases.' }];
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
+        return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
       }
       const url = new URL(req.url, 'http://localhost');
       const tagRaw = url.searchParams.get('tag');
@@ -1475,8 +1473,7 @@ export function bridgesRoutes(modules: Modules): Route[] {
     // AC-35: list bridge OTA releases (optionally filtered by ?boardVariant=)
     webOnly(route('GET', '/api/admin/bridge-ota/releases', 'user', async ({ session, req }) => {
       ensureEnabled();
-      const userGates = await dk.userGates(store, session.user);
-      if (!userGates.some((g) => g.role === 'admin')) {
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
         return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
       }
       const q = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
@@ -1487,8 +1484,7 @@ export function bridgesRoutes(modules: Modules): Route[] {
     // AC-35: upload a bridge OTA release (JSON base64 or raw binary + headers)
     webOnly(route('POST', '/api/admin/bridge-ota/releases', 'user', async ({ session, body, req }) => {
       ensureEnabled();
-      const userGates = await dk.userGates(store, session.user);
-      if (!userGates.some((g) => g.role === 'admin')) {
+      if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
         return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
       }
 

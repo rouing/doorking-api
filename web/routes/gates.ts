@@ -1142,13 +1142,13 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
 
     // Per-gate OAuth / OIDC SSO providers (staff & admin ONLY; resident portal accounts never use SSO).
-    route('GET', `${G}/sso`, 'gate-admin', async ({ gate, req }) => {
+    webOnly(route('GET', `${G}/sso`, 'gate-admin', async ({ gate, req }) => {
       const providers = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((provider) => {
         const redirectUris = gateSsoRedirectUris(req, gate.phoneNumber, provider.id);
         return { ...provider, redirectUri: redirectUris[0], redirectUris };
       });
       return [200, { providers, callbackBaseUrl: gateSsoCallbackBaseUrl(req) }];
-    }),
+    })),
 
     webOnly(route('POST', `${G}/sso`, 'gate-admin', async ({ session, gate, req, body }) => {
       const created = await dk.createGateSsoProvider(store, gate.phoneNumber, body);
