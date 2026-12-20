@@ -59,7 +59,6 @@ export const SERIAL_BRIDGE_TIMING: Readonly<Series30Timing> = Object.freeze({
 export type BridgeTriggerSection = 'header' | 'names' | 'phone' | 'cards';
 export const BRIDGE_TRIGGER = Buffer.from('+++\r\n');
 export const BRIDGE_TRIGGER_MODE: 'stream' | 'off' = 'stream';
-export const getBridgeTriggerMode = (): 'stream' | 'off' => BRIDGE_TRIGGER_MODE;
 
 const STAMP_START = 0x15;
 const STAMP_END = 0x1d;
@@ -123,7 +122,6 @@ export const BRIDGE_PULL_UNSAFE = "The gate's directory, as last read, contains 
 export const BRIDGE_OFFLINE_RESIDENT = 'The gate is offline right now. Try again later or use your entry code.';
 export const BRIDGE_BUSY = 'The bridge is busy with a radio command. Try again in a moment.';
 export const BRIDGE_IN_USE = "The gate's bridge is in use by a pull, send, relay call or update. Try again when it ends.";
-export const BRIDGE_RADIO_COMMAND_MODE = "The bridge's radio may be in command mode, so the gate cannot be reached. A gate admin can use Recover radio in System Settings → Bridge.";
 export const BRIDGE_RADIO_UPDATE_MODE = 'The radio stick answered as if it were in firmware update mode. Nothing more was sent. Unplug the stick and plug it back in without pressing KEY.';
 
 export const BRIDGE_FAULT = (code: string): string => `The gate's bridge device reported a serial fault (${code}).`;

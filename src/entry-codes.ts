@@ -1,8 +1,9 @@
 /**
  * @module src/entry-codes
  *
- * Safe 4-digit (series30/series4e) and 5-digit (series1812) keypad entry code generation (no Node imports).
+ * Safe 4-digit (series30/series4e) and 5-digit (series1812) keypad entry code generation.
  */
+import { httpError } from './errors.ts';
 
 // Keypad-pattern codes that no generic rule catches, by code length.
 const WEAK_ENTRY_CODES: Record<number, ReadonlySet<string>> = {
@@ -63,6 +64,17 @@ export function isWeakEntryCode(code: string, digits: number): boolean {
  * @param digits - Code length (4 for series30/series4e, 5 for series1812).
  * @returns Non-colliding entry code string of `digits` length.
  */
+// Unbiased integer in [0, max) using rejection sampling over Web Crypto getRandomValues.
+function randomIndex(max: number): number {
+  const limit = Math.floor(0x1_0000_0000 / max) * max;
+  const buf = new Uint32Array(1);
+  while (true) {
+    globalThis.crypto.getRandomValues(buf);
+    const draw = buf[0];
+    if (draw < limit) return draw % max;
+  }
+}
+
 export function generateSafeEntryCode(usedCodes: Iterable<string>, digits: number): string {
   const space = 10 ** digits;
   const taken = new Set<string>();
@@ -70,19 +82,19 @@ export function generateSafeEntryCode(usedCodes: Iterable<string>, digits: numbe
     const clean = String(raw || '').replace(/\D/g, '');
     if (clean) taken.add(clean.padStart(digits, '0'));
   }
-  const buf = new Uint32Array(1);
   for (let attempt = 0; attempt < 500; attempt++) {
-    globalThis.crypto.getRandomValues(buf);
-    const candidate = String(buf[0] % space).padStart(digits, '0');
+    const candidate = String(randomIndex(space)).padStart(digits, '0');
     if (!taken.has(candidate) && !isWeakEntryCode(candidate, digits)) return candidate;
   }
+  const safeRemaining: string[] = [];
+  const weakRemaining: string[] = [];
   for (let n = 0; n < space; n++) {
     const candidate = String(n).padStart(digits, '0');
-    if (!taken.has(candidate) && !isWeakEntryCode(candidate, digits)) return candidate;
+    if (taken.has(candidate)) continue;
+    if (isWeakEntryCode(candidate, digits)) weakRemaining.push(candidate);
+    else safeRemaining.push(candidate);
   }
-  for (let n = 0; n < space; n++) {
-    const candidate = String(n).padStart(digits, '0');
-    if (!taken.has(candidate)) return candidate;
-  }
-  throw new Error(`No unused ${digits}-digit entry codes remain.`);
+  if (safeRemaining.length) return safeRemaining[randomIndex(safeRemaining.length)];
+  if (weakRemaining.length) return weakRemaining[randomIndex(weakRemaining.length)];
+  throw httpError(`No unused ${digits}-digit entry codes remain.`, 409, 'ENTRY_CODES_EXHAUSTED');
 }

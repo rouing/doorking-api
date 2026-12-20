@@ -50,6 +50,12 @@ export * from './src/cameras.ts';
 export * from './src/snapshot-files.ts';
 export * from './src/logging.ts';
 export * from './src/errors.ts';
+export * from './src/text.ts';
+export {
+  assertSafeUrl, BLOCKED_HOSTNAME_RE, createPinnedLookup, createSafeFetch, isLoopbackHost,
+  pinnedNodeFetch, resolveSafeTarget, type DnsLookupFn, type ResolvedAddress, type ResolvedTarget,
+  type ResolveSafeTargetOptions, type SafeFetchOptions,
+} from './src/net-safety.ts';
 export {
   CONN_TYPES, SOAP_CONN_TYPES, DIRECT_CONN_TYPES, CLIENT_CONN_TYPES, SYSTEM_FAMILIES,
   isDirectConnType, isSoapConnType, isClientConnType, isSystemFamily,

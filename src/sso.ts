@@ -19,13 +19,12 @@
  * with a provider work for any provider.
  */
 import crypto from 'node:crypto';
-import dns from 'node:dns/promises';
-import http from 'node:http';
-import https from 'node:https';
 import net from 'node:net';
-import zlib from 'node:zlib';
-import ipaddr from 'ipaddr.js';
 import * as oidc from 'openid-client';
+import {
+  assertSafeUrl, BLOCKED_HOSTNAME_RE, createSafeFetch, isBlockedIp, isLoopbackHost,
+  type DnsLookupFn,
+} from './net-safety.ts';
 import type { SocialProviderConfig, SsoProvider } from './config.ts';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { parseInviteData, peekToken, useToken } from './email.ts';
@@ -37,7 +36,7 @@ import type { GateRole, SsoAccessMode, SsoProviderInfo } from './types.ts';
 
 export type { SsoAccessMode, SsoProviderInfo };
 
-export type DnsLookupFn = (hostname: string, opts: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+export type { DnsLookupFn };
 
 export interface SsoFlowsOptions {
   /** Optional custom fetch override (primarily for tests with mock OIDC servers). */
@@ -51,19 +50,12 @@ export interface SsoFlowsOptions {
 const MAX_OIDC_REDIRECTS = 3;
 const MAX_OIDC_RESPONSE_BYTES = 512 * 1024;
 const OIDC_TIMEOUT_MS = 10_000;
-const BLOCKED_OIDC_HOST_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i;
 const TENANTLESS_ENTRA_PATH_RE = /^\/(common|organizations|consumers)(\/|$)/i;
 
-function isBlockedOidcIp(raw: string): boolean {
-  const ip = raw.trim().replace(/^\[|\]$/g, '');
-  if (!ip || ip.includes('%')) return true;
-  if (!ipaddr.isValid(ip)) return false;
-  return ipaddr.process(ip).range() !== 'unicast';
-}
-
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+function checkEntraTenantPath(url: URL, host: string): void {
+  if (host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
+    throw httpError('Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)', 400);
+  }
 }
 
 /**
@@ -89,359 +81,35 @@ export function validateOidcIssuerUrl(raw: unknown, { allowLocal = false }: { al
   if (!host || host.includes('%')) {
     throw httpError('Issuer URL has an invalid hostname', 400);
   }
-  if (host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
-    throw httpError('Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)', 400);
-  }
+  checkEntraTenantPath(url, host);
   const localHttp = allowLocal && url.protocol === 'http:' && isLoopbackHost(host);
   if (url.protocol !== 'https:' && !localHttp) {
     throw httpError('Issuer URL must use https://', 400);
   }
   if (!allowLocal) {
-    if (BLOCKED_OIDC_HOST_RE.test(host)) {
+    if (BLOCKED_HOSTNAME_RE.test(host)) {
       throw httpError('Issuer URL cannot target localhost or internal hostnames', 400);
     }
-    if (net.isIP(host) && (!ipaddr.isValid(host) || isBlockedOidcIp(host))) {
+    if (net.isIP(host) && isBlockedIp(host)) {
       throw httpError('Issuer URL cannot target a private, loopback, or link-local IP address', 400);
     }
   }
   return url.href.replace(/\/+$/, '');
 }
 
-interface ResolvedOidcTarget {
-  url: URL;
-  addresses: Array<{ address: string; family: 4 | 6 }>;
-}
-
-/**
- * Resolves and validates any outbound OIDC URL against SSRF and DNS rebinding, returning the validated URL together
- * with the exact resolved public IP(s) so the HTTP(S) transport can pin them in its socket `lookup` callback.
- */
-async function resolveSafeOidcTarget(
-  rawUrl: string | URL,
-  { allowLocal = false, dnsLookup, allowTenantlessEntra = false }: { allowLocal?: boolean; dnsLookup?: DnsLookupFn; allowTenantlessEntra?: boolean } = {},
-): Promise<ResolvedOidcTarget> {
-  let url: URL;
-  try {
-    url = rawUrl instanceof URL ? rawUrl : new URL(String(rawUrl));
-  } catch {
-    throw httpError('OIDC endpoint URL is invalid', 400);
-  }
-  if (url.username || url.password) {
-    throw httpError('OIDC endpoint URL must not include credentials', 400);
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host.includes('%')) {
-    throw httpError('OIDC endpoint URL has an invalid hostname', 400);
-  }
-  if (!allowTenantlessEntra && host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
-    throw httpError('Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)', 400);
-  }
-  const localHttp = allowLocal && url.protocol === 'http:' && isLoopbackHost(host);
-  if (url.protocol !== 'https:' && !localHttp) {
-    throw httpError('OIDC endpoints must use https://', 400);
-  }
-  const literalFamily = net.isIP(host);
-  if (allowLocal) {
-    if (literalFamily === 4 || literalFamily === 6) {
-      return { url, addresses: [{ address: host, family: literalFamily }] };
-    }
-    if (dnsLookup) {
-      let records: Array<{ address: string; family: number }>;
-      try {
-        records = await dnsLookup(host, { all: true });
-      } catch {
-        throw httpError(`Could not resolve OIDC host ${host}`, 502);
-      }
-      if (!records.length) throw httpError(`Could not resolve OIDC host ${host}`, 502);
-      return {
-        url,
-        addresses: records.map((rec) => ({ address: rec.address, family: rec.family === 6 ? 6 : 4 })),
-      };
-    }
-    return { url, addresses: [] };
-  }
-  if (BLOCKED_OIDC_HOST_RE.test(host)) {
-    throw httpError('OIDC endpoint cannot target localhost or internal hostnames', 400);
-  }
-  if (literalFamily) {
-    if (!ipaddr.isValid(host) || isBlockedOidcIp(host)) {
-      throw httpError('OIDC endpoint cannot target a private, loopback, or link-local IP address', 400);
-    }
-    return { url, addresses: [{ address: host, family: literalFamily === 6 ? 6 : 4 }] };
-  }
-  const lookupFn: DnsLookupFn = dnsLookup ?? ((h, o) => dns.lookup(h, o));
-  let records: Array<{ address: string; family: number }>;
-  try {
-    records = await lookupFn(host, { all: true });
-  } catch {
-    throw httpError(`Could not resolve OIDC host ${host}`, 502);
-  }
-  if (!records.length || records.some((rec) => !ipaddr.isValid(rec.address) || isBlockedOidcIp(rec.address))) {
-    throw httpError('OIDC endpoint resolves to a private, loopback, or link-local address', 400);
-  }
-  return {
-    url,
-    addresses: records.map((rec) => ({
-      address: rec.address,
-      family: (rec.family === 6 || net.isIP(rec.address) === 6) ? 6 : 4,
-    })),
-  };
-}
-
 /**
  * Asynchronously validates any outbound OIDC URL (discovery, JWKS, token, redirect hop) against SSRF and DNS rebinding.
- * Resolves all DNS records and rejects any private, loopback, link-local, unique-local, CGNAT, multicast, or
- * unspecified IPv4/IPv6 address before any network request is made.
  */
-export async function assertSafeOidcUrl(
+export function assertSafeOidcUrl(
   rawUrl: string | URL,
   { allowLocal = false, dnsLookup }: { allowLocal?: boolean; dnsLookup?: DnsLookupFn } = {},
 ): Promise<URL> {
-  return (await resolveSafeOidcTarget(rawUrl, { allowLocal, dnsLookup })).url;
-}
-
-async function normalizeFetchBody(body: RequestInit['body']): Promise<{ buffer?: Buffer; defaultContentType?: string }> {
-  if (body === undefined || body === null) return {};
-  if (typeof body === 'string') return { buffer: Buffer.from(body, 'utf8') };
-  if (body instanceof URLSearchParams) {
-    return {
-      buffer: Buffer.from(body.toString(), 'utf8'),
-      defaultContentType: 'application/x-www-form-urlencoded;charset=UTF-8',
-    };
-  }
-  if (Buffer.isBuffer(body)) return { buffer: body };
-  if (ArrayBuffer.isView(body)) {
-    return { buffer: Buffer.from(body.buffer, body.byteOffset, body.byteLength) };
-  }
-  if (body instanceof ArrayBuffer) return { buffer: Buffer.from(body) };
-  if (typeof Blob !== 'undefined' && body instanceof Blob) {
-    return { buffer: Buffer.from(await body.arrayBuffer()), defaultContentType: body.type || undefined };
-  }
-  if (body instanceof ReadableStream) {
-    const reader = body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          total += value.byteLength;
-          if (total > MAX_OIDC_RESPONSE_BYTES) {
-            await reader.cancel().catch(() => {});
-            throw httpError('OIDC request body exceeded maximum allowed size', 400);
-          }
-          chunks.push(value);
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return { buffer: Buffer.concat(chunks) };
-  }
-  return { buffer: Buffer.from(String(body), 'utf8') };
-}
-
-function decodeBoundedEncoding(rawBody: Buffer, encoding: string): Buffer {
-  const enc = encoding.trim().toLowerCase();
-  if (!enc || enc === 'identity') return rawBody;
-  try {
-    const opts = { maxOutputLength: MAX_OIDC_RESPONSE_BYTES };
-    if (enc === 'gzip' || enc === 'x-gzip') return zlib.gunzipSync(rawBody, opts);
-    if (enc === 'deflate') return zlib.inflateSync(rawBody, opts);
-    if (enc === 'br') return zlib.brotliDecompressSync(rawBody, opts);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ERR_BUFFER_TOO_LARGE') {
-      throw httpError('OIDC response exceeded maximum allowed size (512 KB)', 502);
-    }
-    throw httpError('OIDC response decompression failed', 502);
-  }
-  return rawBody;
-}
-
-/**
- * Executes an HTTP/HTTPS request via Node's native `http`/`https` modules while pinning the validated IP address(es)
- * in a custom `lookup` callback to close DNS-rebinding TOCTOU windows. Preserves TLS SNI (`servername`) and the
- * original `Host` header for certificate verification and virtual hosting.
- */
-async function pinnedNodeFetch(
-  url: URL,
-  addresses: Array<{ address: string; family: 4 | 6 }>,
-  init: RequestInit,
-  signal: AbortSignal,
-): Promise<Response> {
-  const { buffer: bodyBuffer, defaultContentType } = await normalizeFetchBody(init.body);
-  const method = (init.method || 'GET').toUpperCase();
-  const headersObj: Record<string, string> = {};
-  if (init.headers) {
-    new Headers(init.headers).forEach((value, key) => {
-      headersObj[key] = value;
-    });
-  }
-  if (!('host' in headersObj)) headersObj.host = url.host;
-  if (!('accept-encoding' in headersObj)) headersObj['accept-encoding'] = 'identity';
-  if (bodyBuffer !== undefined) {
-    headersObj['content-length'] = String(bodyBuffer.byteLength);
-    if (defaultContentType && !('content-type' in headersObj)) {
-      headersObj['content-type'] = defaultContentType;
-    }
-  }
-
-  const unbracketedHost = url.hostname.replace(/^\[|\]$/g, '');
-  const isHttps = url.protocol === 'https:';
-  const pinnedLookup: net.LookupFunction | undefined = addresses.length > 0
-    ? (_hostname, options, callback) => {
-        const opts = typeof options === 'number' ? { family: options } : (options || {});
-        const family = opts.family;
-        const matching = family === 4 || family === 6
-          ? addresses.filter((addr) => addr.family === family)
-          : addresses;
-        if (!matching.length) {
-          const err = Object.assign(new Error(`No validated IPv${family} address available`), { code: 'ENOTFOUND' });
-          if (opts.all) {
-            (callback as (e: NodeJS.ErrnoException | null, res: Array<{ address: string; family: number }>) => void)(err, []);
-          } else {
-            callback(err, '', 0);
-          }
-          return;
-        }
-        if (opts.all) {
-          (callback as (e: NodeJS.ErrnoException | null, res: Array<{ address: string; family: number }>) => void)(
-            null,
-            matching.map((addr) => ({ address: addr.address, family: addr.family })),
-          );
-        } else {
-          callback(null, matching[0].address, matching[0].family);
-        }
-      }
-    : undefined;
-
-  const reqOptions: https.RequestOptions = {
-    protocol: url.protocol,
-    hostname: unbracketedHost,
-    port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
-    path: `${url.pathname}${url.search}`,
-    method,
-    headers: headersObj,
-    agent: false,
-    signal,
-    ...(pinnedLookup && { lookup: pinnedLookup }),
-    ...(isHttps && net.isIP(unbracketedHost) === 0 && { servername: unbracketedHost }),
-  };
-
-  return new Promise<Response>((resolve, reject) => {
-    let settled = false;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      fn();
-    };
-
-    const req = (isHttps ? https : http).request(reqOptions, (res) => {
-      const status = res.statusCode ?? 502;
-      const statusText = res.statusMessage ?? '';
-      const resHeaders = new Headers();
-      for (const [key, val] of Object.entries(res.headers)) {
-        if (val === undefined) continue;
-        if (Array.isArray(val)) {
-          for (const item of val) resHeaders.append(key, item);
-        } else {
-          resHeaders.append(key, val);
-        }
-      }
-
-      if (status >= 300 && status < 400) {
-        res.resume();
-        finish(() => resolve(new Response(null, { status, statusText, headers: resHeaders })));
-        return;
-      }
-
-      const declared = Number(res.headers['content-length'] || 0);
-      if (Number.isFinite(declared) && declared > MAX_OIDC_RESPONSE_BYTES) {
-        req.destroy();
-        finish(() => reject(httpError('OIDC response exceeded maximum allowed size (512 KB)', 502)));
-        return;
-      }
-
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on('data', (chunk: Buffer | string) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.byteLength;
-        if (total > MAX_OIDC_RESPONSE_BYTES) {
-          req.destroy();
-          finish(() => reject(httpError('OIDC response exceeded maximum allowed size (512 KB)', 502)));
-          return;
-        }
-        chunks.push(buf);
-      });
-      res.on('end', () => {
-        try {
-          const rawBody = Buffer.concat(chunks);
-          const contentEncoding = String(res.headers['content-encoding'] || '');
-          const decoded = decodeBoundedEncoding(rawBody, contentEncoding);
-          if (decoded.byteLength > MAX_OIDC_RESPONSE_BYTES) {
-            finish(() => reject(httpError('OIDC response exceeded maximum allowed size (512 KB)', 502)));
-            return;
-          }
-          resHeaders.delete('content-encoding');
-          resHeaders.set('content-length', String(decoded.byteLength));
-          const nullBodyStatus = status === 204 || status === 205 || status === 304 || method === 'HEAD';
-          finish(() => resolve(new Response(
-            nullBodyStatus ? null : new Uint8Array(decoded),
-            { status, statusText, headers: resHeaders },
-          )));
-        } catch (err) {
-          finish(() => reject(err));
-        }
-      });
-      res.on('error', (err) => finish(() => reject(err)));
-      res.on('close', () => {
-        if (!settled && !res.complete) {
-          finish(() => reject(new Error('OIDC response connection closed prematurely')));
-        }
-      });
-    });
-
-    req.on('error', (err) => finish(() => reject(err)));
-    if (bodyBuffer !== undefined) req.write(bodyBuffer);
-    req.end();
+  return assertSafeUrl(rawUrl, {
+    allowLocal,
+    dnsLookup,
+    label: 'OIDC',
+    validateUrl: checkEntraTenantPath,
   });
-}
-
-async function readBoundedResponse(res: Response): Promise<Response> {
-  const declared = Number(res.headers.get('content-length') || 0);
-  if (Number.isFinite(declared) && declared > MAX_OIDC_RESPONSE_BYTES) {
-    await res.body?.cancel().catch(() => {});
-    throw httpError('OIDC response exceeded maximum allowed size (512 KB)', 502);
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  if (res.body) {
-    const reader = res.body.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          total += value.byteLength;
-          if (total > MAX_OIDC_RESPONSE_BYTES) {
-            await reader.cancel().catch(() => {});
-            throw httpError('OIDC response exceeded maximum allowed size (512 KB)', 502);
-          }
-          chunks.push(value);
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  }
-  const body = Buffer.concat(chunks);
-  const headers = new Headers(res.headers);
-  headers.delete('content-encoding');
-  headers.set('content-length', String(body.byteLength));
-  return new Response(body, { status: res.status, statusText: res.statusText, headers });
 }
 
 /**
@@ -455,45 +123,16 @@ export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup, 
   dnsLookup?: DnsLookupFn;
   allowTenantlessEntra?: boolean;
 } = {}): typeof fetch {
-  const useCustomFetch = Boolean(baseFetch && baseFetch !== globalThis.fetch);
-  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    let currentUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    let currentInit: RequestInit = input instanceof Request
-      ? {
-          method: input.method,
-          headers: input.headers,
-          body: input.body,
-          signal: input.signal,
-          ...(init || {}),
-        }
-      : { ...(init || {}) };
-    for (let hop = 0; hop <= MAX_OIDC_REDIRECTS; hop++) {
-      const { url: safeUrl, addresses } = await resolveSafeOidcTarget(currentUrl, { allowLocal, dnsLookup, allowTenantlessEntra });
-      const timeoutSignal = AbortSignal.timeout(OIDC_TIMEOUT_MS);
-      const signal = currentInit.signal ? AbortSignal.any([currentInit.signal, timeoutSignal]) : timeoutSignal;
-      const res = useCustomFetch
-        ? await baseFetch!(safeUrl.href, { ...currentInit, redirect: 'manual', signal })
-        : await pinnedNodeFetch(safeUrl, addresses, currentInit, signal);
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get('location');
-        await res.body?.cancel().catch(() => {});
-        if (!location) return res;
-        if (hop === MAX_OIDC_REDIRECTS) {
-          throw httpError('OIDC endpoint exceeded maximum redirects', 502);
-        }
-        currentUrl = new URL(location, safeUrl.href).href;
-        if (res.status === 303 || ((res.status === 301 || res.status === 302) && (currentInit.method || 'GET').toUpperCase() === 'POST')) {
-          const nextHeaders = new Headers(currentInit.headers);
-          nextHeaders.delete('content-length');
-          nextHeaders.delete('content-type');
-          currentInit = { ...currentInit, method: 'GET', body: undefined, headers: nextHeaders };
-        }
-        continue;
-      }
-      return useCustomFetch ? readBoundedResponse(res) : res;
-    }
-    throw httpError('OIDC endpoint exceeded maximum redirects', 502);
-  }) as typeof fetch;
+  return createSafeFetch({
+    allowLocal,
+    baseFetch,
+    dnsLookup,
+    timeoutMs: OIDC_TIMEOUT_MS,
+    maxResponseBytes: MAX_OIDC_RESPONSE_BYTES,
+    maxRedirects: MAX_OIDC_REDIRECTS,
+    label: 'OIDC',
+    validateUrl: allowTenantlessEntra ? undefined : checkEntraTenantPath,
+  });
 }
 
 type SsoMode = 'signin' | 'link' | 'invite';

@@ -236,8 +236,12 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
    * @param file - File path or filename.
    * @returns Operation result.
    */
-  function sendMedia(reply: FastifyReply, file: string) {
-    if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Snapshot not found' });
+  async function sendMedia(reply: FastifyReply, file: string) {
+    try {
+      await fs.promises.access(file);
+    } catch {
+      return reply.code(404).send({ error: 'Snapshot not found' });
+    }
     reply.header('Cache-Control', 'private, max-age=3600');
     return reply.sendFile(path.basename(file), path.dirname(file), { cacheControl: false });
   }

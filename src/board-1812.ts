@@ -34,9 +34,7 @@ export const VERIFY_IGNORE_1812: readonly (readonly [number, number])[] = [[0x17
 export const MASTER_CODE_OFFSET = 0x0000;
 export const MASTER_CODE_SIZE = 2;
 export const RAND_STAMP_OFFSET = 0x0002;
-export const RAND_STAMP_SIZE = 4;
 export const CONFIGURE_TBL_OFFSET = 0x0006;
-export const CONFIGURE_TBL_SIZE = 5;
 
 export const DOUBLE_RING_OFFSET = 0x000b;
 export const CALL_WAITING_OFFSET = 0x000c;
@@ -76,7 +74,6 @@ export const STRIKE_TIME_TRIES_OFFSET = 0x01b0;
 export const SLAVE_MODE_OFFSET = 0x01b1;
 export const STRIKE_TIME_MIN_OFFSET = 0x01b2;
 
-export const EMAIL_INFO_OFFSET = 0x01b3;
 export const EMAIL_NAME_OFFSET = 0x01b3;
 export const EMAIL_OTHER_OFFSET = 0x01d3;
 export const EMAIL_ADDRESS_OFFSET = 0x01f3;
@@ -97,7 +94,6 @@ export const HOLIDAY_COUNT = 30;
 export const HOLIDAY_STRIDE = 18;
 export const HOLIDAY_NAME_SIZE = 15;
 export const HOLIDAY_MONTH_OFF = 0x0f;
-export const HOLIDAY_DAY_OFF = 0x10;
 export const HOLIDAY_YEAR_OFF = 0x11;
 
 export const TIME_ZONES_OFFSET = 0x053d;
@@ -130,11 +126,8 @@ export const FLASH_CODE_COUNT = 10;
 export const FLASH_CODE_STRIDE = 24;
 export const FLASH_CODE_NAME_SIZE = 15;
 export const FLASH_CODE_BEGIN_MONTH_OFF = 0x0f;
-export const FLASH_CODE_BEGIN_DAY_OFF = 0x10;
 export const FLASH_CODE_END_MONTH_OFF = 0x11;
-export const FLASH_CODE_END_DAY_OFF = 0x12;
 export const FLASH_CODE_DEV_TYPE_OFF = 0x13;
-export const FLASH_CODE_DEVICE_OFF = 0x14;
 export const FLASH_CODE_TZ_MORH_OFF = 0x17;
 
 export const CALLER_ID_NUMBER_OFFSET = 0x06a8;
@@ -155,7 +148,6 @@ export const RESIDENT_DEV_TYPE_OFF = 0x24;
 export const RESIDENT_DEVICE_OFF = 0x25;
 export const RESIDENT_TZ_MORH_OFF = 0x28;
 export const RESIDENT_PAD_OFF = 0x29;
-export const RESIDENT_PAD_SIZE = 2;
 
 export const GMT_OFFSET_OFFSET = 0x178d;
 export const EMAIL_AUTH_OFFSET = 0x178e;

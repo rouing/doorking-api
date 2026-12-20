@@ -490,6 +490,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       gate,
       session,
       account: lockKeyOf(gate),
+      requireStaff: true,
       onStart: (writeEvent) => {
         const initialStatus = jobStatusFor(gate);
         writeEvent('job', { job: publicJobFor(gate), status: initialStatus });
@@ -848,7 +849,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       });
       const changes: string[] = [];
       if (nextRole) {
-        gateEvents.closeForUser(target);
+        gateEvents.closeForUser(target, gate.phoneNumber);
         const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
         await accessEmail(target, (user) => dk.messages.roleChanged(appUrlForGate(gate.phoneNumber), user.username, session.user, name, roleText(nextRole), { brandName: site || undefined }), gate.phoneNumber);
         changes.push(`role to ${roleText(nextRole)}`);

@@ -40,5 +40,8 @@ export const series4eAdapter: GateFamilyAdapter = {
         ...deps, startSession: startSessionSeries4e, firmwareRange: series4eAdapter.firmwareRange ?? undefined,
       });
     },
+    localSyncVerifyIgnore(firmware) {
+      return series30Adapter.transports.localSyncVerifyIgnore(firmware);
+    },
   },
 };

@@ -70,11 +70,10 @@ export function residentsRoutes(modules: Modules): Route[] {
   }
 
   const checkImportProfileRefusal = (gate: Gate) => (
-    before: dk.BoardFiles,
-    after: dk.BoardFiles,
-    mode: dk.AreaCodeMode | null,
+    before: dk.BoardBuffers,
+    after: dk.BoardBuffers,
     fields: Record<string, unknown>,
-  ) => profileEditRefusal(gate, dk.toBoardBuffers(before, mode), dk.toBoardBuffers(after, mode), fields);
+  ) => profileEditRefusal(gate, before, after, fields);
 
   return [
     // Residents/vendors in the working copy, keyed by directory code.

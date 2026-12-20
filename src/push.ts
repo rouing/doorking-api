@@ -6,11 +6,13 @@
  * and persists a VAPID keypair (private key encrypted) in `meta`.
  */
 import crypto from 'node:crypto';
+import https from 'node:https';
 import * as webpush from 'web-push';
 import { all, decrypt, encrypt, getMeta, one, run, setMeta, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { createPinnedLookup, resolveSafeTarget } from './net-safety.ts';
 import { userKey } from './users.ts';
-import { assertPublicHostname, checkWebhookUrl } from './webhooks.ts';
+import { checkWebhookUrl } from './webhooks.ts';
 import type { PushSubscriptionInfo } from './types.ts';
 
 export interface VapidConfig {
@@ -193,8 +195,14 @@ export async function sendPushToUsers(
     timeout: 10_000,
   };
   const deliver = sendFn || (async (sub, data, opts) => {
-    await assertPublicHostname(sub.endpoint);
-    return webpush.sendNotification(sub, data, opts);
+    const { addresses } = await resolveSafeTarget(sub.endpoint, { label: 'Push' });
+    const pinnedLookup = createPinnedLookup(addresses);
+    const agent = new https.Agent({ keepAlive: false, ...(pinnedLookup && { lookup: pinnedLookup }) });
+    try {
+      return await webpush.sendNotification(sub, data, { ...opts, agent });
+    } finally {
+      agent.destroy();
+    }
   });
   return deliverToUserDevices<PushSubRow>(store, 'push_subscriptions', usernames, async (sub) => {
     try {

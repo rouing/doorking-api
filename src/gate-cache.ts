@@ -950,12 +950,12 @@ export async function prepareSend(
   const copies = await loadCopies(store, phone);
   const { adapter } = copies;
   const status = statusOf(copies);
-  const fail = (msg: string): never => { throw httpError(msg, 409); };
-  if (status.files.some((file) => !file.cached)) fail('The working copy is missing files. Pull residents from the gate.');
+  const fail = (msg: string, code?: string): never => { throw httpError(msg, 409, code); };
+  if (status.files.some((file) => !file.cached)) fail('The working copy is missing files. Pull residents from the gate.', 'SEND_BLOCKED_MISSING_FILES');
   if (status.conflicts.length) {
-    fail(`Decide the ${status.conflicts.length} conflict(s) with the gate first (Keep mine or Take the gate's).`);
+    fail(`Decide the ${status.conflicts.length} conflict(s) with the gate first (Keep mine or Take the gate's).`, 'SEND_BLOCKED_CONFLICTS');
   }
-  if (!status.edited) fail('The working copy has no changes to send.');
+  if (!status.edited) fail('The working copy has no changes to send.', 'NO_PENDING_CHANGES');
   const files: BoardFiles = {};
   const storedFiles: BoardFiles = {};
   const storedBaseFiles: BoardFiles = {};

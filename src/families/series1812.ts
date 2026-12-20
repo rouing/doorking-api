@@ -27,10 +27,9 @@ import { GATE_SETTING_CHANGE_LABEL } from '../board-profiles.ts';
 import { httpError } from '../errors.ts';
 import { parseRelayStatus1812 } from '../gate-pull.ts';
 import { logger } from '../logging.ts';
-import { noteKey } from '../notes.ts';
+import { noteKey, checkEmail } from '../text.ts';
 import { createSeries1812Transport } from '../transports/index.ts';
 import { series1812VerifyIgnore } from '../transports/series1812-stream.ts';
-import { checkEmail } from '../users.ts';
 import {
   addEntry1812, applyResidentEdit1812, deleteResident1812, deviceSlotHolds1812, emptySlots1812, findDuplicates1812,
   isPortalBindableKey1812, isSlotEmpty1812, parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812,
@@ -413,10 +412,12 @@ export const series1812Adapter: GateFamilyAdapter = {
     generateEntryCode(taken: Iterable<string>) {
       return generateSafeEntryCode(taken, SERIES1812_ENTRY_CODE_DIGITS);
     },
-    hasDeviceOnlySlots: true,
     needsWorkingDirDigits: false,
-    isPortalBindableKey: isPortalBindableKey1812,
-    portalEligible: portalEligible1812,
+    portalEligibility: {
+      hasDeviceOnlySlots: true,
+      isBindableKey: isPortalBindableKey1812,
+      isRowEligible: portalEligible1812,
+    },
     validatePortalPhonePayload: validatePortalPhonePayload1812,
     deviceSlotHolds: deviceSlotHolds1812,
     grantAccessDigit(files?: BoardFiles) {
@@ -429,12 +430,6 @@ export const series1812Adapter: GateFamilyAdapter = {
     findDuplicates(files) {
       const data = files[DATA1812_FILE];
       return Buffer.isBuffer(data) ? findDuplicates1812(data) : [];
-    },
-    defaultSendVerifyIgnore() {
-      return series1812VerifyIgnore();
-    },
-    localSyncVerifyIgnore() {
-      return series1812VerifyIgnore();
     },
     editorSnapshot(files) {
       const data = requireData1812(files);
@@ -629,6 +624,12 @@ export const series1812Adapter: GateFamilyAdapter = {
   transports: {
     createTransport(gate, deps) {
       return createSeries1812Transport({ ...gate, systemFamily: 'series1812' }, deps);
+    },
+    defaultSendVerifyIgnore() {
+      return series1812VerifyIgnore();
+    },
+    localSyncVerifyIgnore() {
+      return series1812VerifyIgnore();
     },
   },
 };

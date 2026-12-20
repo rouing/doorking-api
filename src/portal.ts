@@ -364,11 +364,11 @@ async function resolveOrCreateResidentUser(
 async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: string, rawCode: string): Promise<void> {
   const gate = await getGate(tx, phoneKey);
   if (!gate) return;
-  const { directory } = getFamilyAdapter(gate.systemFamily);
-  if (!directory.isPortalBindableKey(rawCode, codeKey)) {
+  const { portalEligibility } = getFamilyAdapter(gate.systemFamily).directory;
+  if (!portalEligibility.isBindableKey(rawCode, codeKey)) {
     throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
   }
-  if (!directory.hasDeviceOnlySlots) return;
+  if (!portalEligibility.hasDeviceOnlySlots) return;
   const trimmed = rawCode.trim();
   const row = await one<{ type: string; slot_meta: { deviceOnly?: boolean; slotIndex?: number } | null }>(
     tx,
@@ -380,7 +380,7 @@ async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: st
     [phoneKey, trimmed, codeKey],
   );
   if (!row) return;
-  if (!directory.portalEligible({
+  if (!portalEligibility.isRowEligible({
     type: row.type as ResidentRow['type'],
     deviceOnly: row.slot_meta?.deviceOnly,
     slotIndex: row.slot_meta?.slotIndex,

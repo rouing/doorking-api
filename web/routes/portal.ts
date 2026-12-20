@@ -377,7 +377,7 @@ export function portalRoutes(modules: Modules): Route[] {
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const caps = capsOf(gate);
-      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps) }];
+      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps), code: 'LIVE_RELAYS_UNAVAILABLE', reason: caps.liveRelaysReason ?? 'connection' }];
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
@@ -464,8 +464,12 @@ export function portalRoutes(modules: Modules): Route[] {
           if (adapter.directory.deviceSlotHolds(latestUnit)) {
             return [409, { error: rerollRefusalMessage(latestUnit) }];
           }
-          const taken = latestRows.map((r) => r.entryCode).filter(Boolean);
+          const taken = [
+            ...latestRows.map((r) => r.entryCode).filter(Boolean),
+            ...latestRows.map((r) => r.directoryCode).filter(Boolean),
+          ];
           if (latestUnit.entryCode) taken.push(latestUnit.entryCode);
+          if (latestUnit.directoryCode) taken.push(latestUnit.directoryCode);
           nextCode = adapter.directory.generateEntryCode(taken, beforeFiles ?? undefined);
           const out = await editResidentInCache(gate.phoneNumber, unit.directoryCode, { entryCode: nextCode }, opts, ctx);
           if (out[0] < 300) {

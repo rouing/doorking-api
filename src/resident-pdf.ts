@@ -104,11 +104,25 @@ function drawEntryCodeBoxes(page: PDFPage, rawEntryCode: unknown, { bold, ink }:
   }
 }
 
+const templateCache = new Map<string, Promise<Buffer>>();
+
+function readTemplateCached(templatePath: string): Promise<Buffer> {
+  let cached = templateCache.get(templatePath);
+  if (!cached) {
+    cached = fs.promises.readFile(templatePath).catch((err) => {
+      templateCache.delete(templatePath);
+      throw err;
+    });
+    templateCache.set(templatePath, cached);
+  }
+  return cached;
+}
+
 export async function fillResidentInstructionsPdf(
   fields: ResidentPdfFields,
   templatePath = RESIDENT_INSTRUCTIONS_TEMPLATE,
 ): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(fs.readFileSync(templatePath));
+  const doc = await PDFDocument.load(await readTemplateCached(templatePath));
   const page = doc.getPages()[0];
   const fonts: PdfFonts = {
     font: await doc.embedFont(StandardFonts.Helvetica),

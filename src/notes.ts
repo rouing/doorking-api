@@ -8,16 +8,8 @@
 import { all, one, run, type Store, phoneDigits } from './db.ts';
 import { httpError } from './errors.ts';
 import { NOTE_MAX } from './shared.ts';
-
-
-
-/**
- * The notes key of a directory code: "0701" and "701" share a note.
- *
- * @param code - Directory code, HTTP status code, or verification code.
- * @returns `string` result.
- */
-export const noteKey = (code: unknown): string => String(code ?? '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+import { noteKey } from './text.ts';
+export { noteKey };
 
 /**
  * { [noteKey(directoryCode)]: note } for the gate.

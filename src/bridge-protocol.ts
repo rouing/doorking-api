@@ -60,31 +60,12 @@ export const BridgeErrorCodeEnum = z.enum([
 
 // --- Device <-> Server WebSocket Messages (DC-5..DC-16, DC-21, DC-26, DC-27) ---
 
-export const ChallengeMsgSchema = z.strictObject({
-  type: z.literal('challenge'),
-  v: z.literal(1),
-  nonce: z.string().min(1).max(128),
-  serverTime: z.string().min(1).max(64),
-});
-
 export const AuthMsgSchema = z.strictObject({
   type: z.literal('auth'),
   v: z.literal(1),
   deviceId: deviceIdSchema,
   publicKey: z.string().min(1).max(512),
   signature: z.string().min(1).max(512),
-});
-
-export const WelcomeMsgSchema = z.strictObject({
-  type: z.literal('welcome'),
-  v: z.literal(1),
-  state: BridgeStateEnum,
-  pingSec: z.int().min(1).max(3600),
-});
-
-export const StateMsgSchema = z.strictObject({
-  type: z.literal('state'),
-  state: BridgeStateEnum,
 });
 
 export const HelloMsgSchema = z.object({
@@ -110,12 +91,6 @@ export const HelloMsgSchema = z.object({
       message: 'claimCodeHash is only allowed when linked is false',
     });
   }
-});
-
-export const SessionMsgSchema = z.strictObject({
-  type: z.literal('session'),
-  state: z.enum(['open', 'closed']),
-  id: positiveInt32,
 });
 
 export const SessionAckMsgSchema = z.strictObject({
@@ -155,17 +130,6 @@ export const ButtonMsgSchema = z.strictObject({
   type: z.literal('button'),
   press: z.literal('short'),
 });
-
-export const IdentifyMsgSchema = z.strictObject({
-  type: z.literal('identify'),
-  seconds: z.int().min(1).max(60),
-});
-
-export const AdminRequestMsgSchema = z.object({
-  type: z.literal('admin'),
-  id: positiveInt32,
-  op: printableAscii(1, 64),
-}).passthrough();
 
 export const AdminResultMsgSchema = z.object({
   type: z.literal('admin_result'),

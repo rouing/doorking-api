@@ -295,8 +295,8 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   assert.match(code, /^\d{5}$/);
   assert.notEqual(code, '12345');
 
-  assert.equal(adapter.directory.portalEligible({ type: 'Resident', deviceOnly: false, slotIndex: 0 }), true);
-  assert.equal(adapter.directory.portalEligible({ type: 'Device', deviceOnly: true, slotIndex: 50 }), false);
+  assert.equal(adapter.directory.portalEligibility.isRowEligible({ type: 'Resident', deviceOnly: false, slotIndex: 0 }), true);
+  assert.equal(adapter.directory.portalEligibility.isRowEligible({ type: 'Device', deviceOnly: true, slotIndex: 50 }), false);
   assert.equal(adapter.directory.deviceSlotHolds({ type: 'Resident', deviceOnly: false, devType: 'card' }), true);
   assert.equal(adapter.directory.deviceSlotHolds({ type: 'Resident', deviceOnly: false, devType: 'access_code' }), false);
 });

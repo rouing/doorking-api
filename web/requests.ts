@@ -295,6 +295,7 @@ function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply 
     status?: unknown;
     statusCode?: unknown;
     code?: string;
+    reason?: string;
     field?: string;
     index?: number;
     radio?: unknown;
@@ -307,6 +308,7 @@ function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply 
   if (status) {
     const message = error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 'Request body too large' : error.message;
     const out: Record<string, unknown> = { error: message };
+    if (status >= 400 && status < 500 && typeof error.reason === 'string') out.reason = error.reason;
     if (typeof error.code === 'string' && !error.code.startsWith('FST_')) {
       out.code = error.code;
       if (typeof error.field === 'string') out.field = error.field;

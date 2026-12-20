@@ -12,7 +12,7 @@ import type { RcvEvent, RcvRecord, RelayLabels } from '../board-files.ts';
 import type { GateSetting } from '../gate-settings.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { parseRelayStatus } from '../gate-pull.ts';
-import type { areaCodeUsage, EditOptions } from '../residents-edit.ts';
+import type { areaCodeUsage, BoardBuffers, EditOptions } from '../residents-edit.ts';
 import type { GateTransport, TransportDeps, TransportGate } from '../transports/index.ts';
 import type { AreaCodeMode, BoardFiles, BoardInfo, GateCapabilities, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
 
@@ -135,23 +135,20 @@ export interface FamilyDirectoryCodec {
   modeEvidence?(files: BoardFiles): AreaCodeMode | null;
   phoneFields(raw: string, existing?: { phone?: string; areaCode?: string; keepLeadingOne?: boolean }): { phone: string; areaCode: string } | null;
   generateEntryCode(taken: Iterable<string>, files?: BoardFiles): string;
-  /** Whether this family has device-only directory slots that cannot bind to the Resident Portal. */
-  readonly hasDeviceOnlySlots: boolean;
   /** Whether canonicalizing a route `:code` requires reading the gate's configured directory-code digit count. */
   readonly needsWorkingDirDigits: boolean;
-  /** Pure key-level check before any SQL lookup: false when the raw/normalized slot key is device-only. */
-  isPortalBindableKey(rawCode: string, codeKey: string): boolean;
-  portalEligible(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>): boolean;
+  /** Portal-eligibility rules (`hasDeviceOnlySlots`, pre-SQL key check, and post-SQL row check). */
+  readonly portalEligibility: {
+    readonly hasDeviceOnlySlots: boolean;
+    isBindableKey(rawCode: string, codeKey: string): boolean;
+    isRowEligible(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>): boolean;
+  };
   /** Validates and normalizes a Resident Portal `kind: 'phone'` change-request payload for this family. */
   validatePortalPhonePayload(unit: ResidentRow, rawPayload: unknown): unknown;
   deviceSlotHolds(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'devType'>): boolean;
   grantAccessDigit(files?: BoardFiles): string;
   /** Finds duplicate directory codes, entry codes, or credentials that block sending. */
   findDuplicates(files: BoardFiles, mode: AreaCodeMode | null): DirectoryDuplicate[];
-  /** Default check-pull verify-ignore byte ranges for non-local-sync sends (omitted when transport supplies them). */
-  defaultSendVerifyIgnore?(): Record<string, Array<[number, number]>>;
-  /** Check-pull verify-ignore byte ranges for local Web Serial sends. */
-  localSyncVerifyIgnore(firmware?: number): Record<string, Array<[number, number]>>;
   /** Decodes the resident editor snapshot (`rows`, `areaCodes`, `emptyCodes`, `dirDigits`, `duplicates`, `grantAccessDigit`). */
   editorSnapshot(files: BoardFiles, mode: AreaCodeMode | null): DirectoryEditorSnapshot;
   /** Normalizes a route `:code` parameter (`strict: false` returns `null` on invalid format instead of throwing). */
@@ -185,7 +182,7 @@ export interface FamilyDirectoryCodec {
     rawRows: unknown[],
     opts: {
       editOpts: EditOptions;
-      checkProfileRefusal?: (before: BoardFiles, after: BoardFiles, mode: AreaCodeMode | null, fields: Record<string, unknown>) => string | null;
+      checkProfileRefusal?: (before: BoardBuffers, after: BoardBuffers, fields: Record<string, unknown>) => string | null;
     },
   ): DirectoryImportResult;
 }
@@ -236,6 +233,10 @@ export interface FamilyRelayCodec {
 /** 5. Transport factory (DKS Cloud SOAP / Direct TCP / Direct RS-232 / Local Web Serial). */
 export interface FamilyTransportFactory {
   createTransport(gate: TransportGate, deps: TransportDeps): GateTransport;
+  /** Default check-pull verify-ignore byte ranges for non-local-sync sends (omitted when transport supplies them). */
+  defaultSendVerifyIgnore?(): Record<string, Array<[number, number]>>;
+  /** Check-pull verify-ignore byte ranges for local Web Serial sends. */
+  localSyncVerifyIgnore(firmware?: number): Record<string, Array<[number, number]>>;
 }
 
 /** Complete adapter for one DoorKing hardware family (`series30`, `series4e` or `series1812`). */

@@ -11,6 +11,8 @@ import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { checkEmail, userKey } from './text.ts';
+export { checkEmail, userKey };
 import { PASSWORD_MIN } from './shared.ts';
 import type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass } from './types.ts';
 
@@ -93,7 +95,6 @@ function normalizeGateRelayMap(raw: unknown): Record<string, number[]> {
   return out;
 }
 
-export const userKey = (user: unknown): string => String(user || '').trim().toLowerCase();
 const fromRow = (row: UserRow): User => ({
   username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', dark: row.dark, mustChangePassword: row.must_change,
   notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, alertPrefs: normalizeAlertPrefs(row.alert_prefs, row.notify_alerts),
@@ -150,19 +151,6 @@ export function checkUserPhone(given: unknown): string {
     throw httpError('Enter a 10-digit US/Canada number, or + and the country code (for example +44 20 7946 0958)');
   }
   return parsed.number;
-}
-
-/**
- * '' (no email) or a lower-case address.
- *
- * @param email - Email address.
- * @returns `string` result.
- * @throws HTTP 400 error on invalid input or conflict.
- */
-export function checkEmail(email: unknown): string {
-  const name = userKey(email);
-  if (name && (name.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(name))) throw httpError('That email address doesn\'t look right');
-  return name;
 }
 
 /**

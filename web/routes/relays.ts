@@ -32,7 +32,7 @@ export function relaysRoutes(modules: Modules): Route[] {
     // releases when time expires.
     route('GET', `${G}/relays`, 'gate', ({ gate }) => {
       const caps = capsOf(gate);
-      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps) }];
+      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps), code: 'LIVE_RELAYS_UNAVAILABLE', reason: caps.liveRelaysReason ?? 'connection' }];
       return withAccount(gate, async (): Promise<Reply> => {
         try {
           const [relays, labels] = await Promise.all([transportFor(gate).checkRelays(), effectiveRelayLabels(gate)]);
@@ -65,14 +65,13 @@ export function relaysRoutes(modules: Modules): Route[] {
       const baseCaps = baseCapsOf(gate);
       const opening = Object.values(body).some((value) => value === true);
       const liveCaps = opening ? caps : baseCaps;
-      if (!liveCaps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, liveCaps) }];
+      if (!liveCaps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, liveCaps), code: 'LIVE_RELAYS_UNAVAILABLE', reason: liveCaps.liveRelaysReason ?? 'connection' }];
       const desired: Record<string, boolean> = {};
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const [prefs, base] = await Promise.all([prefsOf(gate.phoneNumber), dk.readBaseFiles(store, gate.phoneNumber)]);
       const cmd = adapter.relays.commandRelays(prefs);
       const releasable = adapter.relays.openableRelays(base?.files ?? null, prefs, baseCaps);
       const openable = opening ? adapter.relays.openableRelays(base?.files ?? null, prefs, caps) : releasable;
-      const maxAllowed = releasable.length ? releasable[releasable.length - 1] : 0;
       for (const key of Object.keys(body)) {
         if (typeof body[key] !== 'boolean') continue;
         const relay = Number(key);
@@ -80,10 +79,11 @@ export function relaysRoutes(modules: Modules): Route[] {
           const profileRemoved = body[key] && /^\d{1,2}$/.test(key) && (relay === 0
             ? baseCaps.supportsRelay0 && !caps.supportsRelay0
             : relay >= caps.maxRelays && relay < baseCaps.maxRelays);
+          const allowedSet = body[key] ? openable : releasable;
           return [400, { error: profileRemoved
             ? dk.profileUnsupportedMessage(gate, relay === 0 ? 'supportsRelay0' : 'supportsTracker')
             : !baseCaps.supportsTracker
-              ? `Relay ${key} is not available on this 1812 gate (openable relays: 0-${maxAllowed})`
+              ? `Relay ${key} is not available on this 1812 gate (${body[key] ? 'openable' : 'releasable'} relays: ${allowedSet.join(', ') || 'none'})`
               : cmd.includes(relay)
                 ? `Relay ${key} is a Tracker command relay; use relays ${relay === 1 ? '11-18' : '3-10'} instead`
                 : `Relay ${key} is not available (relays 3-18 need their Tracker box on the Relays page)` }];
@@ -101,8 +101,10 @@ export function relaysRoutes(modules: Modules): Route[] {
       const releaseAt = dk.parseHoldDuration({ holdMinutes: body.holdMinutes, releaseAt: body.releaseAt });
       const labels = await effectiveRelayLabels(gate, { prefs });
       const untilText = releaseAt ? ` (auto-release ${releaseAt.toLocaleTimeString('en-US')})` : '';
-      const summary = Object.entries(desired)
-        .map(([key, on]) => `${labels[key] || `Relay ${key}`} ${on ? `held open${untilText}` : 'released'}`).join(', ');
+      const rawReason = typeof body.reason === 'string' ? body.reason.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200) : '';
+      const reasonText = rawReason ? ` — ${rawReason}` : '';
+      const summary = `${Object.entries(desired)
+        .map(([key, on]) => `${labels[key] || `Relay ${key}`} ${on ? `held open${untilText}` : 'released'}`).join(', ')}${reasonText}`;
       const record = async (result: string, error?: string) => {
         logger('gate')[error ? 'error' : 'info']`Gate ${gate.phoneNumber}: ${summary} by ${session.user}: ${result}${error ? ` (${error})` : ''}`;
         await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'relay', summary, result, ...(error && { error }) });
@@ -141,7 +143,7 @@ export function relaysRoutes(modules: Modules): Route[] {
     // While a board profile has taken live relays away, a timer can only run out or be replaced by a release.
     route('DELETE', `${G}/relays/:relay/timer`, 'gate-admin', async ({ session, gate, params }) => {
       const caps = capsOf(gate);
-      if (baseCapsOf(gate).liveRelays && !caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps) }];
+      if (baseCapsOf(gate).liveRelays && !caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps), code: 'LIVE_RELAYS_UNAVAILABLE', reason: caps.liveRelaysReason ?? 'connection' }];
       const relay = Number(params.relay);
       const refused = relayNumberRefusal(gate, relay);
       if (refused) return refused;

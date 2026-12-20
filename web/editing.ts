@@ -139,7 +139,8 @@ function createWorkingCopy(deps: ContextModule) {
   const gateData = async (phone: string, page: { before?: number; limit: number }) => {
     const family = dk.getGateFamily(store, phone);
     const [prefs, tx, pulledAt, working, systemFamily, prevBoundaryRow] = await Promise.all([
-      prefsOf(phone), dk.readTransactionPage(store, phone, page),
+      prefsOf(phone),
+      family.then((f) => dk.readTransactionPage(store, phone, { ...page, systemFamily: f })),
       dk.txPulledAt(store, phone), dk.loadWorkingState(store, phone),
       family,
       page.before != null
@@ -211,7 +212,8 @@ function createWorkingCopy(deps: ContextModule) {
    * @returns Computed result.
    */
   const cameraTransactions = async (phone: string): Promise<TxRow[]> => {
-    const [page, systemFamily] = await Promise.all([dk.readTransactionPage(store, phone), dk.getGateFamily(store, phone)]);
+    const systemFamily = await dk.getGateFamily(store, phone);
+    const page = await dk.readTransactionPage(store, phone, { systemFamily });
     const txCodec = dk.getFamilyAdapter(systemFamily).transactions;
     return page.records.filter((record) => txCodec.hasValidDate(record)).map((record) => {
       const { eventType, access } = txCodec.decodeEvent(record);

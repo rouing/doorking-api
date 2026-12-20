@@ -5,11 +5,9 @@
  * `src/email.ts`). Blocks loopback and cloud metadata URLs by default to prevent SSRF.
  */
 import crypto from 'node:crypto';
-import dns from 'node:dns/promises';
-import net from 'node:net';
-import ipaddr from 'ipaddr.js';
 import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { BLOCKED_HOSTNAME_RE, createSafeFetch, isBlockedIp } from './net-safety.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
 export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
@@ -56,18 +54,6 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
   lastStatus: row.last_status, lastError: row.last_error, createdAt: row.created_at, sentAt: row.sent_at,
 });
 
-/**
- * Returns true if `raw` is a non-unicast IPv4/IPv6 address (loopback, link-local, RFC 1918 private LAN, CGNAT,
- * ULA, multicast, unspecified, reserved, or IPv4-mapped IPv6 targeting any of the above), via `ipaddr.js`.
- */
-function isBlockedIp(raw: string): boolean {
-  const ip = raw.trim().replace(/^\[|\]$/g, '');
-  if (!ipaddr.isValid(ip)) return false;
-  return ipaddr.process(ip).range() !== 'unicast';
-}
-
-const BLOCKED_HOSTNAME_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i;
-
 /** True when `host` (with or without IPv6 brackets) is loopback, private, link-local, or internal. */
 function isBlockedHost(host: string): boolean {
   const clean = host.replace(/^\[|\]$/g, '');
@@ -89,25 +75,6 @@ export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Web
     throw httpError(`${label} cannot target loopback, private network, or link-local addresses`);
   }
   return parsed.toString();
-}
-
-/**
- * Resolves `hostname` via DNS and rejects any destination that resolves to a private, loopback, or link-local IP
- * (prevents DNS-rebinding / split-horizon SSRF).
- */
-export async function assertPublicHostname(url: string, allowLocal = false): Promise<void> {
-  if (allowLocal) return;
-  const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
-  if (isBlockedHost(host)) {
-    throw httpError('Destination host cannot target loopback, private network, or link-local addresses');
-  }
-  if (net.isIP(host)) return;
-  const records = await dns.lookup(host, { all: true }).catch(() => {
-    throw httpError('Destination host could not be resolved');
-  });
-  if (!records.length || records.some((rec) => isBlockedIp(rec.address))) {
-    throw httpError('Destination host resolves to a private or loopback address');
-  }
 }
 
 /**
@@ -256,13 +223,22 @@ export async function queueWebhookEvent(store: Store, phone: string, event: Webh
   return matching.length;
 }
 
+const NATIVE_FETCH = globalThis.fetch;
+
+const safeWebhookFetch = createSafeFetch({
+  allowLocal: false,
+  followRedirects: false,
+  timeoutMs: DELIVERY_TIMEOUT_MS,
+  label: 'Webhook',
+});
+
 async function postSigned(url: string, secret: string, event: string, deliveryId: string, body: string, fetchFn: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = signWebhookPayload(secret, timestamp, body);
   try {
-    // Skip DNS SSRF check only when a custom test fetch is injected (e.g. unit tests hitting mock endpoints).
-    if (fetchFn === fetch) await assertPublicHostname(url, false);
-    const res = await fetchFn(url, {
+    // Use DNS-pinning fetch for live deliveries; keep direct invocation when tests inject or stub fetch.
+    const transport = fetchFn === NATIVE_FETCH ? safeWebhookFetch : fetchFn;
+    const res = await transport(url, {
       method: 'POST',
       redirect: 'error',
       headers: {
@@ -275,6 +251,9 @@ async function postSigned(url: string, secret: string, event: string, deliveryId
       body,
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
+    if (res.status >= 300 && res.status < 400) {
+      return { ok: false, status: res.status, error: `Unexpected redirect (${res.status})` };
+    }
     return res.ok ? { ok: true, status: res.status } : { ok: false, status: res.status, error: `HTTP ${res.status}` };
   } catch (err) {
     return { ok: false, status: 0, error: String((err as Error).message || err).slice(0, 300) };

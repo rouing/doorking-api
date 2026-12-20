@@ -95,6 +95,6 @@ export function extractMode(
 export function refuseDuplicates(adapter: GateFamilyAdapter, files: BoardFiles, mode: AreaCodeMode | null): void {
   const dups = adapter.directory.findDuplicates(files, mode);
   if (dups.length) {
-    throw httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409);
+    throw httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409, 'SEND_BLOCKED_DUPLICATES');
   }
 }

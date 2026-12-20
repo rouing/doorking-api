@@ -970,7 +970,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         if (storedTs === null) {
           await dk.setMeta(store, metaKey, String(afterTs));
         }
-        const { records } = await dk.readTransactionPage(store, gate.phoneNumber, { limit: 500 });
+        const { records } = await dk.readTransactionPage(store, gate.phoneNumber, { limit: 500, systemFamily: gate.systemFamily });
         const burst = dk.detectRepeatedDeniedCodes(records, rule, afterTs, gate.systemFamily);
         if (burst) {
           await dk.setMeta(store, metaKey, String(burst.lastTs));
@@ -1138,7 +1138,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     }
     const profileBlockers = [...recordBlockers, ...configBlockers.map(({ row }) => row)];
     if (profileBlockers.length && !preview) {
-      throw dk.httpError(profileBlockersText(gate, recordBlockers, configBlockers, caps, blankLevel, blankCodes), 409);
+      throw dk.httpError(profileBlockersText(gate, recordBlockers, configBlockers, caps, blankLevel, blankCodes), 409, 'SEND_BLOCKED_PROFILE');
     }
     const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
     return { ...prepared, counts, preparedAt, profileBlockers };
@@ -1190,7 +1190,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const nextBoardInfo = boardInfo ?? pushed.boardInfo;
       if (nextBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, nextBoardInfo);
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
-        ignore: pushed.verifyIgnore ?? adapter.directory.defaultSendVerifyIgnore?.(),
+        ignore: pushed.verifyIgnore ?? adapter.transports.defaultSendVerifyIgnore?.(),
       });
       const mode = await pulledMode(gate.phoneNumber, files, { mode: prepared.mode, verified: check.matches, phone: prepared.files['phone.bin'] });
       log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
@@ -1269,7 +1269,9 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
   async function pulseRelay(gate: Gate, relay: number, pulseSeconds: number): Promise<{ alreadyOpen: boolean }> {
     const caps = capsOf(gate);
     if (!caps.liveRelays) {
-      throw dk.httpError(dk.liveRelaysRefusal(gate, caps), 409);
+      throw Object.assign(dk.httpError(dk.liveRelaysRefusal(gate, caps), 409, 'LIVE_RELAYS_UNAVAILABLE'), {
+        reason: caps.liveRelaysReason ?? 'connection',
+      });
     }
     const seconds = Math.min(15, Math.max(2, Math.round(pulseSeconds || 4)));
     const account = await acquireAccount(gate);
@@ -1607,7 +1609,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const cutoff = lease.cutoff ?? new Date();
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
       log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);
-      const verifyIgnore = adapter.directory.localSyncVerifyIgnore(sendFirmware);
+      const verifyIgnore = adapter.transports.localSyncVerifyIgnore(sendFirmware);
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
         ignore: verifyIgnore,
       });

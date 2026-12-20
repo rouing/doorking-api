@@ -23,6 +23,7 @@ interface OpenSseOptions {
   onStart: (writeEvent: (eventName: string, payload: unknown) => void) => void;
   onEvent: (ev: GateSseEvent, writeEvent: (eventName: string, payload: unknown) => void) => void;
   verifyAccess?: () => Promise<boolean>;
+  requireStaff?: boolean;
 }
 
 /**
@@ -529,7 +530,12 @@ export function createAuth(deps: ContextModule) {
     return by.length ? `Your account signs in with ${by.join(' or ')}; password sign-in is turned off for it` : null;
   }
   /** Re-verifies an open SSE client's cookie/native session or API key and gate access. */
-  async function verifySseAuth(req: FastifyRequest, gate: Gate, verifyAccess?: () => Promise<boolean>): Promise<boolean> {
+  async function verifySseAuth(
+    req: FastifyRequest,
+    gate: Gate,
+    verifyAccess?: () => Promise<boolean>,
+    requireStaff = false,
+  ): Promise<boolean> {
     try {
       const authHeader = req.headers.authorization;
       if (authHeader !== undefined) {
@@ -537,16 +543,19 @@ export function createAuth(deps: ContextModule) {
         if (!bearer) return false;
         if (!bearer[1].startsWith(NATIVE_SESSION_PREFIX)) {
           const apiKey = await dk.findApiKey(store, bearer[1]);
-          return Boolean(apiKey && apiKey.phone === gate.phoneNumber);
+          if (!apiKey || apiKey.phone !== gate.phoneNumber) return false;
+          return !requireStaff || apiKey.role !== 'resident';
         }
         const nativeSession = await sessionFromToken(bearer[1].slice(NATIVE_SESSION_PREFIX.length));
         if (!nativeSession) return false;
-        if (!await dk.accessOf(store, gate.phoneNumber, nativeSession.user)) return false;
+        const role = await dk.accessOf(store, gate.phoneNumber, nativeSession.user);
+        if (!role || (requireStaff && role === 'resident')) return false;
         return verifyAccess ? verifyAccess() : true;
       }
       const cookieSession = await currentSession(req);
       if (!cookieSession) return false;
-      if (!await dk.accessOf(store, gate.phoneNumber, cookieSession.user)) return false;
+      const role = await dk.accessOf(store, gate.phoneNumber, cookieSession.user);
+      if (!role || (requireStaff && role === 'resident')) return false;
       return verifyAccess ? verifyAccess() : true;
     } catch {
       return false;
@@ -577,7 +586,7 @@ export function createAuth(deps: ContextModule) {
       if (raw.writableEnded || raw.destroyed) { cleanup(); return; }
       raw.write(': keepalive\n\n');
       if (++ticks % 4 === 0) {
-        void verifySseAuth(opts.req, opts.gate, opts.verifyAccess).then((ok) => { if (!ok) cleanup(); });
+        void verifySseAuth(opts.req, opts.gate, opts.verifyAccess, opts.requireStaff).then((ok) => { if (!ok) cleanup(); });
       }
     }, 25_000);
     keepalive.unref();

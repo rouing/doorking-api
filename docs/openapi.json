@@ -2861,10 +2861,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Optional audit log reason recorded in gate history."
+                  }
+                },
                 "additionalProperties": {
                   "type": "boolean"
                 },
-                "description": "relay number -> true (hold open) / false (release)"
+                "description": "relay number -> true (hold open) / false (release), plus optional `reason` string."
               },
               "example": {
                 "1": true
@@ -15118,6 +15125,12 @@
         "type": "object",
         "properties": {
           "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "reason": {
             "type": "string"
           }
         },

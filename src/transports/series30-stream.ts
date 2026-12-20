@@ -89,7 +89,6 @@ export const S30_IMAGE_SIZE = S30_IMAGE_SIZE_BYTES;
 export const S30_NAMES_LEN = 64000;
 export const S30_GAP_LEN = 0x1380;
 export const S30_PHONE_LEN = 0x7580;
-export const S30_CARDS_LEN = 0x7d00;
 /** The 'C' pull: TMP.BIN = rcv_out.bin (10000 x 10-byte ring + 6-byte trailer). */
 export const S30_TRANSACTIONS_SIZE = 100_006;
 /** The names header sent in four pieces (3 x 0x400 + 0x380) before the paced body. */

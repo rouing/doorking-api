@@ -11,6 +11,7 @@ import path from 'node:path';
 import { all, one, run, type Store } from './db.ts';
 import type { BridgeBoardVariant } from './bridge-devices.ts';
 import { httpError } from './errors.ts';
+import { createSafeFetch } from './net-safety.ts';
 
 export const BRIDGE_BOARD_VARIANTS = ['p4-eth', 'p4-wifi6', 'p4-nano'] as const;
 export const BRIDGE_OTA_MAX_BYTES = 4_194_304;
@@ -29,6 +30,7 @@ const GITHUB_MERGED_DOWNLOAD_MAX_BYTES = 16 * 1024 * 1024;
 const GITHUB_OTA_TAG_RE = /^v?[0-9A-Za-z._-]{1,40}$/;
 const GITHUB_OTA_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_MEDIA_DIR = path.resolve(import.meta.dirname, '..');
+const NATIVE_FETCH = globalThis.fetch;
 
 export interface BridgeOtaPqSig {
   alg: string;
@@ -789,11 +791,28 @@ function githubApiHeaders(): Record<string, string> {
   return headers;
 }
 
+function githubFetchFor(fetchImpl: typeof fetch, timeoutMs: number, maxResponseBytes: number, followRedirects = true): typeof fetch {
+  if (fetchImpl !== NATIVE_FETCH) return fetchImpl;
+  return createSafeFetch({
+    allowLocal: false,
+    timeoutMs,
+    maxResponseBytes,
+    followRedirects,
+    label: 'GitHub',
+    validateUrl: (url) => {
+      if (!isAllowedGithubAssetUrl(url.href)) {
+        throw new BridgeOtaValidationError('Disallowed GitHub OTA URL.', 'bridge_ota_disallowed_url', 'url');
+      }
+    },
+  });
+}
+
 async function fetchGithubReleaseJson(
   url: string,
   fetchImpl: typeof fetch,
 ): Promise<GithubReleasePayload> {
-  const res = await fetchImpl(url, {
+  const transport = githubFetchFor(fetchImpl, GITHUB_OTA_API_TIMEOUT_MS, 2 * 1024 * 1024);
+  const res = await transport(url, {
     headers: githubApiHeaders(),
     signal: AbortSignal.timeout(GITHUB_OTA_API_TIMEOUT_MS),
   });
@@ -876,59 +895,72 @@ async function readResponseWithByteCap(res: Response, maxBytes: number): Promise
 
 const GITHUB_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-async function fetchGithubAssetBuffer(
+export async function fetchGithubAssetBuffer(
   asset: GithubReleaseAsset,
   fetchImpl: typeof fetch,
   timeoutMs: number,
   maxBytes: number,
 ): Promise<Buffer> {
   const token = githubOtaToken();
-  if (token && typeof asset.url === 'string' && isAllowedGithubAssetUrl(asset.url)) {
-    let res = await fetchImpl(asset.url, {
-      headers: {
-        Accept: 'application/octet-stream',
-        'User-Agent': 'doorking-api',
-        Authorization: `Bearer ${token}`,
-      },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (GITHUB_REDIRECT_STATUSES.has(res.status)) {
-      const location = res.headers?.get?.('location') ?? '';
-      if (!isAllowedGithubAssetUrl(location)) {
-        throw new BridgeOtaValidationError(
-          `Disallowed GitHub asset redirect URL for ${asset.name}.`,
-          'bridge_ota_disallowed_url',
-          'url',
-        );
-      }
-      res = await fetchImpl(location, {
-        headers: { 'User-Agent': 'doorking-api' },
+  const transport = githubFetchFor(fetchImpl, timeoutMs, maxBytes, false);
+  const redirectTransport = githubFetchFor(fetchImpl, timeoutMs, maxBytes, true);
+  try {
+    if (token && typeof asset.url === 'string' && isAllowedGithubAssetUrl(asset.url)) {
+      let res = await transport(asset.url, {
+        headers: {
+          Accept: 'application/octet-stream',
+          'User-Agent': 'doorking-api',
+          Authorization: `Bearer ${token}`,
+        },
+        redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (GITHUB_REDIRECT_STATUSES.has(res.status)) {
+        const location = res.headers?.get?.('location') ?? '';
+        if (!isAllowedGithubAssetUrl(location)) {
+          throw new BridgeOtaValidationError(
+            `Disallowed GitHub asset redirect URL for ${asset.name}.`,
+            'bridge_ota_disallowed_url',
+            'url',
+          );
+        }
+        res = await redirectTransport(location, {
+          headers: { 'User-Agent': 'doorking-api' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      }
+      if (!res.ok) {
+        throw httpError(`Failed to download GitHub asset ${asset.name} (${res.status}).`, 502);
+      }
+      return await readResponseWithByteCap(res, maxBytes);
     }
+
+    const downloadUrl = asset.browser_download_url ?? '';
+    if (!isAllowedGithubAssetUrl(downloadUrl)) {
+      throw new BridgeOtaValidationError(
+        `Disallowed GitHub asset URL for ${asset.name}.`,
+        'bridge_ota_disallowed_url',
+        'url',
+      );
+    }
+    const res = await redirectTransport(downloadUrl, {
+      headers: { 'User-Agent': 'doorking-api' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     if (!res.ok) {
       throw httpError(`Failed to download GitHub asset ${asset.name} (${res.status}).`, 502);
     }
-    return readResponseWithByteCap(res, maxBytes);
+    return await readResponseWithByteCap(res, maxBytes);
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'RESPONSE_TOO_LARGE') {
+      throw new BridgeOtaValidationError(
+        `GitHub asset exceeds maximum allowed size (${maxBytes} bytes).`,
+        'bridge_ota_invalid_size',
+        'file',
+      );
+    }
+    throw err;
   }
-
-  const downloadUrl = asset.browser_download_url ?? '';
-  if (!isAllowedGithubAssetUrl(downloadUrl)) {
-    throw new BridgeOtaValidationError(
-      `Disallowed GitHub asset URL for ${asset.name}.`,
-      'bridge_ota_disallowed_url',
-      'url',
-    );
-  }
-  const res = await fetchImpl(downloadUrl, {
-    headers: { 'User-Agent': 'doorking-api' },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) {
-    throw httpError(`Failed to download GitHub asset ${asset.name} (${res.status}).`, 502);
-  }
-  return readResponseWithByteCap(res, maxBytes);
 }
 
 function parseOtaManifest(rawJson: unknown): {

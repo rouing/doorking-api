@@ -30,7 +30,7 @@ import {
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '../transports/series30-stream.ts';
-import { checkEmail } from '../users.ts';
+import { checkEmail } from '../text.ts';
 import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow } from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
@@ -270,13 +270,15 @@ export const series30Adapter: GateFamilyAdapter = {
     generateEntryCode(taken: Iterable<string>) {
       return generateSafeEntryCode(taken, SERIES30_ENTRY_CODE_DIGITS);
     },
-    hasDeviceOnlySlots: false,
     needsWorkingDirDigits: true,
-    isPortalBindableKey() {
-      return true;
-    },
-    portalEligible(row) {
-      return row.type === 'Resident';
+    portalEligibility: {
+      hasDeviceOnlySlots: false,
+      isBindableKey() {
+        return true;
+      },
+      isRowEligible(row) {
+        return row.type === 'Resident';
+      },
     },
     validatePortalPhonePayload(_unit, rawPayload) {
       return rawPayload;
@@ -295,9 +297,6 @@ export const series30Adapter: GateFamilyAdapter = {
     },
     findDuplicates(files, mode) {
       return findDuplicates(toBoardBuffers(files, mode));
-    },
-    localSyncVerifyIgnore(firmware) {
-      return series30VerifyIgnore(firmware);
     },
     editorSnapshot(files, mode) {
       const bufs = toBoardBuffers(files, mode);
@@ -411,7 +410,7 @@ export const series30Adapter: GateFamilyAdapter = {
           const next = isNew
             ? applyShownRule(addEntry(simulated, { ...fields, directoryCode: code }, editOpts), code)
             : applyShownRule(applyResidentEdit(simulated, { ...fields, directoryCode: code }, editOpts), code);
-          const refusal = checkProfileRefusal?.(fromBoardBuffers(simulated), fromBoardBuffers(next), simulated.areaCodeMode, fields);
+          const refusal = checkProfileRefusal?.(simulated, next, fields);
           if (refusal) throw httpError(refusal, 409);
           simulated = next;
           if (isNew) {
@@ -500,6 +499,9 @@ export const series30Adapter: GateFamilyAdapter = {
   transports: {
     createTransport(gate, deps) {
       return createGateTransport({ ...gate, systemFamily: 'series30' }, { ...deps, firmwareRange: series30Adapter.firmwareRange ?? undefined });
+    },
+    localSyncVerifyIgnore(firmware) {
+      return series30VerifyIgnore(firmware);
     },
   },
 };

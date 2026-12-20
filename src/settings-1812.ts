@@ -1068,6 +1068,9 @@ export function applySettings1812(
     const value = scalarInputText1812(raw, field.name);
     if (field.secret && value.length > 0 && ALL_BULLETS_RE.test(value)) continue;
     if (!field.editable || !field.encode) throw httpError(`${field.name} is read-only.`, 400);
+    if (!skipValidation && field.secret && value.trim().length === 0) {
+      throw httpError(`${field.name} cannot be cleared to blank. Enter a new value or omit it to keep the current value.`, 400);
+    }
     if (!skipValidation) checkFirmwareGate(key, value, boardInfo);
     const fromRaw = field.decode(out);
     const prevBytes = Buffer.from(out.subarray(field.offset, field.offset + field.size));
