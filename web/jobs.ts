@@ -10,10 +10,6 @@ import {
   BRIDGE_BUSY, BRIDGE_IN_USE, BRIDGE_PULL_UNSAFE, BRIDGE_TRIGGER_MODE, scanBridgeImageForTrigger,
 } from '../src/transports/bridge-stream.ts';
 import type { RecordChange } from '../src/audit.ts';
-import { DATA1812_FILE } from '../src/board-1812.ts';
-import { RCV_1812_FILE_SIZE, RCV_1812_HEADER_SIZE, RCV_1812_RING_RECORDS } from '../src/board-1812-events.ts';
-import { findDuplicates1812 } from '../src/residents-1812.ts';
-import { series1812VerifyIgnore } from '../src/transports/series1812-stream.ts';
 import type { GateConfig, GateRole, JobErrorCode, RelayTimer, Schedule, ScheduleAction } from '../src/types.ts';
 import { WRITES_1812_DISABLED, type Gate, type JobEventPayload, type JobInfo, type JobState, type LocalSyncLease, type LocalSyncPhase, type LocalSyncWhat, type PortalStatus, type PullSteps, type Reply, type SessionRequest } from './context.ts';
 import type { ContextModule } from './context.ts';
@@ -58,15 +54,6 @@ export function decodeStrictBase64(value: unknown, expectedBytes: number, fieldN
     throw dk.httpError(`${fieldName} must be valid base64 encoding exactly ${expectedBytes} bytes`, 400);
   }
   return buf;
-}
-
-/** Unpacks a 131,072-byte FULLHTTP.BIN image, turning format errors into HTTP 400. */
-export function unpackFullHttpBinChecked(buf: Buffer): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer } {
-  try {
-    return dk.unpackFullHttpBin(buf);
-  } catch (err) {
-    throw dk.httpError((err as Error).message, 400);
-  }
 }
 
 /**
@@ -437,7 +424,7 @@ type Connections = ReturnType<typeof createConnections>;
  * @returns Operation result.
  */
 function createTransfers(deps: ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule, connections: Connections) {
-  const { applyAreaCodeSetting, areaCodesFallback, asGate, baseCapsOf, bridgeLinks, capsOf, config, connTypeChangeRefusal, defaults, effectiveRelayLabels, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, refuseDuplicates, sendGateSyncPush, serial, store, workingBuffers } = deps;
+  const { applyAreaCodeSetting, areaCodesFallback, asGate, baseCapsOf, bridgeLinks, capsOf, config, connTypeChangeRefusal, defaults, effectiveRelayLabels, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, localSyncLeaseMs, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, sendGateSyncPush, serial, store, workingBuffers } = deps;
   const { transportFor } = deps;
   const { jobs, accountBusy, busyMessage, lockKeyOf, acquireAccount, currentJob, isStopping, pruneAllExpiredLeases, pruneExpiredLease, releaseAccount, requireSameConnection, setLeaseExpiryHandler } = connections;
 
@@ -1106,14 +1093,6 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
    * @param [opts] - preview: report profileBlockers instead of refusing.
    * @returns Promise resolving to `PreparedSend`.
    */
-  // Refuses (409) a 1812 send while the working copy holds duplicate directory codes or devices.
-  function refuseDuplicates1812(files: dk.BoardFiles): void {
-    const data1812 = files[DATA1812_FILE];
-    if (!data1812) return;
-    const dups = findDuplicates1812(data1812);
-    if (!dups.length) return;
-    throw dk.httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409);
-  }
   async function prepareGateSend(gate: Gate, { preview = false }: { preview?: boolean } = {}): Promise<PreparedSend> {
     const preparedAt = new Date();
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
@@ -1124,8 +1103,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
     // gate's lock, so an edit saved meanwhile must not change what is checked without changing what is sent.
     const { storedFiles, storedBaseFiles, mode, baseMode } = prepared;
     const workingBufs = triad ? dk.toBoardBuffers(storedFiles, mode) : null;
-    if (workingBufs) refuseDuplicates(workingBufs);
-    if (adapter.layout === '1812-flat') refuseDuplicates1812(storedFiles);
+    dk.refuseDuplicates(adapter, storedFiles, mode);
     const blankLevel = triad ? dk.blankSecurityLevel(storedFiles['names.bin']) : '';
     const blankCodes = workingBufs ? dk.blankEntryCodes(workingBufs) : new Set<string>();
     const caps = capsOf(gate);
@@ -1185,7 +1163,12 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       throw dk.httpError(WRITES_1812_DISABLED, 409);
     }
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    if (adapter.layout === '1812-flat') refuseDuplicates1812(prepared.storedFiles[DATA1812_FILE] ? prepared.storedFiles : prepared.files);
+    const checkFiles = adapter.cacheFiles.every((name) => Buffer.isBuffer(prepared.storedFiles[name]))
+      ? prepared.storedFiles
+      : prepared.files;
+    if (adapter.cacheFiles.every((name) => Buffer.isBuffer(checkFiles[name]))) {
+      dk.refuseDuplicates(adapter, checkFiles, prepared.mode);
+    }
     const cutoff = prepared.preparedAt ?? new Date();
     // The upload session states the mode of the files it uploads; the check pull keeps the gate's setting.
     return startJob(gate, 'send', () => sessionRequest(gate, 'send', {
@@ -1206,9 +1189,8 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const { files, boardInfo } = await transportFor(gate).pull('residents', pullRequest, { onStatus: log });
       const nextBoardInfo = boardInfo ?? pushed.boardInfo;
       if (nextBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, nextBoardInfo);
-      const defaultIgnore = adapter.layout === '1812-flat' ? series1812VerifyIgnore() : undefined;
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
-        ignore: pushed.verifyIgnore ?? defaultIgnore,
+        ignore: pushed.verifyIgnore ?? adapter.directory.defaultSendVerifyIgnore?.(),
       });
       const mode = await pulledMode(gate.phoneNumber, files, { mode: prepared.mode, verified: check.matches, phone: prepared.files['phone.bin'] });
       log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
@@ -1549,22 +1531,9 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
         } catch (err) {
           throw dk.httpError((err as Error).message, 400);
         }
-      } else if (lease.what === 'transactions' && adapter.layout === '1812-flat') {
-        txBuf = decodeStrictBase64(body.rcvOutB64, RCV_1812_FILE_SIZE, 'rcvOutB64');
-        if (txBuf.length < RCV_1812_HEADER_SIZE) {
-          throw dk.httpError('rcvOutB64 must include a valid 1812 ring-buffer header', 400);
-        }
-        const status = txBuf[0];
-        const head = txBuf.readUInt16LE(1);
-        const tail = txBuf.readUInt16LE(3);
-        if (status !== 0xff && (head > RCV_1812_RING_RECORDS || tail > RCV_1812_RING_RECORDS)) {
-          throw dk.httpError('rcvOutB64 must start with a valid 1812 ring-buffer header', 400);
-        }
       } else if (lease.what === 'transactions') {
-        txBuf = decodeStrictBase64(body.rcvOutB64, dk.S30_TRANSACTIONS_SIZE, 'rcvOutB64');
-        if (!dk.hasRingTrailer(txBuf)) {
-          throw dk.httpError('rcvOutB64 must end with a valid TMP.BIN ring-buffer trailer', 400);
-        }
+        txBuf = decodeStrictBase64(body.rcvOutB64, adapter.transactions.localSyncImageSize, 'rcvOutB64');
+        adapter.transactions.validateLocalSyncBuffer(txBuf);
       } else {
         if (body.sendOutcome !== 'sent' && body.sendOutcome !== 'resumed') {
           throw dk.httpError('sendOutcome must be "sent" or "resumed"', 400);
@@ -1617,7 +1586,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
 
       if (lease.what === 'transactions') {
         const buf = txBuf!;
-        log(`Read ${adapter.layout === '1812-flat' ? 'RCV_OUT.BIN' : 'rcv_out.bin'} (${buf.length} bytes)`);
+        log(`Read ${adapter.transactions.localSyncFileName} (${buf.length} bytes)`);
         const merged = await handleTransactionsPulled(gate, buf, log, { incremental: false, prevMarker: null });
         job.state = 'done';
         job.finishedAt = new Date();
@@ -1638,9 +1607,7 @@ function createTransfers(deps: ContextModule & EditingModule & MailModule & Push
       const cutoff = lease.cutoff ?? new Date();
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
       log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);
-      const verifyIgnore = adapter.layout === '1812-flat'
-        ? series1812VerifyIgnore()
-        : dk.series30VerifyIgnore(sendFirmware);
+      const verifyIgnore = adapter.directory.localSyncVerifyIgnore(sendFirmware);
       const check = await dk.verifySend(store, gate.phoneNumber, namesInWireShape(adapter, files), namesInWireShape(adapter, prepared.files), {
         ignore: verifyIgnore,
       });

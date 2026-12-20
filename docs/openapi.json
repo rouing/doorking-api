@@ -522,7 +522,7 @@
         ],
         "summary": "Add a resident or vendor",
         "x-role": "editor",
-        "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`). On Series 30 gates, `directoryCode` and `name` are required. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`, and returns `directoryCode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
+        "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`) and returns the resolved `directoryCode` across all families. On Series 30 and Series 4E gates, both `directoryCode` and `name` are required. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -563,7 +563,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EditReply"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/EditReply"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "directoryCode": {
+                          "type": "string",
+                          "description": "Resolved directory code or slot key of the created entry."
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -582,6 +595,71 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "x-auth": "apikey"
+      }
+    },
+    "/api/gates/{phone}/residents/suggest-code": {
+      "get": {
+        "tags": [
+          "Residents"
+        ],
+        "summary": "Suggest safe entry codes",
+        "x-role": "readonly",
+        "description": "Generates one or more cryptographically random, non-weak keypad entry codes that do not collide with existing entry codes, directory codes, or 1812 access-code devices in the gate's working copy (`4` digits on Series 30 / Series 4E, `5` digits on Series 1812).\n\n**Read-only or admin key.**",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/suggestCount"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggested code(s).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "codes",
+                    "digits"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "First suggested entry code (`codes[0]`)."
+                    },
+                    "codes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "All requested distinct suggested entry codes."
+                    },
+                    "digits": {
+                      "type": "integer",
+                      "description": "Code digit length for this gate's board family (`4` or `5`)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "x-auth": "apikey"
@@ -1124,7 +1202,7 @@
         ],
         "summary": "Change gate settings",
         "x-role": "editor",
-        "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored.\n\n**Editor or admin key.**",
+        "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored. Assigning a duplicate relay tone-open digit on active relays returns `409 Conflict` across all board families.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1158,6 +1236,9 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "key": {
+                            "type": "string"
+                          },
                           "name": {
                             "type": "string"
                           },
@@ -6536,6 +6617,7 @@
                             "type": "string",
                             "enum": [
                               "series30",
+                              "series4e",
                               "series1812"
                             ],
                             "description": "The gate's board family, so widgets and tiles can pick relay bounds without a separate gate lookup."
@@ -14467,6 +14549,18 @@
       }
     },
     "parameters": {
+      "suggestCount": {
+        "name": "count",
+        "in": "query",
+        "required": false,
+        "description": "Number of distinct entry codes to suggest (1-100, default 1).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 1
+        }
+      },
       "brandingToken": {
         "name": "token",
         "in": "path",
@@ -16179,6 +16273,15 @@
           "capabilities": {
             "$ref": "#/components/schemas/GateCapabilities"
           },
+          "openableRelays": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18
+            },
+            "description": "Relay indices this gate currently offers to open, accounting for family bounds, board profile, Tracker command relays (Series 30 / 4E), and expansion relay count (Series 1812)."
+          },
           "systemFamily": {
             "$ref": "#/components/schemas/SystemFamily"
           },
@@ -16588,6 +16691,7 @@
             "type": "string",
             "enum": [
               "series30",
+              "series4e",
               "series1812"
             ],
             "description": "The gate's board family, so a client can pick the matching directory editor from this reply alone."

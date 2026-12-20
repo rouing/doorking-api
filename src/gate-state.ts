@@ -24,10 +24,9 @@ import {
   namesLayout, parseNamesBin, PHONE_RECORD_SIZE, residentRows,
 } from './board-files.ts';
 import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
-import { series30Adapter } from './families/series30.ts';
+import { getFamilyAdapter } from './families/index.ts';
 import { noteKey } from './notes.ts';
 import { GATE_SETTING_FIELDS, RELAY1_RANGE_TO, RELAY1_RANGE_TO_MIRROR, WRITTEN_FIELDS, decodeGateSettings } from './gate-settings.ts';
-import { settingFields1812 } from './settings-1812.ts';
 import {
   addEntry, addStoredEntry, applyResidentEdit, convertAreaCodeMode, convertDirDigits, encodeBcd, findPhoneRecord, removeDirectoryCode,
   type BoardBuffers, type EditOptions,
@@ -569,11 +568,6 @@ export function sameItem(kind: ConflictKind, a: unknown, b: unknown): boolean {
   if (kind === 'card') return sameCard(a, b);
   return kind === 'resident' ? same(residentKey(a as ResidentValues | null), residentKey(b as ResidentValues | null)) : same(a, b);
 }
-const EDITABLE = new Set(GATE_SETTING_FIELDS.filter((field) => field.editable && !field.secret).map((field) => field.key));
-const SETTING_FIELDS_1812 = settingFields1812();
-const EDITABLE_1812 = new Set(SETTING_FIELDS_1812.filter((field) => field.editable && !field.secret).map((field) => field.key));
-const SETTING_NAME_1812 = new Map(SETTING_FIELDS_1812.map((field) => [field.key, field.name]));
-
 /**
  * The items of a working copy by kind and key (only editable settings: read-only ones always come from the gate).
  *
@@ -584,7 +578,7 @@ export function itemsOf(
   working: WorkingState,
   systemFamily: SystemFamily,
 ): Record<ConflictKind, Map<string, ResidentValues | GateCard | string>> {
-  const editable = systemFamily === 'series1812' ? EDITABLE_1812 : EDITABLE;
+  const editable = getFamilyAdapter(systemFamily).settings.editableKeys;
   return {
     resident: residentMap(working),
     card: cardMap(working),
@@ -594,8 +588,7 @@ export function itemsOf(
 function itemLabel(kind: ConflictKind, key: string, systemFamily: SystemFamily | undefined, ...values: unknown[]): string {
   if (kind === 'card') return `Card ${key.split('#')[0]}`;
   if (kind === 'setting') {
-    if (systemFamily === 'series1812') return SETTING_NAME_1812.get(key) || key;
-    return GATE_SETTING_FIELDS.find((field) => field.key === key)?.name || key;
+    return getFamilyAdapter(systemFamily ?? 'series30').settings.settingMetadataByKey(key)?.name || key;
   }
   const name = values.map((value) => (value as ResidentValues | null)?.name).find((given) => given && given.trim());
   return `Directory code ${key}${name ? ` (${name})` : ''}`;
@@ -814,7 +807,7 @@ const settingRows = (
   settings: Record<string, string>,
   settingMeta?: (key: string) => { grp: string; name: string } | undefined,
 ): string => {
-  const lookup = settingMeta ?? series30Adapter.settings.settingMetadataByKey;
+  const lookup = settingMeta ?? ((key: string) => getFamilyAdapter('series30').settings.settingMetadataByKey(key));
   return JSON.stringify(Object.entries(settings).map(([key, value]) => {
     const meta = lookup(key);
     return { key, grp: meta?.grp ?? 'Settings', name: meta?.name ?? key, value };

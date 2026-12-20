@@ -42,7 +42,7 @@ export function workingCopyRoutes(modules: Modules): Route[] {
   const { busy, dropQueuedSchedules, forgetJob, holdUnlessSending, scheduleRunningFor } = modules.jobs;
   /** The prefs as both prefs routes reply: Tracker as its switches, the effective relay labels, normalised alerts. */
   async function prefsReply(gate: { phoneNumber: string; systemFamily: dk.SystemFamily }, prefs: GatePrefs): Promise<Record<string, unknown>> {
-    const relayLabels = dk.getFamilyAdapter(gate.systemFamily).layout === '1812-flat'
+    const relayLabels = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles
       ? await effectiveRelayLabels(gate, { prefs })
       : prefs.relayLabels;
     return {

@@ -372,7 +372,7 @@ export function createContext(deps: Services) {
       : gateOrPhone.systemFamily;
     const adapter = dk.getFamilyAdapter(resolvedFamily);
     const resolvedPrefs = prefs ?? await prefsOf(phone);
-    if (adapter.layout === 'series30-triad') {
+    if (!adapter.relays.labelsNeedWorkingFiles) {
       return adapter.relays.relayLabels(null, resolvedPrefs);
     }
     let working: dk.BoardFiles | null = null;
@@ -409,8 +409,9 @@ export function createContext(deps: Services) {
   /** The relays the gate offers to open: its family's list for the stored image and prefs, under its board profile. */
   async function openableRelaysFor(gate: Parameters<typeof capsOf>[0] & { phoneNumber: string }, prefs: GatePrefs): Promise<number[]> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    const buf1812 = adapter.layout === '1812-flat' ? await dk.readBaseFile(store, gate.phoneNumber, 'data1812.bin') : null;
-    const base: dk.BoardFiles | null = buf1812 ? { 'data1812.bin': buf1812 } : null;
+    const baseFile = adapter.relays.openableNeedsBaseFile;
+    const baseBuf = baseFile ? await dk.readBaseFile(store, gate.phoneNumber, baseFile) : null;
+    const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
     return adapter.relays.openableRelays(base, prefs, capsOf(gate));
   }
   /** Returns the relay numbers `username` (with gate `role`) is allowed to buzz open on `gate`. */
@@ -450,15 +451,22 @@ export function createContext(deps: Services) {
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
   ) => {
-    const [siteName, resolvedLogo, resolvedDomain] = await Promise.all([
-      siteNameOf(gate.phoneNumber),
+    const connType = gate.connType ?? 'dks_cellular';
+    const systemFamily = gate.systemFamily;
+    const adapter = dk.getFamilyAdapter(systemFamily);
+    const baseFile = adapter.relays.openableNeedsBaseFile;
+    const [prefs, resolvedLogo, resolvedDomain, baseBuf] = await Promise.all([
+      prefsOf(gate.phoneNumber),
       logo === undefined ? dk.getGateLogoMeta(store, gate.phoneNumber) : Promise.resolve(logo),
       customDomain === undefined
         ? dk.getVerifiedDomainsMap(store, [gate.phoneNumber]).then((m) => m.get(dk.phoneDigits(gate.phoneNumber)) ?? null)
         : Promise.resolve(customDomain),
+      baseFile ? dk.readBaseFile(store, gate.phoneNumber, baseFile) : Promise.resolve(null),
     ]);
-    const connType = gate.connType ?? 'dks_cellular';
-    const systemFamily = gate.systemFamily;
+    const siteName = (prefs.gateConfig || {}).siteName || '';
+    const capabilities = capsOf({ connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus });
+    const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
+    const openableRelays = adapter.relays.openableRelays(base, prefs, capabilities);
     return {
       phoneNumber: gate.phoneNumber,
       siteName,
@@ -474,7 +482,8 @@ export function createContext(deps: Services) {
       connType,
       systemFamily,
       boardInfo: gate.boardInfo ?? null,
-      capabilities: capsOf({ connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus }),
+      capabilities,
+      openableRelays,
       boardModel: gate.boardModel,
       boardRevision: gate.boardRevision,
       memPlus: gate.memPlus,

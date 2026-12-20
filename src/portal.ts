@@ -11,6 +11,7 @@
  */
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { getFamilyAdapter } from './families/index.ts';
 import { getGate } from './gate-list.ts';
 import { capabilitiesFor, maxRelaysForFamily } from './gate-pull.ts';
 import { minuteKey } from './camera-log.ts';
@@ -23,6 +24,7 @@ import type {
   PortalEvent,
   ResidentPortalPrefs,
   ResidentRequest,
+  ResidentRow,
   SuspiciousReport,
   SystemFamily,
   TransactionRow,
@@ -358,15 +360,16 @@ async function resolveOrCreateResidentUser(
   return { username, action, inviteUsername, boundUsername };
 }
 
-// Rejects linking a Series 1812 device-only slot (`50..99`, `'dev-51'..'dev-100'`) to a Resident Portal account.
+// Rejects linking a family's device-only slot (e.g. 1812 slots `50..99` / `'dev-51'..'dev-100'`) to a Resident Portal account.
 async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: string, rawCode: string): Promise<void> {
   const gate = await getGate(tx, phoneKey);
-  if (gate?.systemFamily !== 'series1812') return;
-  const trimmed = rawCode.trim();
-  const numeric = Number(codeKey);
-  if (/^dev-/i.test(trimmed) || (Number.isInteger(numeric) && numeric >= 51)) {
+  if (!gate) return;
+  const { directory } = getFamilyAdapter(gate.systemFamily);
+  if (!directory.isPortalBindableKey(rawCode, codeKey)) {
     throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
   }
+  if (!directory.hasDeviceOnlySlots) return;
+  const trimmed = rawCode.trim();
   const row = await one<{ type: string; slot_meta: { deviceOnly?: boolean; slotIndex?: number } | null }>(
     tx,
     `SELECT type, slot_meta FROM gate_residents
@@ -377,7 +380,11 @@ async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: st
     [phoneKey, trimmed, codeKey],
   );
   if (!row) return;
-  if (row.type === 'Device' || row.slot_meta?.deviceOnly === true || (row.slot_meta?.slotIndex !== undefined && row.slot_meta.slotIndex >= 50)) {
+  if (!directory.portalEligible({
+    type: row.type as ResidentRow['type'],
+    deviceOnly: row.slot_meta?.deviceOnly,
+    slotIndex: row.slot_meta?.slotIndex,
+  })) {
     throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
   }
 }

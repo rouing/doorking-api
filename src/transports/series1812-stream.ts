@@ -230,7 +230,7 @@ export function parseHandshake1812(reply: Uint8Array): BoardInfo {
   }
   const ascii = new TextDecoder('latin1').decode(reply.subarray(HEADER_LEN, HANDSHAKE_REPLY_LEN));
   const boardId = Number(ascii.slice(0, 4));
-  if (!/^\d{4}$/.test(ascii.slice(0, 4))) {
+  if (!/^[1-9]\d{3}$/.test(ascii.slice(0, 4))) {
     throw new Series1812Error(`Invalid 1812 system ID "${ascii.slice(0, 4)}"`, false);
   }
 

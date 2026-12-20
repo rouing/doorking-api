@@ -2392,7 +2392,7 @@ test('log: JSON lines with the context, secrets replaced, rotated when too big',
     });
   } finally { await dk.closeLogging(); }
   const lines = fs.readFileSync(path.join(dir, dk.LOG_FILE), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepStrictEqual(lines.map(({ time, ...rest }) => rest), [
+  assert.deepStrictEqual(lines.map(({ time: _time, ...rest }) => rest), [
     { level: 'error', category: 'doorking.gate', requestId: 'r1', user: 'alice',
       message: 'Gate 5550100: failed for REDACTED@EMAIL.ADDRESS with dkg_[API key] via rtsp://[login]@10.0.0.1/a' },
     { level: 'info', category: 'doorking.api', requestId: 'r1', user: 'alice', message: 'Key created', name: 'script' },

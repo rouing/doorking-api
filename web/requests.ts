@@ -34,6 +34,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
   'doorking:read': new Set([
     `GET ${G}`,
     `GET ${G}/residents`,
+    `GET ${G}/residents/suggest-code`,
     `GET ${G}/residents/:code`,
     `GET ${G}/residents/:code/history`,
     `GET ${G}/data`,

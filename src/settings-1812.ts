@@ -1039,13 +1039,22 @@ function checkUniqueRelayTones(buf: Buffer, changedKeys: Set<string>): void {
   }
 }
 
+// Validates relay-tone uniqueness across active 1812 relays when tone keys or expansionRelayCount actually changed.
+export function validateRelayToneEdits1812(
+  files: BoardFiles,
+  changedKeys: Iterable<string>,
+): void {
+  checkUniqueRelayTones(data1812Buffer(files), new Set(changedKeys));
+}
+
 // Applies validated setting edits onto a cloned `data1812.bin`, enforcing firmware gates and relay tone uniqueness.
-// Pass `{ skipValidation: true }` for internal rebuilds of pulled board images.
+// Pass `{ skipValidation: true }` for internal rebuilds of pulled board images, or `{ skipToneCheck: true }` when
+// the caller runs `validateToneEdits` separately after checking profile capabilities.
 export function applySettings1812(
   files: BoardFiles,
   changes: Record<string, unknown> | null | undefined,
   boardInfo?: BoardInfo | null,
-  opts?: { skipValidation?: boolean },
+  opts?: { skipValidation?: boolean; skipToneCheck?: boolean },
 ): FamilyApplySettingsResult {
   const base = data1812Buffer(files);
   const out = Buffer.from(base);
@@ -1074,7 +1083,7 @@ export function applySettings1812(
     changed.push({ key, name: field.name, from, to });
   }
 
-  if (!skipValidation) checkUniqueRelayTones(out, changedKeys);
+  if (!skipValidation && !opts?.skipToneCheck) checkUniqueRelayTones(out, changedKeys);
 
   const bytes: FamilyApplySettingsResult['bytes'] = [];
   for (let i = 0; i < out.length; i++) {

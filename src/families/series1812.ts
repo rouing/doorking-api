@@ -1,9 +1,8 @@
 /**
  * @module src/families/series1812
  *
- * `GateFamilyAdapter` for DoorKing 1812 Access Plus systems (system ID 1971 reported in the handshake).
- * DoorKing's own software reports any other board ID as not compatible.
-
+ * `GateFamilyAdapter` for DoorKing 1812 Access Plus systems (4-digit handshake system ID, `1971` on known boards;
+ * other IDs log a warning while compatibility code `AA` is required).
  * Delegates settings, 100-slot directory/devices, `RCV_OUT.BIN` transactions, and board relay
  * labels to `board-1812.ts`, `board-1812-events.ts`, `settings-1812.ts`, and `residents-1812.ts`.
  * Delegates live relay parsing and transports to `gate-pull.ts` and `transports/index.ts`.
@@ -17,33 +16,40 @@ import {
   MASTER_CODE_OFFSET, MASTER_CODE_SIZE, maxRelaysFromData1812, PASSWORD_OFFSET, PASSWORD_SIZE, readAscii1812,
   RELAY_COUNT, RELAY_MOMENTARY_OFF, RELAY_NAME_SIZE, RELAY_STRIDE, RELAYS_OFFSET, RESIDENT_DIR_CODE_OFF,
   RESIDENT_DIR_SLOTS, RESIDENT_SLOT_COUNT, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE,
-  SERIES1812_MAX_RELAYS, slotOffset1812,
+  SERIES1812_MAX_RELAYS, scalarInputText1812, slotOffset1812,
 } from '../board-1812.ts';
 import {
   buildTxMarker1812, dedupKey1812, decodeRcv1812Event, decodeRcv1812RelayNumbers, formatTime1812,
-  hasValidDate1812, hour241812, minuteRawPrefix1812, orderRcvOut1812, parseRcv1812Raw, RCV_1812_RECORD_SIZE,
-  recordTime1812,
+  hasValidDate1812, hour241812, minuteRawPrefix1812, orderRcvOut1812, parseRcv1812Raw, RCV_1812_FILE_SIZE,
+  RCV_1812_HEADER_SIZE, RCV_1812_RECORD_SIZE, RCV_1812_RING_RECORDS, recordTime1812,
 } from '../board-1812-events.ts';
 import { GATE_SETTING_CHANGE_LABEL } from '../board-profiles.ts';
+import { httpError } from '../errors.ts';
 import { parseRelayStatus1812 } from '../gate-pull.ts';
 import { logger } from '../logging.ts';
+import { noteKey } from '../notes.ts';
 import { createSeries1812Transport } from '../transports/index.ts';
+import { series1812VerifyIgnore } from '../transports/series1812-stream.ts';
+import { checkEmail } from '../users.ts';
 import {
-  addEntry1812, deleteResident1812, deviceSlotHolds1812, isSlotEmpty1812,
-  parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812, workingResidents1812,
+  addEntry1812, applyResidentEdit1812, deleteResident1812, deviceSlotHolds1812, emptySlots1812, findDuplicates1812,
+  isPortalBindableKey1812, isSlotEmpty1812, parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812,
+  slotKey1812, validatePortalPhonePayload1812, workingResidents1812, type ResidentEdit1812,
 } from '../residents-1812.ts';
 import {
   applySettings1812, decodeSettings1812, decodeWorkingSettings1812, SECRET_SETTING_KEYS_1812,
-  settingFields1812, settingMetadataByKey1812,
+  settingFields1812, settingMetadataByKey1812, validateRelayToneEdits1812,
 } from '../settings-1812.ts';
 import type { AreaCodeMode, BoardFiles, BoardInfo, ResidentRow } from '../types.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { FamilyBuildOptions, FamilyRebuildResult, FamilyRoundTripResult, GateFamilyAdapter } from './types.ts';
 
 const SERIES1812_CACHE_FILES = [DATA1812_FILE] as const;
+const SETTING_FIELDS_1812 = settingFields1812();
+const EDITABLE_KEYS_1812 = new Set(SETTING_FIELDS_1812.filter((field) => field.editable && !field.secret).map((field) => field.key));
 const SERIES1812_MAX_ENTRY_CODE_LENGTH = 8;
 const MAX_CHANGE_DETAILS = 200;
-const FIELD_META_BY_KEY = new Map(settingFields1812().map((field) => [field.key, field]));
+const FIELD_META_BY_KEY = new Map(SETTING_FIELDS_1812.map((field) => [field.key, field]));
 const SECRET_SLICES_1812 = [
   { key: 'masterCode', offset: MASTER_CODE_OFFSET, size: MASTER_CODE_SIZE },
   { key: 'password', offset: PASSWORD_OFFSET, size: PASSWORD_SIZE },
@@ -55,9 +61,6 @@ const SECRET_SLICES_1812 = [
 }));
 
 const SECRET_KEYS = new Set<string>(SECRET_SETTING_KEYS_1812);
-const EDITABLE_NON_SECRET_KEYS = new Set(
-  settingFields1812().filter((field) => field.editable && !field.secret).map((field) => field.key),
-);
 
 const RESIDENT_1812_FIELD_LABELS: Record<string, string> = {
   name: 'Name',
@@ -73,6 +76,19 @@ function requireData1812(files: BoardFiles): Buffer {
   const buf = files[DATA1812_FILE];
   assertData1812(buf);
   return buf;
+}
+
+const previewSlotText1812 = (raw: unknown): string =>
+  typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+
+function parseExplicitSlot1812(input: { slotIndex?: unknown; directoryCode?: unknown }): number | null {
+  if (input.slotIndex !== undefined && input.slotIndex !== null && input.slotIndex !== '') {
+    return parseSlotKey1812(typeof input.slotIndex === 'number' ? input.slotIndex : scalarInputText1812(input.slotIndex, 'Slot index'));
+  }
+  if (input.directoryCode !== undefined && input.directoryCode !== null && input.directoryCode !== '') {
+    return parseSlotKey1812(typeof input.directoryCode === 'number' ? input.directoryCode : scalarInputText1812(input.directoryCode, 'Directory code'));
+  }
+  return null;
 }
 
 // Extracts write-only `password` / `dslPassword` values that differ between `base` and `want`.
@@ -127,7 +143,7 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
 
   const nonSecretChanges: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state.settings ?? {})) {
-    if (SECRET_KEYS.has(key) || !EDITABLE_NON_SECRET_KEYS.has(key)) continue;
+    if (SECRET_KEYS.has(key) || !EDITABLE_KEYS_1812.has(key)) continue;
     nonSecretChanges[key] = value;
   }
   if (Object.keys(nonSecretChanges).length) {
@@ -339,11 +355,15 @@ export const series1812Adapter: GateFamilyAdapter = {
   },
 
   settings: {
+    editableKeys: EDITABLE_KEYS_1812,
     decodeSettings(files: BoardFiles, boardInfo?: BoardInfo | null) {
       return decodeSettings1812(files, boardInfo);
     },
     applySettingEdits(files: BoardFiles, changes: Record<string, unknown> | null | undefined, boardInfo?: BoardInfo | null) {
-      return applySettings1812(files, changes, boardInfo);
+      return applySettings1812(files, changes, boardInfo, { skipToneCheck: true });
+    },
+    validateToneEdits(files, changedKeys) {
+      validateRelayToneEdits1812(files, changedKeys);
     },
     settingMetadataByKey(key: string) {
       return settingMetadataByKey1812(key);
@@ -393,7 +413,11 @@ export const series1812Adapter: GateFamilyAdapter = {
     generateEntryCode(taken: Iterable<string>) {
       return generateSafeEntryCode(taken, SERIES1812_ENTRY_CODE_DIGITS);
     },
+    hasDeviceOnlySlots: true,
+    needsWorkingDirDigits: false,
+    isPortalBindableKey: isPortalBindableKey1812,
     portalEligible: portalEligible1812,
+    validatePortalPhonePayload: validatePortalPhonePayload1812,
     deviceSlotHolds: deviceSlotHolds1812,
     grantAccessDigit(files?: BoardFiles) {
       const data = files?.[DATA1812_FILE];
@@ -401,6 +425,148 @@ export const series1812Adapter: GateFamilyAdapter = {
       if (!Buffer.isBuffer(data) || data.length <= offset) return '9';
       const tone = data[offset];
       return tone <= 9 ? String(tone) : '9';
+    },
+    findDuplicates(files) {
+      const data = files[DATA1812_FILE];
+      return Buffer.isBuffer(data) ? findDuplicates1812(data) : [];
+    },
+    defaultSendVerifyIgnore() {
+      return series1812VerifyIgnore();
+    },
+    localSyncVerifyIgnore() {
+      return series1812VerifyIgnore();
+    },
+    editorSnapshot(files) {
+      const data = requireData1812(files);
+      const { rows } = residentRows1812(data);
+      return {
+        rows,
+        unassignedCards: [],
+        areaCodes: [],
+        emptyCodes: emptySlots1812(data),
+        dirDigits: 2,
+        duplicates: findDuplicates1812(data),
+        grantAccessDigit: this.grantAccessDigit(files),
+      };
+    },
+    canonicalCode(raw, opts) {
+      if (opts?.strict === false) {
+        try { return slotKey1812(parseSlotKey1812(raw)); } catch { return null; }
+      }
+      return slotKey1812(parseSlotKey1812(raw));
+    },
+    matchResidentRow(files, _mode, rawCode) {
+      const rows = residentRows1812(requireData1812(files)).rows;
+      const row = rows.find((candidate) => noteKey(candidate.directoryCode) === noteKey(rawCode));
+      return { code: row?.directoryCode || rawCode, row };
+    },
+    validateCreateBody(body) {
+      const email = body.email !== undefined ? checkEmail(body.email) : '';
+      const explicitSlot = parseExplicitSlot1812(body);
+      const targetDeviceOnly = explicitSlot !== null ? explicitSlot >= RESIDENT_DIR_SLOTS : body.deviceOnly === true;
+      const slotPreview = explicitSlot !== null ? slotKey1812(explicitSlot) : previewSlotText1812(body.directoryCode ?? body.slotIndex);
+      if (targetDeviceOnly && (email !== '' || body.portalEnabled === true)) {
+        return { previewSummary: `Added entry ${slotPreview}`.trim(), error: 'Device-only slots cannot be linked to a Resident Portal account.' };
+      }
+      return { previewSummary: `Added entry ${slotPreview}`.trim() };
+    },
+    createResident(files, _mode, body) {
+      const buf = requireData1812(files);
+      const { email: _email, portalEnabled: _portal, type: _type, ...fields } = body;
+      const next = addEntry1812(buf, fields);
+      let createdSlot = -1;
+      let createdCode = '';
+      for (let slot = 0; slot < RESIDENT_SLOT_COUNT; slot++) {
+        if (isSlotEmpty1812(buf, slot) && !isSlotEmpty1812(next, slot)) {
+          createdSlot = slot;
+          createdCode = slotKey1812(slot);
+          break;
+        }
+      }
+      const summary = createdCode
+        ? `Added ${createdSlot >= RESIDENT_DIR_SLOTS ? 'device' : 'resident'} ${createdCode}`
+        : 'Added entry';
+      return {
+        files: { [DATA1812_FILE]: next },
+        mode: null,
+        createdCode,
+        portalEligible: Boolean(createdCode) && createdSlot >= 0 && createdSlot < RESIDENT_DIR_SLOTS,
+        summary,
+        profileFields: {},
+      };
+    },
+    validateUpdateBody() {},
+    updateResident(files, _mode, code, fields) {
+      const next = applyResidentEdit1812(requireData1812(files), { ...(fields as ResidentEdit1812), slotIndex: undefined, directoryCode: code });
+      return { files: { [DATA1812_FILE]: next }, mode: null };
+    },
+    deleteResident(files, _mode, code) {
+      return { files: { [DATA1812_FILE]: deleteResident1812(requireData1812(files), code) }, mode: null };
+    },
+    removeDirectoryCode(files, mode, code) {
+      return this.deleteResident(files, mode, code);
+    },
+    bulkResidents(files, _mode, action, rawCodes) {
+      if (action !== 'delete' && action !== 'removeCode') {
+        throw httpError('Security levels are not supported on Series 1812.', 409);
+      }
+      const codes = [...new Set(rawCodes.map((c) => slotKey1812(
+        parseSlotKey1812(typeof c === 'number' ? c : scalarInputText1812(c, 'Directory code').trim()),
+      )))];
+      const next = codes.reduce((cur, code) => deleteResident1812(cur, code), requireData1812(files));
+      const summary = action === 'delete' ? `Bulk deleted ${codes.length} entries` : `Bulk removed ${codes.length} directory codes`;
+      return { files: { [DATA1812_FILE]: next }, mode: null, codes, summary };
+    },
+    importResidents(files, _mode, rawRows) {
+      let simulated: Buffer = Buffer.from(requireData1812(files));
+      let added = 0;
+      let updated = 0;
+      const errors: { row: number; directoryCode: string; error: string }[] = [];
+      const notesToSave: [string, string][] = [];
+
+      for (const [index, raw] of rawRows.entries()) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          errors.push({ row: index + 1, directoryCode: '', error: 'Import row must be an object.' });
+          continue;
+        }
+        const item = raw as ResidentEdit1812 & { note?: unknown };
+        const { note, ...fields } = item;
+        let code = previewSlotText1812(item.directoryCode ?? item.slotIndex);
+        try {
+          const explicitSlot = parseExplicitSlot1812(item);
+          let slot: number;
+          if (explicitSlot !== null) {
+            slot = explicitSlot;
+          } else {
+            const wantDeviceOnly = item.deviceOnly === true;
+            const start = wantDeviceOnly ? RESIDENT_DIR_SLOTS : 0;
+            const end = wantDeviceOnly ? RESIDENT_SLOT_COUNT : RESIDENT_DIR_SLOTS;
+            slot = -1;
+            for (let i = start; i < end; i++) {
+              if (isSlotEmpty1812(simulated, i)) { slot = i; break; }
+            }
+            if (slot < 0) {
+              throw httpError(
+                wantDeviceOnly
+                  ? `All ${RESIDENT_SLOT_COUNT - RESIDENT_DIR_SLOTS} device-only slots are full. Remove one first.`
+                  : `All ${RESIDENT_DIR_SLOTS} resident slots are full. Remove one first.`,
+                409,
+              );
+            }
+          }
+          code = slotKey1812(slot);
+          const isNew = isSlotEmpty1812(simulated, slot);
+          simulated = isNew
+            ? addEntry1812(simulated, { ...fields, slotIndex: slot })
+            : applyResidentEdit1812(simulated, { ...fields, slotIndex: slot });
+          if (isNew) added++;
+          else updated++;
+          if (typeof note === 'string' && note.trim()) notesToSave.push([code, note]);
+        } catch (err) {
+          errors.push({ row: index + 1, directoryCode: code, error: (err as Error).message });
+        }
+      }
+      return { files: { [DATA1812_FILE]: simulated }, mode: null, added, updated, errors, notesToSave };
     },
   },
 
@@ -417,12 +583,27 @@ export const series1812Adapter: GateFamilyAdapter = {
     dedupKey: dedupKey1812,
     minuteRawPrefix: minuteRawPrefix1812,
     hiddenRawPatterns: [],
+    localSyncFileName: 'RCV_OUT.BIN',
+    localSyncImageSize: RCV_1812_FILE_SIZE,
+    validateLocalSyncBuffer(buf) {
+      if (buf.length < RCV_1812_HEADER_SIZE) {
+        throw httpError('rcvOutB64 must include a valid 1812 ring-buffer header', 400);
+      }
+      const status = buf[0];
+      const head = buf.readUInt16LE(1);
+      const tail = buf.readUInt16LE(3);
+      if (status !== 0xff && (head > RCV_1812_RING_RECORDS || tail > RCV_1812_RING_RECORDS)) {
+        throw httpError('rcvOutB64 must start with a valid 1812 ring-buffer header', 400);
+      }
+    },
     buildTxMarker: buildTxMarker1812,
   },
 
   relays: {
     maxRelays: SERIES1812_MAX_RELAYS,
     builtInRelays: SERIES1812_BUILT_IN_RELAYS,
+    labelsNeedWorkingFiles: true,
+    openableNeedsBaseFile: DATA1812_FILE,
     parseStatus(raw: string) {
       return parseRelayStatus1812(raw, SERIES1812_MAX_RELAYS);
     },

@@ -21,7 +21,7 @@ export interface RcvRecord {
 }
 export interface RcvEvent {
   eventType: string; number: string | null; name: string; access: string; relay: string; apb: string;
-  lookup: 'directory' | 'entryCode' | 'card' | null; alarm?: boolean;
+  lookup: 'directory' | 'entryCode' | 'card' | null; alarm?: boolean; emailSent?: boolean;
 }
 export type RelayLabels = Partial<Record<string, string>>; // prefs.relayLabels, keyed '0'-'18' by relay number
 

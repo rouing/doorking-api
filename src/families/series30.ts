@@ -8,10 +8,12 @@
 import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
 import { GATE_SETTING_CHANGE_LABEL, SERIES30_MODELS } from '../board-profiles.ts';
 import {
-  allFF, BLOCK_SIZE, decodeRcvEvent, decodeRcvRelayNumbers, hasRingTrailer, hasValidDate, NAMES_PAD_LENGTH, namesModeEvidence, namesResidentCounts,
-  orderRcvOut, packFullHttpBin, parseCardsBin, parseNamesBin, parseRcvOut, recordTime, residentRows, unpackFullHttpBin, type RcvRecord,
+  allFF, BLOCK_SIZE, decodeRcvEvent, decodeRcvRelayNumbers, hasRingTrailer, hasValidDate, NAMES_PAD_LENGTH, namesDirDigits,
+  namesModeEvidence, namesResidentCounts, orderRcvOut, packFullHttpBin, parseCardsBin, parseNamesBin, parseRcvOut, recordTime,
+  residentRows, unpackFullHttpBin, type RcvRecord,
 } from '../board-files.ts';
 import { generateSafeEntryCode } from '../entry-codes.ts';
+import { httpError } from '../errors.ts';
 import {
   parseRelayStatus, SERIES30_BUILT_IN_RELAYS, SERIES30_ENTRY_CODE_DIGITS, SERIES30_IMAGE_SIZE, SERIES30_MAX_RELAYS,
 } from '../gate-pull.ts';
@@ -21,11 +23,16 @@ import {
 } from '../gate-state.ts';
 import { logger } from '../logging.ts';
 import { parseNanpPhone } from '../phone.ts';
-import { withPointer, type BoardBuffers } from '../residents-edit.ts';
+import {
+  addEntry, applyResidentEdit, applyShownRule, areaCodeUsage, checkName, deleteResident, emptySlots, findDuplicates,
+  removeDirectoryCode, tidyBoard, withPointer, type BoardBuffers, type ResidentEdit,
+} from '../residents-edit.ts';
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
+import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '../transports/series30-stream.ts';
+import { checkEmail } from '../users.ts';
 import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow } from '../types.ts';
-import type { FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
+import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
 const SERIES30_CACHE_FILES = ['names.bin', 'phone.bin', 'cards.bin'] as const;
 const RECORD_SIZE = 10;
@@ -35,6 +42,33 @@ const MAX_CHANGE_DETAILS = 200;
 const HIDDEN_RECORD_TYPES = [0x03, 0x1f];
 
 const FIELD_BY_KEY = new Map(GATE_SETTING_FIELDS.map((field) => [field.key, field]));
+const EDITABLE_KEYS = new Set(GATE_SETTING_FIELDS.filter((field) => field.editable && !field.secret).map((field) => field.key));
+const TONE_NAMES: Record<string, string> = {
+  ToneMomentary: 'Momentary',
+  ToneHold: 'Hold',
+  ToneRelease: 'Release',
+  ToneHold1Hr: 'Hold 1 Hr',
+};
+
+// Throws HTTP 409 when a tone-open digit is assigned to more than one active relay 0-2 tone (skipping Tracker command relays).
+function validateRelayToneEdits30(
+  files: BoardFiles,
+  changedKeys: Iterable<string>,
+  opts?: { commandRelays?: number[] },
+): void {
+  if (![...changedKeys].some((key) => /^relay\dTone/.test(key))) return;
+  const skip = opts?.commandRelays ?? [];
+  const uses = new Map<string, string[]>();
+  for (const setting of decodeGateSettings(requireFile(files, 'names.bin'))) {
+    const match = /^relay(\d)(Tone\w+)$/.exec(setting.key);
+    if (!match || !setting.value || skip.includes(Number(match[1]))) continue;
+    uses.set(setting.value, [...(uses.get(setting.value) || []), `Relay ${match[1]} ${TONE_NAMES[match[2]] || match[2]}`]);
+  }
+  const clash = [...uses].filter(([, list]) => list.length > 1).map(([code, list]) => `${code} (${list.join(', ')})`);
+  if (clash.length) {
+    throw httpError(`Each tone-open digit can be used only once. Used more than once: ${clash.join('; ')}`, 409);
+  }
+}
 
 function requireFile(files: BoardFiles, name: string): Buffer {
   const buf = files[name];
@@ -158,6 +192,7 @@ export const series30Adapter: GateFamilyAdapter = {
   },
 
   settings: {
+    editableKeys: EDITABLE_KEYS,
     decodeSettings(files: BoardFiles) {
       return decodeGateSettings(requireFile(files, 'names.bin'));
     },
@@ -169,6 +204,9 @@ export const series30Adapter: GateFamilyAdapter = {
         bytes: result.bytes,
         map: result.map,
       };
+    },
+    validateToneEdits(files, changes, opts) {
+      validateRelayToneEdits30(files, changes, opts);
     },
     settingMetadataByKey(key: string) {
       const field = FIELD_BY_KEY.get(key);
@@ -232,8 +270,16 @@ export const series30Adapter: GateFamilyAdapter = {
     generateEntryCode(taken: Iterable<string>) {
       return generateSafeEntryCode(taken, SERIES30_ENTRY_CODE_DIGITS);
     },
+    hasDeviceOnlySlots: false,
+    needsWorkingDirDigits: true,
+    isPortalBindableKey() {
+      return true;
+    },
     portalEligible(row) {
       return row.type === 'Resident';
+    },
+    validatePortalPhonePayload(_unit, rawPayload) {
+      return rawPayload;
     },
     deviceSlotHolds() {
       return false;
@@ -246,6 +292,141 @@ export const series30Adapter: GateFamilyAdapter = {
       } catch {
         return '9';
       }
+    },
+    findDuplicates(files, mode) {
+      return findDuplicates(toBoardBuffers(files, mode));
+    },
+    localSyncVerifyIgnore(firmware) {
+      return series30VerifyIgnore(firmware);
+    },
+    editorSnapshot(files, mode) {
+      const bufs = toBoardBuffers(files, mode);
+      const { rows, unassignedCards } = residentRows(bufs);
+      return {
+        rows,
+        unassignedCards,
+        areaCodes: areaCodeUsage(bufs.names, bufs.phone, bufs.areaCodeMode),
+        emptyCodes: emptySlots(bufs.names, bufs.areaCodeMode),
+        dirDigits: namesDirDigits(bufs.names),
+        duplicates: findDuplicates(bufs),
+        grantAccessDigit: this.grantAccessDigit(files),
+      };
+    },
+    canonicalCode(raw, opts) {
+      return raw.trim().padStart(opts?.dirDigits ?? 3, '0');
+    },
+    matchResidentRow(files, mode, rawCode) {
+      const target = rawCode.padStart(namesDirDigits(requireFile(files, 'names.bin')), '0');
+      const row = residentRows(toBoardBuffers(files, mode)).rows.find((candidate) => candidate.directoryCode === target);
+      return { code: target, row };
+    },
+    validateCreateBody(body) {
+      const isVendor = body.vendor === true || String(body.type ?? '').toLowerCase() === 'vendor';
+      if (!isVendor && body.email !== undefined) checkEmail(body.email);
+      const previewCode = String(body.directoryCode ?? '').trim();
+      return { previewSummary: `Added ${isVendor ? 'vendor' : 'resident'} ${previewCode}`.trim() };
+    },
+    createResident(files, mode, body, opts) {
+      const isVendor = body.vendor === true || String(body.type ?? '').toLowerCase() === 'vendor';
+      checkName(body.name);
+      const { email: _email, portalEnabled: _portal, type: _type, ...fields } = body;
+      const preserveHidden = typeof body.hidden === 'boolean';
+      const beforeBufs = toBoardBuffers(files, mode);
+      const afterBufs = tidyBoard(
+        applyShownRule(addEntry(beforeBufs, { ...(fields as ResidentEdit), vendor: isVendor }, opts), String(body.directoryCode ?? ''), { preserveHidden }),
+      );
+      const createdCode = String(body.directoryCode ?? '').replace(/\D/g, '').padStart(namesDirDigits(afterBufs.names), '0');
+      const summary = `Added ${isVendor ? 'vendor' : 'resident'} ${createdCode}`.trim();
+      return {
+        files: fromBoardBuffers(afterBufs),
+        mode: afterBufs.areaCodeMode,
+        createdCode,
+        portalEligible: !isVendor && Boolean(createdCode),
+        summary,
+        profileFields: fields,
+      };
+    },
+    validateUpdateBody(body) {
+      if ('name' in body) checkName(body.name);
+    },
+    updateResident(files, mode, code, fields, opts) {
+      const preserveHidden = typeof fields.hidden === 'boolean';
+      const afterBufs = tidyBoard(
+        applyShownRule(applyResidentEdit(toBoardBuffers(files, mode), { ...(fields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code }, opts), code, { preserveHidden }),
+      );
+      return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
+    },
+    deleteResident(files, mode, code) {
+      const afterBufs = tidyBoard(deleteResident(toBoardBuffers(files, mode), code));
+      return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
+    },
+    removeDirectoryCode(files, mode, code) {
+      const afterBufs = tidyBoard(removeDirectoryCode(toBoardBuffers(files, mode), code));
+      return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
+    },
+    bulkResidents(files, mode, action, rawCodes, { securityLevel, editOpts }) {
+      const beforeBufs = toBoardBuffers(files, mode);
+      const digits = namesDirDigits(beforeBufs.names);
+      const codes = [...new Set(rawCodes.map((c) => String(c ?? '').trim().padStart(digits, '0')))];
+      const handlers: Record<DirectoryBulkAction, (bufs: BoardBuffers, code: string) => BoardBuffers> = {
+        setSecurityLevel: (bufs, code) => applyResidentEdit(bufs, { directoryCode: code, securityLevel }, editOpts),
+        delete: (bufs, code) => deleteResident(bufs, code),
+        removeCode: (bufs, code) => removeDirectoryCode(bufs, code),
+      };
+      const applyAction = handlers[action];
+      const afterBufs = tidyBoard(codes.reduce((cur, code) => applyAction(cur, code), beforeBufs));
+      const summary = action === 'setSecurityLevel'
+        ? `Bulk set security level ${securityLevel} on ${codes.length} entries`
+        : action === 'delete' ? `Bulk deleted ${codes.length} entries` : `Bulk removed ${codes.length} directory codes`;
+      return {
+        files: fromBoardBuffers(afterBufs),
+        mode: afterBufs.areaCodeMode,
+        codes,
+        summary,
+        ...(action === 'setSecurityLevel' && { profileFields: { securityLevel } }),
+      };
+    },
+    importResidents(files, mode, rawRows, { editOpts, checkProfileRefusal }) {
+      const before = toBoardBuffers(files, mode);
+      const digits = namesDirDigits(before.names);
+      const existing = new Set(residentRows(before).rows.filter((r) => r.name || r.phone || r.entryCode || r.cards.length).map((r) => r.directoryCode));
+      let simulated: BoardBuffers = {
+        names: Buffer.from(before.names), phone: Buffer.from(before.phone), cards: Buffer.from(before.cards), areaCodeMode: before.areaCodeMode,
+      };
+      let added = 0;
+      let updated = 0;
+      const errors: { row: number; directoryCode: string; error: string }[] = [];
+      const notesToSave: [string, string][] = [];
+
+      for (const [index, raw] of rawRows.entries()) {
+        const item = (raw && typeof raw === 'object' ? raw : {}) as ResidentEdit & { note?: unknown };
+        const rawCode = String(item.directoryCode ?? '').trim();
+        const code = rawCode ? rawCode.padStart(digits, '0') : '';
+        try {
+          if (!code) throw httpError('Directory code is required');
+          if ('name' in item) checkName(item.name);
+          const { hidden: _hidden, note, ...fields } = item;
+          const isNew = !existing.has(code);
+          if (isNew) checkName(item.name);
+          const next = isNew
+            ? applyShownRule(addEntry(simulated, { ...fields, directoryCode: code }, editOpts), code)
+            : applyShownRule(applyResidentEdit(simulated, { ...fields, directoryCode: code }, editOpts), code);
+          const refusal = checkProfileRefusal?.(fromBoardBuffers(simulated), fromBoardBuffers(next), simulated.areaCodeMode, fields);
+          if (refusal) throw httpError(refusal, 409);
+          simulated = next;
+          if (isNew) {
+            existing.add(code);
+            added++;
+          } else {
+            updated++;
+          }
+          if (typeof note === 'string' && note.trim()) notesToSave.push([code, note]);
+        } catch (err) {
+          errors.push({ row: index + 1, directoryCode: code, error: (err as Error).message });
+        }
+      }
+      const tidied = tidyBoard(simulated);
+      return { files: fromBoardBuffers(tidied), mode: tidied.areaCodeMode, added, updated, errors, notesToSave };
     },
   },
 
@@ -280,12 +461,21 @@ export const series30Adapter: GateFamilyAdapter = {
       return `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}__${String(minute).padStart(2, '0')}`;
     },
     hiddenRawPatterns: HIDDEN_RECORD_TYPES.map((type) => `________${type.toString(16).padStart(2, '0')}%`),
+    localSyncFileName: 'rcv_out.bin',
+    localSyncImageSize: S30_TRANSACTIONS_SIZE,
+    validateLocalSyncBuffer(buf) {
+      if (!hasRingTrailer(buf)) {
+        throw httpError('rcvOutB64 must end with a valid TMP.BIN ring-buffer trailer', 400);
+      }
+    },
     buildTxMarker: buildSeries30TxMarker,
   },
 
   relays: {
     maxRelays: SERIES30_MAX_RELAYS,
     builtInRelays: SERIES30_BUILT_IN_RELAYS,
+    labelsNeedWorkingFiles: false,
+    openableNeedsBaseFile: null,
     parseStatus: parseRelayStatus,
     relayLabels(_working: BoardFiles | null, prefs?: GatePrefs | null): Record<string, string> {
       const out: Record<string, string> = {};

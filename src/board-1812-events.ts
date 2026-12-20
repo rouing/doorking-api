@@ -237,15 +237,16 @@ export function decodeRcv1812RelayNumbers(transaction: { raw: string }): number[
 }
 
 // Decodes a 13-byte 1812 transaction record into the shared RcvEvent display shape.
-export function decodeRcv1812Event(transaction: { raw: string }, relayLabels?: RelayLabels): RcvEvent {
+export function decodeRcv1812Event(transaction: { raw: string; eventFlags?: number }, relayLabels?: RelayLabels): RcvEvent {
   const rec = Buffer.from(transaction.raw, 'hex');
+  const emailSent = transaction.eventFlags !== undefined ? transaction.eventFlags === 1 : rec.length > 3 && (rec[3] & 0x80) !== 0;
   if (rec.length < RCV_1812_DEDUP_BYTES) {
-    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null };
+    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
   }
   const eventCode = rec[9];
   const def = EVENT_TABLE_1812[eventCode];
   if (!def) {
-    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null };
+    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
   }
   const relay = shouldShowRelays(eventCode, rec[0x0a])
     ? decodeRcv1812RelayNumbers(transaction).map((r) => relayLabels?.[String(r)] || `Relay ${r}`).join(', ')
@@ -253,14 +254,14 @@ export function decodeRcv1812Event(transaction: { raw: string }, relayLabels?: R
 
   if (eventCode === 0x26 || eventCode === 0x27) {
     const number = eventCodeValue(eventCode, rec[4], 0);
-    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup: 'directory' };
+    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup: 'directory', emailSent };
   }
   if (eventCode > 0x19 && eventCode < 0x26) {
     const lookup = eventCode >= 0x1e && eventCode <= 0x21 ? 'entryCode' : 'card';
     const number = eventCodeValue(eventCode, 0, readRawUint24LE(rec, 6));
-    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup };
+    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup, emailSent };
   }
-  return { eventType: def.eventType, number: null, name: def.name, access: def.access, relay, apb: '', lookup: null };
+  return { eventType: def.eventType, number: null, name: def.name, access: def.access, relay, apb: '', lookup: null, emailSent };
 }
 
 // Builds the lowercase SQL LIKE prefix matching bytes [month, day, minute] of raw hex.

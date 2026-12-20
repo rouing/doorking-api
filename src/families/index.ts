@@ -4,12 +4,19 @@
  * Registry of DoorKing hardware family adapters (`series30`, `series4e` and `series1812`).
  */
 import type { AreaCodeMode, BoardFiles, SystemFamily } from '../types.ts';
+import { httpError } from '../errors.ts';
 import { series30Adapter, fromBoardBuffers, toBoardBuffers } from './series30.ts';
 import { series1812Adapter } from './series1812.ts';
 import { series4eAdapter } from './series4e.ts';
 import type { GateFamilyAdapter } from './types.ts';
 
 export type {
+  DirectoryBulkAction,
+  DirectoryBulkResult,
+  DirectoryCreateResult,
+  DirectoryDuplicate,
+  DirectoryEditorSnapshot,
+  DirectoryImportResult,
   FamilyApplySettingsResult,
   FamilyBuildOptions,
   FamilyDirectoryCodec,
@@ -82,4 +89,12 @@ export function extractMode(
   const entry = cacheFiles[adapter.cacheFiles[0]];
   if (!entry) return null;
   return which === 'data' ? entry.mode : entry.baseMode;
+}
+
+// Throws HTTP 409 when the gate's working files contain duplicate directory codes, entry codes, or credentials.
+export function refuseDuplicates(adapter: GateFamilyAdapter, files: BoardFiles, mode: AreaCodeMode | null): void {
+  const dups = adapter.directory.findDuplicates(files, mode);
+  if (dups.length) {
+    throw httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409);
+  }
 }

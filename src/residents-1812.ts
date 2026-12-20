@@ -37,6 +37,7 @@ import {
   type RelayMode1812,
 } from './board-1812.ts';
 import { httpError } from './errors.ts';
+import { noteKey } from './notes.ts';
 import type { ResidentRow } from './types.ts';
 
 export const PHONE_MIN_DIR_CODE_1812 = 24;
@@ -535,9 +536,41 @@ export function deleteResident1812(buf: Buffer, slotOrKey: string | number): Buf
   return out;
 }
 
+// Pure key-level portal check: rejects explicit device-only keys (`dev-51`..`dev-100` or numeric >= 51).
+export function isPortalBindableKey1812(rawCode: string, codeKey: string): boolean {
+  const trimmed = rawCode.trim();
+  const numeric = Number(codeKey);
+  if (/^dev-/i.test(trimmed) || (Number.isInteger(numeric) && numeric >= RESIDENT_DIR_SLOTS + 1)) return false;
+  return true;
+}
+
 // True only for resident directory slots `0..49` (never device-only slots `50..99`).
 export function portalEligible1812(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>): boolean {
   return row.type === 'Resident' && !row.deviceOnly && (row.slotIndex === undefined || (row.slotIndex >= 0 && row.slotIndex < RESIDENT_DIR_SLOTS));
+}
+
+// Validates a Series 1812 Resident Portal `phone` change request against raw 20-char rules and DirCode 24..50.
+export function validatePortalPhonePayload1812(unit: ResidentRow, rawPayload: unknown): Record<string, unknown> {
+  if (unit.deviceOnly || unit.type === 'Device' || (unit.slotIndex !== undefined && unit.slotIndex >= RESIDENT_DIR_SLOTS)) {
+    throw httpError('Device-only slots cannot store a phone number.', 400);
+  }
+  const dirCode = unit.dirCodeByte ?? (unit.slotIndex !== undefined ? unit.slotIndex + 1 : Number(noteKey(unit.directoryCode)));
+  if (Number.isInteger(dirCode) && dirCode >= 1 && dirCode < PHONE_MIN_DIR_CODE_1812) {
+    throw httpError('Phone numbers are only supported on directory codes 24..50 on Series 1812 gates.', 400);
+  }
+  const payloadObj = rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+    ? rawPayload as Record<string, unknown>
+    : {};
+  if (payloadObj.phone !== undefined && typeof payloadObj.phone !== 'string' && typeof payloadObj.phone !== 'number') {
+    throw httpError('Phone number must be text or digits.', 400);
+  }
+  const phone = String(payloadObj.phone ?? '').trim();
+  if (!phone) throw httpError('A phone number is required.', 400);
+  if (phone.length > RESIDENT_PHONE_SIZE) throw httpError('Phone number must be at most 20 characters.', 400);
+  if (!/^[0-9*#,\-()]+$/.test(phone)) {
+    throw httpError('Phone number may only contain digits and * # , - ( ).', 400);
+  }
+  return { ...payloadObj, phone };
 }
 
 // True when a slot holds a device-only entry or a non-`access_code` credential (so entry-code reroll must refuse).

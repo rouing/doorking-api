@@ -4,7 +4,7 @@
  * Constants, defaults, and browser-safe helpers shared by the server and web UI (no Node imports).
  * Re-exports phone helpers (`src/phone.ts`).
  */
-import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction, SystemFamily } from './types.ts';
+import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction } from './types.ts';
 
 export { fmtPhone, parseNanpPhone, type NanpPhoneParts } from './phone.ts';
 
@@ -37,30 +37,20 @@ export const DEFAULT_RESIDENT_PORTAL_PREFS: ResidentPortalPrefs = {
   allowSocialLogin: true,
 };
 
-// Returns active Tracker command relays (relay 1/2 on Series-30; always [] on Series-1812).
+// Returns active Series-30/4E Tracker command relays (relay 1 when Tracker 1 is enabled, relay 2 when Tracker 2 is enabled).
 export function commandRelaysOf(
   prefs?: { tracker?: { enabled?: boolean; tracker1?: boolean; tracker2?: boolean } } | null,
-  systemFamily: SystemFamily = 'series30',
 ): number[] {
-  if (systemFamily === 'series1812') return [];
   const tracker = prefs?.tracker?.enabled === true ? prefs.tracker : null;
   if (!tracker) return [];
   return [...(tracker.tracker1 ? [1] : []), ...(tracker.tracker2 ? [2] : [])];
 }
 
-// Returns openable relay indices (0..18 on Series-30; 0..(1+expansionCount) on Series-1812, default 0..7).
+// Returns Series-30/4E openable relay indices (0..18), excluding active Tracker command relays.
 export function allOpenableRelays(
   prefs?: { tracker?: { enabled?: boolean; tracker1?: boolean; tracker2?: boolean } } | null,
-  systemFamily: SystemFamily = 'series30',
-  expansionCount?: number | null,
 ): number[] {
-  if (systemFamily === 'series1812') {
-    const raw = typeof expansionCount === 'number' && Number.isInteger(expansionCount) && expansionCount >= 0 && expansionCount <= 6
-      ? expansionCount
-      : 6;
-    return Array.from({ length: 2 + raw }, (_, i) => i);
-  }
-  const cmd = commandRelaysOf(prefs, systemFamily);
+  const cmd = commandRelaysOf(prefs);
   const relays = [0, 1, 2].filter((r) => !cmd.includes(r));
   if (cmd.includes(2)) for (let r = 3; r <= 10; r++) relays.push(r);
   if (cmd.includes(1)) for (let r = 11; r <= 18; r++) relays.push(r);
