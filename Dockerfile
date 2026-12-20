@@ -23,6 +23,8 @@ COPY web/app.ts web/auth.ts web/bridges.ts web/context.ts web/editing.ts \
      web/jobs.ts web/mail.ts web/migrations.ts web/modules.ts \
      web/push.ts web/requests.ts web/routing.ts web/server.ts \
      web/snapshots.ts web/webhooks.ts ./web/
+COPY web/bridges ./web/bridges
+COPY web/jobs ./web/jobs
 COPY web/routes ./web/routes
 
 # Persistent runtime data: doorking.key, media/, logs/, and optional config.json (/app stays read-only to node)

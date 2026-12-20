@@ -14,6 +14,6 @@
     "checkJs": false,
     "skipLibCheck": true
   },
-  "include": ["src", "web/*.ts", "web/routes/*.ts", "*.ts"],
+  "include": ["src", "web/**/*.ts", "*.ts"],
   "exclude": ["node_modules"]
 }
