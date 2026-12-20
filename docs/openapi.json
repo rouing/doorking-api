@@ -20994,10 +20994,9 @@
         "properties": {
           "boardId": {
             "type": "integer",
-            "enum": [
-              1971
-            ],
-            "description": "1812 Access Plus system ID reported in the handshake (1971)."
+            "minimum": 1000,
+            "maximum": 9999,
+            "description": "4-digit system ID reported in the 1812 Access Plus handshake (1971 on known boards; other IDs are accepted with a logged warning, as DoorKing's own software does)."
           },
           "fwRev": {
             "type": "integer",

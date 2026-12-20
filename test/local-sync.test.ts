@@ -1631,7 +1631,7 @@ test('series1812 local-sync: residents/transactions images, rcvOut header valida
     await assert.rejects(
       () => jobs.completeLocalSync(gate, session, beginResidents.leaseId, {
         imageB64: baseData.toString('base64'),
-        boardInfo: { boardId: 9999, fwRev: 12, compatSuffix: 'A' },
+        boardInfo: { boardId: 999, fwRev: 12, compatSuffix: 'A' },
       }),
       (err: Error & { status?: number }) => err.status === 400,
     );

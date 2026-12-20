@@ -28,7 +28,7 @@ export const isSystemFamily = (value: unknown): value is SystemFamily =>
 
 /** Handshake hardware metadata reported by DoorKing 1812 boards (persisted in `managed_gates.board_info`). */
 export interface BoardInfo {
-  boardId: 1971;
+  boardId: number;
   fwRev: number;
   compatSuffix: string;
 }

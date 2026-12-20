@@ -328,7 +328,8 @@ test('3. capabilitiesFor & config: 1812 write gating, liveRelays matrix, and tra
 // ---------------------------------------------------------------------------------------------------------------
 // 4. parseBoardInfo & gate-list board_info
 
-test('4a. parseBoardInfo: accepts valid 1971 descriptors and rejects invalid boardId, fwRev, or compatSuffix', () => {
+test('4a. parseBoardInfo: accepts any 4-digit system ID and rejects invalid boardId, fwRev, or compatSuffix', () => {
+  assert.deepEqual(dk.parseBoardInfo({ boardId: 1974, fwRev: 3, compatSuffix: 'AA' }), { boardId: 1974, fwRev: 3, compatSuffix: 'AA' });
   assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 12, compatSuffix: 'A' }), { boardId: 1971, fwRev: 12, compatSuffix: 'A' });
   assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 0, compatSuffix: '' }), { boardId: 1971, fwRev: 0, compatSuffix: '' });
   assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 999 }), { boardId: 1971, fwRev: 999, compatSuffix: '' });
@@ -339,9 +340,9 @@ test('4a. parseBoardInfo: accepts valid 1971 descriptors and rejects invalid boa
     undefined,
     '1971',
     [],
-    { boardId: 1835, fwRev: 12, compatSuffix: '' },
-    { boardId: 1972, fwRev: 0, compatSuffix: '' },
-    { boardId: 1974, fwRev: 0, compatSuffix: '' },
+    { boardId: 999, fwRev: 12, compatSuffix: '' },
+    { boardId: 10000, fwRev: 0, compatSuffix: '' },
+    { boardId: 1974.5, fwRev: 0, compatSuffix: '' },
     { boardId: 1971, fwRev: -1, compatSuffix: '' },
     { boardId: 1971, fwRev: 1000, compatSuffix: '' },
     { boardId: 1971, fwRev: 1.5, compatSuffix: '' },

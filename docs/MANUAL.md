@@ -479,7 +479,7 @@ Under **Email & Gate Alerts**, gate admins control how outgoing gate-scoped emai
   - Use **Test** to send a test payload and verify the HTTP response, **Pause** / **Enable** to toggle delivery, and inspect the recent delivery log at the bottom of the card.
 
 ### DoorKing 1812 Access Plus gates
-The DoorKing 1812 Access Plus is a different panel from the Series 30 and Series 4E models and can be programmed from this app. It has RS-485 headers for readers, keypads, and RF receivers, up to 100 device codes (50 with phone numbers and 50 code-only), and 10 temporary codes. The standalone 1812 Plus and the keypad-only 1812 Classic cannot be programmed from a computer and are not supported. This server and its apps support Series 30, Series 4E, and 1812 Access Plus side by side. Use this section if one of your gates is an 1812 Access Plus. The server expects system ID **1971** reported in the handshake; DoorKing's own software reports any other board ID as not compatible.
+The DoorKing 1812 Access Plus is a different panel from the Series 30 and Series 4E models and can be programmed from this app. It has RS-485 headers for readers, keypads, and RF receivers, up to 100 device codes (50 with phone numbers and 50 code-only), and 10 temporary codes. The standalone 1812 Plus and the keypad-only 1812 Classic cannot be programmed from a computer and are not supported. This server and its apps support Series 30, Series 4E, and 1812 Access Plus side by side. Use this section if one of your gates is an 1812 Access Plus. The board reports a 4-digit system ID (**1971** on known boards). Like DoorKing's own software, this app accepts other IDs with a warning in the log, but the board's compatibility code must be `AA`.
 
 
 **Adding a 1812 gate**

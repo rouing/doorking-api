@@ -271,7 +271,7 @@ test('gates routes: local-serial add and login on series1812 persist boardInfo a
     assert.equal((await call('POST', '/api/gates/local-serial', {
       phoneNumber: '5551803', masterCode: '5678', systemFamily: 'series1812',
       initialImageB64: data.toString('base64'),
-      boardInfo: { boardId: 9999, fwRev: 14, compatSuffix: 'A' },
+      boardInfo: { boardId: 999, fwRev: 14, compatSuffix: 'A' },
     })).status, 400);
 
     // POST /api/gates/local-serial succeeds for 1812 with 6,144-byte data1812.bin and persists boardInfo.

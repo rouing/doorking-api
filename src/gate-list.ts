@@ -101,7 +101,7 @@ const rowBoardProfile = (row: Pick<GateRow, 'board_model' | 'board_revision' | '
 });
 
 /**
- * Validates and normalizes handshake board metadata (`boardId` = system ID 1971 reported in the handshake, `fwRev` 0..999, `compatSuffix` <= 8 chars).
+ * Validates and normalizes handshake board metadata (`boardId` = 4-digit system ID reported in the handshake, `fwRev` 0..999, `compatSuffix` <= 8 chars).
  *
  * @param raw - Candidate JSON/JSONB value.
  * @returns Normalized `BoardInfo`, or `null` when absent or invalid.
@@ -111,7 +111,7 @@ export function parseBoardInfo(raw: unknown): BoardInfo | null {
   const obj = raw as Record<string, unknown>;
   if (typeof obj.boardId !== 'number' || typeof obj.fwRev !== 'number') return null;
   const { boardId, fwRev } = obj;
-  if (boardId !== 1971 || !Number.isInteger(fwRev) || fwRev < 0 || fwRev > 999) return null;
+  if (!Number.isInteger(boardId) || boardId < 1000 || boardId > 9999 || !Number.isInteger(fwRev) || fwRev < 0 || fwRev > 999) return null;
 
   if (obj.compatSuffix !== undefined && obj.compatSuffix !== null && typeof obj.compatSuffix !== 'string') return null;
   const compatSuffix = typeof obj.compatSuffix === 'string' ? obj.compatSuffix : '';

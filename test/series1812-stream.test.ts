@@ -335,9 +335,9 @@ test('encodeFrame1812 uses [seq, op, payload.length + 3, ...payload] matching FU
 });
 
 test('auth follows FUN_0049cb60: 0x17 -> 0x09 00 00 -> 0x04(72B)/0x02(64B) -> 0x0D -> 0x0F -> trailing 0x02 and wire seq starts at 2', async () => {
-  const netBoard = makeMockBoard({ boardAscii: '1971012AB', masterCode: 4321 });
+  const netBoard = makeMockBoard({ boardAscii: '1971012AA', masterCode: 4321 });
   const netInfo = await handshake1812(netBoard.stream, { masterCode: '4321', mode: 'network', timing: FAST });
-  assert.deepEqual(netInfo, { boardId: 1971, fwRev: 12, compatSuffix: 'AB' });
+  assert.deepEqual(netInfo, { boardId: 1971, fwRev: 12, compatSuffix: 'AA' });
   assert.deepEqual(
     netBoard.commands.map((c) => c.op),
     [S1812.HANDSHAKE, S1812.SET_ADDR, S1812.NETWORK_AUTH, S1812.READ_BLOCK, S1812.CHECKSUM, S1812.SERIAL_AUTH],
@@ -346,9 +346,9 @@ test('auth follows FUN_0049cb60: 0x17 -> 0x09 00 00 -> 0x04(72B)/0x02(64B) -> 0x
   assert.deepEqual(netBoard.commands.map((c) => c.seq), [2, 3, 4, 5, 6, 7]);
   assert.deepEqual(netBoard.authReadSizes, [S1812_AUTH_BLOCK_NETWORK]);
 
-  const serBoard = makeMockBoard({ boardAscii: '1971021CD', masterCode: 7 });
+  const serBoard = makeMockBoard({ boardAscii: '1974021AA', masterCode: 7 });
   const serInfo = await handshake1812(serBoard.stream, { masterCode: '0007', mode: 'serial', timing: FAST });
-  assert.deepEqual(serInfo, { boardId: 1971, fwRev: 21, compatSuffix: 'CD' });
+  assert.deepEqual(serInfo, { boardId: 1974, fwRev: 21, compatSuffix: 'AA' });
   assert.deepEqual(
     serBoard.commands.map((c) => c.op),
     [S1812.HANDSHAKE, S1812.SET_ADDR, S1812.SERIAL_AUTH, S1812.READ_BLOCK, S1812.CHECKSUM, S1812.SERIAL_AUTH],
@@ -374,18 +374,27 @@ test('Master Code enforces 4 digits (G3-13) and unknown Board ID / LE mismatch a
       connects++;
       return makeMockBoard({ boardAscii: '1999001XX' }).stream;
     }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /1999/.test(err.message),
+    (err: unknown) => err instanceof Series1812Error && !err.retryable && /compatibility code "XX"/.test(err.message),
   );
   assert.equal(connects, 1);
 
   await assert.rejects(
     pullResidents1812(async () => {
       connects++;
-      return makeMockBoard({ boardAscii: '1974015AA' }).stream;
+      return makeMockBoard({ boardAscii: '1971015AB' }).stream;
     }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /Unsupported 1812 board ID "1974" \(expected 1971\)/.test(err.message),
+    (err: unknown) => err instanceof Series1812Error && !err.retryable && /compatibility code "AB"/.test(err.message),
   );
   assert.equal(connects, 2);
+
+  await assert.rejects(
+    pullResidents1812(async () => {
+      connects++;
+      return makeMockBoard({ boardAscii: '19A4015AA' }).stream;
+    }, { masterCode: '1234', timing: FAST }),
+    (err: unknown) => err instanceof Series1812Error && !err.retryable && /Invalid 1812 system ID/.test(err.message),
+  );
+  assert.equal(connects, 3);
 
   await assert.rejects(
     pullResidents1812(async () => {
@@ -394,7 +403,7 @@ test('Master Code enforces 4 digits (G3-13) and unknown Board ID / LE mismatch a
     }, { masterCode: '1234', timing: FAST }),
     (err: unknown) => err instanceof Series1812Error && !err.retryable && /master code/i.test(err.message),
   );
-  assert.equal(connects, 3);
+  assert.equal(connects, 4);
 });
 
 test('pullResidents1812 receives exact 6,144 B via 0x03 + 0x19 tail, then 0x07 Set Clock -> 0x21 finalize -> 0x0C', async () => {
