@@ -1,59 +1,88 @@
 /**
  * @module src/entry-codes
  *
- * Safe 4-digit keypad entry code generation (no Node imports).
+ * Safe 4-digit (series30/series4e) and 5-digit (series1812) keypad entry code generation (no Node imports).
  */
 
-const WEAK_ENTRY_CODES = new Set(['0001', '1000', '2000', '2580', '0852', '1999', '1230', '4321', '1357', '2468']);
+// Keypad-pattern codes that no generic rule catches, by code length.
+const WEAK_ENTRY_CODES: Record<number, ReadonlySet<string>> = {
+  4: new Set(['0001', '1000', '2000', '2580', '0852', '1999', '1230', '4321', '1357', '2468']),
+  5: new Set(['00001', '10000', '20000', '12340', '13579', '24680', '02468', '97531', '25800', '02580', '08520']),
+};
 
-/**
- * True when a 4-digit entry code is considered weak/predictable (all same digit, sequential run, repeated pair,
- * year 2000–2035, or common keypad column pattern).
- *
- * @param code - 4-digit string.
- * @returns True if the code should be avoided when auto-generating.
- */
-export function isWeakEntryCode(code: string): boolean {
-  if (!/^\d{4}$/.test(code)) return true;
-  if (WEAK_ENTRY_CODES.has(code)) return true;
-  if (code[0] === code[1] && code[1] === code[2] && code[2] === code[3]) return true;
+// True when every digit steps by exactly +1 or exactly -1 from the previous one.
+function isSequentialRun(code: string): boolean {
+  const digits = [...code].map(Number);
+  const ascending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] + 1);
+  const descending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] - 1);
+  return ascending || descending;
+}
+
+// Repeated-digit shapes specific to 4-digit codes (abab, aabb, years 2000..2035).
+function isWeakShape4(code: string): boolean {
   if (code.slice(0, 2) === code.slice(2)) return true;
   if (code[0] === code[1] && code[2] === code[3]) return true;
-  if (code[0] === code[3] && code[1] === code[2]) return true;
-  const digits = [...code].map(Number);
-  const ascending = digits[1] === digits[0] + 1 && digits[2] === digits[1] + 1 && digits[3] === digits[2] + 1;
-  const descending = digits[1] === digits[0] - 1 && digits[2] === digits[1] - 1 && digits[3] === digits[2] - 1;
-  if (ascending || descending) return true;
   const numeric = Number(code);
   return numeric >= 2000 && numeric <= 2035;
 }
 
+// Repeated-digit shapes specific to 5-digit codes (four in a row, aabbb, aaabb).
+function isWeakShape5(code: string): boolean {
+  const firstFourSame = code[0] === code[1] && code[1] === code[2] && code[2] === code[3];
+  const lastFourSame = code[1] === code[2] && code[2] === code[3] && code[3] === code[4];
+  if (firstFourSame || lastFourSame) return true;
+  if (code[0] === code[1] && code[2] === code[3] && code[3] === code[4]) return true;
+  return code[0] === code[1] && code[1] === code[2] && code[3] === code[4];
+}
+
 /**
- * Generates a cryptographically random 4-digit entry code that does not collide with `usedCodes` and avoids
- * trivial/predictable patterns.
+ * True when an entry code of `digits` length is considered weak/predictable (wrong length, all same digit,
+ * sequential run, palindrome, blocklisted keypad pattern, or a length-specific repeated shape).
+ *
+ * @param code - Candidate digit string.
+ * @param digits - Required length (4 for series30/series4e, 5 for series1812).
+ * @returns True if the code should be avoided when auto-generating.
+ */
+export function isWeakEntryCode(code: string, digits: number): boolean {
+  if (code.length !== digits || !/^\d+$/.test(code)) return true;
+  if (WEAK_ENTRY_CODES[digits]?.has(code)) return true;
+  if (new Set(code).size === 1) return true;
+  if (code === [...code].reverse().join('')) return true;
+  if (isSequentialRun(code)) return true;
+  if (digits === 4) return isWeakShape4(code);
+  if (digits === 5) return isWeakShape5(code);
+  return false;
+}
+
+/**
+ * Generates a cryptographically random `digits`-length entry code that does not collide with `usedCodes` and
+ * avoids trivial/predictable patterns. Falls back to a linear scan, then to any unused code when every safe code
+ * is taken.
  *
  * @param usedCodes - Existing entry codes (and optionally directory codes) to avoid.
- * @returns Non-colliding 4-digit entry code string.
+ * @param digits - Code length (4 for series30/series4e, 5 for series1812).
+ * @returns Non-colliding entry code string of `digits` length.
  */
-export function generateSafeEntryCode(usedCodes: Iterable<string>): string {
+export function generateSafeEntryCode(usedCodes: Iterable<string>, digits: number): string {
+  const space = 10 ** digits;
   const taken = new Set<string>();
   for (const raw of usedCodes) {
-    const digits = String(raw || '').replace(/\D/g, '');
-    if (digits) taken.add(digits.padStart(4, '0'));
+    const clean = String(raw || '').replace(/\D/g, '');
+    if (clean) taken.add(clean.padStart(digits, '0'));
   }
   const buf = new Uint32Array(1);
   for (let attempt = 0; attempt < 500; attempt++) {
     globalThis.crypto.getRandomValues(buf);
-    const candidate = String(buf[0] % 10000).padStart(4, '0');
-    if (!taken.has(candidate) && !isWeakEntryCode(candidate)) return candidate;
+    const candidate = String(buf[0] % space).padStart(digits, '0');
+    if (!taken.has(candidate) && !isWeakEntryCode(candidate, digits)) return candidate;
   }
-  for (let n = 0; n < 10000; n++) {
-    const candidate = String(n).padStart(4, '0');
-    if (!taken.has(candidate) && !isWeakEntryCode(candidate)) return candidate;
+  for (let n = 0; n < space; n++) {
+    const candidate = String(n).padStart(digits, '0');
+    if (!taken.has(candidate) && !isWeakEntryCode(candidate, digits)) return candidate;
   }
-  for (let n = 0; n < 10000; n++) {
-    const candidate = String(n).padStart(4, '0');
+  for (let n = 0; n < space; n++) {
+    const candidate = String(n).padStart(digits, '0');
     if (!taken.has(candidate)) return candidate;
   }
-  throw new Error('No unused 4-digit entry codes remain.');
+  throw new Error(`No unused ${digits}-digit entry codes remain.`);
 }

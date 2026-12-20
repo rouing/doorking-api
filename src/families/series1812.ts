@@ -1,12 +1,15 @@
 /**
  * @module src/families/series1812
  *
- * `GateFamilyAdapter` for DoorKing 1812 Plus / Access Plus systems (boards `1971` / `1974`).
+ * `GateFamilyAdapter` for DoorKing 1812 Access Plus systems (system ID 1971 reported in the handshake).
+ * DoorKing's own software reports any other board ID as not compatible.
+
  * Delegates settings, 100-slot directory/devices, `RCV_OUT.BIN` transactions, and board relay
  * labels to `board-1812.ts`, `board-1812-events.ts`, `settings-1812.ts`, and `residents-1812.ts`.
  * Delegates live relay parsing and transports to `gate-pull.ts` and `transports/index.ts`.
  */
 import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
+import { generateSafeEntryCode } from '../entry-codes.ts';
 import {
   allBytesEqual, applyExtraBytes1812, assertData1812, checkRebuild1812, checkRoundTrip1812, DATA1812_BLOCK_SIZE, DATA1812_FILE,
   DATA1812_FILL_BYTE, DATA1812_SIZE, decodeCellPass1812, decodeMasterCode1812, diffBuffers1812,
@@ -26,7 +29,7 @@ import { parseRelayStatus1812 } from '../gate-pull.ts';
 import { logger } from '../logging.ts';
 import { createSeries1812Transport } from '../transports/index.ts';
 import {
-  addEntry1812, deleteResident1812, deviceSlotHolds1812, generateEntryCode1812, isSlotEmpty1812,
+  addEntry1812, deleteResident1812, deviceSlotHolds1812, isSlotEmpty1812,
   parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812, workingResidents1812,
 } from '../residents-1812.ts';
 import {
@@ -388,7 +391,7 @@ export const series1812Adapter: GateFamilyAdapter = {
       return phone ? { phone, areaCode: '' } : null;
     },
     generateEntryCode(taken: Iterable<string>) {
-      return generateEntryCode1812(taken);
+      return generateSafeEntryCode(taken, SERIES1812_ENTRY_CODE_DIGITS);
     },
     portalEligible: portalEligible1812,
     deviceSlotHolds: deviceSlotHolds1812,

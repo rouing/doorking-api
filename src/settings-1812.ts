@@ -1,7 +1,7 @@
 /**
  * @module src/settings-1812
  *
- * DoorKing 1812 Plus / Access Plus board settings codec across all 12 setting groups.
+ * DoorKing 1812 Access Plus board settings codec across all 12 setting groups.
  * Maps `data1812.bin` bytes using `src/board-1812.ts` primitives, emits `GateSetting[]`
  * rows with Section 3.2 UI metadata (`kind`, `min`, `max`, `maxLength`, `options`,
  * `minFwRev`, `maxFwRev`, `help`), masks secrets (`masterCode`, `password`, `dslPassword`),
@@ -72,14 +72,16 @@ const TCP_OPTIONS: GateSettingOption[] = [
   { value: '1', label: 'TCP' },
   { value: '0', label: 'UDP' },
 ];
+// DoorKing database description of CallFrwrd: "0, 1 or 2 (CForward off, allways,according table)".
 const CALL_FORWARD_OPTIONS: GateSettingOption[] = [
-  { value: '0', label: '0' },
-  { value: '1', label: '1' },
-  { value: '2', label: '2' },
+  { value: '0', label: 'Off' },
+  { value: '1', label: 'Always' },
+  { value: '2', label: 'Scheduled' },
 ];
+// Byte 0x00 = email enabled, 0x01/0xFF = disabled (see build1812ModelNumber in src/gate-pull.ts, plans/logs/1812-support-wave-3.md G3-3); not yet tested on a real board.
 const EMAIL_DSBL_OPTIONS: GateSettingOption[] = [
-  { value: '0', label: '0' },
-  { value: '1', label: '1' },
+  { value: '0', label: 'Email enabled' },
+  { value: '1', label: 'Email disabled' },
 ];
 const RELAY_MODE_OPTIONS: GateSettingOption[] = [
   { value: 'momentary', label: 'Momentary' },
@@ -562,7 +564,7 @@ function buildFieldDefs(): SettingDef1812[] {
       kind: 'enum',
       editable: true,
       options: CALL_FORWARD_OPTIONS,
-      help: 'Raw board mode value (0, 1, or 2); meaning pending hardware verification (Wave 6.1).',
+      help: 'Off, always forward calls, or forward only during the scheduled times below.',
       decode: (buf) => {
         const raw = buf[CALL_FORWARD_OFFSET];
         return raw <= 2 ? String(raw) : '0';
@@ -833,17 +835,17 @@ function buildFieldDefs(): SettingDef1812[] {
     {
       key: 'emailDisabled',
       group: 'Board Email',
-      name: 'EmailDsbl flag',
+      name: 'Board email',
       offset: EMAIL_DSBL_OFFSET,
       size: 1,
       kind: 'enum',
       editable: true,
       options: EMAIL_DSBL_OPTIONS,
-      help: 'Raw board flag value (0 or 1); meaning pending hardware verification (Wave 6.1).',
+      help: 'Whether the board sends email notifications.',
       decode: (buf) => (buf[EMAIL_DSBL_OFFSET] === 0 ? '0' : '1'),
       encode: (buf, value) => {
         const trimmed = value.trim();
-        if (trimmed !== '0' && trimmed !== '1') throw httpError('EmailDsbl flag must be 0 or 1.', 400);
+        if (trimmed !== '0' && trimmed !== '1') throw httpError('Board email must be 0 or 1.', 400);
         buf[EMAIL_DSBL_OFFSET] = Number(trimmed);
       },
     },

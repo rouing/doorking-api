@@ -279,7 +279,7 @@ async function seed1812Gate(
     systemFamily: 'series1812',
     ...(connType === 'rs232' ? { serialDevice: '/dev/ttyUSB0' } : {}),
   }, 'admin');
-  await dk.setGateBoardInfo(store, phone, { boardId: 1974, fwRev: 18, compatSuffix: '' });
+  await dk.setGateBoardInfo(store, phone, { boardId: 1971, fwRev: 18, compatSuffix: '' });
   await dk.applyPull(store, phone, { [DATA1812_FILE]: image }, null);
   await dk.setPrefs(store, phone, {
     residentPortal: {
@@ -341,7 +341,8 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       assert.equal(me24.status, 200);
       const gateObj = me24.body.gate as Record<string, unknown>;
       assert.equal(gateObj.systemFamily, 'series1812');
-      assert.deepEqual(gateObj.boardInfo, { boardId: 1974, fwRev: 18, compatSuffix: '' });
+      assert.deepEqual(gateObj.boardInfo, { boardId: 1971, fwRev: 18, compatSuffix: '' });
+
       const caps = gateObj.capabilities as Record<string, unknown>;
       assert.equal(caps.supportsHiddenDirectory, false);
       assert.equal(caps.writesEnabled, false);

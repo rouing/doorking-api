@@ -314,7 +314,7 @@ export function residentsRoutes(modules: Modules): Route[] {
       const action: BulkAction = parsed.action;
       if (is1812Gate(gate)) {
         if (action === 'setSecurityLevel') {
-          return [409, { error: 'Bulk security levels are not supported on Series 1812 gates.' }];
+          return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsSecurityLevels') }];
         }
         const codes = [...new Set(parsed.codes.map((c) => slotKey1812(
           parseSlotKey1812(typeof c === 'number' ? c : scalarInputText1812(c, 'Directory code').trim()),
@@ -587,7 +587,7 @@ export function residentsRoutes(modules: Modules): Route[] {
     // "Num of Digits in Dir Code". Decreasing wipes all resident data, so it needs confirm: true.
     route('PUT', `${G}/dir-digits`, 'gate-editor', async ({ session, gate, body }) => {
       if (!capsOf(gate).supportsDirDigits) {
-        return [409, { error: 'Directory code digit length cannot be changed on Series 1812 gates.' }];
+        return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsDirDigits') }];
       }
       const from = dk.namesDirDigits((await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data);
       if (Number(body.digits) < from && body.confirm !== true) {

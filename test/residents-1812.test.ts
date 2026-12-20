@@ -1,6 +1,6 @@
 // Run with: node --test test/residents-1812.test.ts
 // Hand-built byte vectors at BITMAP-1812.md offsets verifying the 100-slot 1812 resident/device codec.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RESIDENTS_OFFSET,
@@ -17,6 +17,7 @@ import {
   blankData1812,
   slotOffset1812,
 } from '../src/board-1812.ts';
+import { generateSafeEntryCode, isWeakEntryCode } from '../src/entry-codes.ts';
 import {
   addEntry1812,
   applyResidentEdit1812,
@@ -24,9 +25,7 @@ import {
   deviceSlotHolds1812,
   emptySlots1812,
   findDuplicates1812,
-  generateEntryCode1812,
   isSlotEmpty1812,
-  isWeakEntryCode1812,
   portalEligible1812,
   residentCounts1812,
   residentRows1812,
@@ -346,22 +345,73 @@ test('non-scalar inputs and invalid timeZones entries are rejected with HTTP 400
   }
 });
 
-test('5-digit entry code generator and weak-code rules', () => {
-  assert.equal(SERIES1812_ENTRY_CODE_DIGITS, 5);
-  assert.equal(isWeakEntryCode1812('1234'), true);
-  assert.equal(isWeakEntryCode1812('123456'), true);
-  assert.equal(isWeakEntryCode1812('00000'), true);
-  assert.equal(isWeakEntryCode1812('12345'), true);
-  assert.equal(isWeakEntryCode1812('54321'), true);
-  assert.equal(isWeakEntryCode1812('12321'), true);
-  assert.equal(isWeakEntryCode1812('11112'), true);
-  assert.equal(isWeakEntryCode1812('48291'), false);
+// Makes `crypto.getRandomValues` return the given values in order, repeating the last one when exhausted.
+function stubRandomValues(values: number[]): void {
+  let next = 0;
+  const stub = (array: Uint32Array): Uint32Array => {
+    array[0] = values[Math.min(next, values.length - 1)];
+    next++;
+    return array;
+  };
+  mock.method(globalThis.crypto, 'getRandomValues', stub as unknown as typeof globalThis.crypto.getRandomValues);
+}
 
-  for (let i = 0; i < 20; i++) {
-    const code = generateEntryCode1812(['48291', '123']);
-    assert.match(code, /^\d{5}$/);
-    assert.notEqual(code, '48291');
-    assert.notEqual(code, '00123');
-    assert.equal(isWeakEntryCode1812(code), false);
+test('shared weak-code rules cover 4-digit and 5-digit patterns', () => {
+  for (const bad of ['0000', '1111', '1234', '4321', '1212', '1122', '1221', '2026', '2000', '2035', '2580', '0852', '1999', '0001']) {
+    assert.equal(isWeakEntryCode(bad, 4), true, `${bad} should be weak for 4 digits`);
+  }
+  for (const good of ['4829', '2036', '7391']) {
+    assert.equal(isWeakEntryCode(good, 4), false, `${good} should be safe for 4 digits`);
+  }
+  assert.equal(SERIES1812_ENTRY_CODE_DIGITS, 5);
+  for (const bad of ['00000', '11111', '12345', '54321', '12321', '11112', '21111', '12340', '97531', '25800', '02580', '08520', '11222', '22111', '11122', '33322', '12121', '01010', '1234', '123456']) {
+    assert.equal(isWeakEntryCode(bad, 5), true, `${bad} should be weak for 5 digits`);
+  }
+  for (const good of ['48291', '73915', '11233', '58200']) {
+    assert.equal(isWeakEntryCode(good, 5), false, `${good} should be safe for 5 digits`);
+  }
+  // Length and charset mismatches are always weak.
+  assert.equal(isWeakEntryCode('48291', 4), true);
+  assert.equal(isWeakEntryCode('4829', 5), true);
+  assert.equal(isWeakEntryCode('48a91', 5), true);
+});
+
+test('shared generator never returns weak, taken, or wrong-length codes', () => {
+  for (const digits of [4, 5]) {
+    const taken = digits === 4 ? ['4827', '7391'] : ['48291', '73915', '123'];
+    for (let i = 0; i < 300; i++) {
+      const code = generateSafeEntryCode(taken, digits);
+      assert.equal(code.length, digits);
+      assert.match(code, /^\d+$/);
+      assert.equal(isWeakEntryCode(code, digits), false, `${code} is weak`);
+      assert.ok(!taken.some((used) => used.padStart(digits, '0') === code), `${code} is taken`);
+    }
+  }
+});
+
+test('shared generator rerolls weak and taken random candidates', (t) => {
+  t.after(() => mock.restoreAll());
+  // 4-digit: 1111 and 2580 are weak, 4827 is taken, 6193 is accepted.
+  stubRandomValues([1111, 2580, 4827, 6193]);
+  assert.equal(generateSafeEntryCode(['4827'], 4), '6193');
+  mock.restoreAll();
+  // 5-digit: 25800 and 11222 are weak, 48291 is taken, 00123 is taken as the short code '123', 73915 is accepted.
+  stubRandomValues([25800, 11222, 48291, 123, 73915]);
+  assert.equal(generateSafeEntryCode(['48291', '123'], 5), '73915');
+});
+
+test('shared generator falls back to a scan, then to weak codes, then throws', (t) => {
+  t.after(() => mock.restoreAll());
+  // Random draws always land on a weak code, so only the fallback scans can succeed.
+  stubRandomValues([0]);
+  for (const [digits, safe, weak] of [[4, '4829', '2580'], [5, '48291', '25800']] as const) {
+    const everyCode = Array.from({ length: 10 ** digits }, (_, n) => String(n).padStart(digits, '0'));
+    // Only one safe code left: the linear scan finds it.
+    assert.equal(generateSafeEntryCode(everyCode.filter((c) => c !== safe), digits), safe);
+    // Only a weak code left: the last-resort scan still returns it, unused and of the right length.
+    const fallback = generateSafeEntryCode(everyCode.filter((c) => c !== weak), digits);
+    assert.equal(fallback, weak);
+    // Nothing left at all.
+    assert.throws(() => generateSafeEntryCode(everyCode, digits), new RegExp(`No unused ${digits}-digit entry codes remain`));
   }
 });

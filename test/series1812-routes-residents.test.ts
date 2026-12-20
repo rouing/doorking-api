@@ -713,3 +713,22 @@ test('N3-3: pulled duplicate device surfaces in GET /residents, allows clearing 
   const afterFix = await call('GET', '/residents');
   assert.equal(((afterFix[1] as { duplicates: unknown[] }).duplicates).length, 0);
 }));
+
+test('PUT /settings on 1812: the admin audit alert lists setting names only, never values', withStore(async (store) => {
+  const { gate, session, modules } = await setupHarness(store, { phone: '5550197' });
+  const alerts: { what: string; detail: string; category: string }[] = [];
+  modules.mail.gateAlert = (async (_phone: string, what: string, detail: string, category: string) => {
+    alerts.push({ what, detail, category });
+    return { emailed: 0, pushed: 0 };
+  }) as never;
+  const route = findRoute(workingCopyRoutes(modules), 'PUT', '/settings');
+  const reply = await route.handler({
+    session, gate, params: {}, body: { talkTime: '1:30', password: 'zq9pw7' }, req: {} as never, reply: {} as never, query: {},
+  } as never) as Reply;
+  assert.equal(reply[0], 200);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].category, 'adminAudit');
+  assert.match(alerts[0].detail, /\(.*Talk time.*\)/);
+  assert.match(alerts[0].detail, /\(.*Board password.*\)/);
+  assert.doesNotMatch(alerts[0].detail, /\[object Object\]|1:30|zq9pw7|oldpw1/);
+}));

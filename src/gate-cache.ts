@@ -549,6 +549,54 @@ function sentRebasePlan(
 }
 
 /**
+ * Which pending working-copy secrets stay on top of a pull, and which the gate changed away from them. Run for every
+ * key in `pending` plus every secret the send changed (`sentFiles`, the check pull of a send): a key whose working
+ * value is back at the old base's is carried as that old value, as `sentRebasePlan` carries an item put back. The gate
+ * (`board`) holding the working value, or the old value with the working copy back at it, leaves nothing pending; the
+ * gate at the old value or at what was sent keeps the working value pending (an unverified send's secret the board did
+ * not take stays unsent); any other gate value is reported as not kept. Whether a real board reads a secret back is
+ * `[unverified]` until the 1812 hardware runbook: if it does not, no password send can verify (`0x0042` is outside
+ * `VERIFY_IGNORE_1812`) and the secret stays pending ("still unsent") on every send, which the runbook should check.
+ *
+ * @param adapter - Hardware family adapter for the gate.
+ * @param oldBase - The base the pull replaces.
+ * @param board - The pulled files.
+ * @param pending - Pending secret overlay of the working copy.
+ * @param [sentFiles] - The files the send uploaded, when this is its check pull.
+ * @returns `{ carried, notKept }`: the overlay to keep and the secrets the gate changed.
+ */
+function carrySecrets(
+  adapter: GateFamilyAdapter,
+  oldBase: BoardFiles,
+  board: BoardFiles,
+  pending: Record<string, string> | null,
+  sentFiles?: BoardFiles,
+): { carried: Record<string, string> | null; notKept: PullResult['notKept'] } {
+  const secretsOf = (from: BoardFiles, to: BoardFiles) => normalizeSecrets(adapter.directory.extractWorkingSecrets?.(from, to)) ?? {};
+  const sentSecrets = sentFiles ? secretsOf(oldBase, sentFiles) : {};
+  const oldSecrets = sentFiles ? secretsOf(sentFiles, oldBase) : {};
+  const gateSecrets = secretsOf(oldBase, board);
+  const carried: Record<string, string> = {};
+  const notKept: PullResult['notKept'] = [];
+  for (const key of new Set([...Object.keys(pending ?? {}), ...Object.keys(sentSecrets)])) {
+    const mine = pending?.[key];
+    const gate = gateSecrets[key];
+    if (gate === mine) continue;
+    if (gate !== undefined && gate !== sentSecrets[key]) {
+      notKept.push({
+        kind: 'setting',
+        key,
+        label: adapter.settings.settingMetadataByKey(key)?.name || key,
+        error: 'secret changed at the gate',
+      });
+      continue;
+    }
+    carried[key] = mine ?? oldSecrets[key];
+  }
+  return { carried: Object.keys(carried).length ? carried : null, notKept };
+}
+
+/**
  * A residents pull: its files become the base (what the gate holds) at once, and the working copy follows. Unsent
  * changes are put back on top of the pull (see `rebasePlan`); when the gate's or the working copy's directory code
  * digits or area-code mode changed, or the pull can't be edited (round-trip check), the gate's version is taken
@@ -557,7 +605,9 @@ function sentRebasePlan(
  * `unchanged` only when its mode is the one the base was read with. Run it while no edit is being saved.
  * The check pull of a send passes what was sent (`sent`): the unsent changes are then worked out as `sentRebasePlan`
  * says, so an edit saved while the send ran stays on top even when it puts an item back to its value before the send,
- * and a directory code digits or area-code mode saved meanwhile stays a pending conversion.
+ * and a directory code digits or area-code mode saved meanwhile stays a pending conversion. Pending secrets are
+ * reconciled the same way (see `carrySecrets`): a secret edited during the send stays, one put back to its value
+ * before the send is carried as that value, and one of an unverified send the board did not take stays unsent.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
@@ -599,15 +649,14 @@ export async function applyPull(
       ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, adapter.family, sent.verified, mine.conflicts)
       : rebasePlan(oldBase, mine.state, gateState, adapter.family, mine.conflicts);
     const locked = !adapter.directory.checkRoundTrip(board, mode).ok;
-    const secretsOf = (from: BoardFiles, to: BoardFiles) => normalizeSecrets(adapter.directory.extractWorkingSecrets?.(from, to));
-    // Pending secret edits, with the secrets the gate changed since the base. The check pull of a send carries none, as
-    // no extractor gives secrets today (Series 1812's gives none); one that did would need them worked out against what
-    // the send left.
-    const secretSteps: [Record<string, string> | null, Record<string, string> | null][] = [];
-    if (!sent) secretSteps.push([copies.workingSecrets, secretsOf(oldBaseFiles, board)]);
+    // Pending secret edits (masked, encrypted apart from the working JSON), worked out against what the gate holds now
+    // and, on the check pull of a send, against what was sent.
+    const secrets = adapter.directory.extractWorkingSecrets
+      ? carrySecrets(adapter, oldBaseFiles, board, copies.workingSecrets, sent?.files)
+      : { carried: null, notKept: [] };
     if (plan.layoutChanged || locked) {
-      const pendingSecrets = new Set(secretSteps.flatMap(([pending]) => Object.keys(pending ?? {})));
-      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState, adapter.family) + pendingSecrets.size;
+      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState, adapter.family)
+        + Object.keys(secrets.carried ?? {}).length + secrets.notKept.length;
       await setBase(tx, phone, adapter, pulled, mode);
       return {
         outcome: 'dropped',
@@ -620,29 +669,7 @@ export async function applyPull(
         },
       };
     }
-    const secretNotKept: PullResult['notKept'] = [];
-    let carriedSecrets: Record<string, string> | null = null;
-    if (adapter.directory.extractWorkingSecrets) {
-      const keptSecrets: Record<string, string> = {};
-      for (const [pending, gateChangedSecrets] of secretSteps) {
-        for (const [key, value] of Object.entries(pending ?? {})) {
-          if (gateChangedSecrets && key in gateChangedSecrets) {
-            if (gateChangedSecrets[key] !== value) {
-              secretNotKept.push({
-                kind: 'setting',
-                key,
-                label: adapter.settings.settingMetadataByKey(key)?.name || key,
-                error: 'secret changed at the gate',
-              });
-            }
-          } else {
-            keptSecrets[key] = value;
-          }
-        }
-      }
-      if (Object.keys(keptSecrets).length) carriedSecrets = keptSecrets;
-    }
-    const built = buildRebase(adapter, board, mode, plan, copies.masterCode, carriedSecrets);
+    const built = buildRebase(adapter, board, mode, plan, copies.masterCode, secrets.carried);
     for (const name of adapter.cacheFiles) await putFile(tx, phone, 'base', name, pulled.get(name)!.data, mode, at);
     await saveWorkingState(tx, phone, built.state, {
       baseOk: true,
@@ -652,7 +679,7 @@ export async function applyPull(
     if (adapter.directory.extractWorkingSecrets) {
       await saveWorkingSecrets(tx, phone, built.secrets, mine.savedAt);
     }
-    const notKept = [...built.notKept, ...secretNotKept];
+    const notKept = [...built.notKept, ...secrets.notKept];
     const skippedKeys = new Set(built.notKept.map((item) => `${item.kind}:${item.key}`));
     // A change saved during a send that puts an item back to what the board now holds is no unsent change.
     const gateItems = itemsOf(gateState, adapter.family);

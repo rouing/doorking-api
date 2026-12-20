@@ -4203,18 +4203,7 @@ test('single sign-on enhancements: strong MFA step-up detection, group role mapp
   assert.strictEqual(allowed.body.relayLabels['0'], 'Front');
 }));
 
-test('safe entry code generator, welcome message, and filled ResidentInstructions.pdf download', withServer(async ({ app, store, call }) => {
-  // Weak-code filter & collision avoidance
-  for (const bad of ['0000', '1111', '1234', '4321', '1212', '1122', '1221', '2026', '2580']) {
-    assert.strictEqual(dk.isWeakEntryCode(bad), true, `${bad} should be rejected`);
-  }
-  const taken = ['4827', '7391'];
-  for (let i = 0; i < 20; i++) {
-    const code = dk.generateSafeEntryCode(taken);
-    assert.match(code, /^\d{4}$/);
-    assert.strictEqual(dk.isWeakEntryCode(code), false);
-    assert.ok(!taken.includes(code));
-  }
+test('welcome message and filled ResidentInstructions.pdf download', withServer(async ({ app, store, call }) => {
   // Filled ResidentInstructions.pdf bytes & HTTP route
   await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'alice');
@@ -6373,6 +6362,29 @@ test('customizable alerts: /api/me alertPrefs, gate prefs alerts, category routi
   assert.strictEqual(limited.status, 200);
   assert.strictEqual(limited.body.emails.length, 2);
 }, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => ({ messageId: 'test' }) } }));
+
+test('PUT /settings: the admin audit email names the changed settings, not their values', { timeout: 10_000 }, (() => {
+  const { promise: auditMail, resolve: auditSent } = Promise.withResolvers<{ to: string; subject: string; text: string }>();
+  const mailer = { sendMail: async (msg: { to: string; subject: string; text: string }) => { if (msg.to === 'audit@example.org' && /Gate board settings changed/.test(msg.subject)) auditSent(msg); } };
+  return withServer(async ({ store, call }) => {
+    await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
+    await dk.confirmEmail(store, 'admin', 'admin@example.com');
+    await dk.registerGate(store, GATE_A, 'admin');
+    await pullInto(store);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+    await dk.setPrefs(store, GATE_A.phoneNumber, { alerts: { extraRecipients: [{ email: 'audit@example.org', categories: ['adminAudit'] }] } });
+    const cookie = await signIn(call, 'admin', PW);
+
+    const res = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/settings`, {
+      cookie, body: { talkTime: '2:00', systemMessage: 'Zq Visitors Welcome' },
+    });
+    assert.strictEqual(res.status, 200);
+    const audit = await auditMail;
+    assert.match(audit.text, /\(.*Talk time \(m:ss\).*\)/);
+    assert.match(audit.text, /\(.*System message.*\)/);
+    assert.doesNotMatch(audit.text, /\[object Object\]|2:00|Zq Visitors Welcome|dks-secret/);
+  }, { email: { from: 'noreply@example.com' } }, { mailer });
+})());
 
 
 

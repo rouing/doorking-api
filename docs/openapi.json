@@ -19149,11 +19149,11 @@
           },
           "supportsCards": {
             "type": "boolean",
-            "description": "Whether the gate supports multi-card credentials in cards.bin."
+            "description": "Whether the gate supports multi-card credentials in cards.bin. `false` on `series1812` (one credential per slot, covered by `supportsDeviceTypes`) and on the board profiles that remove cards."
           },
           "supportsSecurityLevels": {
             "type": "boolean",
-            "description": "Whether the gate supports per-resident security levels (0-30)."
+            "description": "Whether the gate supports per-resident security levels (0-30). `false` on `series1812` (it uses time zones instead) and on the board profiles that remove security levels."
           },
           "serialBauds": {
             "type": "array",
@@ -20980,7 +20980,7 @@
           "series4e",
           "series1812"
         ],
-        "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series4e` = 1803PC/1815/1817/1818, `series1812` = 1812 Plus / Access Plus)."
+        "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series4e` = 1803PC/1815/1817/1818, `series1812` = 1812 Access Plus)."
       },
       "BoardInfo": {
         "type": "object",
@@ -20995,10 +20995,9 @@
           "boardId": {
             "type": "integer",
             "enum": [
-              1971,
-              1974
+              1971
             ],
-            "description": "1812 board identifier (`1971` Classic / `1974` Access Plus)."
+            "description": "1812 Access Plus system ID reported in the handshake (1971)."
           },
           "fwRev": {
             "type": "integer",

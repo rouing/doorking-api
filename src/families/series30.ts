@@ -230,7 +230,7 @@ export const series30Adapter: GateFamilyAdapter = {
       return nanp;
     },
     generateEntryCode(taken: Iterable<string>) {
-      return generateSafeEntryCode(taken);
+      return generateSafeEntryCode(taken, SERIES30_ENTRY_CODE_DIGITS);
     },
     portalEligible(row) {
       return row.type === 'Resident';

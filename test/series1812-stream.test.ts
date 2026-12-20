@@ -74,7 +74,7 @@ interface MockBoardState {
 
 // Disassembly-faithful DoorKing 1812 board simulator (`DKS1812.exe`: FUN_0049cb60, FUN_00490920, FUN_0049ff10).
 function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
-  const boardAscii = cfg.boardAscii ?? '1974015AA';
+  const boardAscii = cfg.boardAscii ?? '1971015AA';
   const masterCode = cfg.masterCode ?? 1234;
   const dataImage = cfg.dataImage ? new Uint8Array(cfg.dataImage) : new Uint8Array(DATA1812_SIZE).fill(0xff);
   dataImage[0] = masterCode & 0xff;
@@ -346,9 +346,9 @@ test('auth follows FUN_0049cb60: 0x17 -> 0x09 00 00 -> 0x04(72B)/0x02(64B) -> 0x
   assert.deepEqual(netBoard.commands.map((c) => c.seq), [2, 3, 4, 5, 6, 7]);
   assert.deepEqual(netBoard.authReadSizes, [S1812_AUTH_BLOCK_NETWORK]);
 
-  const serBoard = makeMockBoard({ boardAscii: '1974021CD', masterCode: 7 });
+  const serBoard = makeMockBoard({ boardAscii: '1971021CD', masterCode: 7 });
   const serInfo = await handshake1812(serBoard.stream, { masterCode: '0007', mode: 'serial', timing: FAST });
-  assert.deepEqual(serInfo, { boardId: 1974, fwRev: 21, compatSuffix: 'CD' });
+  assert.deepEqual(serInfo, { boardId: 1971, fwRev: 21, compatSuffix: 'CD' });
   assert.deepEqual(
     serBoard.commands.map((c) => c.op),
     [S1812.HANDSHAKE, S1812.SET_ADDR, S1812.SERIAL_AUTH, S1812.READ_BLOCK, S1812.CHECKSUM, S1812.SERIAL_AUTH],
@@ -381,11 +381,20 @@ test('Master Code enforces 4 digits (G3-13) and unknown Board ID / LE mismatch a
   await assert.rejects(
     pullResidents1812(async () => {
       connects++;
+      return makeMockBoard({ boardAscii: '1974015AA' }).stream;
+    }, { masterCode: '1234', timing: FAST }),
+    (err: unknown) => err instanceof Series1812Error && !err.retryable && /Unsupported 1812 board ID "1974" \(expected 1971\)/.test(err.message),
+  );
+  assert.equal(connects, 2);
+
+  await assert.rejects(
+    pullResidents1812(async () => {
+      connects++;
       return makeMockBoard({ masterCode: 9876 }).stream;
     }, { masterCode: '1234', timing: FAST }),
     (err: unknown) => err instanceof Series1812Error && !err.retryable && /master code/i.test(err.message),
   );
-  assert.equal(connects, 2);
+  assert.equal(connects, 3);
 });
 
 test('pullResidents1812 receives exact 6,144 B via 0x03 + 0x19 tail, then 0x07 Set Clock -> 0x21 finalize -> 0x0C', async () => {
@@ -402,7 +411,8 @@ test('pullResidents1812 receives exact 6,144 B via 0x03 + 0x19 tail, then 0x07 S
   });
 
   assert.equal(result.data.length, DATA1812_SIZE);
-  assert.deepEqual(result.boardInfo, { boardId: 1974, fwRev: 15, compatSuffix: 'AA' });
+  assert.deepEqual(result.boardInfo, { boardId: 1971, fwRev: 15, compatSuffix: 'AA' });
+
   const expected = new Uint8Array(image);
   expected.set(tail, TROUBLESHOOTING_OFFSET);
   assert.deepEqual(result.data, expected);

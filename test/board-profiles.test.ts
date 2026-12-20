@@ -228,6 +228,23 @@ test('profileUnsupportedMessage names the profile input and points to Gate login
     'Live relay control is not supported on Series 30 gates');
 });
 
+test('profileUnsupportedMessage names the hidden-directory and directory-digits capabilities in plain English', () => {
+  const gate = { systemFamily: 'series1812' as const };
+  const hidden = dk.profileUnsupportedMessage(gate, 'supportsHiddenDirectory');
+  const digits = dk.profileUnsupportedMessage(gate, 'supportsDirDigits');
+  assert.equal(hidden, 'Hiding directory listings is not supported on Series 1812 gates');
+  assert.equal(digits, 'Changing the directory code length is not supported on Series 1812 gates');
+  for (const text of [hidden, digits]) assert.doesNotMatch(text, /supports[A-Z]/);
+});
+
+test('Series 1812 capabilities: one credential per slot and no security levels, device types stay on', () => {
+  const caps = dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series1812' }, { enable1812Writes: false });
+  assert.equal(caps.supportsCards, false);
+  assert.equal(caps.supportsSecurityLevels, false);
+  assert.equal(caps.supportsDeviceTypes, true);
+  assert.equal(caps.supportsRelay0, true);
+});
+
 test('relay refusal texts: the board revision when it removed relays, otherwise the family and connection text', () => {
   const below = { connType: 'dks_cellular' as const, systemFamily: 'series30' as const, boardModel: '1835' as const, boardRevision: 'X' as const };
   const caps = dk.capabilitiesFor(below, { enable1812Writes: false });

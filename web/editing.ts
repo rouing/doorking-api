@@ -13,6 +13,7 @@ import { DATA1812_FILE } from '../src/board-1812.ts';
 import type { Patch, RecordChange } from '../src/audit.ts';
 import type { ValuesPatch, WorkingState } from '../src/gate-state.ts';
 import type { CacheStatus } from '../src/gate-cache.ts';
+import type { FamilyApplySettingsResult } from '../src/families/types.ts';
 import type { GateSetting } from '../src/gate-settings.ts';
 import type { AreaCodeMode, BoardFiles, BoardModel, DeviceRange, GatePrefs, GateTracker, ResidentRow, SystemFamily, TransactionRow } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
@@ -292,7 +293,12 @@ function createWorkingCopy(deps: ContextModule, relays: RelayRules) {
    * @param cmd - `number[]` value.
    * @returns HTTP `[status, body]` reply tuple.
    */
-  async function saveSettings(gate: Gate, changes: Body, cmd: number[], db: dk.Store = store): Promise<Reply> {
+  async function saveSettings(
+    gate: Gate,
+    changes: Body,
+    cmd: number[],
+    db: dk.Store = store,
+  ): Promise<[200, Pick<FamilyApplySettingsResult, 'changed'> & { changedBlocks: number[] }] | [400 | 409, { error: string }]> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const settingsFile = adapter.cacheFiles[0];
     const file = await dk.readCacheFile(db, gate.phoneNumber, settingsFile);
@@ -593,6 +599,9 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
    *   once the transaction has ended.
    * @returns HTTP `[status, body]` reply tuple.
    */
+  function withHistory<R extends Reply>(session: Session, gate: Gate, entry: Record<string, unknown>, fn: (ctx: EditContext) => R | Promise<R>): Promise<R>;
+  function withHistory(session: Session, gate: Gate, entry: Record<string, unknown>, fn: (ctx: EditContext) => Reply | Promise<Reply>,
+    claim: () => Reply | (() => void)): Promise<Reply>;
   function withHistory(session: Session, gate: Gate, entry: Record<string, unknown>, fn: (ctx: EditContext) => Reply | Promise<Reply>,
     claim?: () => Reply | (() => void)): Promise<Reply> {
     return serial(gate.phoneNumber, async () => {
@@ -954,7 +963,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
         if (gateConfig.areaCodes !== undefined) {
           const incomingAreaCodes = String(gateConfig.areaCodes ?? '').trim().slice(0, 40);
           if (incomingAreaCodes !== existingAreaCodes) {
-            throw dk.httpError('Area-code table is not supported on Series 1812 gates', 409);
+            throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsAreaCodes'), 409);
           }
         }
         prefs.gateConfig = gateConfigFrom({ ...gateConfig, areaCodes: existingAreaCodes }, gate.boardModel);

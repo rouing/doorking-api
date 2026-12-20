@@ -1,7 +1,7 @@
 /**
  * @module src/transports/series1812-relays
  *
- * Direct TCP live relay client for DoorKing 1812 Plus / Access Plus panels (`RelayCtrl.cpp` protocol,
+ * Direct TCP live relay client for DoorKing 1812 Access Plus panels (`RelayCtrl.cpp` protocol,
  * `DKS1812.exe.c:92040-92118, 92570-92605, 93214-93485`). TCP-only (Decision #4a): connects strictly to the IP
  * pinned by `validateNetworkTarget` on default port `1500` (`0x05DC`). Every call opens a fresh socket, sends
  * fire-and-forget `01 0C 03` on teardown, and closes immediately so the panel resumes transaction email alerts.

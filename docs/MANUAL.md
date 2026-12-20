@@ -143,7 +143,7 @@ Under the gate's name at the top of the left-hand sidebar, a status badge shows 
 
 **Send to gate** shows a diff of every staged change and asks you to confirm before connecting. After sending, the server automatically pulls residents back from the gate to verify the transfer succeeded. (On **Local RS-232 (Web Serial)** gates—or when an Admin uses the **Sync via USB / RS-232 (Web Serial)** on-site fallback on any existing gate—your desktop Chrome or Edge browser opens the local USB-to-RS-232 serial port directly while the server prepares the board image, verifies the post-send check pull, and records History.)
 
-On a **DoorKing 1812** gate, **Send to gate** can be greyed out when the server's operator has switched 1812 sending off (the default). Editing and **Save to working copy** still work; see [DoorKing 1812 Plus / Access Plus gates](#doorking-1812-plus--access-plus-gates).
+On a **DoorKing 1812** gate, **Send to gate** can be greyed out when the server's operator has switched 1812 sending off (the default). Editing and **Save to working copy** still work; see [DoorKing 1812 Access Plus gates](#doorking-1812-access-plus-gates).
 
 If you **Pull residents** while you have unsent working-copy changes, the server merges new gate data underneath your staged edits:
 - **Conflicts:** if someone changed the exact same resident or setting at the gate and you changed it differently, a red conflict banner appears listing the gate's value and yours. Choose **Keep mine** or **Take the gate's** for each conflict before sending.
@@ -167,7 +167,7 @@ If you **Pull residents** while you have unsent working-copy changes, the server
 | **Directory code** | 1–4 digits (matching the gate's configuration). Suggested vacant codes skip `000` and `001`, which DoorKing reserves for maximum talk time (manager's office or emergency). |
 | **Name** | Up to 15 characters as shown on the entry panel directory (plain letters, digits, spaces, and punctuation). |
 | **Phone (area + number)** | The number the gate dials: 7 digits, 10 digits with area code, or 11 digits starting with `1` for long distance (for example `2145550100`). |
-| **Entry code** | 4-digit keypad code (two people cannot share one). Click **Generate** to pick a random non-colliding 4-digit code that avoids weak patterns (repeating digits, sequences, or years). |
+| **Entry code** | 4-digit keypad code (two people cannot share one). Click **Generate** to pick a random non-colliding 4-digit code that avoids weak patterns (repeating digits, sequences, or years). On a DoorKing 1812 gate the code has 5 digits and the same idea applies, and it also avoids the keypad columns `25800`, `02580`, and `08520` and patterns like `aabbb` and `aaabb` (for example `11222` and `11122`). |
 | **Security level** | **Enabled** (level 1: always works), **Disabled** (level 0: never works), or a level **2–30** (works during the time zones configured on the Security Levels page). |
 | **Floor / Elevator reference** | Shown when Floors or Elevators are enabled for the gate under System Settings. |
 | **Hide from entry-panel directory** | Switch to hide a resident's name on the gate's call-box screen even when they have a phone number (visitors must dial their directory code directly). Entries without a name and phone—and all vendors—are always hidden. |
@@ -206,7 +206,7 @@ In the desktop sidebar, controller settings live under **System**; on phones, **
 ### Live Relays & Timed Hold-Open
 A **relay** is a switch inside the gate controller (typically relay 1 opens the main entry gate, relay 2 opens the exit gate, and relay 0 controls an auxiliary door or barrier).
 - **Live relay control** (Admins only): **changes the physical gate immediately.** Each enabled relay appears as a live button (amber when held open, outlined when normal/closed).
-- **DoorKing 1812 relays:** a 1812 has 8 relays (0–7), offers only **Hold open** and **Release**, shows **Unknown (comm error)** when an expansion relay is not answering, and over **Network (TCP)** is read only when you tap **Refresh state** (no background refresh). See [DoorKing 1812 Plus / Access Plus gates](#doorking-1812-plus--access-plus-gates).
+- **DoorKing 1812 relays:** a 1812 has 8 relays (0–7), offers only **Hold open** and **Release**, shows **Unknown (comm error)** when an expansion relay is not answering, and over **Network (TCP)** is read only when you tap **Refresh state** (no background refresh). See [DoorKing 1812 Access Plus gates](#doorking-1812-access-plus-gates).
 - **Timed Hold-Open:** before holding a relay open, choose a duration from the hold selector:
   - **Auto-release after 15 min**, **30 min**, **1 hour**, **2 hours**, or **4 hours**, or
   - **Hold until manually released**.
@@ -478,8 +478,9 @@ Under **Email & Gate Alerts**, gate admins control how outgoing gate-scoped emai
   - Copy the one-time **signing secret** when creating the webhook.
   - Use **Test** to send a test payload and verify the HTTP response, **Pause** / **Enable** to toggle delivery, and inspect the recent delivery log at the bottom of the card.
 
-### DoorKing 1812 Plus / Access Plus gates
-The DoorKing 1812 (also sold as the Access Plus) is a different panel from the Series 30 and Series 4E models. This server and its apps support both kinds side by side. Use this section if one of your gates is a 1812.
+### DoorKing 1812 Access Plus gates
+The DoorKing 1812 Access Plus is a different panel from the Series 30 and Series 4E models and can be programmed from this app. It has RS-485 headers for readers, keypads, and RF receivers, up to 100 device codes (50 with phone numbers and 50 code-only), and 10 temporary codes. The standalone 1812 Plus and the keypad-only 1812 Classic cannot be programmed from a computer and are not supported. This server and its apps support Series 30, Series 4E, and 1812 Access Plus side by side. Use this section if one of your gates is an 1812 Access Plus. The server expects system ID **1971** reported in the handshake; DoorKing's own software reports any other board ID as not compatible.
+
 
 **Adding a 1812 gate**
 1. In **Add a gate**, set **System family** to **DoorKing 1812** *before* anything else. The list of connection types and the gate configuration fields change to match the 1812. You cannot change a gate's family after it is added, so if you choose wrongly, delete the gate's stored data (**System Settings → Danger zone**) and add it again.
@@ -491,7 +492,8 @@ The DoorKing 1812 (also sold as the Access Plus) is a different panel from the S
 - **100 slots, 5-digit entry codes.** The panel holds 100 slots: 50 **directory** entries (a name that shows on the call box, with an optional phone number) and 50 **device-only** slots for cards, transmitters, or keypad codes that do not appear in the directory. Entry codes are **5 digits**. Phone numbers can be set on directory codes **24–50**, up to 20 characters (`0–9`, `*`, `#`, `,`, `-`, `(`, `)`).
 - **One device per slot.** Each slot holds one **Card**, **Transmitter**, **Access code**, or **Other** device, with its own **relay mode** (Momentary or Hold) and **Time zones** **T0** to **T6**, which decide when that slot may open the gate. Some zones exclude each other: T0 excludes T1 to T6, and T1 and T2 exclude T3 to T6; picking a conflicting zone clears the earlier choice.
 - **Relay names live on the panel.** The 8 relays (0 to 7: 2 built in, up to 6 expansion) take their names from the panel itself, 15 characters at most. Rename one on the **Live Relays** page or under **Board Settings → Relays**; the new name is saved to the working copy and reaches the panel on **Send to gate**.
-- **Board Settings are grouped by firmware.** The groups are General, Relays, Time Zones, Hold Open, Call Forward, Do Not Disturb, Holidays, Facility Codes, Flash Codes, Board Email, Email Notifications, and Troubleshooting. An option that needs a newer panel firmware shows a note instead of a control. Passwords on the panel show as dots and are never displayed.
+- **Board Settings are grouped by firmware.** The groups are General, Relays, Time Zones, Hold Open, Call Forward, Do Not Disturb, Holidays, Facility Codes, Flash Codes, Board Email, Email Notifications, and Troubleshooting. An option that needs a newer panel firmware shows a note instead of a control. Passwords on the panel show as dots and are never displayed. **Call forward** reads **Off**, **Always**, or **Scheduled** (forward only during the scheduled times). The board email switch reads **Email enabled** or **Email disabled**.
+- **Passwords you change before and during a send.** If you edit a board password while **Send to gate** is running, that edit is kept in the working copy after the send. A password the panel did not take stays waiting and shows as unsent. It is not yet confirmed whether the panel reports its passwords back, so until it has been tested on real hardware a password may keep showing as unsent after a send.
 - **Transactions show "Email Sent".** On Activity, an event the panel already emailed about carries an **Email Sent** badge.
 - **Not available on a 1812:** hiding a directory entry, changing the number of directory-code digits, setting security levels in bulk, Tracker expansion boards, elevators and floors, anti-pass back, and area codes. These controls are hidden or refused. Residents in the Resident Portal can reroll their entry code only when their slot holds an **Access code** (not a card or transmitter), and cannot hide their listing.
 

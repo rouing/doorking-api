@@ -11,7 +11,7 @@ import type { SystemFamily } from '../types.ts';
 
 /** The default Series-30 network module port. */
 export const DEFAULT_NET_PORT = 1040;
-/** The default DoorKing 1812 Plus / Access Plus network module port. */
+/** The default DoorKing 1812 Access Plus network module port. */
 export const DEFAULT_1812_NET_PORT = 1500;
 /** Default allowed TCP ports for direct gate connections (Series-30 + Series-1812 factory defaults). */
 export const DEFAULT_ALLOWED_PORTS = [DEFAULT_NET_PORT, DEFAULT_1812_NET_PORT] as const;

@@ -264,6 +264,8 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
       localRelays: false,
     }),
   },
+  // Series 1812 holds one credential per slot (no cards.bin multi-card table) and has no security levels; device types
+  // and numbers are covered by supportsDeviceTypes, and the flat-layout editors dispatch on the adapter layout.
   series1812: {
     connTypes: SERIES1812_CONN_TYPES,
     liveRelaysOn: (connType) => connType === 'dks_cellular' || connType === 'network_tcp',
@@ -294,8 +296,8 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
       supportsDownloadStamps: false,
       supportsMemPlus: false,
       supportsRelay0: true,
-      supportsCards: true,
-      supportsSecurityLevels: true,
+      supportsCards: false,
+      supportsSecurityLevels: false,
       serialBauds: [...SERIAL_BAUDS],
       localRelays: false,
     }),

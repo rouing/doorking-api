@@ -2,7 +2,7 @@
  * @module src/families/types
  *
  * Decomposed 5-part `GateFamilyAdapter` contract separating DoorKing hardware-family logic
- * (`series30` = 1833/1834/1835/1837/1838 vs `series1812` = 1812 Plus / Access Plus) behind clean,
+ * (`series30` = 1833/1834/1835/1837/1838 vs `series1812` = 1812 Access Plus) behind clean,
  * focused codecs so `gate-cache`, `pull-archive`, `tx-history`, `tx-audit`, `web/editing`, and
  * `web/jobs` dispatch uniformly without scattering `if (systemFamily === ...)` branches.
  */

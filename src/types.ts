@@ -28,10 +28,11 @@ export const isSystemFamily = (value: unknown): value is SystemFamily =>
 
 /** Handshake hardware metadata reported by DoorKing 1812 boards (persisted in `managed_gates.board_info`). */
 export interface BoardInfo {
-  boardId: 1971 | 1974;
+  boardId: 1971;
   fwRev: number;
   compatSuffix: string;
 }
+
 
 /** A gate's board model, as a gate admin enters it (Series 30: 1833-1838; Series 4E: 1803PC-1818; none on 1812). */
 export type BoardModel = '1833' | '1834' | '1835' | '1837' | '1838' | '1803PC' | '1815' | '1817' | '1818';

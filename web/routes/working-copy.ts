@@ -57,12 +57,12 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       const cmd = await commandRelays(gate.phoneNumber, gate.systemFamily);
       const out = await withHistory(session, gate, { summary: 'Changed gate settings' },
         (ctx) => saveSettings(gate, body, cmd, ctx.tx));
-      if (out[0] < 300) {
-        const changed = ((out[1] as { changed?: string[] })?.changed || []).join(', ');
+      if (out[0] === 200) {
+        const changedNames = out[1].changed.map((item) => item.name).join(', ');
         await gateAlert(
           gate.phoneNumber,
           'Gate board settings changed',
-          `${session.user} updated gate board settings${changed ? ` (${changed})` : ''}.`,
+          `${session.user} updated gate board settings${changedNames ? ` (${changedNames})` : ''}.`,
           'adminAudit',
         ).catch(logged('email', 'Admin audit alert not sent'));
       }

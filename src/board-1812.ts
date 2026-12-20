@@ -2,7 +2,7 @@
  * @module src/board-1812
  *
  * Byte-exact layout constants, binary primitives, coverage/gap preservation, and round-trip helpers for the
- * DoorKing 1812 Plus / Access Plus `data1812.bin` image (6,144 B = 96 × 64-B blocks, `0x0000..0x17FF`).
+ * DoorKing 1812 Access Plus `data1812.bin` image (6,144 B = 96 × 64-B blocks, `0x0000..0x17FF`).
  * Offsets and encodings follow `api/docs/BITMAP-1812.md` and `plans/1812-support.md` §3.3.
  */
 import { httpError } from './errors.ts';
@@ -586,7 +586,9 @@ export function decodeMasterCode1812(buf: Buffer): string {
   return String(buf.readUInt16LE(MASTER_CODE_OFFSET)).padStart(4, '0');
 }
 
-// Writes a decimal Master Code (`0..65535`) as uint16 LE at `0x0000..0x0001`.
+// Writes a decimal Master Code (`0..65535`) as uint16 LE at `0x0000..0x0001`. It must accept every uint16 the decoder
+// can return: round-trip checks re-encode decoded board bytes, so a narrower range would lock a board holding a word
+// above 9999 (e.g. `0xFFFF`). Login and transports enforce `^\d{4}$` and settings refuse it before this is reached.
 export function encodeMasterCode1812(buf: Buffer, code: string): void {
   const trimmed = code.trim();
   if (!/^\d+$/.test(trimmed)) throw httpError('Master Code must be digits only.', 400);

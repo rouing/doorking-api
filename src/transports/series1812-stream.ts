@@ -1,7 +1,7 @@
 /**
  * @module src/transports/series1812-stream
  *
- * The DoorKing 1812 Plus / Access Plus framed byte-stream protocol (`MainFrm.cpp` in `DKS1812.exe.c`):
+ * The DoorKing 1812 Access Plus framed byte-stream protocol (`MainFrm.cpp` in `DKS1812.exe.c`):
  *   framing  [seq, op, payload.length + 3, ...payload] (`FUN_0041dff0`; `[0F, 0F, 0F]` recovery resets `seq = 1`),
  *   reply    `FUN_004916d0`: validate `reply[2] === expectedLen`; `reply[1] === 0x16` or length mismatch resets `seq = 1`,
  *   auth     `FUN_0049cb60`: `0x17` 12-B handshake, `0x09 00 00`, `0x02` (serial) / `0x04` (network), `0x0D` first block
@@ -226,9 +226,10 @@ export function parseHandshake1812(reply: Uint8Array): BoardInfo {
   }
   const ascii = new TextDecoder('latin1').decode(reply.subarray(HEADER_LEN, HANDSHAKE_REPLY_LEN));
   const boardId = Number(ascii.slice(0, 4));
-  if (boardId !== 1971 && boardId !== 1974) {
-    throw new Series1812Error(`Unsupported 1812 board ID "${ascii.slice(0, 4)}" (expected 1971 or 1974)`, false);
+  if (boardId !== 1971) {
+    throw new Series1812Error(`Unsupported 1812 board ID "${ascii.slice(0, 4)}" (expected 1971)`, false);
   }
+
   const fwText = ascii.slice(4, 7);
   const fwRev = Number(fwText);
   if (!/^\d{3}$/.test(fwText) || !Number.isInteger(fwRev)) {

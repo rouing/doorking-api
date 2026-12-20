@@ -304,8 +304,8 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
 | `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`), server-initiated direct stream (`'network_tcp'`, `'rs232'`, `'serial_bridge'`), or client-bridged browser Web Serial (`'local_serial'`). No SQL schema migration was required to add `'local_serial'` because `conn_type` is `TEXT` and reuses `serial_baud` |
-| `system_family` | TEXT, NOT NULL, default `'series30'` | DoorKing hardware family (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`): `'series30'` (1833/1834/1835/1837/1838), `'series4e'` (1803PC/1815/1817/1818) or `'series1812'` (1812 Plus / Access Plus) |
-| `board_info` | JSONB, null | hardware metadata reported by the board during handshake (e.g. `{ boardId: 1971\|1974, fwRev, compatSuffix }` on 1812 controllers) |
+| `system_family` | TEXT, NOT NULL, default `'series30'` | DoorKing hardware family (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`): `'series30'` (1833/1834/1835/1837/1838), `'series4e'` (1803PC/1815/1817/1818) or `'series1812'` (1812 Access Plus) |
+| `board_info` | JSONB, null | hardware metadata reported by the board during handshake (e.g. `{ boardId: 1971, fwRev, compatSuffix }`, where `boardId` is the system ID reported in the handshake) |
 | `dks_phone` | TEXT, null | optional 10-digit System Phone sent to DKS Cloud when two panels share one System ID (`phone` holds the gate's synthetic `900...` key; admin-only in `GET /api/gates/:phone/login`) |
 | `net_host` | TEXT, null | direct TCP gate host or IP literal when `conn_type = 'network_tcp'` (admin-only in `GET /api/gates/:phone/login`) |
 | `net_port` | INTEGER, null | direct TCP port when `conn_type = 'network_tcp'` (default `1040` for `series30`, `1500` for `series1812`; admin-only in `GET /api/gates/:phone/login`) |
@@ -466,7 +466,7 @@ pulled `rcv_out.bin` itself isn't kept.
 | `saved_at` | TIMESTAMPTZ | when it was pulled |
 
 Primary key (`phone`, `copy`, `name`). Change maps (`.map`) are not stored: they're worked out from `base` and the
-built working copy. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file; the working-only `secrets1812.json` holds the not-yet-sent board password and DSL password edits (they are never written to `gate_settings`, masked in History, and dropped when the working copy is reset, pulled over, or verified). The layouts of the files are in [BITMAP.md](BITMAP.md).
+built working copy. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file; the working-only `secrets1812.json` holds the not-yet-sent board password and DSL password edits (they are never written to `gate_settings`, masked in History, dropped when the working copy is reset, and cleared once a send is verified; a pull keeps the ones still pending, including edits made while a send ran, unless the pull replaces the working copy as a whole, and reports one the gate changed meanwhile as not kept; a password the board did not take on an unverified send stays pending; whether a real board reads passwords back is not yet confirmed). The layouts of the files are in [BITMAP.md](BITMAP.md).
 
 ### `gate_residents`, `gate_cards`, `gate_settings`, `gate_working`: the working copy as values (`src/gate-state.ts`)
 

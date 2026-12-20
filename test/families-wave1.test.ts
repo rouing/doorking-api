@@ -328,10 +328,10 @@ test('3. capabilitiesFor & config: 1812 write gating, liveRelays matrix, and tra
 // ---------------------------------------------------------------------------------------------------------------
 // 4. parseBoardInfo & gate-list board_info
 
-test('4a. parseBoardInfo: accepts valid 1971/1974 descriptors and rejects invalid boardId, fwRev, or compatSuffix', () => {
+test('4a. parseBoardInfo: accepts valid 1971 descriptors and rejects invalid boardId, fwRev, or compatSuffix', () => {
   assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 12, compatSuffix: 'A' }), { boardId: 1971, fwRev: 12, compatSuffix: 'A' });
-  assert.deepEqual(dk.parseBoardInfo({ boardId: 1974, fwRev: 0, compatSuffix: '' }), { boardId: 1974, fwRev: 0, compatSuffix: '' });
-  assert.deepEqual(dk.parseBoardInfo({ boardId: 1974, fwRev: 999 }), { boardId: 1974, fwRev: 999, compatSuffix: '' });
+  assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 0, compatSuffix: '' }), { boardId: 1971, fwRev: 0, compatSuffix: '' });
+  assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 999 }), { boardId: 1971, fwRev: 999, compatSuffix: '' });
   assert.deepEqual(dk.parseBoardInfo({ boardId: 1971, fwRev: 1, compatSuffix: '12345678' }), { boardId: 1971, fwRev: 1, compatSuffix: '12345678' });
 
   for (const invalid of [
@@ -341,12 +341,13 @@ test('4a. parseBoardInfo: accepts valid 1971/1974 descriptors and rejects invali
     [],
     { boardId: 1835, fwRev: 12, compatSuffix: '' },
     { boardId: 1972, fwRev: 0, compatSuffix: '' },
+    { boardId: 1974, fwRev: 0, compatSuffix: '' },
     { boardId: 1971, fwRev: -1, compatSuffix: '' },
     { boardId: 1971, fwRev: 1000, compatSuffix: '' },
     { boardId: 1971, fwRev: 1.5, compatSuffix: '' },
     { boardId: 1971, fwRev: Number.NaN, compatSuffix: '' },
-    { boardId: 1974, fwRev: 5, compatSuffix: '123456789' },
-    { boardId: 1974, fwRev: 5, compatSuffix: 42 },
+    { boardId: 1971, fwRev: 5, compatSuffix: '123456789' },
+    { boardId: 1971, fwRev: 5, compatSuffix: 42 },
   ]) {
     assert.equal(dk.parseBoardInfo(invalid), null, `expected null for ${JSON.stringify(invalid)}`);
   }
@@ -366,7 +367,7 @@ test('4. gate-list & board_info: registerGate persists systemFamily and setGateB
   assert.equal(s1812.boardInfo, null);
   assert.equal(await dk.getGateFamily(store, '5550181'), 'series1812');
 
-  const boardInfo: dk.BoardInfo = { boardId: 1974, fwRev: 18, compatSuffix: 'AP' };
+  const boardInfo: dk.BoardInfo = { boardId: 1971, fwRev: 18, compatSuffix: 'AP' };
   await dk.setGateBoardInfo(store, '5550181', boardInfo);
   assert.deepEqual((await dk.getGate(store, '5550181'))!.boardInfo, boardInfo);
 
@@ -787,7 +788,8 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     assert.ok(Array.isArray(fields) && fields.length > 0, `expected settings fields, got keys: ${Object.keys(settingsRes.body).join(', ')}`);
     assert.ok(fields.some((f) => f.key === dk.GATE_SETTING_FIELDS[0].key));
 
-    const board1812: dk.BoardInfo = { boardId: 1974, fwRev: 18, compatSuffix: 'AP' };
+    const board1812: dk.BoardInfo = { boardId: 1971, fwRev: 18, compatSuffix: 'AP' };
+
     await dk.setGateBoardInfo(store, '5550181', board1812);
     const login1812 = await call('GET', '/api/gates/5550181/login');
     assert.equal(login1812.status, 200);

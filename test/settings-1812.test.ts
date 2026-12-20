@@ -243,11 +243,16 @@ test('decodeSettings1812 decodes all 12 groups, masks secrets, and excludes secr
   assert.equal(map.get('holdOpen1Days')?.value, 'SM-----');
   assert.equal(map.get('holdOpen1Relays')?.value, '1');
   assert.equal(map.get('callForwardMode')?.value, '2');
-  assert.deepEqual(map.get('callForwardMode')?.options?.map((o) => o.label), ['0', '1', '2']);
-  assert.ok(map.get('callForwardMode')?.help?.includes('Wave 6.1'));
+  assert.deepEqual(map.get('callForwardMode')?.options, [
+    { value: '0', label: 'Off' },
+    { value: '1', label: 'Always' },
+    { value: '2', label: 'Scheduled' },
+  ]);
   assert.equal(map.get('emailDisabled')?.value, '0');
-  assert.deepEqual(map.get('emailDisabled')?.options?.map((o) => o.label), ['0', '1']);
-  assert.ok(map.get('emailDisabled')?.help?.includes('Wave 6.1'));
+  assert.deepEqual(map.get('emailDisabled')?.options, [
+    { value: '0', label: 'Email enabled' },
+    { value: '1', label: 'Email disabled' },
+  ]);
   assert.equal(map.get('dndEnabled')?.value, 'Yes');
   assert.equal(map.get('holiday1Date')?.value, '12-25');
   assert.equal(map.get('holiday1Year')?.value, '26');
@@ -448,7 +453,7 @@ test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
   const fw5: BoardInfo = { boardId: 1971, fwRev: 5, compatSuffix: 'AA' };
   const fw11: BoardInfo = { boardId: 1971, fwRev: 11, compatSuffix: 'AA' };
   const fw12: BoardInfo = { boardId: 1971, fwRev: 12, compatSuffix: 'AA' };
-  const fw21: BoardInfo = { boardId: 1974, fwRev: 21, compatSuffix: 'AB' };
+  const fw21: BoardInfo = { boardId: 1971, fwRev: 21, compatSuffix: 'AB' };
 
   assert.throws(
     () => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '587' }, fw5),

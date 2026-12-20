@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import * as dk from '../index.ts';
 import {
-  ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812,
+  ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812, decodeMasterCode1812,
   CALL_WAITING_OFFSET, CALLER_ID_ENABLED_OFFSET, DATA1812_FILE, DATA1812_SIZE, DIAL_AFTER_OFFSET,
   DOUBLE_RING_OFFSET, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, EMAIL_AUTH_OFFSET, EMAIL_DSBL_OFFSET,
   EMAIL_SMTP_PORT_OFFSET, encodeCellPass1812, encodeMasterCode1812, EXPANSION_RELAY_COUNT_OFFSET,
@@ -339,6 +339,16 @@ test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles 
   assert.equal(burst.count, 2);
 });
 
+test('series1812Adapter: a master code word above 9999 still passes the round-trip check', () => {
+  const adapter = dk.getFamilyAdapter('series1812');
+  const image = makeValid1812Image();
+  image[0x0000] = 0xff;
+  image[0x0001] = 0xff;
+  assert.equal(decodeMasterCode1812(image), '65535');
+  const roundTrip = adapter.directory.checkRoundTrip({ [DATA1812_FILE]: image }, null);
+  assert.equal(roundTrip.ok, true, JSON.stringify(roundTrip.problems));
+});
+
 const hasHttpStatus = (status: number) => (err: unknown): boolean =>
   Boolean(err && typeof err === 'object' && 'status' in err && err.status === status);
 
@@ -557,6 +567,153 @@ test('series1812Adapter: N-1 Postgres applyPull rebase & unmodified zero-change 
   const afterPull = await dk.loadWorkingState(store, '5550184');
   assert.equal(afterPull?.state.settings.relay0Name, 'Local Main');
   assert.equal(afterPull?.state.settings.relay1Name, 'Board Side');
+}));
+
+// Gates holding the valid image as their base, each with a working copy not yet edited.
+async function seedSecretGates(store: dk.Store, phones: string[]): Promise<Buffer> {
+  await dk.createUser(store, {
+    username: 'admin',
+    password: 'StrongTestPassword!1',
+    email: 'admin@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  const base = makeValid1812Image();
+  for (const phone of phones) {
+    await dk.registerGate(store, {
+      phoneNumber: phone,
+      masterCode: '1234',
+      dksUser: 'u',
+      dksPassword: 'p',
+      systemFamily: 'series1812',
+      connType: 'dks_cellular',
+    }, 'admin');
+    await dk.applyPull(store, phone, { [DATA1812_FILE]: base }, null, new Date('2026-12-01T10:00:00Z'));
+  }
+  return base;
+}
+
+const withSettings = (image: Buffer, values: Record<string, string>): Buffer =>
+  applySettings1812({ [DATA1812_FILE]: image }, values).files[DATA1812_FILE];
+
+// Saves `image` as the working copy and returns the bytes the working copy now holds (what a send would upload).
+async function saveWorkingImage(store: dk.Store, phone: string, image: Buffer): Promise<Buffer> {
+  await dk.saveCacheFiles(store, phone, { [DATA1812_FILE]: image }, null);
+  return (await dk.readCacheFiles(store, phone))[DATA1812_FILE].data;
+}
+
+// The check pull of a send of `sentImage` (or a plain pull when `sentImage` is null).
+function pullBoard(store: dk.Store, phone: string, board: Buffer, sentImage: Buffer | null, verified = true) {
+  return dk.applyPull(store, phone, { [DATA1812_FILE]: board }, null, new Date('2026-12-02T10:00:00Z'),
+    sentImage ? { files: { [DATA1812_FILE]: sentImage }, mode: null, verified } : undefined);
+}
+
+// The secrets the working copy holds on top of its base.
+async function pendingSecrets(store: dk.Store, phone: string): Promise<Record<string, string> | null> {
+  const base = (await dk.readBaseFiles(store, phone)).files[DATA1812_FILE];
+  const work = (await dk.readCacheFiles(store, phone))[DATA1812_FILE].data;
+  return dk.getFamilyAdapter('series1812').directory.extractWorkingSecrets!({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: work });
+}
+
+test('series1812Adapter: a verified send clears its secret, and a secret edited during the send stays on the new base', withStore(async (store) => {
+  const [clean, edited] = ['5550191', '5550192'];
+  const base = await seedSecretGates(store, [clean, edited]);
+  const sentImage = withSettings(base, { password: 'abc123' });
+
+  // Something else is edited during the send: the password is cleared, the other edit stays.
+  const sentClean = await saveWorkingImage(store, clean, sentImage);
+  await saveWorkingImage(store, clean, withSettings(sentImage, { relay1Name: 'Back Gate' }));
+  const cleared = await pullBoard(store, clean, sentImage, sentClean);
+  assert.equal(cleared.outcome, 'rebased');
+  assert.deepEqual(cleared.notKept, []);
+  assert.equal(await pendingSecrets(store, clean), null);
+  assert.equal((await dk.loadWorkingState(store, clean))?.state.settings.relay1Name, 'Back Gate');
+  assert.equal((await dk.cacheStatus(store, clean)).edited, true);
+
+  const sentEdited = await saveWorkingImage(store, edited, sentImage);
+  await saveWorkingImage(store, edited, withSettings(sentImage, { password: 'def456' }));
+  const kept = await pullBoard(store, edited, sentImage, sentEdited);
+  assert.equal(kept.outcome, 'rebased');
+  assert.deepEqual(kept.notKept, []);
+  assert.deepEqual(await pendingSecrets(store, edited), { password: 'def456' });
+}));
+
+test('series1812Adapter: a secret put back to its pre-send value during a verified send is carried as that value', withStore(async (store) => {
+  const phone = '5550193';
+  const base = await seedSecretGates(store, [phone]);
+  const sentImage = withSettings(base, { password: 'abc123' });
+  const sentWorking = await saveWorkingImage(store, phone, sentImage);
+  await saveWorkingImage(store, phone, base);
+  const result = await pullBoard(store, phone, sentImage, sentWorking);
+  assert.equal(result.outcome, 'rebased');
+  assert.deepEqual(await pendingSecrets(store, phone), { password: 'secret' });
+  assert.equal((await dk.cacheStatus(store, phone)).edited, true);
+}));
+
+test('series1812Adapter: after an unverified send, a secret the board did not take stays unsent and one the board changed itself is not kept', withStore(async (store) => {
+  const [untaken, changed, same] = ['5550194', '5550195', '5550196'];
+  const base = await seedSecretGates(store, [untaken, changed, same]);
+  const sentImage = withSettings(base, { password: 'abc123' });
+  const sentUntaken = await saveWorkingImage(store, untaken, sentImage);
+  const sentChanged = await saveWorkingImage(store, changed, sentImage);
+  const sentSame = await saveWorkingImage(store, same, sentImage);
+
+  // The board took something else of the gate's own and kept its old password.
+  const kept = await pullBoard(store, untaken, withSettings(base, { relay1Name: 'Board Side' }), sentUntaken, false);
+  assert.equal(kept.outcome, 'rebased');
+  assert.deepEqual(kept.notKept, []);
+  assert.deepEqual(await pendingSecrets(store, untaken), { password: 'abc123' });
+
+  // The board holds a password that is neither the old one nor the sent one.
+  const board = withSettings(base, { password: 'ghi789' });
+  const lost = await pullBoard(store, changed, board, sentChanged, false);
+  assert.deepEqual(lost.notKept.map((item) => [item.kind, item.key, item.error]), [['setting', 'password', 'secret changed at the gate']]);
+  assert.equal(await pendingSecrets(store, changed), null);
+
+  // The working copy was edited during the send to the very value the board holds: nothing is lost or pending.
+  await saveWorkingImage(store, same, board);
+  const agreed = await pullBoard(store, same, board, sentSame, false);
+  assert.deepEqual(agreed.notKept, []);
+  assert.equal(await pendingSecrets(store, same), null);
+}));
+
+test('series1812Adapter: a normal pull keeps a pending secret, or reports it when the gate changed it', withStore(async (store) => {
+  const [kept, changed] = ['5550197', '5550198'];
+  const base = await seedSecretGates(store, [kept, changed]);
+  const edited = withSettings(base, { password: 'abc123' });
+  await saveWorkingImage(store, kept, edited);
+  await saveWorkingImage(store, changed, edited);
+
+  const keptPull = await pullBoard(store, kept, withSettings(base, { relay1Name: 'Board Side' }), null);
+  assert.equal(keptPull.outcome, 'rebased');
+  assert.deepEqual(keptPull.notKept, []);
+  assert.deepEqual(await pendingSecrets(store, kept), { password: 'abc123' });
+
+  const changedPull = await pullBoard(store, changed, withSettings(base, { password: 'ghi789' }), null);
+  assert.deepEqual(changedPull.notKept.map((item) => item.key), ['password']);
+  assert.equal(await pendingSecrets(store, changed), null);
+}));
+
+test('series1812Adapter: a dropped pull counts the pending secrets the gate does not hold, and not the ones it already holds', withStore(async (store) => {
+  const [absent, held] = ['5550199', '5550200'];
+  const base = await seedSecretGates(store, [absent, held]);
+  const edited = withSettings(base, { password: 'abc123' });
+  await saveWorkingImage(store, absent, edited);
+  await saveWorkingImage(store, held, edited);
+  // A board whose directory code byte is corrupt can't be edited, so the pull is dropped.
+  const locked = (image: Buffer): Buffer => {
+    const copy = Buffer.from(image);
+    copy[slotOffset1812(0) + RESIDENT_DIR_CODE_OFF] = 9;
+    return copy;
+  };
+
+  const lost = await pullBoard(store, absent, locked(base), null);
+  assert.equal(lost.outcome, 'dropped');
+  assert.equal(lost.dropped?.count, 1);
+
+  const agreed = await pullBoard(store, held, locked(edited), null);
+  assert.equal(agreed.outcome, 'dropped');
+  assert.equal(agreed.dropped?.count, 0);
 }));
 
 test('series1812Adapter: N-3 buildAccessAudit detects dormant 1812 card and transmitter holders', withStore(async (store) => {

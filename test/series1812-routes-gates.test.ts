@@ -306,7 +306,8 @@ test('gates routes: local-serial add and login on series1812 persist boardInfo a
       phoneNumber: '5551804', systemFamily: 'series1812', connType: 'dks_cellular',
       masterCode: '1234', dksUser: 'u', dksPassword: 'p',
     }, 'admin');
-    const newBoardInfo = { boardId: 1974, fwRev: 16, compatSuffix: 'B' };
+    const newBoardInfo = { boardId: 1971, fwRev: 16, compatSuffix: 'B' };
+
     const switched = await call('POST', '/api/gates/5551804/login/local-serial', {
       masterCode: '5678',
       verifiedImageB64: data.toString('base64'),

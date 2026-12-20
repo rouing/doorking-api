@@ -512,7 +512,7 @@ export function portalRoutes(modules: Modules): Route[] {
     // Toggle resident unit's own visibility in the gate entry-panel directory (hidden: true/false).
     webOnly(route('POST', `${P}/visibility`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       if (!capsOf(gate).supportsHiddenDirectory) {
-        return [409, { error: 'Hiding directory listings is not supported on Series 1812 gates.' }];
+        return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsHiddenDirectory') }];
       }
       if (typeof body.hidden !== 'boolean') return [400, { error: 'hidden must be a boolean' }];
       const hidden = body.hidden;

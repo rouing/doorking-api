@@ -2,12 +2,11 @@
  * @module src/shared
  *
  * Constants, defaults, and browser-safe helpers shared by the server and web UI (no Node imports).
- * Re-exports phone helpers (`src/phone.ts`) and entry-code helpers (`src/entry-codes.ts`).
+ * Re-exports phone helpers (`src/phone.ts`).
  */
 import type { DeviceRange, GateConfig, ResidentPortalPrefs, ScheduleAction, SystemFamily } from './types.ts';
 
 export { fmtPhone, parseNanpPhone, type NanpPhoneParts } from './phone.ts';
-export { generateSafeEntryCode, isWeakEntryCode } from './entry-codes.ts';
 
 export const PASSWORD_MIN = 12; // characters in an account password
 export const NOTE_MAX = 500; // characters in a directory code's local note

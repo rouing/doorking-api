@@ -170,6 +170,8 @@ const FEATURE_NAMES: Partial<Record<keyof GateCapabilities, { name: string; plur
   supportsElevators: { name: 'elevator control' },
   supportsTracker: { name: 'Tracker expansion' },
   supportsAreaCodes: { name: 'area-code table' },
+  supportsHiddenDirectory: { name: 'hiding directory listings' },
+  supportsDirDigits: { name: 'changing the directory code length' },
   areaCodeModes: { name: '255 area codes', plural: true },
   serialBauds: { name: '19200 baud' },
   supportsOutsideLineDigit: { name: 'the outside-line digit' },

@@ -1,7 +1,7 @@
 /**
  * @module src/residents-1812
  *
- * 100-slot resident and device codec for DoorKing 1812 Plus / Access Plus `data1812.bin` images.
+ * 100-slot resident and device codec for DoorKing 1812 Access Plus `data1812.bin` images.
  * Slots `0..49` (`0x06C1..0x0F26`) hold directory entries (`'01'..'50'`, `DirCode = slot + 1`),
  * with phone numbers permitted only on `DirCode 24..50` (slots `23..49`).
  * Slots `50..99` (`0x0F27..0x178C`) hold device-only entries (`'dev-51'..'dev-100'`, `DirCode = 0xFF`).
@@ -19,7 +19,6 @@ import {
   RESIDENT_PHONE_SIZE,
   RESIDENT_SLOT_COUNT,
   RESIDENT_TZ_MORH_OFF,
-  SERIES1812_ENTRY_CODE_DIGITS,
   assertData1812,
   decodeDevType1812,
   decodeTzMorh1812,
@@ -44,21 +43,6 @@ export const PHONE_MIN_DIR_CODE_1812 = 24;
 export const PHONE_MIN_SLOT_1812 = PHONE_MIN_DIR_CODE_1812 - 1; // slot index 23 (DirCode 24)
 
 const PHONE_PATTERN_1812 = /^[0-9*#,\-()]*$/;
-const ENTRY_CODE_PATTERN_1812 = /^\d{5}$/;
-const ENTRY_CODE_SPACE_1812 = 100_000;
-const WEAK_ENTRY_CODES_1812: Record<string, true> = {
-  '00001': true,
-  '10000': true,
-  '20000': true,
-  '12340': true,
-  '54321': true,
-  '13579': true,
-  '24680': true,
-  '02468': true,
-  '97531': true,
-  '12121': true,
-  '01010': true,
-};
 
 export interface DirCodeAnomaly1812 {
   slotIndex: number;
@@ -549,45 +533,6 @@ export function deleteResident1812(buf: Buffer, slotOrKey: string | number): Buf
   const offset = slotOffset1812(slot);
   out.fill(DATA1812_FILL_BYTE, offset, offset + RESIDENT_TZ_MORH_OFF + 1);
   return out;
-}
-
-// True when a 5-digit entry code is weak/predictable (all same, sequential run, palindrome, 4-in-a-row, or common pattern).
-export function isWeakEntryCode1812(code: string): boolean {
-  if (!ENTRY_CODE_PATTERN_1812.test(code)) return true;
-  if (Object.hasOwn(WEAK_ENTRY_CODES_1812, code)) return true;
-  if (code[0] === code[1] && code[1] === code[2] && code[2] === code[3] && code[3] === code[4]) return true;
-  if (code[0] === code[4] && code[1] === code[3]) return true;
-  const firstFourSame = code[0] === code[1] && code[1] === code[2] && code[2] === code[3];
-  const lastFourSame = code[1] === code[2] && code[2] === code[3] && code[3] === code[4];
-  if (firstFourSame || lastFourSame) return true;
-  const digits = [...code].map(Number);
-  const ascending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] + 1);
-  const descending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] - 1);
-  return ascending || descending;
-}
-
-// Generates a cryptographically random 5-digit entry code avoiding collisions with `usedCodes` and weak patterns.
-export function generateEntryCode1812(usedCodes: Iterable<string>): string {
-  const taken = new Set<string>();
-  for (const raw of usedCodes) {
-    const digits = String(raw ?? '').replace(/\D/g, '');
-    if (digits) taken.add(digits.padStart(SERIES1812_ENTRY_CODE_DIGITS, '0'));
-  }
-  const randomBuf = new Uint32Array(1);
-  for (let attempt = 0; attempt < 500; attempt++) {
-    globalThis.crypto.getRandomValues(randomBuf);
-    const candidate = String(randomBuf[0] % ENTRY_CODE_SPACE_1812).padStart(SERIES1812_ENTRY_CODE_DIGITS, '0');
-    if (!taken.has(candidate) && !isWeakEntryCode1812(candidate)) return candidate;
-  }
-  for (let n = 0; n < ENTRY_CODE_SPACE_1812; n++) {
-    const candidate = String(n).padStart(SERIES1812_ENTRY_CODE_DIGITS, '0');
-    if (!taken.has(candidate) && !isWeakEntryCode1812(candidate)) return candidate;
-  }
-  for (let n = 0; n < ENTRY_CODE_SPACE_1812; n++) {
-    const candidate = String(n).padStart(SERIES1812_ENTRY_CODE_DIGITS, '0');
-    if (!taken.has(candidate)) return candidate;
-  }
-  throw new Error('No unused 5-digit entry codes remain.');
 }
 
 // True only for resident directory slots `0..49` (never device-only slots `50..99`).
