@@ -4,28 +4,14 @@ import assert from 'node:assert';
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as dk from '../index.ts';
-import { Application } from '../web/app.ts';
 import { withLogContext as withContext } from '../src/logging.ts';
-import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
 import {
-  getGateState, gateStateCounts, txHistoryCount, SIZE,
-  pulledDir, withDir, testConnection, TEST_DB, testStore, dropStore, withStore,
-  T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
-  working, saveWorking, setTalkTime, MAP_SIZE,
-  fullGate, softAuthenticator,
-  freePort, withServer, signIn,
-  holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
-  mockProvider, provider, ssoResult, trackerGate,
-  blankTenGate, shortTenGate, filesOf, baseModes, workingMode, phoneOf101,
-  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine, baseBoard, rcv,
+  withDir, TEST_DB, testStore, dropStore, withStore,
+  T1, PW, GATE_A, syntheticGate,
+  softAuthenticator, rcv,
 } from './helpers/gate-cache-harness.ts';
 
 
@@ -175,6 +161,58 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
   }
   assert.strictEqual(spec.openapi, '3.1.0');
   assert.strictEqual(spec.components.securitySchemes.apiKey.scheme, 'bearer');
+});
+
+test('OpenAPI GateCapabilities properties exist in client type declarations', async (t) => {
+  const apiRoot = path.join(import.meta.dirname, '..');
+  const spec = JSON.parse(fs.readFileSync(path.join(apiRoot, 'docs', 'openapi.json'), 'utf8'));
+  const expectedProps = Object.keys(spec.components.schemas.GateCapabilities.properties);
+  const extractInterfaceMembers = (source: string, interfaceName: string): Set<string> => {
+    const startMatch = source.match(new RegExp(`export\\s+interface\\s+${interfaceName}\\s*\\{`));
+    assert.ok(startMatch && startMatch.index !== undefined, `missing export interface ${interfaceName}`);
+    const openBrace = source.indexOf('{', startMatch.index);
+    let depth = 0;
+    let closeBrace = -1;
+    for (let i = openBrace; i < source.length; i += 1) {
+      if (source[i] === '{') depth += 1;
+      if (source[i] === '}') depth -= 1;
+      if (depth === 0) {
+        closeBrace = i;
+        break;
+      }
+    }
+    assert.ok(closeBrace > openBrace, `unterminated interface ${interfaceName}`);
+    const body = source.slice(openBrace + 1, closeBrace);
+    const members = new Set<string>();
+    for (const statement of body.split(/[;\n]/)) {
+      let line = statement.trim();
+      if (line.startsWith('readonly') && /\s/.test(line[8] ?? '')) {
+        line = line.slice(8).trim();
+      }
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      let name = line.slice(0, colonIdx).trim();
+      if (name.endsWith('?')) name = name.slice(0, -1).trim();
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) members.add(name);
+    }
+    return members;
+  };
+  const clients = [
+    { name: 'web-ui/src/types.ts', rel: path.join('..', 'web-ui', 'src', 'types.ts') },
+    { name: 'mcp/src/client.ts', rel: path.join('..', 'mcp', 'src', 'client.ts') },
+  ];
+  for (const client of clients) {
+    await t.test(client.name, (sub) => {
+      const filePath = path.join(apiRoot, client.rel);
+      if (!fs.existsSync(filePath)) {
+        sub.skip(`${client.name} is not present beside api/`);
+        return;
+      }
+      const members = extractInterfaceMembers(fs.readFileSync(filePath, 'utf8'), 'GateCapabilities');
+      const missing = expectedProps.filter((prop) => !members.has(prop));
+      assert.deepStrictEqual(missing, [], `${client.name} GateCapabilities missing OpenAPI fields`);
+    });
+  }
 });
 
 test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', withStore(async (store) => {

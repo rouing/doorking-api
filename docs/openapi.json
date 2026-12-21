@@ -373,6 +373,10 @@
                 "properties": {
                   "confirm": {
                     "const": true
+                  },
+                  "forceOverwrite": {
+                    "type": "boolean",
+                    "description": "Send even when the board's download stamps differ from the last pull's (direct links). Accepted only from a signed-in gate admin's session (403 from an API key or MCP session)."
                   }
                 },
                 "required": [
@@ -414,7 +418,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`.",
+            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, board-profile blockers, another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -522,7 +526,7 @@
         ],
         "summary": "Add a resident or vendor",
         "x-role": "editor",
-        "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`) and returns the resolved `directoryCode` across all families. On Series 30 and Series 4E gates, both `directoryCode` and `name` are required. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
+        "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`) and returns the resolved `directoryCode` across all families. On Series 30 and Series 4E gates, both `directoryCode` and `name` are required. Writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -778,7 +782,7 @@
         ],
         "summary": "Change a resident or vendor",
         "x-role": "editor",
-        "description": "Only the fields given change (working copy). An entry code, card, or 1812 device held by another slot is refused (`409`). On Series 1812 gates, `:code` is authoritative (`slotIndex` and `directoryCode` in the body are ignored), device-only slots (`50..99` / `dev-51..dev-100`) allow clearing `name` when a device number is set, and linking Resident Portal fields (`email`, `portalEnabled`) to a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
+        "description": "Only the fields given change (working copy). An entry code, card, or 1812 device held by another slot is refused (`409`), and writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, `:code` is authoritative (`slotIndex` and `directoryCode` in the body are ignored), device-only slots (`50..99` / `dev-51..dev-100`) allow clearing `name` when a device number is set, and linking Resident Portal fields (`email`, `portalEnabled`) to a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1202,7 +1206,7 @@
         ],
         "summary": "Change gate settings",
         "x-role": "editor",
-        "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored. Assigning a duplicate relay tone-open digit on active relays returns `409 Conflict` across all board families.\n\n**Editor or admin key.**",
+        "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored. Validation returns `400 Bad Request` when an edited relay 0–2 entry-code range is incomplete (must set both `From` and `To` or clear both), has `From > To`, or overlaps another relay's valid range, or when a relay strike time is outside `0..99`. Assigning a duplicate relay tone-open digit on active relays returns `409 Conflict` across all board families, and editing fields gated off by the active board profile (including `outsideLineDigit`, Relay 0, security levels, Anti-Pass Back, and elevator settings) returns `409 Conflict`.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2818,7 +2822,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for IM Server Modem, Local RS-232, or Series 1812 RS-232 Direct connections, a gate connection or stick update is running (`BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
+            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2927,7 +2931,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for IM Server Modem, Local RS-232, or Series 1812 RS-232 Direct connections, a gate connection or stick update is running (`BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
+            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3992,10 +3996,35 @@
         ],
         "responses": {
           "200": {
-            "description": "The record was removed; `relayHolds` lists the holds that remain."
+            "description": "The record was removed; `relayHolds` lists the holds that remain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "relayHolds"
+                  ],
+                  "properties": {
+                    "relayHolds": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RelayHold"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Relay number outside the family's range (`Relay must be 0-N`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -4004,10 +4033,24 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/NotFound"
+            "description": "`No hold is recorded for this relay`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "The gate's lock is held by another operation: `A live relay check is running on this gate's connection. Try again in a moment.` on a direct or Local RS-232 gate, or the same sentence ending `...this gate's DKS login.` on a DKS Cloud gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -4077,6 +4120,15 @@
           "200": {
             "description": "Restored working copy status."
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
           "409": {
             "description": "A send to this gate is running: from the moment the send claims the gate until its job or its Web Serial lease has ended (done, failed or expired), this is refused and changes nothing (no working-copy write, no History event).",
             "content": {
@@ -4122,7 +4174,7 @@
         ],
         "summary": "Bulk edit or delete directory entries",
         "x-role": "editor",
-        "description": "Applies setSecurityLevel, delete, or removeCode to up to 500 directory codes in one working-copy History entry. `setSecurityLevel` is refused with `409 Conflict` on Series 1812 gates.\n\n**Editor or admin key.**",
+        "description": "Applies setSecurityLevel, delete, or removeCode to up to 500 directory codes in one working-copy History entry. `setSecurityLevel` is refused with `409 Conflict` on any gate or board profile with `supportsSecurityLevels: false`.\n\n**Editor or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -7742,6 +7794,39 @@
                     "default": "series30",
                     "description": "Controller hardware family (defaults to `series30`)."
                   },
+                  "boardModel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardModel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional board model of the family (`null` or blank = Not set)."
+                  },
+                  "boardRevision": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardRevision"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional board revision A-Z (`Z` means Z or higher; `null` or blank = Unknown). Requires `boardModel`."
+                  },
+                  "memPlus": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/MemPlus"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional MemPLUS flag (`Y` or `N`), only on families where `capabilities.supportsMemPlus` is true (`null` or blank = Not set)."
+                  },
                   "gateConfig": {
                     "type": "object",
                     "additionalProperties": true
@@ -7773,8 +7858,7 @@
                       9600,
                       19200
                     ],
-                    "default": 19200,
-                    "description": "rs232 only: baud rate."
+                    "description": "rs232 only: baud rate. Must be in the `serialBauds` the gate has after the request; a rate removed by the board profile answers `400`. When omitted, defaults to the highest value in `serialBauds`."
                   },
                   "bridgeDevice": {
                     "type": "string",
@@ -7894,13 +7978,46 @@
                     "default": "series30",
                     "description": "Controller hardware family (defaults to `series30`)."
                   },
+                  "boardModel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardModel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional board model of the family (`null` or blank = Not set)."
+                  },
+                  "boardRevision": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardRevision"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional board revision A-Z (`Z` means Z or higher; `null` or blank = Unknown). Requires `boardModel`."
+                  },
+                  "memPlus": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/MemPlus"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional MemPLUS flag (`Y` or `N`), only on families where `capabilities.supportsMemPlus` is true (`null` or blank = Not set)."
+                  },
                   "serialBaud": {
                     "type": "integer",
                     "enum": [
                       9600,
                       19200
                     ],
-                    "default": 19200
+                    "description": "Baud rate. Must be in the `serialBauds` the gate has after the request; a rate removed by the board profile answers `400`. When omitted, defaults to the highest value in `serialBauds`."
                   },
                   "gateConfig": {
                     "type": "object",
@@ -8172,6 +8289,39 @@
                     "$ref": "#/components/schemas/SystemFamily",
                     "description": "Must match the gate's existing `systemFamily`; changing `systemFamily` on an existing gate is rejected with `400 Bad Request`."
                   },
+                  "boardModel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardModel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Board model of the family. Omit to keep the stored value; `null` or blank clears it."
+                  },
+                  "boardRevision": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BoardRevision"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Board revision A-Z (`Z` means Z or higher). Omit to keep the stored value; `null` or blank clears it. Requires `boardModel`."
+                  },
+                  "memPlus": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/MemPlus"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "MemPLUS flag (`Y` or `N`), only on families where `capabilities.supportsMemPlus` is true. Omit to keep the stored value; `null` or blank clears it."
+                  },
                   "dksPhone": {
                     "type": "string",
                     "pattern": "^\\d{4,15}$",
@@ -8199,8 +8349,7 @@
                       9600,
                       19200
                     ],
-                    "default": 19200,
-                    "description": "rs232 and local_serial only: baud rate."
+                    "description": "rs232 and local_serial only: baud rate. Must be in the `serialBauds` the gate has after the request; a rate removed by the board profile answers `409`. When omitted, keeps the stored rate."
                   },
                   "bridgeDevice": {
                     "type": "string",
@@ -8214,7 +8363,7 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Success. `changed` is `true` when the request saved anything, including the board profile.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8224,7 +8373,7 @@
             }
           },
           "202": {
-            "description": "Master code or connection type is being checked by a residents pull.",
+            "description": "Master code or connection type is being checked by a residents pull (sent after any board profile change in the request was saved).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8248,7 +8397,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict: a gate connection or stick update is running, the chosen Serial Bridge is already assigned to another gate (`SB-5`), or a profile/connection change is blocked.",
+            "description": "Conflict: another operation holds the gate's lock (or a stick update is running), the chosen Serial Bridge is already assigned to another gate (`SB-5`), a board profile change would remove a feature in use (Anti-Pass Back, Tracker, 255 area codes, the remaining `serialBaud`, or a relay with a recorded hold), or the request would change to a connection type without live relay control while a relay hold is recorded (naming each relay). A `409` can follow a saved board profile when the request ends in a check pull and the gate became busy; clients should re-read `GET /api/gates/{phone}/login` after any `409` of this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8268,7 +8417,7 @@
             }
           }
         },
-        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). Switching to local_serial with an unchanged masterCode or updating local_serial baud rate saves synchronously (200) and clears relay timers; changing masterCode on local_serial must use POST /api/gates/{phone}/login/local-serial. Other master code, connection type, dksPhone or direct target changes (including serial_bridge / bridgeDevice) are checked by a residents pull and saved only when it succeeds (202 { checking: true }).\n\nOn `series1812`, `dks_data_ip`, `dks_voip`, and `serial_bridge` are rejected with `400 Bad Request`. Changing `systemFamily` on an existing gate is rejected with `400 Bad Request`."
+        "description": "A new DKS login is checked with DKS Cloud and saved at once (200). In `200` replies, `changed` is `true` when the request saved anything, including the board profile. Optional `boardModel`, `boardRevision`, and `memPlus` keep their stored values when omitted and clear when `null` or blank; invalid inputs or a revision without a model answer `400`. Switching to local_serial with an unchanged masterCode or updating local_serial baud rate saves synchronously (200); changing masterCode on local_serial must use POST /api/gates/{phone}/login/local-serial. Other master code, connection type, dksPhone or direct target changes (including serial_bridge / bridgeDevice) are checked by a residents pull and saved only when it succeeds (`202 { checking: true }`, sent after any board profile change was saved).\n\nAnswers `409` while a relay hold is recorded and the request would change the gate to a connection type without live relay control; the message names each relay. A change that keeps the connection type drops the auto-release time of a recorded hold; the hold stays recorded, untimed. Also answers `409` when a board profile change would remove Anti-Pass Back while on, Tracker while on, 255 area codes while set to 255, the remaining `serialBaud`, or a relay with a recorded hold, or when the gate's lock is held (including after the profile part was saved if the check pull finds the gate busy). Clients should re-read `GET /api/gates/{phone}/login` after any `409`.\n\nOn `series1812`, `dks_data_ip`, `dks_voip`, and `serial_bridge` are rejected with `400 Bad Request`. Changing `systemFamily` on an existing gate is rejected with `400 Bad Request`."
       }
     },
     "/api/gates/{phone}/login/local-serial": {
@@ -8277,7 +8426,7 @@
           "Gate Admin"
         ],
         "summary": "Switch a gate to Local RS-232 (Web Serial) or update its master code / baud rate with an optional verified browser pull",
-        "description": "Requires a gate admin session with recent step-up confirmation. Changing `masterCode` requires `verifiedImageB64` (strict base64 131,072-byte `FULLHTTP.BIN` on Series 30, or 6,144-byte `data1812.bin` on Series 1812 pulled using the new code). Clears any active relay timers.",
+        "description": "Requires a gate admin session with recent step-up confirmation. Changing `masterCode` requires `verifiedImageB64` (strict base64 131,072-byte `FULLHTTP.BIN` on Series 30, or 6,144-byte `data1812.bin` on Series 1812 pulled using the new code). Answers `409` while a relay hold is recorded and the request would change the gate to a connection type without live relay control; the message names each relay. A change that keeps the connection type drops the auto-release time of a recorded hold; the hold stays recorded, untimed. Also answers `409` if `serialBaud` is not in the gate's `serialBauds` or if the gate's lock is held.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8310,7 +8459,7 @@
                       9600,
                       19200
                     ],
-                    "default": 19200
+                    "description": "Baud rate. Must be in the `serialBauds` the gate has after the request; a rate removed by the board profile answers `409`. When omitted, keeps the stored rate (or defaults to the highest value in `serialBauds`)."
                   },
                   "verifiedImageB64": {
                     "type": "string",
@@ -8364,7 +8513,7 @@
           "Gate Admin"
         ],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
-        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays) and sendImageB64 (for send). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812), when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false`, or when another sync/job holds the gate lease.",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Passing `forceOverwrite` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false` or board-profile blockers exist, or when another operation holds the gate's lock or lease.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8398,6 +8547,10 @@
                       "send",
                       "relays"
                     ]
+                  },
+                  "forceOverwrite": {
+                    "type": "boolean",
+                    "description": "Allowed only with `what: \"send\"` (`400` otherwise). Skips the download-stamp check (`expectedStamps` becomes `null`)."
                   }
                 }
               }
@@ -8476,6 +8629,38 @@
                       "items": {
                         "type": "integer"
                       }
+                    },
+                    "expectedStamps": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "stamp1",
+                            "stamp2"
+                          ],
+                          "properties": {
+                            "stamp1": {
+                              "type": "integer"
+                            },
+                            "stamp2": {
+                              "type": "integer"
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Sent only when `what` is `send`. `null` when the stamp check is skipped (`forceOverwrite`, no base copy, or a family without download stamps)."
+                    },
+                    "firmwareRange": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "Board firmware revisions accepted by the family (`[lowest, highest]`). Omitted (not `null`) on `series1812`."
                     }
                   }
                 }
@@ -8736,7 +8921,7 @@
           "Gate Admin"
         ],
         "summary": "Abort or cancel an active Local RS-232 (Web Serial) sync lease",
-        "description": "Accepts an optional JSON body ({ error, log }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts).",
+        "description": "Accepts an optional JSON body ({ error, log, errorCode }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts). The server copies `errorCode` to `Job.errorCode` only when its value is `BOARD_CHANGED_OUT_OF_BAND` and the abort fails the job (an `error` is given or a send is in its `writing` or `verifying` phase).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8755,6 +8940,34 @@
             "$ref": "#/components/parameters/leaseId"
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  },
+                  "log": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "errorCode": {
+                    "type": "string",
+                    "enum": [
+                      "BOARD_CHANGED_OUT_OF_BAND"
+                    ],
+                    "description": "Copied to `Job.errorCode` only when the abort fails the job."
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Lease aborted",
@@ -8893,7 +9106,7 @@
             "$ref": "#/components/responses/TooManyRequests"
           }
         },
-        "description": "Records a browser Web Serial relay toggle event. Returns `409 Conflict` on Series 1812 gates (checked before request body validation)."
+        "description": "Records a browser Web Serial relay toggle event. Returns `409 Conflict` when `capabilities.localRelays` is `false` (checked before request body validation)."
       }
     },
     "/api/gates/{phone}/users": {
@@ -14972,25 +15185,25 @@
         "required": false,
         "description": "Board model of the family; blank or omitted is Not set.",
         "schema": {
-          "type": "string"
+          "$ref": "#/components/schemas/BoardModel"
         }
       },
       "boardRevision": {
         "name": "boardRevision",
         "in": "query",
         "required": false,
-        "description": "Board revision, one letter A-Z (case-insensitive); blank or omitted is Unknown. Needs a board model.",
+        "description": "Board revision letter (`A`–`Z`); omit for Unknown. Needs a board model. (The server also accepts lowercase letters and treats a blank string as omitted.)",
         "schema": {
-          "type": "string"
+          "$ref": "#/components/schemas/BoardRevision"
         }
       },
       "memPlus": {
         "name": "memPlus",
         "in": "query",
         "required": false,
-        "description": "MemPLUS, Y or N (case-insensitive), only on a family with MemPLUS; blank or omitted is Not set.",
+        "description": "MemPLUS setting (`Y` or `N`), only on a family with MemPLUS; omit for Not set. (The server also accepts lowercase letters and treats a blank string as omitted.)",
         "schema": {
-          "type": "string"
+          "$ref": "#/components/schemas/MemPlus"
         }
       },
       "bridgeLogsSince": {
@@ -16305,6 +16518,39 @@
                 "type": "null"
               }
             ]
+          },
+          "boardModel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored board model (`null` = Not set)."
+          },
+          "boardRevision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored board revision (`null` = Unknown; `Z` means Z or higher)."
+          },
+          "memPlus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemPlus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored MemPLUS flag (`null` = Not set)."
           }
         }
       },
@@ -16350,6 +16596,13 @@
           "error": {
             "type": "string"
           },
+          "errorCode": {
+            "type": "string",
+            "enum": [
+              "BOARD_CHANGED_OUT_OF_BAND"
+            ],
+            "description": "Optional machine-readable failure code when the client offers its own recovery action (board was programmed from another PC: Pull, or send again with `forceOverwrite`)."
+          },
           "busyElsewhere": {
             "type": "boolean",
             "description": "another gate's connection is running"
@@ -16390,6 +16643,46 @@
           "changes": {
             "type": "array",
             "description": "Human-readable From -> To list of unsent resident, card, and setting changes",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "change": {
+                  "type": "string",
+                  "enum": [
+                    "added",
+                    "removed",
+                    "changed"
+                  ]
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "profileBlockers": {
+            "type": "array",
+            "description": "Changes in the working copy that are blocked by the gate's board profile (empty array when nothing blocks).",
             "items": {
               "type": "object",
               "properties": {
@@ -16628,7 +16921,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "00001-65405"
+              "description": "00000-65405"
             }
           },
           "slotIndex": {
@@ -16891,6 +17184,10 @@
           },
           "help": {
             "type": "string"
+          },
+          "requires": {
+            "type": "string",
+            "description": "Optional name of a `GateCapabilities` member required for this setting; clients hide the setting when `capabilities[requires] === false`."
           }
         }
       },
@@ -18194,6 +18491,32 @@
               }
             ],
             "description": "Staff sessions only (signed in, not resident-only)."
+          },
+          "boardModels": {
+            "type": "array",
+            "description": "Signed-in replies only: board models across all system families.",
+            "items": {
+              "type": "object",
+              "required": [
+                "model",
+                "systemFamily"
+              ],
+              "properties": {
+                "model": {
+                  "$ref": "#/components/schemas/BoardModel"
+                },
+                "systemFamily": {
+                  "$ref": "#/components/schemas/SystemFamily"
+                }
+              }
+            }
+          },
+          "boardRevisions": {
+            "type": "array",
+            "description": "Signed-in replies only: board revision letters (`A`-`Z`, where `Z` means Z or higher).",
+            "items": {
+              "$ref": "#/components/schemas/BoardRevision"
+            }
           }
         }
       },
@@ -19138,7 +19461,7 @@
           },
           "liveRelays": {
             "type": "boolean",
-            "description": "Server-side live relay status and control (Hold Open / Release / Momentary Open). True on Series-30 (`dks_cellular`, `dks_data_ip`, `dks_voip`, `network_tcp`, `rs232`, `serial_bridge`) and Series-1812 (`dks_cellular` via `GetRelays1812`/`SetRelays1812` and `network_tcp` direct TCP); false on `im_server_modem`, `local_serial`, and 1812 `rs232`."
+            "description": "Server-side live relay status and control (Hold Open / Release / Momentary Open). When `false`, `liveRelaysReason` gives the reason: `connection` (connection type without live relay control, such as `im_server_modem`, `local_serial`, or 1812 `rs232`), `family` (Series 4E), or `boardRevision` (board revision entered by the gate admin removes live relays)."
           },
           "fullImageSync": {
             "type": "boolean",
@@ -19300,7 +19623,13 @@
           "connType",
           "capabilities",
           "systemFamily",
-          "boardInfo"
+          "boardInfo",
+          "boardModel",
+          "boardRevision",
+          "memPlus",
+          "profileCheck",
+          "relayHolds",
+          "firmwareRange"
         ],
         "properties": {
           "dksUser": {
@@ -19317,7 +19646,7 @@
           },
           "changed": {
             "type": "boolean",
-            "description": "PUT only: whether the DKS login was changed (200 replies)."
+            "description": "PUT only: whether the request saved anything, including the board profile (200 replies)."
           },
           "dksPhone": {
             "type": "string",
@@ -19346,8 +19675,7 @@
               9600,
               19200
             ],
-            "default": 19200,
-            "description": "rs232 and local_serial only: baud rate."
+            "description": "rs232 and local_serial only: stored baud rate."
           },
           "bridge": {
             "$ref": "#/components/schemas/BridgeDeviceInfo"
@@ -19364,6 +19692,65 @@
                 "type": "null"
               }
             ]
+          },
+          "boardModel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored board model (`null` = Not set)."
+          },
+          "boardRevision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored board revision (`null` = Unknown; `Z` means Z or higher)."
+          },
+          "memPlus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemPlus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored MemPLUS flag (`null` = Not set)."
+          },
+          "profileCheck": {
+            "$ref": "#/components/schemas/ProfileCheck"
+          },
+          "relayHolds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelayHold"
+            },
+            "description": "Every relay hold the server has recorded for the gate, timed or untimed."
+          },
+          "firmwareRange": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Board firmware revisions accepted by the gate's family (`[lowest, highest]`; `null` for `series1812`)."
           }
         },
         "description": "Admin-only connection details. The direct-link target (netHost, netPort, serialDevice, serialBaud, bridge) appears only here, never on GateInfo, the portal or the session."
@@ -21096,6 +21483,131 @@
           "series1812"
         ],
         "description": "DoorKing controller hardware family (`series30` = 1833/1834/1835/1837/1838, `series4e` = 1803PC/1815/1817/1818, `series1812` = 1812 Access Plus)."
+      },
+      "BoardModel": {
+        "type": "string",
+        "enum": [
+          "1833",
+          "1834",
+          "1835",
+          "1837",
+          "1838",
+          "1803PC",
+          "1815",
+          "1817",
+          "1818"
+        ],
+        "description": "DoorKing board model (Series 30: `1833`-`1838`; Series 4E: `1803PC`-`1818`; none on Series 1812)."
+      },
+      "BoardRevision": {
+        "type": "string",
+        "enum": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P",
+          "Q",
+          "R",
+          "S",
+          "T",
+          "U",
+          "V",
+          "W",
+          "X",
+          "Y",
+          "Z"
+        ],
+        "description": "Board revision letter (`Z` means \"Z or higher\")."
+      },
+      "MemPlus": {
+        "type": "string",
+        "enum": [
+          "Y",
+          "N"
+        ],
+        "description": "Whether a Series 4E board has MemPLUS (`Y` = On, `N` = Off)."
+      },
+      "ProfileCheck": {
+        "type": "object",
+        "required": [
+          "state",
+          "chip"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "mismatch",
+              "unknown"
+            ]
+          },
+          "chip": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "description": "Advisory check from the last residents pull on whether the Memory chips byte (`names.bin` `0xFB`) agrees with the board profile. `chip` is `null` when there is no base copy or the family has no check."
+      },
+      "RelayHold": {
+        "type": "object",
+        "required": [
+          "phone",
+          "relay",
+          "releaseAt",
+          "setBy",
+          "createdAt",
+          "attempts",
+          "lastError"
+        ],
+        "properties": {
+          "phone": {
+            "type": "string"
+          },
+          "relay": {
+            "type": "integer"
+          },
+          "releaseAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Auto-release time for a timed hold, or `null` for an untimed hold."
+          },
+          "setBy": {
+            "type": "string",
+            "description": "Actor who recorded the hold (`(board)` when observed on the gate)."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "description": "A relay hold recorded by the server (timed or untimed)."
       },
       "BoardInfo": {
         "type": "object",
