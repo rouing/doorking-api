@@ -315,8 +315,8 @@ base + values ──build──> files ──send──> gate ──verify pull�
   values reproduces the exact bytes before committing.
 - **Send to gate** uploads only modified 128-byte blocks (`.map` change maps) or the full `131,072`-byte `FULLHTTP.BIN` image on Series-30 (on DoorKing 1812: `6,144`-byte `data1812.bin`, refused with HTTP `409` while the operator switch `dks.enable1812Writes` (env `DKS_ENABLE_1812_WRITES`) is `false`, its default until sends are verified on physical 1812 hardware; the working copy stays editable), then immediately re-pulls the gate's
   residents to verify that the controller memory matches what was sent.
-- **Hardware families (`src/families/`):** each gate has an immutable `systemFamily` (`series30`, `series4e`, or `series1812`, stored in `managed_gates.system_family`). A `GateFamilyAdapter` bundles that family's settings codec, directory/working-copy codec, transaction codec, relay codec, and transport factory, so the cache, pull archive, `tx_history`, and routes dispatch through it instead of branching on the family. `capabilitiesFor({ connType, systemFamily }, { enable1812Writes })` (`src/gate-pull.ts`) derives the `capabilities` object every client reads (relay count, directory slots, image size, `entryCodeDigits`, the `supports*` flags, `allowedConnTypes`, and `writesEnabled`); clients hide or disable features from it instead of testing the family. A DoorKing 1812 gate stores a single `data1812.bin` image (`6,144` bytes) plus an encrypted working-copy `secrets1812.json` overlay for the board password and DSL password, which `GET /settings` masks and `GET /files/:name` never returns.
-- Direct **DoorKing 1812** links use `src/transports/series1812-stream.ts` (platform-agnostic `ByteStream` programming protocol for board handshake, master-code authentication, data/transaction transfers, and clock sync; `rtscts: false` on RS-232) and `src/transports/series1812-relays.ts` (TCP-only live relays on default port `1500` pinned via `validateNetworkTarget`, opening a fresh socket per call and disconnecting immediately on teardown, because the board pauses its own transaction emails while a direct network connection is open; for the same reason no server job or client polls 1812 relay status in the background, so relay reads happen only on demand and the Hold/Release actions use the `relay_timers` safety net).
+- **Hardware families (`src/families/`):** each gate has an immutable `systemFamily` (`series30`, `series4e`, or `series1812`, stored in `managed_gates.system_family`). A `GateFamilyAdapter` bundles that family's settings codec, directory/working-copy codec, transaction codec, relay codec, and transport factory, so the cache, pull archive, `tx_history`, and routes dispatch through it instead of branching on the family. `capabilitiesFor({ connType, systemFamily }, { enable1812Writes })` (`src/gate-pull.ts`) is the **single server-side capability authority**; it derives the `capabilities` object every client reads (relay count, directory slots, image size, `entryCodeDigits`, the `supports*` flags, `allowedConnTypes`, and `writesEnabled`). Clients never maintain per-family fallback tables and treat missing capabilities as fail-closed. A DoorKing 1812 gate stores a single `data1812.bin` image (`6,144` bytes) plus an encrypted working-copy `secrets1812.json` overlay for the board password and DSL password, which `GET /settings` masks and `GET /files/:name` never returns.
+- Direct **DoorKing 1812** links use the shared browser-safe protocol package `@rouing/doorking-protocol` (re-exported by `src/transports/index.ts` for board handshake, master-code authentication, data/transaction transfers, and clock sync; `rtscts: false` on RS-232) and `src/transports/series1812-relays.ts` (TCP-only live relays on default port `1500` pinned via `validateNetworkTarget`, opening a fresh socket per call and disconnecting immediately on teardown, because the board pauses its own transaction emails while a direct network connection is open; for the same reason no server job or client polls 1812 relay status in the background, so relay reads happen only on demand and the Hold/Release actions use the `relay_timers` safety net).
 - Transactions (`rcv_out.bin` / `RCV_OUT.BIN`, 10-byte Series-30 or 13-byte 1812 records) are merged incrementally into `tx_history` under a per-gate transaction advisory lock
   (`pg_advisory_xact_lock`) so history persists indefinitely after the hardware's ring buffer wraps.
 - **Web Serial local-sync bridge & lease-backed jobs (`web/routes/local-sync.ts`, `web/jobs.ts`):** For offline
@@ -374,7 +374,7 @@ per-test PostgreSQL schemas (`t_<random>`) inside `doorking_test` (see [DB.md](D
   'self' 'unsafe-inline'; img-src 'self' data:`, `frameguard: deny`, `referrer-policy: same-origin`) for API and
   built-in documentation pages (`/help`, `/privacy`, `/api/docs`), while `doorking-webui` serves the React 19 +
   Material UI (MUI/Emotion) SPA with strict CSP and security headers from Caddy. Public routes without gate data are
-  `/api/health`, `/api/version`, `/help`, `/privacy`, `/download` (`/api/download`), `/api/openapi.json`, `/api/docs`,
+  `/api/health`, `/api/version`, `/help`, `/privacy`, `/download`, `/api/openapi.json`, `/api/docs`,
   and `/.well-known/assetlinks.json`.
 - **Authentication & rate limiting:** Passwords use `scrypt` (`N=32768, r=8, p=1`, 64-byte derived key); failed
   sign-ins are rate-limited per user+IP, per IP, and per user before checking the hash, with constant-time dummy
@@ -441,7 +441,7 @@ api/
     gate-settings.ts     Series-30 board settings field table (byte offsets, encodings, limits in names.bin)
     settings-1812.ts     DoorKing 1812 settings codec across 12 groups (with firmware gates & secret masking)
     families/            hardware family adapters (series30, series4e, series1812)
-    transports/          direct TCP/RS-232/bridge/SOAP transports (incl. series1812-stream.ts, series1812-relays.ts)
+    transports/          direct TCP/RS-232/bridge/SOAP transports (incl. series1812-relays.ts)
     residents-edit.ts    pure functions for editing residents/vendors/cards and duplicate detection
     entry-codes.ts       entry-code generation and collision checks
     holidays.ts          built-in fixed-date holiday helpers
@@ -495,7 +495,9 @@ api/
     mail.ts              high-level account, portal, and gate alert email dispatchers
     push.ts              unified Web Push + FCM alert and silent gate_sync dispatcher
     editing.ts           working-copy data/settings/edits, History reverts, and preferences
-    jobs.ts              DKS Cloud connection queue (one per DKS login), pulls, sends, and scheduled transfer runner
+    jobs.ts              wires job modules and background runners
+    jobs/                GateLockManager (web/jobs/lock-manager.ts) unifying jobs, relay calls, Web Serial leases,
+                         snapshot refreshes, schedules, and deleting guards; pulls, sends, and scheduled transfer runner
     snapshots.ts         camera snapshot/video orchestration and media file responses
     webhooks.ts          webhook event dispatch and background delivery worker
     routes/              13 REST API route modules:

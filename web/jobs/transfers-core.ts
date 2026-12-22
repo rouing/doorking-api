@@ -148,7 +148,7 @@ export function createTransfersCore(
       .map((key) => [key, (cfg[key] as string).trim()]));
     // The stock dial delay gives way to the connection type's own default (20 s for IM Server Modem).
     const { dialDelay, ...base } = defaults;
-    // The board model, when set, decides the model flag over the stored one.
+    // The board model, when set, decides the model flag over the configured default.
     const modelNumber = dk.soapModelNumber(gate.boardModel);
     return dk.buildSessionRequest(what, {
       ...base,

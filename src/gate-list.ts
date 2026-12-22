@@ -45,7 +45,7 @@ export interface GateRecord {
 /** What adding a gate takes (the board profile already checked with checkBoardModel, checkBoardRevision and checkMemPlus). */
 export interface GateInput {
   phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown;
-  systemFamily?: unknown; connType?: unknown;
+  systemFamily: unknown; connType?: unknown;
   dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown; bridgeDevice?: unknown;
   boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
 }
@@ -125,14 +125,13 @@ export function parseBoardInfo(raw: unknown): BoardInfo | null {
 }
 
 /**
- * Validates an incoming system family value (blank/omitted defaults to `'series30'`).
+ * Validates an incoming system family value (fail-closed: blank/omitted throws HTTP 400).
  *
  * @param value - Incoming system family value.
  * @returns Validated `SystemFamily`.
  * @throws HTTP 400 when not `'series30'`, `'series4e'` or `'series1812'`.
  */
 export function checkSystemFamily(value: unknown): SystemFamily {
-  if (value === undefined || value === null || value === '') return 'series30';
   if (!(SYSTEM_FAMILIES as readonly unknown[]).includes(value)) {
     throw httpError('System family must be series30, series4e or series1812', 400);
   }
@@ -296,7 +295,7 @@ export function highestSerialBaud(serialBauds?: readonly number[]): number | und
  * @throws HTTP 400 on a missing or malformed field.
  */
 export function checkGateLink(
-  input: Omit<GateInput, 'phoneNumber' | 'masterCode'>,
+  input: Omit<GateInput, 'phoneNumber' | 'masterCode' | 'systemFamily'>,
   connType: ConnType,
   systemFamily: SystemFamily,
   serialBauds?: readonly number[],

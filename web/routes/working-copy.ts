@@ -32,7 +32,7 @@ function trackerReply(tracker?: Partial<GateTracker>): Partial<GateTracker> | un
  * @returns Registered route definitions for this area.
  */
 export function workingCopyRoutes(modules: Modules): Route[] {
-  const { effectiveRelayLabels, logged, prefsOf, serial, store } = modules.context;
+  const { effectiveRelayLabels, GATE_CONFIG_KEYS, logged, prefsOf, serial, store } = modules.context;
   const { gateAlert } = modules.mail;
   const {
     commandRelays, gateSettings, logChange, pick, PREF_LABELS, revertEvent, same, savePrefs, saveSettings,
@@ -45,8 +45,19 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     const relayLabels = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles
       ? await effectiveRelayLabels(gate, { prefs })
       : prefs.relayLabels;
+    const storedConfig = prefs.gateConfig;
+    const gateConfig = storedConfig
+      ? Object.fromEntries(
+        GATE_CONFIG_KEYS
+          .filter((key) => Object.hasOwn(storedConfig, key) && storedConfig[key] !== undefined)
+          .map((key) => [key, storedConfig[key]]),
+      )
+      : undefined;
     return {
-      ...prefs, ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }), ...(relayLabels !== undefined && { relayLabels }),
+      ...prefs,
+      ...(gateConfig && { gateConfig }),
+      ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }),
+      ...(relayLabels !== undefined && { relayLabels }),
       alerts: dk.normalizeGateAlertSettings(prefs.alerts),
     };
   }

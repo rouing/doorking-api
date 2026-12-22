@@ -71,7 +71,6 @@ export interface GateConfig {
   siteName: string;
   memorySize: string;
   areaCodes: string;
-  modelNumber: string;
   antiPassBack: 'Y' | 'N';
   interface1816: 'Y' | 'N';
 }

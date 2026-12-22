@@ -14,7 +14,7 @@ import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 
 const PW = 'correct horse battery staple';
-const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret' };
+const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', systemFamily: 'series30' as const };
 const G = `/api/gates/${GATE.phoneNumber}`;
 const SESSION_4E_ELEMENTS = ['UserID', 'password', 'UserTime', 'DialDelay', 'MasterCode', 'MemorySize', 'PhoneNumber', 'Relay012Hold',
   'Interface1816', 'MemPlus'];

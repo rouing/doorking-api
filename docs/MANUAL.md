@@ -511,7 +511,7 @@ Sending changes to a 1812 can be switched off by the person who runs your server
 Ask your server's operator to enable it when you are ready to send to a 1812. Series 30 and Series 4E gates are not affected.
 
 ### Gate configuration & Working copy files
-- **Gate configuration:** site name, system memory, area codes, model number, anti-passback, interface 1816/1820, **Tracker** expansion board toggle, **Show on the page** toggles for **Floors** and **Elevators**, and **Num of digits in dir code** (`1`–`4`). These settings must match the physical controller; if the gate's last pull reported a different memory size or chip type, a warning highlights the mismatch.
+- **Gate configuration:** site name, system memory, area codes, anti-passback, interface 1816/1820, **Tracker** expansion board toggle, **Show on the page** toggles for **Floors** and **Elevators**, and **Num of digits in dir code** (`1`–`4`). These settings must match the physical controller; if the gate's last pull reported a different memory size or chip type, a warning highlights the mismatch.
 - **Working copy files:** provides direct download links for the controller files reflecting all edits currently saved in the working copy (**`names.bin`**, **`names.map`**, **`phone.bin`**, and **`cards.bin`** on Series 30, or **`data1812.bin`** and **`data1812.map`** on DoorKing 1812).
 - **Device association:** configures named card ranges on desktop.
 

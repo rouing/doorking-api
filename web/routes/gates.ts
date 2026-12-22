@@ -230,8 +230,8 @@ export function gatesRoutes(modules: Modules): Route[] {
    * @returns The gate configuration.
    * @throws HTTP 400 on a bad value.
    */
-  function addGateConfig(raw: Record<string, unknown>, gate: Parameters<typeof capsOf>[0] & { boardModel: dk.BoardModel | null }): Record<string, string> {
-    const cfg = gateConfigFrom(raw, gate.boardModel);
+  function addGateConfig(raw: Record<string, unknown>, gate: Parameters<typeof capsOf>[0]): Record<string, string> {
+    const cfg = gateConfigFrom(raw);
     const caps = capsOf(gate);
     if (cfg.antiPassBack === 'Y' && baseCapsOf(gate).supportsApb && !caps.supportsApb) {
       throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 409);
@@ -274,7 +274,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       }];
     }, { socialAllowed: 'all' }),
 
-    // Adds a gate: { phoneNumber?, masterCode, systemFamily?, connType?, dksUser, dksPassword, dksPhone?, netHost?, netPort?,
+    // Adds a gate: { phoneNumber?, masterCode, systemFamily, connType?, dksUser, dksPassword, dksPhone?, netHost?, netPort?,
     // serialDevice?, serialBaud?, boardModel?, boardRevision?, memPlus?, gateConfig }. The board profile is optional; a
     // serialBaud it does not offer is 400, and an omitted one is the highest it offers. DKS Cloud gates need the DKS login (checked first); network_tcp / rs232 gates need a target
     // the server allows (checked first) and no DKS login. A gate without its own phone (direct links, or the second panel
@@ -288,13 +288,6 @@ export function gatesRoutes(modules: Modules): Route[] {
       }
       if (await overLimit(`add-gate:${session.user}`, 5)) {
         return [429, { error: 'Too many gate-add attempts. Try again in a few minutes.' }];
-      }
-      const rawGateConfig = objectField(body, 'gateConfig');
-      if (body.systemFamily === null || body.systemFamily === '') {
-        logger('deprecation').warn('POST /api/gates received null/empty systemFamily; specify an explicit systemFamily.');
-      }
-      if (rawGateConfig && 'modelNumber' in rawGateConfig && (rawGateConfig.modelNumber === null || rawGateConfig.modelNumber === '')) {
-        logger('deprecation').warn('POST /api/gates received null/empty gateConfig.modelNumber; omit it or use boardModel.');
       }
       const systemFamily = dk.checkSystemFamily(body.systemFamily);
       const connType = dk.checkConnTypeForFamily(dk.checkConnType(body.connType), systemFamily);

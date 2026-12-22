@@ -359,7 +359,7 @@ test('PUT /prefs nested key-by-key merge, explicit clear, and atomic rollback on
   assert.equal((await dk.listHistory(store, GATE_A.phoneNumber)).length, historyBefore.length);
 }));
 
-test('Series 1812 PUT /prefs enforces conditional relayLabels 409 and GET /settings includes boardInfo', withServer(async ({ store, call }: ServerCtx) => {
+test('Series 1812 PUT /prefs enforces unconditional relayLabels 409 and GET /settings includes boardInfo', withServer(async ({ store, call }: ServerCtx) => {
   const phone = '5550189';
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, { ...GATE_A, phoneNumber: phone, systemFamily: 'series1812' }, 'alice');
@@ -373,12 +373,13 @@ test('Series 1812 PUT /prefs enforces conditional relayLabels 409 and GET /setti
   const prefs = await call('GET', `/api/gates/${phone}/prefs`, { cookie });
   assert.equal(prefs.status, 200, JSON.stringify(prefs.body));
 
-  // Echoing current effective labels passes during Wave 1.
+  // Echoing current effective labels is unconditionally rejected with 409.
   const echoed = await call('PUT', `/api/gates/${phone}/prefs`, {
     cookie,
     body: { relayLabels: prefs.body.relayLabels },
   });
-  assert.equal(echoed.status, 200, JSON.stringify(echoed.body));
+  assert.equal(echoed.status, 409, JSON.stringify(echoed.body));
+  assert.match(String(echoed.body.error), /PUT \/settings/i);
 
   // Modifying any relay label on 1812 via PUT /prefs is rejected with 409 pointing to PUT /settings.
   const currentLabels = prefs.body.relayLabels as Record<string, string>;
@@ -388,6 +389,52 @@ test('Series 1812 PUT /prefs enforces conditional relayLabels 409 and GET /setti
   });
   assert.equal(modified.status, 409, JSON.stringify(modified.body));
   assert.match(String(modified.body.error), /PUT \/settings/i);
+
+  // Explicit null relayLabels on 1812 via PUT /prefs is also rejected with 409.
+  const nulled = await call('PUT', `/api/gates/${phone}/prefs`, {
+    cookie,
+    body: { relayLabels: null },
+  });
+  assert.equal(nulled.status, 409, JSON.stringify(nulled.body));
+  assert.match(String(nulled.body.error), /PUT \/settings/i);
+}));
+
+test('prefsReply omits legacy gateConfig.modelNumber without altering stored row or logging a gateConfig change', withServer(async ({ store, call }: ServerCtx) => {
+  await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+  await dk.registerGate(store, GATE_A, 'alice');
+  const syn = syntheticGate();
+  await dk.applyPull(store, GATE_A.phoneNumber, { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards }, 255, new Date('2026-12-01T10:00:00Z'));
+  await store.pool.query(
+    `INSERT INTO prefs (phone, data) VALUES ($1, $2::jsonb) ON CONFLICT (phone) DO UPDATE SET data = excluded.data`,
+    [GATE_A.phoneNumber, JSON.stringify({ gateConfig: { siteName: 'Legacy Gate', modelNumber: '1833/1835/1837/1838' } })],
+  );
+  const cookie = await signIn(call, 'alice', PW);
+
+  const got = await call('GET', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie });
+  assert.equal(got.status, 200, JSON.stringify(got.body));
+  const gotConfig = got.body.gateConfig as Record<string, unknown>;
+  assert.equal(gotConfig.siteName, 'Legacy Gate');
+  assert.equal('modelNumber' in gotConfig, false);
+  assert.equal('areaCodes' in gotConfig, false);
+
+  const put = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+    cookie,
+    body: { features: { floors: true } },
+  });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const putConfig = put.body.gateConfig as Record<string, unknown>;
+  assert.equal(putConfig.siteName, 'Legacy Gate');
+  assert.equal('modelNumber' in putConfig, false);
+  assert.equal('areaCodes' in putConfig, false);
+
+  const history = await dk.listHistory(store, GATE_A.phoneNumber);
+  assert.equal(history.length, 1);
+  assert.doesNotMatch(history[0].summary, /gate config/i);
+  assert.equal(history[0].prefs?.before?.gateConfig, undefined);
+  assert.equal(history[0].prefs?.after?.gateConfig, undefined);
+
+  const stored = await dk.getPrefs(store, GATE_A.phoneNumber);
+  assert.equal((stored.gateConfig as Record<string, unknown>).modelNumber, '1833/1835/1837/1838');
 }));
 
 test('POST /delete-data rejects 409 while gate lock is held and succeeds after release', withServer(async ({ app, store, call }: ServerCtx) => {

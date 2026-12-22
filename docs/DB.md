@@ -262,11 +262,11 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 |---|---|---|
 | `id` | TEXT, primary key | 16-character lowercase hex device ID (`CHECK (id ~ '^[0-9a-f]{16}$')`), derived from the first 8 bytes of `SHA-256` over the device's 91-byte P-256 SPKI DER public key (`DC-3`) |
 | `public_key_spki` | TEXT, NOT NULL | base64-encoded canonical 91-byte SPKI DER ECDSA P-256 public key presented during `auth` (`DC-5`; not marked `UNIQUE` because `id` is deterministically derived from this key) |
-| `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration (`POST /api/gates/{phone}/bridges` or `POST /api/gates` with `bridgeName`) or updated via `PUT /api/gates/{phone}/bridges/{id}` (`AC-4`) / `PUT /api/gates/{phone}/bridge` (`AC-8`) |
+| `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration (`POST /api/gates/{phone}/bridges` or `POST /api/gates` with `bridgeName`) or updated via `PUT /api/gates/{phone}/bridges/{id}` (`AC-4`) |
 | `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner` (`WHERE owner IS NOT NULL`); records the staff user who registered the bridge |
 | `gate_phone` | TEXT, NOT NULL | references `managed_gates(phone)` (`ON DELETE CASCADE ON UPDATE CASCADE`), index `bridge_devices_gate_phone_idx` on `(gate_phone)`. Bridges are owned by a gate (managed by any admin of that gate) and stay attached to that gate even when switching the gate's active `conn_type` away from `serial_bridge` |
 | `registered_by`, `registered_at` | TEXT, TIMESTAMPTZ | the staff username that claimed the bridge and when it was registered |
-| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridges/{id}/revoke` or `POST /api/gates/{phone}/bridge/revoke`, `AC-10`) |
+| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridges/{id}/revoke`, `AC-10`) |
 | `firmware` | TEXT, null | latest firmware version string (`<= 64` printable ASCII characters) reported in `hello.firmware` (`DC-6`) |
 | `last_seen_at` | TIMESTAMPTZ, null | when the device was last seen online (`touchBridgeSeen`, written at most once per minute, `DB-3`) |
 | `board_variant` | TEXT, null | ESP32-P4 hardware variant (`CHECK (board_variant IN ('p4-eth', 'p4-wifi6'))`, `DB-10`, `DC-27`): `'p4-eth'` (`ESP32-P4-POE-ETH` wired-only) or `'p4-wifi6'` (`ESP32-P4-NANO-WIFI6-DB` with onboard `ESP32-C5-MINI-1U` Wi-Fi 6 + BLE 5). Populated on registration and synced on `hello` when `NULL`; a later mismatch against a non-null stored variant is logged and blocked from OTA (`SB-34`) |
@@ -299,7 +299,7 @@ Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and p
 | Column | Type | Meaning |
 |---|---|---|
 | `version` | INTEGER, primary key | monotonically increasing migration number |
-| `name` | TEXT, NOT NULL | migration identifier (`0001_backfill_pull_archive_files`, `0002_emails_body_html`, `0003_history_prefs_board_model_and_secrets`, `0004_step_up_and_console_auth`) |
+| `name` | TEXT, NOT NULL | migration identifier (`0001_backfill_pull_archive_files`, `0002_emails_body_html`, `0003_history_prefs_board_model_and_secrets`, `0004_step_up_and_console_auth`, `0005_backfill_history_field_keys`) |
 | `applied_at` | TIMESTAMPTZ, default `now()` | when the migration was applied |
 
 ### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`, `src/fcm.ts`)
@@ -622,15 +622,16 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
 `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
-## Schema changes & migrations (updated 2026-12-21)
+## Schema changes & migrations (updated 2026-12-22)
 
 `sql/schema.sql` is the canonical declarative schema (**50 tables**—48 application tables plus `meta` and `schema_migrations`—indexes, and **51 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
-- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`4` in `schema_migrations`.
+- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`5` in `schema_migrations`.
 - **Existing databases** run each pending numbered migration in its own advisory-locked transaction (re-checking `schema_migrations` after acquiring the lock), then apply idempotent `sql/schema.sql` DDL (`IF NOT EXISTS`):
   - `0001_backfill_pull_archive_files` (`sql/migrations/0001_backfill_pull_archive_files.sql`): backfills inline `gate_pull_archive` `names_bin`/`phone_bin`/`cards_bin` columns into `gate_pull_archive_files`, verifies row parity, and drops the inline columns.
   - `0002_emails_body_html` (`src/migrations.ts`): adds `emails.body_html` and splits queued legacy encrypted `{__dk_mime:1}` JSON envelopes into separate encrypted `body` and `body_html` columns.
   - `0003_history_prefs_board_model_and_secrets` (`src/migrations.ts`): runs legacy DDL catch-up, creates `gate_working_secrets`, backfills `history.what`, normalizes `prefs.gateConfig.antiPassBack`, backfills `managed_gates.board_model` and `gate_pull_archive.area_code_mode`, and migrates `secrets1812.json` out of `gate_files` into `gate_working_secrets`.
   - `0004_step_up_and_console_auth` (`sql/migrations/0004_step_up_and_console_auth.sql`): adds `sessions.password_step_up_until`, `bridge_console_auth.request_id`, `bridge_console_auth_device_status_idx`, expires duplicate pending console challenges per device, and creates `bridge_console_auth_pending_device_idx`.
+  - `0005_backfill_history_field_keys` (`src/migrations.ts`): backfills explicit `fieldKey` and `secret` metadata onto pre-Wave-2 `history.data->'details'` rows so clients never rely on English display labels to mask PII.
 
 All 51 foreign keys declared in `sql/schema.sql`:
 - **30 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `bridge_devices` (also `ON UPDATE CASCADE`), `prefs`, `history`, `schedules`,

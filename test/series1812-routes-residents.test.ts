@@ -212,7 +212,7 @@ async function setupHarness(store: dk.Store, opts: {
     effectiveRelayLabels,
     AREA_CODE_SETTINGS: ['10 Area Codes', '255 Area Codes'],
     areaCodesFallback: () => '255 Area Codes',
-    GATE_CONFIG_KEYS: ['modelNumber', 'accountNumber', 'siteName', 'areaCodes', 'antiPassBack'],
+    GATE_CONFIG_KEYS: ['accountNumber', 'siteName', 'areaCodes', 'antiPassBack'],
     logged: () => () => {},
     objectField: (body: Record<string, unknown>, key: string) => {
       const value = body[key];
@@ -542,14 +542,15 @@ test('working-copy routes on 1812: settings/boardInfo, secrets isolation + non-r
   assert.equal(pullRes.outcome, 'rebased');
   assert.equal((await dk.cacheStatus(store, gate.phoneNumber)).edited, false);
 
-  // GET /prefs and PUT /prefs return board-derived relayLabels, allow matching echo, reject differing relayLabels with 409, reject areaCodes change
+  // GET /prefs returns board-derived relayLabels; PUT /prefs unconditionally rejects relayLabels (even echoed) and areaCodes change with 409
   const prefsGet = await call('GET', '/prefs');
   assert.equal(prefsGet[0], 200);
   const currentLabels = (prefsGet[1] as { relayLabels: Record<string, string> }).relayLabels;
   assert.equal(currentLabels['0'], 'Main Gate');
-  const prefsPutSame = await call('PUT', '/prefs', { body: { relayLabels: currentLabels, adminPhone: '555-9999' } });
-  assert.equal(prefsPutSame[0], 200);
-  assert.equal((prefsPutSame[1] as { relayLabels: Record<string, string> }).relayLabels['0'], 'Main Gate');
+  await assert.rejects(
+    () => call('PUT', '/prefs', { body: { relayLabels: currentLabels, adminPhone: '555-9999' } }),
+    (err: unknown) => Boolean(err && typeof err === 'object' && 'status' in err && err.status === 409),
+  );
   await assert.rejects(
     () => call('PUT', '/prefs', { body: { relayLabels: { '0': 'Changed Name' }, adminPhone: '555-9999' } }),
     (err: unknown) => Boolean(err && typeof err === 'object' && 'status' in err && err.status === 409),

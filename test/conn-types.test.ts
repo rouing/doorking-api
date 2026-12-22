@@ -590,7 +590,7 @@ function testConnection() {
 }
 const TEST_DB = testConnection();
 const PW = 'correct horse battery staple';
-const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret' };
+const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', systemFamily: 'series30' as const };
 
 function withStore(fn: (store: dk.Store) => Promise<void>) {
   return async () => {
@@ -1740,10 +1740,13 @@ test('GET /api/gate-capabilities answers for a family, a connection type and a p
     const caps = (gate: Parameters<typeof dk.capabilitiesFor>[0]) => dk.capabilitiesFor(gate, { enable1812Writes: false });
     const ask = (query: string) => call('GET', `/api/gate-capabilities${query}`);
 
+    // Omitted or empty systemFamily is rejected with 400 (fail-closed).
+    for (const query of ['', '?systemFamily=']) {
+      assert.equal((await ask(query)).status, 400, query);
+    }
     // Without connType the reply is for the family's first allowed type; firmwareRange is the family's.
     for (const [query, systemFamily, connType, firmwareRange] of [
-      ['', 'series30', 'dks_cellular', [0x1f, 0x32]],
-      ['?systemFamily=', 'series30', 'dks_cellular', [0x1f, 0x32]],
+      ['?systemFamily=series30', 'series30', 'dks_cellular', [0x1f, 0x32]],
       ['?systemFamily=series4e', 'series4e', 'im_server_modem', [0x15, 0x1e]],
       ['?systemFamily=series1812', 'series1812', 'dks_cellular', null],
       ['?systemFamily=series4e&connType=rs232', 'series4e', 'rs232', [0x15, 0x1e]],
@@ -1776,7 +1779,7 @@ test('GET /api/gate-capabilities answers for a family, a connection type and a p
 
     // Both Add Gate routes refuse a baud rate the profile removed, before anything is staged.
     const removed = '19200 baud needs board revision M or later, and this gate\'s board revision is set to K. If that is wrong, change it in Gate login.';
-    const slow = { masterCode: '1234', gateConfig: {}, boardModel: '1833', boardRevision: 'K', serialBaud: 19200 };
+    const slow = { masterCode: '1234', systemFamily: 'series30', gateConfig: {}, boardModel: '1833', boardRevision: 'K', serialBaud: 19200 };
     for (const [url, body] of [
       ['/api/gates', { ...slow, connType: 'rs232', serialDevice: '/dev/ttyUSB0' }],
       ['/api/gates/local-serial', { ...slow, initialImageB64: dk.packFullHttpBin(syntheticFiles()).toString('base64') }],
@@ -1812,7 +1815,7 @@ test('serial_bridge: Add Gate preserves buzzEnabled and portal settings (SB-2)',
     const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const phone = '9000000055';
     await dk.registerGate(store, {
-      phoneNumber: phone, masterCode: '1234', dksUser: '', dksPassword: '', connType: 'serial_bridge', bridgeDevice: devId,
+      phoneNumber: phone, systemFamily: 'series30', masterCode: '1234', dksUser: '', dksPassword: '', connType: 'serial_bridge', bridgeDevice: devId,
     }, 'admin', {
       id: devId,
       spkiBase64: (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64'),

@@ -31,8 +31,8 @@ function testConnection() {
 }
 
 const TEST_DB = testConnection();
-const GATE_P = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1' };
-const GATE_Q = { phoneNumber: '5550200', masterCode: '5678', dksUser: 'DKS2', dksPassword: 'pw2' };
+const GATE_P = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1', systemFamily: 'series30' as const };
+const GATE_Q = { phoneNumber: '5550200', masterCode: '5678', dksUser: 'DKS2', dksPassword: 'pw2', systemFamily: 'series30' as const };
 const PW = 'StrongPass!1234';
 const VALID_PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

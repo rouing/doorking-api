@@ -1,7 +1,7 @@
 /**
  * @module web/routes/bridges/device-routes
  *
- * Bridge device CRUD, legacy singleton aliases, status, config, trial, logs, and restart routes.
+ * Bridge device CRUD, status, config, trial, logs, and restart routes.
  */
 import * as dk from '../../../index.ts';
 import { translateConfigSetForBridge } from '../../../src/bridge-admin.ts';

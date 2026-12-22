@@ -12,7 +12,7 @@ import type { RecordChange } from '../src/audit.ts';
 import type { ValuesPatch, WorkingState } from '../src/gate-state.ts';
 import type { CacheStatus } from '../src/gate-cache.ts';
 import type { FamilyApplySettingsResult } from '../src/families/types.ts';
-import type { AreaCodeMode, BoardFiles, BoardModel, DeviceRange, GateConfig, GatePrefs, GateTracker, SystemFamily, TransactionRow } from '../src/types.ts';
+import type { AreaCodeMode, BoardFiles, DeviceRange, GateConfig, GatePrefs, GateTracker, SystemFamily, TransactionRow } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
@@ -776,7 +776,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
  * @returns Operation result.
  */
 function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
-  const { AREA_CODE_SETTINGS, areaCodesFallback, capsOf, effectiveRelayLabels, GATE_CONFIG_KEYS, objectField, openableRelaysFor, store } = deps;
+  const { AREA_CODE_SETTINGS, areaCodesFallback, capsOf, GATE_CONFIG_KEYS, objectField, openableRelaysFor, store } = deps;
   const { applyToCache, WORK_FILES, workingBuffers } = working;
   const normalizeTracker = (raw: Partial<GateTracker> | Body | undefined): GateTracker => {
     const enabled = raw?.enabled === true;
@@ -892,23 +892,15 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     }
     /**
      * Only the relays given change (the Relays page saves one name at a time). Relays 0-2 always; Tracker relays
-     * 3-18 only when named. On families whose relay labels live on the board (Series 1812), echoed labels pass
-     * with a deprecation warning while any modification is refused 409 pointing to PUT /settings.
+     * 3-18 only when named. On families whose relay labels live on the board (Series 1812), any relayLabels
+     * payload is refused 409 pointing to PUT /settings.
      */
-    const relayLabels = objectField(body, 'relayLabels');
     const labelsOnBoard = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles;
-    if (relayLabels && labelsOnBoard) {
-      const currentLabels = await effectiveRelayLabels(gate, { prefs: was });
-      const differs = Object.entries(relayLabels).some(([key, raw]) => {
-        const text = typeof raw === 'string' ? raw : typeof raw === 'number' ? String(raw) : '';
-        return text.trim().slice(0, 24) !== (currentLabels[key] ?? '');
-      });
-      if (differs) {
-        throw dk.httpError('Relay names for this gate are stored on the board. Update them via PUT /settings instead.', 409);
-      }
-      logger('deprecation').warn`Gate ${gate.phoneNumber}: ignoring echoed relayLabels on PUT /prefs; update relay names via PUT /settings`;
+    if (labelsOnBoard && body.relayLabels !== undefined) {
+      throw dk.httpError('Relay names for this gate are stored on the board. Update them via PUT /settings instead.', 409);
     }
-    if (relayLabels && !labelsOnBoard) {
+    const relayLabels = objectField(body, 'relayLabels');
+    if (relayLabels) {
       const merged: Record<string, unknown> = { ...(was.relayLabels || {}), ...relayLabels };
       const labelEntries: [string, string][] = Array.from({ length: 19 }, (_, relay): [string, string] => {
         const key = String(relay);
@@ -923,9 +915,6 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     }
     const gateConfig = objectField(body, 'gateConfig');
     if (gateConfig) {
-      if (gateConfig.modelNumber !== undefined) {
-        logger('deprecation').warn`Gate ${gate.phoneNumber}: gateConfig.modelNumber is deprecated and derived from boardModel`;
-      }
       const existingAreaCodes = String(was.gateConfig?.areaCodes ?? '').trim().slice(0, 40);
       if (!caps.supportsAreaCodes && gateConfig.areaCodes !== undefined) {
         const incomingAreaCodes = (typeof gateConfig.areaCodes === 'string'
@@ -939,7 +928,6 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       }
       const nextGateConfig = gateConfigFrom(
         caps.supportsAreaCodes ? gateConfig : { ...gateConfig, areaCodes: existingAreaCodes },
-        gate.boardModel,
         was.gateConfig,
       );
       if (antiPassBackOn(nextGateConfig) && !antiPassBackOn(was.gateConfig) && !caps.supportsApb) {
@@ -974,14 +962,12 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
    * @returns `Record<string, string>` result.
    * @throws HTTP 400 error on invalid input or conflict.
    */
-  function gateConfigFrom(raw: Record<string, unknown>, boardModel: BoardModel | null = null, base?: Partial<GateConfig>): Record<string, string> {
+  function gateConfigFrom(raw: Record<string, unknown>, base?: Partial<GateConfig>): Record<string, string> {
     const cfg = Object.fromEntries(GATE_CONFIG_KEYS.map((key) => [
       key,
       raw[key] !== undefined ? configValue(raw[key]) : configValue(base?.[key]),
     ]));
     cfg.antiPassBack = cfg.antiPassBack.toUpperCase();
-    const modelNumber = dk.soapModelNumber(boardModel);
-    if (modelNumber) cfg.modelNumber = modelNumber;
     if (cfg.areaCodes && !AREA_CODE_SETTINGS.includes(cfg.areaCodes)) {
       throw dk.httpError(`Area codes must be ${AREA_CODE_SETTINGS.join(' or ')}`);
     }

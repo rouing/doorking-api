@@ -1031,14 +1031,23 @@ test('security hardening: mcpGrant allowlist & anti-escalation, passkey step-up 
   assert.strictEqual(delAllowed.status, 200);
   assert.deepStrictEqual(delAllowed.body.keys, []);
 
-  // Signing out with ?biometricKeyId=<id> removes that device's biometric key automatically.
+  // Signing out with ?biometricKeyId=<id> ignores the query parameter; JSON body { biometricKeyId } removes it.
   const regSignoutBio = await call('POST', '/api/me/biometric-keys', {
     cookie: strongCookie,
     body: { keyId: 'pixel-key-signout', publicKeySpki: spki, label: 'Pixel' },
   });
   assert.strictEqual(regSignoutBio.status, 201);
-  const signOutRes = await call('DELETE', '/api/session?biometricKeyId=pixel-key-signout', { cookie: strongCookie });
-  assert.strictEqual(signOutRes.status, 200);
+  const otherCookie = await signIn(call, 'admin', PW);
+  const signOutQueryRes = await call('DELETE', '/api/session?biometricKeyId=pixel-key-signout', { cookie: otherCookie });
+  assert.strictEqual(signOutQueryRes.status, 200);
+  assert.strictEqual((await dk.listBiometricKeys(store, 'admin')).length, 1);
+
+  const signOutCookie = await signIn(call, 'admin', PW);
+  const signOutRes = await call('DELETE', '/api/session', {
+    cookie: signOutCookie,
+    body: { biometricKeyId: 'pixel-key-signout' },
+  });
+  assert.strictEqual(signOutRes.status, 200, JSON.stringify(signOutRes.body));
   assert.deepStrictEqual(await dk.listBiometricKeys(store, 'admin'), []);
 
   // 4. Buzz 409 preserves HTTP 409 (not 502) and does not lock the user out for 30s.

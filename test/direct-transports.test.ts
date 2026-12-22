@@ -481,7 +481,7 @@ const verified = (store: dk.Store, phone: string) =>
 
 test('routes: network_tcp and rs232 gates are added with synthetic keys, never leak their target, and use live relays',
   { timeout: 60000 }, () => withServer(async ({ store, board, call, callAs }) => {
-    const add = { masterCode: '1234', gateConfig: {} };
+    const add = { systemFamily: 'series30', masterCode: '1234', gateConfig: {} };
     let staff = 0;
     // Refused targets fail fast without staging a row.
     for (const [body, code] of [
@@ -578,7 +578,7 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
 
 test('routes: Add Gate takes the board profile on rs232, refuses the combinations it rules out, and the baud rate follows it',
   { timeout: 60000 }, () => withServer(async ({ store, call, callAs }) => {
-    const add = { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0' };
+    const add = { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0' };
     const removed = (letter: string) => `19200 baud needs board revision M or later, and this gate's board revision is set to ${letter}. `
       + 'If that is wrong, change it in Gate login.';
     let staff = 0;
@@ -628,7 +628,7 @@ test('routes: Add Gate takes the board profile on rs232, refuses the combination
 
 test('routes: direct-link failures keep their 403/503 status and never show the target to non-admins or job logs',
   { timeout: 60000 }, () => withServer(async ({ store, board, call, callAs }) => {
-    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.50' });
+    const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.50' });
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);
     const viewer = await callAs('viewer');
@@ -661,7 +661,7 @@ test('routes: one connection at a time per TCP target or serial device, shared b
   { timeout: 60000 }, () => withServer(async ({ store, board, call, callAs }) => {
     const other2 = await callAs('staff2');
     const add = async (body: Record<string, unknown>) => {
-      const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, ...body });
+      const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, ...body });
       assert.equal(res.status, 202);
       try { await verified(store, String(res.body.phoneNumber)); } catch (e) { console.log('DEBUG', JSON.stringify((await call('GET', '/api/gate-add')).body)); throw e; }
       return String(res.body.phoneNumber);
@@ -681,9 +681,9 @@ test('routes: one connection at a time per TCP target or serial device, shared b
     // Moving b to a free target is refused too while its old target is in use.
     assert.equal((await call('PUT', `/api/gates/${b}/login`, { netHost: '192.168.1.70' })).status, 409);
     // Another spelling of the same address shares the lock.
-    assert.equal((await other2('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '::ffff:192.168.1.50' })).status, 409);
+    assert.equal((await other2('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '::ffff:192.168.1.50' })).status, 409);
     assert.equal((await call('POST', `/api/gates/${b}/pull`, { what: 'transactions' })).status, 409);
-    assert.equal((await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.50' })).status, 409);
+    assert.equal((await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.50' })).status, 409);
     // Other targets run at the same time.
     assert.equal((await call('GET', `/api/gates/${other}/relays`)).status, 200);
     assert.equal((await call('GET', `/api/gates/${serial}/relays`)).status, 200);
@@ -694,7 +694,7 @@ test('routes: one connection at a time per TCP target or serial device, shared b
 
 test('routes: a second panel sharing a DKS System Phone gets a synthetic key and DKS Cloud is sent the dksPhone',
   { timeout: 60000 }, () => withServer(async ({ store, soap, call }) => {
-    const gate = { masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', gateConfig: {} };
+    const gate = { systemFamily: 'series30', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', gateConfig: {} };
     assert.equal((await call('POST', '/api/gates', { ...gate, phoneNumber: '5550100' })).status, 202);
     await verified(store, '5550100');
     soap.length = 0;
@@ -715,7 +715,7 @@ test('routes: a second panel sharing a DKS System Phone gets a synthetic key and
     assert.notEqual(third.body.phoneNumber, key);
     assert.equal((await call('POST', '/api/gates', { ...gate, phoneNumber: '5550100', dksUser: 'dksuser4' })).status, 409);
     // A key still being added (verified = false) is taken too: a dksPhone panel on it gets a synthetic key, not 409.
-    await dk.beginAddGate(store, { phoneNumber: '5550200', masterCode: '1234', dksUser: 'pending', dksPassword: 'p', connType: 'dks_voip' }, 'admin');
+    await dk.beginAddGate(store, { phoneNumber: '5550200', systemFamily: 'series30', masterCode: '1234', dksUser: 'pending', dksPassword: 'p', connType: 'dks_voip' }, 'admin');
     const pending = await call('POST', '/api/gates', { ...gate, phoneNumber: '5550200', dksPhone: '5550200', dksUser: 'dksuser5' });
     assert.equal(pending.status, 202);
     assert.match(String(pending.body.phoneNumber), /^900\d{7}$/);
@@ -730,7 +730,7 @@ test('routes: a second panel sharing a DKS System Phone gets a synthetic key and
 test('C1 regression: direct Series-30 send + verbatim check-pull passes verifySend with series30VerifyIgnore',
   { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
     const res = await call('POST', '/api/gates', {
-      masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.99',
+      systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'network_tcp', netHost: '192.168.1.99',
     });
     assert.equal(res.status, 202);
     const phone = String(res.body.phoneNumber);
@@ -798,7 +798,7 @@ test('area-code mode on rs232: a first pull of a 10-area-code board with both ta
   { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
     board.image = dk.packFullHttpBin(syntheticFiles(10, ''));
     const add = async (serialDevice: string, areaCodes: string) => {
-      const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: { areaCodes }, connType: 'rs232', serialDevice, serialBaud: 9600 });
+      const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: { areaCodes }, connType: 'rs232', serialDevice, serialBaud: 9600 });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
       await verified(store, phone);
@@ -838,7 +838,7 @@ test('area-code mode on rs232: 10-area-code gates of 64,000 and 63,104 bytes sen
       const job = await runJob(phone, 'send', { confirm: true });
       assert.equal(job.state, 'done', JSON.stringify(job));
     };
-    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: { areaCodes: '10 Area Codes' }, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: { areaCodes: '10 Area Codes' }, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
     assert.equal(res.status, 202, JSON.stringify(res.body));
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);
@@ -882,7 +882,7 @@ test('routes: a direct send expects the base\'s stamps; a mismatch fails the job
   { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
     board.stampsInG = true;
     board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
-    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
     assert.equal(res.status, 202, JSON.stringify(res.body));
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);
@@ -958,7 +958,7 @@ test('routes: a direct send claims the gate before it is prepared, so a resident
   { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
     board.stampsInG = true;
     board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
-    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
     assert.equal(res.status, 202, JSON.stringify(res.body));
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);
@@ -1001,7 +1001,7 @@ test('routes: a second direct send is refused as busy while the first is prepare
   { timeout: 60000 }, () => withServer(async ({ store, board, call }) => {
     board.stampsInG = true;
     board.image = dk.packFullHttpBin(withStamps(syntheticFiles(), 1700000000, 1700000300));
-    const res = await call('POST', '/api/gates', { masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
+    const res = await call('POST', '/api/gates', { systemFamily: 'series30', masterCode: '1234', gateConfig: {}, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600 });
     assert.equal(res.status, 202, JSON.stringify(res.body));
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);

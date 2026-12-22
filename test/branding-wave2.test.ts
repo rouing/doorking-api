@@ -31,8 +31,8 @@ function testConnection() {
   }
 }
 const TEST_DB = testConnection();
-const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1' };
-const GATE_B = { phoneNumber: '5550200', masterCode: '5678', dksUser: 'DKS2', dksPassword: 'pw2' };
+const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1', systemFamily: 'series30' as const };
+const GATE_B = { phoneNumber: '5550200', masterCode: '5678', dksUser: 'DKS2', dksPassword: 'pw2', systemFamily: 'series30' as const };
 const PW = 'StrongPass!1234';
 
 // Valid 1x1 red PNG (real zlib stream + valid CRC32 chunks so ffmpeg can decode it cleanly too).

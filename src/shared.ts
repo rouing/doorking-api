@@ -16,7 +16,7 @@ export const NOTE_MAX = 500; // characters in a directory code's local note
  */
 export const MAX_CARDS_PER_ENTRY = 25;
 /** The gate configuration fields kept in prefs (PUT /prefs gateConfig), in the order the page shows them. */
-export const GATE_CONFIG_KEYS: (keyof GateConfig)[] = ['siteName', 'memorySize', 'areaCodes', 'modelNumber', 'antiPassBack', 'interface1816'];
+export const GATE_CONFIG_KEYS: (keyof GateConfig)[] = ['siteName', 'memorySize', 'areaCodes', 'antiPassBack', 'interface1816'];
 /** A schedule's transfers, in the order they run. */
 export const SCHEDULE_ACTIONS: ScheduleAction[] = ['send', 'residents', 'transactions', 'snapshots'];
 /** Device Association until a gate's ranges are saved: every card number is a "Cards" event. */

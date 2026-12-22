@@ -20,7 +20,7 @@ import { createJobs } from '../web/jobs.ts';
 // Fixtures & test helpers
 
 const PW = 'correct horse battery staple';
-const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret' };
+const GATE = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', systemFamily: 'series30' as const };
 
 // A 10-byte Series-30 rcv_out record dated Dec 4 (keypad code 1234); `minute` is BCD.
 const txRecord = (minute: number, hour = 0x08) =>
@@ -152,8 +152,10 @@ test('1. family constants & helpers: SYSTEM_FAMILIES, isSystemFamily, SERIES1812
     assert.equal(dk.isSystemFamily(bad), false, `isSystemFamily(${String(bad)})`);
   }
 
-  assert.equal(dk.checkSystemFamily(undefined), 'series30');
-  assert.equal(dk.checkSystemFamily(''), 'series30');
+  for (const missing of [undefined, null, '']) {
+    assert.throws(() => dk.checkSystemFamily(missing), isHttpStatus(400), String(missing));
+  }
+  assert.equal(dk.checkSystemFamily('series30'), 'series30');
   assert.equal(dk.checkSystemFamily('series1812'), 'series1812');
   assert.equal(dk.checkSystemFamily('series4e'), 'series4e');
   assert.throws(() => dk.checkSystemFamily('bogus'), isHttpStatus(400));
@@ -785,17 +787,16 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     assert.equal(await dk.gateExists(store, '5550199'), false);
     assert.equal(await dk.one(store, 'SELECT 1 FROM managed_gates WHERE phone = $1', ['5550199']), undefined);
 
-    // PUT /prefs on series1812: allows matching relayLabels echo, rejects differing relayLabels/tracker/areaCodes
+    // PUT /prefs on series1812: unconditionally rejects relayLabels (even empty/echoed), tracker, and areaCodes
     // with 409, and clamps buzzRelays to 0..7.
     const prefsRelayLabels = await call('PUT', '/api/gates/5550181/prefs', {
       relayLabels: { '0': 'Front Gate', '1': 'Side Gate' },
     });
     assert.equal(prefsRelayLabels.status, 409);
-    const prefsRelayLabelsSame = await call('PUT', '/api/gates/5550181/prefs', {
+    const prefsRelayLabelsEmpty = await call('PUT', '/api/gates/5550181/prefs', {
       relayLabels: {},
     });
-    assert.equal(prefsRelayLabelsSame.status, 200);
-    assert.deepEqual(prefsRelayLabelsSame.body.relayLabels, {});
+    assert.equal(prefsRelayLabelsEmpty.status, 409);
     assert.equal((await dk.getPrefs(store, '5550181')).relayLabels, undefined);
 
     const prefsTracker = await call('PUT', '/api/gates/5550181/prefs', { tracker: { enabled: true } });

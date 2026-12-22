@@ -175,18 +175,18 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     const initialB64 = initialImage.toString('base64');
 
     // POST /api/gates refuses local_serial and directs to POST /api/gates/local-serial.
-    const wrongAdd = await call('POST', '/api/gates', { masterCode: '1234', connType: 'local_serial', gateConfig: {} });
+    const wrongAdd = await call('POST', '/api/gates', { masterCode: '1234', systemFamily: 'series30', connType: 'local_serial', gateConfig: {} });
     assert.equal(wrongAdd.status, 400);
     assert.match(String(wrongAdd.body.error), /\/api\/gates\/local-serial/);
 
     // Invalid initialImageB64 fails with 400 and leaves zero pending rows in managed_gates.
-    assert.equal((await call('POST', '/api/gates/local-serial', { masterCode: '1234', initialImageB64: 'not-base64!!!' })).status, 400);
-    assert.equal((await call('POST', '/api/gates/local-serial', { masterCode: '1234', initialImageB64: Buffer.alloc(1024).toString('base64') })).status, 400);
+    assert.equal((await call('POST', '/api/gates/local-serial', { masterCode: '1234', systemFamily: 'series30', initialImageB64: 'not-base64!!!' })).status, 400);
+    assert.equal((await call('POST', '/api/gates/local-serial', { masterCode: '1234', systemFamily: 'series30', initialImageB64: Buffer.alloc(1024).toString('base64') })).status, 400);
     assert.equal((await dk.all(store, 'SELECT phone FROM managed_gates')).length, 0);
 
     // Add without phoneNumber allocates a synthetic 900... key and parses initial residents synchronously.
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
     });
     assert.equal(added.status, 201);
     assert.equal(added.body.ok, true);
@@ -198,12 +198,12 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     // Explicit phoneNumber also works (and duplicate returns 409; use second staff account so add-gate 5/hr rate limit is not hit).
     const { caller: staff2Call } = await createUserAndCall('staff2');
     const explicit = await staff2Call('POST', '/api/gates/local-serial', {
-      phoneNumber: '2145550177', masterCode: '4321', serialBaud: 9600, gateConfig: {}, initialImageB64: initialB64,
+      phoneNumber: '2145550177', masterCode: '4321', systemFamily: 'series30', serialBaud: 9600, gateConfig: {}, initialImageB64: initialB64,
     });
     assert.equal(explicit.status, 201);
     assert.equal(explicit.body.phoneNumber, '2145550177');
     const dup = await staff2Call('POST', '/api/gates/local-serial', {
-      phoneNumber: '2145550177', masterCode: '4321', initialImageB64: initialB64,
+      phoneNumber: '2145550177', masterCode: '4321', systemFamily: 'series30', initialImageB64: initialB64,
     });
     assert.equal(dup.status, 409);
 
@@ -302,14 +302,14 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     assert.equal((await dk.cacheStatus(store, phone)).edited, true);
 
     // Resident-only user cannot add a local_serial gate (403).
-    assert.equal((await residentCall('POST', '/api/gates/local-serial', { masterCode: '1234', initialImageB64: initialB64 })).status, 403);
+    assert.equal((await residentCall('POST', '/api/gates/local-serial', { masterCode: '1234', systemFamily: 'series30', initialImageB64: initialB64 })).status, 403);
   }));
 
 test('local-sync lifecycle: residents, transactions, send (match + mismatch), abort (empty & error), relay-event, concurrency',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const initialImage = dk.packFullHttpBin(syntheticFiles());
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: initialImage.toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: initialImage.toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -458,7 +458,7 @@ test('local-sync lifecycle: residents, transactions, send (match + mismatch), ab
 
 test('Web Serial relay test follows localRelays: below Rev Y and on Series 4E both begin and relay-event are 409',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
-    await dk.registerGate(store, { phoneNumber: '2145550301', masterCode: '1234', connType: 'local_serial', serialBaud: 19200 }, 'admin');
+    await dk.registerGate(store, { phoneNumber: '2145550301', masterCode: '1234', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
     await dk.registerGate(store, {
       phoneNumber: '2145550302', masterCode: '1234', systemFamily: 'series4e', connType: 'local_serial', serialBaud: 19200,
     }, 'admin');
@@ -482,7 +482,7 @@ test('Web Serial relay test follows localRelays: below Rev Y and on Series 4E bo
 test('Web Serial relay events keep the hold record: a hold writes a row, a confirmed release deletes it, timed or not',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const phone = '2145550303';
-    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', connType: 'local_serial', serialBaud: 19200 }, 'admin');
+    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
     const relayEvent = async (relay: number, on: boolean, codes: string) => {
       const begin = await call('POST', `/api/gates/${phone}/local-sync/begin`, { what: 'relays' });
       assert.equal(begin.status, 200);
@@ -516,7 +516,7 @@ test('local-sync security: roles, API keys, step-up, leaseAuth, cross-session ow
   { timeout: 60000 }, () => withServer(async ({ store, call, callWith, createUserAndCall }) => {
     const initialImage = dk.packFullHttpBin(syntheticFiles());
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: initialImage.toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: initialImage.toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -610,14 +610,14 @@ test('Round 1 review fixes: H1 sanitizeClientLine, L3 logLines, M1 relays leaseA
 
     // POST /api/gates/local-serial accepts a gate set to 10 area codes.
     const add10 = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: { areaCodes: '10 Area Codes' }, initialImageB64: tenImage().toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: { areaCodes: '10 Area Codes' }, initialImageB64: tenImage().toString('base64'),
     });
     assert.equal(add10.status, 201, JSON.stringify(add10.body));
 
     // Set up two DKS VoIP gates sharing the SAME DKS account (`shared_dks`) for M3 + M1 + L1 tests.
-    await dk.beginAddGate(store, { phoneNumber: '2145550111', masterCode: '1234', dksUser: 'shared_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
+    await dk.beginAddGate(store, { phoneNumber: '2145550111', masterCode: '1234', systemFamily: 'series30', dksUser: 'shared_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
     await dk.confirmGate(store, '2145550111', 'admin');
-    await dk.beginAddGate(store, { phoneNumber: '2145550222', masterCode: '1234', dksUser: 'shared_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
+    await dk.beginAddGate(store, { phoneNumber: '2145550222', masterCode: '1234', systemFamily: 'series30', dksUser: 'shared_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
     await dk.confirmGate(store, '2145550222', 'admin');
     // Simulate missing master code on Gate B to verify `what: 'relays'` does not require it.
     await dk.run(store, 'UPDATE managed_gates SET master_code = $1 WHERE phone = $2', [encrypt(store, ''), '2145550222']);
@@ -625,7 +625,7 @@ test('Round 1 review fixes: H1 sanitizeClientLine, L3 logLines, M1 relays leaseA
     await dk.setPrefs(store, '2145550222', { gateConfig: { areaCodes: '10 Area Codes' } });
 
     // POST /login/local-serial accepts a gate set to 10 area codes (a third gate, so Gate B keeps its DKS connection).
-    await dk.beginAddGate(store, { phoneNumber: '2145550333', masterCode: '1234', dksUser: 'other_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
+    await dk.beginAddGate(store, { phoneNumber: '2145550333', masterCode: '1234', systemFamily: 'series30', dksUser: 'other_dks', dksPassword: 'pw', connType: 'dks_voip' }, 'admin');
     await dk.confirmGate(store, '2145550333', 'admin');
     await dk.setPrefs(store, '2145550333', { gateConfig: { areaCodes: '10 Area Codes' } });
     const switch10 = await call('POST', '/api/gates/2145550333/login/local-serial', {
@@ -735,13 +735,13 @@ test('M2 + shutdown deadlock fix: non-critical leases cancel immediately; critic
 
     // Create two local_serial gates: Gate 1 holds a non-critical `reading` lease; Gate 2 holds a critical `writing` send lease.
     const g1Res = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
     });
     assert.equal(g1Res.status, 201);
     const phone1 = String(g1Res.body.phoneNumber);
 
     const g2Res = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: initialB64,
     });
     assert.equal(g2Res.status, 201);
     const phone2 = String(g2Res.body.phoneNumber);
@@ -794,7 +794,7 @@ test('area-code mode: the Web Serial add, complete (residents and send) and POST
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const image = (extra: Array<{ directoryCode: string; name: string; entryCode: string }> = []) => dk.packFullHttpBin(syntheticFiles(extra, ''));
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: image().toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: image().toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -860,7 +860,7 @@ test('area-code mode: 10-area-code gates of 64,000 and 63,104 bytes send and ver
       assert.equal(done.status, 200, JSON.stringify(done.body));
       return image;
     };
-    const tenGate = (phone: string) => dk.beginAddGate(store, { phoneNumber: phone, masterCode: '1234', dksUser: `dks${phone}`, dksPassword: 'pw', connType: 'dks_cellular' }, 'admin')
+    const tenGate = (phone: string) => dk.beginAddGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series30', dksUser: `dks${phone}`, dksPassword: 'pw', connType: 'dks_cellular' }, 'admin')
       .then(() => dk.confirmGate(store, phone, 'admin'))
       .then(() => dk.setPrefs(store, phone, { gateConfig: { areaCodes: '10 Area Codes' } }));
     const ten = tenFiles();
@@ -868,7 +868,7 @@ test('area-code mode: 10-area-code gates of 64,000 and 63,104 bytes send and ver
 
     // A Web Serial gate added in 10-area-code mode: 64,000 bytes, mode 10, sends and verifies.
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: { areaCodes: '10 Area Codes' }, initialImageB64: tenImage().toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: { areaCodes: '10 Area Codes' }, initialImageB64: tenImage().toString('base64'),
     });
     assert.equal(added.status, 201);
     const s2 = String(added.body.phoneNumber);
@@ -905,7 +905,7 @@ test('Gate login on Local RS-232: both synchronous paths refuse a change of type
     const updatedB64 = dk.packFullHttpBin(syntheticFiles([{ directoryCode: '102', name: 'Jones, A', entryCode: '3344' }])).toString('base64');
     const phone = '2145550404';
     const G = `/api/gates/${phone}`;
-    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', dksUser: 'site_dks', dksPassword: 'pw', connType: 'im_server_modem' }, 'admin');
+    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series30', dksUser: 'site_dks', dksPassword: 'pw', connType: 'im_server_modem' }, 'admin');
     const hasResident = async (code: string) => ((await call('GET', `${G}/residents`)).body.rows as { directoryCode: string }[] | undefined ?? [])
       .some((r) => r.directoryCode === code);
     const text = `${dk.CONN_TYPE_META.local_serial.label} has no live relay control for this gate, so the app could not release a relay after the change. `
@@ -993,7 +993,7 @@ test('POST /login/local-serial from DKS Cloud: a request that reads the gate aft
     const imageB64 = dk.packFullHttpBin(syntheticFiles([{ directoryCode: '102', name: 'Jones, A', entryCode: '3344' }])).toString('base64');
     const phone = '2145550405';
     const G = `/api/gates/${phone}`;
-    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', dksUser: 'site_dks', dksPassword: 'pw', connType: 'im_server_modem' }, 'admin');
+    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series30', dksUser: 'site_dks', dksPassword: 'pw', connType: 'im_server_modem' }, 'admin');
     const busyText = 'A live relay check is running on this gate\'s connection. Try again in a moment.';
 
     // The requests are sent once the new connection is saved, while the image is applied (the round-trip check's write).
@@ -1035,7 +1035,7 @@ test('local-sync download stamps: begin carries expectedStamps and firmwareRange
     files['names.bin'].writeUInt32LE(1700000000, 0x15);
     files['names.bin'].writeUInt32LE(1700000300, 0x19);
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1144,7 +1144,7 @@ test('local-sync download stamps: a send lease claims the gate before it is prep
     files['names.bin'].writeUInt32LE(1700000000, 0x15);
     files['names.bin'].writeUInt32LE(1700000300, 0x19);
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1204,7 +1204,7 @@ test('local-sync begin with what: send is 409 while the working copy holds a car
     const duplicates = dk.findDuplicates(dk.toBoardBuffers(files, 255));
     assert.deepEqual(duplicates.map((duplicate) => duplicate.kind), ['card']);
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1223,7 +1223,7 @@ test('local-sync begin with what: send refused after the gate was claimed (no ch
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const files = syntheticFiles();
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1302,7 +1302,7 @@ test('local-sync download stamps on Series 4E: firmwareRange 0x15-0x1e on begin,
 test('Web Serial add: the board profile is stored, an omitted baud rate is the highest the profile offers, and a removed one is 400',
   { timeout: 60000 }, () => withServer(async ({ store, call, createUserAndCall }) => {
     const initialImageB64 = dk.packFullHttpBin(syntheticFiles()).toString('base64');
-    const add = { masterCode: '1234', gateConfig: {}, initialImageB64 };
+    const add = { masterCode: '1234', systemFamily: 'series30', gateConfig: {}, initialImageB64 };
     const removed = '19200 baud needs board revision L or later, and this gate\'s board revision is set to K. If that is wrong, change it in Gate login.';
     const refused = await call('POST', '/api/gates/local-serial', { ...add, boardModel: '1838', boardRevision: 'K', serialBaud: 19200 });
     assert.deepEqual([refused.status, refused.body.error], [400, removed]);
@@ -1335,7 +1335,7 @@ test('Web Serial add: the board profile is stored, an omitted baud rate is the h
 test('local-sync begin with what: send is 409 while an unsent change needs what the board profile removes',
   { timeout: 60000 }, () => withServer(async ({ app, store, call }) => {
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(syntheticFiles()).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(syntheticFiles()).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1358,7 +1358,7 @@ test('local-sync begin with what: send is 409 while an unsent change needs what 
 // saved before complete land while the send runs.
 async function beginSendOfNewCode(store: dk.Store, call: Caller) {
   const added = await call('POST', '/api/gates/local-serial', {
-    masterCode: '1234', serialBaud: 19200, gateConfig: {},
+    masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {},
     initialImageB64: dk.packFullHttpBin(syntheticFiles([{ directoryCode: '105', name: 'Lee, M', entryCode: '7788' }])).toString('base64'),
   });
   assert.equal(added.status, 201);
@@ -1432,7 +1432,7 @@ test('Web Serial send: a send carrying an Area codes conversion whose check find
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const initial = syntheticFiles();
     const added = await call('POST', '/api/gates/local-serial', {
-      masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(initial).toString('base64'),
+      masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(initial).toString('base64'),
     });
     assert.equal(added.status, 201);
     const phone = String(added.body.phoneNumber);
@@ -1481,7 +1481,7 @@ async function beginSendLosingAreaCode(call: Caller) {
   names.fill(0xff, 0xa41, 0xa41 + 2);
   for (let at = 0; at < phone.length; at += 10) if (phone[at] !== 0xff && phone[at + 2] === 0) phone[at + 2] = 230;
   const added = await call('POST', '/api/gates/local-serial', {
-    masterCode: '1234', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
+    masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {}, initialImageB64: dk.packFullHttpBin(files).toString('base64'),
   });
   assert.equal(added.status, 201);
   const G = `/api/gates/${String(added.body.phoneNumber)}`;

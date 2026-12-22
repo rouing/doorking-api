@@ -905,7 +905,7 @@ test('server: the gate-add window shows the newest add of the user', withServer(
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(100);
-  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
+  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
   const settled = async () => { while ((await call('GET', '/api/gate-add', { cookie })).body.job?.state === 'running') await new Promise((r) => setTimeout(r, 50)); };
   for (const phone of ['5550111', '5550122']) {
     assert.strictEqual((await add(phone)).status, 202);
@@ -1025,7 +1025,7 @@ test('server: two gates added at once on the same DKS login: one starts, the oth
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(300);
-  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
+  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
   const replies = await Promise.all([add('5550111'), add('5550122')]);
   assert.deepStrictEqual(replies.map((reply) => reply.status).sort(), [202, 409]);
 }));
@@ -1034,7 +1034,7 @@ test('server: POST /api/gates failed add cleans up pending row + prefs before re
   await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(100);
-  const body = { phoneNumber: '5550177', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Retry Site' } };
+  const body = { systemFamily: 'series30', phoneNumber: '5550177', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Retry Site' } };
   assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
 
   // While running, the staged row is invisible to GET /api/gates.
@@ -1065,7 +1065,7 @@ test('server: POST /api/gates successful add passes FKs, confirms verified = tru
   const syn = syntheticGate();
   dks.setResidentFiles({ 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards });
   dks.hold(80);
-  const body = { phoneNumber: '5550188', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Oak Ridge' } };
+  const body = { systemFamily: 'series30', phoneNumber: '5550188', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Oak Ridge' } };
   assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
 
   let job;

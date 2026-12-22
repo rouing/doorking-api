@@ -82,7 +82,7 @@ export function withStore(fn) {
 export const T1 = '2026-01-01T08:00:00.000Z';
 export const PW = 'correct horse battery';
 export const NEW_PW = 'another long secret';
-export const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret' };
+export const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'dksuser', dksPassword: 'dks-secret', systemFamily: 'series30' as const };
 export const T2 = '2026-01-02T08:00:00.000Z';
 
 // A small but realistic set of board files: settings blank as on a real gate (display text spaces, security relay
@@ -254,8 +254,9 @@ export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch =
         const store = app.db();
         const port = app.port();
         const call = (method, route, { body, cookie, key, host, headers: extra } = {}) => new Promise((resolve, reject) => {
-          const headers = { ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(cookie && { Cookie: cookie }),
-            ...(key && { Authorization: `Bearer ${key}` }), ...(host && { Host: host }), ...extra };
+          const payload = body === undefined ? undefined : JSON.stringify(body);
+          const headers = { ...(payload !== undefined && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }),
+            ...(cookie && { Cookie: cookie }), ...(key && { Authorization: `Bearer ${key}` }), ...(host && { Host: host }), ...extra };
           const req = http.request({ host: '127.0.0.1', port, path: route, method, headers }, (res) => {
             let text = '';
             res.setEncoding('utf8');
@@ -264,7 +265,7 @@ export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch =
               cookie: String((res.headers['set-cookie'] || [''])[0]).split(';')[0] }));
           });
           req.on('error', reject);
-          req.end(body === undefined ? undefined : JSON.stringify(body));
+          req.end(payload);
         });
         await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
           hold: (ms) => { dks.holdMs = ms; },

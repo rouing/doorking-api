@@ -2,7 +2,7 @@
  * @module src/transports
  *
  * One interface for reaching a gate, whatever the link: DKS Cloud SOAP sessions (src/gate-pull.ts) or the direct
- * Series-30 byte stream over TCP or RS-232 (src/transports/series30-stream.ts). Pulls return the same board files and
+ * Series-30 byte stream over TCP or RS-232 (@rouing/doorking-protocol). Pulls return the same board files and
  * relay calls the same shapes either way, so the jobs above do not care which link a gate uses.
  */
 

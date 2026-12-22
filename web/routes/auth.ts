@@ -324,15 +324,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 
     route('DELETE', '/api/session', 'public', async ({ session, req, reply, body }) => {
       if (session) {
-        const rawQuery = req.query;
-        const queryKeyId = rawQuery && typeof rawQuery === 'object' && 'biometricKeyId' in rawQuery
-          ? String(rawQuery.biometricKeyId ?? '').trim()
-          : '';
-        if (queryKeyId) {
-          logger('deprecation').warn('DELETE /api/session received deprecated query parameter biometricKeyId; send it in the JSON body instead.');
-        }
-        const bodyKeyId = String(body?.biometricKeyId ?? '').trim();
-        const bioKeyId = queryKeyId || bodyKeyId;
+        const bioKeyId = typeof body?.biometricKeyId === 'string' ? body.biometricKeyId.trim() : '';
         if (bioKeyId && !session.mcpGrant) {
           const removed = await dk.deleteBiometricKey(store, session.user, bioKeyId);
           if (removed) logger('session').info`${session.user} removed hardware biometric key ${bioKeyId} on sign-out`;

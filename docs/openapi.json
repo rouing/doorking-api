@@ -1498,7 +1498,7 @@
         ],
         "summary": "Change preferences",
         "x-role": "editor",
-        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).\n\nOn Series 1812 gates, relay names live on the board image: echoed unchanged `relayLabels` are ignored with a deprecation warning, while any modified `relayLabels` value returns `409 Conflict` (`Relay names for this gate are stored on the board. Update them via PUT /settings instead.`). Submitting a differing `areaCodes` also returns `409 Conflict`.",
+        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).\n\nOn Series 1812 gates, relay names live on the board image: sending `relayLabels` in `PUT /prefs` unconditionally returns `409 Conflict` (`Relay names for this gate are stored on the board. Update them via PUT /settings instead.`). Submitting a differing `areaCodes` also returns `409 Conflict`.",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -4692,11 +4692,22 @@
         "summary": "Sign out and revoke current session",
         "x-auth": "public",
         "security": [],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/biometricKeyId"
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "biometricKeyId": {
+                    "type": "string",
+                    "description": "Optional device-bound hardware biometric step-up key ID to remove for the signing-out account."
+                  }
+                }
+              }
+            }
           }
-        ],
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -8080,7 +8091,8 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "masterCode"
+                  "masterCode",
+                  "systemFamily"
                 ],
                 "properties": {
                   "phoneNumber": {
@@ -8114,8 +8126,7 @@
                         "$ref": "#/components/schemas/SystemFamily"
                       }
                     ],
-                    "default": "series30",
-                    "description": "Controller hardware family (defaults to `series30`)."
+                    "description": "Required controller hardware family (`series30`, `series4e`, or `series1812`)."
                   },
                   "boardModel": {
                     "anyOf": [
@@ -8253,7 +8264,7 @@
             }
           }
         },
-        "description": "Adds a managed gate and starts a residents verification pull. Optional `systemFamily` defaults to `series30`. On `series1812`, `dks_data_ip`, `dks_voip`, and `serial_bridge` are rejected with `400 Bad Request`."
+        "description": "Adds a managed gate and starts a residents verification pull. Requires explicit `systemFamily` (`series30`, `series4e`, or `series1812`). On `series1812`, `dks_data_ip`, `dks_voip`, and `serial_bridge` are rejected with `400 Bad Request`."
       }
     },
     "/api/gates/local-serial": {
@@ -8262,7 +8273,7 @@
           "Gate"
         ],
         "summary": "Add a Local RS-232 (Web Serial) gate using an initial board image pulled by the browser",
-        "description": "Adds a gate with `connType: local_serial` synchronously after validating the initial board image pulled via Web Serial (131,072-byte `FULLHTTP.BIN` for Series 30, 6,144-byte `data1812.bin` for Series 1812). Accepts optional `systemFamily` (default `series30`) and optional `boardInfo` on 1812. Allocates a synthetic `900...` key when `phoneNumber` is omitted. Requires a staff account and recent step-up confirmation.",
+        "description": "Adds a gate with `connType: local_serial` synchronously after validating the initial board image pulled via Web Serial (131,072-byte `FULLHTTP.BIN` for Series 30, 6,144-byte `data1812.bin` for Series 1812). Requires explicit `systemFamily` (`series30`, `series4e`, or `series1812`) and accepts optional `boardInfo` on 1812. Allocates a synthetic `900...` key when `phoneNumber` is omitted. Requires a staff account and recent step-up confirmation.",
         "x-auth": "session",
         "security": [
           {
@@ -8280,6 +8291,7 @@
                 "type": "object",
                 "required": [
                   "masterCode",
+                  "systemFamily",
                   "initialImageB64"
                 ],
                 "properties": {
@@ -8298,8 +8310,7 @@
                         "$ref": "#/components/schemas/SystemFamily"
                       }
                     ],
-                    "default": "series30",
-                    "description": "Controller hardware family (defaults to `series30`)."
+                    "description": "Required controller hardware family (`series30`, `series4e`, or `series1812`)."
                   },
                   "boardModel": {
                     "anyOf": [
@@ -8452,7 +8463,7 @@
           "Gate"
         ],
         "summary": "Capabilities of a gate about to be added, for a family, connection type and board profile",
-        "description": "Answers the capability set a new gate would have, with no gate needed; the parameters are checked as on POST /api/gates (a blank systemFamily is series30). An omitted connType answers for the first entry of the family's allowedConnTypes. A connType the family does not allow, a bad profile input or a board revision without a board model is 400. firmwareRange is the range of board firmware the family accepts on a direct link, or null for series1812.",
+        "description": "Answers the capability set a new gate would have, with no gate needed; the parameters are checked as on POST /api/gates (`systemFamily` is required). An omitted connType answers for the first entry of the family's allowedConnTypes. A connType the family does not allow, a bad profile input or a board revision without a board model is 400. firmwareRange is the range of board firmware the family accepts on a direct link, or null for series1812.",
         "x-auth": "session",
         "security": [
           {
@@ -14980,15 +14991,6 @@
           "$ref": "#/components/schemas/LogoSlot"
         }
       },
-      "biometricKeyId": {
-        "name": "biometricKeyId",
-        "in": "query",
-        "required": false,
-        "description": "Optional device-bound hardware biometric step-up key ID to remove for the signing-out account.",
-        "schema": {
-          "type": "string"
-        }
-      },
       "phone": {
         "name": "phone",
         "in": "path",
@@ -15327,8 +15329,8 @@
       "systemFamily": {
         "name": "systemFamily",
         "in": "query",
-        "required": false,
-        "description": "Hardware system family; blank or omitted is series30.",
+        "required": true,
+        "description": "Required hardware system family (`series30`, `series4e`, or `series1812`).",
         "schema": {
           "$ref": "#/components/schemas/SystemFamily"
         }
@@ -17569,9 +17571,6 @@
                   "255 Area Codes"
                 ]
               },
-              "modelNumber": {
-                "type": "string"
-              },
               "antiPassBack": {
                 "enum": [
                   "Y",
@@ -17592,7 +17591,7 @@
               "type": "string",
               "maxLength": 24
             },
-            "description": "Relay number (0-18 on Series 30, 0-7 on Series 1812) -> name. On Series 1812 gates, relayLabels is derived from the board image (data1812.bin); writes to relayLabels in PUT /prefs are ignored."
+            "description": "Relay number (0-18 on Series 30, 0-7 on Series 1812) -> name. On Series 1812 gates, relayLabels is derived from the board image (data1812.bin); sending relayLabels in PUT /prefs unconditionally returns 409 Conflict."
           },
           "deviceAssociation": {
             "type": "array",
@@ -19894,8 +19893,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535,
-            "default": 1040,
-            "description": "network_tcp only: TCP port (must be in the server's allowed ports)."
+            "description": "network_tcp only: TCP port (runtime default `1500` on Series 1812, `1040` on Series 30/4E; must be in the server's allowed ports)."
           },
           "serialDevice": {
             "type": "string",
@@ -20029,7 +20027,8 @@
               "string",
               "null"
             ],
-            "description": "Transitional canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
+            "deprecated": true,
+            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
           },
           "radioUpdateEnabled": {
             "type": "boolean",
@@ -20798,7 +20797,8 @@
           },
           "serverUrl": {
             "type": "string",
-            "description": "Transitional target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
+            "deprecated": true,
+            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
           },
           "configured": {
             "type": "boolean",
@@ -20916,7 +20916,8 @@
           },
           "serverUrl": {
             "type": "string",
-            "description": "Transitional target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
+            "deprecated": true,
+            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
           },
           "mdnsEnabled": {
             "type": "boolean",
