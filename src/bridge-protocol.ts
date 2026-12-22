@@ -6,75 +6,30 @@
  * verification (`DC-5`, `R1-18`) for DoorKing ESP32-P4 Serial Bridges.
  */
 import crypto from 'node:crypto';
+import {
+  BRIDGE_HOST_MAX_LEN,
+  BRIDGE_WS_PATH,
+  extractBridgeHostFromWssUrl,
+  hostOf,
+  isValidBridgeHost,
+  isValidBridgeWssUrl,
+} from '@rouing/doorking-protocol/bridge-host';
 import { z } from 'zod';
 import { parseP256SpkiKey } from './biometric-keys.ts';
 import { deviceIdOf } from './bridge-devices.ts';
 
-export const BRIDGE_WS_PATH = '/api/bridge/v1';
+export {
+  BRIDGE_HOST_MAX_LEN,
+  BRIDGE_WS_PATH,
+  extractBridgeHostFromWssUrl,
+  hostOf,
+  isValidBridgeHost,
+  isValidBridgeWssUrl,
+};
+
 export const BRIDGE_MAX_TEXT_BYTES = 4096;
 export const BRIDGE_MAX_BINARY_BYTES = 1024;
 export const BRIDGE_P256_SPKI_BYTES = 91;
-export const BRIDGE_URL_HOST_MAX = 128;
-export const BRIDGE_HOST_MAX_LEN = 131;
-
-const BRIDGE_HOST_CHAR_RE = /^[a-zA-Z0-9.-]+$/;
-
-// Validates a bridge authority (`host` or `host:443`) per DC-1 and firmware `url_host.c`:
-// bare host length < 128 bytes BEFORE stripping a single trailing FQDN dot; optional `:443` only.
-function parseBridgeAuthority(authority: string): string | null {
-  if (!authority || authority.length > BRIDGE_HOST_MAX_LEN) return null;
-  for (let i = 0; i < authority.length; i++) {
-    const code = authority.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return null;
-  }
-  if (authority.includes('/') || authority.includes('?') || authority.includes('#') || authority.includes('@')) {
-    return null;
-  }
-  const colonIdx = authority.indexOf(':');
-  if (colonIdx !== -1 && authority.indexOf(':', colonIdx + 1) !== -1) return null;
-  const rawHost = colonIdx === -1 ? authority : authority.slice(0, colonIdx);
-  if (rawHost.length === 0 || rawHost.length >= BRIDGE_URL_HOST_MAX) return null;
-  const host = rawHost.length > 1 && rawHost.endsWith('.') ? rawHost.slice(0, -1) : rawHost;
-  if (host.startsWith('.') || host.startsWith('-') || host.endsWith('.') || host.endsWith('-')) return null;
-  if (!BRIDGE_HOST_CHAR_RE.test(host) || host.includes('..')) return null;
-  if (colonIdx !== -1 && authority.slice(colonIdx + 1) !== '443') return null;
-  return host.toLowerCase();
-}
-
-export function isValidBridgeHost(value: unknown): value is string {
-  return typeof value === 'string' && parseBridgeAuthority(value) !== null;
-}
-
-export function extractBridgeHostFromWssUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('wss://')) return null;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return null;
-  }
-  if (value.includes('?') || value.includes('#')) return null;
-  const slashIdx = value.indexOf('/', 6);
-  if (slashIdx === -1 || value.slice(slashIdx) !== BRIDGE_WS_PATH) return null;
-  return parseBridgeAuthority(value.slice(6, slashIdx));
-}
-
-export function isValidBridgeWssUrl(value: unknown): value is string {
-  return extractBridgeHostFromWssUrl(value) !== null;
-}
-
-// Extracts lowercase host from a bridge URL (returns '' for empty or unparseable input).
-export function hostOf(url: string): string {
-  if (!url) return '';
-  const strict = extractBridgeHostFromWssUrl(url);
-  if (strict !== null) return strict;
-  try {
-    const parsed = new URL(url);
-    if (!['wss:', 'ws:', 'https:', 'http:'].includes(parsed.protocol)) return '';
-    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-    return parsed.port && parsed.port !== '443' ? `${host}:${parsed.port}` : host;
-  } catch {
-    return '';
-  }
-}
 
 export const BRIDGE_CLOSE_CODES = Object.freeze({
   NORMAL: 1000,

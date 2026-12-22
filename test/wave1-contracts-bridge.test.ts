@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import * as dk from '../index.ts';
 import type { Store } from '../src/db.ts';
+import { BRIDGE_URL_HOST_MAX } from '@rouing/doorking-protocol/bridge-host';
 import {
   BRIDGE_HOST_MAX_LEN,
-  BRIDGE_URL_HOST_MAX,
   ConfigGetResultSchema,
   ConfigSetParamsSchema,
   StatusGetResultSchema,

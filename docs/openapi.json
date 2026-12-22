@@ -21934,7 +21934,11 @@
           "dayMask",
           "relayMask",
           "date",
-          "device"
+          "device",
+          "time",
+          "monthDay",
+          "bitMask",
+          "floorMask"
         ]
       },
       "GateSettingOption": {

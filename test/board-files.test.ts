@@ -809,3 +809,53 @@ test('Decoded settings carry requires, the capability a client needs to show the
     assert.ok(field && !('requires' in field), name);
   }
 });
+
+test('decodeGateSettings emits exact kind, min/max, and options; applyGateSettings rejects non-primitives', () => {
+  const byKey = new Map(dk.decodeGateSettings(Buffer.alloc(64000, 0xff)).map((field) => [field.key, field]));
+  assert.strictEqual(byKey.get('holiday1')?.kind, 'monthDay');
+  assert.strictEqual(byKey.get('holdOpen1Begin')?.kind, 'time');
+  for (const key of ['holdOpen1Days', 'relayPostalSwitch', 'sec2tz1Relays', 'apbScheduleDays']) {
+    assert.strictEqual(byKey.get(key)?.kind, 'bitMask', key);
+  }
+  assert.strictEqual(byKey.get('sec2tz1Floors')?.kind, 'floorMask');
+  assert.strictEqual(byKey.get('apbRelaysIn')?.kind, 'relayMask');
+  const apbMode = byKey.get('apbMode');
+  assert.strictEqual(apbMode?.kind, 'enum');
+  assert.deepStrictEqual(apbMode?.options, [
+    { value: 'Off', label: 'Off' },
+    { value: 'Passive', label: 'Passive' },
+    { value: 'Active', label: 'Active' },
+    { value: 'Trap', label: 'Trap' },
+  ]);
+  const relay0Time = byKey.get('relay0Time');
+  assert.strictEqual(relay0Time?.kind, 'number');
+  assert.strictEqual(relay0Time?.min, 0);
+  assert.strictEqual(relay0Time?.max, 99);
+  const outsideLineDigit = byKey.get('outsideLineDigit');
+  assert.strictEqual(outsideLineDigit?.kind, 'number');
+  assert.strictEqual(outsideLineDigit?.min, 0);
+  assert.strictEqual(outsideLineDigit?.max, 9);
+
+  assert.throws(
+    () => dk.applyGateSettings(Buffer.alloc(64000, 0xff), { displayLine1: { foo: 1 } }),
+    (err: Error & { status?: number }) => err.status === 400 && /expected a string or number/.test(err.message),
+  );
+  // Series 30 bitMask encoders reject short, long, or non-binary strings (while allowing '' on dayMask).
+  assert.doesNotThrow(() => dk.applyGateSettings(Buffer.alloc(64000, 0x00), { holdOpen1Days: '' }));
+  assert.throws(
+    () => dk.applyGateSettings(Buffer.alloc(64000, 0xff), { holdOpen1Days: 'SMTWTFS' }),
+    (err: Error & { status?: number }) => err.status === 400 && /7 characters of 0 and 1/.test(err.message),
+  );
+  assert.throws(
+    () => dk.applyGateSettings(Buffer.alloc(64000, 0xff), { holdOpen1Days: '0101' }),
+    (err: Error & { status?: number }) => err.status === 400 && /7 characters of 0 and 1/.test(err.message),
+  );
+  assert.throws(
+    () => dk.applyGateSettings(Buffer.alloc(64000, 0xff), { relayPostalSwitch: '0101' }),
+    (err: Error & { status?: number }) => err.status === 400 && /8 characters of 0 and 1/.test(err.message),
+  );
+  assert.throws(
+    () => dk.applyGateSettings(Buffer.alloc(64000, 0xff), { sec2tz1Relays: '101' }),
+    (err: Error & { status?: number }) => err.status === 400 && /19 characters of 0 and 1/.test(err.message),
+  );
+});
