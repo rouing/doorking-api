@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
+import type { TransactionRow } from '../../src/types.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
@@ -88,8 +89,16 @@ export function connectionsRoutes(modules: Modules): Route[] {
 
     // Transactions and settings views from the pulled files.
     // ?limit= (default TX_PAGE, at most TX_PAGE_MAX) newest transactions, ?before= the previous reply's transactions.next.
+    // Optional filters: eventType, cardNumber, directoryCode, from, to, query.
     route('GET', `${G}/data`, 'gate', async ({ gate, req }) => {
       const query = req.query as Record<string, string | undefined>;
+      const parseBound = (raw: string | undefined): number | null | undefined => {
+        if (raw === undefined || raw.trim() === '') return undefined;
+        const asNum = Number(raw);
+        if (Number.isFinite(asNum) && /^\d+$/.test(raw.trim())) return asNum;
+        const parsedMs = Date.parse(raw);
+        return Number.isFinite(parsedMs) ? parsedMs : null;
+      };
       const dataQuerySchema = z.object({
         limit: z.preprocess(
           (v) => (v === undefined ? TX_PAGE : Number(v)),
@@ -99,10 +108,70 @@ export function connectionsRoutes(modules: Modules): Route[] {
           (v) => (v === undefined ? undefined : Number(v)),
           z.number().int().min(1).max(2147483647).optional(),
         ),
+        eventType: z.string().trim().max(100).optional(),
+        cardNumber: z.string().trim().max(40).optional(),
+        directoryCode: z.string().trim().max(40).optional(),
+        from: z.string().trim().max(64).optional(),
+        to: z.string().trim().max(64).optional(),
+        query: z.string().trim().max(200).optional(),
       });
       const parsed = dataQuerySchema.safeParse(query);
       if (!parsed.success) return [400, { error: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number` }];
-      return [200, await gateData(gate.phoneNumber, parsed.data)];
+      const { limit, before, eventType, cardNumber, directoryCode, from, to, query: search } = parsed.data;
+      const fromMs = parseBound(from);
+      const toMs = parseBound(to);
+      if (fromMs === null || toMs === null) {
+        return [400, { error: 'from and to must be valid ISO timestamps or epoch milliseconds.' }];
+      }
+      const eventTypeFilter = eventType ? eventType.toLowerCase() : '';
+      const cardFilter = cardNumber || '';
+      const dirFilter = directoryCode ? dk.noteKey(directoryCode) : '';
+      const searchFilter = search ? search.toLowerCase() : '';
+      const hasFilters = Boolean(eventTypeFilter || cardFilter || dirFilter || fromMs !== undefined || toMs !== undefined || searchFilter);
+      if (!hasFilters) {
+        return [200, await gateData(gate.phoneNumber, { limit, before })];
+      }
+      const matchesFilter = (row: TransactionRow): boolean => {
+        if (eventTypeFilter && row.eventType.toLowerCase() !== eventTypeFilter) return false;
+        if (cardFilter && (row.lookup !== 'card' || (row.number ?? '').trim() !== cardFilter)) return false;
+        if (dirFilter && (!row.directoryCode || dk.noteKey(row.directoryCode) !== dirFilter)) return false;
+        if (fromMs !== undefined && row.ts < fromMs) return false;
+        if (toMs !== undefined && row.ts > toMs) return false;
+        if (searchFilter) {
+          const hay = [row.eventType, row.number ?? '', row.name, row.access, row.relay, row.directoryCode]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(searchFilter)) return false;
+        }
+        return true;
+      };
+      // Scan in chunks sized to remaining slots so page.next is an exact tx_history boundary without skipping matches.
+      const MAX_FILTER_PAGES = 20;
+      const collected: TransactionRow[] = [];
+      let cursor: number | undefined = before;
+      let nextCursor: number | null = null;
+      let lastResult = await gateData(gate.phoneNumber, { limit: Math.min(TX_PAGE_MAX, limit), before: cursor });
+      if (!lastResult.transactions) return [200, lastResult];
+      for (let pageIndex = 0; pageIndex < MAX_FILTER_PAGES; pageIndex++) {
+        if (!lastResult.transactions) break;
+        for (const row of lastResult.transactions.rows) {
+          if (matchesFilter(row)) collected.push(row);
+        }
+        nextCursor = lastResult.transactions.next;
+        if (collected.length >= limit || nextCursor === null) break;
+        if (pageIndex + 1 >= MAX_FILTER_PAGES) break;
+        cursor = nextCursor;
+        const batchLimit = Math.min(TX_PAGE_MAX, Math.max(1, limit - collected.length));
+        lastResult = await gateData(gate.phoneNumber, { limit: batchLimit, before: cursor });
+      }
+      return [200, {
+        ...lastResult,
+        transactions: {
+          updated: lastResult.transactions?.updated ?? new Date().toISOString(),
+          rows: collected,
+          next: nextCursor,
+        },
+      }];
     }),
 
     // Access hygiene & traffic audit over the last ?days= (1-730, default 90).

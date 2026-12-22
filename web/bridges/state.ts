@@ -13,7 +13,6 @@ import {
   UPGRADE_WINDOW_S,
   type BridgesDeps,
   type ConfigTrialEntry,
-  type ConsoleChallengeEntry,
   type ConsoleSessionEntry,
   type PendingBridgeDevice,
   type PendingBridgeInfo,
@@ -41,7 +40,6 @@ export function createBridgeState(deps: BridgesDeps) {
   const usedNonces = new Set<string>();
   const configTrials = new Map<string, ConfigTrialEntry>();
   const otaTracker = new dk.BridgeOtaTracker();
-  const consoleChallenges = new Map<string, ConsoleChallengeEntry>();
   const consoleSessions = new Map<string, ConsoleSessionEntry>();
 
   const upgradeLimiter = new RateLimiterMemory({ points: 60, duration: UPGRADE_WINDOW_S });
@@ -154,7 +152,10 @@ export function createBridgeState(deps: BridgesDeps) {
   function clearPendingTimers(entry: PendingBridgeDevice): void {
     clearInterval(entry.pingTimer);
     clearTimeout(entry.inactivityTimer);
-    clearTimeout(entry.expiryTimer);
+    if (entry.expiryTimer !== undefined) {
+      clearTimeout(entry.expiryTimer);
+      entry.expiryTimer = undefined;
+    }
   }
 
   function removePending(deviceId: string, ws?: WebSocket): void {
@@ -164,11 +165,11 @@ export function createBridgeState(deps: BridgesDeps) {
     clearPendingTimers(entry);
     entry.claimCodeHash = null;
     pendingDevices.delete(deviceId);
-    for (const [code, ch] of consoleChallenges) {
-      if (ch.isPending && ch.deviceId === deviceId) {
-        consoleChallenges.delete(code);
-      }
-    }
+    void dk.run(
+      deps.store,
+      `UPDATE bridge_console_auth SET status = 'expired' WHERE device_id = $1 AND status = 'pending'`,
+      [deviceId],
+    ).catch(deps.logged('bridge', 'Expire pending console auth failed'));
   }
 
   function evictOldestPending(addrKey?: string): boolean {
@@ -345,7 +346,7 @@ export function createBridgeState(deps: BridgesDeps) {
     isStopping: () => stopping,
     setStopping: (v: boolean) => { stopping = v; },
     lastConnectedAt, offlineSince, offlineAlertSent, lastDupHistoryAt, lastAuthFailHistoryAt, lastRadioAlertAt,
-    usedNonces, configTrials, otaTracker, consoleChallenges, consoleSessions,
+    usedNonces, configTrials, otaTracker, consoleSessions,
     upgradeLimiter, authFailLimiter, claimFailLimiter, userRegisterLimiter,
     adminReadUserLimiter, adminWriteUserLimiter, adminWriteDeviceLimiter,
     pendingConsoleAuthLimiter, pendingConsoleAuthAddrLimiter, registeredConsoleAuthLimiter, otaRequestLimiter,

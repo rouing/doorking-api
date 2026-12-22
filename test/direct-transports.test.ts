@@ -534,6 +534,7 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
       allowedPorts: [1040],
       serialEnabled: true,
       bridgeEnabled: false,
+      bridgeHost: null,
       bridgeUrl: null,
       radioUpdateEnabled: false,
     });
@@ -595,7 +596,8 @@ test('routes: Add Gate takes the board profile on rs232, refuses the combination
     ] as const) {
       const other = await callAs(`staff${++staff}`);
       const res = await other('POST', '/api/gates', { ...add, ...body });
-      assert.deepEqual([res.status, res.body.error], [400, error], JSON.stringify(body));
+      const expectedStatus = error.includes('Anti-Pass Back') ? 409 : 400;
+      assert.deepEqual([res.status, res.body.error], [expectedStatus, error], JSON.stringify(body));
     }
     assert.equal((await dk.all(store, 'SELECT phone FROM managed_gates')).length, 0);
 

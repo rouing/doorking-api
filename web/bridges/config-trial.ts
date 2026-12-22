@@ -5,6 +5,7 @@
  */
 import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
+import { logger } from '../../src/logging.ts';
 import { CONFIG_TRIAL_TIMEOUT_MS, type BridgesDeps, type ConfigTrialStatus } from './helpers.ts';
 import type { BridgeState } from './state.ts';
 
@@ -103,8 +104,8 @@ export function createConfigTrials(deps: BridgesDeps, state: BridgeState) {
           'Bridge network change reverted after 300 s without reaching the server',
         );
       }
-    } catch {
-      // Bridge may still be settling or offline; timer or next status/hello will resolve.
+    } catch (err) {
+      logger('bridge').debug`Config trial reconnect check failed for ${deviceId}: ${(err as Error).message}`;
     } finally {
       const current = configTrials.get(deviceId);
       if (current === entry) entry.checkingStatus = false;

@@ -55,8 +55,7 @@ type ResidentValues = Pick<ResidentRow, 'directoryCode' | 'name' | 'type' | 'hid
  * The working copy as values.
  * areaCodes: the area-code table, one entry per slot (null = free); middlePointer: names.bin 0xF8-0xFA as hex.
  * extra: the names.bin bytes before the directory that nothing decodes and that aren't blank (0xFF, or a space in
- * BLANK_SPACES), as { "037": "01" } (hex offset: hex bytes); sizes: the files' lengths. Both are missing in rows
- * saved before 2026-11-13 until addMissingValues (gate-cache.ts) fills them.
+ * BLANK_SPACES), as { "037": "01" } (hex offset: hex bytes); sizes: the files' lengths.
  */
 export interface WorkingState {
   systemFamily?: SystemFamily;
@@ -418,8 +417,13 @@ const LAYOUT_KEYS = ['dirDigits', 'areaCodeMode', 'areaCodes', 'middlePointer', 
  * @param value - Input value.
  * @returns `string` result.
  */
-const canon = (value: unknown): string => JSON.stringify(value, (_, inner) => (inner && typeof inner === 'object' && !Array.isArray(inner)
-  ? Object.fromEntries(Object.keys(inner).sort().map((key) => [key, inner[key]])) : inner));
+const canon = (value: unknown): string => JSON.stringify(value, (_, inner: unknown) => {
+  if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+    const obj = inner as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(obj).sort().map((key) => [key, obj[key]]));
+  }
+  return inner;
+});
 const same = (a: unknown, b: unknown) => canon(a ?? null) === canon(b ?? null);
 
 function diffMap<T>(before: Map<string, T>, after: Map<string, T>, equal: (a: unknown, b: unknown) => boolean = same):
@@ -494,15 +498,7 @@ export function diffStates(before: WorkingState, after: WorkingState): ValuesPat
   return Object.keys(patch).length ? patch : null;
 }
 
-/**
- * Undoes a patch on the current working copy. Every changed value must still hold its "after" value; otherwise a
- * later change touched it and null is returned. Card changes are matched by card number (patches before 2026-11-21
- * are keyed by slot and list cards that only moved slot; those are skipped).
- *
- * @param current - Current password or state.
- * @param patch - Binary diff patch.
- * @returns `WorkingState | null` result.
- */
+// Undoes a values patch on the current working copy; returns null if a later change touched any changed entry.
 export function undoValues(current: WorkingState, patch: ValuesPatch): WorkingState | null {
   const undo = <T>(now: Map<string, T>, changes: Record<string, [T | null, T | null]> = {}, equal = same): Map<string, T> | null => {
     const out = new Map(now);
@@ -517,9 +513,7 @@ export function undoValues(current: WorkingState, patch: ValuesPatch): WorkingSt
     return out;
   };
   const res = undo(residentMap(current), patch.residents);
-  const cardChanges = Object.fromEntries(Object.values(patch.cards || {}).filter(([a, b]) => !sameCard(a, b))
-    .map(([a, b]) => [(b ?? a)!.cardNumber, [a, b] as [GateCard | null, GateCard | null]]));
-  const cards = undo(cardMap(current), cardChanges, sameCard);
+  const cards = undo(cardMap(current), patch.cards, sameCard);
   const settings = undo(settingMap(current), patch.settings);
   if (!res || !cards || !settings) return null;
   const out: WorkingState = {
@@ -544,7 +538,23 @@ export type ConflictKind = 'resident' | 'card' | 'setting';
 export interface Conflict { kind: ConflictKind; key: string; label: string }
 /** One unsent change to put back: the item's value (null = removed). */
 export interface ItemChange { kind: ConflictKind; key: string; label: string; value: ResidentValues | GateCard | string | null }
-export interface RebasePlan { gate: WorkingState; changes: ItemChange[]; conflicts: Conflict[]; fromGate: number; layoutChanged: boolean }
+/** Redacted secret channel fed into `rebasePlan` from encrypted `gate_working_secrets` (never stored in `gate_settings` or `ValuesPatch`). */
+export interface SecretRebaseChannel {
+  mine?: Record<string, string> | null;
+  gate?: Record<string, string> | null;
+  sent?: Record<string, string> | null;
+  oldSent?: Record<string, string> | null;
+}
+export interface SecretNotKept { kind: 'setting'; key: string; label: string; error: string }
+export interface RebasePlan {
+  gate: WorkingState;
+  changes: ItemChange[];
+  conflicts: Conflict[];
+  fromGate: number;
+  layoutChanged: boolean;
+  carriedSecrets: Record<string, string> | null;
+  secretNotKept: SecretNotKept[];
+}
 
 const SLOT_META_KEYS = ['slotIndex', 'dirCodeByte', 'deviceOnly', 'devType', 'deviceNumber', 'timeZones', 'relayMode'] as const;
 const residentKey = (resident: ResidentValues | null): Record<string, unknown> | null => {
@@ -595,6 +605,40 @@ function itemLabel(kind: ConflictKind, key: string, systemFamily: SystemFamily |
 }
 
 /**
+ * Reconciles pending write-only secrets as a redacted channel (never enters `plan.changes`, `gate_settings`, or
+ * `ValuesPatch` history). Read-back of `0x0042` remains conservatively write-only pending 1812 hardware verification.
+ */
+function rebaseSecrets(
+  systemFamily: SystemFamily,
+  channel: SecretRebaseChannel | undefined,
+): { carriedSecrets: Record<string, string> | null; secretNotKept: SecretNotKept[] } {
+  if (!channel) return { carriedSecrets: null, secretNotKept: [] };
+  const mine = channel.mine ?? {};
+  const gate = channel.gate ?? {};
+  const sent = channel.sent ?? {};
+  const oldSent = channel.oldSent ?? {};
+  const carried: Record<string, string> = {};
+  const secretNotKept: SecretNotKept[] = [];
+  for (const key of new Set([...Object.keys(mine), ...Object.keys(sent)])) {
+    const yours = mine[key];
+    const theirs = gate[key];
+    if (theirs === yours) continue;
+    if (theirs !== undefined && theirs !== sent[key]) {
+      secretNotKept.push({
+        kind: 'setting',
+        key,
+        label: itemLabel('setting', key, systemFamily),
+        error: 'secret changed at the gate',
+      });
+      continue;
+    }
+    const next = yours ?? oldSent[key];
+    if (next !== undefined) carried[key] = next;
+  }
+  return { carriedSecrets: Object.keys(carried).length ? carried : null, secretNotKept };
+}
+
+/**
  * Works out how to put the unsent changes (oldBase -> mine) on top of a newer pull (gate). Per item: unchanged in the
  * working copy -> the gate's; changed only in the working copy, or both to the same -> the working copy's; changed
  * differently on both -> a conflict, keeping the working copy's. Earlier conflicts stay while their item still
@@ -616,12 +660,13 @@ export function rebasePlan(
   gate: WorkingState,
   systemFamily: SystemFamily,
   earlier: Conflict[] = [],
-  { keepLayout = false }: { keepLayout?: boolean } = {},
+  { keepLayout = false, secrets }: { keepLayout?: boolean; secrets?: SecretRebaseChannel } = {},
 ): RebasePlan {
   const mineMoved = oldBase.dirDigits !== mine.dirDigits || oldBase.areaCodeMode !== mine.areaCodeMode;
   const layoutChanged = oldBase.dirDigits !== gate.dirDigits || oldBase.areaCodeMode !== gate.areaCodeMode || (mineMoved && !keepLayout);
   const start = mineMoved && !layoutChanged ? { ...gate, ...Object.fromEntries(LAYOUT_KEYS.map((key) => [key, mine[key]])) } : gate;
-  const plan: RebasePlan = { gate: start, changes: [], conflicts: [], fromGate: 0, layoutChanged };
+  const secretResult = rebaseSecrets(systemFamily, secrets);
+  const plan: RebasePlan = { gate: start, changes: [], conflicts: [], fromGate: 0, layoutChanged, ...secretResult };
   if (layoutChanged) return plan;
   const [baseItems, mineItems, gateItems] = [
     itemsOf(oldBase, systemFamily),
@@ -692,11 +737,11 @@ const FIELD_LABELS: Record<string, string> = {
  */
 export function describeConflict(kind: ConflictKind, gate: unknown, mine: unknown): { gate: string; mine: string } {
   if (gate == null || mine == null) {
-    const what = (value: unknown) => (kind === 'setting' ? `"${value}"` : kind === 'card' ? `card ${(value as GateCard).cardNumber}`
+    const what = (value: unknown) => (kind === 'setting' ? `"${String(value)}"` : kind === 'card' ? `card ${(value as GateCard).cardNumber}`
       : (value as ResidentValues).name || '(empty slot)');
     return { gate: gate == null ? 'removed' : what(gate), mine: mine == null ? 'removed' : what(mine) };
   }
-  if (kind === 'setting') return { gate: `"${gate}"`, mine: `"${mine}"` };
+  if (kind === 'setting') return { gate: `"${String(gate)}"`, mine: `"${String(mine)}"` };
   const [theirs, yours] = [gate as Record<string, unknown>, mine as Record<string, unknown>];
   const fields = Object.keys(FIELD_LABELS).filter((key) => (key in theirs || key in yours) && !same(theirs[key], yours[key]));
   const text = (value: Record<string, unknown>) => fields.map((key) => `${FIELD_LABELS[key]} ${JSON.stringify(value[key] ?? '')}`).join(', ');
@@ -742,7 +787,7 @@ export function fileDifferences(a: Omit<BoardBuffers, 'areaCodeMode'>, b: Omit<B
  */
 export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): RoundTrip {
   const problems: RoundTripProblem[] = [];
-  let names = Buffer.from(pulled.names);
+  const names = Buffer.from(pulled.names);
   const phone = Buffer.from(pulled.phone);
 
   /** Settings the files are built from (read-only ones too), then the extra bytes. */
@@ -842,7 +887,7 @@ function pickSlotMeta(src: Partial<ResidentSlotMeta> | null | undefined): Reside
     const val = src[key];
     if (val !== undefined && val !== false && val !== '') out[key] = val;
   }
-  return Object.keys(out).length ? out as ResidentSlotMeta : null;
+  return Object.keys(out).length ? out : null;
 }
 
 /**

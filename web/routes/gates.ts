@@ -11,6 +11,7 @@ import { decodeStrictBase64 } from '../jobs.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
+import { attachBoardNotices } from '../../src/families/index.ts';
 import { bridgeGatePrecheck, verifyBridgeClaim } from './bridges.ts';
 
 const SELF_EDIT_ERROR = 'You cannot edit your own account from Gate Users. Use User Settings instead.';
@@ -53,9 +54,9 @@ export function gatesRoutes(modules: Modules): Route[] {
   const { allSsoProviders, clearFailures, gateSsoCallbackBaseUrl, gateSsoRedirectUris, openSseStream, overLimit, reloadDomains, reloadSso, ssoFlows } = modules.auth;
   const { accessEmail, appUrlForGate, canSendForGate, gateAlert, gateName, mailOrFail, mailTo, securityAlert, sendInvite, sendVerification } = modules.mail;
   const platformEmailCtx: dk.PlatformEmailContext = { enabled: Boolean(mailer), from: config.email.from };
-  const { editOpts, editResidentInCache, gateConfigFrom, withHistory } = modules.editing;
+  const { gateConfigFrom } = modules.editing;
   const { snapRunOf } = modules.snapshots;
-  const { accountBusy, applyResidentsPull, lockKeyOf, addingJobOf, busy, currentJob, jobStatusFor, publicJobFor, pulledMode, recordGateState, roleText, startLoginCheck, startPull, withAccount } = modules.jobs;
+  const { accountBusy, applyResidentsPull, lockKeyOf, addingJobOf, currentJob, jobStatusFor, publicJobFor, pulledMode, recordGateState, roleText, startLoginCheck, startPull, withAccount } = modules.jobs;
   /**
    * Asks DKS Cloud whether a DKS login works: null when it does, else the reply to send (502: DKS Cloud failed).
    *
@@ -97,15 +98,16 @@ export function gatesRoutes(modules: Modules): Route[] {
   async function loginInfo(gate: Pick<dk.GateRecord, 'phoneNumber' | 'dksUser' | 'dksPassword' | 'connType' | 'systemFamily' | 'boardInfo' | 'dksPhone' | 'netHost'
     | 'netPort' | 'serialDevice' | 'serialBaud' | 'bridgeDevice' | 'boardModel' | 'boardRevision' | 'memPlus'>): Promise<dk.GateLoginInfo> {
     const systemFamily = gate.systemFamily;
-    const baseNames = dk.getFamilyAdapter(systemFamily).layout === 'series30-triad'
-      ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin')
+    const familyAdapter = dk.getFamilyAdapter(systemFamily);
+    const baseNames = familyAdapter.layout === 'series30-triad'
+      ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin', familyAdapter)
       : null;
     const bridgeRow = gate.connType === 'serial_bridge' && gate.bridgeDevice
       ? await dk.getBridgeDevice(store, gate.bridgeDevice)
       : null;
     return {
       dksUser: gate.dksUser, dksPasswordSet: Boolean(gate.dksPassword), connType: gate.connType, systemFamily,
-      boardInfo: gate.boardInfo ?? null,
+      boardInfo: attachBoardNotices(gate.boardInfo ?? null, systemFamily),
       capabilities: capsOf({ connType: gate.connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus }),
       boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
       profileCheck: dk.profileCheck(gate, baseNames),
@@ -232,7 +234,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     const cfg = gateConfigFrom(raw, gate.boardModel);
     const caps = capsOf(gate);
     if (cfg.antiPassBack === 'Y' && baseCapsOf(gate).supportsApb && !caps.supportsApb) {
-      throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 400);
+      throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 409);
     }
     if (!caps.supportsAreaCodes) return cfg;
     const fallback = areaCodesFallback(gate);
@@ -242,50 +244,6 @@ export function gatesRoutes(modules: Modules): Route[] {
     }
     if (!cfg.areaCodes && fallback !== defaults.areaCodes) cfg.areaCodes = fallback;
     return cfg;
-  }
-
-  // Best-effort sync of a user's updated E.164 phone into their enabled resident portal unit(s) on this gate.
-  async function syncPortalUnitPhonesForUser(
-    session: Parameters<typeof withHistory>[0],
-    gate: Gate,
-    targetUsername: string,
-    e164Phone: string,
-  ): Promise<string> {
-    const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    if (!adapter.directory.phoneFields(e164Phone)) return '';
-    const ownedCodes = await dk.ownedPortalUnits(store, gate.phoneNumber, targetUsername);
-    if (!ownedCodes.length) return '';
-    const warnings: string[] = [];
-    try {
-      const working = await dk.loadWorkingState(store, gate.phoneNumber);
-      const residents = working?.state.residents || [];
-      const opts = await editOpts(gate);
-      for (const codeKey of ownedCodes) {
-        const unit = residents.find((resident) => dk.noteKey(resident.directoryCode) === codeKey);
-        if (!unit) continue;
-        const areaCode = unit.areaCode || '';
-        const nextFields = adapter.directory.phoneFields(e164Phone, { areaCode, phone: unit.phone || '' });
-        if (!nextFields) continue;
-        const currentDigits = `${areaCode}${unit.phone || ''}`.replace(/\D/g, '');
-        const targetDigits = `${nextFields.areaCode}${nextFields.phone}`.replace(/\D/g, '');
-        if (currentDigits === targetDigits) continue;
-        const editReply = await withHistory(
-          session,
-          gate,
-          { summary: `Updated call-box phone for ${targetUsername} (unit ${unit.directoryCode})` },
-          (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, nextFields, opts, ctx),
-        );
-        if (editReply[0] >= 300) {
-          const msg = String((editReply[1] as { error?: unknown })?.error || 'Could not update gate directory');
-          warnings.push(`Unit ${unit.directoryCode}: ${msg}`);
-        }
-      }
-    } catch (err) {
-      const msg = (err as Error).message || 'Could not update gate directory';
-      logger('gates').warn`Gate ${gate.phoneNumber}: phone sync for ${targetUsername} failed: ${msg}`;
-      warnings.push(msg);
-    }
-    return warnings.length ? `Saved, but call-box phone could not be synced to linked unit(s) (${warnings.join('; ')}).` : '';
   }
 
   return [
@@ -330,6 +288,13 @@ export function gatesRoutes(modules: Modules): Route[] {
       }
       if (await overLimit(`add-gate:${session.user}`, 5)) {
         return [429, { error: 'Too many gate-add attempts. Try again in a few minutes.' }];
+      }
+      const rawGateConfig = objectField(body, 'gateConfig');
+      if (body.systemFamily === null || body.systemFamily === '') {
+        logger('deprecation').warn('POST /api/gates received null/empty systemFamily; specify an explicit systemFamily.');
+      }
+      if (rawGateConfig && 'modelNumber' in rawGateConfig && (rawGateConfig.modelNumber === null || rawGateConfig.modelNumber === '')) {
+        logger('deprecation').warn('POST /api/gates received null/empty gateConfig.modelNumber; omit it or use boardModel.');
       }
       const systemFamily = dk.checkSystemFamily(body.systemFamily);
       const connType = dk.checkConnTypeForFamily(dk.checkConnType(body.connType), systemFamily);
@@ -391,7 +356,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       }
       logger('gates').info`${session.user} is adding gate ${phoneNumber} (${connType})`;
       try {
-        startPull(adding, 'residents', { adding: true }, { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) });
+        void startPull(adding, 'residents', { adding: true }, { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) });
       } catch (err) {
         await dk.deletePendingGate(store, phoneNumber);
         throw err;
@@ -474,11 +439,21 @@ export function gatesRoutes(modules: Modules): Route[] {
     route('GET', '/api/gate-capabilities', 'user', ({ req }) => {
       const query = (req.query || {}) as Record<string, unknown>;
       const systemFamily = dk.checkSystemFamily(query.systemFamily);
-      const connType = query.connType === undefined || query.connType === ''
-        ? baseCapsOf({ systemFamily }).allowedConnTypes[0]
-        : dk.checkConnTypeForFamily(dk.checkConnType(query.connType), systemFamily);
+      const fallbackConnType = query.fallbackConnType === 'true' || query.fallbackConnType === '1';
+      const allowed = baseCapsOf({ systemFamily }).allowedConnTypes;
+      let connType: dk.ConnType;
+      if (query.connType === undefined || query.connType === '') {
+        connType = allowed[0];
+      } else if (fallbackConnType) {
+        const candidate = typeof query.connType === 'string' && (dk.CONN_TYPES as readonly string[]).includes(query.connType)
+          ? (query.connType as dk.ConnType)
+          : null;
+        connType = candidate && allowed.includes(candidate) ? candidate : allowed[0];
+      } else {
+        connType = dk.checkConnTypeForFamily(dk.checkConnType(query.connType), systemFamily);
+      }
       const capabilities = capsOf({ connType, systemFamily, ...checkedProfile(systemFamily, query) });
-      return [200, { capabilities, firmwareRange: firmwareRangeOf(systemFamily) }];
+      return [200, { ...(fallbackConnType && { connType }), capabilities, firmwareRange: firmwareRangeOf(systemFamily) }];
     }),
 
     route('GET', G, 'gate', async ({ gate }) => [200, await gateInfo(gate)]),
@@ -543,7 +518,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (body.masterCode !== undefined && body.masterCode !== null && String(body.masterCode).trim() !== '') {
         dk.checkMasterCode(body.masterCode);
       }
-      const loginChange = await dk.withAutoBridge(store, gate, body as dk.GateLoginChange);
+      const loginChange = await dk.withAutoBridge(store, gate, body);
       if (nextConnType === 'serial_bridge') {
         const candidateBridge = loginChange.bridgeDevice === undefined ? gate.bridgeDevice : loginChange.bridgeDevice;
         const choiceRefusal = await dk.bridgeChoiceRefusal(store, candidateBridge, {
@@ -583,26 +558,31 @@ export function gatesRoutes(modules: Modules): Route[] {
         ...profiled, dksPhone: undefined, netHost: undefined, netPort: undefined, serialDevice: undefined, serialBaud: undefined, bridgeDevice: undefined,
         ...next, user: link.user, password: link.pw,
       };
-      // Under the gate's lock (busy: 409): the two guards, the profile save and the saves no job makes; database calls only.
+      // Under the gate's lock (and trial's lock when changing targets): the two guards, the profile save and the saves no job makes; database calls only.
       let updated = null as dk.GateRecord | null;
+      let startedCheck = false;
       const refused = await withAccount(gate, async (): Promise<Reply | null> => {
         const refusal = await profileChangeRefusal(gate, profile, connType, link.serialBaud) ?? await connTypeChangeRefusal(gate, connType);
         if (refusal) return [409, { error: refusal }];
         if (profileChanged) await dk.setGateBoardProfile(store, gate.phoneNumber, profile);
         if (branch === 'local') {
           updated = await dk.updateGateLogin(store, gate.phoneNumber, { connType, serialBaud: nextBaud });
+          return null;
         }
-        else if (branch === 'dksLogin') await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
+        if (branch === 'dksLogin') {
+          await dk.updateGateLogin(store, gate.phoneNumber, { dksUser: link.user, dksPassword: link.pw });
+          return null;
+        }
+        if (branch === 'check') {
+          // Claim jobs synchronously before withAccount releases relayCalls in finally.
+          void startLoginCheck(trial);
+          startedCheck = true;
+        }
         return null;
-      });
+      }, { also: branch === 'check' ? trial : undefined });
       if (refused) return refused;
-      if (branch === 'check') {
-        // Decided before anything is awaited, so the account cannot become busy between the lock and the job's claim.
-        const started = busy(gate) || busy(trial) || (startLoginCheck(trial), [202, { checking: true }] as Reply);
-        if (profileChanged) await auditProfileChange(session.user, gate.phoneNumber);
-        return started;
-      }
       if (profileChanged) await auditProfileChange(session.user, gate.phoneNumber);
+      if (startedCheck) return [202, { checking: true }];
       if (branch === 'unchanged') {
         return [200, { ...await loginInfo(clientLocal ? profiled : { ...profiled, ...next }), changed: profileChanged }];
       }
@@ -857,9 +837,6 @@ export function gatesRoutes(modules: Modules): Route[] {
       if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');
       if (hasPhone) changes.push(nextPhone ? 'phone' : 'cleared phone');
       if (hasSso && nextSsoMode !== null) changes.push(`SSO to ${nextSsoMode}`);
-      const warning = hasPhone && nextPhone
-        ? await syncPortalUnitPhonesForUser(session, gate, target, nextPhone)
-        : '';
       const summary = nextRole && !hasEmail && !hasPhone && !hasSso
         ? `Changed ${target} to ${roleText(nextRole)}`
         : `Updated ${target} (${changes.join(', ')})`;
@@ -871,7 +848,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         `${session.user}: ${summary}.`,
         'adminAudit',
       ).catch(logged('email', 'Admin audit alert not sent'));
-      return [200, { users: await dk.gateUsers(store, gate.phoneNumber), ...(warning ? { warning } : {}) }];
+      return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
     })),
     webOnly(route('POST', `${G}/users/:username/force-password-reset`, 'gate-admin', async ({ session, gate, params, body }) => {
       const target = dk.userKey(params.username);

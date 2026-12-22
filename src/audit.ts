@@ -2,9 +2,9 @@
  * @module src/audit
  *
  * History of who did what on a gate (database table history, one JSON event per row, append-only, keyed by
- * the gate's phone number); see db.ts. Working-copy changes carry
- * their change as values (gate-state.ts diffStates; before 2026-11-12, a byte patch per file) so they can be
- * reverted; a revert is itself an event (revertOf = the id it undid).
+ * the gate's phone number); see db.ts. Working-copy changes carry their change as values (gate-state.ts diffStates)
+ * so they can be reverted; a revert is itself an event (revertOf = the id it undid). Pre-2026-11-12 byte-patch rows
+ * (`files`) remain viewable but are no longer revertible.
  */
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -18,10 +18,7 @@ export type Patch =
 interface FieldChange { field: string; from: string; to: string }
 export interface RecordChange<L = string> { key: string; label: L; change: 'added' | 'removed' | 'changed'; fields: FieldChange[] }
 
-/**
- * A stored event: what listHistory returns plus the revert data (values; files on events before 2026-11-12; prefs)
- * and any other details.
- */
+// Stored event: listHistory fields plus revert data (values, prefs) and frozen pre-2026-11-12 files patches.
 interface StoredEvent {
   id: string;
   time: string;
@@ -35,7 +32,6 @@ interface StoredEvent {
 const MAX_LIST = 500;
 
 const pack = (buf: Buffer): string => zlib.deflateRawSync(buf).toString('base64');
-const unpack = (packed: string): Buffer => zlib.inflateRawSync(Buffer.from(packed, 'base64'));
 
 /**
  * Patch from `before` to `after`: the changed byte runs as [offset, beforeHex, afterHex]. When the size
@@ -56,25 +52,6 @@ export function diffBuffers(before: Buffer, after: Buffer): Patch {
     i = j;
   }
   return { runs };
-}
-
-/**
- * Undoes a patch on `current`. Every patched byte must still hold its `after` value; otherwise a later
- * change touched the same bytes and null is returned.
- *
- * @param current - Current password or state.
- * @param patch - Binary diff patch.
- * @returns `Buffer | null` result.
- */
-export function undoPatch(current: Buffer, patch: Patch): Buffer | null {
-  if (patch.whole) return current.equals(unpack(patch.after)) ? unpack(patch.before) : null;
-  const out = Buffer.from(current);
-  for (const [off, before, after] of patch.runs) {
-    const want = Buffer.from(after, 'hex');
-    if (off + want.length > current.length || !current.subarray(off, off + want.length).equals(want)) return null;
-    Buffer.from(before, 'hex').copy(out, off);
-  }
-  return out;
 }
 
 const shown = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value));
@@ -127,7 +104,7 @@ export async function historyEvent(store: Store, phone: string, id: string): Pro
  * Events without their patch data (values, files, prefs; patched: whether they had any), newest first; and who
  * reverted which (revertOf -> the revert).
  */
-const SUMMARY = "data - 'values' - 'files' - 'prefs' AS data, (data ? 'values' OR data ? 'files' OR data ? 'prefs') AS patched";
+const SUMMARY = "data - 'values' - 'files' - 'prefs' AS data, (data ? 'values' OR data ? 'prefs') AS patched";
 async function reverts(store: Store, phone: string): Promise<Map<unknown, StoredEvent>> {
   const rows = await all<{ data: StoredEvent }>(store, `SELECT ${SUMMARY} FROM history WHERE phone = $1 AND data ? 'revertOf'`, [phone]);
   return new Map(rows.map((row) => [row.data.revertOf, row.data]));

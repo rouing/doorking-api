@@ -39,7 +39,7 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     sendFile, withHistory, workingFiles,
   } = modules.editing;
   const { forgetSnapRun, snapRunOf, snapshotWorkFor } = modules.snapshots;
-  const { busy, dropQueuedSchedules, forgetJob, holdUnlessSending, scheduleRunningFor } = modules.jobs;
+  const { dropQueuedSchedules, forgetJob, holdUnlessSending, scheduleRunningFor, withGateDelete } = modules.jobs;
   /** The prefs as both prefs routes reply: Tracker as its switches, the effective relay labels, normalised alerts. */
   async function prefsReply(gate: { phoneNumber: string; systemFamily: dk.SystemFamily }, prefs: GatePrefs): Promise<Record<string, unknown>> {
     const relayLabels = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles
@@ -86,28 +86,30 @@ export function workingCopyRoutes(modules: Modules): Route[] {
 
     // Changing the area-code setting also converts the working copy; both are one history entry.
     route('PUT', `${G}/prefs`, 'gate-editor', ({ session, gate, body }) => serial(gate.phoneNumber, async () => {
-      const saved = await prefsOf(gate.phoneNumber);
-      const before = await workingFiles(gate.phoneNumber, gate.systemFamily);
-      const was: Record<string, unknown> = { ...saved };
-      const out = await savePrefs(gate, body, saved);
-      if (out[0] < 300) {
+      const afterCommit: (() => void)[] = [];
+      const result = await dk.transaction(store, async (tx) => {
+        const saved = await dk.getPrefs(tx, gate.phoneNumber);
+        const before = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
+        const was: Record<string, unknown> = { ...saved };
+        const out = await savePrefs(gate, body, saved, tx);
         const savedOut = out[1] as GatePrefs;
         const merged: Record<string, unknown> = { ...savedOut };
         const keys = Object.keys(PREF_LABELS).filter((k) => !same(was[k], merged[k]));
         const prefs = keys.length ? { before: pick(was, keys), after: pick(merged, keys) } : null;
         const summary = `Changed ${keys.map((k) => PREF_LABELS[k]).join(', ') || PREF_LABELS.gateConfig}`;
-        await logChange(session, gate, { summary }, before, prefs);
-        if (keys.includes('gateConfig')) {
-          await gateAlert(
-            gate.phoneNumber,
-            'Gate configuration changed',
-            `${session.user} updated gate configuration.`,
-            'adminAudit',
-          ).catch(logged('email', 'Admin audit alert not sent'));
-        }
-        return [out[0], await prefsReply(gate, savedOut)];
+        await logChange(session, gate, { summary }, before, prefs, undefined, tx, { deferLog: (fn) => afterCommit.push(fn) });
+        return { out, keys, savedOut };
+      });
+      for (const fn of afterCommit) fn();
+      if (result.keys.includes('gateConfig')) {
+        await gateAlert(
+          gate.phoneNumber,
+          'Gate configuration changed',
+          `${session.user} updated gate configuration.`,
+          'adminAudit',
+        ).catch(logged('email', 'Admin audit alert not sent'));
       }
-      return out;
+      return [result.out[0], await prefsReply(gate, result.savedOut)];
     })),
 
     // History: this gate's events (newest first) and minimal user summaries (never exposing private emails/phones to read-only callers).
@@ -152,26 +154,26 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     // and is refused while anything else works on the gate (its connection or a relay call on its DKS login, snapshots).
     webOnly(route('POST', `${G}/delete-data`, 'gate-admin', ({ session, gate, body }) => serial(gate.phoneNumber, async () => {
       if (body.confirm !== true) return [400, { error: 'Deleting the gate\'s data must be confirmed' }];
-      const refused = busy(gate);
-      if (refused) return refused;
-      if (snapRunOf(gate.phoneNumber)?.state === 'running') return [409, { error: 'Stop the snapshot run first' }];
-      if (snapshotWorkFor(gate.phoneNumber)) return [409, { error: 'Wait for the camera pictures to finish updating' }];
-      if (scheduleRunningFor(gate.phoneNumber)) return [409, { error: 'Wait for the scheduled transfer to finish' }];
-      dropQueuedSchedules(gate.phoneNumber);
-      const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
       const ownedBridges = await dk.listGateBridgeDevices(store, gate.phoneNumber);
-      const removed = await dk.deleteGateData(store, gate.phoneNumber);
-      // The gate's rows (and the bridges it owns, `bridge_devices.gate_phone ... ON DELETE CASCADE`) are gone; drop the live sockets.
-      for (const bridge of ownedBridges) modules.bridges.disconnectLive(bridge.id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
-      await modules.auth.reloadSso();
-      await modules.auth.reloadDomains();
-      for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);
-      forgetSnapRun(gate.phoneNumber);
-      forgetJob(gate.phoneNumber);
-      let files = '';
-      try { fs.rmSync(gate.dir, { recursive: true, force: true }); } catch (err) { files = (err as Error).message; }
-      logger('gates')[files ? 'warn' : 'info']`${session.user} deleted all stored data of gate ${gate.phoneNumber}: ${JSON.stringify(removed)}${files ? `; files not all deleted: ${files}` : ''}`;
-      return [200, { removed, ...(files && { filesError: files }) }];
+      return withGateDelete(gate, async () => {
+        if (snapRunOf(gate.phoneNumber)?.state === 'running') return [409, { error: 'Stop the snapshot run first' }];
+        if (snapshotWorkFor(gate.phoneNumber)) return [409, { error: 'Wait for the camera pictures to finish updating' }];
+        if (scheduleRunningFor(gate.phoneNumber)) return [409, { error: 'Wait for the scheduled transfer to finish' }];
+        dropQueuedSchedules(gate.phoneNumber);
+        const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map((p) => p.id);
+        const removed = await dk.deleteGateData(store, gate.phoneNumber);
+        // The gate's rows (and the bridges it owns, `bridge_devices.gate_phone ... ON DELETE CASCADE`) are gone; drop the live sockets.
+        for (const bridge of ownedBridges) modules.bridges.disconnectLive(bridge.id, dk.BRIDGE_CLOSE_CODES.NORMAL, 'forgotten');
+        await modules.auth.reloadSso();
+        await modules.auth.reloadDomains();
+        for (const id of prevGateSsoIds) modules.auth.ssoFlows.invalidate(id);
+        forgetSnapRun(gate.phoneNumber);
+        forgetJob(gate.phoneNumber);
+        let files = '';
+        try { fs.rmSync(gate.dir, { recursive: true, force: true }); } catch (err) { files = (err as Error).message; }
+        logger('gates')[files ? 'warn' : 'info']`${session.user} deleted all stored data of gate ${gate.phoneNumber}: ${JSON.stringify(removed)}${files ? `; files not all deleted: ${files}` : ''}`;
+        return [200, { removed, ...(files && { filesError: files }) }];
+      }, ownedBridges.map((bridge) => bridge.id));
     }))),
   ];
 }

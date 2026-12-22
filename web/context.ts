@@ -9,17 +9,21 @@ import type { RecordChange } from '../src/audit.ts';
 import type { SnapshotProgress, SnapshotResult } from '../src/cameras.ts';
 import type { ApiKeyScope, GatePrefs, GateRole, JobErrorCode } from '../src/types.ts';
 import { logger, logMessages } from '../src/logging.ts';
+import { assert1812WritesEnabled, WRITES_1812_DISABLED_MESSAGE } from '../src/gate-pull.ts';
+import { attachBoardNotices } from '../src/families/index.ts';
 
 export type Body = Record<string, unknown>; // request JSON, checked by each handler
 export type Reply = readonly [number, unknown];
 /** Shared HTTP 409 message when Series 1812 flash writes are disabled (`dks.enable1812Writes = false`). */
-export const WRITES_1812_DISABLED = 'Flash writes are disabled for Series 1812 gates until hardware verification is complete (enable dks.enable1812Writes).';
+export const WRITES_1812_DISABLED = WRITES_1812_DISABLED_MESSAGE;
+export { assert1812WritesEnabled };
 /**
  * tokenHash identifies the session row; gate: the phone number the web UI has open. apiKey: the request came with an
  * API key (then user is "api:<key name>" and there is no session row). strongAt: last passkey confirmation (ms) or null.
  */
 export interface Session {
   tokenHash: string; user: string; gate: string | null; mustChangePassword: boolean; strongAt: number | null; signedInAt: number;
+  passwordStepUpUntil?: number | null;
   authClass: dk.SessionAuthClass;
   apiKey?: { id: string; name: string; phone: string; role: GateRole; scopes: ApiKeyScope[] | null };
   mcpGrant?: dk.McpGrant | null;
@@ -69,6 +73,8 @@ export interface Services {
   transportHooks?: dk.TransportHooks;
   /** Test seam overriding local-sync lease TTL in ms; omitted in production. */
   localSyncLeaseMs?: number;
+  /** Test seam overriding outbound webhook fetch transport; omitted in production. */
+  webhookFetch?: typeof fetch;
 }
 export interface PrefsChange { before: Record<string, unknown>; after: Record<string, unknown> }
 export type SessionRequest = ReturnType<typeof dk.buildSessionRequest>;
@@ -77,7 +83,7 @@ export interface PortalStatus {
   available: boolean;
   busyReason?: string;
   percent: number | null;
-  phase?: string;
+  phase?: string | null;
 }
 
 export interface JobEventPayload {
@@ -94,6 +100,8 @@ export interface JobEventPayload {
   busyElsewhere?: boolean;
   localSync?: boolean;
   linkOffline?: true;
+  percent?: number | null;
+  phase?: string | null;
 }
 
 interface SnapshotRunEventPayload {
@@ -410,7 +418,7 @@ export function createContext(deps: Services) {
   async function openableRelaysFor(gate: Parameters<typeof capsOf>[0] & { phoneNumber: string }, prefs: GatePrefs): Promise<number[]> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const baseFile = adapter.relays.openableNeedsBaseFile;
-    const baseBuf = baseFile ? await dk.readBaseFile(store, gate.phoneNumber, baseFile) : null;
+    const baseBuf = baseFile ? await dk.readBaseFile(store, gate.phoneNumber, baseFile, adapter) : null;
     const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
     return adapter.relays.openableRelays(base, prefs, capsOf(gate));
   }
@@ -461,7 +469,7 @@ export function createContext(deps: Services) {
       customDomain === undefined
         ? dk.getVerifiedDomainsMap(store, [gate.phoneNumber]).then((m) => m.get(dk.phoneDigits(gate.phoneNumber)) ?? null)
         : Promise.resolve(customDomain),
-      baseFile ? dk.readBaseFile(store, gate.phoneNumber, baseFile) : Promise.resolve(null),
+      baseFile ? dk.readBaseFile(store, gate.phoneNumber, baseFile, adapter) : Promise.resolve(null),
     ]);
     const siteName = (prefs.gateConfig || {}).siteName || '';
     const capabilities = capsOf({ connType, systemFamily, boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus });
@@ -481,7 +489,7 @@ export function createContext(deps: Services) {
       customDomain: resolvedDomain,
       connType,
       systemFamily,
-      boardInfo: gate.boardInfo ?? null,
+      boardInfo: attachBoardNotices(gate.boardInfo ?? null, systemFamily),
       capabilities,
       openableRelays,
       boardModel: gate.boardModel,
@@ -508,7 +516,8 @@ export function createContext(deps: Services) {
   const socialFlowsOptions = deps.socialFlowsOptions;
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
-  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, baseCapsOf, areaCodesFallback, connTypeChangeRefusal, effectiveRelayLabels, openableRelaysFor, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, bridgeLinks, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
+  const webhookFetch = deps.webhookFetch;
+  return { objectField, HERE, config, HOST, PORT, PUBLIC_HOST, PUBLIC_HOSTS, HUB_ORIGIN, ROOT, store, IDLE_MS, MAX_AGE_MS, STEP_UP_MS, MAX_BODY_BYTES, MAX_FAILED_SIGN_INS, SIGN_IN_WINDOW_MS, defaults, client, transportFor, transportHooks, localSyncLeaseMs, webhookFetch, cameras, mailer, ssoFlowsOptions, socialFlowsOptions, domainResolver, gateEmailOptions, APP, NO_EMAIL, logged, NO_GATE, ADMIN_ONLY, SOCIAL_STAFF_FORBIDDEN, SOCIAL_GATE_DISABLED, asGate, gateFor, isSocialResidentGateEligible, eligibleSocialResidentGates, prefsOf, capsOf, baseCapsOf, areaCodesFallback, connTypeChangeRefusal, effectiveRelayLabels, openableRelaysFor, permittedRelaysForUser, siteNameOf, gateInfo, serial, gateEvents, bridgeLinks, GATE_CONFIG_KEYS, AREA_CODE_SETTINGS };
 }
 
 export type ContextModule = ReturnType<typeof createContext>;

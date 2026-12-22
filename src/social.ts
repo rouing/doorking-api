@@ -14,6 +14,7 @@ import type { SocialProviderConfig, SsoProvider } from './config.ts';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { parseInviteData } from './email.ts';
 import { httpError } from './errors.ts';
+import { logger } from './logging.ts';
 import { accessOf, getGate, isResidentOnlyUser, userGates } from './gate-list.ts';
 import { normalizeResidentPortalPrefs } from './portal.ts';
 import { getPrefs } from './prefs.ts';
@@ -690,8 +691,8 @@ export async function finishSocialFlow(
           if (!email) email = normalizeEmailClaim(userInfo.email);
           if (emailVerified === null) emailVerified = parseBoolOrTrueString(userInfo.email_verified);
           if (!name && typeof userInfo.name === 'string') name = userInfo.name.trim().slice(0, 120);
-        } catch {
-          // Proceed with ID token claims when UserInfo fails.
+        } catch (err) {
+          logger('sso').warn`Social UserInfo fallback failed for ${provider.id}: ${(err as Error).message}`;
         }
       }
       identity = { subject, email, emailVerified, name };
@@ -1036,6 +1037,9 @@ export async function acceptInviteWithSocial(
       throw httpError('This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.', 400);
     }
     const parsed = parseInviteData(tokenRow.data);
+    if (!parsed) {
+      throw httpError('This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.', 400);
+    }
     if (parsed.kind !== 'resident') {
       throw httpError('Social sign-in is only available for Resident Portal invitations.', 403);
     }

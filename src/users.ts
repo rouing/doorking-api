@@ -143,7 +143,7 @@ export function checkPassword(password: unknown): string {
 export function checkUserPhone(given: unknown): string {
   const raw = String(given ?? '').trim();
   if (!raw) return '';
-  if (!/^\+?[\d\s().\-]+$/.test(raw)) {
+  if (!/^\+?[\d\s().-]+$/.test(raw)) {
     throw httpError('A phone number may only have digits, spaces, dashes, brackets and a leading +');
   }
   const parsed = parsePhoneNumberFromString(raw, raw.startsWith('+') ? undefined : 'US');
@@ -605,11 +605,11 @@ export async function updateUserSettings(store: Store, username: string, { email
     if (alertPrefs !== undefined) {
       if (!isPlainObject(alertPrefs)) throw httpError('alertPrefs must be an object');
       const cur = normalizeAlertPrefs(currentRow.alert_prefs, currentRow.notify_alerts);
-      const merged = { ...cur } as AlertPrefs;
+      const merged: AlertPrefs = { ...cur };
       for (const cat of ALERT_CATEGORIES) {
         if (alertPrefs[cat] === undefined) continue;
         if (!isPlainObject(alertPrefs[cat])) throw httpError(`alertPrefs.${cat} must be an object`);
-        const entry = alertPrefs[cat] as Record<string, unknown>;
+        const entry = alertPrefs[cat];
         merged[cat] = {
           email: typeof entry.email === 'boolean' ? entry.email : cur[cat].email,
           push: typeof entry.push === 'boolean' ? entry.push : cur[cat].push,
@@ -711,7 +711,29 @@ export async function clearUserMfa(
   });
 }
 
-export type SessionClient = 'web' | 'native';
+export type SessionClient = 'web' | 'native' | 'wear';
+
+const isLongLivedClient = (client: SessionClient): boolean => client === 'native' || client === 'wear';
+const normalizeSessionClient = (raw: string | null | undefined): SessionClient =>
+  (raw === 'native' ? 'native' : raw === 'wear' ? 'wear' : 'web');
+
+export interface ActiveUserSessionInfo {
+  id: string;
+  client: SessionClient;
+  authClass: SessionAuthClass;
+  createdAt: string;
+  lastSeen: string;
+  expiresAt: string;
+  gate: string | null;
+  current: boolean;
+}
+
+export interface SessionTimeouts {
+  idleMs: number;
+  maxAgeMs: number;
+  nativeIdleMs: number;
+  nativeMaxAgeMs: number;
+}
 
 /** strongAt: when the session was last confirmed with a passkey (sign-in or confirmation), ms; null never. */
 export interface McpGrant {
@@ -731,7 +753,18 @@ interface McpClientSessionInfo {
   createdAt: string;
   lastSeen: string;
 }
-interface SessionInfo { tokenHash: string; username: string; gate: string | null; lastSeen: number; strongAt: number | null; createdAt: number; client: SessionClient; mcpGrant: McpGrant | null; authClass: SessionAuthClass }
+interface SessionInfo {
+  tokenHash: string;
+  username: string;
+  gate: string | null;
+  lastSeen: number;
+  strongAt: number | null;
+  passwordStepUpUntil: number | null;
+  createdAt: number;
+  client: SessionClient;
+  mcpGrant: McpGrant | null;
+  authClass: SessionAuthClass;
+}
 
 const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
 
@@ -910,13 +943,23 @@ export async function findSession(
   nativeMaxAgeMs = maxAgeMs,
 ): Promise<SessionInfo | null> {
   const hash = tokenHash(token);
-  const row = await one<{ username: string; gate: string | null; last_seen: string; strong_at: string | null; created_at: string; client?: string | null; mcp_grant?: unknown; auth_class?: string | null }>(store,
-    'SELECT username, gate, last_seen, strong_at, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1', [hash]);
+  const row = await one<{
+    username: string;
+    gate: string | null;
+    last_seen: string;
+    strong_at: string | null;
+    password_step_up_until?: string | null;
+    created_at: string;
+    client?: string | null;
+    mcp_grant?: unknown;
+    auth_class?: string | null;
+  }>(store,
+    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1', [hash]);
   if (!row) return null;
-  const client: SessionClient = row.client === 'native' ? 'native' : 'web';
+  const client = normalizeSessionClient(row.client);
   const authClass: SessionAuthClass = row.auth_class === 'social_resident' ? 'social_resident' : 'full';
-  const effectiveIdleMs = client === 'native' ? nativeIdleMs : idleMs;
-  const effectiveMaxAgeMs = client === 'native' ? nativeMaxAgeMs : maxAgeMs;
+  const effectiveIdleMs = isLongLivedClient(client) ? nativeIdleMs : idleMs;
+  const effectiveMaxAgeMs = isLongLivedClient(client) ? nativeMaxAgeMs : maxAgeMs;
   const seen = new Date(row.last_seen).getTime();
   const now = Date.now();
   if (now - seen > effectiveIdleMs || now - new Date(row.created_at).getTime() > effectiveMaxAgeMs) {
@@ -930,11 +973,78 @@ export async function findSession(
     gate: row.gate,
     lastSeen: now,
     strongAt: authClass === 'social_resident' ? null : (row.strong_at ? new Date(row.strong_at).getTime() : null),
+    passwordStepUpUntil: authClass === 'social_resident' ? null : (row.password_step_up_until ? new Date(row.password_step_up_until).getTime() : null),
     createdAt: new Date(row.created_at).getTime(),
     client,
     mcpGrant: sanitizeMcpGrant(row.mcp_grant),
     authClass,
   };
+}
+
+export function sessionIdOf(token: string): string {
+  return tokenHash(token).slice(0, 16);
+}
+
+export function sessionExpiryIso(
+  session: { client: SessionClient; lastSeen: number; createdAt: number },
+  timeouts: SessionTimeouts,
+): string {
+  const longLived = isLongLivedClient(session.client);
+  const idleExp = session.lastSeen + (longLived ? timeouts.nativeIdleMs : timeouts.idleMs);
+  const ageExp = session.createdAt + (longLived ? timeouts.nativeMaxAgeMs : timeouts.maxAgeMs);
+  return new Date(Math.min(idleExp, ageExp)).toISOString();
+}
+
+/** Lists active sessions for `username` using non-secret 16-hex token-hash prefixes as IDs. */
+export async function listUserSessions(
+  store: Store,
+  username: string,
+  opts: SessionTimeouts & { currentTokenHash?: string },
+): Promise<ActiveUserSessionInfo[]> {
+  const rows = await all<{
+    token_hash: string;
+    client?: string | null;
+    auth_class?: string | null;
+    created_at: string;
+    last_seen: string;
+    gate: string | null;
+  }>(
+    store,
+    'SELECT token_hash, client, auth_class, created_at, last_seen, gate FROM sessions WHERE username = $1 AND mcp_grant IS NULL ORDER BY last_seen DESC, created_at DESC',
+    [userKey(username)],
+  );
+  const now = Date.now();
+  const out: ActiveUserSessionInfo[] = [];
+  for (const row of rows) {
+    const client = normalizeSessionClient(row.client);
+    const authClass: SessionAuthClass = row.auth_class === 'social_resident' ? 'social_resident' : 'full';
+    const createdAtMs = new Date(row.created_at).getTime();
+    const lastSeenMs = new Date(row.last_seen).getTime();
+    const expiresAt = sessionExpiryIso({ client, createdAt: createdAtMs, lastSeen: lastSeenMs }, opts);
+    if (new Date(expiresAt).getTime() <= now) continue;
+    out.push({
+      id: row.token_hash.slice(0, 16),
+      client,
+      authClass,
+      createdAt: new Date(createdAtMs).toISOString(),
+      lastSeen: new Date(lastSeenMs).toISOString(),
+      expiresAt,
+      gate: row.gate,
+      current: Boolean(opts.currentTokenHash && row.token_hash === opts.currentTokenHash),
+    });
+  }
+  return out;
+}
+
+/** Revokes one active session belonging to `username` by its 16-hex prefix ID. */
+export async function revokeUserSession(store: Store, username: string, sessionId: string): Promise<boolean> {
+  const prefix = String(sessionId || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(prefix)) return false;
+  return (await run(
+    store,
+    'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND token_hash LIKE $2',
+    [userKey(username), `${prefix}%`],
+  )) > 0;
 }
 
 /** Lists active delegated MCP / AI client sessions for `username`. */
@@ -1017,8 +1127,8 @@ export async function sweepSessions(
   return (await all<{ username: string }>(
     store,
     `DELETE FROM sessions
-      WHERE (client <> 'native' AND (last_seen < $1 OR created_at < $2))
-         OR (client = 'native' AND (last_seen < $3 OR created_at < $4))
+      WHERE (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
+         OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))
      RETURNING username`,
     [webIdle, webOldest, nativeIdle, nativeOldest],
   )).map((row) => row.username);

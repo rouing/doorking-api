@@ -105,7 +105,7 @@ test('revision rules on Series 30: 255 area codes below E, 19200 baud below M (L
 // `lower` takes nothing above `upper`: a boolean only true -> false, a list a subset, maxRelays not above; the rest equal.
 function assertNoMore(lower: dk.GateCapabilities, upper: dk.GateCapabilities, label: string) {
   for (const [field, value] of Object.entries(upper)) {
-    if (field === 'liveRelaysReason') continue;
+    if (field === 'liveRelaysReason' || field === 'liveRelaysMessage') continue;
     const got = (lower as unknown as Record<string, unknown>)[field];
     if (typeof value === 'boolean') assert.ok(value || got === false, `${label}: ${field}`);
     else if (Array.isArray(value)) assert.ok(Array.isArray(got) && got.every((item) => value.includes(item)), `${label}: ${field}`);

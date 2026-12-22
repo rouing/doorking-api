@@ -15,24 +15,24 @@ import type { GateSyncReason, PushModule } from '../push.ts';
 import type { SnapshotsModule } from '../snapshots.ts';
 import type { WebhooksModule } from '../webhooks.ts';
 import { logger, withLogContext } from '../../src/logging.ts';
-import type { Connections } from './connections.ts';
+import { DELETING_GATE_TEXT, type LockManager } from './lock-manager.ts';
 
 export type JobsDeps = ContextModule & EditingModule & MailModule & PushModule & SnapshotsModule & WebhooksModule;
 
 export interface PullSendBridge {
-  jobStatusFor: (gate: Gate) => { available: boolean; busyReason?: string; percent: number | null; phase?: string };
+  jobStatusFor: (gate: Gate) => { available: boolean; busyReason?: string; percent: number | null; phase: string | null };
   finishAdding: (gate: Gate, job: JobState, pullErr: Error | null, log: (line: string) => void) => Promise<boolean>;
   startPull: (gate: Gate, what: dk.PullKind, info?: JobInfo, steps?: PullSteps) => Promise<JobState>;
 }
 
 export function createTransfersCore(
   deps: JobsDeps,
-  connections: Connections,
+  connections: LockManager,
   getPullSend: () => PullSendBridge,
 ) {
   const { asGate, baseCapsOf, bridgeLinks, capsOf, config, connTypeChangeRefusal, defaults, emitWebhook, GATE_CONFIG_KEYS, gateAlert, gateEvents, logged, prefsOf, sendGateSyncPush, store } = deps;
   const { transportFor } = deps;
-  const { jobs, accountBusy, lockKeyOf, acquireAccount, currentJob, releaseAccount, requireSameConnection, setLeaseExpiryHandler } = connections;
+  const { jobs, accountBusy, lockKeyOf, acquireAccount, clearBuzzTimer, currentJob, isDeleting, releaseAccount, requireSameConnection, setLeaseExpiryHandler, trackBuzzTimer } = connections;
 
   function isBridgeStickUpdating(deviceId: string | undefined): boolean {
     if (!deviceId) return false;
@@ -51,9 +51,23 @@ export function createTransfersCore(
 
   function publicJobFor(gate: Gate): JobEventPayload {
     const { account: _account, lease: _lease, ...job } = currentJob(gate.phoneNumber);
-    return job.state !== 'idle' && !job.adding
-      ? job
-      : { state: 'idle', log: [], busyElsewhere: accountBusy(gate), ...(bridgeOffline(gate) ? { linkOffline: true as const } : {}) };
+    const { percent, phase } = getPullSend().jobStatusFor(gate);
+    if (job.state !== 'idle' && !job.adding) {
+      return {
+        ...job,
+        percent: job.state === 'running' ? percent : null,
+        phase: job.state === 'running' ? phase : null,
+      };
+    }
+    const showStatus = accountBusy(gate) || bridgeOffline(gate);
+    return {
+      state: 'idle',
+      log: [],
+      busyElsewhere: accountBusy(gate),
+      percent: showStatus ? percent : null,
+      phase: showStatus ? phase : null,
+      ...(bridgeOffline(gate) ? { linkOffline: true as const } : {}),
+    };
   }
 
   function emitAccountStatus(gate: Gate, status: PortalStatus): void {
@@ -162,6 +176,7 @@ export function createTransfersCore(
    */
   function startJob(gate: Gate, what: string, makeRequest: () => Promise<SessionRequest>,
     run: (log: (line: string) => void, request: SessionRequest) => Promise<void>, info: JobInfo = {}): Promise<JobState> {
+    if (isDeleting(gate.phoneNumber)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     if (!capsOf(gate).serverInitiated) {
       throw dk.httpError(dk.LOCAL_SERIAL_ONLY, 409);
     }
@@ -325,7 +340,7 @@ export function createTransfersCore(
   async function pulseRelay(gate: Gate, relay: number, pulseSeconds: number): Promise<{ alreadyOpen: boolean }> {
     const caps = capsOf(gate);
     if (!caps.liveRelays) {
-      throw Object.assign(dk.httpError(dk.liveRelaysRefusal(gate, caps), 409, 'LIVE_RELAYS_UNAVAILABLE'), {
+      throw Object.assign(dk.liveRelaysError(dk.liveRelaysRefusal(gate, caps)), {
         reason: caps.liveRelaysReason ?? 'connection',
       });
     }
@@ -347,18 +362,21 @@ export function createTransfersCore(
       await transportFor(gate).controlRelays({ [relay]: true }, { knownCurrent: current, verifyAfter: false });
       releaseScheduled = true;
       broadcastRelayChange(gate, 'buzz_open', { push: false });
-      void (async () => {
-        try {
-          await new Promise((resolve) => { setTimeout(resolve, seconds * 1000); });
-          await transportFor(gate).controlRelays({ [relay]: false }, { verifyAfter: false });
-          await dk.clearRelayHold(store, gate.phoneNumber, relay);
-        } catch (err) {
-          logger('gate').warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
-        } finally {
-          releaseAccount(account);
-          broadcastRelayChange(gate, 'buzz_done');
-        }
-      })();
+      const timer = setTimeout(() => {
+        void (async () => {
+          try {
+            await transportFor(gate).controlRelays({ [relay]: false }, { verifyAfter: false });
+            await dk.clearRelayHold(store, gate.phoneNumber, relay);
+          } catch (err) {
+            logger('gate').warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
+          } finally {
+            clearBuzzTimer(gate.phoneNumber, timer);
+            releaseAccount(account);
+            broadcastRelayChange(gate, 'buzz_done');
+          }
+        })();
+      }, seconds * 1000);
+      trackBuzzTimer(gate.phoneNumber, timer);
       return { alreadyOpen: false };
     } finally {
       if (!releaseScheduled) releaseAccount(account);

@@ -9,6 +9,7 @@ import { createBridges } from './bridges.ts';
 import { createContext, type Services } from './context.ts';
 import { createEditing } from './editing.ts';
 import { createJobs } from './jobs.ts';
+import { createLockManager } from './jobs/lock-manager.ts';
 import { createMail } from './mail.ts';
 import { createPush } from './push.ts';
 import { createSnapshots } from './snapshots.ts';
@@ -42,8 +43,9 @@ export function createModules(services: Services) {
   const mail = createMail({ ...context, ...push, verifiedDomainOf: auth.verifiedDomainOf });
   const webhooks = createWebhooks(context);
   const editing = createEditing(context);
-  const snapshots = createSnapshots({ ...context, ...editing });
-  const jobs = createJobs({ ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks });
+  const lockManager = createLockManager(context);
+  const snapshots = createSnapshots({ ...context, ...editing }, lockManager);
+  const jobs = createJobs({ ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks }, lockManager);
   const bridges = createBridges({ ...context, ...mail, isPublicHost: auth.isPublicHost });
   return { context, auth, push, mail, webhooks, editing, snapshots, jobs, bridges };
 }

@@ -1114,8 +1114,8 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
       // Add an unverified pending gate to confirm verifiedGateCount excludes verified=false rows.
       await dk.run(
         store,
-        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
-         VALUES ('5550999', '1', 'u', 'p', 'admin', now(), false)`,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, system_family)
+         VALUES ('5550999', '1', 'u', 'p', 'admin', now(), false, 'series30')`,
       );
 
       const sid = await dk.createSession(store, 'admin', { strong: true, gate: GATE_A.phoneNumber });

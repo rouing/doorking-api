@@ -13,7 +13,7 @@ import {
   readAscii1812, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
 } from './board-1812.ts';
 import { FULLHTTP_SIZE, isBlankStampPair, packFullHttpBin, readDownloadStamps, unpackFullHttpBin } from './board-files.ts';
-import { httpError } from './errors.ts';
+import { httpError, LIVE_RELAYS_UNAVAILABLE, liveRelaysError } from './errors.ts';
 import { applyBoardProfile, familyLabel, profileRules, profileUnsupportedMessage, removedBy } from './board-profiles.ts';
 import { pad2 } from './shared.ts';
 import { relayCommandLetter, SERIAL_BAUDS } from './transports/link-target.ts';
@@ -173,6 +173,18 @@ export function liveRelaysRefusal(gate: ProfiledGate, caps: Pick<GateCapabilitie
     : liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily);
 }
 
+// Builds the standard 409 reply tuple when live relays are unavailable for a gate.
+export function liveRelaysReply(
+  gate: ProfiledGate,
+  caps: Pick<GateCapabilities, 'liveRelaysReason'>,
+): [409, { error: string; code: typeof LIVE_RELAYS_UNAVAILABLE; reason: string }] {
+  return [409, {
+    error: liveRelaysRefusal(gate, caps),
+    code: LIVE_RELAYS_UNAVAILABLE,
+    reason: caps.liveRelaysReason ?? 'connection',
+  }];
+}
+
 /**
  * The 409 text for a gate without the Web Serial relay test: the sentence of liveRelaysRefusal when the board revision
  * took it away, otherwise the family's.
@@ -204,7 +216,10 @@ export function checkConnType(value: unknown): ConnType {
 
 const metaOf = (connType: ConnType = 'dks_cellular') => CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
 
-type FamilyCapabilities = Omit<GateCapabilities, 'systemFamily' | 'liveRelays' | 'liveRelaysReason' | 'allowedConnTypes'>;
+type FamilyCapabilities = Omit<
+  GateCapabilities,
+  'systemFamily' | 'liveRelays' | 'liveRelaysReason' | 'liveRelaysMessage' | 'allowedConnTypes'
+>;
 
 /** A family's capabilities before the board profile: which connection types carry live relays, and the other values. */
 interface FamilyCapabilitySet {
@@ -246,6 +261,7 @@ function series30Values(connType: ConnType): FamilyCapabilities {
     supportsSecurityLevels: true,
     serialBauds: [...SERIAL_BAUDS],
     localRelays: true,
+    manualRelayRefreshOnly: false,
   };
 }
 
@@ -300,6 +316,7 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
       supportsSecurityLevels: false,
       serialBauds: [...SERIAL_BAUDS],
       localRelays: false,
+      manualRelayRefreshOnly: connType === 'network_tcp',
     }),
   },
 };
@@ -330,7 +347,11 @@ export function capabilitiesFor(
     allowedConnTypes: [...family.connTypes],
   };
   const inputs = { boardModel: gate.boardModel ?? null, boardRevision: gate.boardRevision ?? null, memPlus: gate.memPlus ?? null };
-  return applyBoardProfile(base, profileRules(gate.systemFamily, inputs.boardModel), inputs);
+  const profiled = applyBoardProfile(base, profileRules(gate.systemFamily, inputs.boardModel), inputs);
+  return {
+    ...profiled,
+    liveRelaysMessage: profiled.liveRelays ? null : liveRelaysRefusal(gate, profiled),
+  };
 }
 
 type WaitOptions = Parameters<DksCloudClient['waitForSession']>[1];
@@ -354,7 +375,7 @@ interface ControlRelaysOptions {
 
 interface RelayCredentials {
   user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string; connType?: ConnType;
-  attempts?: number; retryMs?: number; onStatus?: OnStatus;
+  systemFamily?: SystemFamily; attempts?: number; retryMs?: number; onStatus?: OnStatus;
 }
 
 const PULL_FILES: Record<PullKind, string[]> = {
@@ -655,9 +676,9 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
  * @returns `string` result.
  * @throws Error when validation or the underlying operation fails.
  */
-function relayUserId({ user, password, phoneNumber, masterCode, comType, connType }: RelayCredentials, what: string): string {
+function relayUserId({ user, password, phoneNumber, masterCode, comType, connType, systemFamily = 'series30' }: RelayCredentials, what: string): string {
   const meta = metaOf(connType);
-  if (!meta.supportsLiveRelays) throw httpError(liveRelaysUnsupportedMessage(connType, 'series30'), 409);
+  if (!meta.supportsLiveRelays) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
   comType ??= meta.relayComType!;
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);
@@ -869,13 +890,20 @@ interface PushToGate1812Options {
   connType?: ConnType;
 }
 
+export const WRITES_1812_DISABLED_MESSAGE = 'Flash writes are disabled for Series 1812 gates until hardware verification is complete (enable dks.enable1812Writes).';
+
+// Fails closed with HTTP 409 unless Series 1812 flash writes are explicitly enabled.
+export function assert1812WritesEnabled(enabled: boolean): void {
+  if (!enabled) throw httpError(WRITES_1812_DISABLED_MESSAGE, 409);
+}
+
 // Sends a 6,144-byte data1812.bin image over DKS Cloud (`Send1812`). Fails closed with HTTP 409 unless `enable1812Writes` is true.
 export async function pushToGate1812(
   client: Client1812,
   request: Session1812Params,
   { files, enable1812Writes = false, onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType }: PushToGate1812Options = {},
 ): Promise<{ sessionId: string; status: string }> {
-  if (!enable1812Writes) throw httpError('1812 flash writes are currently disabled', 409);
+  assert1812WritesEnabled(enable1812Writes);
   const image = files?.[DATA1812_FILE];
   if (!Buffer.isBuffer(image) || image.length !== SERIES1812_IMAGE_SIZE) {
     throw httpError(`${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`, 400);

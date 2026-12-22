@@ -89,7 +89,7 @@ export function docsRoutes(modules: Modules): Route[] {
     // Introspects a gate API key (`Authorization: Bearer dkg_...`) so remote MCP / clients discover the key's gate, role & scopes.
     route('GET', '/api/key-info', 'public', ({ session }) => {
       if (!session?.apiKey) return [401, { error: 'Invalid or expired API key' }];
-      return [200, session.apiKey];
+      return [200, { ...session.apiKey, expiresAt: null }];
     }),
 
     // Android Digital Asset Links for App Links & Credential Manager passkey verification.

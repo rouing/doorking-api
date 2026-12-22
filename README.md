@@ -47,7 +47,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 - **Board settings:** Configure display messages, relay behavior, hold-open schedules, holidays, security levels, facility codes, elevators, and anti-passback rules.
 - **Safe working copy:** Edits remain staged in PostgreSQL until **Send to gate**. Sending uploads only modified memory blocks, then re-pulls the gate's residents to verify the board state and surface any concurrent on-device conflicts.
 - **Persistent transactions:** Retains full transaction history long after events roll out of the gate controller's internal buffer, complete with resident matching, filtering, and CSV export.
-- **Live relays & real-time events:** Read relay state and trigger momentary or hold-open relay actions (including Tracker expansion relays). Streams foreground Server-Sent Events (`GET /api/gates/:phone/events` and `GET /api/portal/gates/:phone/events` with 25s keepalives) for live `%` job progress and relay state changes, and dispatches coalesced normal-priority silent FCM `gate_sync` data pushes (`collapse_key: gate-sync-<phone>`) on job completion, relay changes, and buzz completion.
+- **Live relays & real-time events:** Read relay state and trigger momentary (`POST /api/gates/:phone/relays/:relay/pulse`, pre-arming `relay_timers` auto-release) or hold-open relay actions (including Tracker expansion relays). Streams foreground Server-Sent Events (`GET /api/gates/:phone/events` and `GET /api/portal/gates/:phone/events` with 25s keepalives) for live `%` job progress and relay state changes, and dispatches coalesced normal-priority silent FCM `gate_sync` data pushes (`collapse_key: gate-sync-<phone>`) on job completion, relay changes, and buzz completion.
 - **Scheduled jobs:** Automate sends, resident pulls, transaction pulls, and camera clip downloads on recurring schedules.
 
 ### Cameras & Media
@@ -202,4 +202,4 @@ This is an independent open-source project and is not affiliated with, endorsed 
 
 Licensed under the [MIT License](LICENSE).
 
-*Last reviewed: 2026-12-19*
+*Last reviewed: 2026-12-21*

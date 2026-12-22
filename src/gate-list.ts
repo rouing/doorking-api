@@ -842,7 +842,7 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
       grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
       ssoProviders: ssoByUser.get(row.username) || [],
       ssoProviderId: row.sso_provider_id ?? null,
-      ssoMode: (row.sso_mode || 'off') as SsoAccessMode,
+      ssoMode: row.sso_mode || 'off',
       passkeyCount: passkeyByUser.get(row.username) ?? 0,
       biometricKeyCount: biometricByUser.get(row.username) ?? 0,
       portalUnits,
@@ -1039,36 +1039,15 @@ export async function isResidentOnlyUser(store: Store, username: string): Promis
   return Boolean(res);
 }
 
-/**
- * Tables with rows about one gate, keyed by its phone number (see db.ts). Child tables referencing
- * managed_gates come before managed_gates so each table reports its own deleted row count.
- */
-const GATE_TABLES = ['gate_access', 'gate_sso_providers', 'api_keys', 'prefs', 'history', 'schedules', 'cameras', 'snapshots', 'notes',
-  'tx_history', 'tx_pulls', 'gate_files', 'gate_residents', 'gate_cards', 'gate_settings', 'gate_state', 'gate_working',
-  'relay_timers', 'gate_pull_archive', 'webhook_deliveries', 'webhooks',
-  'resident_portal', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports', 'gate_logos', 'gate_domains',
-  'gate_email_settings', 'managed_gates'];
-
-/**
- * Deletes every row about the gate, in one transaction: the gate itself, everyone's access to it and its API keys, prefs,
- * history, schedules, camera settings, snapshot log, notes, transaction history, board files and the tables decoded
- * from them; sessions that had it open close it. Returns the rows removed per table.
- *
- * @param store - Database store handle.
- * @param phoneNumber - Gate system phone number (digits or formatted).
- * @returns Promise resolving to `Record<string, number>`.
- * @throws HTTP 400 error on invalid input or conflict.
- */
-export async function deleteGateData(store: Store, phoneNumber: string): Promise<Record<string, number>> {
+// Deletes a gate and all dependent rows via PostgreSQL ON DELETE CASCADE / SET NULL (sessions.gate).
+export async function deleteGateData(store: Store, phoneNumber: string): Promise<{ managed_gates: number; user_identities: number }> {
   const phoneKey = phoneDigits(phoneNumber);
   if (!phoneKey) throw httpError('Gate phone number required');
-  const removed: Record<string, number> = {};
-  await transaction(store, async (tx) => {
-    removed.user_identities = await run(tx,
+  return transaction(store, async (tx) => {
+    const userIdentities = await run(tx,
       'DELETE FROM user_identities WHERE provider IN (SELECT id FROM gate_sso_providers WHERE phone = $1)',
       [phoneKey]);
-    for (const table of GATE_TABLES) removed[table] = await run(tx, `DELETE FROM ${table} WHERE phone = $1`, [phoneKey]);
-    await run(tx, 'UPDATE sessions SET gate = NULL WHERE gate = $1', [phoneKey]);
+    const managedGates = await run(tx, 'DELETE FROM managed_gates WHERE phone = $1', [phoneKey]);
+    return { managed_gates: managedGates, user_identities: userIdentities };
   });
-  return removed;
 }

@@ -1,4 +1,5 @@
 import { allFF, bcd, BLOCK_SIZE } from './board-files.ts';
+import { DISPLAY_LINES_OFFSET, HOLIDAY_OFFSET, HOLIDAY_ROWS, RELAY1_RANGE_TO_MIRROR } from './board-offsets.ts';
 import { settingRequires } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import type { GateCapabilities, GateSettingKind, GateSettingOption } from './types.ts';
@@ -7,9 +8,6 @@ import type { GateCapabilities, GateSettingKind, GateSettingOption } from './typ
  * Gate settings read directly from names.bin (positions from DoorKing32's send builder, FUN_004aad40).
  * Only fields whose position and encoding are confirmed are editable; the rest are shown read-only.
  */
-const DISPLAY_LINES_OFFSET = 0x190;
-const HOLIDAY_OFFSET = 0x9c3;
-const HOLIDAY_ROWS = 32;
 
 /**
  * maxLength: text types only, the most characters encode accepts. checkEdit: a further rule for a value a user sets
@@ -17,7 +15,7 @@ const HOLIDAY_ROWS = 32;
  * gives, so pulled files rebuild exactly.
  */
 interface FieldType {
-  size: number; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number; checkEdit?: (v: string) => void;
+  size: number; kind: GateSettingKind; decode: (b: Buffer) => string; encode?: (v: string) => Buffer; maxLength?: number; checkEdit?: (v: string) => void;
 }
 interface GateSettingField {
   key: string; group: string; name: string; offset: number; type: FieldType; editable?: boolean; secret?: boolean; note?: string;
@@ -57,6 +55,7 @@ const TYPES = {
   /** Space-padded text of `size` bytes, optionally capped at `max` usable input characters (e.g. marquee slot). */
   text: (size: number, max = size): FieldType => ({
     size,
+    kind: 'text',
     maxLength: max,
     decode: (buffer) => buffer.toString('latin1').trimEnd(),
     encode: (value) => {
@@ -66,6 +65,7 @@ const TYPES = {
   }),
   tone: fieldType({
     size: 1,
+    kind: 'number',
     decode: (buffer) => (buffer[0] === 0xff ? '' : buffer[0] >= 1 && buffer[0] <= 9 ? String(buffer[0]) : `? (0x${buffer[0].toString(16)})`),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -75,6 +75,7 @@ const TYPES = {
   }),
   digit: fieldType({
     size: 1,
+    kind: 'number',
     decode: (buffer) => (buffer[0] === 0xff ? '' : buffer[0] <= 9 ? String(buffer[0]) : `? (0x${buffer[0].toString(16)})`),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -84,6 +85,7 @@ const TYPES = {
   }),
   code4: fieldType({
     size: 2,
+    kind: 'text',
     decode: (buffer) => (allFF(buffer) ? '' : bcd(buffer) ?? `? (${buffer.toString('hex')})`),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
@@ -93,6 +95,7 @@ const TYPES = {
   }),
   holiday: fieldType({
     size: 2,
+    kind: 'date',
     decode: (buffer) => {
       if (allFF(buffer)) return '';
       const month = bcd(buffer.subarray(0, 1));
@@ -106,10 +109,11 @@ const TYPES = {
       return Buffer.from([toBcd(+match[1]), toBcd(+match[2])]);
     },
   }),
-  digits: (size: number): FieldType => ({ size, decode: (buffer) => [...buffer].map((byte) => (byte <= 9 ? String(byte) : byte === 0x0a ? '0' : '')).join('') }),
+  digits: (size: number): FieldType => ({ size, kind: 'text', decode: (buffer) => [...buffer].map((byte) => (byte <= 9 ? String(byte) : byte === 0x0a ? '0' : '')).join('') }),
   /** Talk time: one byte of seconds (DoorKing32 writes minutes * 60 + seconds), shown as m:ss. 0xFF = unset. */
   seconds: fieldType({
     size: 1,
+    kind: 'number',
     decode: (buffer) => (buffer[0] === 0xff ? '' : `${Math.floor(buffer[0] / 60)}:${String(buffer[0] % 60).padStart(2, '0')}`),
     encode: (value) => {
       if (value.trim() === '') return Buffer.from([0xff]);
@@ -124,6 +128,7 @@ const TYPES = {
   /** Relay strike time in seconds. DoorKing32 takes two digits, so an edit is 0-99; a stored byte above 99 reads as is. */
   byte: fieldType({
     size: 1,
+    kind: 'number',
     decode: (buffer) => String(buffer[0]),
     encode: (value) => {
       if (!/^\d{1,3}$/.test(value) || Number(value) > 255) throw new Error('a number 0-255');
@@ -136,6 +141,7 @@ const TYPES = {
   /** Facility code: 16-bit big-endian, 0xFFFF = blank. */
   code16: fieldType({
     size: 2,
+    kind: 'number',
     decode: (buffer) => (allFF(buffer) ? '' : String((buffer[0] << 8) | buffer[1])),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
@@ -146,6 +152,7 @@ const TYPES = {
   /** Facility code: stored like code16, but valid codes are 000-255 (DoorKing manual 3.7.1). */
   facility: fieldType({
     size: 2,
+    kind: 'number',
     decode: (buffer) => (allFF(buffer) ? '' : String((buffer[0] << 8) | buffer[1])),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
@@ -156,12 +163,14 @@ const TYPES = {
   /** On/off flag where 0x00 = on and 0xFF = off (facility codes enable). */
   onoff: fieldType({
     size: 1,
+    kind: 'bool',
     decode: (buffer) => (buffer[0] === 0xff ? 'No' : 'Yes'),
     encode: (value) => Buffer.from([/^(yes|on|1|true)$/i.test(value) ? 0x00 : 0xff]),
   }),
   /** Hold-open time: hour byte (0x80 set, 0x20 PM, low 5 = BCD hour 1-12) + BCD minute. Value is 24h "HH:MM". */
   holdTime: fieldType({
     size: 2,
+    kind: 'timeRange',
     decode: (buffer) => {
       if (buffer[0] === 0xff) return '';
       const h12 = bcd(Buffer.from([buffer[0] & 0x1f]));
@@ -184,6 +193,7 @@ const TYPES = {
    */
   dayMask: fieldType({
     size: 1,
+    kind: 'dayMask',
     decode: (buffer) => (buffer[0] === 0xff ? ''
       : Array.from({ length: 7 }, (_, day) => ((buffer[0] & (1 << (7 - day))) ? '1' : '0')).join('')),
     encode: (value) => {
@@ -196,6 +206,7 @@ const TYPES = {
   /** Elevator bitmap: elevator e (1-8) is bit (e-1). Value is an 8-char "0"/"1" string. 0x00 = none. */
   elevatorMask: fieldType({
     size: 1,
+    kind: 'relayMask',
     decode: (buffer) => Array.from({ length: 8 }, (_, elevator) => ((buffer[0] & (1 << elevator)) ? '1' : '0')).join(''),
     encode: (value) => {
       let byte = 0;
@@ -206,6 +217,7 @@ const TYPES = {
   /** Elevator hold time: one byte of seconds, 0xFF = unset. */
   elevatorSeconds: fieldType({
     size: 1,
+    kind: 'number',
     decode: (buffer) => (buffer[0] === 0xff ? '' : String(buffer[0])),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -219,6 +231,7 @@ const TYPES = {
    */
   relayMask: fieldType({
     size: 3,
+    kind: 'relayMask',
     decode: (buffer) => {
       if (buffer[0] === 0xff && buffer[1] === 0xff && buffer[2] === 0xff) return '0'.repeat(19);
       const v = (buffer[0] << 16) | (buffer[1] << 8) | buffer[2];
@@ -236,6 +249,7 @@ const TYPES = {
    */
   floorMask: fieldType({
     size: 8,
+    kind: 'relayMask',
     decode: (buffer) => {
       if (buffer.every((byte) => byte === 0xff)) return '';
       const floors: number[] = [];
@@ -255,6 +269,7 @@ const TYPES = {
   /** One choice stored as a byte: names[0] = 0xFF, names[i] = i. */
   choice: (names: string[]): FieldType => ({
     size: 1,
+    kind: 'enum',
     decode: (buffer) => (buffer[0] === 0xff ? names[0] : names[buffer[0]] ?? `? (0x${buffer[0].toString(16)})`),
     encode: (value) => {
       const i = names.indexOf(value);
@@ -269,6 +284,7 @@ const TYPES = {
    */
   digitFlag: (on: string, off: string): FieldType => ({
     size: 1,
+    kind: 'text',
     decode: (buffer) => (buffer[0] === 0x01 ? on : buffer[0] === 0x0a ? off : buffer[0] === 0xff ? '' : `? (0x${buffer[0].toString(16)})`),
     encode: (value) => {
       const b = value === on ? Buffer.from([0x01]) : value === off ? Buffer.from([0x0a]) : value === '' ? Buffer.from([0xff]) : rawValue(value, 1);
@@ -279,6 +295,7 @@ const TYPES = {
   /** Read-only. One byte naming a value (names[byte]); 0xFF = none. */
   named: (names: Record<number, string>): FieldType => ({
     size: 1,
+    kind: 'text',
     decode: (buffer) => (buffer[0] === 0xff ? '' : names[buffer[0]] ?? `? (0x${buffer[0].toString(16)})`),
     encode: (value) => {
       const i = Object.entries(names).find(([, label]) => label === value)?.[0];
@@ -290,6 +307,7 @@ const TYPES = {
   /** Read-only. A Unix time, 4 bytes little-endian, shown as "YYYY-MM-DD HH:MM:SS UTC". All 0xFF = none. */
   unixTime: fieldType({
     size: 4,
+    kind: 'text',
     decode: (buffer) => {
       if (allFF(buffer)) return '';
       const seconds = buffer.readUInt32LE(0);
@@ -312,6 +330,7 @@ const TYPES = {
    */
   memorySize: fieldType({
     size: 6,
+    kind: 'number',
     decode: (buffer) => {
       if (allFF(buffer)) return '';
       const index = (buffer.readUIntBE(0, 3) - 0xf80) / 20;
@@ -335,6 +354,7 @@ const TYPES = {
    */
   relayList: fieldType({
     size: 10,
+    kind: 'relayMask',
     decode: (buffer) => {
       const list = [...buffer].filter((byte) => byte !== 0xff);
       if (list.some((byte) => byte > 18)) return `? (${buffer.toString('hex')})`;
@@ -355,6 +375,7 @@ const TYPES = {
    */
   resyncList: fieldType({
     size: 11,
+    kind: 'text',
     decode: (buffer) => (buffer[0] === 0xff ? '' : Array.from({ length: 5 }, (_, i) => {
       const number = (buffer[1 + i * 2] << 8) | buffer[2 + i * 2];
       return number && number !== 0xffff ? String(number) : '';
@@ -381,6 +402,7 @@ const TYPES = {
    */
   dayList: fieldType({
     size: 7,
+    kind: 'dayMask',
     decode: (buffer) => (buffer.every((byte, day) => byte === 0xff || byte === day + 1)
       ? Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join('')
       : `? (${buffer.toString('hex')})`),
@@ -537,6 +559,7 @@ export function decodeGateSettings(buf: Buffer): GateSetting[] {
       key: field.key, group: field.group, name: field.name, offset: field.offset, size: field.type.size,
       value: field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)),
       editable: Boolean(field.editable), secret: Boolean(field.secret), note: field.note || null, maxLength: field.type.maxLength ?? null,
+      kind: field.type.kind,
       ...(requires && { requires }),
     };
   });
@@ -544,7 +567,7 @@ export function decodeGateSettings(buf: Buffer): GateSetting[] {
 
 // DoorKing32 also writes Relay 1's entry code range "to" at 0x013-0x014 (write-only mirror, FUN_004aad40/FUN_004b0020).
 export const RELAY1_RANGE_TO = 'relay1EntryCodeRangeTo';
-export const RELAY1_RANGE_TO_MIRROR = 0x13;
+export { RELAY1_RANGE_TO_MIRROR };
 
 /**
  * Entry code ranges after an edit. A relay whose range the edit changed must have both ends blank, or from <= to and

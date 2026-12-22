@@ -512,7 +512,7 @@ export function createWsUpgrade(
               hasActiveConsoleAuth: false,
               pingTimer: pingTimer!,
               inactivityTimer: inactivityTimer!,
-              expiryTimer: setTimeout(() => {}, 0),
+              expiryTimer: undefined,
               onPromoted: (handle) => { connHandle = handle; },
             };
             pendingDevices.set(verified.deviceId, pendingEntry);

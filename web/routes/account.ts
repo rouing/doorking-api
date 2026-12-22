@@ -8,6 +8,7 @@ import { requestHost } from '../auth.ts';
 import { type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 import { logger } from '../../src/logging.ts';
+import { listUserSessions, revokeUserSession, type SessionTimeouts } from '../../src/users.ts';
 
 /**
  * Account routes.
@@ -43,6 +44,15 @@ export function accountRoutes(modules: Modules): Route[] {
     };
   };
   const fcmReply = async (user: string) => ({ enabled: modules.push.fcmEnabled(), tokens: await dk.listFcmTokens(store, user) });
+  const sessionTimeouts = (): SessionTimeouts => ({
+    idleMs: config.security.sessionIdleMinutes * 60_000,
+    maxAgeMs: config.security.sessionMaxHours * 3_600_000,
+    nativeIdleMs: config.security.nativeSessionIdleDays * 86_400_000,
+    nativeMaxAgeMs: config.security.nativeSessionMaxDays * 86_400_000,
+  });
+  const activeSessionsReply = async (user: string, currentTokenHash?: string) => ({
+    sessions: await listUserSessions(store, user, { ...sessionTimeouts(), currentTokenHash }),
+  });
   const aiClientsReply = async (user: string) => {
     const sessions = await dk.listMcpSessions(store, user);
     const enriched = await Promise.all(sessions.map(async (s) => {
@@ -363,11 +373,11 @@ export function accountRoutes(modules: Modules): Route[] {
       logger('session').info`${session.user} requested push passkey approval (${deviceLabel}, ${ip})`;
       return [201, { id: created.id, numberMatch: created.numberMatch, expiresAt: created.expiresAt }];
     }),
-    route('GET', '/api/me/passkey-approval-requests/pending', 'user', async ({ session }) => [
+    route('GET', '/api/me/passkey-approval-requests/pending', 'user', ({ session }) => [
       200,
       { requests: pushApprovals.listPendingForUser(session.user) },
     ]),
-    route('GET', '/api/me/passkey-approval-requests/:id', 'user', async ({ session, params }) => {
+    route('GET', '/api/me/passkey-approval-requests/:id', 'user', ({ session, params }) => {
       const result = pushApprovals.getForRequester(session.user, session.tokenHash, params.id);
       if (!result) return [404, { error: 'Approval request not found' }];
       return [200, result];
@@ -615,6 +625,18 @@ export function accountRoutes(modules: Modules): Route[] {
       const revoked = await dk.revokeMcpSession(store, session.user, params.id);
       if (revoked) logger('session').info`${session.user} revoked AI client session ${params.id}`;
       return [200, await aiClientsReply(session.user)];
+    }, { socialAllowed: 'pure-resident' }),
+
+    // Active sign-in sessions across web, native, and Wear OS devices (list and revoke by 16-hex prefix ID).
+    route('GET', '/api/me/sessions', 'user', async ({ session }) => [
+      200,
+      await activeSessionsReply(session.user, session.tokenHash),
+    ], { socialAllowed: 'pure-resident' }),
+    route('DELETE', '/api/me/sessions/:id', 'user', async ({ session, params }) => {
+      const revoked = await revokeUserSession(store, session.user, params.id);
+      if (!revoked) return [404, { error: 'Session not found' }];
+      logger('session').info`${session.user} revoked session ${params.id}`;
+      return [200, { ok: true, ...(await activeSessionsReply(session.user, session.tokenHash)) }];
     }, { socialAllowed: 'pure-resident' }),
   ];
 }

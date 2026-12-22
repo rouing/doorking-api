@@ -448,7 +448,7 @@
         ],
         "summary": "Transactions",
         "x-role": "readonly",
-        "description": "The transaction history, newest first, with names from the working copy, one page at a time: the newest `limit` (default 2000, at most 10000); `transactions.next` is the `before` that asks for the older page (null when there is none).\n\n**Read-only or admin key.**",
+        "description": "The transaction history, newest first, with names from the working copy, one page at a time: the newest `limit` hardware rows (default 2000, at most 10000); `transactions.next` is the `before` that asks for the older page (null when there is none). Optional filters (`eventType`, `cardNumber`, `directoryCode`, `from`, `to`, `query`) filter server-side across paginated chunks and return a `transactions.next` cursor when older history remains. In-window resident-portal events merged into a chunk may cause `rows.length` to exceed `limit` slightly so `transactions.next` stays an exact `tx_history` cursor without gaps or duplicates.\n\n**Read-only or admin key.**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -458,6 +458,24 @@
           },
           {
             "$ref": "#/components/parameters/txBefore"
+          },
+          {
+            "$ref": "#/components/parameters/txEventType"
+          },
+          {
+            "$ref": "#/components/parameters/txCardNumber"
+          },
+          {
+            "$ref": "#/components/parameters/txDirectoryCode"
+          },
+          {
+            "$ref": "#/components/parameters/txFrom"
+          },
+          {
+            "$ref": "#/components/parameters/txTo"
+          },
+          {
+            "$ref": "#/components/parameters/txQuery"
           }
         ],
         "responses": {
@@ -470,6 +488,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1471,7 +1492,7 @@
         ],
         "summary": "Change preferences",
         "x-role": "editor",
-        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).\n\nOn Series 1812 gates, `relayLabels` writes are ignored (derived from the board image) and submitting a differing `areaCodes` returns `409 Conflict`.",
+        "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).\n\nOn Series 1812 gates, relay names live on the board image: echoed unchanged `relayLabels` are ignored with a deprecation warning, while any modified `relayLabels` value returns `409 Conflict` (`Relay names for this gate are stored on the board. Update them via PUT /settings instead.`). Submitting a differing `areaCodes` also returns `409 Conflict`.",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3968,6 +3989,143 @@
         "x-auth": "apikey"
       }
     },
+    "/api/gates/{phone}/relays/{relay}/pulse": {
+      "post": {
+        "tags": [
+          "Relays"
+        ],
+        "summary": "Momentarily pulse a relay open",
+        "x-auth": "apikey",
+        "x-role": "editor",
+        "description": "Staff momentary pulse (`gate-editor`; not in step-up so Wear OS can open without passkey step-up). Delegated MCP sessions require the `doorking:physical` scope and per-relay authorization. Pre-arms `relay_timers` before calling `controlRelays` and auto-releases after `pulseSeconds` (default `4`, clamped to `2-15`).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/relay"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pulseSeconds": {
+                    "type": "number",
+                    "minimum": 2,
+                    "maximum": 15,
+                    "default": 4,
+                    "description": "Momentary pulse duration in seconds (rounded and clamped to 2-15)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Relay pulsed (or skipped when already open).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "relay",
+                    "pulseSeconds",
+                    "alreadyOpen",
+                    "releaseAt"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "relay": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 18
+                    },
+                    "pulseSeconds": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 15
+                    },
+                    "alreadyOpen": {
+                      "type": "boolean"
+                    },
+                    "releaseAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Live relays unavailable (`code: LIVE_RELAYS_UNAVAILABLE`) or gate connection busy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "LIVE_RELAYS_UNAVAILABLE"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "connection",
+                        "family",
+                        "boardRevision"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/gates/{phone}/relays/{relay}/hold-record": {
       "delete": {
         "tags": [
@@ -4543,6 +4701,61 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/session/watch-token": {
+      "post": {
+        "tags": [
+          "Auth & Session"
+        ],
+        "summary": "Mint a device-scoped Wear OS session token",
+        "description": "Creates a distinct `wear` session sharing the native lifetime policy and preserving `authClass`. Refused with `403` when called with a delegated `mcpGrant` session.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Minted Wear OS session token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "token",
+                    "sessionId",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "description": "Device-scoped bearer token prefixed with `dks_`."
+                    },
+                    "sessionId": {
+                      "type": "string",
+                      "description": "16-hex prefix identifier for session listing and revocation."
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -7560,6 +7773,105 @@
         }
       }
     },
+    "/api/me/sessions": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "List active sign-in sessions for the signed-in user",
+        "description": "Lists active web, native, and Wear OS sessions with their 16-hex prefix IDs and expiry timestamps.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sessions"
+                  ],
+                  "properties": {
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ActiveUserSessionInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/me/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Revoke an active sign-in session by 16-hex prefix ID",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session revoked; returns remaining active sessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "sessions"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ActiveUserSessionInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/me/ai-clients/{id}": {
       "delete": {
         "tags": [
@@ -8154,6 +8466,9 @@
           },
           {
             "$ref": "#/components/parameters/memPlus"
+          },
+          {
+            "$ref": "#/components/parameters/fallbackConnType"
           }
         ],
         "responses": {
@@ -8168,6 +8483,10 @@
                     "firmwareRange"
                   ],
                   "properties": {
+                    "connType": {
+                      "$ref": "#/components/schemas/ConnType",
+                      "description": "Resolved connection type (included when `fallbackConnType=true`)."
+                    },
                     "capabilities": {
                       "$ref": "#/components/schemas/GateCapabilities"
                     },
@@ -8910,7 +9229,37 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict, including post-send verification mismatch (`code: \"VERIFICATION_MISMATCH\"` with `differentBlocks`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFICATION_MISMATCH"
+                      ]
+                    },
+                    "differentBlocks": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -9827,7 +10176,31 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": [
+                    "removed"
+                  ],
+                  "properties": {
+                    "removed": {
+                      "type": "object",
+                      "required": [
+                        "managed_gates",
+                        "user_identities"
+                      ],
+                      "properties": {
+                        "managed_gates": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "user_identities": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "filesError": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -11144,6 +11517,13 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "expiresAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
                     }
                   }
                 }
@@ -11217,6 +11597,10 @@
                       "items": {
                         "$ref": "#/components/schemas/BridgeDeviceInfo"
                       }
+                    },
+                    "serialBaudWarning": {
+                      "type": "string",
+                      "description": "Present when the active bridge's serial baud rate is not in the gate's `capabilities.serialBauds`."
                     }
                   }
                 }
@@ -11795,7 +12179,7 @@
           "Gate Admin"
         ],
         "summary": "Get network and server configuration from a Serial Bridge owned by this gate (AC-20)",
-        "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverUrl`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
+        "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverHost`, transitional `serverUrl`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -11866,7 +12250,7 @@
           "Gate Admin"
         ],
         "summary": "Update network and server configuration on a Serial Bridge with 300 s auto-revert trial (AC-21, RC-7)",
-        "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverUrl` on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
+        "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverHost` (or transitional `serverUrl`) on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -14767,6 +15151,75 @@
       }
     },
     "parameters": {
+      "txEventType": {
+        "name": "eventType",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": "Exact case-insensitive match on event type."
+      },
+      "txCardNumber": {
+        "name": "cardNumber",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "description": "Exact match on card/credential number."
+      },
+      "txDirectoryCode": {
+        "name": "directoryCode",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "description": "Match on normalized directory code."
+      },
+      "txFrom": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": "Inclusive lower timestamp bound (ISO 8601 string or epoch milliseconds)."
+      },
+      "txTo": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": "Inclusive upper timestamp bound (ISO 8601 string or epoch milliseconds)."
+      },
+      "txQuery": {
+        "name": "query",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "description": "Case-insensitive substring search across event type, number, name, access, relay, and directory code."
+      },
+      "fallbackConnType": {
+        "name": "fallbackConnType",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "boolean"
+        },
+        "description": "When `true` (or `1`), an unsupported `connType` falls back to the family's first allowed connection type and includes the resolved `connType` in the response."
+      },
       "suggestCount": {
         "name": "count",
         "in": "query",
@@ -16433,6 +16886,9 @@
       },
       "GateInfo": {
         "type": "object",
+        "required": [
+          "openableRelays"
+        ],
         "properties": {
           "phoneNumber": {
             "type": "string"
@@ -16614,11 +17070,27 @@
           "linkOffline": {
             "type": "boolean",
             "description": "true when idle and the gate's Serial Bridge device is offline or not ready (AC-14)"
+          },
+          "percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Estimated progress percentage while running, or `null`."
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable progress phase label while running, or `null`."
           }
         },
         "required": [
           "state",
-          "log"
+          "log",
+          "percent",
+          "phase"
         ]
       },
       "SendPreview": {
@@ -16673,6 +17145,12 @@
                       },
                       "to": {
                         "type": "string"
+                      },
+                      "fieldKey": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
                       }
                     }
                   }
@@ -17109,6 +17587,9 @@
       },
       "SettingField": {
         "type": "object",
+        "required": [
+          "kind"
+        ],
         "properties": {
           "key": {
             "type": "string"
@@ -18474,6 +18955,13 @@
           "mcpGrant": {
             "$ref": "#/components/schemas/McpGrant"
           },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "gate": {
             "oneOf": [
               {
@@ -19453,7 +19941,8 @@
           "supportsCards",
           "supportsSecurityLevels",
           "serialBauds",
-          "localRelays"
+          "localRelays",
+          "manualRelayRefreshOnly"
         ],
         "properties": {
           "systemFamily": {
@@ -19604,6 +20093,10 @@
             "type": "boolean",
             "description": "Whether on-site browser relay testing over Web Serial is supported."
           },
+          "manualRelayRefreshOnly": {
+            "type": "boolean",
+            "description": "True when live relays must be refreshed manually rather than auto-polled."
+          },
           "liveRelaysReason": {
             "type": "string",
             "enum": [
@@ -19612,6 +20105,13 @@
               "boardRevision"
             ],
             "description": "Present only when liveRelays is false: why live relays are unavailable."
+          },
+          "liveRelaysMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable explanation when `liveRelays` is `false`."
           }
         }
       },
@@ -19762,6 +20262,7 @@
           "allowedPorts",
           "serialEnabled",
           "bridgeEnabled",
+          "bridgeHost",
           "bridgeUrl",
           "radioUpdateEnabled"
         ],
@@ -19783,12 +20284,19 @@
             "type": "boolean",
             "description": "Whether ESP32-P4 Serial Bridge connections are enabled on this server (`transports.bridge.enabled` / `BRIDGE_ENABLED`)."
           },
+          "bridgeHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical public bridge host when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
+          },
           "bridgeUrl": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
+            "description": "Transitional canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
           },
           "radioUpdateEnabled": {
             "type": "boolean",
@@ -20374,11 +20882,13 @@
           "server": {
             "type": "object",
             "required": [
-              "url",
               "state"
             ],
-            "description": "WebSocket server link status (`RC-6`).",
+            "description": "WebSocket server link status (`RC-6`). At least one of `host` or transitional `url` is present.",
             "properties": {
+              "host": {
+                "type": "string"
+              },
               "url": {
                 "type": "string"
               },
@@ -20520,10 +21030,9 @@
           "ip",
           "mask",
           "gw",
-          "dns",
-          "serverUrl"
+          "dns"
         ],
-        "description": "Serial Bridge network and server configuration returned by `GET /api/gates/{phone}/bridges/{id}/config` (`AC-20`, `RC-5`). `wifiSsid` and `wifiPassSet` are read-only and present on `p4-wifi6` (`INV-24`).",
+        "description": "Serial Bridge network and server configuration returned by `GET /api/gates/{phone}/bridges/{id}/config` (`AC-20`, `RC-5`). Returns `serverHost` alongside transitional `serverUrl`. `wifiSsid` and `wifiPassSet` are read-only and present on `p4-wifi6` (`INV-24`).",
         "properties": {
           "hostname": {
             "type": "string",
@@ -20550,9 +21059,13 @@
             "type": "string",
             "description": "Static IPv4 DNS server."
           },
+          "serverHost": {
+            "type": "string",
+            "description": "Target Serial Bridge server hostname."
+          },
           "serverUrl": {
             "type": "string",
-            "description": "Target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
+            "description": "Transitional target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
           },
           "configured": {
             "type": "boolean",
@@ -20664,9 +21177,13 @@
             "type": "string",
             "description": "Static IPv4 DNS server (or empty string to clear)."
           },
+          "serverHost": {
+            "type": "string",
+            "description": "Target Serial Bridge server hostname."
+          },
           "serverUrl": {
             "type": "string",
-            "description": "Target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
+            "description": "Transitional target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
           },
           "mdnsEnabled": {
             "type": "boolean",
@@ -21609,6 +22126,85 @@
         },
         "description": "A relay hold recorded by the server (timed or untimed)."
       },
+      "ActiveUserSessionInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "client",
+          "authClass",
+          "createdAt",
+          "lastSeen",
+          "expiresAt",
+          "gate",
+          "current"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string",
+            "enum": [
+              "web",
+              "native",
+              "wear"
+            ]
+          },
+          "authClass": {
+            "type": "string",
+            "enum": [
+              "full",
+              "social_resident"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "gate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BoardNotice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "code",
+          "message"
+        ],
+        "description": "Structured firmware or board notice produced server-side for clients.",
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
       "BoardInfo": {
         "type": "object",
         "additionalProperties": false,
@@ -21635,6 +22231,12 @@
             "type": "string",
             "maxLength": 8,
             "description": "1812 compatibility suffix string."
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardNotice"
+            }
           }
         }
       },

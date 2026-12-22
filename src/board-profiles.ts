@@ -5,6 +5,7 @@
  * family and connection type. A profile can only remove; an input that is Not set or Unknown removes nothing.
  */
 import type { RecordChange } from './audit.ts';
+import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
 import type { BoardModel, BoardRevision, GateCapabilities, MemPlus, ProfileCheck, SystemFamily } from './types.ts';
 
 /** What a rule takes away: `false` for a capability, or the values to take out of a list. */
@@ -322,8 +323,6 @@ export function profileChangeRefusal(
   return null;
 }
 
-/** names.bin byte of the Memory chips setting; this module reads it itself because it cannot import gate-settings.ts. */
-const MEMORY_CHIPS_OFFSET = 0xfb;
 
 /** The chip byte each Series 30 model goes with: no MemPLUS on the 1834, MemPLUS on the others. */
 const SERIES30_MODEL_CHIPS: Partial<Record<BoardModel, number>> = { '1833': 0x01, '1834': 0x00, '1835': 0x01, '1837': 0x01, '1838': 0x01 };

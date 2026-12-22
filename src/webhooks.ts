@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { BLOCKED_HOSTNAME_RE, createSafeFetch, isBlockedIp } from './net-safety.ts';
+import { createSafeFetch, isBlockedHost } from './net-safety.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
 export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
@@ -54,15 +54,9 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
   lastStatus: row.last_status, lastError: row.last_error, createdAt: row.created_at, sentAt: row.sent_at,
 });
 
-/** True when `host` (with or without IPv6 brackets) is loopback, private, link-local, or internal. */
-function isBlockedHost(host: string): boolean {
-  const clean = host.replace(/^\[|\]$/g, '');
-  return BLOCKED_HOSTNAME_RE.test(clean) || isBlockedIp(clean);
-}
-
 /**
- * Validates an external HTTPS destination URL, blocking non-HTTPS schemes, loopback/private/link-local literal IPs,
- * and `.local`/`.localhost` hostnames.
+ * Validates an external HTTPS destination URL, blocking non-HTTPS schemes, embedded credentials, IPv6 zone
+ * identifiers, loopback/private/link-local literal IPs, and `.local`/`.localhost` hostnames.
  */
 export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Webhook URL'): string {
   const raw = String(given ?? '').trim();
@@ -70,6 +64,12 @@ export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Web
   try { parsed = new URL(raw); } catch { throw httpError(`${label} must be a valid https:// URL`); }
   if (parsed.protocol !== 'https:' && !(allowLocal && parsed.protocol === 'http:')) {
     throw httpError(`${label} must use https://`);
+  }
+  if (parsed.username || parsed.password) {
+    throw httpError(`${label} must not include embedded credentials`);
+  }
+  if (parsed.hostname.includes('%')) {
+    throw httpError(`${label} must not include an IPv6 zone identifier`);
   }
   if (!allowLocal && isBlockedHost(parsed.hostname)) {
     throw httpError(`${label} cannot target loopback, private network, or link-local addresses`);
@@ -223,8 +223,6 @@ export async function queueWebhookEvent(store: Store, phone: string, event: Webh
   return matching.length;
 }
 
-const NATIVE_FETCH = globalThis.fetch;
-
 const safeWebhookFetch = createSafeFetch({
   allowLocal: false,
   followRedirects: false,
@@ -232,12 +230,11 @@ const safeWebhookFetch = createSafeFetch({
   label: 'Webhook',
 });
 
-async function postSigned(url: string, secret: string, event: string, deliveryId: string, body: string, fetchFn: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
+async function postSigned(url: string, secret: string, event: string, deliveryId: string, body: string, fetchFn?: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = signWebhookPayload(secret, timestamp, body);
   try {
-    // Use DNS-pinning fetch for live deliveries; keep direct invocation when tests inject or stub fetch.
-    const transport = fetchFn === NATIVE_FETCH ? safeWebhookFetch : fetchFn;
+    const transport = fetchFn ?? safeWebhookFetch;
     const res = await transport(url, {
       method: 'POST',
       redirect: 'error',
@@ -263,7 +260,7 @@ async function postSigned(url: string, secret: string, event: string, deliveryId
 // Delivers due queued webhooks with retry backoff, clearing encrypted payloads once sent or exhausted.
 export function deliverQueuedWebhooks(
   store: Store,
-  { fetchFn = fetch, log = () => {} }: { fetchFn?: typeof fetch; log?: (msg: string) => void } = {},
+  { fetchFn, log = () => {} }: { fetchFn?: typeof fetch; log?: (msg: string) => void } = {},
 ): Promise<{ sent: number; failed: number }> {
   return processOutbox<DeliveryRow & { url: string; secret: string; enabled: boolean }>(store, {
     table: 'webhook_deliveries',
@@ -311,7 +308,7 @@ export async function listWebhookDeliveries(store: Store, phone: string, limit =
  * @returns Promise resolving to `{ ok, status, error? }`.
  * @throws HTTP 404 error when the webhook does not exist.
  */
-export async function sendTestWebhook(store: Store, phone: string, id: string, fetchFn: typeof fetch = fetch): Promise<{ ok: boolean; status: number; error?: string }> {
+export async function sendTestWebhook(store: Store, phone: string, id: string, fetchFn?: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
   const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [phoneDigits(phone), id]);
   if (!row) throw httpError('Webhook not found', 404);
   const body = JSON.stringify({ event: 'webhook.test', phone: phoneDigits(phone), timestamp: new Date().toISOString(), data: { webhookId: row.id, name: row.name } });

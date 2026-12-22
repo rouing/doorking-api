@@ -12,14 +12,16 @@ import type { Body, Gate, Reply, Session, SnapRun } from './context.ts';
 import type { ContextModule } from './context.ts';
 import type { EditingModule } from './editing.ts';
 import { logger, logMessages } from '../src/logging.ts';
+import { DELETING_GATE_TEXT, type LockManager } from './jobs/lock-manager.ts';
 
 /**
  * Create snapshots.
  *
  * @param deps - Injected module dependencies.
+ * @param lockManager - Shared unified lock manager.
  * @returns Operation result.
  */
-export function createSnapshots(deps: ContextModule & EditingModule) {
+export function createSnapshots(deps: ContextModule & EditingModule, lockManager: Pick<LockManager, 'snapRefreshes' | 'isDeleting'>) {
   const { cameras, cameraTransactions, config, gateEvents, ROOT, store } = deps;
   const emitSnapRun = (phone: string, run: SnapRun) => {
     const { state, startedAt, finishedAt, log, minute, progress, result, error, again, stopping } = run;
@@ -34,7 +36,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
    */
   const snapRuns = new Map<string, SnapRun>(); // phone -> { state, startedAt, finishedAt?, log, progress?, result?, error?, again?, stopping? }
   const snapAborts = new Map<string, AbortController>(); // phone -> AbortController of the running run
-  const snapRefreshes = new Map<string, Promise<unknown>>(); // phone -> Promise of the last single-picture refresh (they run one at a time)
+  const snapRefreshes = lockManager.snapRefreshes; // phone -> Promise of the last single-picture refresh (they run one at a time)
   const snapTidies = new Map<string, Promise<void>>(); // phone -> the snapshot clean-up running now (one at a time per gate)
 
   /**
@@ -47,6 +49,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
    * @returns Operation result.
    */
   function refreshSnapshot(phone: string, dir: string, minute: string, file: string) {
+    if (lockManager.isDeleting(phone)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     const run = Promise.all([snapRefreshes.get(phone), snapTidies.get(phone)]).catch(() => {}).then(() =>
       dk.refreshSnapshot(store, cameras, { phone, dir, minute, file }, { log: logMessages('camera') }));
     snapRefreshes.set(phone, run);
@@ -122,6 +125,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
    * @returns Promise resolving to `SnapRun`.
    */
   function queueSnapshots(phone: string, dir: string, minute?: string): Promise<SnapRun> {
+    if (lockManager.isDeleting(phone)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     const cur = snapRuns.get(phone);
     if (cur && cur.state === 'running') {
       cur.again = true;
@@ -161,7 +165,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
       run.finishedAt = new Date();
       emitSnapRun(phone, run);
       if (snapAborts.get(phone) === abort) snapAborts.delete(phone);
-      if (run.again && !abort.signal.aborted) queueSnapshots(phone, dir);
+      if (run.again && !abort.signal.aborted) void queueSnapshots(phone, dir);
       return run;
     })() });
     return run.done;
@@ -204,7 +208,7 @@ export function createSnapshots(deps: ContextModule & EditingModule) {
     mode: 'Save', frames: 'Frames per transaction', framesAfter: 'Frames after the minute', clipTries: 'Video tries', events: 'Transactions', backfillHours: 'Look back (hours)',
     keepDays: 'Keep pictures',
   };
-  const cameraText = (key: string, value: unknown): string => (key === 'keepDays' ? (value ? `${value} days` : 'Forever') : value == null ? '' : key === 'channels'
+  const cameraText = (key: string, value: unknown): string => (key === 'keepDays' ? (value && (typeof value === 'number' || typeof value === 'string') ? `${value} days` : 'Forever') : value == null ? '' : key === 'channels'
     ? (value as CameraChannel[]).map((channel) => `${channel.channel}${channel.name ? ` ${channel.name}` : ''}${channel.relays?.length ? ` (relays ${channel.relays.join(', ')})` : ''}`).join(', ') : String(value));
   /**
    * Saves the gate's camera settings and records the change (never the password) in the gate's history.

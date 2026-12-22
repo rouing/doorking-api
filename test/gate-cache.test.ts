@@ -28,26 +28,14 @@ import {
   endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine, baseBoard, rcv,
 } from './helpers/gate-cache-harness.ts';
 
-test('history patch reverts a change, and refuses when a later change touched the same bytes', () => {
+test('diffBuffers records changed byte runs and marks length changes as whole', () => {
   const before = Buffer.alloc(64, 0x20);
   const after = Buffer.from(before);
   after.write('Smith', 10, 'latin1');
   const patch = dk.diffBuffers(before, after);
   assert.strictEqual(patch.runs.length, 1);
-  const other = Buffer.from(after);
-  other[40] = 0x41; // a later edit elsewhere is kept
-  const back = dk.undoPatch(other, patch);
-  assert.strictEqual(back.toString('latin1', 10, 15), '     ');
-  assert.strictEqual(back[40], 0x41);
-  const clash = Buffer.from(after);
-  clash[11] = 0x41; // a later edit to the same bytes
-  assert.strictEqual(dk.undoPatch(clash, patch), null);
-  // Size changes (area-code layout) keep whole files.
-  const bigger = Buffer.alloc(80, 0x20);
-  const whole = dk.diffBuffers(before, bigger);
+  const whole = dk.diffBuffers(before, Buffer.alloc(80, 0x20));
   assert.ok(whole.whole);
-  assert.ok(dk.undoPatch(bigger, whole).equals(before));
-  assert.strictEqual(dk.undoPatch(Buffer.alloc(80, 0), whole), null);
 });
 
 test('help page: the user guide renders, every "#section" link has its heading, text is escaped', () => {
@@ -689,10 +677,9 @@ test('deleteGateData removes every row about one gate, all access to it, and not
   await dk.upsertGateEmailSettings(store, '5550100', { mode: 'default', fromName: 'Gate A', replyTo: 'a@example.com' }, 'user1', emailCtx);
   await dk.upsertGateEmailSettings(store, '5550111', { mode: 'default', fromName: 'Gate B', replyTo: 'b@example.com' }, 'user1', emailCtx);
   const removed = await dk.deleteGateData(store, '555-0100');
-  assert.deepStrictEqual(
-    [removed.managed_gates, removed.gate_access, removed.prefs, removed.notes, removed.history, removed.gate_email_settings],
-    [1, 2, 1, 1, 1, 1],
-  );
+  assert.deepStrictEqual(removed, { managed_gates: 1, user_identities: 0 });
+  assert.deepStrictEqual(await dk.getNotes(store, '5550100'), {});
+  assert.deepStrictEqual(await dk.listHistory(store, '5550100'), []);
   assert.deepStrictEqual(await dk.userGates(store, 'user2'), []);
   assert.deepStrictEqual((await dk.userGates(store, 'user1')).map((g) => g.phoneNumber), ['5550111']);
   assert.strictEqual((await dk.findSession(store, tok, 60000)).gate, null);
@@ -716,9 +703,9 @@ test('history lists newest first, hides patches and marks reverted events', with
   assert.ok(list.every((e) => !('files' in e)));
   assert.strictEqual(list[2].revertible, false);
   assert.strictEqual(list[2].revertedBy.user, 'user2');
-  assert.strictEqual(list[0].revertible, true);
+  assert.strictEqual(list[0].revertible, false);
   assert.strictEqual(list[1].revertible, false);
-  assert.ok((await dk.historyEvent(store, '5550100', list.at(-1).id)).event.files); // kept for reverting
+  assert.ok((await dk.historyEvent(store, '5550100', list.at(-1).id)).event.files); // kept viewable for audit
 }));
 
 test('entryHistory: one directory code\'s changes, newest first, with who and when, and reverts marked', withStore(async (store) => {
@@ -1109,7 +1096,7 @@ test('API keys: per gate, shown once, stored hashed, role and expiry, revoked at
   assert.strictEqual(await dk.revokeApiKey(store, '5550100', apiKey.id), 'Home Assistant');
   assert.strictEqual(await dk.findApiKey(store, key), null);
   const other = await dk.createApiKey(store, '5550111', { name: 'Other', role: 'readonly' }, 'ann');
-  assert.strictEqual((await dk.deleteGateData(store, '5550111')).api_keys, 1);
+  assert.strictEqual((await dk.deleteGateData(store, '5550111')).managed_gates, 1);
   assert.strictEqual(await dk.findApiKey(store, other.key), null);
 }));
 

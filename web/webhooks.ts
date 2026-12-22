@@ -15,7 +15,7 @@ import { logger, logMessages } from '../src/logging.ts';
  * @returns Webhook emission, delivery tick, and graceful-shutdown helpers.
  */
 export function createWebhooks(deps: ContextModule) {
-  const { store } = deps;
+  const { store, webhookFetch } = deps;
   /**
    * One delivery batch at a time. A call while a batch runs (its rows already selected) asks for one more batch straight
    * after it, so the new webhook does not wait for the 30-second timer; a failed batch is not repeated for its own sake.
@@ -30,7 +30,7 @@ export function createWebhooks(deps: ContextModule) {
         do {
           deliverAgain = false;
           try {
-            await dk.deliverQueuedWebhooks(store, { log: logMessages('server') });
+            await dk.deliverQueuedWebhooks(store, { fetchFn: webhookFetch, log: logMessages('server') });
           } catch (err) {
             logger('server').error`Webhook outbox failed: ${(err as Error).message}`;
           }

@@ -8,14 +8,15 @@ import * as dk from '../index.ts';
 import type { RcvRecord } from '../src/board-files.ts';
 import type { TxRow } from '../src/camera-settings.ts';
 import type { BoardBuffers, ResidentEdit } from '../src/residents-edit.ts';
-import type { Patch, RecordChange } from '../src/audit.ts';
+import type { RecordChange } from '../src/audit.ts';
 import type { ValuesPatch, WorkingState } from '../src/gate-state.ts';
 import type { CacheStatus } from '../src/gate-cache.ts';
 import type { FamilyApplySettingsResult } from '../src/families/types.ts';
-import type { AreaCodeMode, BoardFiles, BoardModel, DeviceRange, GatePrefs, GateTracker, SystemFamily, TransactionRow } from '../src/types.ts';
+import type { AreaCodeMode, BoardFiles, BoardModel, DeviceRange, GateConfig, GatePrefs, GateTracker, SystemFamily, TransactionRow } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
+import { attachBoardNotices } from '../src/families/index.ts';
 
 /** The History summary of Reset to gate. */
 export const RESET_SUMMARY = 'Reset the working copy to the gate (unsent changes dropped)';
@@ -260,7 +261,7 @@ function createWorkingCopy(deps: ContextModule) {
       cache: status,
       fields,
       systemFamily,
-      boardInfo,
+      boardInfo: attachBoardNotices(boardInfo, systemFamily),
     }];
   }
   /**
@@ -527,7 +528,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
    * @returns Promise resolving to the operation result.
    */
   async function logChange(session: Session, gate: Gate, entry: Record<string, unknown>, before: ModedFiles | null, prefs: PrefsChange | null = null,
-    known?: ModedFiles, db: dk.Store = store) {
+    known?: ModedFiles, db: dk.Store = store, opts?: { deferLog?: (fn: () => void) => void }) {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const now = known || await workingFiles(gate.phoneNumber, gate.systemFamily, db);
     // A change of area-code mode alone (a blank-table conversion) changes no byte and is still a change.
@@ -540,8 +541,18 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     const event = await dk.addEvent(db, gate.phoneNumber, {
       user: session.user, action: 'change', ...entry, details, ...(values && { values }), ...(prefs && { prefs }),
     });
-    logger('change').info`${`Gate ${gate.phoneNumber}: ${String(entry.summary || entry.action || 'change')} by ${session.user}`
-      + `${values ? ` (${Object.keys(values).join(', ')})` : ''}`}`;
+    const valueKeys = values ? Object.keys(values) : [];
+    const writeLog = () => {
+      const label = typeof entry.summary === 'string' && entry.summary
+        ? entry.summary
+        : typeof entry.action === 'string' && entry.action
+          ? entry.action
+          : 'change';
+      logger('change').info`${`Gate ${gate.phoneNumber}: ${label} by ${session.user}`
+        + `${valueKeys.length ? ` (${valueKeys.join(', ')})` : ''}`}`;
+    };
+    if (opts?.deferLog) opts.deferLog(writeLog);
+    else writeLog();
     return event;
   }
   /**
@@ -563,18 +574,21 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     return serial(gate.phoneNumber, async () => {
       const held = claim?.();
       if (held && typeof held !== 'function') return held;
+      const afterCommit: (() => void)[] = [];
       try {
-        return await dk.transaction(store, async (tx) => {
+        const result = await dk.transaction(store, async (tx) => {
           const working = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
           const ctx: EditContext = { systemFamily: gate.systemFamily, beforeFiles: working?.files ?? null, beforeMode: working?.mode ?? null, tx };
           const out = await fn(ctx);
           if (out[0] < 300) {
             const known = ctx.afterFiles ? { files: ctx.afterFiles, mode: ctx.afterMode ?? null } : undefined;
             const was = ctx.beforeFiles ? { files: ctx.beforeFiles, mode: ctx.beforeMode } : null;
-            await logChange(session, gate, entry, was, null, known, tx);
+            await logChange(session, gate, entry, was, null, known, tx, { deferLog: (fn) => afterCommit.push(fn) });
           }
           return out;
         });
+        for (const fn of afterCommit) fn();
+        return result;
       } finally {
         if (typeof held === 'function') held();
       }
@@ -604,7 +618,9 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     const work = await dk.readCacheFiles(store, gate.phoneNumber);
     const baseFiles = dk.extractFiles(adapter, work, 'base');
     const baseMode = dk.extractMode(adapter, work, 'base');
-    const workingSecrets = adapter.directory.extractWorkingSecrets?.(baseFiles, before.files) ?? null;
+    const workingSecrets = adapter.directory.extractWorkingSecrets
+      ? (await dk.loadWorkingSecrets(store, gate.phoneNumber)).secrets
+      : null;
     let built: BoardFiles;
     try {
       built = adapter.directory.buildFiles(
@@ -619,29 +635,6 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
       if (!built[name].equals(before.files[name])) files[name] = built[name];
     }
     return { files, mode: undone.areaCodeMode };
-  }
-  /**
-   * Entries from before 2026-11-12 carry byte patches of the files instead. The area-code mode is what the restored
-   * file states, else the working copy's.
-   *
-   * @param gate - Resolved managed gate record with role and DKS credentials.
-   * @param before - Files before the change.
-   * @param patches - `Record<string, Patch>` value.
-   * @returns `ModedFiles` result.
-   */
-  function filesWithPatchesUndone(gate: Gate, before: ModedFiles, patches: Record<string, Patch>): ModedFiles {
-    const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    const files: BoardFiles = Object.fromEntries(Object.entries(patches).map(([name, patch]) => {
-      const current = before.files[name];
-      if (!current) throw dk.httpError(`Cannot revert ${name}: file not in working copy.`, 409);
-      const buffer = dk.undoPatch(current, patch);
-      if (!buffer) throw dk.httpError(`Cannot revert ${name}: ${LATER_CHANGE}`, 409);
-      return [name, buffer];
-    }));
-    const mode = adapter.directory.modeEvidence
-      ? adapter.directory.modeEvidence({ ...before.files, ...files }) ?? before.mode
-      : before.mode;
-    return { files, mode };
   }
   /**
    * The prefs change that undoes change (refused when a later change touched the same prefs).
@@ -660,41 +653,21 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     return { before: change.after, after: change.before };
   }
   /**
-   * Whether a History entry is a Reset to gate or a pull-archive restore, or a revert of one at any depth (reverting
-   * that redoes or undoes it again): marked by `what` since 2026-12-10, known by its summary before. A revert stores no
-   * `what`, only the reverted entry's summary behind one `Reverted: ` per level.
-   *
-   * @param entry - The stored History entry.
-   * @returns True for a reset or restore, or a revert of one.
-   */
-  const replacedWorkingCopy = (entry: Record<string, unknown>): boolean => {
-    if (entry.what === 'reset' || entry.what === 'restore') return true;
-    const summary = String(entry.summary ?? '').replace(/^(Reverted: )+/, '');
-    return summary === RESET_SUMMARY || summary.startsWith(RESTORE_SUMMARY_PREFIX);
-  };
-  /**
    * Undoes one history entry in the working copy (and prefs) only; the gate changes on the next Send.
-   * Refused when a later change touched the same bytes or prefs.
-   *
-   * @param session - Authenticated user or API-key session.
-   * @param gate - Resolved managed gate record with role and DKS credentials.
-   * @param id - Unique record identifier.
-   * @param [claim] - For a revert that replaces the working copy as a whole (a whole-file patch, a change of area-code
-   *   mode or directory code digits, or the revert of a reset or restore), taken before its transaction: a reply refuses
-   *   it, a function is called once the transaction has ended.
-   * @returns HTTP `[status, body]` reply tuple.
+   * Refused when a later change touched the same values or prefs, or for frozen pre-2026-11-12 byte-patch rows (409).
    */
   async function revertEvent(session: Session, gate: Gate, id: string, claim?: () => Reply | (() => void)): Promise<Reply> {
     const { event: entry, revertedBy: done } = await dk.historyEvent(store, gate.phoneNumber, id);
     if (!entry) return [404, { error: 'History entry not found' }];
-    if (!entry.values && !entry.files && !entry.prefs) return [400, { error: 'This entry has nothing to revert' }];
+    if (!entry.values && !entry.prefs) {
+      if (entry.files) return [409, { error: 'This older history entry uses a legacy patch format and can no longer be reverted.' }];
+      return [400, { error: 'This entry has nothing to revert' }];
+    }
     if (done) return [409, { error: `Already reverted by ${typeof done.user === 'string' ? done.user : ''}` }];
     const before = await workingFiles(gate.phoneNumber, gate.systemFamily);
-    const patches = (entry.files || {}) as Record<string, Patch>;
     const valued = entry.values ? await filesWithValuesUndone(gate, workingCopyOf(before), entry.values) : null;
-    const patched = Object.keys(patches).length ? filesWithPatchesUndone(gate, workingCopyOf(before), patches) : null;
-    const restored: BoardFiles = { ...valued?.files, ...patched?.files };
-    const restoredMode = patched ? patched.mode : valued ? valued.mode : before?.mode ?? null;
+    const restored: BoardFiles = { ...valued?.files };
+    const restoredMode = valued ? valued.mode : before?.mode ?? null;
     const modeChanged = Boolean(before && restoredMode !== before.mode);
     const prefs = entry.prefs ? await prefsUndo(gate, entry.prefs as PrefsChange) : null;
     if (gate.role !== 'admin' && prefs) {
@@ -705,19 +678,36 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
         throw dk.httpError('Admin access is required to revert security, alert, or portal preferences.', 403);
       }
     }
-    const wholeCopy = Object.values(patches).some((patch) => patch.whole) || modeChanged
-      || Boolean((entry.values as ValuesPatch | undefined)?.layout?.dirDigits) || replacedWorkingCopy(entry);
+    const wholeCopy = modeChanged
+      || Boolean((entry.values as ValuesPatch | undefined)?.layout?.dirDigits)
+      || entry.what === 'reset' || entry.what === 'restore';
     const held = wholeCopy ? claim?.() : undefined;
     if (held && typeof held !== 'function') return held;
+    const afterCommit: (() => void)[] = [];
     try {
       const { event, cache } = await dk.transaction(store, async (tx) => {
         if (Object.keys(restored).length || modeChanged) await dk.writeCacheFiles(tx, gate.phoneNumber, restored, restoredMode);
         if (prefs) {
           await dk.setPrefs(tx, gate.phoneNumber, Object.fromEntries(Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined])));
         }
-        const ev = await logChange(session, gate, { action: 'revert', revertOf: id, summary: `Reverted: ${typeof entry.summary === 'string' ? entry.summary : ''}` }, before, prefs, undefined, tx);
+        const ev = await logChange(
+          session,
+          gate,
+          {
+            action: 'revert',
+            revertOf: id,
+            summary: `Reverted: ${typeof entry.summary === 'string' ? entry.summary : ''}`,
+            ...((entry.what === 'reset' || entry.what === 'restore') && { what: entry.what }),
+          },
+          before,
+          prefs,
+          undefined,
+          tx,
+          { deferLog: (fn) => afterCommit.push(fn) },
+        );
         return { event: ev, cache: await dk.cacheStatus(tx, gate.phoneNumber) };
       });
+      for (const fn of afterCommit) fn();
       return [200, { id: event && event.id, cache }];
     } finally {
       if (typeof held === 'function') held();
@@ -785,7 +775,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
  * @returns Operation result.
  */
 function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
-  const { AREA_CODE_SETTINGS, areaCodesFallback, capsOf, GATE_CONFIG_KEYS, logged, objectField, openableRelaysFor, store } = deps;
+  const { AREA_CODE_SETTINGS, areaCodesFallback, capsOf, effectiveRelayLabels, GATE_CONFIG_KEYS, objectField, openableRelaysFor, store } = deps;
   const { applyToCache, WORK_FILES, workingBuffers } = working;
   const normalizeTracker = (raw: Partial<GateTracker> | Body | undefined): GateTracker => {
     const enabled = raw?.enabled === true;
@@ -803,11 +793,11 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
    * @param next - The requested switches, normalised.
    * @returns The Tracker prefs to save, and the working copy before the write (null when nothing was written).
    */
-  async function trackerStrikeTimes(gate: Gate, stored: Partial<GateTracker> | undefined, next: GateTracker):
+  async function trackerStrikeTimes(gate: Gate, stored: Partial<GateTracker> | undefined, next: GateTracker, tx: dk.Store = store):
     Promise<{ tracker: GateTracker; before: BoardBuffers | null }> {
     const was = normalizeTracker(stored);
     const triad = dk.getFamilyAdapter(gate.systemFamily).layout === 'series30-triad';
-    const before = triad ? await workingBuffers(gate.phoneNumber) : null;
+    const before = triad ? await workingBuffers(gate.phoneNumber, tx) : null;
     const kept: Pick<GateTracker, 'prevTime1' | 'prevTime2'> = {};
     const writes: Record<string, string> = {};
     let baseNames: Buffer | null | undefined;
@@ -823,7 +813,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       } else if (next[on] && before) {
         let time = strikeTime(before.names, key);
         if (time === '0') {
-          if (baseNames === undefined) baseNames = (await dk.readBaseFiles(store, gate.phoneNumber))?.files['names.bin'] ?? null;
+          if (baseNames === undefined) baseNames = (await dk.readBaseFiles(tx, gate.phoneNumber))?.files['names.bin'] ?? null;
           time = baseNames ? strikeTime(baseNames, key) : undefined;
         }
         if (time && time !== '0') kept[prev] = time;
@@ -832,7 +822,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     }
     let written: BoardBuffers | null = null;
     if (before && Object.keys(writes).length) {
-      const ctx: EditContext = { beforeFiles: dk.fromBoardBuffers(before), beforeMode: before.areaCodeMode, tx: store };
+      const ctx: EditContext = { beforeFiles: dk.fromBoardBuffers(before), beforeMode: before.areaCodeMode, tx };
       await applyToCache(gate.phoneNumber, (bufs) => ({ ...bufs, names: dk.applyGateSettings(bufs.names, writes, { restore: true }).buffer }), ctx);
       if (ctx.afterFiles?.['names.bin'] && !ctx.afterFiles['names.bin'].equals(before.names)) written = before;
     }
@@ -847,7 +837,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
    * @returns HTTP `[status, body]` reply tuple.
    * @throws Error when validation or the underlying operation fails.
    */
-  async function savePrefs(gate: Gate, body: Body, was: GatePrefs): Promise<Reply> {
+  async function savePrefs(gate: Gate, body: Body, was: GatePrefs, tx: dk.Store = store): Promise<Reply> {
     const caps = capsOf(gate);
     const prefs: Partial<GatePrefs> = {};
     if (body.adminPhone !== undefined) prefs.adminPhone = String(body.adminPhone ?? '').trim().slice(0, 30);
@@ -870,17 +860,27 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       prefs.alerts = dk.normalizeGateAlertSettings(mergedAlerts);
     }
     const features = objectField(body, 'features');
-    if (features) prefs.features = { floors: features.floors !== false, elevators: features.elevators !== false };
+    if (features) {
+      prefs.features = {
+        floors: features.floors !== undefined ? features.floors !== false : was.features?.floors !== false,
+        elevators: features.elevators !== undefined ? features.elevators !== false : was.features?.elevators !== false,
+      };
+    }
     const tracker = objectField(body, 'tracker');
+    const mergedTracker = tracker ? {
+      enabled: tracker.enabled !== undefined ? tracker.enabled : was.tracker?.enabled,
+      tracker1: tracker.tracker1 !== undefined ? tracker.tracker1 : was.tracker?.tracker1,
+      tracker2: tracker.tracker2 !== undefined ? tracker.tracker2 : was.tracker?.tracker2,
+    } : null;
     // Without Tracker, a request that leaves it as stored changes nothing, one that turns it off is saved as with
     // Tracker, and any other is refused.
-    let trackerChange = Boolean(tracker);
+    let trackerChange = Boolean(mergedTracker);
     if (!caps.supportsTracker && body.tracker !== undefined) {
-      const incoming = normalizeTracker(tracker ?? undefined);
+      const incoming = normalizeTracker(mergedTracker ?? undefined);
       if (JSON.stringify(incoming) === JSON.stringify(normalizeTracker(was.tracker))) trackerChange = false;
       else if (incoming.enabled) throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsTracker'), 409);
     }
-    const trackerSwitches = tracker && trackerChange ? normalizeTracker(tracker) : null;
+    const trackerSwitches = mergedTracker && trackerChange ? normalizeTracker(mergedTracker) : null;
     if (trackerSwitches) prefs.tracker = trackerSwitches;
     if (body.residentPortal !== undefined) {
       prefs.residentPortal = dk.normalizeResidentPortalPrefs(
@@ -891,11 +891,23 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     }
     /**
      * Only the relays given change (the Relays page saves one name at a time). Relays 0-2 always; Tracker relays
-     * 3-18 only when named. On Series 1812, relay names live on the board (`PUT /settings`), so submitted
-     * `relayLabels` are silently dropped/ignored here (R4-1) and never persisted or diffed.
+     * 3-18 only when named. On families whose relay labels live on the board (Series 1812), echoed labels pass
+     * with a deprecation warning while any modification is refused 409 pointing to PUT /settings.
      */
     const relayLabels = objectField(body, 'relayLabels');
-    if (relayLabels && dk.getFamilyAdapter(gate.systemFamily).layout === 'series30-triad') {
+    const labelsOnBoard = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles;
+    if (relayLabels && labelsOnBoard) {
+      const currentLabels = await effectiveRelayLabels(gate, { prefs: was });
+      const differs = Object.entries(relayLabels).some(([key, raw]) => {
+        const text = typeof raw === 'string' ? raw : typeof raw === 'number' ? String(raw) : '';
+        return text.trim().slice(0, 24) !== (currentLabels[key] ?? '');
+      });
+      if (differs) {
+        throw dk.httpError('Relay names for this gate are stored on the board. Update them via PUT /settings instead.', 409);
+      }
+      logger('deprecation').warn`Gate ${gate.phoneNumber}: ignoring echoed relayLabels on PUT /prefs; update relay names via PUT /settings`;
+    }
+    if (relayLabels && !labelsOnBoard) {
       const merged: Record<string, unknown> = { ...(was.relayLabels || {}), ...relayLabels };
       const labelEntries: [string, string][] = Array.from({ length: 19 }, (_, relay): [string, string] => {
         const key = String(relay);
@@ -908,48 +920,50 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     if (body.deviceAssociation !== undefined) {
       prefs.deviceAssociation = dk.normalizeDeviceAssociation(body.deviceAssociation);
     }
-    let undo: BoardBuffers | null = null; // the working copy before an area-code conversion or a Tracker strike-time write
     const gateConfig = objectField(body, 'gateConfig');
-    if (gateConfig && antiPassBackOn(gateConfig) && !antiPassBackOn(was.gateConfig) && !caps.supportsApb) {
-      throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 409);
-    }
     if (gateConfig) {
-      if (!caps.supportsAreaCodes) {
-        const existingAreaCodes = String(was.gateConfig?.areaCodes ?? '').trim().slice(0, 40);
-        if (gateConfig.areaCodes !== undefined) {
-          const incomingAreaCodes = String(gateConfig.areaCodes ?? '').trim().slice(0, 40);
-          if (incomingAreaCodes !== existingAreaCodes) {
-            throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsAreaCodes'), 409);
-          }
+      if (gateConfig.modelNumber !== undefined) {
+        logger('deprecation').warn`Gate ${gate.phoneNumber}: gateConfig.modelNumber is deprecated and derived from boardModel`;
+      }
+      const existingAreaCodes = String(was.gateConfig?.areaCodes ?? '').trim().slice(0, 40);
+      if (!caps.supportsAreaCodes && gateConfig.areaCodes !== undefined) {
+        const incomingAreaCodes = (typeof gateConfig.areaCodes === 'string'
+          ? gateConfig.areaCodes
+          : typeof gateConfig.areaCodes === 'number'
+            ? String(gateConfig.areaCodes)
+            : '').trim().slice(0, 40);
+        if (incomingAreaCodes !== existingAreaCodes) {
+          throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsAreaCodes'), 409);
         }
-        prefs.gateConfig = gateConfigFrom({ ...gateConfig, areaCodes: existingAreaCodes }, gate.boardModel);
-      } else {
-        prefs.gateConfig = gateConfigFrom(gateConfig, gate.boardModel);
+      }
+      const nextGateConfig = gateConfigFrom(
+        caps.supportsAreaCodes ? gateConfig : { ...gateConfig, areaCodes: existingAreaCodes },
+        gate.boardModel,
+        was.gateConfig,
+      );
+      if (antiPassBackOn(nextGateConfig) && !antiPassBackOn(was.gateConfig) && !caps.supportsApb) {
+        throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsApb'), 409);
+      }
+      prefs.gateConfig = nextGateConfig;
+    }
+    return dk.transaction(tx, async (db) => {
+      if (gateConfig && caps.supportsAreaCodes && gateConfig.areaCodes !== undefined) {
         // A blank setting converts to the fallback, so the fallback is what the board must be able to hold.
-        const setting = prefs.gateConfig.areaCodes || areaCodesFallback(gate);
+        const setting = prefs.gateConfig!.areaCodes || areaCodesFallback(gate);
         const wasSetting = String(was.gateConfig?.areaCodes ?? '').trim() || areaCodesFallback(gate);
         const mode = dk.areaCodeLimit(setting);
         if (mode !== dk.areaCodeLimit(wasSetting) && !caps.areaCodeModes.includes(mode)) {
           throw dk.httpError(`This gate's board cannot be set to ${setting}`, 409);
         }
-        undo = await applyAreaCodeSetting(gate.phoneNumber, setting);
+        await applyAreaCodeSetting(gate.phoneNumber, setting, db);
       }
-    }
-    try {
       if (trackerSwitches) {
-        const strike = await trackerStrikeTimes(gate, was.tracker, trackerSwitches);
+        const strike = await trackerStrikeTimes(gate, was.tracker, trackerSwitches, db);
         prefs.tracker = strike.tracker;
-        undo ??= strike.before;
       }
-      const saved = await dk.setPrefs(store, gate.phoneNumber, prefs);
+      const saved = await dk.setPrefs(db, gate.phoneNumber, prefs);
       return [200, saved];
-    } catch (err) { // the prefs weren't saved: put the working copy back, so it matches the saved prefs
-      if (undo) {
-        await dk.saveCacheFiles(store, gate.phoneNumber, { 'names.bin': undo.names, 'phone.bin': undo.phone, 'cards.bin': undo.cards }, undo.areaCodeMode)
-          .catch(logged('change', `Gate ${gate.phoneNumber}: working-copy change not undone`));
-      }
-      throw err;
-    }
+    });
   }
   /**
    * The gate configuration's values from a request, trimmed (each up to 40 characters), with Anti-Pass Back upper-cased.
@@ -959,8 +973,11 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
    * @returns `Record<string, string>` result.
    * @throws HTTP 400 error on invalid input or conflict.
    */
-  function gateConfigFrom(raw: Record<string, unknown>, boardModel: BoardModel | null = null): Record<string, string> {
-    const cfg = Object.fromEntries(GATE_CONFIG_KEYS.map((key) => [key, configValue(raw[key])]));
+  function gateConfigFrom(raw: Record<string, unknown>, boardModel: BoardModel | null = null, base?: Partial<GateConfig>): Record<string, string> {
+    const cfg = Object.fromEntries(GATE_CONFIG_KEYS.map((key) => [
+      key,
+      raw[key] !== undefined ? configValue(raw[key]) : configValue(base?.[key]),
+    ]));
     cfg.antiPassBack = cfg.antiPassBack.toUpperCase();
     const modelNumber = dk.soapModelNumber(boardModel);
     if (modelNumber) cfg.modelNumber = modelNumber;
@@ -981,11 +998,11 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
    * @returns Promise resolving to `BoardBuffers | null`.
    * @throws HTTP 409 error on invalid input or conflict.
    */
-  async function applyAreaCodeSetting(phone: string, setting: string): Promise<BoardBuffers | null> {
-    const before = await workingBuffers(phone);
+  async function applyAreaCodeSetting(phone: string, setting: string, tx: dk.Store = store): Promise<BoardBuffers | null> {
+    const before = await workingBuffers(phone, tx);
     if (!before) return null; // no working copy yet
-    const ctx: EditContext = { beforeFiles: dk.fromBoardBuffers(before), beforeMode: before.areaCodeMode, tx: store };
-    const baseIs10Length = (await dk.readBaseFiles(store, phone))?.files['names.bin']?.length === dk.NAMES_10_LENGTH;
+    const ctx: EditContext = { beforeFiles: dk.fromBoardBuffers(before), beforeMode: before.areaCodeMode, tx };
+    const baseIs10Length = (await dk.readBaseFiles(tx, phone))?.files['names.bin']?.length === dk.NAMES_10_LENGTH;
     const inBaseLength = (bufs: BoardBuffers): BoardBuffers => (baseIs10Length && bufs.areaCodeMode === 10 && bufs.names.length === dk.FULLHTTP_NAMES_LEN
       ? { ...bufs, names: dk.namesFromWire(bufs.names, dk.NAMES_10_LENGTH) } : bufs);
     try {
@@ -1001,15 +1018,9 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
 /** A gate-configuration value as it is stored: trimmed, cut to 40 characters, and trimmed again. */
 const configValue = (raw: unknown): string => String(raw ?? '').trim().slice(0, 40).trim();
 
-/**
- * Whether a gate configuration has Anti-Pass Back on, tested on the value as it is stored. Rows saved before values
- * were trimmed and upper-cased may hold `' Y '` or `'y'`, which count as on.
- *
- * @param cfg - A stored or submitted gate configuration.
- * @returns `true` when Anti-Pass Back is on.
- */
+// Whether a normalized gate configuration has Anti-Pass Back enabled.
 export const antiPassBackOn = (cfg: { antiPassBack?: unknown } | undefined): boolean =>
-  configValue(cfg?.antiPassBack).toUpperCase() === 'Y';
+  cfg?.antiPassBack === 'Y';
 
 /**
  * Create editing.

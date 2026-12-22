@@ -12,7 +12,6 @@ import {
   PENDING_TTL_MS,
   bridgeHostOf,
   type BridgesDeps,
-  type ConsoleChallengeEntry,
   type PendingBridgeSnapshot,
 } from './helpers.ts';
 import type { BridgeState } from './state.ts';
@@ -20,7 +19,7 @@ import type { BridgeState } from './state.ts';
 export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
   const { bridgeLinks, logged, PUBLIC_HOST, store } = deps;
   const {
-    consoleChallenges, consoleSessions, getPending, otaRequestLimiter, otaTracker,
+    consoleSessions, getPending, otaRequestLimiter, otaTracker,
     pendingConsoleAuthAddrLimiter, pendingConsoleAuthLimiter, pendingDevices, pushState,
     registeredConsoleAuthLimiter, schedulePendingExpiry,
   } = state;
@@ -43,8 +42,8 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
         verifierB64: record.verifierB64,
         generation: record.generation,
       });
-    } catch {
-      // Bridge may not support local_auth or disconnected; next hello will retry.
+    } catch (err) {
+      logger('bridge').warn`Bridge ${deviceId} local_user_set RPC failed: ${(err as Error).message}`;
     }
   }
 
@@ -53,7 +52,7 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     let record = await dk.ensureBreakGlassUser(store, deviceId);
     if (record.pendingReroll) {
       record = await dk.rerollBreakGlassUser(store, deviceId);
-      const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
+      const row = await dk.getBridgeDevice(store, deviceId).catch(logged('bridge', 'Bridge lookup failed during break-glass rotation'));
       if (row?.gate_phone) {
         await dk.addEvent(store, row.gate_phone, {
           user: 'app',
@@ -69,15 +68,12 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     }
   }
 
-  function getPendingConsoleAuth(rawCode: string): (ConsoleChallengeEntry & { pending: PendingBridgeSnapshot | null }) | null {
-    const code = dk.normalizeConsoleCode(rawCode);
-    if (!code) return null;
-    const entry = consoleChallenges.get(code);
-    if (!entry || !entry.isPending) return null;
-    if (entry.status === 'pending' && Date.now() >= entry.expiresAt) {
-      entry.status = 'expired';
-    }
-    return { ...entry, pending: getPending(entry.deviceId) };
+  async function getPendingConsoleAuth(rawCode: string): Promise<(dk.ConsoleAuthRecord & { pending: PendingBridgeSnapshot | null }) | null> {
+    const record = await dk.getConsoleAuth(store, rawCode);
+    if (!record) return null;
+    const pending = getPending(record.deviceId);
+    if (!pending) return null;
+    return { ...record, pending };
   }
 
   function sendToBridgeOrPending(deviceId: string, msg: Record<string, unknown>): boolean {
@@ -87,45 +83,50 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       try {
         pending.ws.send(JSON.stringify(msg));
         return true;
-      } catch {
+      } catch (err) {
+        logger('bridge').warn`Bridge ${deviceId} pending ws.send failed: ${(err as Error).message}`;
         return false;
       }
     }
     return false;
   }
 
-  function resolveConsoleAuthChallenge(
+  async function resolveConsoleAuthChallenge(
     rawCode: string,
     opts: {
       status: 'approved' | 'denied';
       user?: string;
       gates?: Array<{ phone: string; name: string; assigned: boolean }>;
+      deviceId?: string;
+      requestId?: number | null;
     },
-  ): { sent: boolean; deviceId: string | null } {
+  ): Promise<{ sent: boolean; deviceId: string | null }> {
     const code = dk.normalizeConsoleCode(rawCode);
     if (!code) return { sent: false, deviceId: null };
-    const entry = consoleChallenges.get(code);
-    if (!entry) return { sent: false, deviceId: null };
-    entry.status = opts.status;
+    let deviceId = opts.deviceId ?? null;
+    let requestId = opts.requestId ?? null;
+    if (!deviceId || requestId === null) {
+      const record = await dk.getConsoleAuth(store, code);
+      if (!record) return { sent: false, deviceId: null };
+      deviceId = record.deviceId;
+      requestId = record.requestId;
+    }
     if (opts.status === 'approved' && opts.user) {
-      consoleSessions.set(entry.deviceId, {
+      consoleSessions.set(deviceId, {
         user: opts.user,
         expiresAt: Date.now() + CONSOLE_AUTH_TTL_MS,
       });
     }
-    const sent = sendToBridgeOrPending(entry.deviceId, {
+    const sent = sendToBridgeOrPending(deviceId, {
       type: 'console_auth_result',
-      id: entry.requestId,
+      id: requestId ?? 0,
       status: opts.status,
       ...(opts.user !== undefined && { user: opts.user }),
       ...(opts.gates !== undefined && { gates: opts.gates }),
     });
-    if (entry.isPending) {
-      const pending = pendingDevices.get(entry.deviceId);
-      if (pending) pending.hasActiveConsoleAuth = false;
-    }
-    consoleChallenges.delete(code);
-    return { sent, deviceId: entry.deviceId };
+    const pending = pendingDevices.get(deviceId);
+    if (pending) pending.hasActiveConsoleAuth = false;
+    return { sent, deviceId };
   }
 
   async function handleConsoleAuthStart(
@@ -135,19 +136,20 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     addrKey: string,
     connectedHost?: string,
   ): Promise<void> {
-    const now = Date.now();
-    for (const [k, ch] of consoleChallenges) {
-      if (now >= ch.expiresAt) consoleChallenges.delete(k);
-    }
-
     if (isPending) {
+      const now = Date.now();
       const pending = pendingDevices.get(deviceId);
       if (!pending) return;
-      for (const ch of consoleChallenges.values()) {
-        if (ch.isPending && ch.deviceId === deviceId && ch.status === 'pending' && now < ch.expiresAt) {
-          sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
-          return;
-        }
+      const active = await dk.one<{ code: string }>(
+        store,
+        `SELECT code FROM bridge_console_auth
+          WHERE device_id = $1 AND status = 'pending' AND expires_at > NOW()
+          LIMIT 1`,
+        [deviceId],
+      );
+      if (active) {
+        sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
+        return;
       }
       try {
         await pendingConsoleAuthLimiter.consume(deviceId);
@@ -156,25 +158,17 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
         sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
         return;
       }
-      let code = dk.generateConsoleCode();
-      while (consoleChallenges.has(code)) code = dk.generateConsoleCode();
-      consoleChallenges.set(code, {
-        code,
-        deviceId,
-        requestId,
-        isPending: true,
-        expiresAt: now + CONSOLE_AUTH_TTL_MS,
-        status: 'pending',
-      });
+      const ttlS = CONSOLE_AUTH_TTL_MS / 1000;
+      const record = await dk.createConsoleAuth(store, deviceId, ttlS, requestId);
       pending.hasActiveConsoleAuth = true;
       pending.expiresAt = Math.min(pending.authAt + PENDING_MAX_TTL_MS, now + PENDING_TTL_MS);
       schedulePendingExpiry(pending);
       sendToBridgeOrPending(deviceId, {
         type: 'console_auth_challenge',
         id: requestId,
-        code: formatConsoleCode(code),
+        code: formatConsoleCode(record.code),
         url: challengeUrl(connectedHost),
-        expiresInS: 300,
+        expiresInS: ttlS,
       });
       return;
     }
@@ -186,21 +180,14 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       return;
     }
 
-    const record = await dk.createConsoleAuth(store, deviceId, 300);
-    consoleChallenges.set(record.code, {
-      code: record.code,
-      deviceId,
-      requestId,
-      isPending: false,
-      expiresAt: Date.parse(record.expiresAt),
-      status: 'pending',
-    });
+    const ttlS = CONSOLE_AUTH_TTL_MS / 1000;
+    const record = await dk.createConsoleAuth(store, deviceId, ttlS, requestId);
     sendToBridgeOrPending(deviceId, {
       type: 'console_auth_challenge',
       id: requestId,
       code: formatConsoleCode(record.code),
       url: challengeUrl(connectedHost),
-      expiresInS: 300,
+      expiresInS: ttlS,
     });
   }
 
@@ -304,7 +291,7 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       return;
     }
 
-    const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
+    const row = await dk.getBridgeDevice(store, deviceId).catch(logged('bridge', 'Bridge lookup failed during OTA request'));
     const boardVariant = live.boardVariant ?? row?.board_variant ?? null;
     if (!boardVariant) {
       sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });

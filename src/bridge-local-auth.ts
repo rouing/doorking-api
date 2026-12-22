@@ -115,6 +115,7 @@ export interface ConsoleAuthRecord {
   deviceId: string;
   status: ConsoleAuthStatus;
   approvedBy: string | null;
+  requestId: number | null;
   createdAt: string;
   expiresAt: string;
 }
@@ -147,6 +148,7 @@ interface ConsoleAuthRow {
   device_id: string;
   status: ConsoleAuthStatus;
   approved_by: string | null;
+  request_id: number | null;
   created_at: string;
   expires_at: string;
 }
@@ -158,7 +160,7 @@ function randomFromAlphabet(length: number, alphabet: string): string {
     const bytes = crypto.randomBytes(length * 2);
     for (const byte of bytes) {
       if (byte < limit) {
-        chars.push(alphabet[byte % alphabet.length]!);
+        chars.push(alphabet[byte % alphabet.length]);
         if (chars.length === length) break;
       }
     }
@@ -433,6 +435,7 @@ function toConsoleAuthRecord(row: ConsoleAuthRow): ConsoleAuthRecord {
     deviceId: row.device_id,
     status: row.status,
     approvedBy: row.approved_by,
+    requestId: row.request_id ?? null,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
   };
@@ -443,21 +446,49 @@ export async function createConsoleAuth(
   store: Store,
   deviceId: string,
   ttlS = 300,
+  requestId: number | null = null,
 ): Promise<ConsoleAuthRecord> {
   const clampedTtl = Math.max(1, Math.min(3600, Math.floor(Number(ttlS) || 300)));
+  // Expire stale pending challenges for this device so the partial unique index allows a fresh code.
+  await run(
+    store,
+    `UPDATE bridge_console_auth
+        SET status = 'expired'
+      WHERE device_id = $1 AND status = 'pending' AND expires_at <= NOW()`,
+    [deviceId],
+  );
+  const existing = await one<ConsoleAuthRow>(
+    store,
+    `SELECT * FROM bridge_console_auth
+      WHERE device_id = $1 AND status = 'pending' AND expires_at > NOW()
+      LIMIT 1`,
+    [deviceId],
+  );
+  if (existing) return toConsoleAuthRecord(existing);
+
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = randomFromAlphabet(8, CROCKFORD_B32);
     try {
       const row = await one<ConsoleAuthRow>(
         store,
-        `INSERT INTO bridge_console_auth (code, device_id, status, expires_at)
-         VALUES ($1, $2, 'pending', NOW() + ($3 * INTERVAL '1 second'))
+        `INSERT INTO bridge_console_auth (code, device_id, status, request_id, expires_at)
+         VALUES ($1, $2, 'pending', $3, NOW() + ($4 * INTERVAL '1 second'))
          RETURNING *`,
-        [code, deviceId, clampedTtl],
+        [code, deviceId, requestId, clampedTtl],
       );
       return toConsoleAuthRecord(row!);
     } catch (err) {
-      if ((err as { code?: string })?.code === '23505') continue;
+      if (typeof err === 'object' && err !== null && 'code' in err && err.code === '23505') {
+        const active = await one<ConsoleAuthRow>(
+          store,
+          `SELECT * FROM bridge_console_auth
+            WHERE device_id = $1 AND status = 'pending' AND expires_at > NOW()
+            LIMIT 1`,
+          [deviceId],
+        );
+        if (active) return toConsoleAuthRecord(active);
+        continue;
+      }
       throw err;
     }
   }
@@ -503,7 +534,7 @@ async function resolveConsoleAuth(
     throw httpError('Actor is required.', 400);
   }
 
-  return transaction(store, async (tx) => {
+  const outcome = await transaction(store, async (tx): Promise<{ expired: true } | { expired: false; record: ConsoleAuthRecord }> => {
     const existing = await one<ConsoleAuthRow>(
       tx,
       'SELECT * FROM bridge_console_auth WHERE code = $1 FOR UPDATE',
@@ -518,7 +549,7 @@ async function resolveConsoleAuth(
         `UPDATE bridge_console_auth SET status = 'expired' WHERE code = $1 AND status = 'pending'`,
         [clean],
       );
-      throw httpError('Console sign-in code has expired.', 410);
+      return { expired: true };
     }
     if (existing.status !== 'pending') {
       throw httpError(`Console sign-in code is already ${existing.status}.`, 409);
@@ -533,8 +564,13 @@ async function resolveConsoleAuth(
         RETURNING *`,
       [clean, targetStatus, cleanActor],
     );
-    return toConsoleAuthRecord(updated!);
+    return { expired: false, record: toConsoleAuthRecord(updated!) };
   });
+  // Throw after commit so the 'expired' status update persists.
+  if (outcome.expired) {
+    throw httpError('Console sign-in code has expired.', 410);
+  }
+  return outcome.record;
 }
 
 /** Approves a pending `DB-8` console sign-in request (`AC-33`). */

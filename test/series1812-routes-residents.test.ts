@@ -514,7 +514,7 @@ test('working-copy routes on 1812: settings/boardInfo, secrets isolation + non-r
   const settingsRes = await call('GET', '/settings');
   assert.equal(settingsRes[0], 200);
   const settingsBody = settingsRes[1] as { boardInfo: dk.BoardInfo; fields: { key: string; kind?: string; secret?: boolean; value: string }[] };
-  assert.deepEqual(settingsBody.boardInfo, { boardId: 1971, fwRev: 18, compatSuffix: 'AP' });
+  assert.deepEqual(settingsBody.boardInfo, { boardId: 1971, fwRev: 18, compatSuffix: 'AP', notices: [] });
   const pwField = settingsBody.fields.find((f) => f.key === 'password');
   assert.ok(pwField && pwField.secret === true && pwField.kind === 'text');
   assert.equal(pwField.value, '••••••');
@@ -542,13 +542,18 @@ test('working-copy routes on 1812: settings/boardInfo, secrets isolation + non-r
   assert.equal(pullRes.outcome, 'rebased');
   assert.equal((await dk.cacheStatus(store, gate.phoneNumber)).edited, false);
 
-  // GET /prefs and PUT /prefs return board-derived relayLabels, ignore submitted relayLabels, reject areaCodes change
+  // GET /prefs and PUT /prefs return board-derived relayLabels, allow matching echo, reject differing relayLabels with 409, reject areaCodes change
   const prefsGet = await call('GET', '/prefs');
   assert.equal(prefsGet[0], 200);
-  assert.equal((prefsGet[1] as { relayLabels: Record<string, string> }).relayLabels['0'], 'Main Gate');
-  const prefsPut = await call('PUT', '/prefs', { body: { relayLabels: { '0': 'Ignored Name' }, adminPhone: '555-9999' } });
-  assert.equal(prefsPut[0], 200);
-  assert.equal((prefsPut[1] as { relayLabels: Record<string, string> }).relayLabels['0'], 'Main Gate');
+  const currentLabels = (prefsGet[1] as { relayLabels: Record<string, string> }).relayLabels;
+  assert.equal(currentLabels['0'], 'Main Gate');
+  const prefsPutSame = await call('PUT', '/prefs', { body: { relayLabels: currentLabels, adminPhone: '555-9999' } });
+  assert.equal(prefsPutSame[0], 200);
+  assert.equal((prefsPutSame[1] as { relayLabels: Record<string, string> }).relayLabels['0'], 'Main Gate');
+  await assert.rejects(
+    () => call('PUT', '/prefs', { body: { relayLabels: { '0': 'Changed Name' }, adminPhone: '555-9999' } }),
+    (err: unknown) => Boolean(err && typeof err === 'object' && 'status' in err && err.status === 409),
+  );
   await assert.rejects(
     () => call('PUT', '/prefs', { body: { gateConfig: { areaCodes: '10 Area Codes' } } }),
     (err: unknown) => Boolean(err && typeof err === 'object' && 'status' in err && err.status === 409),

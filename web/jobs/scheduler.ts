@@ -13,21 +13,21 @@ import type { SnapshotsModule } from '../snapshots.ts';
 import { BRIDGE_BUSY, BRIDGE_TRIGGER_MODE, scanBridgeImageForTrigger } from '../../src/transports/bridge-stream.ts';
 import type { JobState } from '../context.ts';
 import { logger } from '../../src/logging.ts';
-import type { Connections } from './connections.ts';
+import type { LockManager } from './lock-manager.ts';
 import type { Transfers } from './transfers.ts';
 
 /**
  * Scheduled transfers: due entries queued per DKS account and run one after another.
  *
  * @param deps - Injected module dependencies.
- * @param connections - `Connections` value.
+ * @param connections - Shared unified `LockManager`.
  * @param transfers - `Transfers` value.
  * @returns Operation result.
  */
-export function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: Connections, transfers: Transfers) {
+export function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: LockManager, transfers: Transfers) {
   const { asGate, baseCapsOf, bridgeLinks, capsOf, config, effectiveRelayLabels, gateAlert, gateEvents, logged, scheduledSnapshots, store } = deps;
   const { transportFor } = deps;
-  const { accountBusy, lockKeyOf, connectionsIdle, isStopping, pruneAllExpiredLeases, sameConnection, withAccount } = connections;
+  const { accountBusy, lockKeyOf, connectionsIdle, isDeleting, isStopping, runningSchedules, sameConnection, withAccount } = connections;
   const { broadcastRelayChange, jobStatusFor, prepareGateSend, publicJobFor, startPull, startSend } = transfers;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const scheduleText = (schedule: Schedule) => `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
@@ -38,7 +38,6 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   const SCHEDULE_TICK_MS = config.schedules.checkSeconds * 1000;
   const scheduleQueue: { schedule: Schedule; account: string; now: boolean }[] = []; // now: queued by Run now
-  const runningSchedules = new Map<string, Schedule>(); // DKS account -> the entry running on it
   const isScheduleQueued = (id: string): boolean => scheduleQueue.some((queued) => queued.schedule.id === id)
     || [...runningSchedules.values()].some((schedule) => schedule.id === id);
   const scheduleRunningFor = (phone: string): boolean => [...runningSchedules.values()].some((schedule) => schedule.phoneNumber === phone);
@@ -58,9 +57,9 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   const jobsIdle = (): boolean => connectionsIdle() && !runningSchedules.size;
   async function queueSchedule(schedule: Schedule, now = false): Promise<boolean> {
-    if (isStopping() || isScheduleQueued(schedule.id)) return false;
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) return false;
     const rec = await dk.getGate(store, schedule.phoneNumber);
-    if (isStopping() || isScheduleQueued(schedule.id)) return false;
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) return false;
     scheduleQueue.push({ schedule, account: lockKeyOf(rec), now });
     for (const { account } of scheduleQueue) if (!runningSchedules.has(account)) void runAccountQueue(account);
     return true;
@@ -235,7 +234,6 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     checkingSchedules = true;
     const now = new Date();
     try {
-      pruneAllExpiredLeases(now.getTime());
       void checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
       for (const sch of await dk.listSchedules(store)) {
         if (!dk.scheduleIsDue(sch, now)) continue;
@@ -257,10 +255,21 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
       const [{ schedule: queued, now }] = scheduleQueue.splice(i, 1);
       runningSchedules.set(account, queued); // the login is busy from here, also while the schedule is reread
       try {
+        if (isDeleting(queued.phoneNumber)) {
+          logger('schedule').info`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (gate data being deleted)`;
+          continue;
+        }
         /**
          * As it is now: changed while it waited, it runs as changed; deleted (or turned off, unless run now), not at all.
+         * On DB failure, log and skip instead of running a potentially stale or deleted schedule.
          */
-        const schedule = await dk.getSchedule(store, queued.phoneNumber, queued.id).catch(() => queued);
+        let schedule: Schedule | null;
+        try {
+          schedule = await dk.getSchedule(store, queued.phoneNumber, queued.id);
+        } catch (err) {
+          logger('schedule').error`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (failed to re-read schedule: ${(err as Error).message})`;
+          continue;
+        }
         if (!schedule || (!schedule.enabled && !now)) {
           logger('schedule').info`Gate ${queued.phoneNumber}: schedule ${queued.id} not run (${schedule ? 'turned off' : 'deleted'} while it waited)`;
           continue;
@@ -305,6 +314,7 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   async function runScheduledAction(gate: Gate, what: ScheduleAction, since: Date): Promise<{ error?: string; note?: string }> {
     if (isStopping()) return { error: 'not run, the server was stopping' };
+    if (isDeleting(gate.phoneNumber)) return { error: 'not run, the gate\'s data is being deleted' };
     if (what === 'snapshots') return scheduledSnapshots(gate.phoneNumber, gate.dir, since);
     const caps = capsOf(gate);
     if (!caps.serverInitiated) return { note: 'Skipped: Local RS-232 gates require a connected browser' };

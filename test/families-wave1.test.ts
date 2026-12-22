@@ -410,16 +410,13 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
     .update(s30Files['cards.bin'])
     .digest('hex');
 
-  const parentRow = await dk.one<{ names_bin: Buffer | null; phone_bin: Buffer | null; cards_bin: Buffer | null; system_family: string; hash: string }>(
+  const parentRow = await dk.one<{ system_family: string; hash: string }>(
     store,
-    'SELECT system_family, hash, names_bin, phone_bin, cards_bin FROM gate_pull_archive WHERE id = $1',
+    'SELECT system_family, hash FROM gate_pull_archive WHERE id = $1',
     [entry.id],
   );
   assert.equal(parentRow!.system_family, 'series30');
   assert.equal(parentRow!.hash, expectedHash);
-  assert.equal(parentRow!.names_bin, null);
-  assert.equal(parentRow!.phone_bin, null);
-  assert.equal(parentRow!.cards_bin, null);
 
   // Missing any required adapter.cacheFiles entry throws an explicit error.
   await assert.rejects(
@@ -446,32 +443,6 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   assert.ok(readBack.files['phone.bin'].equals(s30Files['phone.bin']));
   assert.ok(readBack.files['cards.bin'].equals(s30Files['cards.bin']));
 
-  // 5b. Legacy fallback: pre-upgrade row with encrypted inline columns and zero child rows.
-  const legacyNames = Buffer.from(s30Files['names.bin']);
-  legacyNames[0x190] = 0x41;
-  const legacy = await dk.one<{ id: number }>(
-    store,
-    `INSERT INTO gate_pull_archive
-      (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, names_bin, phone_bin, cards_bin)
-      VALUES ($1, 'series30', $2, 'legacy', $3, 1, 0, $4, $5, $6) RETURNING id`,
-    [
-      '5550130',
-      '2026-12-01T00:00:00Z',
-      crypto.randomBytes(32).toString('hex'),
-      dk.encryptBytes(store, legacyNames),
-      dk.encryptBytes(store, s30Files['phone.bin']),
-      dk.encryptBytes(store, s30Files['cards.bin']),
-    ],
-  );
-  assert.equal((await dk.all(store, 'SELECT 1 FROM gate_pull_archive_files WHERE pull_id = $1', [legacy!.id])).length, 0);
-  const legacyRead = await dk.readPullArchive(store, '5550130', Number(legacy!.id));
-  assert.ok(legacyRead);
-  assert.equal(legacyRead.systemFamily, 'series30');
-  assert.equal(legacyRead.mode, null, 'a row stored before modes were recorded has none');
-  assert.ok(legacyRead.files['names.bin'].equals(legacyNames));
-  assert.ok(legacyRead.files['phone.bin'].equals(s30Files['phone.bin']));
-  assert.ok(legacyRead.files['cards.bin'].equals(s30Files['cards.bin']));
-
   // 5c. series1812: archivePull succeeds using Wave 2 summaryCounts, and child-table rows read back byte-for-byte.
   const img1812 = Buffer.alloc(6144, 0xaa);
   const archived1812 = await dk.archivePull(
@@ -487,8 +458,8 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   const inserted1812 = await dk.one<{ id: number }>(
     store,
     `INSERT INTO gate_pull_archive
-      (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, names_bin, phone_bin, cards_bin)
-      VALUES ('5550181', 'series1812', '2026-12-05T11:00:00Z', 'admin', $1, 0, 0, NULL, NULL, NULL) RETURNING id`,
+      (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, area_code_mode)
+      VALUES ('5550181', 'series1812', '2026-12-05T11:00:00Z', 'admin', $1, 0, 0, NULL) RETURNING id`,
     [crypto.createHash('sha256').update(img1812).digest('hex')],
   );
   await dk.run(
@@ -794,12 +765,12 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     await dk.setGateBoardInfo(store, '5550181', board1812);
     const login1812 = await call('GET', '/api/gates/5550181/login');
     assert.equal(login1812.status, 200);
-    assert.deepEqual(login1812.body.boardInfo, board1812);
+    assert.deepEqual(login1812.body.boardInfo, { ...board1812, notices: [] });
 
     const board30: dk.BoardInfo = { boardId: 1971, fwRev: 5, compatSuffix: '' };
     await dk.setGateBoardInfo(store, '5550130', board30);
-    assert.deepEqual((await call('GET', '/api/gates/5550130/login')).body.boardInfo, board30);
-    assert.deepEqual((await call('GET', '/api/gates/5550130/settings')).body.boardInfo, board30);
+    assert.deepEqual((await call('GET', '/api/gates/5550130/login')).body.boardInfo, { ...board30, notices: [] });
+    assert.deepEqual((await call('GET', '/api/gates/5550130/settings')).body.boardInfo, { ...board30, notices: [] });
 
     // PUT /api/gates/:phone/login rejecting systemFamily mutation ('series30' -> 'series1812') with 400.
     const mutateRes = await call('PUT', '/api/gates/5550130/login', { systemFamily: 'series1812' });
@@ -814,13 +785,17 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     assert.equal(await dk.gateExists(store, '5550199'), false);
     assert.equal(await dk.one(store, 'SELECT 1 FROM managed_gates WHERE phone = $1', ['5550199']), undefined);
 
-    // PUT /prefs on series1812: silently ignores submitted relayLabels, rejects differing tracker or
-    // gateConfig.areaCodes with 409, and clamps buzzRelays to 0..7.
+    // PUT /prefs on series1812: allows matching relayLabels echo, rejects differing relayLabels/tracker/areaCodes
+    // with 409, and clamps buzzRelays to 0..7.
     const prefsRelayLabels = await call('PUT', '/api/gates/5550181/prefs', {
       relayLabels: { '0': 'Front Gate', '1': 'Side Gate' },
     });
-    assert.equal(prefsRelayLabels.status, 200);
-    assert.deepEqual(prefsRelayLabels.body.relayLabels, {});
+    assert.equal(prefsRelayLabels.status, 409);
+    const prefsRelayLabelsSame = await call('PUT', '/api/gates/5550181/prefs', {
+      relayLabels: {},
+    });
+    assert.equal(prefsRelayLabelsSame.status, 200);
+    assert.deepEqual(prefsRelayLabelsSame.body.relayLabels, {});
     assert.equal((await dk.getPrefs(store, '5550181')).relayLabels, undefined);
 
     const prefsTracker = await call('PUT', '/api/gates/5550181/prefs', { tracker: { enabled: true } });
@@ -1166,28 +1141,33 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
     );
     assert.deepEqual(resRow, { directory_code: '101', slot_meta: null });
 
-    // Pre-upgrade archive row preserved with system_family='series30' and legacy bytea columns are now nullable.
-    const archRow = await dk.one<{ system_family: string; names_bin: Buffer }>(
+    // Pre-upgrade archive row migrated into gate_pull_archive_files and inline bytea columns dropped.
+    const archRow = await dk.one<{ system_family: string; area_code_mode: number | null }>(
       store,
-      'SELECT system_family, names_bin FROM gate_pull_archive WHERE id = $1',
+      'SELECT system_family, area_code_mode FROM gate_pull_archive WHERE id = $1',
       [legacyArchiveId],
     );
     assert.equal(archRow?.system_family, 'series30');
-    assert.ok(archRow?.names_bin.equals(Buffer.from('names')));
+    assert.equal(archRow?.area_code_mode, 10);
 
-    const nullableCols = await dk.all<{ column_name: string; is_nullable: string }>(
+    const legacyChildren = await dk.all<{ name: string; data: Buffer }>(
       store,
-      `SELECT column_name, is_nullable FROM information_schema.columns
+      'SELECT name, data FROM gate_pull_archive_files WHERE pull_id = $1 ORDER BY name',
+      [legacyArchiveId],
+    );
+    assert.deepEqual(
+      legacyChildren.map((row) => [row.name, row.data.toString('utf8')]),
+      [['cards.bin', 'cards'], ['names.bin', 'names'], ['phone.bin', 'phone']],
+    );
+
+    const droppedCols = await dk.all<{ column_name: string }>(
+      store,
+      `SELECT column_name FROM information_schema.columns
        WHERE table_schema = $1 AND table_name = 'gate_pull_archive'
-         AND column_name IN ('names_bin', 'phone_bin', 'cards_bin')
-       ORDER BY column_name`,
+         AND column_name IN ('names_bin', 'phone_bin', 'cards_bin')`,
       [schema],
     );
-    assert.deepEqual(nullableCols, [
-      { column_name: 'cards_bin', is_nullable: 'YES' },
-      { column_name: 'names_bin', is_nullable: 'YES' },
-      { column_name: 'phone_bin', is_nullable: 'YES' },
-    ]);
+    assert.deepEqual(droppedCols, []);
 
     const childTable = await dk.one<{ table_name: string }>(
       store,
@@ -1201,8 +1181,8 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
     const newArchive = await dk.one<{ id: number }>(
       store,
       `INSERT INTO gate_pull_archive
-        (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, names_bin, phone_bin, cards_bin)
-       VALUES ('5550130', 'series30', '2026-12-05T12:00:00Z', 'admin', $1, 1, 0, NULL, NULL, NULL) RETURNING id`,
+        (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, area_code_mode)
+       VALUES ('5550130', 'series30', '2026-12-05T12:00:00Z', 'admin', $1, 1, 0, 255) RETURNING id`,
       [crypto.randomBytes(32).toString('hex')],
     );
     const pullId = Number(newArchive!.id);
@@ -1243,7 +1223,7 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
 const systemFamilyChecks = (store: dk.Store) => dk.all<{ tbl: string; conname: string; series4e: boolean }>(store,
   `SELECT t.tbl, c.conname, pg_get_constraintdef(c.oid) LIKE '%''series4e''%' AS series4e
    FROM unnest(ARRAY['managed_gates', 'gate_pull_archive']) AS t(tbl)
-   JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%'
+   JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%' AND pg_get_constraintdef(c.oid) NOT LIKE '%area_code_mode%'
    ORDER BY t.tbl, c.conname`);
 
 test('14b. schema.sql: a system_family column without a CHECK gets the named one; a two-family CHECK is replaced, once', async () => {

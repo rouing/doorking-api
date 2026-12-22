@@ -4,6 +4,8 @@
  * Bridge device CRUD, legacy singleton aliases, status, config, trial, logs, and restart routes.
  */
 import * as dk from '../../../index.ts';
+import { translateConfigSetForBridge } from '../../../src/bridge-admin.ts';
+import { BRIDGE_WS_PATH, hostOf } from '../../../src/bridge-protocol.ts';
 import type { Modules } from '../../modules.ts';
 import { G, route, webOnly, type Route } from '../../routing.ts';
 import {
@@ -20,6 +22,15 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     gateBridgeInfos, identifyBridge, revokeBridge,
   } = helpers;
 
+  const baudWarningFor = (gate: Parameters<typeof capsOf>[0], serialBaud: number | null): string | undefined => {
+    if (serialBaud === null) return undefined;
+    const caps = capsOf(gate);
+    if (caps.serialBauds.length > 0 && !caps.serialBauds.includes(serialBaud)) {
+      return `The bridge reports a line speed of ${serialBaud} baud, which this board does not use (${caps.serialBauds.join(', ')}). Set the bridge's line speed to the board's.`;
+    }
+    return undefined;
+  };
+
   return [
     // AC-1: plain HTTP GET on WebSocket upgrade path
     route('GET', '/api/bridge/v1', 'public', () => [
@@ -30,7 +41,10 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // AC-2: list the bridges this gate owns (the active one is flagged)
     webOnly(route('GET', `${G}/bridges`, 'gate-admin', async ({ gate }) => {
       ensureEnabled();
-      return [200, { bridges: await gateBridgeInfos(gate.phoneNumber) }];
+      const bridgesList = await gateBridgeInfos(gate.phoneNumber);
+      const active = bridgesList.find((b) => b.active);
+      const serialBaudWarning = active ? baudWarningFor(gate, active.serialBaud) : undefined;
+      return [200, { bridges: bridgesList, ...(serialBaudWarning && { serialBaudWarning }) }];
     })),
 
     // AC-3b: check whether a pending bridge is connected and ready to claim
@@ -135,13 +149,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       const row = await dk.getBridgeDevice(store, bridgeId);
       if (!row) return [200, { bridge: null }];
       const info = dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id));
-      let serialBaudWarning: string | undefined;
-      if (info.serialBaud !== null) {
-        const caps = capsOf(gate);
-        if (caps.serialBauds.length > 0 && !caps.serialBauds.includes(info.serialBaud)) {
-          serialBaudWarning = `The bridge reports a line speed of ${info.serialBaud} baud, which this board does not use (${caps.serialBauds.join(', ')}). Set the bridge's line speed to the board's.`;
-        }
-      }
+      const serialBaudWarning = baudWarningFor(gate, info.serialBaud);
       return [200, { bridge: info, ...(serialBaudWarning && { serialBaudWarning }) }];
     })),
 
@@ -188,7 +196,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // AC-19: live status & diagnostics (RC-6, RC-26)
     webOnly(route('GET', `${G}/bridges/:id/status`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const status = await bridgeLinks.adminCall(owned.id, 'status_get', {});
       return [200, status];
     })),
@@ -196,10 +204,12 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // AC-20: network & server configuration (RC-5, INV-24)
     webOnly(route('GET', `${G}/bridges/:id/config`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const raw = await bridgeLinks.adminCall(owned.id, 'config_get', {});
       const live = bridgeLinks.statusOf(owned.id);
       const hasWifi = Boolean(live?.features.includes('wifi'));
+      const serverHost = raw.serverHost !== undefined ? raw.serverHost : hostOf(raw.serverUrl ?? '');
+      const serverUrl = raw.serverUrl !== undefined ? raw.serverUrl : (serverHost ? `wss://${serverHost}${BRIDGE_WS_PATH}` : '');
       const out: Record<string, unknown> = {
         hostname: raw.hostname,
         netMode: raw.ethUseStatic ? 'static' : 'dhcp',
@@ -207,7 +217,8 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
         mask: raw.ethNetmask,
         gw: raw.ethGateway,
         dns: raw.ethDns,
-        serverUrl: raw.serverUrl,
+        serverHost,
+        serverUrl,
         configured: raw.configured,
       };
       if (hasWifi) {
@@ -227,16 +238,18 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // AC-21: update network/server configuration with 300 s auto-revert trial (RC-7, SB-20..SB-23)
     webOnly(route('PUT', `${G}/bridges/:id/config`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       const validated = dk.checkConfigSet(body);
+      const live = bridgeLinks.statusOf(owned.id);
+      const wirePayload = translateConfigSetForBridge(validated, Boolean(live?.features.includes('serverHost')));
       const fieldList = Object.keys(validated).join(', ');
 
       const result = await modules.jobs.withBridgeLock(owned.id, async () => {
         try {
-          return await bridgeLinks.adminCall(owned.id, 'config_set', validated as Record<string, unknown>);
+          return await bridgeLinks.adminCall(owned.id, 'config_set', { ...wirePayload });
         } catch (err) {
           await dk.addEvent(store, gate.phoneNumber, {
-            user: session!.user,
+            user: session.user,
             action: 'bridge',
             summary: `Changed the bridge's settings (${fieldList}) (failed: ${errorCodeOf(err)})`,
           });
@@ -250,12 +263,12 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       );
       if (isTrial) {
         const trial = bridges.startConfigTrial(owned.id, {
-          user: session!.user,
+          user: session.user,
           gatePhone: gate.phoneNumber,
           fields: Object.keys(validated),
         });
         await dk.addEvent(store, gate.phoneNumber, {
-          user: session!.user,
+          user: session.user,
           action: 'bridge',
           summary: `Changed the bridge's settings (${fieldList}); the bridge restarts and keeps them only if it completes welcome within 5 minutes`,
         });
@@ -264,7 +277,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
 
       if (result.restarting) {
         await dk.addEvent(store, gate.phoneNumber, {
-          user: session!.user,
+          user: session.user,
           action: 'bridge',
           summary: `Changed the bridge's settings (${fieldList}); the bridge is restarting`,
         });
@@ -272,7 +285,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       }
 
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Changed the bridge's settings (${fieldList})`,
       });
@@ -282,14 +295,14 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // SB-21: poll 300 s auto-revert trial status
     webOnly(route('GET', `${G}/bridges/:id/config/trial`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       return [200, bridges.getConfigTrial(owned.id)];
     })),
 
     // AC-29: buffered diagnostic log lines (RC-12)
     webOnly(route('GET', `${G}/bridges/:id/logs`, 'gate-admin', async ({ session, gate, params, req }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const { since, max } = parseLogsQuery(req.query);
       const res = await bridgeLinks.adminCall(owned.id, 'logs_get', { since, max });
       const lines = res.text
@@ -301,13 +314,13 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
     // AC-28: restart bridge (RC-11, SB-20, SB-22, SB-23)
     webOnly(route('POST', `${G}/bridges/:id/restart`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       await modules.jobs.withBridgeLock(owned.id, async () => {
         try {
           return await bridgeLinks.adminCall(owned.id, 'restart', {});
         } catch (err) {
           await dk.addEvent(store, gate.phoneNumber, {
-            user: session!.user,
+            user: session.user,
             action: 'bridge',
             summary: `Restarted the bridge (failed: ${errorCodeOf(err)})`,
           });
@@ -315,7 +328,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
         }
       });
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: 'Restarted the bridge',
       });

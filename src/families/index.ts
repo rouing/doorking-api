@@ -3,8 +3,9 @@
  *
  * Registry of DoorKing hardware family adapters (`series30`, `series4e` and `series1812`).
  */
-import type { AreaCodeMode, BoardFiles, SystemFamily } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, BoardInfo, SystemFamily } from '../types.ts';
 import { httpError } from '../errors.ts';
+import { boardNoticesFor1812 } from '../settings-1812.ts';
 import { series30Adapter, fromBoardBuffers, toBoardBuffers } from './series30.ts';
 import { series1812Adapter } from './series1812.ts';
 import { series4eAdapter } from './series4e.ts';
@@ -97,4 +98,13 @@ export function refuseDuplicates(adapter: GateFamilyAdapter, files: BoardFiles, 
   if (dups.length) {
     throw httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409, 'SEND_BLOCKED_DUPLICATES');
   }
+}
+
+// Returns a copy of `boardInfo` with server-computed compatibility `notices` attached for `systemFamily`, or `null` when absent.
+export function attachBoardNotices(
+  boardInfo: BoardInfo | null | undefined,
+  systemFamily: SystemFamily,
+): BoardInfo | null {
+  if (!boardInfo) return null;
+  return { ...boardInfo, notices: systemFamily === 'series1812' ? boardNoticesFor1812(boardInfo) : [] };
 }

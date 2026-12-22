@@ -19,10 +19,9 @@
  * with a provider work for any provider.
  */
 import crypto from 'node:crypto';
-import net from 'node:net';
 import * as oidc from 'openid-client';
 import {
-  assertSafeUrl, BLOCKED_HOSTNAME_RE, createSafeFetch, isBlockedIp, isLoopbackHost,
+  assertSafeUrl, createSafeFetch, isBlockedHost, isLoopbackHost,
   type DnsLookupFn,
 } from './net-safety.ts';
 import type { SocialProviderConfig, SsoProvider } from './config.ts';
@@ -86,13 +85,8 @@ export function validateOidcIssuerUrl(raw: unknown, { allowLocal = false }: { al
   if (url.protocol !== 'https:' && !localHttp) {
     throw httpError('Issuer URL must use https://', 400);
   }
-  if (!allowLocal) {
-    if (BLOCKED_HOSTNAME_RE.test(host)) {
-      throw httpError('Issuer URL cannot target localhost or internal hostnames', 400);
-    }
-    if (net.isIP(host) && isBlockedIp(host)) {
-      throw httpError('Issuer URL cannot target a private, loopback, or link-local IP address', 400);
-    }
+  if (!allowLocal && isBlockedHost(host)) {
+    throw httpError('Issuer URL cannot target localhost, internal hostnames, or non-public IP addresses', 400);
   }
   return url.href.replace(/\/+$/, '');
 }
@@ -295,7 +289,7 @@ export class SsoFlows {
       provider.clientSecret ? oidc.ClientSecretPost(provider.clientSecret) : oidc.None(),
       {
         timeout: Math.floor(OIDC_TIMEOUT_MS / 1000),
-        [oidc.customFetch]: safeFetch as oidc.CustomFetch,
+        [oidc.customFetch]: safeFetch,
         ...(isLocalHttp && { execute: [oidc.allowInsecureRequests] }),
       },
     );
@@ -518,7 +512,7 @@ export async function finishSso(
   const claims = tokens.claims();
   if (!claims || !claims.sub) throw httpError(`${provider.name} didn't say who you are`);
   checkAuthTime(provider, claims.auth_time, flow, now);
-  const identity = claimsOf(claims as Record<string, unknown>, provider.roleMap?.claim || 'groups');
+  const identity = claimsOf(claims, provider.roleMap?.claim || 'groups');
   const strong = isStrongSso(provider, identity.auth, now, stepUpMs);
   return {
     mode: flow.mode, username: flow.username, inviteToken: flow.inviteToken, identity, strong,
@@ -600,7 +594,7 @@ async function resolveGoogleJwk(
 }
 
 export function verifyGoogleJwtSignature(jwk: crypto.JsonWebKey, alg: JwtAlg, signingInput: Buffer, signature: Buffer): void {
-  let validSig = false;
+  let validSig: boolean;
   try {
     const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
     validSig = alg === 'ES256'
@@ -770,6 +764,7 @@ async function completeInvite(store: Store, provider: SsoProvider, result: SsoRe
   const token = await peekToken(store, 'invite', result.inviteToken);
   if (!token) throw httpError(invalid);
   const parsed = parseInviteData(token.data);
+  if (!parsed) throw httpError(invalid);
   if (parsed.kind === 'resident') {
     throw httpError('Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.', 403);
   }
@@ -890,7 +885,7 @@ async function completeGateScopedSso(
     [email, scopePhone]);
   for (const row of inviteRows) {
     const parsed = parseInviteData(row.invite_data);
-    if (parsed.kind === 'resident') continue;
+    if (!parsed || parsed.kind === 'resident') continue;
     if (!parsed.phone || phoneDigits(parsed.phone) !== scopePhone) continue;
     if (!row.role || row.role === 'resident') continue;
     const assignedHere = row.sso_provider_id === provider.id && (row.sso_mode === 'optional' || row.sso_mode === 'required');

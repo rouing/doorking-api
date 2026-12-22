@@ -3,8 +3,7 @@
  *
  * Point-in-time archive of residents pulls. Stores encrypted board files in the normalized child table
  * `gate_pull_archive_files(pull_id, name, data)` keyed by hardware family (`names.bin`/`phone.bin`/`cards.bin`
- * for `series30`, `data1812.bin` for `series1812`) with transparent read fallback to pre-migration inline columns
- * (`names_bin`, `phone_bin`, `cards_bin`) on `gate_pull_archive`. Keeps up to the newest 50 distinct pulls per gate.
+ * for `series30`/`series4e`, `data1812.bin` for `series1812`). Keeps up to the newest 50 distinct pulls per gate.
  */
 import crypto from 'node:crypto';
 import { all, decryptBytes, encryptBytes, one, phoneDigits, run, transaction, type Store } from './db.ts';
@@ -25,9 +24,6 @@ interface ArchiveMetaRow {
 
 interface ArchiveFullRow extends ArchiveMetaRow {
   area_code_mode: AreaCodeMode | null;
-  names_bin: Buffer | null;
-  phone_bin: Buffer | null;
-  cards_bin: Buffer | null;
 }
 
 const fromRow = (row: ArchiveMetaRow): PullArchiveEntry => ({
@@ -81,8 +77,8 @@ export async function archivePull(
     if (latest && latest.hash === hash && (latest.area_code_mode ?? null) === (mode ?? null)) return null;
     const { residentsCount, cardsCount } = adapter.directory.summaryCounts(files, mode);
     const inserted = (await one<ArchiveMetaRow>(tx, `INSERT INTO gate_pull_archive
-      (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, names_bin, phone_bin, cards_bin, area_code_mode)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, $8)
+      (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, area_code_mode)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING id, system_family, pulled_at, actor, residents_count, cards_count`,
     [phoneKey, resolvedFamily, at.toISOString(), actor, hash, residentsCount, cardsCount, mode]))!;
     for (const name of adapter.cacheFiles) {
@@ -123,7 +119,7 @@ export async function readPullArchive(store: Store, phone: string, id: number):
   Promise<{ entry: PullArchiveEntry; systemFamily: SystemFamily; files: BoardFiles; mode: AreaCodeMode | null } | null> {
   if (!Number.isInteger(id) || id < 1) return null;
   const row = await one<ArchiveFullRow>(store,
-    `SELECT id, system_family, pulled_at, actor, residents_count, cards_count, names_bin, phone_bin, cards_bin, area_code_mode
+    `SELECT id, system_family, pulled_at, actor, residents_count, cards_count, area_code_mode
       FROM gate_pull_archive WHERE phone = $1 AND id = $2`,
     [phoneDigits(phone), id]);
   if (!row) return null;
@@ -131,20 +127,10 @@ export async function readPullArchive(store: Store, phone: string, id: number):
   const childRows = await all<{ name: string; data: Buffer }>(store,
     'SELECT name, data FROM gate_pull_archive_files WHERE pull_id = $1',
     [row.id]);
+  if (childRows.length === 0) return null;
 
-  let files: BoardFiles = {};
-  if (childRows.length > 0) {
-    for (const child of childRows) files[child.name] = decryptBytes(store, child.data);
-  } else if (getFamilyAdapter(systemFamily).layout === 'series30-triad' && row.names_bin && row.phone_bin && row.cards_bin) {
-    // Transparent fallback for pre-migration Series-30 archive rows stored in inline columns.
-    files = {
-      'names.bin': decryptBytes(store, row.names_bin),
-      'phone.bin': decryptBytes(store, row.phone_bin),
-      'cards.bin': decryptBytes(store, row.cards_bin),
-    };
-  } else {
-    return null;
-  }
+  const files: BoardFiles = {};
+  for (const child of childRows) files[child.name] = decryptBytes(store, child.data);
 
   return { entry: fromRow(row), systemFamily, files, mode: row.area_code_mode };
 }

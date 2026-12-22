@@ -554,15 +554,15 @@ test('server: a saved board profile is audited on every branch of Gate login, af
   const same = await login({ boardModel: '1835' });
   assert.deepStrictEqual([same.status, same.body.changed], [200, false]);
 
-  // The check job is refused as busy: the profile stays saved and is audited.
+  // The check job is refused as busy before mutating board profile: profile stays '1835' and no extra audit is written.
   const other = { ...GATE_A, phoneNumber: '5550199', dksUser: 'otheruser', connType: 'dks_cellular', role: 'admin', actor: 'alice' };
   let finish;
   const holding = app.modules.jobs.withAccount(other, () => new Promise((resolve) => { finish = resolve; }));
   let busy;
   try { busy = await login({ masterCode: '5678', dksUser: 'otheruser', dksPassword: 'other-secret', boardModel: '1837' }); } finally { finish(); await holding; }
   assert.strictEqual(busy.status, 409);
-  assert.deepStrictEqual(await profile(), ['1837', null, null]);
-  assert.deepStrictEqual([await loginEvents(), await alerts()], [[PROFILE_EVENT, PROFILE_EVENT], 2]);
+  assert.deepStrictEqual(await profile(), ['1835', null, null]);
+  assert.deepStrictEqual([await loginEvents(), await alerts()], [[PROFILE_EVENT], 1]);
 
   // The check job starts: it is already claimed when the profile's event is written.
   const query = store.db.query;
@@ -577,7 +577,7 @@ test('server: a saved board profile is audited on every branch of Gate login, af
   assert.strictEqual(stateAtEvent, 'running');
   assert.deepStrictEqual(await profile(), ['1838', null, null]);
   for (let i = 0; i < 200 && app.modules.jobs.currentJob(phone).state === 'running'; i += 1) await new Promise((r) => setTimeout(r, 25));
-  assert.strictEqual(await alerts(), 3);
+  assert.strictEqual(await alerts(), 2);
 }, { email: { from: 'noreply@example.com' } }, { mailer: { sendMail: async () => {} } }));
 
 test('server: a request that can start a hold is refused when the gate\'s connection changed after it read the gate', withServer(async ({ app, store, call, dks }) => {

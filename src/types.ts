@@ -26,11 +26,19 @@ export type SystemFamily = (typeof SYSTEM_FAMILIES)[number];
 export const isSystemFamily = (value: unknown): value is SystemFamily =>
   (SYSTEM_FAMILIES as readonly unknown[]).includes(value);
 
+/** Structured firmware/board notice produced server-side for clients (e.g. 1812 firmware revision rules). */
+export interface BoardNotice {
+  severity: 'info' | 'warning';
+  code: string;
+  message: string;
+}
+
 /** Handshake hardware metadata reported by DoorKing 1812 boards (persisted in `managed_gates.board_info`). */
 export interface BoardInfo {
   boardId: number;
   fwRev: number;
   compatSuffix: string;
+  notices?: BoardNotice[];
 }
 
 
@@ -100,11 +108,15 @@ export interface GateCapabilities {
   serialBauds: number[];
   /** The on-site relay test from the browser over Web Serial. */
   localRelays: boolean;
+  /** True when live relays must be refreshed manually rather than auto-polled (e.g. Series 1812 over network_tcp). */
+  manualRelayRefreshOnly: boolean;
   /**
    * Present only when `liveRelays` is false: 'family' when the family has live relays on no connection type,
    * 'connection' when another connection type of the family has them, 'boardRevision' when the board revision took them away.
    */
   liveRelaysReason?: 'connection' | 'family' | 'boardRevision';
+  /** Human-readable explanation when `liveRelays` is false. */
+  liveRelaysMessage?: string | null;
 }
 
 /** True for the direct (non-DKS-Cloud) connection types. */
@@ -155,6 +167,7 @@ export interface TransportsInfo {
   allowedPorts: number[];
   serialEnabled: boolean;
   bridgeEnabled: boolean;
+  bridgeHost: string | null;
   bridgeUrl: string | null;
   radioUpdateEnabled: boolean;
 }
@@ -359,7 +372,7 @@ export interface ConflictView { kind: 'resident' | 'card' | 'setting'; key: stri
 export interface GateSettingRow {
   key: string; group: string; name: string; offset: number; size: number; value: string; gate: string;
   editable: boolean; secret: boolean; note: string | null; maxLength: number | null; // maxLength: text settings only
-  kind?: GateSettingKind;
+  kind: GateSettingKind;
   min?: number;
   max?: number;
   options?: GateSettingOption[];
@@ -372,7 +385,7 @@ export interface SendChange {
   key: string;
   label: string;
   change: 'added' | 'removed' | 'changed';
-  fields: { field: string; from: string; to: string }[];
+  fields: { field: string; from: string; to: string; fieldKey?: string; secret?: boolean }[];
 }
 
 /**
@@ -409,6 +422,8 @@ export interface GateInfo {
   boardInfo?: BoardInfo | null;
   connType: ConnType;
   capabilities: GateCapabilities;
+  /** Relays this gate can open/pulse right now (built-in + enabled Tracker relays). */
+  openableRelays: number[];
   /** The board profile inputs as stored (null: Not set / Unknown). */
   boardModel: BoardModel | null;
   boardRevision: BoardRevision | null;
@@ -805,7 +820,7 @@ export interface PortalStatusReply {
   /** e.g. `'offline'` when the gate's Serial Bridge device is offline or updating its radio stick. */
   busyReason?: string;
   percent: number | null;
-  phase?: string;
+  phase?: string | null;
   cooldownSeconds: number;
   liveRelaysSupported: boolean;
 }

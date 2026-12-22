@@ -127,15 +127,6 @@ export interface ConfigTrialEntry {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export interface ConsoleChallengeEntry {
-  code: string;
-  deviceId: string;
-  requestId: number;
-  isPending: boolean;
-  expiresAt: number;
-  status: 'pending' | 'approved' | 'denied' | 'expired';
-}
-
 export interface ConsoleSessionEntry {
   user: string;
   expiresAt: number;
@@ -159,7 +150,7 @@ export interface PendingBridgeDevice {
   hasActiveConsoleAuth: boolean;
   pingTimer: ReturnType<typeof setInterval>;
   inactivityTimer: ReturnType<typeof setTimeout>;
-  expiryTimer: ReturnType<typeof setTimeout>;
+  expiryTimer?: ReturnType<typeof setTimeout>;
   onPromoted?: (handle: dk.BridgeConnectionHandle) => void;
 }
 

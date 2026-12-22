@@ -611,7 +611,8 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       [pDto2.id, 'sub-clean', 'adminp', 'adminp@acme.com', new Date().toISOString()]);
     const removed = await dk.deleteGateData(store, GATE_P.phoneNumber);
     assert.strictEqual(removed.user_identities, 1);
-    assert.strictEqual(removed.gate_sso_providers, 1);
+    assert.strictEqual(removed.managed_gates, 1);
+    assert.strictEqual(await dk.one(store, 'SELECT 1 FROM gate_sso_providers WHERE id = $1', [pDto2.id]), undefined);
     assert.strictEqual(await dk.one(store, 'SELECT 1 FROM user_identities WHERE provider = $1', [pDto2.id]), undefined);
   }));
 

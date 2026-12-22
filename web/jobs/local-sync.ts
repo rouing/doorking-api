@@ -8,7 +8,7 @@ import * as dk from '../../index.ts';
 import type { RecordChange } from '../../src/audit.ts';
 import { WRITES_1812_DISABLED, type Gate, type JobState, type LocalSyncLease, type LocalSyncPhase, type LocalSyncWhat, type Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
-import type { Connections } from './connections.ts';
+import { DELETING_GATE_TEXT, type LockManager } from './lock-manager.ts';
 import type { PullSend } from './pull-send.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
@@ -26,9 +26,9 @@ import {
   type PreparedSend,
 } from './helpers.ts';
 
-export function createLocalSync(deps: JobsDeps, connections: Connections, core: TransfersCore, pullSend: PullSend) {
+export function createLocalSync(deps: JobsDeps, connections: LockManager, core: TransfersCore, pullSend: PullSend) {
   const { capsOf, effectiveRelayLabels, emitWebhook, gateAlert, localSyncLeaseMs, logged, queueSnapshots, sendGateSyncPush, store } = deps;
-  const { jobs, accountBusy, acquireAccount, busyMessage, isStopping, pruneExpiredLease, releaseAccount, requireSameConnection } = connections;
+  const { jobs, accountBusy, acquireAccount, armLeaseTimer, busyMessage, clearLeaseTimer, isDeleting, isStopping, pruneExpiredLease, releaseAccount, requireSameConnection } = connections;
   const { broadcastRelayChange, emitJobAndStatus, localSyncTag } = core;
   const { applyFailedCheckPull, applyResidentsPull, handleSendVerified, handleTransactionsPulled, pickFamilyFiles, prepareGateSend, pulledMode, recordForceOverwrite, recordGateState } = pullSend;
 
@@ -80,6 +80,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
     firmwareRange?: [number, number];
   }> {
     if (isStopping()) throw dk.httpError('The server is restarting. Try again in a moment.', 503);
+    if (isDeleting(gate.phoneNumber)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     const caps = capsOf(gate);
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     if (what === 'relays' && !caps.localRelays) {
@@ -166,6 +167,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
       }
       jobs.delete(gate.phoneNumber);
       jobs.set(gate.phoneNumber, job);
+      armLeaseTimer(gate.phoneNumber, lease.expiresAt);
       logger('gate').info`Gate ${gate.phoneNumber}: started local RS-232 ${what} lease by ${session.user}`;
       emitJobAndStatus(gate);
       if (forceOverwrite) await recordForceOverwrite(gate, tag);
@@ -202,6 +204,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
     const now = Date.now();
     const extendMs = localSyncLeaseMs ?? (lease.what === 'relays' ? LOCAL_SYNC_RELAY_TTL_MS : LOCAL_SYNC_HEARTBEAT_EXTEND_MS);
     lease.expiresAt = Math.min(now + extendMs, lease.hardDeadline);
+    armLeaseTimer(gate.phoneNumber, lease.expiresAt);
     if (body.phase) lease.phase = body.phase;
     const cleaned = sanitizeClientLine(body.logLine);
     if (cleaned) appendJobLog(job, cleaned);
@@ -297,6 +300,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
         const mode = await pulledMode(gate.phoneNumber, files);
         log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
         const result = await applyResidentsPull(gate, files, mode, log);
+        clearLeaseTimer(gate.phoneNumber);
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -313,6 +317,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
         const buf = txBuf!;
         log(`Read ${adapter.transactions.localSyncFileName} (${buf.length} bytes)`);
         const merged = await handleTransactionsPulled(gate, buf, log, { incremental: false, prevMarker: null });
+        clearLeaseTimer(gate.phoneNumber);
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -341,6 +346,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
       if (!check.matches) {
         const mismatchError = await applyFailedCheckPull(gate, files, mode, prepared, check.differentBlocks, log);
         log(`Error: ${mismatchError}`);
+        clearLeaseTimer(gate.phoneNumber);
         job.state = 'failed';
         job.error = mismatchError;
         job.finishedAt = new Date();
@@ -358,10 +364,11 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
           result: 'failed',
           error: mismatchError,
         }).catch(logged('server', 'History not saved'));
-        return [409, { ok: false, error: mismatchError, differentBlocks: check.differentBlocks }];
+        return [409, { ok: false, error: mismatchError, code: 'VERIFICATION_MISMATCH', differentBlocks: check.differentBlocks }];
       }
 
       const later = await handleSendVerified(gate, files, mode, prepared.storedFiles, prepared.mode, cutoff, log);
+      clearLeaseTimer(gate.phoneNumber);
       job.state = 'done';
       job.finishedAt = new Date();
       delete job.lease;
@@ -381,6 +388,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
         .catch(logged('server', 'History not saved'));
       return [200, { ok: true, summary, log: job.log, stats: { conflicts: later ? later.conflicts.length : 0 } }];
     } catch (err) {
+      clearLeaseTimer(gate.phoneNumber);
       const safeMsg = dk.scrubLinkTargets((err as Error).message);
       log(`Error: ${safeMsg}`);
       job.state = 'failed';
@@ -428,6 +436,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
       const summary = `${label} turned ${on ? 'on' : 'off'}${tag}`;
+      clearLeaseTimer(gate.phoneNumber);
       appendJobLog(job, summary);
       job.state = 'done';
       job.finishedAt = new Date();
@@ -471,6 +480,7 @@ export function createLocalSync(deps: JobsDeps, connections: Connections, core: 
       : lease.what === 'relays'
         ? `Local RS-232 relay command${tag}`
         : `Pulled ${lease.what}${tag}`;
+    clearLeaseTimer(gate.phoneNumber);
     if (failed) {
       const errorText = reason || 'Local RS-232 sync aborted during transfer.';
       appendJobLog(job, `Error: ${errorText}`);

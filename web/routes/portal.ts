@@ -369,7 +369,11 @@ export function portalRoutes(modules: Modules): Route[] {
             }
             await verifyPortalAccess(gate, session.user);
             return true;
-          } catch { return false; }
+          } catch (err) {
+            const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 0;
+            if (status === 401 || status === 403 || status === 404) return false;
+            throw err;
+          }
         },
       });
     })),
@@ -377,7 +381,7 @@ export function portalRoutes(modules: Modules): Route[] {
     // "Buzz Me In": momentary fail-safe pulse with Portal Open synthetic event + relay_timers safety net.
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const caps = capsOf(gate);
-      if (!caps.liveRelays) return [409, { error: dk.liveRelaysRefusal(gate, caps), code: 'LIVE_RELAYS_UNAVAILABLE', reason: caps.liveRelaysReason ?? 'connection' }];
+      if (!caps.liveRelays) return dk.liveRelaysReply(gate, caps);
       const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });

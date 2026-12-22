@@ -9,7 +9,7 @@ import type { RecordChange } from '../../src/audit.ts';
 import { WRITES_1812_DISABLED, type Gate, type JobInfo, type JobState, type LocalSyncPhase, type PullSteps } from '../context.ts';
 import { antiPassBackOn } from '../editing.ts';
 import { logger } from '../../src/logging.ts';
-import type { Connections } from './connections.ts';
+import type { LockManager } from './lock-manager.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
   MEMORY_CHIPS_FIELD,
@@ -21,10 +21,10 @@ import {
   type PreparedSend,
 } from './helpers.ts';
 
-export function createPullSend(deps: JobsDeps, connections: Connections, core: TransfersCore) {
+export function createPullSend(deps: JobsDeps, connections: LockManager, core: TransfersCore) {
   const { applyAreaCodeSetting, areaCodesFallback, baseCapsOf, capsOf, gateAlert, logged, notifyResidentCodeChanged, prefsOf, queueSnapshots, serial, store, workingBuffers } = deps;
   const { transportFor } = deps;
-  const { accountBusy, isStopping, jobs, lockKeyOf, pruneAllExpiredLeases } = connections;
+  const { accountBusy, isStopping, jobs, lockKeyOf } = connections;
   const { bridgeOffline, sessionRequest, startJob } = core;
 
   /**
@@ -182,7 +182,7 @@ export function createPullSend(deps: JobsDeps, connections: Connections, core: T
   ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
     const checkStamps = outOfBandNotice && capsOf(gate).supportsDownloadStamps;
     const { result, programmedElsewhere } = await serial(gate.phoneNumber, async () => {
-      const before = checkStamps ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin') : null;
+      const before = checkStamps ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin', dk.getFamilyAdapter(gate.systemFamily)) : null;
       return {
         result: await dk.applyPull(store, gate.phoneNumber, files, mode, undefined, sent),
         programmedElsewhere: before !== null && stampsDiffer(before, files['names.bin']),
@@ -551,14 +551,13 @@ export function createPullSend(deps: JobsDeps, connections: Connections, core: T
     return { percent: Math.min(85, 20 + lines.length * 10), phase: 'Syncing gate activity…' };
   }
 
-  function jobStatusFor(gate: Gate): { available: boolean; busyReason?: string; percent: number | null; phase?: string } {
-    pruneAllExpiredLeases();
+  function jobStatusFor(gate: Gate): { available: boolean; busyReason?: string; percent: number | null; phase: string | null } {
     const key = lockKeyOf(gate);
     const busyJob = [...jobs.values()].find((j) => j.state === 'running' && (j.phoneNumber === gate.phoneNumber || (key && j.account === key)));
     if (!busyJob) {
       if (accountBusy(gate)) return { available: false, busyReason: 'relay', percent: 50, phase: 'Gate command in progress…' };
       if (bridgeOffline(gate)) return { available: false, busyReason: 'offline', percent: null, phase: 'Gate offline' };
-      return { available: true, percent: null };
+      return { available: true, percent: null, phase: null };
     }
     if (busyJob.lease) {
       if (busyJob.what === 'relays') {

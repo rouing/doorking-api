@@ -272,12 +272,18 @@ export function createAuth(deps: ContextModule) {
     userIpKeys.delete(user);
     await Promise.all(ops);
   }
-  const passwordStepUpAt = new Map<string, number>(); // tokenHash -> password confirmation ms (non-strong step-up only)
-  const markPasswordStepUp = (tokenHash: string, now = Date.now()): number => {
-    passwordStepUpAt.set(tokenHash, now);
+  // Persists password-only step-up expiration in `sessions.password_step_up_until` so it survives restarts/revocations.
+  const markPasswordStepUp = async (tokenHash: string, now = Date.now()): Promise<number> => {
+    await dk.run(
+      store,
+      'UPDATE sessions SET password_step_up_until = $2 WHERE token_hash = $1',
+      [tokenHash, new Date(now + STEP_UP_MS).toISOString()],
+    );
     return now;
   };
-  const clearPasswordStepUp = (tokenHash: string): void => { passwordStepUpAt.delete(tokenHash); };
+  const clearPasswordStepUp = async (tokenHash: string): Promise<void> => {
+    await dk.run(store, 'UPDATE sessions SET password_step_up_until = NULL WHERE token_hash = $1', [tokenHash]);
+  };
 
   /** Ends idle sessions (they are kept in the database, so they survive a restart) and prunes expired rate-limit tracking. */
   async function sweepSessions() {
@@ -295,7 +301,6 @@ export function createAuth(deps: ContextModule) {
       }
     } catch (err) { logger('session').error`Session sweep failed: ${(err as Error).message}`; }
     const now = Date.now();
-    for (const [hash, at] of passwordStepUpAt) if (at + STEP_UP_MS <= now) passwordStepUpAt.delete(hash);
     pruneUserIpKeys(now);
     approvals.sweep(now);
     pushApprovals.sweep(now);
@@ -303,7 +308,7 @@ export function createAuth(deps: ContextModule) {
   }
   const NATIVE_SESSION_PREFIX = 'dks_';
   const wantsBearerSession = (req: FastifyRequest): boolean =>
-    String(req.headers['x-client-auth'] || '').trim().toLowerCase() === 'bearer';
+    typeof req.headers['x-client-auth'] === 'string' && req.headers['x-client-auth'].trim().toLowerCase() === 'bearer';
   const sessionClientFor = (req: FastifyRequest): dk.SessionClient =>
     (wantsBearerSession(req) ? 'native' : 'web');
   const sessionTokenFor = (req: FastifyRequest, tok: string): { sessionToken?: string } =>
@@ -321,7 +326,17 @@ export function createAuth(deps: ContextModule) {
       await dk.clearMustChangePassword(store, user.username);
       mustChangePassword = false;
     }
-    return { tokenHash: found.tokenHash, user: user.username, gate: found.gate, mustChangePassword, strongAt: found.strongAt, signedInAt: found.createdAt, authClass: found.authClass, mcpGrant: found.mcpGrant };
+    return {
+      tokenHash: found.tokenHash,
+      user: user.username,
+      gate: found.gate,
+      mustChangePassword,
+      strongAt: found.strongAt,
+      passwordStepUpUntil: found.passwordStepUpUntil ?? null,
+      signedInAt: found.createdAt,
+      authClass: found.authClass,
+      mcpGrant: found.mcpGrant,
+    };
   }
   async function currentSession(req: FastifyRequest): Promise<Session | null> {
     return sessionFromToken(req.cookies?.sid);
@@ -329,10 +344,9 @@ export function createAuth(deps: ContextModule) {
   /** Until when strong confirmation (passkey, hardware biometric, or MFA SSO) is valid (ms), or null. */
   const strongUntil = (session: Session): number | null => (session.strongAt && session.strongAt + STEP_UP_MS > Date.now() ? session.strongAt + STEP_UP_MS : null);
   /** Until when password-only step-up (for accounts without passkeys) is valid (ms), or null. */
-  const passwordStepUpUntil = (session: Session): number | null => {
-    const at = passwordStepUpAt.get(session.tokenHash);
-    return at && at + STEP_UP_MS > Date.now() ? at + STEP_UP_MS : null;
-  };
+  const passwordStepUpUntil = (session: Session): number | null => (
+    session.passwordStepUpUntil && session.passwordStepUpUntil > Date.now() ? session.passwordStepUpUntil : null
+  );
   /** Until when any step-up confirmation (strong or password-only) covers standard STEP_UP routes. */
   const stepUpUntil = (session: Session): number | null => strongUntil(session) ?? passwordStepUpUntil(session);
   /**
@@ -550,15 +564,17 @@ export function createAuth(deps: ContextModule) {
         if (!nativeSession) return false;
         const role = await dk.accessOf(store, gate.phoneNumber, nativeSession.user);
         if (!role || (requireStaff && role === 'resident')) return false;
-        return verifyAccess ? verifyAccess() : true;
+        return verifyAccess ? await verifyAccess() : true;
       }
       const cookieSession = await currentSession(req);
       if (!cookieSession) return false;
       const role = await dk.accessOf(store, gate.phoneNumber, cookieSession.user);
       if (!role || (requireStaff && role === 'resident')) return false;
-      return verifyAccess ? verifyAccess() : true;
-    } catch {
-      return false;
+      return verifyAccess ? await verifyAccess() : true;
+    } catch (err) {
+      const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 0;
+      if (status === 401 || status === 403 || status === 404) return false;
+      throw err;
     }
   }
 
@@ -586,7 +602,9 @@ export function createAuth(deps: ContextModule) {
       if (raw.writableEnded || raw.destroyed) { cleanup(); return; }
       raw.write(': keepalive\n\n');
       if (++ticks % 4 === 0) {
-        void verifySseAuth(opts.req, opts.gate, opts.verifyAccess, opts.requireStaff).then((ok) => { if (!ok) cleanup(); });
+        void verifySseAuth(opts.req, opts.gate, opts.verifyAccess, opts.requireStaff)
+          .then((ok) => { if (!ok) cleanup(); })
+          .catch((err) => { logger('api').warn`SSE access re-check failed transiently: ${(err as Error).message}`; });
       }
     }, 25_000);
     keepalive.unref();
@@ -618,6 +636,6 @@ export function createAuth(deps: ContextModule) {
     hostGatePhone, verifiedDomainOf, allAllowedPublicHosts, verifiedDomainsSnapshot, reloadSso, allSsoProviders,
     loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, gateSsoRedirectUris,
     NO_SSO_SITE, socialFlows, socialProviders, socialProviderOf, originForAllowedHost, socialHubOrigin, NO_SOCIAL_SITE,
-    sessionCookieOpts, ssoCookieOpts, socialCookieOpts, confirmOwnPassword, passwordOff, openSseStream, NO_PASSKEY_SITE,
+    sessionCookieOpts, ssoCookieOpts, socialCookieOpts, confirmOwnPassword, passwordOff, verifySseAuth, openSseStream, NO_PASSKEY_SITE,
   };
 }

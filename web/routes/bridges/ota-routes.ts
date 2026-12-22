@@ -18,7 +18,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
     // AC-36: start bridge OTA update (RC-24, RC-26, SB-31, SB-34)
     webOnly(route('POST', `${G}/bridges/:id/ota/start`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       const live = bridgeLinks.statusOf(owned.id);
       if (!live) throw dk.bridgeAdminFailure('offline');
       if (!live.features.includes('ota')) throw dk.bridgeAdminFailure('unsupported');
@@ -50,12 +50,12 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
       await dk.writeBridgeAudit(store, {
         deviceId: owned.id,
         gatePhone: gate.phoneNumber,
-        actor: session!.user,
+        actor: session.user,
         action: 'ota_started',
         detail: { releaseId: release.id, version: release.version, boardVariant: release.boardVariant },
       });
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Started firmware OTA ${release.version} (${release.boardVariant}) on bridge "${owned.name}"`,
       });
@@ -71,7 +71,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
     // AC-37: poll bridge OTA progress
     webOnly(route('GET', `${G}/bridges/:id/ota/status`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       let ota = bridges.otaTracker.get(owned.id);
       if (ota && ota.releaseId && (!ota.version || !ota.boardVariant)) {
         const rel = await dk.getOtaRelease(store, ota.releaseId).catch(() => null);
@@ -89,7 +89,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
     // AC-37: abort bridge OTA update (RC-25)
     webOnly(route('POST', `${G}/bridges/:id/ota/abort`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       const live = bridgeLinks.statusOf(owned.id);
       const current = bridges.otaTracker.get(owned.id);
       let aborted = true;
@@ -103,8 +103,8 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         } catch (err) {
           // If the bridge already has no active OTA (e.g. it rebooted after a stall),
           // still clear the server's stale otaTracker state so future OTAs aren't blocked.
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!msg.includes('ota_not_active')) throw err;
+          const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+          if (code !== 'OTA_NOT_ACTIVE') throw err;
           aborted = false;
         }
       } else if (!current || (current.state !== 'starting' && current.state !== 'downloading' && current.state !== 'verifying')) {
@@ -116,12 +116,12 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
       await dk.writeBridgeAudit(store, {
         deviceId: owned.id,
         gatePhone: gate.phoneNumber,
-        actor: session!.user,
+        actor: session.user,
         action: 'ota_aborted',
         detail: { ...(current?.releaseId && { releaseId: current.releaseId }) },
       });
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Aborted firmware OTA on bridge "${owned.name}"`,
       });

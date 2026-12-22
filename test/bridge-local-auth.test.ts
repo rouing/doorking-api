@@ -58,8 +58,8 @@ async function seedGateAndBridge(store: dk.Store, gatePhone = '5551234567', devi
   );
   await dk.run(
     store,
-    `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
-     VALUES ($1, 'enc', 'dks', 'enc', 'alice', NOW())`,
+    `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+     VALUES ($1, 'enc', 'dks', 'enc', 'alice', NOW(), 'series30')`,
     [gatePhone],
   );
   await dk.registerBridgeDevice(store, {
@@ -225,6 +225,25 @@ test('DB-8 console auth creation, normalization, approval, denial, and expiry', 
     const req4 = await dk.createConsoleAuth(store, deviceId, 300);
     await dk.run(store, `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`, [req4.code]);
     await assert.rejects(() => dk.approveConsoleAuth(store, req4.code, 'alice'), { status: 410 });
+    const req4After = await dk.one<{ status: string }>(
+      store,
+      'SELECT status FROM bridge_console_auth WHERE code = $1',
+      [req4.code],
+    );
+    assert.equal(req4After?.status, 'expired');
+
+    // Concurrent creation for the same device must not create duplicate pending rows
+    const [concurrentA, concurrentB] = await Promise.all([
+      dk.createConsoleAuth(store, deviceId, 300),
+      dk.createConsoleAuth(store, deviceId, 300),
+    ]);
+    assert.equal(concurrentA.code, concurrentB.code);
+    const pendingCount = await dk.one<{ count: string }>(
+      store,
+      `SELECT COUNT(*)::text AS count FROM bridge_console_auth WHERE device_id = $1 AND status = 'pending'`,
+      [deviceId],
+    );
+    assert.equal(pendingCount?.count, '1');
   });
 });
 
@@ -322,8 +341,8 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
       );
       await dk.run(
         store,
-        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
-         VALUES ('5551234567', 'enc', 'dks', 'enc', 'alice', NOW())`,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+         VALUES ('5551234567', 'enc', 'dks', 'enc', 'alice', NOW(), 'series30')`,
       );
       await dk.registerBridgeDevice(store, {
         id: regKeys.deviceId,

@@ -30,7 +30,7 @@ const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 7
 const RETRY_MINUTES = [1, 5, 15, 60, 240]; // after each failed try; then given up
 const BATCH = 20;
 
-interface QueuedEmailRow { id: number; to_addr: string; subject: string; body: string; attempts: number; kind: string; gate_phone: string | null }
+interface QueuedEmailRow { id: number; to_addr: string; subject: string; body: string; body_html: string | null; attempts: number; kind: string; gate_phone: string | null }
 interface OutboxEmailRow {
   id: number | string; to_addr: string; subject: string; kind: string; category: string | null; status: string; attempts: number; error: string | null; created_at: string;
   sent_at: string | null;
@@ -80,55 +80,25 @@ export function encodeInviteData(info: { email: string; phone?: string; kind?: '
   });
 }
 
-/**
- * Parses JSON `email_tokens.data` for an invite token.
- *
- * @param raw - Stored `email_tokens.data` JSON string.
- * @returns Normalized `{ email, phone, kind }` (empty defaults on invalid JSON).
- */
-export function parseInviteData(raw: string): InviteData {
+// Parses JSON `email_tokens.data` for an invite token, returning null on invalid or incomplete payloads.
+export function parseInviteData(raw: string): InviteData | null {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(String(raw ?? '')) as Record<string, unknown>;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.email === 'string') {
-      return {
-        email: parsed.email.trim().toLowerCase(),
-        phone: typeof parsed.phone === 'string' ? phoneDigits(parsed.phone) : '',
-        kind: parsed.kind === 'resident' ? 'resident' : 'staff',
-      };
-    }
-  } catch { /* invalid JSON */ }
-  return { email: '', phone: '', kind: 'staff' };
-}
-
-/**
- * Encodes plain-text and optional HTML parts into a single string for encrypted storage in `emails.body`.
- *
- * @param text - Plain-text email body.
- * @param [html] - Optional HTML email body.
- * @returns Plain text when `html` is omitted, otherwise a versioned MIME JSON envelope.
- */
-export function encodeEmailPayload(text: string, html?: string): string {
-  if (!html) return text;
-  return JSON.stringify({ __dk_mime: 1, text, html });
-}
-
-/**
- * Decodes a decrypted `emails.body` payload back into `{ text, html? }`, preserving plain-text rows.
- *
- * @param raw - Decrypted body payload from `emails.body`.
- * @returns `{ text, html? }` ready for `Mailer.sendMail`.
- */
-export function decodeEmailPayload(raw: string): { text: string; html?: string } {
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        && parsed.__dk_mime === 1 && typeof parsed.text === 'string' && typeof parsed.html === 'string') {
-        return { text: parsed.text, html: parsed.html };
-      }
-    } catch { /* legacy plain-text body */ }
+    parsed = JSON.parse(String(raw ?? ''));
+  } catch {
+    return null;
   }
-  return { text: raw };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.email !== 'string') return null;
+  const email = obj.email.trim().toLowerCase();
+  if (!email) return null;
+  if (obj.kind !== 'staff' && obj.kind !== 'resident') return null;
+  return {
+    email,
+    phone: typeof obj.phone === 'string' ? phoneDigits(obj.phone) : '',
+    kind: obj.kind,
+  };
 }
 
 const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
@@ -218,9 +188,9 @@ export async function queueEmail(
   const phoneKey = gatePhone ? phoneDigits(gatePhone) || null : null;
   const row = await one<{ id: number }>(
     store,
-    `INSERT INTO emails (to_addr, subject, kind, gate_phone, category, body, status, attempts, next_try, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, 'queued', 0, now(), now()) RETURNING id`,
-    [to, subject, kind, phoneKey, category || null, encrypt(store, encodeEmailPayload(text, html))],
+    `INSERT INTO emails (to_addr, subject, kind, gate_phone, category, body, body_html, status, attempts, next_try, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', 0, now(), now()) RETURNING id`,
+    [to, subject, kind, phoneKey, category || null, encrypt(store, text), html ? encrypt(store, html) : null],
   );
   return Number(row!.id);
 }
@@ -238,13 +208,15 @@ export function sendQueued(
 ): Promise<{ sent: number; failed: number }> {
   return processOutbox<QueuedEmailRow>(store, {
     table: 'emails',
+    selectSql: "SELECT id, to_addr, subject, body, body_html, attempts, kind, gate_phone FROM emails WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1",
     payloadCol: 'body',
+    extraClearCols: ['body_html'],
     errorCol: 'error',
     retryMinutes: RETRY_MINUTES,
     batch: BATCH,
     deliver: async (email) => {
-      const payload = decodeEmailPayload(decrypt(store, email.body));
-      let html = payload.html;
+      const text = decrypt(store, email.body);
+      let html = email.body_html !== null ? decrypt(store, email.body_html) : undefined;
       let attachments: EmailAttachment[] | undefined;
       let siteName = '';
       let gateEmail: GateEmailRuntimeConfig | null = null;
@@ -285,7 +257,7 @@ export function sendQueued(
           ...(gateEmail.replyTo && { replyTo: gateEmail.replyTo }),
           to: email.to_addr,
           subject: email.subject,
-          text: payload.text,
+          text,
           ...(html !== undefined && { html }),
           ...(attachments && { attachments }),
         });
@@ -300,7 +272,7 @@ export function sendQueued(
         ...(gateEmail?.replyTo && { replyTo: gateEmail.replyTo }),
         to: email.to_addr,
         subject: email.subject,
-        text: payload.text,
+        text,
         ...(html !== undefined && { html }),
         ...(attachments && { attachments }),
       });

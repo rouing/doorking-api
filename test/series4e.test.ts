@@ -211,6 +211,8 @@ test('Series 4E capabilities per connection type, with the 1818 and MemPLUS Off 
     supportsSecurityLevels: true,
     serialBauds: [9600, 19200],
     localRelays: false,
+    manualRelayRefreshOnly: false,
+    liveRelaysMessage: 'Live relay control is not supported on Series 4E gates.',
   };
   const byConn = {
     im_server_modem: { fullImageSync: false, incrementalTransactions: true, serverInitiated: true },

@@ -1120,8 +1120,8 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       );
       await dk.run(
         store,
-        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at)
-         VALUES ($1, 'enc', 'dks', 'enc', 'admin@example.test', NOW())
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+         VALUES ($1, 'enc', 'dks', 'enc', 'admin@example.test', NOW(), 'series30')
          ON CONFLICT (phone) DO NOTHING`,
         [gatePhone],
       );

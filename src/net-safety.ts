@@ -48,11 +48,27 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
 
+// Returns true for non-IP strings, zone-qualified IPv6, and any non-unicast IP address (fail-closed).
 export function isBlockedIp(raw: string): boolean {
   const ip = raw.trim().replace(/^\[|\]$/g, '');
   if (!ip || ip.includes('%')) return true;
-  if (!ipaddr.isValid(ip)) return false;
+  if (!ipaddr.isValid(ip)) return true;
   return ipaddr.process(ip).range() !== 'unicast';
+}
+
+// Returns true for empty, zone-qualified, or reserved local/internal hostnames.
+export function isBlockedHostname(hostname: string): boolean {
+  const host = hostname.trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  if (!host || host.includes('%')) return true;
+  return BLOCKED_HOSTNAME_RE.test(host);
+}
+
+// Returns true when `host` (IP literal or hostname, with or without IPv6 brackets) is blocked for outbound requests.
+export function isBlockedHost(host: string): boolean {
+  const clean = host.trim().replace(/^\[|\]$/g, '');
+  if (!clean || clean.includes('%')) return true;
+  if (ipaddr.isValid(clean)) return isBlockedIp(clean);
+  return isBlockedHostname(clean);
 }
 
 export function isLoopbackHost(hostname: string): boolean {
@@ -141,7 +157,7 @@ export async function resolveSafeTarget(
     throw httpError(`${label} endpoint cannot target localhost or internal hostnames`, 400);
   }
   if (literalFamily) {
-    if (!ipaddr.isValid(host) || isBlockedIp(host)) {
+    if (isBlockedIp(host)) {
       throw httpError(`${label} endpoint cannot target a private, loopback, or link-local IP address`, 400);
     }
     return { url, addresses: [{ address: host, family: literalFamily === 6 ? 6 : 4 }] };
@@ -153,7 +169,7 @@ export async function resolveSafeTarget(
   } catch {
     throw httpError(`Could not resolve ${label} host ${host}`, 502);
   }
-  if (!records.length || records.some((rec) => !ipaddr.isValid(rec.address) || isBlockedIp(rec.address))) {
+  if (!records.length || records.some((rec) => isBlockedIp(rec.address))) {
     throw httpError(`${label} endpoint resolves to a private, loopback, or link-local address`, 400);
   }
   return {

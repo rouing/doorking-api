@@ -224,12 +224,12 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   const fkCount = (await dk.one<{ n: number }>(store,
     `SELECT COUNT(*)::int AS n FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = $1 AND c.contype = 'f'`, [store.schema]))!.n;
-  assert.strictEqual(fkCount, 50, 'expected 50 total foreign keys in schema');
+  assert.strictEqual(fkCount, 51, 'expected 51 total foreign keys in schema');
 
   // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
   const enc = (v) => dk.encrypt(store, v);
-  await store.db.query(`INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at) VALUES
-    ('5550100', $1, 'DKS1', $2, 'setup', $3), ('5550111', $1, 'DKS2', $2, 'setup', $3)`, [enc('1234'), enc('pw1'), T1]);
+  await store.db.query(`INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family) VALUES
+    ('5550100', $1, 'DKS1', $2, 'setup', $3, 'series30'), ('5550111', $1, 'DKS2', $2, 'setup', $3, 'series30')`, [enc('1234'), enc('pw1'), T1]);
   await dk.createUser(store, { username: 'owner', password: 'test-owner-pass-1', createdBy: 'setup', mustChangePassword: false });
   assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'owner'), ['5550100', '5550111']);
   assert.deepStrictEqual(await dk.adoptAdminlessGates(store, 'owner'), []);
@@ -561,7 +561,7 @@ async function familyChecksAndReleaseAt(store: dk.Store) {
   const checks = await dk.all<{ tbl: string; conname: string; oid: number; series4e: boolean }>(store,
     `SELECT t.tbl, c.conname, c.oid::int AS oid, pg_get_constraintdef(c.oid) LIKE '%''series4e''%' AS series4e
      FROM unnest(ARRAY['managed_gates', 'gate_pull_archive']) AS t(tbl)
-     JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%'
+     JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%' AND pg_get_constraintdef(c.oid) NOT LIKE '%area_code_mode%'
      ORDER BY t.tbl, c.conname`);
   const releaseAt = await dk.one<{ is_nullable: string }>(store, `SELECT is_nullable FROM information_schema.columns
     WHERE table_schema = $1 AND table_name = 'relay_timers' AND column_name = 'release_at'`, [store.schema]);
@@ -597,12 +597,13 @@ test('schema.sql replay: a two-family system_family CHECK and a NOT NULL release
     assert.deepStrictEqual(await familyChecksAndReleaseAt(other), otherBefore);
     assert.deepStrictEqual(await familyChecksAndReleaseAt(store), old);
 
-    // Replayed on the old schema: the old CHECKs go (by the names found), the named ones come, release_at is nullable.
-    await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+    // Re-running migration 3 on the old schema: the old CHECKs go (by the names found), the named ones come, release_at is nullable.
+    await store.pool.query('DELETE FROM schema_migrations WHERE version = 3');
+    await dk.runMigrations(store, fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
     const upgraded = await familyChecksAndReleaseAt(store);
     assert.deepStrictEqual(shape(upgraded), { checks: named, releaseAtNullable: true });
     // The second run changes nothing.
-    await store.pool.query(fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
+    await dk.runMigrations(store, fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
     assert.deepStrictEqual(await familyChecksAndReleaseAt(store), upgraded);
   } finally {
     await dropStore(other);

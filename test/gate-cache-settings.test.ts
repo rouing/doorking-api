@@ -1602,16 +1602,14 @@ test('gate user administration: enriched GET /users, PUT contact/role, force-pas
   assert.strictEqual(clearStaff.body.users.find((u) => u.username === 'staff1').email, '');
   assert.strictEqual(clearStaff.body.users.find((u) => u.username === 'staff1').phone, '');
 
-  // Update resident1 email & phone -> syncs resident_portal.email AND working-copy unit 101 phone.
+  // Update resident1 email & phone -> syncs resident_portal.email without mutating working-copy unit 101.
   const putRes1 = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
     cookie: adminCookie,
     body: { email: 'res1.updated@example.com', phone: '(469) 555-0199' },
   });
   assert.strictEqual(putRes1.status, 200);
   assert.strictEqual((await dk.getResidentPortal(store, GATE_A.phoneNumber, '101')).email, 'res1.updated@example.com');
-  const unit101 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
-  assert.strictEqual(unit101.body.areaCode, '469');
-  assert.strictEqual(unit101.body.phone, '555-0199');
+  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '+14695550199');
 
   // 4. DELETE /users/:username/mfa clears passkeys + biometric keys and clears strong_at on sessions.
   const clearMfa = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/staff1/mfa`, { cookie: adminCookie });
@@ -1678,7 +1676,7 @@ test('gate user administration: enriched GET /users, PUT contact/role, force-pas
   const intact101 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: adminCookie });
   assert.strictEqual(intact101.status, 200, 'resident directory entry stays untouched');
   assert.strictEqual(intact101.body.directoryCode, '101');
-  assert.strictEqual(intact101.body.phone, '555-0199');
+  assert.strictEqual(intact101.body.phone, '766-3846');
 
   // 7. DELETE /users/:username on resident2 (also has gateB access): deactivates portal on GATE_A but keeps user account!
   const delRes2 = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident2`, { cookie: adminCookie });
@@ -1765,23 +1763,24 @@ test('gate users: resident phone bidirectional link, role conversion preserves p
   assert.strictEqual(listBefore.status, 200);
   assert.strictEqual(listBefore.body.users.find((u) => u.username === 'resident1').phone, expectedInitialPhone);
 
-  // 1b. Updating resident phone via PUT /residents/:code updates linked portal user's users.phone to E.164.
+  // 1b. Updating resident phone via PUT /residents/:code is derived on read by GET /users without mutating users.phone.
   const putResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
     cookie: adminCookie,
     body: { areaCode: '469', phone: '555-0188' },
   });
   assert.strictEqual(putResident.status, 200);
-  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '+14695550188');
+  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '');
   const listAfterPut = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { cookie: adminCookie });
   assert.strictEqual(listAfterPut.body.users.find((u) => u.username === 'resident1').phone, '+14695550188');
 
-  // Clearing resident phone via PUT /residents/:code clears linked portal user's users.phone to NULL.
+  // Clearing resident phone via PUT /residents/:code clears the derived phone in GET /users.
   const clearResident = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, {
     cookie: adminCookie,
     body: { areaCode: '', phone: '' },
   });
   assert.strictEqual(clearResident.status, 200);
-  assert.strictEqual((await dk.getUser(store, 'resident1')).phone, '');
+  const listAfterClear = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, { cookie: adminCookie });
+  assert.strictEqual(listAfterClear.body.users.find((u) => u.username === 'resident1').phone, '');
 
   // 2. Converting resident1 -> editor -> admin -> resident preserves resident_portal and portal access throughout.
   const toEditor = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {

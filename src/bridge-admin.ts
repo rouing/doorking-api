@@ -6,6 +6,13 @@
  */
 import ipaddr from 'ipaddr.js';
 import type { RadioSettingsValues } from './bridge-devices.ts';
+import {
+  BRIDGE_WS_PATH,
+  extractBridgeHostFromWssUrl,
+  hostOf,
+  isValidBridgeHost,
+  isValidBridgeWssUrl,
+} from './bridge-protocol.ts';
 import { bridgeAdminFailure } from './transports/bridge-stream.ts';
 
 export interface ConfigSetPayload {
@@ -15,6 +22,7 @@ export interface ConfigSetPayload {
   ethNetmask?: string;
   ethGateway?: string;
   ethDns?: string;
+  serverHost?: string;
   serverUrl?: string;
   mdnsEnabled?: boolean;
   mdnsHostname?: string;
@@ -37,18 +45,6 @@ const NO_CTL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;
 
 function isValidIpv4(value: unknown): value is string {
   return typeof value === 'string' && ipaddr.IPv4.isValidFourPartDecimal(value);
-}
-
-function isValidWssUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 256) return false;
-  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return false;
-  }
-  return parsed.protocol === 'wss:' && parsed.hostname.length > 0 && !parsed.username && !parsed.password;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -152,14 +148,35 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     });
   }
 
+  if (body.serverHost !== undefined) {
+    if (!isValidBridgeHost(body.serverHost)) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'serverHost',
+        message: 'Enter a valid server hostname (optional :443 only).',
+      });
+    }
+    out.serverHost = body.serverHost;
+  }
+
   if (body.serverUrl !== undefined) {
-    if (!isValidWssUrl(body.serverUrl)) {
+    if (!isValidBridgeWssUrl(body.serverUrl)) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'serverUrl',
         message: 'Enter a valid wss:// server address.',
       });
     }
     out.serverUrl = body.serverUrl;
+  }
+
+  if (out.serverHost !== undefined && out.serverUrl !== undefined) {
+    const fromHost = extractBridgeHostFromWssUrl(`wss://${out.serverHost}${BRIDGE_WS_PATH}`);
+    const fromUrl = extractBridgeHostFromWssUrl(out.serverUrl);
+    if (fromHost !== fromUrl) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: 'serverHost',
+        message: 'serverHost and serverUrl disagree.',
+      });
+    }
   }
 
   for (const boolField of ['mdnsEnabled', 'watchdogEnabled', 'ntpEnabled', 'syslogEnabled'] as const) {
@@ -246,6 +263,26 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     });
   }
 
+  return out;
+}
+
+// Translates a validated `config_set` payload to match whether the target bridge advertises `serverHost`.
+export function translateConfigSetForBridge(
+  payload: ConfigSetPayload,
+  supportsServerHost: boolean,
+): ConfigSetPayload {
+  const out: ConfigSetPayload = { ...payload };
+  if (supportsServerHost) {
+    if (out.serverHost === undefined && out.serverUrl !== undefined) {
+      out.serverHost = hostOf(out.serverUrl);
+    }
+    delete out.serverUrl;
+    return out;
+  }
+  if (out.serverUrl === undefined && out.serverHost !== undefined) {
+    out.serverUrl = `wss://${out.serverHost}${BRIDGE_WS_PATH}`;
+  }
+  delete out.serverHost;
   return out;
 }
 
@@ -369,7 +406,7 @@ export function checkAtCommands(list: unknown): string[] {
   let slowCmdCount = 0;
 
   for (let i = 0; i < list.length; i++) {
-    const raw = list[i];
+    const raw: unknown = list[i];
     if (typeof raw !== 'string') {
       rejectAt(i, String(raw ?? ''), 'command must be a string');
     }

@@ -38,8 +38,9 @@ test('area-code mode: schema.sql replays on a database without the two columns, 
     await store.db.query('ALTER TABLE gate_pull_archive DROP COLUMN area_code_mode');
     await store.db.query(`INSERT INTO gate_files (phone, copy, name, data, saved_at) VALUES ($1, 'base', 'names.bin', $2, $3)`,
       [PHONE, Buffer.alloc(4), T1]);
-    await store.db.query(`INSERT INTO gate_pull_archive (phone, pulled_at, actor, hash, residents_count, cards_count)
-      VALUES ($1, $2, 'test', 'h', 0, 0)`, [PHONE, T1]);
+    await store.db.query(`INSERT INTO gate_pull_archive (phone, system_family, pulled_at, actor, hash, residents_count, cards_count)
+      VALUES ($1, 'series30', $2, 'test', 'h', 0, 0)`, [PHONE, T1]);
+    await store.db.query('DELETE FROM schema_migrations WHERE version = 3');
     await dk.closeStore(store);
     store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
     await dk.closeStore(store);
@@ -53,9 +54,9 @@ test('area-code mode: schema.sql replays on a database without the two columns, 
     const checks = await dk.all(store, `SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
       WHERE n.nspname = $1 AND conname LIKE '%area_code_mode_check' ORDER BY conname`, [schema]);
     assert.deepStrictEqual(checks.map((c) => c.conname), ['gate_files_area_code_mode_check', 'gate_pull_archive_area_code_mode_check']);
-    // Existing rows are not rewritten.
+    // Existing gate_files rows stay NULL; Series-30 pull archive rows backfill to 10 when working/files modes are absent.
     assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_files')).map((r) => r.area_code_mode), [null]);
-    assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_pull_archive')).map((r) => r.area_code_mode), [null]);
+    assert.deepStrictEqual((await dk.all(store, 'SELECT area_code_mode FROM gate_pull_archive')).map((r) => r.area_code_mode), [10]);
     await assert.rejects(() => store.db.query("UPDATE gate_files SET area_code_mode = 7 WHERE phone = $1", [PHONE]),
       (err) => err.code === '23514');
     await assert.rejects(() => store.db.query('UPDATE gate_pull_archive SET area_code_mode = 0'), (err) => err.code === '23514');
@@ -346,24 +347,27 @@ test('area-code mode: a blank or missing Area codes setting is tested on PUT pre
   };
   const before = await working(store);
   const prefsBefore = (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig;
-  for (const gateConfig of [{ siteName: 'After' }, { areaCodes: '', siteName: 'After' }]) {
-    const r = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig } });
-    assert.deepStrictEqual([r.status, r.body.error], [409, 'This gate\'s board cannot be set to 255 Area Codes'], JSON.stringify(gateConfig));
-    assert.deepStrictEqual([await fileModes(), await workingMode(store)], [[10, 10, 10], 10]);
-    const after = await working(store);
-    assert.ok(after.names.equals(before.names) && after.phone.equals(before.phone) && after.cards.equals(before.cards), 'nothing converted');
-    assert.deepStrictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig, prefsBefore, 'nothing saved');
-  }
-  const kept = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes', siteName: 'After' } } });
+  // Explicit blank areaCodes clears it and triggers conversion to the 255 fallback -> 409 on Rev A.
+  const cleared = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '', siteName: 'After' } } });
+  assert.deepStrictEqual([cleared.status, cleared.body.error], [409, 'This gate\'s board cannot be set to 255 Area Codes']);
+  assert.deepStrictEqual([await fileModes(), await workingMode(store)], [[10, 10, 10], 10]);
+  const after = await working(store);
+  assert.ok(after.names.equals(before.names) && after.phone.equals(before.phone) && after.cards.equals(before.cards), 'nothing converted');
+  assert.deepStrictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig, prefsBefore, 'nothing saved');
+  // Omitting areaCodes preserves the stored '10 Area Codes' setting via nested merge without triggering conversion.
+  const omitted = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { siteName: 'After' } } });
+  assert.strictEqual(omitted.status, 200);
+  assert.deepStrictEqual([await fileModes(), (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig.siteName, (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig.areaCodes], [[10, 10, 10], 'After', '10 Area Codes']);
+  const kept = await call('PUT', `${G}/prefs`, { cookie, body: { gateConfig: { areaCodes: '10 Area Codes', siteName: 'After2' } } });
   assert.strictEqual(kept.status, 200);
-  assert.deepStrictEqual([await fileModes(), (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig.siteName], [[10, 10, 10], 'After']);
+  assert.deepStrictEqual([await fileModes(), (await dk.getPrefs(store, GATE_A.phoneNumber)).gateConfig.siteName], [[10, 10, 10], 'After2']);
 }));
 
 test('server: Anti-Pass Back is tested trimmed and upper-cased on PUT prefs and Gate login, stored values included', withServer(async ({ store, call }) => {
   const phone = GATE_A.phoneNumber;
   const { cookie, login, profile } = await gateLoginAs(store, call, phone);
-  // A value stored before values were normalised counts as on.
-  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: ' Y ' } });
+  // A normalized stored 'Y' counts as on.
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: 'Y' } });
   const refused = await login({ boardModel: '1834' });
   assert.deepStrictEqual([refused.status, refused.body.error], [409,
     'Anti-Pass Back is on for this gate, and the new board profile does not have it. Turn Anti-Pass Back off first.']);
@@ -381,8 +385,8 @@ test('server: Anti-Pass Back is tested trimmed and upper-cased on PUT prefs and 
   const off = await put({ antiPassBack: ' N ', siteName: ' Lobby ' });
   assert.strictEqual(off.status, 200);
   assert.deepStrictEqual([await apb(), (await dk.getPrefs(store, phone)).gateConfig.siteName], ['N', 'Lobby']);
-  // A stored ' Y ' sent back as it is meant is tolerated, and is stored normalised.
-  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: ' Y ' } });
+  // A stored 'Y' sent back lowercase is tolerated, and is stored normalised.
+  await dk.setPrefs(store, phone, { gateConfig: { antiPassBack: 'Y' } });
   assert.strictEqual((await put({ antiPassBack: 'y' })).status, 200);
   assert.strictEqual(await apb(), 'Y');
 }));

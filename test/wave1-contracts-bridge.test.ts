@@ -1,0 +1,271 @@
+// Run with: node --test test/wave1-contracts-bridge.test.ts
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import * as dk from '../index.ts';
+import type { Store } from '../src/db.ts';
+import {
+  BRIDGE_HOST_MAX_LEN,
+  BRIDGE_URL_HOST_MAX,
+  ConfigGetResultSchema,
+  ConfigSetParamsSchema,
+  StatusGetResultSchema,
+  extractBridgeHostFromWssUrl,
+  hostOf,
+  isValidBridgeHost,
+  isValidBridgeWssUrl,
+} from '../src/bridge-protocol.ts';
+import { checkConfigSet, translateConfigSetForBridge } from '../src/bridge-admin.ts';
+import {
+  createSession,
+  findSession,
+  listUserSessions,
+  revokeUserSession,
+  sessionExpiryIso,
+  sessionIdOf,
+  sweepSessions,
+} from '../src/users.ts';
+import { GATE_A, PW, signIn, withServer, withStore } from './helpers/gate-cache-harness.ts';
+
+test('DC-1 bridge-protocol: host/URL bounds, extraction, and strict validation', () => {
+  assert.strictEqual(BRIDGE_URL_HOST_MAX, 128);
+  assert.strictEqual(BRIDGE_HOST_MAX_LEN, 131);
+
+  assert.strictEqual(isValidBridgeHost('bridge.example.test'), true);
+  assert.strictEqual(isValidBridgeHost('bridge.example.test:443'), true);
+  assert.strictEqual(isValidBridgeHost('bridge.example.test:8443'), false);
+  assert.strictEqual(isValidBridgeHost('bad..host.test'), false);
+  assert.strictEqual(isValidBridgeHost('a'.repeat(BRIDGE_HOST_MAX_LEN + 1)), false);
+
+  assert.strictEqual(
+    extractBridgeHostFromWssUrl('wss://Bridge.Example.TEST:443/api/bridge/v1'),
+    'bridge.example.test',
+  );
+  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/api/bridge/v1'), true);
+  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/wrong'), false);
+  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/api/bridge/v1?x=1'), false);
+  assert.strictEqual(hostOf('wss://Bridge.Example.TEST/api/bridge/v1'), 'bridge.example.test');
+  assert.strictEqual(hostOf(''), '');
+
+  assert.ok(StatusGetResultSchema.safeParse({ server: { host: 'bridge.example.test' } }).success === false);
+  assert.ok(ConfigSetParamsSchema.safeParse({ serverHost: 'bridge.example.test' }).success);
+  assert.ok(ConfigSetParamsSchema.safeParse({ serverUrl: 'wss://bridge.example.test/api/bridge/v1' }).success);
+  assert.ok(ConfigGetResultSchema.safeParse({ serverHost: 'bridge.example.test' }).success === false);
+});
+
+test('DC-1 bridge-admin: checkConfigSet validates serverHost/serverUrl agreement and translates payload', () => {
+  const fromHost = checkConfigSet({ serverHost: 'bridge.example.test' });
+  assert.deepStrictEqual(fromHost, { serverHost: 'bridge.example.test' });
+
+  const matching = checkConfigSet({
+    serverHost: 'bridge.example.test',
+    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+  });
+  assert.strictEqual(matching.serverHost, 'bridge.example.test');
+  assert.strictEqual(matching.serverUrl, 'wss://bridge.example.test/api/bridge/v1');
+
+  assert.throws(
+    () => checkConfigSet({
+      serverHost: 'a.example.test',
+      serverUrl: 'wss://b.example.test/api/bridge/v1',
+    }),
+    /disagree|match/i,
+  );
+
+  assert.deepStrictEqual(
+    translateConfigSetForBridge({ serverUrl: 'wss://bridge.example.test/api/bridge/v1' }, true),
+    { serverHost: 'bridge.example.test' },
+  );
+  assert.deepStrictEqual(
+    translateConfigSetForBridge({ serverHost: 'bridge.example.test' }, false),
+    { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+  );
+});
+
+const sha256 = (token: string): string => crypto.createHash('sha256').update(token).digest('hex');
+
+test('users: wear session lifecycle, sessionIdOf, expiry, list, revoke, and sweep', async () => {
+  await withStore(async (store: Store) => {
+    await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+    const webTok = await createSession(store, 'alice', { client: 'web' });
+    const wearTok = await createSession(store, 'alice', { client: 'wear' });
+
+    const timeouts = {
+      idleMs: 60_000,
+      maxAgeMs: 120_000,
+      nativeIdleMs: 600_000,
+      nativeMaxAgeMs: 1_200_000,
+    };
+    const foundWear = await findSession(
+      store,
+      wearTok,
+      timeouts.idleMs,
+      timeouts.maxAgeMs,
+      timeouts.nativeIdleMs,
+      timeouts.nativeMaxAgeMs,
+    );
+    assert.ok(foundWear);
+    assert.strictEqual(foundWear.client, 'wear');
+    assert.strictEqual(foundWear.passwordStepUpUntil, null);
+
+    const listed = await listUserSessions(store, 'alice', { ...timeouts, currentTokenHash: sha256(webTok) });
+    assert.strictEqual(listed.length, 2);
+    const wearEntry = listed.find((s) => s.id === sessionIdOf(wearTok));
+    assert.ok(wearEntry);
+    assert.strictEqual(wearEntry.client, 'wear');
+    assert.strictEqual(wearEntry.current, false);
+
+    const now = Date.now();
+    const webExp = Date.parse(sessionExpiryIso({ client: 'web', createdAt: now, lastSeen: now }, timeouts));
+    const wearExp = Date.parse(sessionExpiryIso({ client: 'wear', createdAt: now, lastSeen: now }, timeouts));
+    assert.ok(wearExp > webExp);
+
+    assert.strictEqual(await revokeUserSession(store, 'alice', 'not-a-valid-id'), false);
+    assert.strictEqual(await revokeUserSession(store, 'alice', sessionIdOf(wearTok)), true);
+    assert.strictEqual(
+      await findSession(
+        store,
+        wearTok,
+        timeouts.idleMs,
+        timeouts.maxAgeMs,
+        timeouts.nativeIdleMs,
+        timeouts.nativeMaxAgeMs,
+      ),
+      null,
+    );
+
+    const staleWear = await createSession(store, 'alice', { client: 'wear' });
+    await store.db.query(
+      'UPDATE sessions SET last_seen = $2 WHERE token_hash = $1',
+      [sha256(staleWear), new Date(now - 700_000).toISOString()],
+    );
+    await sweepSessions(
+      store,
+      timeouts.idleMs,
+      timeouts.maxAgeMs,
+      timeouts.nativeIdleMs,
+      timeouts.nativeMaxAgeMs,
+    );
+    assert.strictEqual(
+      await findSession(
+        store,
+        staleWear,
+        timeouts.idleMs,
+        timeouts.maxAgeMs,
+        timeouts.nativeIdleMs,
+        timeouts.nativeMaxAgeMs,
+      ),
+      null,
+    );
+  })();
+});
+
+interface TestServerCtx {
+  store: Store;
+  call: (
+    method: string,
+    path: string,
+    opts?: { cookie?: string; body?: unknown },
+  ) => Promise<{ status: number; body: Record<string, unknown> }>;
+}
+
+test('HTTP contracts: session expiresAt, watch-token, /api/me/sessions, gate-capabilities fallback, data filters', async () => {
+  await withServer(async ({ store, call }: TestServerCtx) => {
+    await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+    await dk.registerGate(store, GATE_A, 'alice');
+    const cookie = await signIn(call, 'alice', PW);
+
+    const sessRes = await call('GET', '/api/session', { cookie });
+    assert.strictEqual(sessRes.status, 200);
+    assert.ok(typeof sessRes.body.expiresAt === 'string' && !Number.isNaN(Date.parse(sessRes.body.expiresAt)));
+    assert.ok('bridgeHost' in (sessRes.body.transports as Record<string, unknown>));
+
+    const watchRes = await call('POST', '/api/session/watch-token', { cookie, body: {} });
+    assert.strictEqual(watchRes.status, 200);
+    assert.ok(String(watchRes.body.token).startsWith('dks_'));
+    assert.match(String(watchRes.body.sessionId), /^[0-9a-f]{16}$/);
+    assert.ok(typeof watchRes.body.expiresAt === 'string');
+
+    const sessionsRes = await call('GET', '/api/me/sessions', { cookie });
+    assert.strictEqual(sessionsRes.status, 200);
+    const listedSessions = sessionsRes.body.sessions as Array<{ id: string; client: string }>;
+    assert.ok(listedSessions.some((s) => s.id === watchRes.body.sessionId && s.client === 'wear'));
+
+    const delRes = await call('DELETE', `/api/me/sessions/${watchRes.body.sessionId}`, { cookie });
+    assert.strictEqual(delRes.status, 200);
+    const remainingSessions = delRes.body.sessions as Array<{ id: string }>;
+    assert.ok(!remainingSessions.some((s) => s.id === watchRes.body.sessionId));
+
+    const capsFallback = await call(
+      'GET',
+      '/api/gate-capabilities?systemFamily=series1812&connType=dks_cloud&fallbackConnType=true',
+      { cookie },
+    );
+    assert.strictEqual(capsFallback.status, 200);
+    assert.ok(capsFallback.body.connType);
+    assert.ok(capsFallback.body.capabilities);
+
+    const badDate = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?from=not-a-date`, { cookie });
+    assert.strictEqual(badDate.status, 400);
+
+    const pulseNoGrant = await call('POST', `/api/gates/${GATE_A.phoneNumber}/relays/99/pulse`, { cookie, body: {} });
+    assert.strictEqual(pulseNoGrant.status, 400);
+
+    const loginRes = await call('GET', `/api/gates/${GATE_A.phoneNumber}/login`, { cookie });
+    assert.strictEqual(loginRes.status, 200);
+    assert.strictEqual(loginRes.body.boardInfo, null);
+  })();
+});
+
+test('GET /api/gates/:phone/data: filtered cursor pagination returns working next cursor and strict cardNumber lookup', async () => {
+  await withServer(async ({ store, call }: TestServerCtx) => {
+    await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
+    await dk.registerGate(store, GATE_A, 'alice');
+    const cookie = await signIn(call, 'alice', PW);
+
+    // Series-30 10-byte record: [monthBCD, dayBCD, hourBCD|0x40(Admit), minBCD, type, numHi, numLo, relay(0x12=R0), 0, 0]
+    const phoneKey = dk.phoneDigits(GATE_A.phoneNumber);
+    await store.db.query(
+      'INSERT INTO tx_pulls (phone, pulled_at) VALUES ($1, now())',
+      [phoneKey],
+    );
+    const records: Array<{ seq: number; type: number; numHex: string; minute: number }> = [
+      { seq: 1, type: 0x02, numHex: '1234', minute: 0x10 }, // card 01234
+      { seq: 2, type: 0x00, numHex: '1234', minute: 0x11 }, // directory 1234 (must NOT match cardNumber)
+      { seq: 3, type: 0x02, numHex: '1234', minute: 0x12 }, // card 01234
+      { seq: 4, type: 0x01, numHex: '1234', minute: 0x13 }, // entryCode 1234 (must NOT match cardNumber)
+      { seq: 5, type: 0x02, numHex: '1234', minute: 0x14 }, // card 01234
+    ];
+    for (const rec of records) {
+      const buf = Buffer.from([0x06, 0x15, 0x10 | 0x40, rec.minute, rec.type, 0x00, 0x00, 0x12, 0x00, 0x00]);
+      if (rec.type === 0x02) buf.writeUInt16BE(Number(rec.numHex), 5);
+      else Buffer.from(rec.numHex, 'hex').copy(buf, 5);
+      await store.db.query(
+        'INSERT INTO tx_history (phone, seq, raw, year, added_at) VALUES ($1, $2, $3, 2026, now())',
+        [phoneKey, rec.seq, buf.toString('hex')],
+      );
+    }
+
+    const page1 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?cardNumber=01234&limit=1`, { cookie });
+    assert.strictEqual(page1.status, 200);
+    const tx1 = page1.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
+    assert.strictEqual(tx1.rows.length, 1);
+    assert.strictEqual(tx1.rows[0].lookup, 'card');
+    assert.strictEqual(tx1.rows[0].number, '01234');
+    assert.ok(typeof tx1.next === 'number', `expected numeric next cursor, got ${String(tx1.next)}`);
+
+    const page2 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?cardNumber=01234&limit=1&before=${tx1.next}`, { cookie });
+    assert.strictEqual(page2.status, 200);
+    const tx2 = page2.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
+    assert.strictEqual(tx2.rows.length, 1);
+    assert.strictEqual(tx2.rows[0].lookup, 'card');
+    assert.ok(typeof tx2.next === 'number', `expected numeric next cursor on page 2, got ${String(tx2.next)}`);
+
+    const page3 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?cardNumber=01234&limit=1&before=${tx2.next}`, { cookie });
+    assert.strictEqual(page3.status, 200);
+    const tx3 = page3.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
+    assert.strictEqual(tx3.rows.length, 1);
+    assert.strictEqual(tx3.rows[0].lookup, 'card');
+    assert.strictEqual(tx3.next, null);
+  })();
+});

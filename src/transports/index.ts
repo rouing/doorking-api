@@ -11,11 +11,11 @@ import {
 } from '../board-1812.ts';
 import { BLOCK_SIZE, packFullHttpBin, STAMP1_OFFSET, STAMP2_OFFSET, STAMPS_END, unpackFullHttpBin } from '../board-files.ts';
 import type { DksCloudClient } from '../dks-cloud.ts';
-import { httpError } from '../errors.ts';
+import { httpError, liveRelaysError } from '../errors.ts';
 import {
-  buildSession1812Request, capabilitiesFor, checkRelays, checkRelays1812, controlRelays, controlRelays1812,
-  liveRelaysUnsupportedMessage, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus, pullFromGate,
-  pullFromGate1812, pushToGate, pushToGate1812, SERIES1812_CONN_TYPES, type PullKind, type SessionParams,
+  assert1812WritesEnabled, buildSession1812Request, capabilitiesFor, checkRelays, checkRelays1812, controlRelays,
+  controlRelays1812, liveRelaysUnsupportedMessage, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus,
+  pullFromGate, pullFromGate1812, pushToGate, pushToGate1812, SERIES1812_CONN_TYPES, type PullKind, type SessionParams,
   type StartSession,
 } from '../gate-pull.ts';
 import type { TransportsConfig } from '../config.ts';
@@ -121,7 +121,7 @@ export interface TransportDeps {
   firmwareRange?: readonly [number, number];
   /** Opens a DKS Cloud session, set by the family's transport factory (absent = StartSessionSeries30). */
   startSession?: StartSession;
-  /** DKS Cloud: send OldSendStamp and write new download stamps (config dks.sendOldStamp; absent = off). */
+  /** DKS Cloud: send OldSendStamp and write new download stamps (config dks.sendOldStamp; absent = on). */
   sendOldStamp?: boolean;
   /** DKS Cloud & direct 1812: allow flash writes (config dks.enable1812Writes; absent = false, fail-closed). */
   enable1812Writes?: boolean;
@@ -194,7 +194,7 @@ class SoapGateTransport implements GateTransport {
   private readonly client: () => SoapClient;
   private readonly startSession?: StartSession;
   private readonly sendOldStamp: boolean;
-  constructor(gate: TransportGate, client: () => SoapClient, startSession?: StartSession, sendOldStamp = false) {
+  constructor(gate: TransportGate, client: () => SoapClient, startSession?: StartSession, sendOldStamp = true) {
     this.gate = { ...gate, phoneNumber: wirePhoneOf(gate) };
     this.client = client;
     this.startSession = startSession;
@@ -362,7 +362,6 @@ class DirectGateTransport implements GateTransport {
   }
 }
 
-const WRITES_1812_DISABLED = '1812 flash writes are currently disabled';
 
 // Resolves total 1812 relay count (2..8) from base `data1812.bin[0x17C2]`; defaults to 8 when missing or out of range.
 async function resolve1812MaxRelays(
@@ -404,7 +403,7 @@ class Series1812SoapTransport implements GateTransport {
     const connType = this.gate.connType;
     if (!connType) return;
     if (!capabilitiesFor({ connType, systemFamily: 'series1812' }, { enable1812Writes: this.enable1812Writes }).liveRelays) {
-      throw httpError(liveRelaysUnsupportedMessage(connType, 'series1812'), 409);
+      throw liveRelaysError(liveRelaysUnsupportedMessage(connType, 'series1812'), 409);
     }
   }
   private sessionRequest(what: PullKind | 'send', modelState?: Buffer) {
@@ -427,7 +426,7 @@ class Series1812SoapTransport implements GateTransport {
     return { files };
   }
   async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
-    if (!this.enable1812Writes) throw httpError(WRITES_1812_DISABLED, 409);
+    assert1812WritesEnabled(this.enable1812Writes);
     const image = requireData1812Image(files);
     const req = this.sessionRequest('send', image);
     const { status } = await pushToGate1812(this.client(), req, {
@@ -523,7 +522,7 @@ class Series1812DirectTransport implements GateTransport {
     return { files: { [DATA1812_FILE]: Buffer.from(result.data) }, boardInfo: result.boardInfo };
   }
   async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
-    if (!this.enable1812Writes) throw httpError(WRITES_1812_DISABLED, 409);
+    assert1812WritesEnabled(this.enable1812Writes);
     const masterCode = requireGateMasterCode(this.gate.masterCode);
     const image = requireData1812Image(files);
     const connect = await this.connector();
@@ -536,7 +535,7 @@ class Series1812DirectTransport implements GateTransport {
     return { status: 'Complete', verifyIgnore: series1812VerifyIgnore(), boardInfo: result.boardInfo };
   }
   async checkRelays() {
-    if (this.kind !== 'tcp') throw httpError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    if (this.kind !== 'tcp') throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
     return checkRelays1812Direct(this.gate, {
       network: this.transports.network,
       readBaseFile: this.readBaseFile,
@@ -545,7 +544,7 @@ class Series1812DirectTransport implements GateTransport {
     });
   }
   async controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
-    if (this.kind !== 'tcp') throw httpError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    if (this.kind !== 'tcp') throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
     return controlRelays1812Direct(this.gate, desired, {
       network: this.transports.network,
       readBaseFile: this.readBaseFile,

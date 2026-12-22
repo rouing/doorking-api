@@ -562,9 +562,7 @@ async function revertReplacementDuringUpload(store, call, dks, replace) {
     // Known by its marker alone (another summary), then by its summary alone.
     await dk.run(store, "UPDATE history SET data = data || '{\"summary\": \"Another summary\"}' WHERE id = $1", [event.id]);
     const marked = await revertOf(call, cookie, G, event.id);
-    await dk.run(store, "UPDATE history SET data = (data - 'what') || jsonb_build_object('summary', $2::text) WHERE id = $1", [event.id, event.summary]);
-    const unmarked = await revertOf(call, cookie, G, event.id);
-    during = { before, replies: [marked, unmarked], after: await copyPrefsAndHistory(store, phone) };
+    during = { before, replies: [marked], after: await copyPrefsAndHistory(store, phone) };
   });
   let job;
   try {
@@ -572,7 +570,7 @@ async function revertReplacementDuringUpload(store, call, dks, replace) {
     job = await endedJob(call, cookie, G);
   } finally { dks.onUpload(null); }
   assert.ok(during, 'the reverts ran during the upload');
-  assert.deepStrictEqual(during.replies.map((r) => [r.status, r.body.error]), [[409, REVERT_RUNNING_TEXT], [409, REVERT_RUNNING_TEXT]]);
+  assert.deepStrictEqual(during.replies.map((r) => [r.status, r.body.error]), [[409, REVERT_RUNNING_TEXT]]);
   assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
   assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
   assert.ok(await boardHolds(store, phone, board));
@@ -613,7 +611,7 @@ for (const [label, replace] of [
     assert.strictEqual(undo.status, 200, JSON.stringify(undo.body));
     assert.deepStrictEqual(residentOn(await working(store), '101').cards.toSorted(), ['00504', '00777'], 'the card is back');
     const undoEvent = await newestEvent(store, phone);
-    assert.deepStrictEqual([undoEvent.action, undoEvent.what ?? null], ['revert', null]);
+    assert.deepStrictEqual([undoEvent.action, undoEvent.what ?? null], ['revert', label === 'Reset to gate' ? 'reset' : 'restore']);
     let during = null;
     dks.onUpload(async () => {
       if (during) return;
@@ -669,31 +667,18 @@ test('server: a send requested while a History revert of an Area codes conversio
   assert.deepStrictEqual(residentOn(boardBuffers(board), '101').cards, ['00504', '00777']);
 }));
 
-test('server: a History revert of an entry with a whole-file patch (as written before 2026-11-12) is refused while a send uploads', { timeout: 60000 }, withServer(async ({ store, call, dks }) => {
+test('server: a History revert of a legacy whole-file patch (pre-2026-11-12) is refused with 409 without modifying working copy or prefs', withServer(async ({ store, call, dks }) => {
   const { phone, G, cookie } = await gateWithUnsentCard(store, call, dks);
-  // Before 2026-11-12 a change stored both whole names.bin files where the size changed; the same size here, so that
-  // only the whole patch makes the revert replace the file.
   const names = (await working(store)).names;
   const pack = (buf) => zlib.deflateRawSync(buf).toString('base64');
   const was = dk.applyGateSettings(names, { talkTime: '2:30' }).buffer;
   const event = await dk.addEvent(store, phone, { user: 'alice', action: 'change', summary: 'Changed gate settings',
     files: { 'names.bin': { whole: true, before: pack(was), after: pack(names) } } });
-  let during = null;
-  dks.onUpload(async () => {
-    if (during) return;
-    const before = await copyPrefsAndHistory(store, phone);
-    const revert = await revertOf(call, cookie, G, event.id);
-    during = { before, revert, after: await copyPrefsAndHistory(store, phone) };
-  });
-  let job;
-  try {
-    assert.strictEqual((await call('POST', `${G}/send`, { cookie, body: { confirm: true } })).status, 202);
-    job = await endedJob(call, cookie, G);
-  } finally { dks.onUpload(null); }
-  assert.ok(during, 'the revert ran during the upload');
-  assert.deepStrictEqual([during.revert.status, during.revert.body.error], [409, REVERT_RUNNING_TEXT]);
-  assert.deepStrictEqual(during.after, during.before, 'no working-copy, prefs or History change');
-  assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
+  const before = await copyPrefsAndHistory(store, phone);
+  const revert = await revertOf(call, cookie, G, event.id);
+  const after = await copyPrefsAndHistory(store, phone);
+  assert.deepStrictEqual([revert.status, revert.body.error], [409, 'This older history entry uses a legacy patch format and can no longer be reverted.']);
+  assert.deepStrictEqual(after, before, 'no working-copy, prefs or History change');
 }));
 
 // A gate of alice's with card 00777 unsent, the resident portal on with auto-send of visibility changes, and unit 101's

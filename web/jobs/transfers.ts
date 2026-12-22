@@ -3,12 +3,12 @@
  *
  * Pulls, sends, login checks, relay pulses, and local-sync leases: each a job on the gate's connection.
  */
-import type { Connections } from './connections.ts';
+import type { LockManager } from './lock-manager.ts';
 import { createLocalSync } from './local-sync.ts';
 import { createPullSend, type PullSend } from './pull-send.ts';
 import { createTransfersCore, type JobsDeps } from './transfers-core.ts';
 
-export function createTransfers(deps: JobsDeps, connections: Connections) {
+export function createTransfers(deps: JobsDeps, connections: LockManager) {
   let pullSend: PullSend | null = null;
   const core = createTransfersCore(deps, connections, () => {
     if (!pullSend) throw new Error('Transfers pull/send module not initialized');

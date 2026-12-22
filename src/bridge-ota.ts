@@ -11,6 +11,7 @@ import path from 'node:path';
 import { all, one, run, type Store } from './db.ts';
 import type { BridgeBoardVariant } from './bridge-devices.ts';
 import { httpError } from './errors.ts';
+import { logger } from './logging.ts';
 import { createSafeFetch } from './net-safety.ts';
 
 export const BRIDGE_BOARD_VARIANTS = ['p4-eth', 'p4-wifi6', 'p4-nano'] as const;
@@ -393,7 +394,7 @@ export async function deleteOtaRelease(store: Store, releaseId: string): Promise
  * whenever `deviceVariant` is null/undefined or differs from `releaseVariant`.
  */
 export function assertOtaVariantMatch(
-  deviceVariant: BridgeBoardVariant | string | null | undefined,
+  deviceVariant: string | null | undefined,
   releaseVariant: BridgeBoardVariant,
 ): void {
   if (!deviceVariant || deviceVariant !== releaseVariant) {
@@ -822,7 +823,7 @@ async function fetchGithubReleaseJson(
       res.status === 404 ? 404 : 502,
     );
   }
-  const data = await res.json() as unknown;
+  const data: unknown = await res.json();
   if (!isPlainObject(data) || typeof data.tag_name !== 'string' || !data.tag_name.trim()) {
     throw new BridgeOtaValidationError('Invalid GitHub release payload.', 'bridge_ota_invalid_github_release');
   }
@@ -862,7 +863,7 @@ async function readResponseWithByteCap(res: Response, maxBytes: number): Promise
     let total = 0;
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = (await reader.read()) as { done: boolean; value?: Uint8Array };
         if (done) break;
         if (value) {
           total += value.byteLength;
@@ -1013,8 +1014,8 @@ function parseSha256Sums(text: string): Map<string, string> {
     if (!line) continue;
     const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
     if (!match) continue;
-    const hash = match[1]!.toLowerCase();
-    const filename = match[2]!.trim();
+    const hash = match[1].toLowerCase();
+    const filename = match[2].trim();
     map.set(filename, hash);
     const base = path.posix.basename(filename);
     if (!map.has(base)) map.set(base, hash);
@@ -1466,8 +1467,8 @@ export async function resolveBridgeOtaRelease(
       });
       const hit = pulled.imported[0] ?? pulled.skipped[0];
       if (hit) return hit;
-    } catch {
-      // Fall back to newest DB release for this boardVariant when GitHub is unreachable.
+    } catch (err) {
+      logger('bridge').warn`GitHub OTA latest fetch failed for ${boardVariant}, falling back to DB releases: ${(err as Error).message}`;
     }
     const existing = await listOtaReleases(store, { boardVariant });
     return existing[0] ?? null;

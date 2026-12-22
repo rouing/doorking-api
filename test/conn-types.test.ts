@@ -185,25 +185,26 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
     supportsSecurityLevels: true,
     serialBauds: [9600, 19200],
     localRelays: true,
+    manualRelayRefreshOnly: false,
   };
   const wOff = { enable1812Writes: false };
   assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series30' }, wOff),
-    { ...s30Base, liveRelays: true, fullImageSync: false, incrementalTransactions: false, serverInitiated: true });
+    { ...s30Base, liveRelays: true, liveRelaysMessage: null, fullImageSync: false, incrementalTransactions: false, serverInitiated: true });
   assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_data_ip', systemFamily: 'series30' }, wOff),
-    { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+    { ...s30Base, liveRelays: true, liveRelaysMessage: null, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   assert.deepEqual(dk.capabilitiesFor({ connType: 'dks_voip', systemFamily: 'series30' }, wOff),
-    { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+    { ...s30Base, liveRelays: true, liveRelaysMessage: null, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   assert.deepEqual(dk.capabilitiesFor({ connType: 'im_server_modem', systemFamily: 'series30' }, wOff),
-    { ...s30Base, liveRelays: false, liveRelaysReason: 'connection', fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
+    { ...s30Base, liveRelays: false, liveRelaysReason: 'connection', liveRelaysMessage: dk.liveRelaysUnsupportedMessage('im_server_modem', 'series30'), fullImageSync: false, incrementalTransactions: true, serverInitiated: true });
   assert.deepEqual(dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series30' }, wOff),
-    { ...s30Base, liveRelays: false, liveRelaysReason: 'connection', fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
+    { ...s30Base, liveRelays: false, liveRelaysReason: 'connection', liveRelaysMessage: dk.liveRelaysUnsupportedMessage('local_serial', 'series30'), fullImageSync: true, incrementalTransactions: false, serverInitiated: false });
   assert.equal(dk.CONN_TYPE_META.im_server_modem.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.serial_bridge.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.local_serial.relayComType, null);
   assert.equal(dk.CONN_TYPE_META.dks_voip.relayComType, 'DKS VoIP Voice + Data');
   for (const t of ['network_tcp', 'rs232', 'serial_bridge'] as const) {
     assert.deepEqual(dk.capabilitiesFor({ connType: t, systemFamily: 'series30' }, wOff),
-      { ...s30Base, liveRelays: true, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
+      { ...s30Base, liveRelays: true, liveRelaysMessage: null, fullImageSync: true, incrementalTransactions: false, serverInitiated: true });
   }
   assert.throws(() => dk.checkConnTypeForFamily('serial_bridge', 'series4e'), (err: Error & { status?: number }) => err.status === 400);
   assert.throws(() => dk.checkConnTypeForFamily('serial_bridge', 'series1812'), (err: Error & { status?: number }) => err.status === 400);
@@ -389,7 +390,7 @@ test('SOAP transport push: OldSendStamp per connection type, with the switch on 
     const off = await soapPush(connType, false, residentFiles(), {}, value);
     assert.equal(off.arg.oldSendStamp, '', `${connType} off`);
     const absent = await soapPush(connType, undefined, residentFiles(), {}, value);
-    assert.equal(absent.arg.oldSendStamp, '', `${connType}: an absent switch is off`);
+    assert.equal(absent.arg.oldSendStamp, incremental ? value : '', `${connType}: an absent switch defaults on`);
   }
 });
 

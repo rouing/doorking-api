@@ -13,6 +13,7 @@ import { getGateLogoByPhone } from './branding.ts';
 import { decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
 import { renderHtmlEmail, type EmailAttachment, type Mailer } from './email.ts';
 import { httpError } from './errors.ts';
+import { isBlockedIp } from './net-safety.ts';
 import { checkEmail } from './users.ts';
 import type {
   GateEmailMode,
@@ -214,20 +215,6 @@ export function formatFromHeader(displayName: string, emailAddress: string): str
 }
 
 /**
- * Returns `true` if `raw` is not a valid public unicast IP address (blocking loopback, RFC 1918 private,
- * link-local / cloud metadata `169.254.169.254`, CGNAT, ULA, multicast, unspecified, and IPv4-mapped IPv6 equivalents).
- *
- * @param raw - Candidate IP literal string.
- * @returns `true` when blocked or invalid.
- */
-export function isBlockedIp(raw: string): boolean {
-  const ip = raw.trim().replace(/^\[|\]$/g, '');
-  if (!ip || ip.includes('%')) return true;
-  if (!ipaddr.isValid(ip)) return true;
-  return ipaddr.process(ip).range() !== 'unicast';
-}
-
-/**
  * Validates an SMTP host against SSRF and resolves all DNS records to pin a safe public IP at send time (closing
  * DNS-rebinding TOCTOU). Rejects single-label hostnames, reserved suffixes (`*.localhost`, `*.local`, `*.internal`,
  * `*.arpa`), schemes/ports, and any host resolving to a non-unicast IP. Prefers IPv4 for IPv4-only egress compatibility.
@@ -277,7 +264,7 @@ export async function resolveSafeSmtpHost(
     return {
       originalHost: candidate,
       pinnedIp: candidate,
-      family: ipVersion as 4 | 6,
+      family: ipVersion,
       isLiteralIp: true,
     };
   }
@@ -639,7 +626,7 @@ export async function upsertGateEmailSettings(
   let smtpUser = '';
   let smtpPassword = '';
   let fromAddress = '';
-  let nextTestedAt: string | null = null;
+  let nextTestedAt: string | null;
 
   if (mode === 'default') {
     nextTestedAt = existing && existing.mode === 'default' ? isoOrNull(existing.tested_at) : null;
@@ -685,7 +672,7 @@ export async function upsertGateEmailSettings(
       rawPassword = smtp.password;
     }
 
-    let passwordChanged = false;
+    let passwordChanged: boolean;
     if (!smtpUser) {
       // Unauthenticated relay: clear any previously saved password.
       smtpPassword = '';
@@ -719,7 +706,7 @@ export async function upsertGateEmailSettings(
       || existing.smtp_user !== smtpUser
       || passwordChanged
       || existing.from_address !== fromAddress;
-    nextTestedAt = transportChanged ? null : isoOrNull(existing!.tested_at);
+    nextTestedAt = transportChanged ? null : isoOrNull(existing.tested_at);
   }
 
   await run(

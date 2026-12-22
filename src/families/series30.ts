@@ -5,7 +5,7 @@
  * Wraps the existing Series-30 binary codecs (`board-files`, `gate-settings`, `gate-state`,
  * `residents-edit`, `gate-pull`, and `transports/index`) without altering any Series-30 behavior.
  */
-import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
+import { diffBuffers, diffRecords } from '../audit.ts';
 import { GATE_SETTING_CHANGE_LABEL, SERIES30_MODELS } from '../board-profiles.ts';
 import {
   allFF, BLOCK_SIZE, decodeRcvEvent, decodeRcvRelayNumbers, hasRingTrailer, hasValidDate, NAMES_PAD_LENGTH, namesDirDigits,
@@ -31,7 +31,7 @@ import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '../transports/series30-stream.ts';
 import { checkEmail } from '../text.ts';
-import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow, SendChange } from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
 const SERIES30_CACHE_FILES = ['names.bin', 'phone.bin', 'cards.bin'] as const;
@@ -105,7 +105,7 @@ export function fromBoardBuffers(board: BoardBuffers): BoardFiles {
 
 function series30ChangeDetails(
   before: BoardFiles, beforeMode: AreaCodeMode | null, after: BoardFiles, afterMode: AreaCodeMode | null, { allRows = false } = {},
-): RecordChange[] {
+): SendChange[] {
   const beforeBufs = toBoardBuffers(before, beforeMode);
   const afterBufs = toBoardBuffers(after, afterMode);
   const decoded = <T,>(what: string, decode: () => T[]): T[] => {
@@ -113,7 +113,7 @@ function series30ChangeDetails(
   };
   const rows = (bufs: BoardBuffers) => decoded('residents', () => residentRows(bufs).rows);
   const label = (resident: ResidentRow) => `${resident.type} ${resident.directoryCode}${resident.name ? ` (${resident.name})` : ''}`;
-  const out: RecordChange[] = diffRecords(rows(beforeBufs), rows(afterBufs), 'directoryCode', Object.keys(RESIDENT_FIELD_LABELS), label)
+  const out: SendChange[] = diffRecords(rows(beforeBufs), rows(afterBufs), 'directoryCode', Object.keys(RESIDENT_FIELD_LABELS), label)
     .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, field: RESIDENT_FIELD_LABELS[field.field] })) }));
   if (!beforeBufs.names.equals(afterBufs.names)) {
     const settings = (buf: Buffer): GateSetting[] => decoded('gate settings', () => decodeGateSettings(buf));
@@ -125,7 +125,13 @@ function series30ChangeDetails(
         key: change.key,
         label: `${GATE_SETTING_CHANGE_LABEL}${setting.group}`,
         change: 'changed',
-        fields: change.fields.map((field) => ({ field: setting.name, from: mask(field.from), to: mask(field.to) })),
+        fields: change.fields.map((field) => ({
+          field: setting.name,
+          from: mask(field.from),
+          to: mask(field.to),
+          fieldKey: setting.key,
+          secret: Boolean(setting.secret),
+        })),
       });
     }
   }

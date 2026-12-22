@@ -21,6 +21,8 @@ import {
 import {
   BRIDGE_MAX_BINARY_BYTES,
   BRIDGE_MAX_TEXT_BYTES,
+  BRIDGE_WS_PATH,
+  hostOf,
   RC_RESULT_SCHEMAS,
   type AdminResultMsg,
   type CreditMsg,
@@ -267,6 +269,11 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
       status = 429;
       constant = 'BRIDGE_ADMIN_RATE';
       message = 'Too many bridge requests. Try again in a minute.';
+      break;
+    case 'ota_not_active':
+      status = 409;
+      constant = 'OTA_NOT_ACTIVE';
+      message = extra?.message || 'No firmware update is currently in progress on this bridge.';
       break;
     case 'invalid_arg':
     case 'invalid_field':
@@ -694,6 +701,10 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       const result = parsed.data as Record<string, unknown>;
       if (active.op === 'status_get') {
         const statusResult = result as RcAdminResult<'status_get'>;
+        const rawServer = statusResult.server;
+        const serverHost = rawServer.host !== undefined ? rawServer.host : hostOf(rawServer.url ?? '');
+        const serverUrl = rawServer.url !== undefined ? rawServer.url : (serverHost ? `wss://${serverHost}${BRIDGE_WS_PATH}` : '');
+        statusResult.server = { ...rawServer, host: serverHost, url: serverUrl };
         if (!statusResult.features.includes('wifi')) {
           statusResult.network.wifiSsid = null;
           statusResult.network.wifiRssi = null;
@@ -1088,7 +1099,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     sendControl,
     nextSessionId,
     open,
-    adminCall: adminCall as BridgeLinks['adminCall'],
+    adminCall,
     handleAdminResult,
     handleSessionAck,
     handleCredit,

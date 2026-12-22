@@ -20,7 +20,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
       if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
         return [403, { error: 'Gate admin access is required to inspect bridge console sign-in.' }];
       }
-      const pendingChallenge = bridges.getPendingConsoleAuth(params.code);
+      const pendingChallenge = await bridges.getPendingConsoleAuth(params.code);
       if (pendingChallenge) {
         return [200, {
           code: pendingChallenge.code,
@@ -30,7 +30,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
           linked: false,
           gatePhone: null,
           status: pendingChallenge.status,
-          expiresAt: new Date(pendingChallenge.expiresAt).toISOString(),
+          expiresAt: pendingChallenge.expiresAt,
         }];
       }
       const record = await dk.getConsoleAuth(store, params.code);
@@ -64,7 +64,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
         return [400, { error: 'Specify approve: true or approve: false.' }];
       }
 
-      const pendingChallenge = bridges.getPendingConsoleAuth(params.code);
+      const pendingChallenge = await bridges.getPendingConsoleAuth(params.code);
       if (pendingChallenge) {
         if (pendingChallenge.status === 'expired') {
           return [410, { error: 'Console sign-in code has expired.' }];
@@ -73,10 +73,15 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
           return [409, { error: `Console sign-in code is already ${pendingChallenge.status}.` }];
         }
         if (!body.approve) {
-          bridges.resolveConsoleAuthChallenge(pendingChallenge.code, { status: 'denied' });
+          await dk.denyConsoleAuth(store, pendingChallenge.code, session.user);
+          await bridges.resolveConsoleAuthChallenge(pendingChallenge.code, {
+            status: 'denied',
+            deviceId: pendingChallenge.deviceId,
+            requestId: pendingChallenge.requestId,
+          });
           return [200, { status: 'denied', claimed: false, gatesSent: 0 }];
         }
-        const selectedPhone = body.gatePhone ? dk.phoneDigits(String(body.gatePhone)) : adminGates[0]!.phoneNumber;
+        const selectedPhone = body.gatePhone ? dk.phoneDigits(String(body.gatePhone)) : adminGates[0].phoneNumber;
         if (!adminGates.some((g) => g.phoneNumber === selectedPhone)) {
           return [403, { error: 'You must be an admin of the selected gate.' }];
         }
@@ -90,15 +95,18 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
           ? parseBridgeName(body.name)
           : `Bridge ${dk.displayIdOf(snap.deviceId)}`;
 
-        const row = await dk.registerBridgeDevice(store, {
-          id: snap.deviceId,
-          spkiBase64: snap.spkiBase64,
-          name: bridgeName,
-          owner: session.user,
-          gatePhone: selectedPhone,
-          boardVariant: snap.boardVariant,
-          keySource: snap.keySource,
-          firmware: snap.firmware,
+        const row = await dk.transaction(store, async (tx) => {
+          await dk.approveConsoleAuth(tx, pendingChallenge.code, session.user);
+          return dk.registerBridgeDevice(tx, {
+            id: snap.deviceId,
+            spkiBase64: snap.spkiBase64,
+            name: bridgeName,
+            owner: session.user,
+            gatePhone: selectedPhone,
+            boardVariant: snap.boardVariant,
+            keySource: snap.keySource,
+            firmware: snap.firmware,
+          });
         });
         bridges.promotePendingToRegistered(row.id, 'unassigned');
 
@@ -110,10 +118,12 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
           name: (await modules.context.siteNameOf(g.phoneNumber)) || g.phoneNumber,
           assigned: false,
         })));
-        bridges.resolveConsoleAuthChallenge(pendingChallenge.code, {
+        await bridges.resolveConsoleAuthChallenge(pendingChallenge.code, {
           status: 'approved',
           user: session.user,
           gates,
+          deviceId: pendingChallenge.deviceId,
+          requestId: pendingChallenge.requestId,
         });
 
         await dk.writeBridgeAudit(store, {
@@ -146,7 +156,11 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
         : await dk.denyConsoleAuth(store, params.code, session.user);
 
       if (record.status === 'denied') {
-        bridges.resolveConsoleAuthChallenge(record.code, { status: 'denied' });
+        await bridges.resolveConsoleAuthChallenge(record.code, {
+          status: 'denied',
+          deviceId: record.deviceId,
+          requestId: record.requestId,
+        });
         return [200, { status: 'denied', claimed: false, gatesSent: 0 }];
       }
 
@@ -160,10 +174,12 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
         };
       }));
 
-      bridges.resolveConsoleAuthChallenge(record.code, {
+      await bridges.resolveConsoleAuthChallenge(record.code, {
         status: 'approved',
         user: session.user,
         gates,
+        deviceId: record.deviceId,
+        requestId: record.requestId,
       });
 
       await dk.writeBridgeAudit(store, {

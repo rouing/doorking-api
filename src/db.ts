@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { checkPrivate } from './config.ts';
 import { logger } from './logging.ts';
+import { runMigrations } from './migrations.ts';
 
 /**
  * Gates are keyed by the digits of their phone number.
@@ -25,8 +26,8 @@ import { logger } from './logging.ts';
 export const phoneDigits = (phone: unknown): string => String(phone || '').replace(/\D/g, '');
 
 /** Timestamps come back as ISO strings (as stored before), bigints (COUNT, identities) as numbers. */
-const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ);
-pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value: string) => (parseTimestamptz(value) as Date).toISOString());
+const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (value: string) => Date;
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value: string) => parseTimestamptz(value).toISOString());
 pg.types.setTypeParser(pg.types.builtins.INT8, (value: string) => Number(value));
 
 interface Queryable { query(text: string, values?: unknown[]): Promise<pg.QueryResult> }
@@ -68,14 +69,15 @@ async function connect({ connection, keyFile, schema = 'public', poolSize = 5 }:
   // An idle connection that fails (PostgreSQL restarted, network lost) is reported here; unhandled, it ends the process.
   // The pool drops that connection and opens a new one when next needed.
   pool.on('error', (error) => logger('server').error`Database connection lost: ${error.message}`);
+  const store: Store = { pool, db: pool, key, schema };
   try {
     if (schema !== 'public') await pool.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
-    await pool.query(SCHEMA);
+    await runMigrations(store, SCHEMA);
   } catch (err) {
     await pool.end().catch(() => {});
     throw err;
   }
-  return { pool, db: pool, key, schema };
+  return store;
 }
 
 /**
@@ -245,7 +247,7 @@ export async function setMeta(store: Store, key: string, value: unknown): Promis
 type OutboxOutcome = { ok: true; status?: number | null } | { ok: false; error: string; status?: number | null } | { drop: string };
 
 interface OutboxOptions<Row extends { id: number; attempts: number }> {
-  table: string; selectSql?: string; payloadCol: string; errorCol: string; statusCol?: string;
+  table: string; selectSql?: string; payloadCol: string; extraClearCols?: readonly string[]; errorCol: string; statusCol?: string;
   retryMinutes: readonly number[]; batch?: number;
   deliver: (row: Row) => Promise<OutboxOutcome | void>;
   onFailure?: (row: Row, error: string, wait: number | undefined) => void;
@@ -255,7 +257,8 @@ interface OutboxOptions<Row extends { id: number; attempts: number }> {
 export async function processOutbox<Row extends { id: number; attempts: number }>(
   store: Store, opts: OutboxOptions<Row>,
 ): Promise<{ sent: number; failed: number }> {
-  const { table, payloadCol, errorCol, statusCol, retryMinutes, batch = 20, deliver, onFailure } = opts;
+  const { table, payloadCol, extraClearCols, errorCol, statusCol, retryMinutes, batch = 20, deliver, onFailure } = opts;
+  const clearSet = [payloadCol, ...(extraClearCols ?? [])].map((col) => `${col} = NULL`).join(', ');
   const selectSql = opts.selectSql ?? `SELECT * FROM ${table} WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1`;
   const out = { sent: 0, failed: 0 };
   for (const row of await all<Row>(store, selectSql, [batch])) {
@@ -264,11 +267,11 @@ export async function processOutbox<Row extends { id: number; attempts: number }
       res = { ok: false, error: String((err as Error).message || err).slice(0, 300) };
     }
     if ('drop' in res) {
-      await run(store, `UPDATE ${table} SET status = 'failed', ${payloadCol} = NULL, ${errorCol} = $2 WHERE id = $1`, [row.id, res.drop]);
+      await run(store, `UPDATE ${table} SET status = 'failed', ${clearSet}, ${errorCol} = $2 WHERE id = $1`, [row.id, res.drop]);
       continue;
     }
     if (res.ok) {
-      await run(store, `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${payloadCol} = NULL, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
+      await run(store, `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${clearSet}, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
         statusCol ? [row.id, res.status ?? null] : [row.id]);
       out.sent++;
       continue;
@@ -276,7 +279,7 @@ export async function processOutbox<Row extends { id: number; attempts: number }
     const wait = retryMinutes[row.attempts];
     const params: unknown[] = [row.id, res.error];
     const statusSet = statusCol ? `, ${statusCol} = $${params.push(res.status ?? null)}` : '';
-    const tail = wait === undefined ? `status = 'failed', ${payloadCol} = NULL` : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
+    const tail = wait === undefined ? `status = 'failed', ${clearSet}` : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
     await run(store, `UPDATE ${table} SET attempts = attempts + 1, ${errorCol} = $2${statusSet}, ${tail} WHERE id = $1`, params);
     onFailure?.(row, res.error, wait);
     out.failed++;
@@ -365,8 +368,7 @@ export async function setupDatabase(admin: pg.ClientConfig, { user, password, da
      * @returns Computed result.
      */
     const canSet = async () => (await client.query<{ ok: boolean }>(`SELECT rolsuper OR pg_has_role(current_user, $1, 'SET') AS ok
-      FROM pg_roles WHERE rolname = current_user`, [user]).catch(() => client.query<{ ok: boolean }>(
-      "SELECT rolsuper OR pg_has_role(current_user, $1, 'MEMBER') AS ok FROM pg_roles WHERE rolname = current_user", [user]))).rows[0]?.ok;
+      FROM pg_roles WHERE rolname = current_user`, [user])).rows[0]?.ok;
     if (databases.length && !await canSet()) {
       await client.query(`GRANT ${id(user)} TO CURRENT_USER`);
       steps.push(`Admin connection: made a member of ${user} (needed to make it the owner of new databases)`);

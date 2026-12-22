@@ -113,8 +113,8 @@ export function syntheticGate() {
 // The working copy of PHONE: pulled files are the synthetic gate; edits go through the app's edit functions.
 export const PHONE = '5550100';
 export async function seedGate(store, phone = PHONE) {
-  await dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
-    VALUES ($1, $2, 'dksuser', $3, 'test', $4, true) ON CONFLICT (phone) DO NOTHING`,
+  await dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, system_family)
+    VALUES ($1, $2, 'dksuser', $3, 'test', $4, true, 'series30') ON CONFLICT (phone) DO NOTHING`,
   [dk.phoneDigits(phone), dk.encrypt(store, ''), dk.encrypt(store, 'dks-secret'), T1]);
 }
 export const pullInto = async (store, files = syntheticGate()) => {
@@ -186,7 +186,7 @@ export const freePort = () => new Promise((resolve) => {
 // dks.failRelays(true): GetRelays and SetRelays answer 500;
 // dks.relayCalls() counts both; dks.setRelayState(codes) sets what GetRelays reports. call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
-export function withServer(fn, configExtra = {}, { mailer = null } = {}) {
+export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch = undefined } = {}) {
   return withDir(async (dir) => {
     const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null, failRelays: false, relayCalls: 0, onCheckLogin: null,
       onUpload: null, onStartSession: null };
@@ -253,7 +253,7 @@ export function withServer(fn, configExtra = {}, { mailer = null } = {}) {
       dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
-    const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, storeOptions });
+    const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, webhookFetch, storeOptions });
     const logLines = console.log;
     console.log = () => {}; // the start-up lines
     try { await app.start(); } finally { console.log = logLines; }
@@ -338,6 +338,9 @@ export async function gateLoginAs(store, call, phone) {
 
 // Runs fn against the server's webhook module with a receiver that holds its first request until the test releases it.
 export function withHeldWebhook(fn) {
+  let targetUrl = '';
+  const hookUrl = 'https://8.8.8.8/doorking-test-hook';
+  const webhookFetch = (input, init) => fetch(String(input) === hookUrl ? targetUrl : input, init);
   return withServer(async ({ app, store }) => {
     const within = (p, ms) => Promise.race([p.then(() => true), new Promise((resolve) => { setTimeout(() => resolve(false), ms).unref(); })]);
     const received = [];
@@ -355,10 +358,7 @@ export function withHeldWebhook(fn) {
       });
     });
     await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
-    // The server delivers with the global fetch, which refuses loopback; this public literal is rewritten to the receiver.
-    const hookUrl = 'https://8.8.8.8/doorking-test-hook';
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (input, init) => realFetch(String(input) === hookUrl ? `http://127.0.0.1:${receiver.address().port}/hook` : input, init);
+    targetUrl = `http://127.0.0.1:${receiver.address().port}/hook`;
     try {
       await dk.createUser(store, { username: 'alice', password: PW, createdBy: 't' });
       await dk.registerGate(store, GATE_A, 'alice');
@@ -366,11 +366,10 @@ export function withHeldWebhook(fn) {
       await app.modules.webhooks.webhooksIdle();
       await fn({ store, webhooks: app.modules.webhooks, received, held, release, within });
     } finally {
-      globalThis.fetch = realFetch;
       release();
       await new Promise((r) => receiver.close(r));
     }
-  });
+  }, {}, { webhookFetch });
 }
 
 // --- Single sign-on (OpenID Connect) ---

@@ -278,11 +278,7 @@ export function residentsRoutes(modules: Modules): Route[] {
       const opts = await editOpts(gate);
       let wantCode = params.code;
       let prevEntryCode = '';
-      let prevAreaCode = '';
-      let prevPhone = '';
       let afterEntryCode = '';
-      let afterAreaCode = '';
-      let afterPhone = '';
       let sawAfterRow = false;
       const out = await withHistory(session, gate,
         { summary: `Edited directory code ${params.code}` }, async (ctx) => {
@@ -291,8 +287,6 @@ export function residentsRoutes(modules: Modules): Route[] {
             const prev = adapter.directory.matchResidentRow(ctx.beforeFiles, ctx.beforeMode, params.code);
             wantCode = prev.code;
             prevEntryCode = prev.row?.entryCode ?? '';
-            prevAreaCode = prev.row?.areaCode ?? '';
-            prevPhone = prev.row?.phone ?? '';
           }
           const { email: _email, portalEnabled: _portal, slotIndex: _slotIndex, directoryCode: _directoryCode, ...fields } = body;
           const reply = await editResidentInCache(gate.phoneNumber, wantCode, fields, opts, ctx);
@@ -303,37 +297,12 @@ export function residentsRoutes(modules: Modules): Route[] {
             if (after.row) {
               sawAfterRow = true;
               afterEntryCode = after.row.entryCode;
-              afterAreaCode = after.row.areaCode;
-              afterPhone = after.row.phone;
             }
           }
           return reply;
         });
       if (out[0] < 300) {
         const portal = await applyPortalUpdate(gate.phoneNumber, wantCode, body, session.user);
-        if (sawAfterRow && (body.phone !== undefined || body.areaCode !== undefined)) {
-          try {
-            const portalRec = portal ? portal.record : await dk.getResidentPortal(store, gate.phoneNumber, wantCode);
-            if (portalRec?.enabled && portalRec.username) {
-              const prevDigits = prevPhone.trim() ? `${prevAreaCode}${prevPhone}`.replace(/\D/g, '') : '';
-              const nextDigits = afterPhone.trim() ? `${afterAreaCode}${afterPhone}`.replace(/\D/g, '') : '';
-              if (nextDigits !== prevDigits) {
-                if (!nextDigits) {
-                  await dk.run(store, 'UPDATE users SET phone = NULL WHERE username = $1', [portalRec.username]);
-                } else {
-                  const normalized = dk.checkUserPhone(nextDigits);
-                  await dk.run(store, 'UPDATE users SET phone = $2 WHERE username = $1', [portalRec.username, normalized || null]);
-                }
-              } else if (nextDigits) {
-                const normalized = dk.checkUserPhone(nextDigits);
-                if (normalized) {
-                  await dk.run(store, "UPDATE users SET phone = $2 WHERE username = $1 AND (phone IS NULL OR phone = '')",
-                    [portalRec.username, normalized]);
-                }
-              }
-            }
-          } catch { /* best-effort sync to linked portal user */ }
-        }
         if (sawAfterRow && afterEntryCode !== prevEntryCode) {
           const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes });
           await notifyResidentCodeChanged(gate.phoneNumber, wantCode, { synced: false, nextScheduledSend: nextSend })

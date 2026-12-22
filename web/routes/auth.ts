@@ -11,6 +11,7 @@ import { parseInput, type Route, route } from '../routing.ts';
 import type { Modules } from '../modules.ts';
 import type { Body, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
+import { sessionExpiryIso, sessionIdOf, type SessionClient, type SessionTimeouts } from '../../src/users.ts';
 
 const AuthLookupBodySchema = z.object({
   identifier: z.string({ message: 'Identifier is required' }).trim().min(1, 'Identifier is required').max(254, 'Identifier is too long'),
@@ -96,11 +97,21 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     windowsDownloadUrl: config.apps.windowsDownloadUrl,
   });
 
+  const sessionTimeouts = (): SessionTimeouts => ({
+    idleMs: config.security.sessionIdleMinutes * 60_000,
+    maxAgeMs: config.security.sessionMaxHours * 3_600_000,
+    nativeIdleMs: config.security.nativeSessionIdleDays * 86_400_000,
+    nativeMaxAgeMs: config.security.nativeSessionMaxDays * 86_400_000,
+  });
+
   const transportsInfo = (): dk.TransportsInfo => ({
     networkEnabled: config.transports.network.enabled,
     allowedPorts: config.transports.network.enabled ? [...config.transports.network.allowedPorts] : [],
     serialEnabled: config.transports.serial.enabled,
     bridgeEnabled: config.transports.bridge.enabled,
+    bridgeHost: config.transports.bridge.enabled && config.server.publicHost
+      ? config.server.publicHost
+      : null,
     bridgeUrl: config.transports.bridge.enabled && config.server.publicHost
       ? `wss://${config.server.publicHost}/api/bridge/v1`
       : null,
@@ -200,17 +211,40 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         }
       }
       const strongAt = strongUntil(session);
-      const [hasPasskey, gateCount, resolvedGate] = await Promise.all([
+      const [hasPasskey, gateCount, resolvedGate, currentRow] = await Promise.all([
         dk.listPasskeys(store, user.username).then((keys) => keys.length > 0),
         dk.verifiedGateCount(store),
         rec && open ? gateInfo({ ...rec, role: open }) : Promise.resolve(null),
+        !session.apiKey && session.tokenHash
+          ? dk.one<{ client?: string | null; created_at: string; last_seen: string }>(
+            store,
+            'SELECT client, created_at, last_seen FROM sessions WHERE token_hash = $1',
+            [session.tokenHash],
+          )
+          : Promise.resolve(null),
       ]);
+      const sessionClient: SessionClient = currentRow?.client === 'native'
+        ? 'native'
+        : currentRow?.client === 'wear'
+          ? 'wear'
+          : 'web';
+      const expiresAt = currentRow
+        ? sessionExpiryIso(
+          {
+            client: sessionClient,
+            createdAt: new Date(currentRow.created_at).getTime(),
+            lastSeen: new Date(currentRow.last_seen).getTime(),
+          },
+          sessionTimeouts(),
+        )
+        : null;
       return [200, { loggedIn: true, user: user.username, email: user.email, pendingEmail: user.pendingEmail, phone: effectivePhone, dark: user.dark,
         notifyAccess: user.notifyAccess, notifyAlerts: user.notifyAlerts, alertPrefs: user.alertPrefs, mustChangePassword: session.mustChangePassword, emailEnabled: Boolean(mailer),
         sso: ssoForUser, social: socialProviders().map(dk.toPublicSocialInfo), apps, branding: null, hubOrigin: dk.hubOriginForConfig(config), verifiedGateCount: gateCount,
         hasPassword: user.hasPassword, passwordAllowed: !await passwordOff(user.username),
         hasPasskey, stepUpMinutes: config.security.stepUpMinutes,
         strongUntil: strongAt ? new Date(strongAt).toISOString() : null,
+        expiresAt,
         authClass: session.authClass, accountSecurityLocked, hasHiddenStaffGates,
         isResidentOnly, hasPortalUnit,
         ...(!isResidentOnly && { transports: transportsInfo() }),
@@ -290,7 +324,13 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 
     route('DELETE', '/api/session', 'public', async ({ session, req, reply, body }) => {
       if (session) {
-        const queryKeyId = String((req.query as Record<string, string | undefined>)?.biometricKeyId ?? '').trim();
+        const rawQuery = req.query;
+        const queryKeyId = rawQuery && typeof rawQuery === 'object' && 'biometricKeyId' in rawQuery
+          ? String(rawQuery.biometricKeyId ?? '').trim()
+          : '';
+        if (queryKeyId) {
+          logger('deprecation').warn('DELETE /api/session received deprecated query parameter biometricKeyId; send it in the JSON body instead.');
+        }
         const bodyKeyId = String(body?.biometricKeyId ?? '').trim();
         const bioKeyId = queryKeyId || bodyKeyId;
         if (bioKeyId && !session.mcpGrant) {
@@ -298,7 +338,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           if (removed) logger('session').info`${session.user} removed hardware biometric key ${bioKeyId} on sign-out`;
         }
         await dk.deleteSession(store, session.tokenHash);
-        clearPasswordStepUp(session.tokenHash);
+        await clearPasswordStepUp(session.tokenHash);
         gateEvents.closeForUser(session.user);
         logger('session').info`${session.user} signed out`;
       }
@@ -380,6 +420,23 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       return [200, { token: `dks_${tok}`, user: session.user, mcpGrant }];
     }, { socialAllowed: 'all' }),
 
+    // Mints a distinct device-scoped Wear OS session sharing the native lifetime policy and preserving authClass.
+    route('POST', '/api/session/watch-token', 'user', async ({ session }) => {
+      if (session.mcpGrant) {
+        return [403, { error: 'Delegated AI client tokens cannot mint watch tokens.' }];
+      }
+      const tok = await dk.createSession(store, session.user, {
+        client: 'wear',
+        gate: session.gate,
+        authClass: session.authClass,
+      });
+      const now = Date.now();
+      const sessionId = sessionIdOf(tok);
+      const expiresAt = sessionExpiryIso({ client: 'wear', createdAt: now, lastSeen: now }, sessionTimeouts());
+      logger('session').info`${session.user} minted Wear OS session ${sessionId}`;
+      return [200, { token: `dks_${tok}`, sessionId, expiresAt }];
+    }, { socialAllowed: 'all' }),
+
     // First start only (no account yet): creates the first account, which becomes admin of every gate that has no
     // admin (gates moved over from DKS sign-in), and signs it in. { setupCode, username, password, email? }.
     route('POST', '/api/setup', 'public', async ({ body, req, reply }) => {
@@ -457,6 +514,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const token = await dk.peekToken(store, 'invite', body.token);
       if (!token) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
       const parsed = dk.parseInviteData(token.data);
+      if (!parsed) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
       const user = await dk.getUser(store, token.username);
       const isResident = parsed.kind === 'resident' || await dk.isResidentOnlyUser(store, token.username);
       let allowSocialLogin = false;
@@ -474,6 +532,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const token = await dk.useToken(store, 'invite', body.token);
       if (!token) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
       const parsed = dk.parseInviteData(token.data);
+      if (!parsed) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
       const user = await dk.acceptInvite(store, token.username, body.password, parsed.email);
       await dk.recordSignIn(store, user.username);
       const boundPhone = hostGatePhone(req);
@@ -559,7 +618,7 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         if (off) return [403, { error: off }];
         const refused = await confirmOwnPassword(session.user, body.password);
         if (refused) return refused;
-        const at = markPasswordStepUp(session.tokenHash);
+        const at = await markPasswordStepUp(session.tokenHash);
         logger('session').info`${session.user} confirmed with password (step-up)`;
         return [200, { strongUntil: new Date(at + STEP_UP_MS).toISOString() }];
       }
@@ -919,6 +978,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         const tok = await dk.peekToken(store, 'invite', invite);
         if (!tok) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
         const parsed = dk.parseInviteData(tok.data);
+        if (!parsed) return [400, { error: 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.' }];
         if (parsed.kind !== 'resident' || !await dk.isResidentOnlyUser(store, tok.username)) {
           return [403, { error: 'Social sign-in can only be used with Resident Portal invitations.' }];
         }

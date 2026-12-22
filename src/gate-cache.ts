@@ -1,11 +1,12 @@
-import { all, decryptBytes, encryptBytes, one, run, transaction, type Store, phoneDigits } from './db.ts';
+import { all, decrypt, decryptBytes, encrypt, encryptBytes, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { getFamilyAdapter, type GateFamilyAdapter } from './families/index.ts';
 import { getGateAuthMeta } from './gate-list.ts';
 import {
   deleteWorkingState, describeConflict, itemsOf,
   loadWorkingState, rebasePlan, sameItem, saveWorkingState, setConflicts, withItem,
-  type Conflict, type ConflictKind, type ItemChange, type RebasePlan, type WorkingState,
+  type Conflict, type ConflictKind, type ItemChange, type RebasePlan, type SecretRebaseChannel, type WorkingState,
 } from './gate-state.ts';
+import { logger } from './logging.ts';
 import type { AreaCodeMode, BoardFiles, SystemFamily } from './types.ts';
 import { httpError } from './errors.ts';
 
@@ -21,9 +22,6 @@ import { httpError } from './errors.ts';
  * sides changed differently become conflicts that must be decided before a send.
  */
 export const CACHE_FILES = ['names.bin', 'phone.bin', 'cards.bin'];
-
-/** Internal encrypted working-copy secret overlay filename (never exposed in `adapter.cacheFiles` or `/files/:name`). */
-const WORKING_SECRETS_FILE = 'secrets1812.json';
 
 /**
  * pulled: the gate's file is stored. A conflict as shown: { kind, key, label, gate, mine } (the two values in words).
@@ -128,43 +126,60 @@ function normalizeSecrets(raw: Record<string, string> | null | undefined): Recor
   return Object.keys(out).length ? out : null;
 }
 
-function parseWorkingSecrets(buf: Buffer | undefined): Record<string, string> | null {
-  if (!buf?.length) return null;
-  try {
-    const parsed = JSON.parse(buf.toString('utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return normalizeSecrets(parsed as Record<string, string>);
-  } catch {
-    return null;
-  }
-}
-
-async function deleteWorkingSecrets(store: Store, phone: string): Promise<void> {
-  await run(
+// Reads encrypted per-key working-copy secret overrides from `gate_working_secrets`.
+export async function loadWorkingSecrets(
+  store: Store,
+  phone: string,
+): Promise<{ secrets: Record<string, string> | null; savedAt: Date | null }> {
+  const rows = await all<{ key: string; ciphertext: string; saved_at: string }>(
     store,
-    "DELETE FROM gate_files WHERE phone = $1 AND copy = 'working' AND name = $2",
-    [phoneDigits(phone), WORKING_SECRETS_FILE],
+    'SELECT key, ciphertext, saved_at FROM gate_working_secrets WHERE phone = $1 ORDER BY key',
+    [phoneDigits(phone)],
   );
+  if (!rows.length) return { secrets: null, savedAt: null };
+  const secrets: Record<string, string> = {};
+  let latest: Date | null = null;
+  for (const row of rows) {
+    secrets[row.key] = decrypt(store, row.ciphertext);
+    const ts = new Date(row.saved_at);
+    if (!latest || ts > latest) latest = ts;
+  }
+  return { secrets, savedAt: latest };
 }
 
-async function saveWorkingSecrets(
+// Deletes all pending working-copy secret rows for `phone`.
+export async function deleteWorkingSecrets(store: Store, phone: string): Promise<void> {
+  await run(store, 'DELETE FROM gate_working_secrets WHERE phone = $1', [phoneDigits(phone)]);
+}
+
+// Replaces encrypted working-copy secret rows for `phone` in `gate_working_secrets` (each value encrypted with `store.key`).
+export async function saveWorkingSecrets(
   store: Store,
   phone: string,
   secrets: Record<string, string> | null | undefined,
   savedAt: Date = new Date(),
 ): Promise<void> {
+  const phoneKey = phoneDigits(phone);
   const normalized = normalizeSecrets(secrets);
-  if (normalized) {
-    await putFile(store, phone, 'working', WORKING_SECRETS_FILE, Buffer.from(JSON.stringify(normalized), 'utf8'), null, savedAt);
-  } else {
-    await deleteWorkingSecrets(store, phone);
-  }
+  await transaction(store, async (tx) => {
+    await deleteWorkingSecrets(tx, phoneKey);
+    if (!normalized) return;
+    const iso = savedAt.toISOString();
+    for (const [key, value] of Object.entries(normalized)) {
+      await run(
+        tx,
+        `INSERT INTO gate_working_secrets (phone, key, ciphertext, saved_at)
+         VALUES ($1, $2, $3, $4)`,
+        [phoneKey, key, encrypt(tx, value), iso],
+      );
+    }
+  });
 }
 
 /**
  * The base from `gate_files`; working built from base and the working copy's values, with the master code saved with
  * the gate's login (`managed_gates`; for a gate not managed here the base's bytes stay) and any encrypted working-copy
- * secret overlay (`secrets1812.json`). `conflicts`: as stored; `hasWorking`: a working copy exists; `build: false`
+ * secrets from `gate_working_secrets`. `conflicts`: as stored; `hasWorking`: a working copy exists; `build: false`
  * skips building its files (`working` stays empty). `workingMode`: the working copy's recorded area-code mode
  * (`gate_working.area_code_mode`), `null` without a working copy.
  */
@@ -185,13 +200,12 @@ async function loadCopies(
   { build = true, gateMeta }: { build?: boolean; gateMeta?: GateAdapterMeta } = {},
 ): Promise<Loaded> {
   const { adapter, masterCode } = gateMeta ?? await adapterForGate(store, phone);
-  const baseNames = names ? [...new Set([...names, ...adapter.cacheFiles])] : [...adapter.cacheFiles];
-  const queryNames = adapter.directory.extractWorkingSecrets
-    ? [...new Set([...baseNames, WORKING_SECRETS_FILE])]
-    : baseNames;
+  const queryNames = names ? [...new Set([...names, ...adapter.cacheFiles])] : [...adapter.cacheFiles];
   const files = await loadFiles(store, phone, queryNames);
-  const secretRow = adapter.directory.extractWorkingSecrets ? files.working.get(WORKING_SECRETS_FILE) : undefined;
-  const workingSecrets = parseWorkingSecrets(secretRow?.data);
+  const loadedSecrets = adapter.directory.extractWorkingSecrets
+    ? await loadWorkingSecrets(store, phone)
+    : { secrets: null, savedAt: null };
+  const workingSecrets = loadedSecrets.secrets;
   files.working = new Map();
   /** One query after another: store may be a transaction's single connection (no concurrent queries on it). */
   const working = await loadWorkingState(store, phone);
@@ -203,7 +217,7 @@ async function loadCopies(
       working.state,
       { masterCode, ...(workingSecrets ? { secrets: workingSecrets } : {}) },
     );
-    const savedAt = secretRow && secretRow.savedAt > working.savedAt ? secretRow.savedAt : working.savedAt;
+    const savedAt = loadedSecrets.savedAt && loadedSecrets.savedAt > working.savedAt ? loadedSecrets.savedAt : working.savedAt;
     for (const file of adapter.cacheFiles) {
       if (built[file]) files.working.set(file, { data: built[file], savedAt });
     }
@@ -282,8 +296,14 @@ export async function cacheStatus(store: Store, phone: string): Promise<CacheSta
  * @param name - Lowercase board filename (e.g. `'names.bin'`, `'data1812.bin'`).
  * @returns Promise resolving to the decrypted file buffer, or `null` when not stored.
  */
-export async function readBaseFile(store: Store, phone: string, name: string): Promise<Buffer | null> {
-  if (name === WORKING_SECRETS_FILE) return null;
+export async function readBaseFile(
+  store: Store,
+  phone: string,
+  name: string,
+  adapter?: GateFamilyAdapter,
+): Promise<Buffer | null> {
+  const resolved = adapter ?? (await adapterForGate(store, phone)).adapter;
+  if (!resolved.cacheFiles.includes(name)) return null;
   const row = await one<{ data: Buffer }>(
     store,
     "SELECT data FROM gate_files WHERE phone = $1 AND copy = 'base' AND name = $2",
@@ -309,7 +329,7 @@ export async function readBaseFiles(store: Store, phone: string): Promise<{ file
 
 /**
  * Makes `files` the base and the working copy their values (no unsent changes, no conflicts, any pending
- * `secrets1812.json` cleared). A missing file drops the working copy. When the files fail the round-trip check,
+ * `gate_working_secrets` cleared). A missing file drops the working copy. When the files fail the round-trip check,
  * editing stays locked (`baseOk: false`).
  *
  * @param tx - Active database transaction store.
@@ -328,11 +348,12 @@ async function setBase(tx: Store, phone: string, adapter: GateFamilyAdapter, fil
     await putFile(tx, phone, 'base', name, file.data, mode, file.savedAt);
   }
   await run(tx, "DELETE FROM gate_files WHERE phone = $1 AND copy IN ('pulled', 'working')", [phoneDigits(phone)]);
+  await deleteWorkingSecrets(tx, phone);
   if (!hasAll(adapter, files)) { await deleteWorkingState(tx, phone); return; }
   const board = boardFilesOf(adapter, files);
   await saveWorkingState(tx, phone, adapter.directory.decodeWorking(board, mode), {
     baseOk: adapter.directory.checkRoundTrip(board, mode).ok,
-    settingMeta: adapter.settings.settingMetadataByKey,
+    settingMeta: (key) => adapter.settings.settingMetadataByKey(key),
   });
   await setConflicts(tx, phone, []);
 }
@@ -448,7 +469,9 @@ function buildRebase(
   const initialSecrets = normalizeSecrets(secrets);
   try {
     return { ...build(plan.changes.reduce(put, plan.gate), initialSecrets), notKept: [] };
-  } catch { /* keep the changes one by one below */ }
+  } catch (err) {
+    logger('cache').debug`Rebase fast-path failed, falling back to per-item application: ${(err as Error).message}`;
+  }
   const notKept: PullResult['notKept'] = [];
   let activeSecrets = initialSecrets;
   if (activeSecrets) {
@@ -529,9 +552,10 @@ function sentRebasePlan(
   systemFamily: SystemFamily,
   verified: boolean,
   earlier: Conflict[],
+  secrets?: SecretRebaseChannel,
 ): RebasePlan {
-  if (verified) return rebasePlan(sent, mine, gate, systemFamily, earlier, { keepLayout: true });
-  const left = rebasePlan(oldBase, sent, gate, systemFamily, earlier);
+  if (verified) return rebasePlan(sent, mine, gate, systemFamily, earlier, { keepLayout: true, secrets });
+  const left = rebasePlan(oldBase, sent, gate, systemFamily, earlier, { secrets });
   if (left.layoutChanged) return left;
   const leftState = left.changes.reduce((state, change) => withItem(state, change.kind, change.key, change.value), gate);
   const later = rebasePlan(sent, mine, leftState, systemFamily, [], { keepLayout: true });
@@ -545,55 +569,9 @@ function sentRebasePlan(
     conflicts: [...left.conflicts, ...later.conflicts.filter((conflict) => !conflicted.has(keyOf(conflict)))],
     fromGate: later.fromGate,
     layoutChanged: false,
+    carriedSecrets: left.carriedSecrets,
+    secretNotKept: left.secretNotKept,
   };
-}
-
-/**
- * Which pending working-copy secrets stay on top of a pull, and which the gate changed away from them. Run for every
- * key in `pending` plus every secret the send changed (`sentFiles`, the check pull of a send): a key whose working
- * value is back at the old base's is carried as that old value, as `sentRebasePlan` carries an item put back. The gate
- * (`board`) holding the working value, or the old value with the working copy back at it, leaves nothing pending; the
- * gate at the old value or at what was sent keeps the working value pending (an unverified send's secret the board did
- * not take stays unsent); any other gate value is reported as not kept. Whether a real board reads a secret back is
- * `[unverified]` until the 1812 hardware runbook: if it does not, no password send can verify (`0x0042` is outside
- * `VERIFY_IGNORE_1812`) and the secret stays pending ("still unsent") on every send, which the runbook should check.
- *
- * @param adapter - Hardware family adapter for the gate.
- * @param oldBase - The base the pull replaces.
- * @param board - The pulled files.
- * @param pending - Pending secret overlay of the working copy.
- * @param [sentFiles] - The files the send uploaded, when this is its check pull.
- * @returns `{ carried, notKept }`: the overlay to keep and the secrets the gate changed.
- */
-function carrySecrets(
-  adapter: GateFamilyAdapter,
-  oldBase: BoardFiles,
-  board: BoardFiles,
-  pending: Record<string, string> | null,
-  sentFiles?: BoardFiles,
-): { carried: Record<string, string> | null; notKept: PullResult['notKept'] } {
-  const secretsOf = (from: BoardFiles, to: BoardFiles) => normalizeSecrets(adapter.directory.extractWorkingSecrets?.(from, to)) ?? {};
-  const sentSecrets = sentFiles ? secretsOf(oldBase, sentFiles) : {};
-  const oldSecrets = sentFiles ? secretsOf(sentFiles, oldBase) : {};
-  const gateSecrets = secretsOf(oldBase, board);
-  const carried: Record<string, string> = {};
-  const notKept: PullResult['notKept'] = [];
-  for (const key of new Set([...Object.keys(pending ?? {}), ...Object.keys(sentSecrets)])) {
-    const mine = pending?.[key];
-    const gate = gateSecrets[key];
-    if (gate === mine) continue;
-    if (gate !== undefined && gate !== sentSecrets[key]) {
-      notKept.push({
-        kind: 'setting',
-        key,
-        label: adapter.settings.settingMetadataByKey(key)?.name || key,
-        error: 'secret changed at the gate',
-      });
-      continue;
-    }
-    carried[key] = mine ?? oldSecrets[key];
-  }
-  return { carried: Object.keys(carried).length ? carried : null, notKept };
 }
 
 /**
@@ -605,9 +583,8 @@ function carrySecrets(
  * `unchanged` only when its mode is the one the base was read with. Run it while no edit is being saved.
  * The check pull of a send passes what was sent (`sent`): the unsent changes are then worked out as `sentRebasePlan`
  * says, so an edit saved while the send ran stays on top even when it puts an item back to its value before the send,
- * and a directory code digits or area-code mode saved meanwhile stays a pending conversion. Pending secrets are
- * reconciled the same way (see `carrySecrets`): a secret edited during the send stays, one put back to its value
- * before the send is carried as that value, and one of an unverified send the board did not take stays unsent.
+ * and a directory code digits or area-code mode saved meanwhile stays a pending conversion. Pending secrets from
+ * `gate_working_secrets` are reconciled in the same `rebasePlan` call as a redacted channel.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
@@ -645,18 +622,21 @@ export async function applyPull(
     const oldBase = adapter.directory.decodeWorking(oldBaseFiles, copies.baseMode);
     const gateState = adapter.directory.decodeWorking(board, mode);
     const sentState = sent && adapter.directory.decodeWorking(sent.files, sent.mode);
+    const secretChannel: SecretRebaseChannel | undefined = adapter.directory.extractWorkingSecrets
+      ? {
+          mine: copies.workingSecrets,
+          gate: normalizeSecrets(adapter.directory.extractWorkingSecrets(oldBaseFiles, board)),
+          sent: sent ? normalizeSecrets(adapter.directory.extractWorkingSecrets(oldBaseFiles, sent.files)) : null,
+          oldSent: sent ? normalizeSecrets(adapter.directory.extractWorkingSecrets(sent.files, oldBaseFiles)) : null,
+        }
+      : undefined;
     const plan = sent
-      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, adapter.family, sent.verified, mine.conflicts)
-      : rebasePlan(oldBase, mine.state, gateState, adapter.family, mine.conflicts);
+      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, adapter.family, sent.verified, mine.conflicts, secretChannel)
+      : rebasePlan(oldBase, mine.state, gateState, adapter.family, mine.conflicts, { secrets: secretChannel });
     const locked = !adapter.directory.checkRoundTrip(board, mode).ok;
-    // Pending secret edits (masked, encrypted apart from the working JSON), worked out against what the gate holds now
-    // and, on the check pull of a send, against what was sent.
-    const secrets = adapter.directory.extractWorkingSecrets
-      ? carrySecrets(adapter, oldBaseFiles, board, copies.workingSecrets, sent?.files)
-      : { carried: null, notKept: [] };
     if (plan.layoutChanged || locked) {
       const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState, adapter.family)
-        + Object.keys(secrets.carried ?? {}).length + secrets.notKept.length;
+        + Object.keys(plan.carriedSecrets ?? {}).length + plan.secretNotKept.length;
       await setBase(tx, phone, adapter, pulled, mode);
       return {
         outcome: 'dropped',
@@ -669,17 +649,17 @@ export async function applyPull(
         },
       };
     }
-    const built = buildRebase(adapter, board, mode, plan, copies.masterCode, secrets.carried);
+    const built = buildRebase(adapter, board, mode, plan, copies.masterCode, plan.carriedSecrets);
     for (const name of adapter.cacheFiles) await putFile(tx, phone, 'base', name, pulled.get(name)!.data, mode, at);
     await saveWorkingState(tx, phone, built.state, {
       baseOk: true,
       savedAt: mine.savedAt,
-      settingMeta: adapter.settings.settingMetadataByKey,
+      settingMeta: (key) => adapter.settings.settingMetadataByKey(key),
     });
     if (adapter.directory.extractWorkingSecrets) {
       await saveWorkingSecrets(tx, phone, built.secrets, mine.savedAt);
     }
-    const notKept = [...built.notKept, ...secrets.notKept];
+    const notKept = [...built.notKept, ...plan.secretNotKept];
     const skippedKeys = new Set(built.notKept.map((item) => `${item.kind}:${item.key}`));
     // A change saved during a send that puts an item back to what the board now holds is no unsent change.
     const gateItems = itemsOf(gateState, adapter.family);
@@ -810,7 +790,7 @@ export async function readCacheFile(store: Store, phone: string, name: string): 
 /**
  * Saves working-copy files for the gate's family (unspecified files stay as they are). Each must pass `adapter.sizeOk`
  * (keeping the base file's size, except Series-30 `names.bin` which may switch area-code layout). The files are decoded
- * into the working copy's values (plus encrypted `secrets1812.json` when `adapter.directory.extractWorkingSecrets` is
+ * into the working copy's values (plus encrypted `gate_working_secrets` when `adapter.directory.extractWorkingSecrets` is
  * present), which are stored only when the files rebuild from them byte for byte; otherwise nothing is saved (409).
  * Refused (409) while the base failed the round-trip check. Returns the changed blocks.
  *
@@ -880,7 +860,7 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
   await transaction(store, async (tx) => {
     await saveWorkingState(tx, phone, state, {
       baseOk: true,
-      settingMeta: adapter.settings.settingMetadataByKey,
+      settingMeta: (key) => adapter.settings.settingMetadataByKey(key),
     });
     if (adapter.directory.extractWorkingSecrets) {
       await saveWorkingSecrets(tx, phone, secrets);
@@ -1054,13 +1034,12 @@ export async function pulledAreaCodeMode(
   from: { sent?: { mode: AreaCodeMode | null; verified: boolean; phone?: Buffer }; configured: AreaCodeMode },
 ): Promise<AreaCodeMode | null> {
   const { adapter } = await adapterForGate(store, phone);
-  const evidence = adapter.directory.modeEvidence;
-  if (!evidence) return null;
-  const stated = evidence(files);
+  if (!adapter.directory.modeEvidence) return null;
+  const stated = adapter.directory.modeEvidence(files);
   if (stated !== null) return stated;
   const stored = await loadFiles(store, phone, adapter.cacheFiles);
   const base = hasAll(adapter, stored.base) ? boardFilesOf(adapter, stored.base) : null;
-  const baseMode = base ? stored.baseMode ?? evidence(base) : null;
+  const baseMode = base ? stored.baseMode ?? adapter.directory.modeEvidence(base) : null;
   const { sent } = from;
   if (sent && baseMode !== null && sent.mode !== null) {
     const pulledPhone = files['phone.bin'];

@@ -1,15 +1,10 @@
--- DoorKing Gate Manager: PostgreSQL schema (tables and indexes).
+-- DoorKing Gate Manager: PostgreSQL declarative schema (tables, constraints, and indexes).
 --
--- The single source of the schema: the server applies this file every time it opens the database (src/db.ts
--- openStore), and `node cli.ts db-setup` uses it to set up a new database. Every statement is idempotent
--- (IF NOT EXISTS), so running it again on an existing database only adds what is missing and never removes data.
+-- Applied on startup by src/migrations.ts (runMigrations via openStore) alongside numbered data migrations in
+-- sql/migrations/. Every statement is idempotent (IF NOT EXISTS), with a single DO $$ guard for the circular foreign
+-- key between bridge_devices(gate_phone) and managed_gates(bridge_device).
 --
--- By hand, as the app's login, on a database it owns:
---   psql -h 127.0.0.1 -U doorking -d doorking -v ON_ERROR_STOP=1 -f sql/schema.sql
---
--- No rows are seeded: accounts (hashed passwords), gates (encrypted master codes, filled by a DKS pull) and the
--- encryption key are created by the app and the CLI. Table and column meanings: docs/DB.md.
--- Canonical schema: every table, column, constraint, and index is declared inline with IF NOT EXISTS.
+-- No rows are seeded: accounts, gates, and the encryption key are created by the app and CLI. Table docs: docs/DB.md.
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, email TEXT UNIQUE,
@@ -30,65 +25,29 @@ CREATE TABLE IF NOT EXISTS bridge_devices (
   radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')),
   gate_phone TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS bridge_devices_owner ON bridge_devices (owner) WHERE owner IS NOT NULL;
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings JSONB;
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_at TIMESTAMPTZ;
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS radio_settings_source TEXT
-  CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set'));
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS board_variant TEXT
-  CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS key_source TEXT
-  CONSTRAINT bridge_devices_key_source_check CHECK (key_source IN ('ecdsa_efuse', 'nvs_sw'));
-DO $$
-DECLARE
-  con RECORD;
-BEGIN
-  FOR con IN SELECT conname FROM pg_constraint
-    WHERE conrelid = to_regclass('bridge_devices') AND contype = 'c'
-      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) NOT LIKE '%''p4-nano''%'
-  LOOP
-    EXECUTE format('ALTER TABLE bridge_devices DROP CONSTRAINT %I', con.conname);
-  END LOOP;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint
-    WHERE conrelid = to_regclass('bridge_devices') AND contype = 'c'
-      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) LIKE '%''p4-nano''%') THEN
-    ALTER TABLE bridge_devices
-      ADD CONSTRAINT bridge_devices_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
-  END IF;
-END $$;
+CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
   verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
-  system_family TEXT NOT NULL DEFAULT 'series30'
+  system_family TEXT NOT NULL
     CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   board_info JSONB,
   board_model TEXT, board_revision TEXT, mem_plus TEXT,
   dks_phone TEXT, net_host TEXT, net_port INTEGER, serial_device TEXT, serial_baud INTEGER,
-  bridge_device TEXT CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT);
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS conn_type TEXT NOT NULL DEFAULT 'dks_cellular';
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30'
-  CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812'));
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_info JSONB;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS dks_phone TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_host TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS net_port INTEGER;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_device TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS serial_baud INTEGER;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_model TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS board_revision TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS mem_plus TEXT;
-ALTER TABLE managed_gates ADD COLUMN IF NOT EXISTS bridge_device TEXT
-  CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE RESTRICT;
--- A gate's active bridge is cleared (not blocked) when the bridge row is forgotten.
-ALTER TABLE managed_gates DROP CONSTRAINT IF EXISTS managed_gates_bridge_device_fkey;
-ALTER TABLE managed_gates ADD CONSTRAINT managed_gates_bridge_device_fkey FOREIGN KEY (bridge_device) REFERENCES bridge_devices(id) ON DELETE SET NULL;
+  bridge_device TEXT CONSTRAINT managed_gates_bridge_device_fkey REFERENCES bridge_devices(id) ON DELETE SET NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS managed_gates_bridge_device_uniq ON managed_gates (bridge_device) WHERE bridge_device IS NOT NULL;
-ALTER TABLE bridge_devices ADD COLUMN IF NOT EXISTS gate_phone TEXT;
-UPDATE bridge_devices b SET gate_phone = g.phone FROM managed_gates g WHERE g.bridge_device = b.id AND b.gate_phone IS NULL;
-DELETE FROM bridge_devices WHERE gate_phone IS NULL;
-ALTER TABLE bridge_devices DROP CONSTRAINT IF EXISTS bridge_devices_gate_phone_fkey;
-ALTER TABLE bridge_devices ADD CONSTRAINT bridge_devices_gate_phone_fkey FOREIGN KEY (gate_phone) REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE bridge_devices ALTER COLUMN gate_phone SET NOT NULL;
-CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
+-- Circular FK: bridge_devices is created before managed_gates so managed_gates.bridge_device can reference it inline.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass(format('%I.bridge_devices', current_schema())) AND conname = 'bridge_devices_gate_phone_fkey'
+  ) THEN
+    ALTER TABLE bridge_devices
+      ADD CONSTRAINT bridge_devices_gate_phone_fkey
+      FOREIGN KEY (gate_phone) REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS bridge_local_users (
   device_id TEXT PRIMARY KEY REFERENCES bridge_devices(id) ON DELETE CASCADE,
   username TEXT NOT NULL,
@@ -116,9 +75,12 @@ CREATE TABLE IF NOT EXISTS bridge_console_auth (
   device_id TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   approved_by TEXT,
+  request_id INTEGER,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL
 );
+CREATE INDEX IF NOT EXISTS bridge_console_auth_device_status_idx ON bridge_console_auth (device_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS bridge_console_auth_pending_device_idx ON bridge_console_auth (device_id) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   id TEXT PRIMARY KEY,
   version TEXT NOT NULL,
@@ -131,26 +93,6 @@ CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-ALTER TABLE bridge_ota_releases ADD COLUMN IF NOT EXISTS board_variant TEXT NOT NULL DEFAULT 'p4-eth'
-  CONSTRAINT bridge_ota_releases_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
-ALTER TABLE bridge_ota_releases ALTER COLUMN board_variant DROP DEFAULT;
-DO $$
-DECLARE
-  con RECORD;
-BEGIN
-  FOR con IN SELECT conname FROM pg_constraint
-    WHERE conrelid = to_regclass('bridge_ota_releases') AND contype = 'c'
-      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) NOT LIKE '%''p4-nano''%'
-  LOOP
-    EXECUTE format('ALTER TABLE bridge_ota_releases DROP CONSTRAINT %I', con.conname);
-  END LOOP;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint
-    WHERE conrelid = to_regclass('bridge_ota_releases') AND contype = 'c'
-      AND pg_get_constraintdef(oid) LIKE '%board_variant%' AND pg_get_constraintdef(oid) LIKE '%''p4-nano''%') THEN
-    ALTER TABLE bridge_ota_releases
-      ADD CONSTRAINT bridge_ota_releases_board_variant_check CHECK (board_variant IN ('p4-eth', 'p4-wifi6', 'p4-nano'));
-  END IF;
-END $$;
 CREATE INDEX IF NOT EXISTS bridge_ota_releases_variant_created_idx ON bridge_ota_releases (board_variant, created_at DESC);
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -186,21 +128,18 @@ CREATE INDEX IF NOT EXISTS tx_history_phone_year ON tx_history (phone, year, raw
 CREATE TABLE IF NOT EXISTS tx_pulls (
   phone TEXT PRIMARY KEY CONSTRAINT tx_pulls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   pulled_at TIMESTAMPTZ NOT NULL, last_tx_marker TEXT);
-ALTER TABLE tx_pulls ADD COLUMN IF NOT EXISTS last_tx_marker TEXT;
 CREATE TABLE IF NOT EXISTS gate_files (
   phone TEXT NOT NULL CONSTRAINT gate_files_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   copy TEXT NOT NULL CHECK (copy IN ('pulled', 'base', 'working')),
   name TEXT NOT NULL, data BYTEA NOT NULL, saved_at TIMESTAMPTZ NOT NULL,
-  area_code_mode INTEGER CONSTRAINT gate_files_area_code_mode_check CHECK (area_code_mode IN (10, 255)),
+  area_code_mode INTEGER CONSTRAINT gate_files_area_code_mode_check CHECK (area_code_mode IS NULL OR area_code_mode IN (10, 255)),
   PRIMARY KEY (phone, copy, name));
-ALTER TABLE gate_files ADD COLUMN IF NOT EXISTS area_code_mode INTEGER CONSTRAINT gate_files_area_code_mode_check CHECK (area_code_mode IN (10, 255));
 CREATE TABLE IF NOT EXISTS gate_residents (
   phone TEXT NOT NULL CONSTRAINT gate_residents_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   seq INTEGER NOT NULL, directory_code TEXT NOT NULL,
   type TEXT NOT NULL, name TEXT NOT NULL, hidden BOOLEAN NOT NULL, area_code TEXT NOT NULL, phone_number TEXT NOT NULL,
   entry_code TEXT NOT NULL, security_level INTEGER, floor INTEGER, elevator_ref INTEGER, entry_offset INTEGER,
   record_offset INTEGER, slot_meta JSONB, PRIMARY KEY (phone, seq));
-ALTER TABLE gate_residents ADD COLUMN IF NOT EXISTS slot_meta JSONB;
 CREATE INDEX IF NOT EXISTS gate_residents_phone_code ON gate_residents (phone, directory_code);
 CREATE TABLE IF NOT EXISTS gate_cards (
   phone TEXT NOT NULL CONSTRAINT gate_cards_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -220,12 +159,18 @@ CREATE TABLE IF NOT EXISTS gate_working (
   dir_digits INTEGER NOT NULL, area_code_mode INTEGER NOT NULL,
   area_codes JSONB NOT NULL, middle_pointer TEXT NOT NULL, base_ok BOOLEAN NOT NULL, saved_at TIMESTAMPTZ NOT NULL, extra JSONB,
   sizes JSONB, conflicts JSONB NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS gate_working_secrets (
+  phone TEXT NOT NULL CONSTRAINT gate_working_secrets_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (phone, key));
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
   gate TEXT CONSTRAINT sessions_gate_fkey REFERENCES managed_gates(phone) ON DELETE SET NULL,
-  strong_at TIMESTAMPTZ, client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
+  strong_at TIMESTAMPTZ, password_step_up_until TIMESTAMPTZ,
+  client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
   auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident')));
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident'));
 CREATE INDEX IF NOT EXISTS sessions_username ON sessions (username);
 CREATE INDEX IF NOT EXISTS sessions_gate ON sessions (gate) WHERE gate IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_sso_providers (
@@ -268,12 +213,10 @@ CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, username TEXT NOT NULL
   rp_id TEXT NOT NULL, public_key BYTEA NOT NULL, counter BIGINT NOT NULL, transports JSONB, name TEXT NOT NULL,
   device_type TEXT NOT NULL, backed_up BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS passkeys_username ON passkeys (username);
--- Single sign-on: a provider identity (gate_sso_providers id + the provider's permanent subject) linked to an account.
 CREATE TABLE IF NOT EXISTS user_identities (provider TEXT NOT NULL, subject TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, email TEXT NOT NULL, linked_at TIMESTAMPTZ NOT NULL,
   last_used_at TIMESTAMPTZ, last_claims JSONB, PRIMARY KEY (provider, subject));
 CREATE INDEX IF NOT EXISTS user_identities_username ON user_identities (username);
--- Resident social login: server-wide consumer OAuth/OIDC identities linked to resident-portal users.
 CREATE TABLE IF NOT EXISTS user_social_identities (
   provider     TEXT NOT NULL,
   subject      TEXT NOT NULL,
@@ -333,7 +276,7 @@ CREATE TABLE IF NOT EXISTS email_tokens (token_hash TEXT PRIMARY KEY, kind TEXT 
 CREATE INDEX IF NOT EXISTS email_tokens_username ON email_tokens (username, kind);
 CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, to_addr TEXT NOT NULL, subject TEXT NOT NULL,
   kind TEXT NOT NULL, gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
-  body TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
+  body TEXT, body_html TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
 CREATE INDEX IF NOT EXISTS emails_gate_phone_id ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
@@ -343,44 +286,17 @@ CREATE TABLE IF NOT EXISTS relay_timers (
   set_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   PRIMARY KEY (phone, relay));
 CREATE INDEX IF NOT EXISTS relay_timers_due ON relay_timers (release_at);
-ALTER TABLE relay_timers ALTER COLUMN release_at DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  system_family TEXT NOT NULL DEFAULT 'series30'
+  system_family TEXT NOT NULL
     CONSTRAINT gate_pull_archive_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   pulled_at TIMESTAMPTZ NOT NULL, actor TEXT NOT NULL, hash TEXT NOT NULL,
   residents_count INTEGER NOT NULL, cards_count INTEGER NOT NULL,
-  names_bin BYTEA, phone_bin BYTEA, cards_bin BYTEA,
-  area_code_mode INTEGER CONSTRAINT gate_pull_archive_area_code_mode_check CHECK (area_code_mode IN (10, 255)));
-ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS system_family TEXT NOT NULL DEFAULT 'series30'
-  CONSTRAINT gate_pull_archive_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812'));
--- A database made before Series 4E keeps its older system_family CHECK through the ADD COLUMN lines above. Replace
--- each CHECK on system_family that lacks 'series4e' (by the name PostgreSQL gave it), then add the named one unless the
--- table already has a CHECK with 'series4e'. Only the tables of this connection's schema (search_path) are looked at.
-DO $$
-DECLARE
-  tbl TEXT;
-  con RECORD;
-BEGIN
-  FOREACH tbl IN ARRAY ARRAY['managed_gates', 'gate_pull_archive'] LOOP
-    FOR con IN SELECT conname FROM pg_constraint
-      WHERE conrelid = to_regclass(tbl) AND contype = 'c'
-        AND pg_get_constraintdef(oid) LIKE '%system_family%' AND pg_get_constraintdef(oid) NOT LIKE '%''series4e''%'
-    LOOP
-      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', tbl, con.conname);
-    END LOOP;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint
-      WHERE conrelid = to_regclass(tbl) AND contype = 'c'
-        AND pg_get_constraintdef(oid) LIKE '%system_family%' AND pg_get_constraintdef(oid) LIKE '%''series4e''%') THEN
-      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (system_family IN (''series30'', ''series4e'', ''series1812''))',
-        tbl, tbl || '_system_family_check');
-    END IF;
-  END LOOP;
-END $$;
-ALTER TABLE gate_pull_archive ALTER COLUMN names_bin DROP NOT NULL;
-ALTER TABLE gate_pull_archive ALTER COLUMN phone_bin DROP NOT NULL;
-ALTER TABLE gate_pull_archive ALTER COLUMN cards_bin DROP NOT NULL;
-ALTER TABLE gate_pull_archive ADD COLUMN IF NOT EXISTS area_code_mode INTEGER CONSTRAINT gate_pull_archive_area_code_mode_check CHECK (area_code_mode IN (10, 255));
+  area_code_mode INTEGER,
+  CONSTRAINT gate_pull_archive_area_code_mode_check CHECK (
+    (system_family = 'series1812' AND area_code_mode IS NULL)
+    OR (system_family IN ('series30', 'series4e') AND area_code_mode IN (10, 255))
+  ));
 CREATE TABLE IF NOT EXISTS gate_pull_archive_files (
   pull_id BIGINT NOT NULL REFERENCES gate_pull_archive(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
@@ -429,18 +345,6 @@ CREATE TABLE IF NOT EXISTS gate_logos (
   logo_mode TEXT NOT NULL DEFAULT 'with_name' CHECK (logo_mode IN ('with_name', 'replace_name')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE gate_logos ALTER COLUMN token DROP NOT NULL;
-ALTER TABLE gate_logos ALTER COLUMN mime DROP NOT NULL;
-ALTER TABLE gate_logos ALTER COLUMN bytes DROP NOT NULL;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_token TEXT UNIQUE;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_mime TEXT;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS dark_bytes BYTEA;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_token TEXT UNIQUE;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_mime TEXT;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_bytes BYTEA;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_token TEXT UNIQUE;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_mime TEXT;
-ALTER TABLE gate_logos ADD COLUMN IF NOT EXISTS banner_dark_bytes BYTEA;
 CREATE INDEX IF NOT EXISTS gate_logos_slug_idx ON gate_logos(slug) WHERE slug IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_domains (
   phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -470,4 +374,9 @@ CREATE TABLE IF NOT EXISTS gate_email_settings (
   tested_at     TIMESTAMPTZ,
   updated_by    TEXT NOT NULL DEFAULT '',
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

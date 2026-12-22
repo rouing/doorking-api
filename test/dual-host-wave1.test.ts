@@ -193,24 +193,14 @@ test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, 
   });
 });
 
-test('email MIME envelope: roundtrip, legacy plain-text compatibility, and body=NULL scrubbing on sent and given-up', async () => {
-  // Pure codec checks
-  assert.equal(dk.encodeEmailPayload('plain only'), 'plain only');
-  assert.deepEqual(dk.decodeEmailPayload('plain only'), { text: 'plain only' });
-  assert.equal('html' in dk.decodeEmailPayload('plain only'), false);
-  assert.deepEqual(dk.decodeEmailPayload('{"not_mime":true}'), { text: '{"not_mime":true}' });
-  assert.deepEqual(dk.decodeEmailPayload('{broken json'), { text: '{broken json' });
-
-  const encoded = dk.encodeEmailPayload('Hello text', '<p>Hello html</p>');
-  assert.deepEqual(dk.decodeEmailPayload(encoded), { text: 'Hello text', html: '<p>Hello html</p>' });
-
+test('email encrypted body and body_html: roundtrip, plain-text only, and NULL scrubbing on sent and given-up', async () => {
   await withStore(async (store) => {
     const delivered: Array<{ from: string; to: string; subject: string; text: string; html?: string }> = [];
     const okMailer: dk.Mailer = {
       async sendMail(msg) { delivered.push(msg); },
     };
 
-    // 1. Multipart email: encrypted in DB, delivered with text + html, then scrubbed to NULL.
+    // 1. Multipart email: both body and body_html encrypted in DB, delivered with text + html, then scrubbed to NULL.
     const mpId = await dk.queueEmail(store, {
       to: 'alice@example.com',
       subject: 'Multipart test',
@@ -218,17 +208,21 @@ test('email MIME envelope: roundtrip, legacy plain-text compatibility, and body=
       html: '<p>Secret token <strong>12345</strong></p>',
       kind: 'invite',
     });
-    const rawBefore = await dk.one<{ body: string | null }>(store, 'SELECT body FROM emails WHERE id = $1', [mpId]);
-    assert.ok(rawBefore?.body && !rawBefore.body.includes('12345') && !rawBefore.body.includes('__dk_mime'));
-
-    // 2. Legacy plain-text row stored directly (no MIME JSON wrapper) delivers text-only without html key.
-    const legacyRow = await dk.one<{ id: number }>(
-      store,
-      `INSERT INTO emails (to_addr, subject, kind, body, status, attempts, next_try, created_at)
-       VALUES ('legacy@example.com', 'Legacy plain', 'verify', $1, 'queued', 0, now(), now()) RETURNING id`,
-      [dk.encrypt(store, 'Legacy body text')],
+    const rawBefore = await dk.one<{ body: string | null; body_html: string | null }>(
+      store, 'SELECT body, body_html FROM emails WHERE id = $1', [mpId],
     );
-    const legacyId = Number(legacyRow!.id);
+    assert.ok(rawBefore?.body && !rawBefore.body.includes('12345') && !rawBefore.body.includes('__dk_mime'));
+    assert.ok(rawBefore?.body_html && !rawBefore.body_html.includes('12345'));
+
+    // 2. Plain-text-only row stores body_html as NULL and delivers without html key.
+    const plainId = await dk.queueEmail(store, {
+      to: 'legacy@example.com',
+      subject: 'Legacy plain',
+      text: 'Legacy body text',
+      kind: 'verify',
+    });
+    const plainBefore = await dk.one<{ body_html: string | null }>(store, 'SELECT body_html FROM emails WHERE id = $1', [plainId]);
+    assert.equal(plainBefore?.body_html, null);
 
     const res = await dk.sendQueued(store, okMailer, 'noreply@example.com');
     assert.deepEqual(res, { sent: 2, failed: 0 });
@@ -242,16 +236,17 @@ test('email MIME envelope: roundtrip, legacy plain-text compatibility, and body=
     assert.equal(legacyDelivered.text, 'Legacy body text');
     assert.equal('html' in legacyDelivered, false);
 
-    // Both sent rows must have body scrubbed to NULL.
-    const scrubbedSent = await dk.all<{ id: number; status: string; body: string | null }>(
-      store, 'SELECT id, status, body FROM emails WHERE id IN ($1, $2) ORDER BY id', [mpId, legacyId],
+    // Both sent rows must have body and body_html scrubbed to NULL.
+    const scrubbedSent = await dk.all<{ id: number; status: string; body: string | null; body_html: string | null }>(
+      store, 'SELECT id, status, body, body_html FROM emails WHERE id IN ($1, $2) ORDER BY id', [mpId, plainId],
     );
     for (const row of scrubbedSent) {
       assert.equal(row.status, 'sent');
       assert.equal(row.body, null);
+      assert.equal(row.body_html, null);
     }
 
-    // 3. Failing email: body stays encrypted during retries and becomes NULL once given up ('failed').
+    // 3. Failing email: body and body_html stay encrypted during retries and become NULL once given up ('failed').
     const failId = await dk.queueEmail(store, {
       to: 'bounce@example.com',
       subject: 'Will fail',
@@ -266,18 +261,20 @@ test('email MIME envelope: roundtrip, legacy plain-text compatibility, and body=
       await dk.run(store, 'UPDATE emails SET next_try = now() WHERE id = $1', [failId]);
       await dk.sendQueued(store, failMailer, 'noreply@example.com');
       if (attempt < 5) {
-        const mid = await dk.one<{ status: string; body: string | null }>(
-          store, 'SELECT status, body FROM emails WHERE id = $1', [failId],
+        const mid = await dk.one<{ status: string; body: string | null; body_html: string | null }>(
+          store, 'SELECT status, body, body_html FROM emails WHERE id = $1', [failId],
         );
         assert.equal(mid?.status, 'queued');
         assert.ok(mid?.body && !mid.body.includes('Private retry content'));
+        assert.ok(mid?.body_html && !mid.body_html.includes('Private retry content'));
       }
     }
-    const afterGiveUp = await dk.one<{ status: string; attempts: number; body: string | null; error: string }>(
-      store, 'SELECT status, attempts, body, error FROM emails WHERE id = $1', [failId],
+    const afterGiveUp = await dk.one<{ status: string; attempts: number; body: string | null; body_html: string | null; error: string }>(
+      store, 'SELECT status, attempts, body, body_html, error FROM emails WHERE id = $1', [failId],
     );
     assert.equal(afterGiveUp?.status, 'failed');
     assert.equal(afterGiveUp?.body, null);
+    assert.equal(afterGiveUp?.body_html, null);
     assert.match(afterGiveUp?.error || '', /SMTP 550/);
   });
 });
@@ -358,16 +355,20 @@ test('HTML email escaping, invite CTA buttons, and welcome template rendering', 
   assert.ok(welcomeResident.html.includes('Add to Home Screen'));
 });
 
-test('encodeInviteData and parseInviteData handle JSON and malformed token payloads safely', () => {
+test('encodeInviteData and parseInviteData fail closed on malformed or incomplete token payloads', () => {
   const staffJson = dk.encodeInviteData({ email: 'Alice@Example.COM', phone: '(555) 010-0', kind: 'staff' });
   assert.deepEqual(dk.parseInviteData(staffJson), { email: 'alice@example.com', phone: '5550100', kind: 'staff' });
 
   const residentJson = dk.encodeInviteData({ email: 'res@example.com', phone: '5550100', kind: 'resident' });
   assert.deepEqual(dk.parseInviteData(residentJson), { email: 'res@example.com', phone: '5550100', kind: 'resident' });
 
-  assert.deepEqual(dk.parseInviteData('plain@example.com'), { email: '', phone: '', kind: 'staff' });
-  assert.deepEqual(dk.parseInviteData('{not-valid-json'), { email: '', phone: '', kind: 'staff' });
-  assert.deepEqual(dk.parseInviteData('{"foo":"bar"}'), { email: '', phone: '', kind: 'staff' });
+  assert.equal(dk.parseInviteData('plain@example.com'), null);
+  assert.equal(dk.parseInviteData('{not-valid-json'), null);
+  assert.equal(dk.parseInviteData('{"foo":"bar"}'), null);
+  assert.equal(dk.parseInviteData('{"email":"a@example.com"}'), null);
+  assert.equal(dk.parseInviteData('{"email":"a@example.com","kind":"admin"}'), null);
+  assert.equal(dk.parseInviteData('{"email":"   ","kind":"staff"}'), null);
+  assert.equal(dk.parseInviteData('[]'), null);
 });
 
 async function waitFor<T>(fn: () => T | undefined, timeoutMs = 2000): Promise<T> {
@@ -437,8 +438,8 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     await dk.confirmEmail(store, 'admin', 'admin@example.com');
     await dk.run(
       store,
-      `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified)
-       VALUES ('5550100', $1, 'dks', $2, 'admin', now(), true)`,
+      `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, system_family)
+       VALUES ('5550100', $1, 'dks', $2, 'admin', now(), true, 'series30')`,
       [dk.encrypt(store, '1234'), dk.encrypt(store, 'secret')],
     );
     await dk.grantAccess(store, '5550100', 'admin', 'admin', 'setup');

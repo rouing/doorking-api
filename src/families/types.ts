@@ -21,7 +21,7 @@ export type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 export interface FamilyBuildOptions {
   areaCodeSlots?: number;
   masterCode?: string;
-  /** Encrypted working-copy secret overlay (e.g. `secrets1812.json`) applied during build. */
+  /** Encrypted working-copy secret overlay (from `gate_working_secrets`) applied during build. */
   secrets?: Record<string, string> | null;
 }
 

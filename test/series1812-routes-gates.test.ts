@@ -295,7 +295,7 @@ test('gates routes: local-serial add and login on series1812 persist boardInfo a
     const localInfo = await call('GET', '/api/gates/5551803');
     assert.equal(localInfo.status, 200);
     assert.equal(localInfo.body.systemFamily, 'series1812');
-    assert.deepEqual(localInfo.body.boardInfo, boardInfo);
+    assert.deepEqual(localInfo.body.boardInfo, { ...boardInfo, notices: [] });
     assert.deepEqual(
       localInfo.body.capabilities,
       dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series1812' }, { enable1812Writes: false }),
@@ -316,7 +316,7 @@ test('gates routes: local-serial add and login on series1812 persist boardInfo a
     assert.equal(switched.status, 200);
     assert.equal(switched.body.connType, 'local_serial');
     assert.equal(switched.body.systemFamily, 'series1812');
-    assert.deepEqual(switched.body.boardInfo, newBoardInfo);
+    assert.deepEqual(switched.body.boardInfo, { ...newBoardInfo, notices: [] });
     assert.deepEqual(
       switched.body.capabilities,
       dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series1812' }, { enable1812Writes: false }),

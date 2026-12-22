@@ -42,7 +42,7 @@ import { httpError } from './errors.ts';
 import type { FamilyApplySettingsResult } from './families/types.ts';
 import type { GateSetting } from './gate-settings.ts';
 import { pad2 } from './shared.ts';
-import type { BoardFiles, BoardInfo, GateSettingKind, GateSettingOption } from './types.ts';
+import type { BoardFiles, BoardInfo, BoardNotice, GateSettingKind, GateSettingOption } from './types.ts';
 
 export const SETTING_GROUPS_1812 = [
   'General',
@@ -1002,6 +1002,34 @@ export function decodeWorkingSettings1812(files: BoardFiles): Record<string, str
   }
   return out;
 }
+
+// Derives structured firmware compatibility notices for Series 1812 panels based on `fwRev`.
+export function boardNoticesFor1812(boardInfo: Pick<BoardInfo, 'fwRev'> | null | undefined): BoardNotice[] {
+  if (!boardInfo || typeof boardInfo.fwRev !== 'number') return [];
+  const { fwRev } = boardInfo;
+  const notices: BoardNotice[] = [];
+  if (fwRev <= 5) {
+    notices.push({
+      severity: 'warning',
+      code: 'fw_smtp_port_25_only',
+      message: `Firmware revision ${fwRev} requires SMTP port 25.`,
+    });
+  }
+  if (fwRev < 12) {
+    notices.push({
+      severity: 'warning',
+      code: 'fw_speaker_always_on',
+      message: `Firmware revision ${fwRev} cannot turn off speaker during dialing (requires revision 12 or newer).`,
+    });
+    notices.push({
+      severity: 'warning',
+      code: 'fw_no_192_168_smtp',
+      message: `Firmware revision ${fwRev} does not support 192.168.* cellular email addresses (requires revision 12 or newer).`,
+    });
+  }
+  return notices;
+}
+
 
 function checkFirmwareGate(key: string, value: string, boardInfo?: BoardInfo | null): void {
   if (!boardInfo || typeof boardInfo.fwRev !== 'number') return;

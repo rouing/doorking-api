@@ -17,6 +17,7 @@ import {
   allFF, bcd, CARD_RECORD_SIZE, MASS_ENABLE, MAX_CARD_NUMBER, MIN_CARD_NUMBER, forEachCardRecord, forEachPhoneRecord, NAMES_DIR_DIGITS_OFFSET, NAMES_ENTRY_SIZE, NAMES_LAYOUTS,
   NAMES_MIDDLE_POINTER_OFFSET, namesDirDigits, namesEntryCode, namesLayout, namesToWire, PHONE_RECORD_SIZE, readPhoneFields, residentRows, writePhoneFields,
 } from './board-files.ts';
+import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
 import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import { httpError } from './errors.ts';
 import { MAX_CARDS_PER_ENTRY } from './shared.ts';
@@ -599,7 +600,6 @@ function memoryEntries(names: Buffer): number | null {
   return /^\d+$/.test(decoded) ? Number(decoded) : null;
 }
 const SYSTEM_MEMORY = GATE_SETTING_FIELDS.find((field) => field.key === 'systemMemory');
-const MEMORY_CHIPS_OFFSET = GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips')!.offset; // 0x00 = no MemPLUS
 
 /** Byte 8 of a blank phone record on this image: 0xFF on a board without MemPLUS (names.bin 0xFB = 0x00), otherwise 0x01. */
 function blankAccessByte(names: Buffer): number {

@@ -51,7 +51,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
     `GET ${G}/snapshots`,
     `GET ${G}/snapshots/:minute/:file`,
     `GET ${G}/resident-requests`,
-    `GET ${G}/bridge`,
+    `GET ${G}/bridges`,
   ]),
   'doorking:portal': new Set([
     `GET ${P}/me`,
@@ -74,6 +74,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
   'doorking:physical': new Set([
     `POST ${G}/send`,
     `PUT ${G}/relays`,
+    `POST ${G}/relays/:relay/pulse`,
   ]),
 };
 

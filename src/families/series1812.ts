@@ -7,7 +7,7 @@
  * labels to `board-1812.ts`, `board-1812-events.ts`, `settings-1812.ts`, and `residents-1812.ts`.
  * Delegates live relay parsing and transports to `gate-pull.ts` and `transports/index.ts`.
  */
-import { diffBuffers, diffRecords, type RecordChange } from '../audit.ts';
+import { diffBuffers, diffRecords } from '../audit.ts';
 import { generateSafeEntryCode } from '../entry-codes.ts';
 import {
   allBytesEqual, applyExtraBytes1812, assertData1812, checkRebuild1812, checkRoundTrip1812, DATA1812_BLOCK_SIZE, DATA1812_FILE,
@@ -39,7 +39,7 @@ import {
   applySettings1812, decodeSettings1812, decodeWorkingSettings1812, SECRET_SETTING_KEYS_1812,
   settingFields1812, settingMetadataByKey1812, validateRelayToneEdits1812,
 } from '../settings-1812.ts';
-import type { AreaCodeMode, BoardFiles, BoardInfo, ResidentRow } from '../types.ts';
+import type { AreaCodeMode, BoardFiles, BoardInfo, ResidentRow, SendChange } from '../types.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { FamilyBuildOptions, FamilyRebuildResult, FamilyRoundTripResult, GateFamilyAdapter } from './types.ts';
 
@@ -279,7 +279,7 @@ function series1812ChangeDetails(
   after: BoardFiles,
   _afterMode: AreaCodeMode | null,
   { allRows = false } = {},
-): RecordChange[] {
+): SendChange[] {
   const beforeData = requireData1812(before);
   const afterData = requireData1812(after);
   const decoded = <T,>(what: string, decode: () => T[]): T[] => {
@@ -287,7 +287,7 @@ function series1812ChangeDetails(
   };
   const rows = (buf: Buffer) => decoded('residents', () => residentRows1812(buf).rows.map(comparableRow));
   const label = (row: ComparableRow1812) => `${row.type} ${row.directoryCode}${row.name ? ` (${row.name})` : ''}`;
-  const out: RecordChange[] = diffRecords(
+  const out: SendChange[] = diffRecords(
     rows(beforeData),
     rows(afterData),
     'directoryCode',
@@ -307,7 +307,13 @@ function series1812ChangeDetails(
         key: change.key,
         label: `${GATE_SETTING_CHANGE_LABEL}${setting.group}`,
         change: 'changed',
-        fields: change.fields.map((field) => ({ field: setting.name, from: field.from, to: field.to })),
+        fields: change.fields.map((field) => ({
+          field: setting.name,
+          from: field.from,
+          to: field.to,
+          fieldKey: setting.key,
+          secret: false,
+        })),
       });
     }
     for (const secret of SECRET_SLICES_1812) {
@@ -320,7 +326,13 @@ function series1812ChangeDetails(
         key: secret.key,
         label: `${GATE_SETTING_CHANGE_LABEL}${secret.group}`,
         change: 'changed',
-        fields: [{ field: secret.name, from: beforeSet ? '••••' : '', to: afterSet ? '••••' : '' }],
+        fields: [{
+          field: secret.name,
+          from: beforeSet ? '••••' : '',
+          to: afterSet ? '••••' : '',
+          fieldKey: secret.key,
+          secret: true,
+        }],
       });
     }
   }
