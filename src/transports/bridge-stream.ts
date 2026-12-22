@@ -212,6 +212,11 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
       constant = 'BRIDGE_RADIO_NO_REPLY';
       message = 'The radio stopped answering during the commands. Nothing more was sent, and the radio may still be in command mode: use Recover radio.';
       break;
+    case 'e220_readback_failed':
+      status = 502;
+      constant = 'BRIDGE_RADIO_NO_REPLY';
+      message = 'Settings were written but could not be confirmed. Read the radio again.';
+      break;
     case 'radio_line_busy':
       status = 503;
       constant = 'BRIDGE_RADIO_LINE_BUSY';

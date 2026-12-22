@@ -11,6 +11,12 @@ import {
   type BridgeRouteHelpers,
 } from './shared.ts';
 
+const UNCONFIRMED_E220_ERRORS: Record<string, true> = {
+  BRIDGE_RADIO_NO_REPLY: true,
+  BRIDGE_ADMIN_TIMEOUT: true,
+  BRIDGE_ADMIN_LOST: true,
+};
+
 export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers): Route[] {
   const { bridgeLinks, store } = modules.context;
   const { bridges } = modules;
@@ -190,21 +196,41 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
         });
       }
       const parsed = parsedResult.data;
-      const e220 = await modules.jobs.withBridgeLock(owned.id, () =>
-        bridgeLinks.adminCall(owned.id, 'e220_write', parsed),
-      );
+      const e220Detail = {
+        address: parsed.address,
+        channel: parsed.channel,
+        powerIdx: parsed.powerIdx,
+        airRateIdx: parsed.airRateIdx,
+        keyChanged: parsed.key !== undefined,
+      };
+      const e220 = await modules.jobs.withBridgeLock(owned.id, async () => {
+        try {
+          return await bridgeLinks.adminCall(owned.id, 'e220_write', parsed);
+        } catch (err) {
+          const code = errorCodeOf(err);
+          if (UNCONFIRMED_E220_ERRORS[code]) {
+            await dk.writeBridgeAudit(store, {
+              deviceId: owned.id,
+              gatePhone: gate.phoneNumber,
+              actor: session.user,
+              action: 'e220_write',
+              detail: { outcome: 'unconfirmed', error: code, ...e220Detail },
+            });
+          }
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session.user,
+            action: 'bridge',
+            summary: `Updated E220 LoRa radio config on bridge "${owned.name}" (failed: ${code})`,
+          });
+          throw err;
+        }
+      });
       await dk.writeBridgeAudit(store, {
         deviceId: owned.id,
         gatePhone: gate.phoneNumber,
         actor: session.user,
         action: 'e220_write',
-        detail: {
-          address: parsed.address,
-          channel: parsed.channel,
-          powerIdx: parsed.powerIdx,
-          airRateIdx: parsed.airRateIdx,
-          keyChanged: parsed.key !== undefined,
-        },
+        detail: e220Detail,
       });
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,

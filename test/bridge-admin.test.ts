@@ -111,6 +111,11 @@ test('Task 10.1: bridgeAdminFailure maps AC-30 codes and attaches radio extra fi
     assert.equal(err.exitConfirmed, false);
     assert.deepEqual(err.results, results);
   }
+
+  const readbackErr = dk.bridgeAdminFailure('e220_readback_failed');
+  assert.equal(readbackErr.status, 502);
+  assert.equal(readbackErr.code, 'BRIDGE_RADIO_NO_REPLY');
+  assert.equal(readbackErr.message, 'Settings were written but could not be confirmed. Read the radio again.');
 });
 
 test('Task 10.1: adminCall enforces one-in-flight, drops mismatched id, handles RC-26 & p4-eth wifi nulling', async () => {
@@ -1676,6 +1681,94 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
       assert.ok(actions.includes('rtc_set'));
       assert.ok(actions.includes('loglevel_set'));
       assert.ok(actions.includes('coredump_erased'));
+    } finally {
+      await sim.close();
+    }
+  });
+});
+
+test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure, timeout, and lost', async () => {
+  await withAdminApp(async ({ port, store, adminCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'E220 Audit Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+      firmware: '1.19.0',
+    });
+
+    const cases = [
+      {
+        fwError: 'e220_readback_failed',
+        status: 502,
+        code: 'BRIDGE_RADIO_NO_REPLY',
+        message: 'Settings were written but could not be confirmed. Read the radio again.',
+      },
+      { fwError: 'timeout', status: 504, code: 'BRIDGE_ADMIN_TIMEOUT' },
+      { fwError: 'lost', status: 502, code: 'BRIDGE_ADMIN_LOST' },
+    ];
+    let currentError = cases[0].fwError;
+
+    const sim = await connectSimBridge({
+      port,
+      host: 'bridge.example.test',
+      keyPair: kp,
+      variant: 'p4-eth',
+      features: ['admin'],
+      onAdmin: (msg, ws) => {
+        if (msg.op === 'e220_write') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: false, error: currentError }));
+        }
+      },
+    });
+
+    try {
+      const base = `/api/gates/5551234567/bridges/${kp.deviceId}`;
+      const body = {
+        address: 0x1234,
+        baudIdx: 3,
+        parityIdx: 0,
+        airRateIdx: 2,
+        packetSizeIdx: 0,
+        channelRssi: true,
+        powerIdx: 0,
+        channel: 23,
+        rssiByte: false,
+        fixedMode: false,
+        lbt: true,
+        worTx: false,
+        worCycleIdx: 3,
+      };
+
+      for (const tc of cases) {
+        currentError = tc.fwError;
+        const res = await httpJson(port, 'PUT', `${base}/admin/e220`, { cookie: adminCookie, body });
+        assert.equal(res.status, tc.status, `status for ${tc.fwError}`);
+        assert.equal(res.body.code, tc.code, `code for ${tc.fwError}`);
+        if (tc.message) {
+          assert.equal(res.body.error, tc.message, `message for ${tc.fwError}`);
+        }
+      }
+
+      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, { cookie: adminCookie });
+      assert.equal(auditRes.status, 200);
+      const entries = auditRes.body.entries as Array<{
+        action: string;
+        detail: { outcome?: string; error?: string; address?: number; channel?: number } | null;
+      }>;
+      const e220Entries = entries.filter((e) => e.action === 'e220_write');
+      assert.equal(e220Entries.length, cases.length);
+      for (const tc of cases) {
+        const match = e220Entries.find((e) => e.detail?.error === tc.code);
+        assert.ok(match, `expected audit entry for ${tc.code}`);
+        assert.equal(match?.detail?.outcome, 'unconfirmed');
+        assert.equal(match?.detail?.address, 0x1234);
+        assert.equal(match?.detail?.channel, 23);
+      }
     } finally {
       await sim.close();
     }
