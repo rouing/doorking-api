@@ -14,7 +14,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
   return { keyFile, key };
 }
 
-test('greenfield openStore seeds schema_migrations 1..4 cleanly and second boot is a no-op', withDir(async (dir: string) => {
+test('greenfield openStore seeds schema_migrations 1..5 cleanly and second boot is a no-op', withDir(async (dir: string) => {
   const { keyFile } = makeKeyFile(dir);
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
@@ -30,6 +30,7 @@ test('greenfield openStore seeds schema_migrations 1..4 cleanly and second boot 
         [2, '0002_emails_body_html'],
         [3, '0003_history_prefs_board_model_and_secrets'],
         [4, '0004_step_up_and_console_auth'],
+        [5, '0005_backfill_history_field_keys'],
       ],
     );
 
@@ -73,6 +74,70 @@ test('greenfield openStore seeds schema_migrations 1..4 cleanly and second boot 
       afterSecond.map((row) => [row.version, row.applied_at]),
       seeded.map((row) => [row.version, row.applied_at]),
     );
+  } finally {
+    await dropStore(store);
+  }
+}));
+
+test('migration 0005 backfills fieldKey on resident diffs and fieldKey+secret on setting diffs', withDir(async (dir: string) => {
+  const { keyFile } = makeKeyFile(dir);
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+  try {
+    await dk.createUser(store, { username: 'admin', password: 'TestPassword!234', email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
+    await dk.registerGate(store, {
+      phoneNumber: '5550199', masterCode: '1234', dksUser: 'u', dksPassword: 'p',
+      systemFamily: 'series30', connType: 'dks_cellular',
+    }, 'admin');
+    const legacyData = {
+      time: new Date().toISOString(),
+      user: 'admin',
+      action: 'send',
+      summary: 'Legacy send',
+      details: [
+        {
+          key: '101',
+          label: 'Resident 101 (Doe, J)',
+          change: 'changed',
+          fields: [
+            { field: 'Entry code', from: '1234', to: '5678' },
+            { field: 'Phone', from: '5551112222', to: '5553334444' },
+            { field: 'Device type', from: 'card', to: 'access_code' },
+            { field: 'Device number', from: '11111', to: '22222' },
+          ],
+        },
+        {
+          key: 'masterCode',
+          label: `${dk.GATE_SETTING_CHANGE_LABEL}System`,
+          change: 'changed',
+          fields: [
+            { field: 'Master code', from: '••••', to: '••••' },
+          ],
+        },
+      ],
+    };
+    await dk.run(store, 'INSERT INTO history (id, phone, data) VALUES ($1, $2, $3::jsonb)', ['evt-legacy-1', '5550199', JSON.stringify(legacyData)]);
+    await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 5');
+    await dk.closeStore(store);
+
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    const row = await dk.one<{ data: { details: Array<{ fields: Array<{ field: string; fieldKey?: string; secret?: boolean }> }> } }>(
+      store,
+      'SELECT data FROM history WHERE id = $1',
+      ['evt-legacy-1'],
+    );
+    assert.ok(row);
+    const residentFields = row.data.details[0]!.fields;
+    assert.deepEqual(residentFields.map((f) => [f.field, f.fieldKey, f.secret]), [
+      ['Entry code', 'entryCode', undefined],
+      ['Phone', 'phone', undefined],
+      ['Device type', 'devType', undefined],
+      ['Device number', 'deviceNumber', undefined],
+    ]);
+    const settingFields = row.data.details[1]!.fields;
+    assert.deepEqual(settingFields.map((f) => [f.field, f.fieldKey, f.secret]), [
+      ['Master code', 'masterCode', true],
+    ]);
   } finally {
     await dropStore(store);
   }

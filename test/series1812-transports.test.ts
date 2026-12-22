@@ -20,8 +20,8 @@ import {
   S1812_AUTH_BLOCK_NETWORK,
   S1812_AUTH_BLOCK_SERIAL,
   type Series1812Timing,
-} from '../src/transports/series1812-stream.ts';
-import type { ByteStream } from '../src/transports/series30-stream.ts';
+} from '@rouing/doorking-protocol/series1812';
+import type { ByteStream } from '@rouing/doorking-protocol/series30';
 
 const FAST_TIMING: Partial<Series1812Timing> = {
   preFlushMs: 0,

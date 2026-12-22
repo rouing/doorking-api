@@ -5,131 +5,26 @@
  * Times are ISO strings once sent as JSON.
  */
 
+import type {
+  ApiKeyScope, BoardInfo, BoardModel, BoardRevision, ConnType, GateCapabilities, GateRole, GateSettingKind,
+  GateSettingOption, LogoMode, MemPlus, SystemFamily,
+} from '@rouing/doorking-protocol/contracts';
 import type { BridgeDeviceInfo } from './bridge-devices.ts';
 
-/** How the gate is reached through DKS Cloud (DoorKing32's DKS communication types). */
-export const SOAP_CONN_TYPES = ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem'] as const;
-/** Direct links from this server (DoorKing32's "Network", "RS-232 Direct", and ESP32 Serial Bridge): the Series-30 raw byte stream. */
-export const DIRECT_CONN_TYPES = ['network_tcp', 'rs232', 'serial_bridge'] as const;
-/** Client-bridged links (e.g. desktop browser Web Serial API): transfers run through /local-sync/* leases. */
-export const CLIENT_CONN_TYPES = ['local_serial'] as const;
-export const CONN_TYPES = [...SOAP_CONN_TYPES, ...DIRECT_CONN_TYPES, ...CLIENT_CONN_TYPES] as const;
-export type ConnType = (typeof CONN_TYPES)[number];
-export type SoapConnType = (typeof SOAP_CONN_TYPES)[number];
-export type DirectConnType = (typeof DIRECT_CONN_TYPES)[number];
-export type ClientConnType = (typeof CLIENT_CONN_TYPES)[number];
-
-export const SYSTEM_FAMILIES = ['series30', 'series4e', 'series1812'] as const;
-export type SystemFamily = (typeof SYSTEM_FAMILIES)[number];
-
-/** True when `value` is a recognized DoorKing hardware system family. */
-export const isSystemFamily = (value: unknown): value is SystemFamily =>
-  (SYSTEM_FAMILIES as readonly unknown[]).includes(value);
-
-/** Structured firmware/board notice produced server-side for clients (e.g. 1812 firmware revision rules). */
-export interface BoardNotice {
-  severity: 'info' | 'warning';
-  code: string;
-  message: string;
-}
-
-/** Handshake hardware metadata reported by DoorKing 1812 boards (persisted in `managed_gates.board_info`). */
-export interface BoardInfo {
-  boardId: number;
-  fwRev: number;
-  compatSuffix: string;
-  notices?: BoardNotice[];
-}
-
-
-/** A gate's board model, as a gate admin enters it (Series 30: 1833-1838; Series 4E: 1803PC-1818; none on 1812). */
-export type BoardModel = '1833' | '1834' | '1835' | '1837' | '1838' | '1803PC' | '1815' | '1817' | '1818';
-/** A board revision letter ('Z' stands for "Z or higher"). */
-export type BoardRevision = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q'
-  | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z';
-/** Whether a Series 4E board has MemPLUS ('Y' = On, 'N' = Off), the two values DoorKing32 sends. */
-export type MemPlus = 'Y' | 'N';
+export {
+  CLIENT_CONN_TYPES, CONN_TYPES, DIRECT_CONN_TYPES, SOAP_CONN_TYPES, SYSTEM_FAMILIES,
+  isClientConnType, isDirectConnType, isSoapConnType, isSystemFamily,
+  type ApiKeyScope, type AreaCodeMode, type BoardInfo, type BoardModel, type BoardNotice, type BoardRevision,
+  type ClientConnType, type ConnType, type DirectConnType, type GateCapabilities, type GateInfo, type GateRole,
+  type GateSettingKind, type GateSettingOption, type Job, type JobErrorCode, type LiveRelaysReason, type LogoMode,
+  type LogoSlot, type MemPlus, type SendChange, type SendDiffItem, type SoapConnType,
+  type SystemFamily,
+} from '@rouing/doorking-protocol/contracts';
+import type { SendDiffField } from '@rouing/doorking-protocol/contracts';
+export type { SendDiffField };
 
 /** Canonical cross-family board file buffers keyed by lowercase cache filename (`names.bin`, `data1812.bin`, ...). */
 export type BoardFiles = Record<string, Buffer>;
-/** A names.bin's area-code mode: 10 or 255 area codes (the image has no byte that names it). */
-export type AreaCodeMode = 10 | 255;
-
-export type GateSettingKind =
-  | 'text'
-  | 'number'
-  | 'bool'
-  | 'enum'
-  | 'timeRange'
-  | 'dayMask'
-  | 'relayMask'
-  | 'date'
-  | 'device';
-
-export interface GateSettingOption {
-  value: string;
-  label: string;
-}
-
-/** What a gate's family, connection type and board profile allow. */
-export interface GateCapabilities {
-  systemFamily: SystemFamily;
-  liveRelays: boolean;
-  fullImageSync: boolean;
-  incrementalTransactions: boolean;
-  serverInitiated: boolean;
-  maxRelays: number;
-  builtInRelays: number;
-  maxDirectorySlots: number;
-  imageSizeBytes: number;
-  writesEnabled: boolean;
-  supportsTracker: boolean;
-  supportsElevators: boolean;
-  supportsApb: boolean;
-  supportsAreaCodes: boolean;
-  supportsDirDigits: boolean;
-  supportsHiddenDirectory: boolean;
-  supportsFlashCodes: boolean;
-  supportsCallForward: boolean;
-  supportsDnd: boolean;
-  supportsBoardEmail: boolean;
-  supportsDeviceTypes: boolean;
-  supportsResidentTimeZones: boolean;
-  entryCodeDigits: number;
-  allowedConnTypes: ConnType[];
-  /** The "Area codes" settings the board can hold (empty on a family without area codes). */
-  areaCodeModes: AreaCodeMode[];
-  supportsOutsideLineDigit: boolean;
-  supportsDownloadStamps: boolean;
-  supportsMemPlus: boolean;
-  supportsRelay0: boolean;
-  supportsCards: boolean;
-  supportsSecurityLevels: boolean;
-  serialBauds: number[];
-  /** The on-site relay test from the browser over Web Serial. */
-  localRelays: boolean;
-  /** True when live relays must be refreshed manually rather than auto-polled (e.g. Series 1812 over network_tcp). */
-  manualRelayRefreshOnly: boolean;
-  /**
-   * Present only when `liveRelays` is false: 'family' when the family has live relays on no connection type,
-   * 'connection' when another connection type of the family has them, 'boardRevision' when the board revision took them away.
-   */
-  liveRelaysReason?: 'connection' | 'family' | 'boardRevision';
-  /** Human-readable explanation when `liveRelays` is false. */
-  liveRelaysMessage?: string | null;
-}
-
-/** True for the direct (non-DKS-Cloud) connection types. */
-export const isDirectConnType = (connType: unknown): connType is DirectConnType =>
-  (DIRECT_CONN_TYPES as readonly unknown[]).includes(connType);
-
-/** True for the DKS Cloud connection types. */
-export const isSoapConnType = (connType: unknown): connType is SoapConnType =>
-  (SOAP_CONN_TYPES as readonly unknown[]).includes(connType);
-
-/** True for client-bridged connection types (e.g. browser Web Serial). */
-export const isClientConnType = (connType: unknown): connType is ClientConnType =>
-  (CLIENT_CONN_TYPES as readonly unknown[]).includes(connType);
 
 /**
  * The admin-only connection details of a gate (GET /api/gates/:phone/login). The direct-link target (netHost, netPort,
@@ -380,21 +275,10 @@ export interface GateSettingRow {
   maxFwRev?: number;
   help?: string;
 }
-/** One unsent change in the Send preview (resident, vendor, card, or gate setting). */
-export interface SendChange {
-  key: string;
-  label: string;
-  change: 'added' | 'removed' | 'changed';
-  fields: { field: string; from: string; to: string; fieldKey?: string; secret?: boolean }[];
-}
-
 /**
  * GET /api/gates (master codes are never sent). siteName is '' until the user has connected to the gate.
  * admin: everything including sends, relays, users and DKS login; editor: working-copy edits only; readonly: view, pull and cameras.
  */
-export type LogoMode = 'with_name' | 'replace_name';
-export type LogoSlot = 'icon' | 'icon_dark' | 'banner' | 'banner_dark';
-
 export interface GateBranding {
   siteName: string;
   logoUrl: string | null;
@@ -403,31 +287,6 @@ export interface GateBranding {
   bannerDarkUrl: string | null;
   logoMode: LogoMode;
   slug: string | null;
-}
-
-export type GateRole = 'admin' | 'editor' | 'readonly' | 'resident';
-export interface GateInfo {
-  phoneNumber: string;
-  siteName: string;
-  addedAt: string;
-  role: GateRole;
-  logoUrl: string | null;
-  logoDarkUrl: string | null;
-  bannerUrl: string | null;
-  bannerDarkUrl: string | null;
-  logoMode: LogoMode;
-  logoSlug: string | null;
-  customDomain: string | null;
-  systemFamily: SystemFamily;
-  boardInfo?: BoardInfo | null;
-  connType: ConnType;
-  capabilities: GateCapabilities;
-  /** Relays this gate can open/pulse right now (built-in + enabled Tracker relays). */
-  openableRelays: number[];
-  /** The board profile inputs as stored (null: Not set / Unknown). */
-  boardModel: BoardModel | null;
-  boardRevision: BoardRevision | null;
-  memPlus: MemPlus | null;
 }
 export type SsoAccessMode = 'off' | 'optional' | 'required';
 
@@ -444,16 +303,6 @@ export interface GateUser {
   biometricKeyCount?: number;
   portalUnits?: string[];
 }
-export type ApiKeyScope =
-  | 'gate:read'
-  | 'directory:read' | 'directory:write'
-  | 'transactions:read' | 'insights:read' | 'history:read'
-  | 'settings:read' | 'settings:write'
-  | 'gate:pull' | 'gate:send'
-  | 'relays:read' | 'relays:trigger'
-  | 'schedules:read' | 'schedules:write'
-  | 'cameras:read' | 'cameras:write';
-
 /** G/api-keys: an API key of the gate (never the key itself, which is shown once when created). */
 export interface ApiKeyInfo {
   id: string; name: string; role: GateRole; scopes: ApiKeyScope[] | null; createdBy: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null;
@@ -470,25 +319,6 @@ export interface PasskeyInfo { id: string; name: string; site: string; synced: b
  */
 export interface SsoProviderInfo { id: string; name: string; googleClientId?: string; hostedDomain?: string }
 
-/** Why a job failed, where a client offers its own way out. */
-export type JobErrorCode = 'BOARD_CHANGED_OUT_OF_BAND';
-
-/** GET G/job: the gate connection (pull or send) and its log lines. */
-export interface Job {
-  state: 'idle' | 'running' | 'done' | 'failed';
-  what?: string;
-  phoneNumber?: string;
-  user?: string;
-  startedAt?: string;
-  finishedAt?: string;
-  log: string[];
-  error?: string;
-  errorCode?: JobErrorCode; // a failure the client acts on: the board was programmed from another PC (Pull, or send again with forceOverwrite)
-  adding?: boolean; // the connection that checks a gate being added
-  busyElsewhere?: boolean; // idle, but another gate with the same DKS login has a connection running
-  localSync?: boolean; // true while running or finished via client-bridged Web Serial sync
-  linkOffline?: true; // true when idle and the gate's Serial Bridge device is offline
-}
 
 export interface HistoryEvent {
   id: string;
@@ -498,7 +328,7 @@ export interface HistoryEvent {
   summary: string;
   result?: string;
   error?: string;
-  details?: { key: string; label: string; change: string; fields: { field: string; from: string; to: string }[] }[];
+  details?: { key: string; label: string; change: string; fields: SendDiffField[] }[];
   revertOf?: string;
   revertible: boolean;
   revertedBy: { id: string; user: string; time: string } | null;
@@ -507,7 +337,7 @@ export interface HistoryEvent {
 /** GET G/residents/:code/history: one History change of a directory code (see entryHistory in audit.ts). */
 export interface EntryChange {
   id: string; time: string; user: string; action: string; summary: string; change: string;
-  fields: { field: string; from: string; to: string }[];
+  fields: SendDiffField[];
   revertedBy: { id: string; user: string; time: string } | null;
 }
 

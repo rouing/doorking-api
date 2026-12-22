@@ -123,7 +123,8 @@ export async function readPullArchive(store: Store, phone: string, id: number):
       FROM gate_pull_archive WHERE phone = $1 AND id = $2`,
     [phoneDigits(phone), id]);
   if (!row) return null;
-  const systemFamily: SystemFamily = isSystemFamily(row.system_family) ? row.system_family : 'series30';
+  if (!isSystemFamily(row.system_family)) throw new Error(`Invalid pull archive system_family: ${String(row.system_family)}`);
+  const systemFamily: SystemFamily = row.system_family;
   const childRows = await all<{ name: string; data: Buffer }>(store,
     'SELECT name, data FROM gate_pull_archive_files WHERE pull_id = $1',
     [row.id]);

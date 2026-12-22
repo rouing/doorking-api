@@ -62,7 +62,6 @@ export interface GateSsoDiscoveryDiagnostics {
   authorizationEndpoint: string;
   tokenEndpoint: string;
   jwksUri: string;
-  jwksKeyCount: number;
   jwksCount: number;
   supportsAuthTime: boolean | null;
   testedAt?: string;
@@ -714,7 +713,6 @@ export async function testGateSsoDiscovery(
     authorizationEndpoint,
     tokenEndpoint,
     jwksUri,
-    jwksKeyCount: jwksDoc.keys.length,
     jwksCount: jwksDoc.keys.length,
     supportsAuthTime: claimsSupported ? claimsSupported.includes('auth_time') : null,
   };

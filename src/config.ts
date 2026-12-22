@@ -15,7 +15,7 @@ import { DEFAULT_URL } from './dks-cloud.ts';
 import { GATE_DEFAULTS } from './gate-pull.ts';
 import { DEFAULT_ALLOWED_PORTS } from './transports/link-target.ts';
 import type { SocialProviderKind } from './types.ts';
-import type { Series30Timing } from './transports/series30-stream.ts';
+import type { Series30Timing } from '@rouing/doorking-protocol/series30';
 
 interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used

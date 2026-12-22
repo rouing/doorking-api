@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { httpError } from '../errors.ts';
 import type { TransportsConfig } from '../config.ts';
 import { byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
-import type { ByteStream } from './series30-stream.ts';
+import type { ByteStream } from '@rouing/doorking-protocol/series30';
 import { COM_PORT_RE, SERIAL_DEVICE_RE, checkSerialBaud, checkSerialDevice } from './link-target.ts';
 
 export { DEFAULT_SERIAL_BAUD, SERIAL_BAUDS } from './link-target.ts';
@@ -90,7 +90,8 @@ export async function validateSerialTarget(device: string, baud: number | undefi
   try { canonical = await realpathFn(name); } catch { throw linkError('The serial device does not exist', 400, name); }
   if (!SERIAL_DEVICE_RE.test(canonical)) throw linkError('The serial device is not a serial port', 403, `${name} -> ${canonical}`);
   if (cfg.allowedDevices.length) {
-    const allowed = await Promise.all(cfg.allowedDevices.map((entry) => (entry.startsWith('/') ? realpathFn(entry).catch(() => entry) : entry)));
+    const allowed = await Promise.all(cfg.allowedDevices.map((entry) =>
+      entry.startsWith('/') ? realpathFn(entry).catch(() => entry) : Promise.resolve(entry)));
     if (!allowed.includes(canonical)) throw linkError('The serial device is not allowed on this server', 403, canonical);
   }
   return { device: canonical, baud: rate };

@@ -12,8 +12,8 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates ffmpeg tzdata \
   && rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY package.json package-lock.json .npmrc ./
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev && npm cache clean --force
 
 COPY index.ts cli.ts config.example.json ./
 COPY src ./src

@@ -12,7 +12,7 @@ import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
 import type { TransportsConfig } from '../config.ts';
 import { byteStreamOf, linkError } from './node-stream.ts';
-import type { ByteStream } from './series30-stream.ts';
+import type { ByteStream } from '@rouing/doorking-protocol/series30';
 import { checkNetHost, checkNetPort } from './link-target.ts';
 
 export { DEFAULT_NET_PORT } from './link-target.ts';

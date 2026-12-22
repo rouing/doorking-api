@@ -1,31 +1,15 @@
 // Run with: node --test test/gate-cache-sync.test.ts
 import test from 'node:test';
 import assert from 'node:assert';
-import cp from 'node:child_process';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as dk from '../index.ts';
-import { Application } from '../web/app.ts';
-import { withLogContext as withContext } from '../src/logging.ts';
-import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
 import {
-  getGateState, gateStateCounts, txHistoryCount, SIZE,
-  pulledDir, withDir, testConnection, TEST_DB, testStore, dropStore, withStore,
-  T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
-  working, saveWorking, setTalkTime, MAP_SIZE,
-  fullGate, softAuthenticator,
-  freePort, withServer, signIn,
-  holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
-  mockProvider, provider, ssoResult, trackerGate,
+  withDir, TEST_DB, dropStore, withStore,
+  T1, PW, GATE_A, syntheticGate, PHONE, seedGate, pullInto,
+  working, saveWorking, withServer, signIn, gateLoginAs, trackerGate,
   blankTenGate, shortTenGate, filesOf, baseModes, workingMode, phoneOf101,
-  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine, baseBoard, rcv,
+  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine, baseBoard,
 } from './helpers/gate-cache-harness.ts';
 
 test('area-code mode: schema.sql replays on a database without the two columns, and again', withDir(async (dir) => {
@@ -681,7 +665,8 @@ test('server: a deletion saved with the older record byte is no send blocker on 
   const preview = await call('GET', `${G}/send`, { cookie });
   assert.strictEqual(preview.status, 200);
   const change = preview.body.changes.find((listed) => listed.key === '101');
-  assert.deepStrictEqual(change.fields.find((field) => field.field === 'Security'), { field: 'Security', from: '0', to: '1' });
+  assert.deepStrictEqual(change.fields.find((field) => field.fieldKey === 'securityLevel'),
+    { field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' });
   assert.deepStrictEqual(preview.body.profileBlockers, []);
 
   assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
@@ -1151,7 +1136,7 @@ test('server: on a board without security levels, a level set on a cleared entry
   const preview = await call('GET', `${G}/send`, { cookie });
   assert.strictEqual(preview.status, 200);
   assert.deepStrictEqual(preview.body.profileBlockers.map((change) => [change.key, change.fields]),
-    [['101', [{ field: 'Security', from: '0', to: '1' }]]]);
+    [['101', [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }]]]);
   const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
   assert.strictEqual(send.status, 409, JSON.stringify(send.body));
   assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');

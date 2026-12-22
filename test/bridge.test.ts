@@ -153,7 +153,7 @@ function httpRequest(
       let raw = '';
       res.on('data', (c) => { raw += c; });
       res.on('end', () => {
-        let parsed: Record<string, unknown> = {};
+        let parsed: Record<string, unknown>;
         try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
         resolve({ status: res.statusCode || 0, headers: res.headers, body: parsed, cookies: res.headers['set-cookie'] || [] });
       });
@@ -508,7 +508,7 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
       Authorization: `DKS-Bridge ${keys.deviceId}`,
     });
     assert.ok(rawSigConn.ws);
-    const chRaw = await nextTextJson(rawSigConn.ws);
+    await nextTextJson(rawSigConn.ws);
     rawSigConn.ws.send(JSON.stringify({
       type: 'auth',
       v: 1,
@@ -666,14 +666,14 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       // Attach to gate in DB to test AC-7..AC-10
       await dk.run(store, "UPDATE managed_gates SET conn_type = 'serial_bridge', bridge_device = $1 WHERE phone = $2", [sim2.deviceId, '5551234567']);
 
-      // Editor refused on AC-7..AC-10
-      const edGateBridge = await httpRequest(port, 'GET', '/api/gates/5551234567/bridge', {
+      // Editor refused on /bridges
+      const edGateBridge = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: editor.cookie,
       });
       assert.equal(edGateBridge.status, 403, JSON.stringify(edGateBridge.body));
 
-      // Admin gets gate bridge (with serialBaud mismatch warning if baud not supported by board)
+      // Admin lists gate bridges (with serialBaud mismatch warning if baud not supported by board)
       sim2.ws!.send(JSON.stringify({
         type: 'status',
         uptimeS: 10,
@@ -689,7 +689,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
         localUserGen: 0,
       }));
       await new Promise((r) => setTimeout(r, 50));
-      const gateBridge = await httpRequest(port, 'GET', '/api/gates/5551234567/bridge', {
+      const gateBridge = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: admin.cookie,
       });
@@ -736,7 +736,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       assert.equal(await waitForClose(dupConn.ws!), 4009);
 
       // Revoke gate bridge -> closes live socket with 4003, reconnect refused with 4003
-      const revokeRes = await httpRequest(port, 'POST', '/api/gates/5551234567/bridge/revoke', {
+      const revokeRes = await httpRequest(port, 'POST', `/api/gates/5551234567/bridges/${sim2.deviceId}/revoke`, {
         host: 'bridge.example.test',
         cookie: admin.cookie,
         body: { confirm: true },

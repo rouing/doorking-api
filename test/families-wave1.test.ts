@@ -1293,6 +1293,9 @@ test('15. C-1(e): beginAddGate staged (verified=false) 1812 gate is hidden from 
   assert.equal(meta.systemFamily, 'series1812');
   assert.equal(meta.masterCode, GATE.masterCode);
 
-  assert.equal(await dk.getGateFamily(store, '5559999'), 'series30');
+  await assert.rejects(
+    () => dk.getGateFamily(store, '5559999'),
+    (err: Error & { status?: number }) => err.status === 404,
+  );
   assert.equal(await dk.getGateAuthMeta(store, '5559999'), null);
 }));

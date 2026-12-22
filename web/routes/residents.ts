@@ -126,8 +126,8 @@ export function residentsRoutes(modules: Modules): Route[] {
           grantAccessDigit = adapter.directory.grantAccessDigit();
         }
       }
-      const rawCode = String(body.directoryCode ?? body.code ?? '').trim().slice(0, 8);
-      let residentName = String(body.residentName ?? body.name ?? '').trim().slice(0, 30);
+      const rawCode = String(body.directoryCode ?? '').trim().slice(0, 8);
+      let residentName = String(body.residentName ?? '').trim().slice(0, 30);
       let directoryCode = rawCode;
       let entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, maxCodeLen);
       if (rawCode && (!residentName || body.entryCode === undefined)) {

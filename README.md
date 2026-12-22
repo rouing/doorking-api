@@ -88,6 +88,14 @@ See **[`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)** to
 
 ### Option B: Standalone Headless API Server
 
+Before running `npm install`, add a GitHub personal access token (classic) with `read:packages` to `~/.npmrc` so npm can download `@rouing/doorking-protocol`:
+
+```ini
+//npm.pkg.github.com/:_authToken=<TOKEN>
+```
+
+Run `chmod 600 ~/.npmrc`. The repo-local `.npmrc` already sets `@rouing:registry=https://npm.pkg.github.com` and contains no token.
+
 ```sh
 git clone https://github.com/rouing/doorking-api.git
 cd doorking-api
@@ -99,6 +107,14 @@ npm start                            # starts Fastify on 127.0.0.1:8080 (node we
 ```
 
 On first startup with no users, the server prints a one-time **setup code** to the console. Use that setup code (or run `node cli.ts create-admin`) to create your initial administrator account, then add a gate with its system phone number, master code, and DKS Cloud credentials.
+
+Local Docker builds of the API require the same `~/.npmrc` as a BuildKit secret. Run this from the API checkout to keep credentials out of image layers:
+
+```sh
+DOCKER_BUILDKIT=1 docker build --secret id=npmrc,src="$HOME/.npmrc" .
+```
+
+For a Compose build, [docker-compose.yml](docker-compose.yml) supplies the `npmrc` secret. Run `NPMRC_FILE="$HOME/.npmrc" docker compose build` from the API checkout, or set `NPMRC_FILE` to another npm config file.
 
 ### Configuration & Environment Variables
 

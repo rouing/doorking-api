@@ -29,7 +29,7 @@ import {
 } from '../residents-edit.ts';
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
-import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '../transports/series30-stream.ts';
+import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '@rouing/doorking-protocol/series30';
 import { checkEmail } from '../text.ts';
 import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow, SendChange } from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
@@ -114,7 +114,7 @@ function series30ChangeDetails(
   const rows = (bufs: BoardBuffers) => decoded('residents', () => residentRows(bufs).rows);
   const label = (resident: ResidentRow) => `${resident.type} ${resident.directoryCode}${resident.name ? ` (${resident.name})` : ''}`;
   const out: SendChange[] = diffRecords(rows(beforeBufs), rows(afterBufs), 'directoryCode', Object.keys(RESIDENT_FIELD_LABELS), label)
-    .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, field: RESIDENT_FIELD_LABELS[field.field] })) }));
+    .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_FIELD_LABELS[field.field] })) }));
   if (!beforeBufs.names.equals(afterBufs.names)) {
     const settings = (buf: Buffer): GateSetting[] => decoded('gate settings', () => decodeGateSettings(buf));
     const changed = diffRecords(settings(beforeBufs.names), settings(afterBufs.names), 'key', ['value'], (setting) => setting);

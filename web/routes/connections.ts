@@ -138,7 +138,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
         if (fromMs !== undefined && row.ts < fromMs) return false;
         if (toMs !== undefined && row.ts > toMs) return false;
         if (searchFilter) {
-          const hay = [row.eventType, row.number ?? '', row.name, row.access, row.relay, row.directoryCode]
+          const hay = [row.eventType, row.lookup === 'entryCode' ? '' : (row.number ?? ''), row.name, row.access, row.relay, row.directoryCode]
             .join(' ')
             .toLowerCase();
           if (!hay.includes(searchFilter)) return false;

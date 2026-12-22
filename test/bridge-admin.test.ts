@@ -322,28 +322,23 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// s
 
   // Rejects invalid hostname, IPv4, static without ip/mask, non-wss URL, empty body.
   assert.throws(() => dk.checkConfigSet({ hostname: 'Bad_Host' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'hostname');
-  assert.throws(() => dk.checkConfigSet({ ethIp: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400);
+  assert.throws(() => dk.checkConfigSet({ ip: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip');
   assert.throws(() => dk.checkConfigSet({ netMode: 'static', ip: '192.0.2.10' }), (e: dk.BridgeAdminError) => e.status === 400);
   assert.throws(() => dk.checkConfigSet({ serverUrl: 'ws://gate.example.test/api/bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1\n' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/ bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({}), (e: dk.BridgeAdminError) => e.status === 400);
 
-  // Clearing gw/ethGateway and dns/ethDns with empty string is accepted; invalid non-empty is rejected.
+  // Clearing gw and dns with empty string is accepted; invalid non-empty is rejected; eth* REST aliases are rejected as empty/ignored.
   assert.deepEqual(
     dk.checkConfigSet({ gw: '', dns: '' }),
     { ethGateway: '', ethDns: '' },
   );
-  assert.deepEqual(
-    dk.checkConfigSet({ ethGateway: '', ethDns: '' }),
-    { ethGateway: '', ethDns: '' },
-  );
-  assert.throws(() => dk.checkConfigSet({ ethIp: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethIp');
-  assert.throws(() => dk.checkConfigSet({ ethNetmask: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethNetmask');
+  assert.throws(() => dk.checkConfigSet({ ethIp: '192.0.2.10' }), (e: dk.BridgeAdminError) => e.status === 400);
+  assert.throws(() => dk.checkConfigSet({ ip: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip');
+  assert.throws(() => dk.checkConfigSet({ mask: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'mask');
   assert.throws(() => dk.checkConfigSet({ gw: 'not-an-ip' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'gw');
-  assert.throws(() => dk.checkConfigSet({ ethGateway: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethGateway');
   assert.throws(() => dk.checkConfigSet({ dns: '1.2.3' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'dns');
-  assert.throws(() => dk.checkConfigSet({ ethDns: 'bad' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ethDns');
 });
 
 test('Task 10.3: checkRadioSettings enforces RC-9 ranges, farUnitAcknowledged, fixed order, changed-only, max 8', () => {
@@ -472,7 +467,7 @@ async function httpJson(
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
-        let parsed: Record<string, unknown> = {};
+        let parsed: Record<string, unknown>;
         try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
         const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [];
         resolve({ status: res.statusCode || 0, body: parsed, cookies });
@@ -667,7 +662,7 @@ async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; c
 }
 
 test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up, webOnly, locks, trials, DB-4 & History', async () => {
-  await withAdminApp(async ({ app, port, store, logsDir, adminCookie, noStepUpCookie, editorCookie, apiKey }) => {
+  await withAdminApp(async ({ port, store, logsDir, adminCookie, noStepUpCookie, editorCookie, apiKey }) => {
     const kpEth = generateDeviceKeyPair();
     const kpWifi = generateDeviceKeyPair();
     const kpRevoked = generateDeviceKeyPair();
@@ -704,27 +699,18 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
     });
     await dk.revokeBridgeDevice(store, kpRevoked.deviceId, 'adminuser');
 
-    let ethLastChange: 'none' | 'committed' | 'reverted' = 'none';
     let ethDropNextAdmin = false;
-    let ethHangNextAdmin = false;
-    let ethAdminCount = 0;
     const ethSentOps: Array<{ op: string; commands?: string[] }> = [];
 
     const ethHandler = (msg: { id: number; op: string; [k: string]: unknown }, ws: WebSocket) => {
-      ethAdminCount++;
       ethSentOps.push({ op: msg.op, commands: msg.commands as string[] | undefined });
       if (ethDropNextAdmin) {
         ethDropNextAdmin = false;
         ws.terminate();
         return;
       }
-      if (ethHangNextAdmin) {
-        return;
-      }
       if (msg.op === 'status_get') {
-        const reply = makeStatusReply(msg.id, 'p4-eth', ['admin', 'radio_at']);
-        reply.config.lastChange = ethLastChange;
-        ws.send(JSON.stringify(reply));
+        ws.send(JSON.stringify(makeStatusReply(msg.id, 'p4-eth', ['admin', 'radio_at'])));
       } else if (msg.op === 'config_get') {
         ws.send(JSON.stringify({
           type: 'admin_result',
@@ -790,7 +776,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
       }
     };
 
-    let ethSim = await connectSimBridge({
+    const ethSim = await connectSimBridge({
       port,
       host: 'bridge.example.test',
       keyPair: kpEth,

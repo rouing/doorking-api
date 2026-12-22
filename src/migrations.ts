@@ -2,12 +2,12 @@
  * @module src/migrations
  *
  * Schema bootstrap and numbered, advisory-locked migrations applied by `openStore()` (src/db.ts).
- * Greenfield databases run `sql/schema.sql` and seed baseline versions `1..4`. Existing databases execute each
+ * Greenfield databases run `sql/schema.sql` and seed baseline versions `1..5`. Existing databases execute each
  * pending migration in its own advisory-locked transaction, re-checking `schema_migrations` after acquiring the lock.
  */
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SERIES30_MODELS, SERIES4E_MODELS } from './board-profiles.ts';
+import { GATE_SETTING_CHANGE_LABEL, SERIES30_MODELS, SERIES4E_MODELS } from './board-profiles.ts';
 import { all, decrypt, decryptBytes, encrypt, one, run, transaction, type Store } from './db.ts';
 import { logger } from './logging.ts';
 import type { BoardModel, SystemFamily } from './types.ts';
@@ -393,7 +393,83 @@ const MIGRATIONS: readonly Migration[] = [
     name: '0004_step_up_and_console_auth',
     apply: async (tx) => { await tx.db.query(MIGRATION_0004_SQL); },
   },
+  {
+    version: 5,
+    name: '0005_backfill_history_field_keys',
+    apply: migrateBackfillHistoryFieldKeys,
+  },
 ];
+
+// Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
+async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
+  if (!await tableExists(tx, 'history')) return;
+  const rows = await all<{ id: string; data: Record<string, unknown> }>(
+    tx,
+    "SELECT id, data FROM history WHERE jsonb_typeof(data->'details') = 'array'",
+  );
+  if (rows.length === 0) return;
+
+  const [{ RESIDENT_FIELD_LABELS }, { RESIDENT_1812_FIELD_LABELS }, { GATE_SETTING_FIELDS }, { settingFields1812 }] =
+    await Promise.all([
+      import('./gate-state.ts'),
+      import('./families/series1812.ts'),
+      import('./gate-settings.ts'),
+      import('./settings-1812.ts'),
+    ]);
+
+  const residentKeyByLabel = new Map<string, string>();
+  for (const [key, label] of [...Object.entries(RESIDENT_FIELD_LABELS), ...Object.entries(RESIDENT_1812_FIELD_LABELS)]) {
+    residentKeyByLabel.set(label, key);
+  }
+  const settingMetaByName = new Map<string, { key: string; secret: boolean }>();
+  for (const field of [...GATE_SETTING_FIELDS, ...settingFields1812()]) {
+    if (!settingMetaByName.has(field.name)) {
+      settingMetaByName.set(field.name, { key: field.key, secret: Boolean(field.secret) });
+    }
+  }
+
+  for (const row of rows) {
+    const details = row.data.details;
+    if (!Array.isArray(details)) continue;
+    let changed = false;
+    for (const entry of details) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const change = entry as Record<string, unknown>;
+      const fields = change.fields;
+      if (!Array.isArray(fields)) continue;
+      const isSetting = typeof change.label === 'string' && change.label.startsWith(GATE_SETTING_CHANGE_LABEL);
+      for (const rawField of fields) {
+        if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) continue;
+        const field = rawField as Record<string, unknown>;
+        if (typeof field.fieldKey === 'string' && field.fieldKey.length > 0) continue;
+        if (typeof field.field !== 'string') continue;
+        if (isSetting) {
+          const meta = settingMetaByName.get(field.field);
+          if (!meta) continue;
+          field.fieldKey = meta.key;
+          field.secret = meta.secret;
+          changed = true;
+          continue;
+        }
+        const residentKey = residentKeyByLabel.get(field.field);
+        if (residentKey) {
+          field.fieldKey = residentKey;
+          changed = true;
+          continue;
+        }
+        const meta = settingMetaByName.get(field.field);
+        if (meta) {
+          field.fieldKey = meta.key;
+          field.secret = meta.secret;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await run(tx, 'UPDATE history SET data = $2::jsonb WHERE id = $1', [row.id, JSON.stringify(row.data)]);
+    }
+  }
+}
 
 // Applies declarative schema.sql and pending numbered migrations, serialized per PostgreSQL schema.
 export async function runMigrations(store: Store, schemaSql: string): Promise<void> {

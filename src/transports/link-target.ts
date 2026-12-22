@@ -103,18 +103,3 @@ export function checkSerialBaud(baud: unknown, fallback: number = DEFAULT_SERIAL
   return rate;
 }
 
-/**
- * The SetRelays command letter (DoorKing32 FUN_004f1c20): compares relays 11-18 and 3-10 of the current and desired
- * states. Both unchanged 'M', only 3-10 changed 'R', only 11-18 changed 'P', both changed 'T'. A relay left alone keeps
- * its code (also '2') on both sides, so it never counts as a change.
- *
- * @param current - 19 relay codes now.
- * @param desired - 19 relay codes wanted.
- * @returns The command letter.
- */
-export function relayCommandLetter(current: string, desired: string): 'M' | 'P' | 'R' | 'T' {
-  const upperSame = current.slice(11, 19) === desired.slice(11, 19);
-  const lowerSame = current.slice(3, 11) === desired.slice(3, 11);
-  if (upperSame) return lowerSame ? 'M' : 'R';
-  return lowerSame ? 'P' : 'T';
-}

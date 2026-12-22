@@ -244,7 +244,7 @@ test('buildSessionRequest: ",Client" master code for client modes, per-type dial
     assert.equal(masked.masterCode, '<hidden>');
     assert.doesNotMatch(JSON.stringify(masked), /1234|Client|"pw"/);
   }
-  assert.equal(dk.buildSessionRequest('residents', opts).masterCode, '1234');
+  assert.equal(dk.buildSessionRequest('residents', { ...opts, connType: 'dks_cellular' }).masterCode, '1234');
   // An explicit dial delay still wins.
   assert.equal(dk.buildSessionRequest('transactions', { ...opts, connType: 'im_server_modem', dialDelay: '7' }).dialDelay, '7');
 });
@@ -280,30 +280,30 @@ test('pullFromGate: session wait defaults to 20 minutes for IM Server Modem, 15 
   }
   // Without a marker the all-zero marker (whole buffer) is used; waitOptions still override the default.
   const client = fakeClient({ files: { 'rcv_out.bin': Buffer.alloc(0) } });
-  await dk.pullFromGate(client, 'transactions', {} as dk.SessionSeries30Params, { waitOptions: { timeoutMs: 5 } });
+  await dk.pullFromGate(client, 'transactions', {} as dk.SessionSeries30Params, { connType: 'dks_cellular', waitOptions: { timeoutMs: 5 } });
   assert.equal(client.calls.find((c) => c.op === 'ReceiveTransactionData')!.args[1], '0'.repeat(24));
   assert.equal((client.calls.find((c) => c.op === 'WaitForSession')!.args[1] as { timeoutMs: number }).timeoutMs, 5);
 });
 
 test('pullFromGate / pushToGate: CancelSession before EndSession on timeout or failure, never on success', async () => {
   const timedOut = fakeClient({ wait: () => Promise.reject(new Error('Session sess-1 timed out. Last status: Dialing')) });
-  await assert.rejects(dk.pullFromGate(timedOut, 'residents', {} as dk.SessionSeries30Params), /timed out/);
+  await assert.rejects(dk.pullFromGate(timedOut, 'residents', {} as dk.SessionSeries30Params, { connType: 'dks_cellular' }), /timed out/);
   assert.deepEqual(timedOut.ops().slice(-2), ['CancelSession', 'EndSession']);
 
   const unsuccessful = fakeClient({ wait: () => Promise.resolve({ status: 'Session Complete: Failed', success: false }) });
-  await assert.rejects(dk.pushToGate(unsuccessful, {} as dk.SessionSeries30Params, { files: residentFiles(), maps: {} }), /without success/);
+  await assert.rejects(dk.pushToGate(unsuccessful, {} as dk.SessionSeries30Params, { connType: 'dks_cellular', files: residentFiles(), maps: {} }), /without success/);
   assert.deepEqual(unsuccessful.ops().slice(-2), ['CancelSession', 'EndSession']);
 
   // A failing CancelSession does not stop EndSession.
   const cancelFails = fakeClient({ wait: () => Promise.reject(new Error('boom')) });
   cancelFails.cancelSession = () => Promise.reject(new Error('cancel refused'));
   const lines: string[] = [];
-  await assert.rejects(dk.pullFromGate(cancelFails, 'residents', {} as dk.SessionSeries30Params, { onStatus: (s) => lines.push(s) }), /boom/);
+  await assert.rejects(dk.pullFromGate(cancelFails, 'residents', {} as dk.SessionSeries30Params, { connType: 'dks_cellular', onStatus: (s) => lines.push(s) }), /boom/);
   assert.ok(lines.includes('CancelSession: cancel refused'));
   assert.equal(cancelFails.ops().at(-1), 'EndSession');
 
   const ok = fakeClient();
-  await dk.pushToGate(ok, {} as dk.SessionSeries30Params, { files: residentFiles(), maps: {} });
+  await dk.pushToGate(ok, {} as dk.SessionSeries30Params, { connType: 'dks_cellular', files: residentFiles(), maps: {} });
   assert.equal(ok.ops().includes('CancelSession'), false);
 });
 
@@ -462,21 +462,21 @@ test('SOAP transport push: the stamp write goes into clones; block 0 of the name
 test('pushToGate: a failure after a non-empty OldSendStamp names the likely cause; nothing is retried with an empty stamp', async () => {
   const hint = /If this system was programmed from another PC, pull residents first\.$/;
   const refused = fakeClient({ sendReply: 'Error: Invalid request' });
-  await assert.rejects(dk.pushToGate(refused, {} as dk.SessionSeries30Params, { files: residentFiles(), maps: {}, oldSendStamp: '4294967296' }),
+  await assert.rejects(dk.pushToGate(refused, {} as dk.SessionSeries30Params, { connType: 'dks_cellular', files: residentFiles(), maps: {}, oldSendStamp: '4294967296' }),
     (err: Error) => /^SendResidentData not accepted after 1 try: Error: Invalid request/.test(err.message) && hint.test(err.message));
   const plain = fakeClient({ sendReply: 'Error: Invalid request' });
-  await assert.rejects(dk.pushToGate(plain, {} as dk.SessionSeries30Params, { files: residentFiles(), maps: {} }),
+  await assert.rejects(dk.pushToGate(plain, {} as dk.SessionSeries30Params, { connType: 'dks_cellular', files: residentFiles(), maps: {} }),
     (err: Error) => /not accepted/.test(err.message) && !hint.test(err.message));
 
   const unsuccessful = fakeClient({ wait: () => Promise.resolve({ status: 'Session Complete: Failed', success: false }) });
-  await assert.rejects(dk.pushToGate(unsuccessful, {} as dk.SessionSeries30Params, { files: residentFiles(), maps: {}, oldSendStamp: '1' }),
+  await assert.rejects(dk.pushToGate(unsuccessful, {} as dk.SessionSeries30Params, { connType: 'dks_cellular', files: residentFiles(), maps: {}, oldSendStamp: '1' }),
     (err: Error) => /^Session finished without success: Session Complete: Failed\. /.test(err.message) && hint.test(err.message));
   assert.equal(unsuccessful.ops().filter((op) => op === 'SendResidentData').length, 1);
 
   // A transient reply is retried with the same stamp, never with ''.
   const busyThenFail = fakeClient({ sendReply: 'Error: try again' });
   await assert.rejects(dk.pushToGate(busyThenFail, {} as dk.SessionSeries30Params, {
-    files: residentFiles(), maps: {}, oldSendStamp: '4294967296', attempts: 3, retryMs: 1,
+    connType: 'dks_cellular', files: residentFiles(), maps: {}, oldSendStamp: '4294967296', attempts: 3, retryMs: 1,
   }), hint);
   const stamps = busyThenFail.calls.filter((c) => c.op === 'SendResidentData').map((c) => (c.args[1] as SentArg).oldSendStamp);
   assert.deepEqual(stamps, ['4294967296', '4294967296', '4294967296']);
@@ -485,21 +485,22 @@ test('pushToGate: a failure after a non-empty OldSendStamp names the likely caus
 test('relays: UserID "/cellular" for DKS Cellular, "/client" for Data over IP and VoIP; IM Server Modem is refused (409)', async () => {
   await withSoapServer((op) => [200, op === 'GetRelays' ? '0000000000000000000' : 'OK'], async (url, seen) => {
     const client = new dk.DksCloudClient({ url });
+    const credentials = { ...CRED, systemFamily: 'series30' } as const;
     const expected = { dks_cellular: 'u/cellular', dks_data_ip: 'u/client', dks_voip: 'u/client' } as const;
     for (const [t, userId] of Object.entries(expected) as [dk.ConnType, string][]) {
       seen.length = 0;
-      await dk.checkRelays(client, { ...CRED, connType: t });
+      await dk.checkRelays(client, { ...credentials, connType: t });
       assert.equal(field(seen[0].body, 'UserID'), userId, `GetRelays ${t}`);
       seen.length = 0;
-      await dk.controlRelays(client, { ...CRED, connType: t, retryMs: 1 }, { 1: true });
+      await dk.controlRelays(client, { ...credentials, connType: t, retryMs: 1 }, { 1: true });
       assert.ok(seen.some((s) => s.op === 'SetRelays' && field(s.body, 'UserID') === userId), `SetRelays ${t}`);
       // Relay calls use the plain master code (no ",Client").
       assert.ok(seen.every((s) => field(s.body, 'MasterCode') === '1234'));
     }
     seen.length = 0;
     const refused = (err: Error & { status?: number }) => err.status === 409 && err.message === dk.LIVE_RELAYS_UNSUPPORTED;
-    await assert.rejects(dk.checkRelays(client, { ...CRED, connType: 'im_server_modem' }), refused);
-    await assert.rejects(dk.controlRelays(client, { ...CRED, connType: 'im_server_modem' }, { 1: true }), refused);
+    await assert.rejects(dk.checkRelays(client, { ...credentials, connType: 'im_server_modem' }), refused);
+    await assert.rejects(dk.controlRelays(client, { ...credentials, connType: 'im_server_modem' }, { 1: true }), refused);
     assert.equal(seen.length, 0, 'no SOAP call for IM Server Modem relays');
   });
 });
@@ -510,7 +511,7 @@ test('DksCloudClient retries: transient replies/faults/5xx are retried; credenti
     return (op: string): [number, string] => (op === 'StartSessionSeries30' ? replies[Math.min(i++, replies.length - 1)] : [200, 'OK']);
   };
   const starts = (seen: { op: string }[]) => seen.filter((s) => s.op === 'StartSessionSeries30').length;
-  const request = dk.buildSessionRequest('residents', CRED);
+  const request = dk.buildSessionRequest('residents', { ...CRED, connType: 'dks_cellular' });
 
   await withSoapServer(script([[200, 'Error: Session already in progress'], [500, 'boom'], [200, 'sess-ok']]), async (url, seen) => {
     const log: string[] = [];
@@ -525,7 +526,7 @@ test('DksCloudClient retries: transient replies/faults/5xx are retried; credenti
   });
   await withSoapServer(script([[200, 'Invalid login or password']]), async (url, seen) => {
     const client = new dk.DksCloudClient({ url, retryDelayMs: 0 });
-    await assert.rejects(dk.pullFromGate(client, 'residents', request), /StartSessionSeries30: Invalid login/);
+    await assert.rejects(dk.pullFromGate(client, 'residents', request, { connType: 'dks_cellular' }), /StartSessionSeries30: Invalid login/);
     assert.equal(starts(seen), 1);
   });
   await withSoapServer(script([[401, 'Access denied']]), async (url, seen) => {
@@ -621,11 +622,11 @@ test('gate list: conn_type stored on add, kept or changed by updateGateLogin, li
   assert.equal((await dk.updateGateLogin(store, GATE.phoneNumber, { connType: 'im_server_modem' })).connType, 'im_server_modem');
   await assert.rejects(dk.updateGateLogin(store, GATE.phoneNumber, { connType: 'nope' }), (err: Error & { status?: number }) => err.status === 400);
 
-  // Pending adds store it too; an unknown stored value reads as DKS Cellular.
+  // Pending adds store it too; corrupt persisted types must not select a fallback transport.
   await dk.beginAddGate(store, { ...GATE, phoneNumber: '5550102', connType: 'dks_data_ip' }, 'admin');
   assert.equal((await dk.one<{ conn_type: string }>(store, 'SELECT conn_type FROM managed_gates WHERE phone = $1', ['5550102']))!.conn_type, 'dks_data_ip');
   await dk.run(store, "UPDATE managed_gates SET conn_type = 'garbage' WHERE phone = '5550101'");
-  assert.equal((await dk.getGate(store, '5550101'))!.connType, 'dks_cellular');
+  await assert.rejects(dk.getGate(store, '5550101'), { message: 'Invalid stored conn_type: garbage' });
 }));
 
 const status400 = (err: Error & { status?: number }) => err.status === 400;

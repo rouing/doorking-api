@@ -109,12 +109,19 @@ interface GateAdapterMeta {
   masterCode?: string;
 }
 
-async function adapterForGate(store: Store, phone: string): Promise<GateAdapterMeta> {
+async function adapterForGate(store: Store, phone: string): Promise<GateAdapterMeta | null> {
   const meta = await getGateAuthMeta(store, phone);
+  if (!meta) return null;
   return {
-    adapter: getFamilyAdapter(meta?.systemFamily ?? 'series30'),
-    masterCode: meta?.masterCode,
+    adapter: getFamilyAdapter(meta.systemFamily),
+    masterCode: meta.masterCode,
   };
+}
+
+async function requireAdapterForGate(store: Store, phone: string): Promise<GateAdapterMeta> {
+  const meta = await adapterForGate(store, phone);
+  if (!meta) throw new Error(`Gate ${phoneDigits(phone)} not found`);
+  return meta;
 }
 
 function normalizeSecrets(raw: Record<string, string> | null | undefined): Record<string, string> | null {
@@ -199,7 +206,7 @@ async function loadCopies(
   names?: readonly string[],
   { build = true, gateMeta }: { build?: boolean; gateMeta?: GateAdapterMeta } = {},
 ): Promise<Loaded> {
-  const { adapter, masterCode } = gateMeta ?? await adapterForGate(store, phone);
+  const { adapter, masterCode } = gateMeta ?? await requireAdapterForGate(store, phone);
   const queryNames = names ? [...new Set([...names, ...adapter.cacheFiles])] : [...adapter.cacheFiles];
   const files = await loadFiles(store, phone, queryNames);
   const loadedSecrets = adapter.directory.extractWorkingSecrets
@@ -302,8 +309,8 @@ export async function readBaseFile(
   name: string,
   adapter?: GateFamilyAdapter,
 ): Promise<Buffer | null> {
-  const resolved = adapter ?? (await adapterForGate(store, phone)).adapter;
-  if (!resolved.cacheFiles.includes(name)) return null;
+  const resolved = adapter ?? (await adapterForGate(store, phone))?.adapter;
+  if (!resolved || !resolved.cacheFiles.includes(name)) return null;
   const row = await one<{ data: Buffer }>(
     store,
     "SELECT data FROM gate_files WHERE phone = $1 AND copy = 'base' AND name = $2",
@@ -322,7 +329,9 @@ export async function readBaseFile(
  * @returns Promise resolving to `{ files, mode } | null`.
  */
 export async function readBaseFiles(store: Store, phone: string): Promise<{ files: BoardFiles; mode: AreaCodeMode | null } | null> {
-  const { adapter } = await adapterForGate(store, phone);
+  const meta = await adapterForGate(store, phone);
+  if (!meta) return null;
+  const { adapter } = meta;
   const files = await loadFiles(store, phone, adapter.cacheFiles);
   return hasAll(adapter, files.base) ? { files: boardFilesOf(adapter, files.base), mode: files.baseMode } : null;
 }
@@ -377,7 +386,7 @@ const fileMap = (adapter: GateFamilyAdapter, files: BoardFiles, at: Date) => new
  */
 export async function replaceBase(store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null, at: Date = new Date()): Promise<CacheStatus> {
   await transaction(store, async (tx) => {
-    const { adapter } = await adapterForGate(tx, phone);
+    const { adapter } = await requireAdapterForGate(tx, phone);
     await setBase(tx, phone, adapter, fileMap(adapter, files, at), mode);
   });
   return cacheStatus(store, phone);
@@ -393,7 +402,7 @@ export async function replaceBase(store: Store, phone: string, files: BoardFiles
  */
 export async function resetCache(store: Store, phone: string): Promise<CacheStatus> {
   await transaction(store, async (tx) => {
-    const { adapter } = await adapterForGate(tx, phone);
+    const { adapter } = await requireAdapterForGate(tx, phone);
     const files = await loadFiles(tx, phone, adapter.cacheFiles);
     if (!files.base.size) throw httpError('No resident files yet. Pull residents from the gate.', 404);
     await setBase(tx, phone, adapter, files.base, files.baseMode);
@@ -780,7 +789,7 @@ export async function readCache(store: Store, phone: string): Promise<{ files: C
  * @throws HTTP 404 error when `name` is not valid for the gate's family or not cached.
  */
 export async function readCacheFile(store: Store, phone: string, name: string): Promise<CacheFile> {
-  const gateMeta = await adapterForGate(store, phone);
+  const gateMeta = await requireAdapterForGate(store, phone);
   if (!gateMeta.adapter.cacheFiles.includes(name)) {
     throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
   }
@@ -817,7 +826,7 @@ export async function writeCacheFiles(store: Store, phone: string, files: BoardF
  */
 export async function saveCacheFiles(store: Store, phone: string, files: BoardFiles, mode: AreaCodeMode | null):
   Promise<{ blocks: Record<string, number[]>; status: CacheStatus }> {
-  const gateMeta = await adapterForGate(store, phone);
+  const gateMeta = await requireAdapterForGate(store, phone);
   const { adapter } = gateMeta;
   const copies = await loadCopies(store, phone, adapter.cacheFiles, {
     build: !adapter.cacheFiles.every((file) => file in files),
@@ -900,6 +909,7 @@ export async function writeCacheFile(store: Store, phone: string, name: string, 
  */
 export async function cacheFileData(store: Store, phone: string, name: string): Promise<Buffer | null> {
   const gateMeta = await adapterForGate(store, phone);
+  if (!gateMeta) return null;
   const bin = gateMeta.adapter.cacheFiles.find((file) => file === name || mapName(file) === name);
   if (!bin) return null;
   const copies = await loadCopies(store, phone, [bin], { gateMeta });
@@ -975,7 +985,7 @@ export async function verifySend(
   sent?: BoardFiles,
   opts?: { ignore?: Record<string, Array<[number, number]>> },
 ) {
-  const { adapter } = await adapterForGate(store, phone);
+  const { adapter } = await requireAdapterForGate(store, phone);
   const work = sent ? null : await readCacheFiles(store, phone);
   const differentBlocks: Record<string, number[] | 'size differs'> = {};
   for (const name of adapter.cacheFiles) {
@@ -1033,7 +1043,7 @@ export async function pulledAreaCodeMode(
   files: BoardFiles,
   from: { sent?: { mode: AreaCodeMode | null; verified: boolean; phone?: Buffer }; configured: AreaCodeMode },
 ): Promise<AreaCodeMode | null> {
-  const { adapter } = await adapterForGate(store, phone);
+  const { adapter } = await requireAdapterForGate(store, phone);
   if (!adapter.directory.modeEvidence) return null;
   const stated = adapter.directory.modeEvidence(files);
   if (stated !== null) return stated;

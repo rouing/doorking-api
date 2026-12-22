@@ -310,7 +310,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     }) as typeof fetch;
     const diag = await dk.testGateSsoDiscovery(provider, { customFetch: goodFetch, dnsLookup: publicDns });
     assert.strictEqual(diag.ok, true);
-    assert.strictEqual(diag.jwksKeyCount, 2);
+    assert.strictEqual(diag.jwksCount, 2);
     assert.strictEqual(diag.supportsAuthTime, true);
   }));
 

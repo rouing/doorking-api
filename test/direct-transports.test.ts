@@ -13,7 +13,7 @@ import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { openSerialStream, validateSerialTarget } from '../src/transports/serial-stream.ts';
-import { pullResidentsImage } from '../src/transports/series30-stream.ts';
+import { pullResidentsImage } from '@rouing/doorking-protocol/series30';
 import { byteStreamOf, linkError, MAX_BUFFER_BYTES, type DuplexLike } from '../src/transports/node-stream.ts';
 import { EventEmitter } from 'node:events';
 
@@ -137,14 +137,16 @@ test('openSerialStream: an open that never completes times out (port closed) and
   assert.equal(listeners, 1, 'an error listener is attached before open()');
   assert.equal(closed, 1);
 
-  let opened: HangingPort | null = null;
+  let remainingListeners: number | undefined;
   class ErrorPort extends HangingPort {
-    constructor(options: Record<string, unknown>) { super(options); opened = this; }
-    open(_cb: (err?: Error | null) => void) { this.emit('error', new Error('EACCES /dev/ttyUSB0')); }
+    open(_cb: (err?: Error | null) => void) {
+      this.emit('error', new Error('EACCES /dev/ttyUSB0'));
+      remainingListeners = this.listenerCount('error');
+    }
   }
   await assert.rejects(openSerialStream({ device: '/dev/ttyUSB0', baud: 19200 }, (async () => ErrorPort) as unknown as Parameters<typeof openSerialStream>[1], 1000),
     (err: Error & { status?: number; detail?: string }) => err.status === 502 && !/ttyUSB0/.test(err.message) && /EACCES/.test(err.detail ?? ''));
-  assert.equal(opened!.listenerCount('error'), 0, 'the temporary error listener is removed');
+  assert.equal(remainingListeners, 0, 'the temporary error listener is removed');
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -230,11 +232,11 @@ test('gateCallFailure / residentGateFailure: client statuses pass through, targe
 
 test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
   assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: ' Gate.Example.COM ', netPort: 1041 }), 'tcp:gate.example.com:1041');
-  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: '10.0.0.5' }), 'tcp:10.0.0.5:1040');
+  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', systemFamily: 'series30', netHost: '10.0.0.5' }), 'tcp:10.0.0.5:1040');
   // One canonical form whatever the spelling, so no spelling bypasses the per-target lock.
-  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: '::ffff:10.0.0.5' }), 'tcp:10.0.0.5:1040');
-  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: '[2001:0DB8::0001]' }), 'tcp:2001:db8::1:1040');
-  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: 'gate.example.com.' }), dk.lockKeyOf({ connType: 'network_tcp', netHost: 'GATE.example.com' }));
+  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', systemFamily: 'series30', netHost: '::ffff:10.0.0.5' }), 'tcp:10.0.0.5:1040');
+  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', systemFamily: 'series30', netHost: '[2001:0DB8::0001]' }), 'tcp:2001:db8::1:1040');
+  assert.equal(dk.lockKeyOf({ connType: 'network_tcp', systemFamily: 'series30', netHost: 'gate.example.com.' }), dk.lockKeyOf({ connType: 'network_tcp', systemFamily: 'series30', netHost: 'GATE.example.com' }));
   assert.equal(dk.lockKeyOf({ connType: 'network_tcp', netHost: '  ' }), '');
   assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: 'com3' }, 'win32'), 'serial:COM3');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-tty-'));

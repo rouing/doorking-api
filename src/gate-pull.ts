@@ -16,9 +16,10 @@ import { FULLHTTP_SIZE, isBlankStampPair, packFullHttpBin, readDownloadStamps, u
 import { httpError, LIVE_RELAYS_UNAVAILABLE, liveRelaysError } from './errors.ts';
 import { applyBoardProfile, familyLabel, profileRules, profileUnsupportedMessage, removedBy } from './board-profiles.ts';
 import { pad2 } from './shared.ts';
-import { relayCommandLetter, SERIAL_BAUDS } from './transports/link-target.ts';
+import { relayCommandLetter } from '@rouing/doorking-protocol/series30';
+import { SERIAL_BAUDS } from './transports/link-target.ts';
 import {
-  CONN_TYPES, isClientConnType, type BoardModel, type BoardRevision, type ConnType, type GateCapabilities, type MemPlus, type SystemFamily,
+  CONN_TYPES, isClientConnType, type AreaCodeMode, type BoardModel, type BoardRevision, type ConnType, type GateCapabilities, type MemPlus, type SystemFamily,
 } from './types.ts';
 
 export { isClientConnType };
@@ -38,6 +39,18 @@ const FAMILY_MAX_RELAYS: Record<SystemFamily, number> = {
   series1812: SERIES1812_MAX_RELAYS,
 };
 
+const FAMILY_AREA_CODE_MODES: Record<SystemFamily, readonly AreaCodeMode[]> = {
+  series30: [10, 255],
+  series4e: [10],
+  series1812: [],
+};
+
+const FAMILY_SUPPORTS_MEM_PLUS: Record<SystemFamily, boolean> = {
+  series30: false,
+  series4e: true,
+  series1812: false,
+};
+
 /**
  * Maximum hardware relay count of a gate family (`19` for Series 30 and Series 4E, `8` for 1812), whatever the board
  * profile offers: it bounds relay numbers that must stay valid when a profile stops offering the relay.
@@ -45,6 +58,15 @@ const FAMILY_MAX_RELAYS: Record<SystemFamily, number> = {
 export function maxRelaysForFamily(systemFamily: SystemFamily): number {
   return FAMILY_MAX_RELAYS[systemFamily];
 }
+
+// Whether a hardware family supports MemPLUS independent of connection type.
+export const familySupportsMemPlus = (systemFamily: SystemFamily): boolean => FAMILY_SUPPORTS_MEM_PLUS[systemFamily];
+
+// Area-code modes supported by a hardware family independent of connection type.
+export const familyAreaCodeModes = (systemFamily: SystemFamily): AreaCodeMode[] => [...FAMILY_AREA_CODE_MODES[systemFamily]];
+
+// Connection types allowed for a hardware family independent of a specific gate row.
+export const familyAllowedConnTypes = (systemFamily: SystemFamily): ConnType[] => [...FAMILY_CAPABILITIES[systemFamily].connTypes];
 
 export type PullKind = 'transactions' | 'residents';
 type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'startSessionSeries4e' | 'receiveTransactionData' | 'receiveResidentData'
@@ -214,7 +236,7 @@ export function checkConnType(value: unknown): ConnType {
   return value as ConnType;
 }
 
-const metaOf = (connType: ConnType = 'dks_cellular') => CONN_TYPE_META[connType] ?? CONN_TYPE_META.dks_cellular;
+const metaOf = (connType: ConnType) => CONN_TYPE_META[connType];
 
 type FamilyCapabilities = Omit<
   GateCapabilities,
@@ -252,10 +274,10 @@ function series30Values(connType: ConnType): FamilyCapabilities {
     supportsDeviceTypes: false,
     supportsResidentTimeZones: false,
     entryCodeDigits: SERIES30_ENTRY_CODE_DIGITS,
-    areaCodeModes: [10, 255],
+    areaCodeModes: familyAreaCodeModes('series30'),
     supportsOutsideLineDigit: true,
     supportsDownloadStamps: true,
-    supportsMemPlus: false,
+    supportsMemPlus: familySupportsMemPlus('series30'),
     supportsRelay0: true,
     supportsCards: true,
     supportsSecurityLevels: true,
@@ -274,9 +296,9 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
     values: (connType) => ({
       ...series30Values(connType),
       supportsApb: false,
-      areaCodeModes: [10],
+      areaCodeModes: familyAreaCodeModes('series4e'),
       supportsOutsideLineDigit: false,
-      supportsMemPlus: true,
+      supportsMemPlus: familySupportsMemPlus('series4e'),
       localRelays: false,
     }),
   },
@@ -374,7 +396,7 @@ interface ControlRelaysOptions {
 }
 
 interface RelayCredentials {
-  user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string; connType?: ConnType;
+  user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string; connType: ConnType;
   systemFamily?: SystemFamily; attempts?: number; retryMs?: number; onStatus?: OnStatus;
 }
 
@@ -429,7 +451,7 @@ function sessionTag(what: string, residentCounts: unknown): string {
  * @returns `SessionParams & { userId: string }` result (`memPlus` only when given).
  * @throws Error when validation or the underlying operation fails.
  */
-export function buildSessionRequest(what: string, options: SessionOptions): SessionParams & { userId: string } {
+export function buildSessionRequest(what: string, options: SessionOptions & { connType: ConnType }): SessionParams & { userId: string } {
   if (!PULL_FILES[what as PullKind] && what !== 'send') throw new Error('what must be "transactions", "residents" or "send"');
   for (const k of ['user', 'password', 'masterCode', 'phoneNumber'] as const) {
     if (!options[k]) throw new Error(`Missing ${k}`);
@@ -495,7 +517,7 @@ async function closeSession(
 
 /** How a pull runs: the transaction marker, progress callback, wait settings and connection type. */
 interface PullFromGateOptions {
-  marker?: string; transactionBytes?: string; onStatus?: OnStatus; waitOptions?: WaitOptions; connType?: ConnType;
+  marker?: string; transactionBytes?: string; onStatus?: OnStatus; waitOptions?: WaitOptions; connType: ConnType;
   startSession?: StartSession;
 }
 
@@ -519,7 +541,7 @@ interface PullFromGateOptions {
  */
 export async function pullFromGate(
   client: Client, what: PullKind, request: SessionParams,
-  { marker = ZERO_MARKER, transactionBytes, onStatus = () => {}, waitOptions, connType, startSession = startSessionSeries30 }: PullFromGateOptions = {},
+  { marker = ZERO_MARKER, transactionBytes, onStatus = () => {}, waitOptions, connType, startSession = startSessionSeries30 }: PullFromGateOptions,
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
   const meta = metaOf(connType);
   const sessionId = await openSession(client, request, startSession);
@@ -572,7 +594,7 @@ const STAMP_FAILURE_HINT = 'If this system was programmed from another PC, pull 
 /** What a send writes (files and their change maps) and how it waits and retries. */
 interface PushToGateOptions {
   files?: Record<string, Buffer>; maps?: Record<string, Buffer>; oldSendStamp?: string; onStatus?: OnStatus;
-  waitOptions?: WaitOptions; attempts?: number; retryMs?: number; connType?: ConnType; startSession?: StartSession;
+  waitOptions?: WaitOptions; attempts?: number; retryMs?: number; connType: ConnType; startSession?: StartSession;
 }
 
 /**
@@ -598,7 +620,7 @@ interface PushToGateOptions {
 export async function pushToGate(client: Client, request: SessionParams, {
   files, maps, oldSendStamp = '', onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType,
   startSession = startSessionSeries30,
-}: PushToGateOptions = {}): Promise<{ sessionId: string; status: string }> {
+}: PushToGateOptions): Promise<{ sessionId: string; status: string }> {
   if (!files || !PULL_FILES.residents.every((resident) => Buffer.isBuffer(files[resident]))) {
     throw new Error(`A send needs ${PULL_FILES.residents.join(', ')}`);
   }
@@ -676,7 +698,8 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
  * @returns `string` result.
  * @throws Error when validation or the underlying operation fails.
  */
-function relayUserId({ user, password, phoneNumber, masterCode, comType, connType, systemFamily = 'series30' }: RelayCredentials, what: string): string {
+function relayUserId({ user, password, phoneNumber, masterCode, comType, connType, systemFamily }: RelayCredentials, what: string): string {
+  if (!systemFamily) throw new Error('relayUserId requires systemFamily');
   const meta = metaOf(connType);
   if (!meta.supportsLiveRelays) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
   comType ??= meta.relayComType!;
@@ -834,7 +857,7 @@ export function buildSession1812Request(what: string, options: Session1812Option
 }
 
 // Starts a 1812 DKS Cloud session using StartSessionSystem1812 (modem) or StartSessionSystem1812Cell (cellular).
-async function openSession1812(client: Client1812, request: Session1812Params, connType?: ConnType): Promise<string> {
+async function openSession1812(client: Client1812, request: Session1812Params, connType: ConnType): Promise<string> {
   const isModem = connType === 'im_server_modem';
   const operation = isModem ? 'StartSessionSystem1812' : 'StartSessionSystem1812Cell';
   const reply = isModem
@@ -848,7 +871,7 @@ async function openSession1812(client: Client1812, request: Session1812Params, c
 interface PullFromGate1812Options {
   onStatus?: OnStatus;
   waitOptions?: WaitOptions;
-  connType?: ConnType;
+  connType: ConnType;
 }
 
 // Runs a DoorKing 1812 pull over DKS Cloud. Wire filenames are case-sensitive (`data1812.BIN` / `RCV_OUT.BIN`), mapped to lowercase cache keys.
@@ -856,7 +879,7 @@ export async function pullFromGate1812(
   client: Client1812,
   what: PullKind,
   request: Session1812Params,
-  { onStatus = () => {}, waitOptions, connType }: PullFromGate1812Options = {},
+  { onStatus = () => {}, waitOptions, connType }: PullFromGate1812Options,
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
   const meta = metaOf(connType);
   const sessionId = await openSession1812(client, request, connType);
@@ -887,7 +910,7 @@ interface PushToGate1812Options {
   waitOptions?: WaitOptions;
   attempts?: number;
   retryMs?: number;
-  connType?: ConnType;
+  connType: ConnType;
 }
 
 export const WRITES_1812_DISABLED_MESSAGE = 'Flash writes are disabled for Series 1812 gates until hardware verification is complete (enable dks.enable1812Writes).';
@@ -901,7 +924,7 @@ export function assert1812WritesEnabled(enabled: boolean): void {
 export async function pushToGate1812(
   client: Client1812,
   request: Session1812Params,
-  { files, enable1812Writes = false, onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType }: PushToGate1812Options = {},
+  { files, enable1812Writes = false, onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType }: PushToGate1812Options,
 ): Promise<{ sessionId: string; status: string }> {
   assert1812WritesEnabled(enable1812Writes);
   const image = files?.[DATA1812_FILE];

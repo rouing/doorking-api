@@ -391,10 +391,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         if (granted.length) relays[g.phoneNumber] = granted;
       }
 
-      const rawGrantObj = (body.mcpGrant && typeof body.mcpGrant === 'object' && !Array.isArray(body.mcpGrant))
-        ? (body.mcpGrant as Record<string, unknown>)
-        : null;
-      const rawOrigin = body.origin !== undefined ? body.origin : rawGrantObj?.origin;
+      const rawOrigin = body.origin;
       let origin: string | undefined;
       if (rawOrigin !== undefined && rawOrigin !== null && rawOrigin !== '') {
         const normalizedOrigin = dk.normalizeMcpOrigin(rawOrigin);
@@ -416,8 +413,10 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         mcpGrant,
         authClass: isSocialSession ? 'social_resident' : 'full',
       });
+      const now = Date.now();
+      const expiresAt = sessionExpiryIso({ client: 'native', createdAt: now, lastSeen: now }, sessionTimeouts());
       logger('session').info`${session.user} minted delegated MCP bearer session for ${clientName} (scopes: ${scopes.join(',')})`;
-      return [200, { token: `dks_${tok}`, user: session.user, mcpGrant }];
+      return [200, { token: `dks_${tok}`, user: session.user, mcpGrant, expiresAt }];
     }, { socialAllowed: 'all' }),
 
     // Mints a distinct device-scoped Wear OS session sharing the native lifetime policy and preserving authClass.
@@ -556,7 +555,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
  */
 function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { STEP_UP_MS, store } = modules.context;
-  const { biometricChallenges, clientIp, confirmOwnPassword, hostGatePhone, markPasswordStepUp, NO_PASSKEY_SITE, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
+  const { biometricChallenges, clientIp, confirmOwnPassword, hostGatePhone, markPasswordStepUp, overLimit, passwordOff, PER_ADDRESS, relyingParty, sessionClientFor, sessionCookieOpts, sessionTokenFor } = modules.auth;
   return [
     // Passkey sign-in: POST options (no username: the browser offers this site's passkeys, also in the username box's
     // suggestions), then POST session { response }; sets the sid cookie like a password sign-in. A passkey not
@@ -564,11 +563,11 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     route('POST', '/api/passkey/options', 'public', async ({ req }) => {
       if (await overLimit(`passkey:${clientIp(req)}`, PER_ADDRESS)) return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const rp = relyingParty(req);
-      return rp ? [200, await dk.authenticationOptions(rp)] : [400, { error: NO_PASSKEY_SITE }];
+      return rp ? [200, await dk.authenticationOptions(rp)] : [400, { error: modules.auth.NO_PASSKEY_SITE }];
     }),
     route('POST', '/api/passkey/session', 'public', async ({ req, reply, body }) => {
       const rp = relyingParty(req);
-      if (!rp) return [400, { error: NO_PASSKEY_SITE }];
+      if (!rp) return [400, { error: modules.auth.NO_PASSKEY_SITE }];
       let username: string;
       try { username = await dk.signInWithPasskey(store, body.response, rp); } catch (err) {
         await auditLogin(req, { username: null, identifier: 'passkey', method: 'passkey', outcome: 'failed', reason: (err as Error).message });
@@ -591,7 +590,7 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     // for security.stepUpMinutes { strongUntil }.
     route('POST', '/api/me/step-up/options', 'user', async ({ session, req }) => {
       const rp = relyingParty(req);
-      return rp ? [200, await dk.confirmationOptions(store, session.user, rp)] : [400, { error: NO_PASSKEY_SITE }];
+      return rp ? [200, await dk.confirmationOptions(store, session.user, rp)] : [400, { error: modules.auth.NO_PASSKEY_SITE }];
     }),
     route('POST', '/api/me/step-up/biometric/options', 'user', async ({ session, body }) => [
       200,
@@ -623,7 +622,7 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         return [200, { strongUntil: new Date(at + STEP_UP_MS).toISOString() }];
       }
       const rp = relyingParty(req);
-      if (!rp) return [400, { error: NO_PASSKEY_SITE }];
+      if (!rp) return [400, { error: modules.auth.NO_PASSKEY_SITE }];
       try { await dk.confirmWithPasskey(store, session.user, body.response, rp); } catch (err) {
         logger('session').warn`${session.user}: passkey confirmation refused: ${(err as Error).message}`;
         throw err;
@@ -644,7 +643,7 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { STEP_UP_MS, store } = modules.context;
   const {
-    clientIp, confirmOwnPassword, hostGatePhone, NO_SSO_SITE, overLimit, PER_ADDRESS, providerOf,
+    clientIp, confirmOwnPassword, hostGatePhone, overLimit, PER_ADDRESS, providerOf,
     sessionClientFor, sessionCookieOpts, sessionTokenFor, ssoCookieOpts, ssoFlows, ssoRedirect
   } = modules.auth;
   const { securityAlert, sendWelcome } = modules.mail;
@@ -673,7 +672,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const hostRefused = hostProviderRefusal(req, provider);
       if (hostRefused) return hostRefused;
       const redirectUri = ssoRedirect(req, provider);
-      if (!redirectUri) return [400, { error: NO_SSO_SITE }];
+      if (!redirectUri) return [400, { error: modules.auth.NO_SSO_SITE }];
       const invite = body.invite ? String(body.invite) : undefined;
       const native = body.native === true;
       const { url, binding, nativeVerifier } = await dk.startSso(ssoFlows, provider, {
@@ -742,7 +741,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         return [403, { error: 'You must be a staff member or admin of this gate to link its SSO provider.' }];
       }
       const redirectUri = ssoRedirect(req, provider);
-      if (!redirectUri) return [400, { error: NO_SSO_SITE }];
+      if (!redirectUri) return [400, { error: modules.auth.NO_SSO_SITE }];
       const refused = await confirmOwnPassword(session.user, body.password);
       if (refused) return refused;
       const { url, binding } = await dk.startSso(ssoFlows, provider, { mode: 'link', redirectUri, username: session.user });
@@ -804,7 +803,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const { eligibleSocialResidentGates, SOCIAL_GATE_DISABLED, SOCIAL_STAFF_FORBIDDEN, store } = modules.context;
   const {
-    clientIp, hostGatePhone, NO_SOCIAL_SITE, originForAllowedHost, overLimit, PER_ADDRESS, sessionClientFor,
+    clientIp, hostGatePhone, originForAllowedHost, overLimit, PER_ADDRESS, sessionClientFor,
     sessionCookieOpts, socialCookieOpts, socialFlows, socialHubOrigin, socialProviderOf, socialProviders,
   } = modules.auth;
   const { securityAlert, sendWelcome } = modules.mail;
@@ -848,7 +847,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         cookieBinding: flowCookie,
       });
       const targetOrigin = originForAllowedHost(result.returnHost);
-      if (!result.native && !targetOrigin) throw dk.httpError(NO_SOCIAL_SITE, 400);
+      if (!result.native && !targetOrigin) throw dk.httpError(modules.auth.NO_SOCIAL_SITE, 400);
 
       if (result.mode === 'link' && result.linkAuthClass === 'social_resident' && result.linkUsername) {
         if (!await dk.isResidentOnlyUser(store, result.linkUsername)) {
@@ -960,7 +959,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (!provider) return [404, { error: 'That social sign-in provider is not available.' }];
       const hubOrigin = socialHubOrigin(req);
       const returnHost = requestHost(req);
-      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: NO_SOCIAL_SITE }];
+      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: modules.auth.NO_SOCIAL_SITE }];
 
       const isNative = body.native === true;
       const invite = typeof body.invite === 'string' && body.invite.trim() ? body.invite.trim() : undefined;

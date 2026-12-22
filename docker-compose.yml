@@ -32,7 +32,10 @@ services:
       retries: 10
 
   app:
-    build: .
+    build:
+      context: .
+      secrets:
+        - npmrc
     restart: unless-stopped
     depends_on:
       db:
@@ -51,6 +54,10 @@ services:
       # DOORKING_CONFIG: /data/config.json
     volumes:
       - doorking-data:/data
+
+secrets:
+  npmrc:
+    file: ${NPMRC_FILE:-~/.npmrc}
 
 volumes:
   pgdata:

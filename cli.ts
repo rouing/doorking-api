@@ -58,7 +58,7 @@ async function askHidden(message: string): Promise<string> {
     return new Promise((resolve, reject) => {
       let data = '';
       process.stdin.setEncoding('utf8');
-      process.stdin.on('data', (chunk) => { data += chunk; });
+      process.stdin.on('data', (chunk: string | Buffer) => { data += chunk.toString(); });
       process.stdin.on('end', () => resolve(data.split(/\r?\n/)[0]));
       process.stdin.on('error', reject);
     });
@@ -245,7 +245,7 @@ program.command('rcvout <file>')
 
 program.command('board [dir]')
   .description('Summary of names/phone/cards .bin and RCV_OUT.BIN in a folder')
-  .action((dir = '.') => {
+  .action((dir: string = '.') => {
     const find = (name: string) => fs.readdirSync(dir).find((file) => file.toLowerCase() === name);
     const lines: string[] = [];
     const report = (name: string, fn: (b: Buffer) => string) => {
@@ -317,11 +317,13 @@ program.command('cloud-pull <what>')
     const phoneNumber = opts.phone || process.env.DKS_PHONE;
     if (!phoneNumber) throw new Error('Pass --phone <system phone> or set DKS_PHONE');
     const dir = opts.dir || 'pulls';
+    const connType = 'dks_cellular' as const;
     const request = dk.buildSessionRequest(what, {
       user,
       password,
       masterCode,
       phoneNumber,
+      connType,
       siteName: opts.siteName || opts.tag,
       memorySize: opts.memory,
       areaCodes: opts.areaCodes,
@@ -336,6 +338,7 @@ program.command('cloud-pull <what>')
     if (opts.dryRun) return;
 
     const { files } = await dk.pullFromGate(cloudClient(), what as dk.PullKind, request, {
+      connType,
       marker, onStatus: (message) => console.error(message),
     });
     fs.mkdirSync(dir, { recursive: true });

@@ -962,6 +962,12 @@
                                 },
                                 "to": {
                                   "type": "string"
+                                },
+                                "fieldKey": {
+                                  "type": "string"
+                                },
+                                "secret": {
+                                  "type": "boolean"
                                 }
                               }
                             }
@@ -4833,7 +4839,8 @@
                   "required": [
                     "token",
                     "user",
-                    "mcpGrant"
+                    "mcpGrant",
+                    "expiresAt"
                   ],
                   "properties": {
                     "token": {
@@ -4844,6 +4851,10 @@
                     },
                     "mcpGrant": {
                       "$ref": "#/components/schemas/McpGrant"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
                     }
                   }
                 }
@@ -14827,307 +14838,6 @@
           }
         }
       }
-    },
-    "/api/gates/{phone}/bridge": {
-      "get": {
-        "tags": [
-          "Gate Admin"
-        ],
-        "summary": "Get the gate's assigned Serial Bridge device status (AC-7)",
-        "description": "Returns the gate's assigned `BridgeDeviceInfo` (or `null` when the gate has no bridge device) and an optional `serialBaudWarning` when the bridge's 19200-baud line speed is not in the gate's `capabilities.serialBauds` (`AC-7`, web-only gate-admin).",
-        "x-auth": "session",
-        "x-role": "admin",
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "nativeSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/phone"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Gate bridge status.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "bridge"
-                  ],
-                  "properties": {
-                    "bridge": {
-                      "anyOf": [
-                        {
-                          "$ref": "#/components/schemas/BridgeDeviceInfo"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "serialBaudWarning": {
-                      "type": "string",
-                      "description": "Present when the bridge's reported line speed is not supported by this gate's board capabilities."
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "Gate Admin"
-        ],
-        "summary": "Rename the gate's assigned Serial Bridge device (AC-8)",
-        "description": "Renames the Serial Bridge device currently assigned to this gate (`AC-8`, web-only gate-admin).",
-        "x-auth": "session",
-        "x-role": "admin",
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "nativeSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/phone"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "name"
-                ],
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "maxLength": 64
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Renamed gate bridge device.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "bridge"
-                  ],
-                  "properties": {
-                    "bridge": {
-                      "$ref": "#/components/schemas/BridgeDeviceInfo"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          }
-        }
-      }
-    },
-    "/api/gates/{phone}/bridge/identify": {
-      "post": {
-        "tags": [
-          "Gate Admin"
-        ],
-        "summary": "Trigger an identify signal on the gate's Serial Bridge (AC-9, AC-39)",
-        "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to the gate's online Serial Bridge (`AC-9`, `AC-39`, web-only gate-admin). `ledSupported` is `true` only when `features` includes `\"identify_led\"`.",
-        "x-auth": "session",
-        "x-role": "admin",
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "nativeSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/phone"
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "seconds": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 60,
-                    "default": 10,
-                    "description": "Identify duration in seconds (1 to 60; defaults to 10)."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Identify command sent to the gate's bridge.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "ok",
-                    "ledSupported"
-                  ],
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "ledSupported": {
-                      "type": "boolean",
-                      "description": "True when the bridge advertises `identify_led` in `features`."
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          }
-        }
-      }
-    },
-    "/api/gates/{phone}/bridge/revoke": {
-      "post": {
-        "tags": [
-          "Gate Admin"
-        ],
-        "summary": "Revoke the gate's Serial Bridge device immediately (AC-10)",
-        "description": "Immediately revokes the gate's active Serial Bridge device (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`, ownership stays with the gate), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, and records the revocation in gate History.",
-        "x-auth": "session",
-        "x-role": "admin",
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "nativeSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/phone"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "confirm"
-                ],
-                "properties": {
-                  "confirm": {
-                    "type": "boolean",
-                    "const": true
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Revoked bridge device.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "bridge"
-                  ],
-                  "properties": {
-                    "bridge": {
-                      "$ref": "#/components/schemas/BridgeDeviceInfo"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          }
-        }
-      }
     }
   },
   "components": {
@@ -16887,7 +16597,24 @@
       "GateInfo": {
         "type": "object",
         "required": [
-          "openableRelays"
+          "phoneNumber",
+          "siteName",
+          "addedAt",
+          "role",
+          "logoUrl",
+          "logoDarkUrl",
+          "bannerUrl",
+          "bannerDarkUrl",
+          "logoMode",
+          "logoSlug",
+          "customDomain",
+          "systemFamily",
+          "connType",
+          "capabilities",
+          "openableRelays",
+          "boardModel",
+          "boardRevision",
+          "memPlus"
         ],
         "properties": {
           "phoneNumber": {
@@ -18017,6 +17744,12 @@
                       },
                       "to": {
                         "type": "string"
+                      },
+                      "fieldKey": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
                       }
                     }
                   }
@@ -21367,115 +21100,65 @@
         "additionalProperties": false,
         "description": "LoRa USB stick parameter values (`RC-9`, `DB-4`).",
         "properties": {
-          "SF": {
+          "sf": {
             "type": "integer",
             "minimum": 7,
             "maximum": 12,
             "description": "Spreading factor (`7` to `12`)."
           },
-          "BW": {
+          "bw": {
             "type": "integer",
             "minimum": 0,
             "maximum": 2,
             "description": "Bandwidth (`0` = 125 kHz, `1` = 250 kHz, `2` = 500 kHz)."
           },
-          "CR": {
+          "cr": {
             "type": "integer",
             "minimum": 1,
             "maximum": 4,
             "description": "Coding rate (`1` to `4`)."
           },
-          "PWR": {
+          "pwr": {
             "type": "integer",
             "minimum": 10,
             "maximum": 22,
             "description": "Transmit power in dBm (`10` to `22`)."
           },
-          "NETID": {
+          "netId": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535,
             "description": "Network ID (`0` to `65535`)."
           },
-          "TXCH": {
+          "txCh": {
             "type": "integer",
             "minimum": 0,
             "maximum": 80,
             "description": "Transmit channel (`0` to `80`)."
           },
-          "RXCH": {
+          "rxCh": {
             "type": "integer",
             "minimum": 0,
             "maximum": 80,
             "description": "Receive channel (`0` to `80`)."
           },
-          "ADDR": {
+          "addr": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535,
             "description": "Station address (`0` to `65535`)."
           },
-          "LBT": {
+          "lbt": {
             "type": "integer",
             "minimum": 0,
             "maximum": 1,
             "description": "Listen-before-talk (`0` = off, `1` = on)."
           },
-          "KEY": {
+          "key": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535,
             "description": "Encryption key (`0` to `65535`)."
-          },
-          "sf": {
-            "type": "integer",
-            "minimum": 7,
-            "maximum": 12
-          },
-          "bw": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 2
-          },
-          "cr": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 4
-          },
-          "pwr": {
-            "type": "integer",
-            "minimum": 10,
-            "maximum": 22
-          },
-          "netId": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 65535
-          },
-          "txCh": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 80
-          },
-          "rxCh": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 80
-          },
-          "addr": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 65535
-          },
-          "lbt": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 1
-          },
-          "key": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 65535
           }
         }
       },
@@ -21562,52 +21245,52 @@
             "const": true,
             "description": "Must be `true` to confirm that changing the bridge stick requires matching the far-unit radio at the gate on site."
           },
-          "SF": {
+          "sf": {
             "type": "integer",
             "minimum": 7,
             "maximum": 12
           },
-          "BW": {
+          "bw": {
             "type": "integer",
             "minimum": 0,
             "maximum": 2
           },
-          "CR": {
+          "cr": {
             "type": "integer",
             "minimum": 1,
             "maximum": 4
           },
-          "PWR": {
+          "pwr": {
             "type": "integer",
             "minimum": 10,
             "maximum": 22
           },
-          "NETID": {
+          "netId": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535
           },
-          "TXCH": {
+          "txCh": {
             "type": "integer",
             "minimum": 0,
             "maximum": 80
           },
-          "RXCH": {
+          "rxCh": {
             "type": "integer",
             "minimum": 0,
             "maximum": 80
           },
-          "ADDR": {
+          "addr": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535
           },
-          "LBT": {
+          "lbt": {
             "type": "integer",
             "minimum": 0,
             "maximum": 1
           },
-          "KEY": {
+          "key": {
             "type": "integer",
             "minimum": 0,
             "maximum": 65535

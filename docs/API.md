@@ -11,7 +11,7 @@ Both are public; they contain no data. A test keeps `docs/openapi.json` in step 
 
 - **Address:** `http://localhost:8080/api` (`server.port`). The server listens on `127.0.0.1` only; with
   `server.publicHost` (and verified per-gate custom domains in `gate_domains`) behind the HTTPS proxy, also `https://<name>/api`.
-- **Host and Origin:** requests must use host `localhost:<port>`, `127.0.0.1:<port>`, an internal host in `server.internalHosts` (`INTERNAL_HOSTS`), `server.publicHost`, or a verified gate custom domain in `gate_domains`
+- **Host and Origin:** requests must use host `localhost:<port>`, `127.0.0.1:<port>`, an internal host in `server.internalHosts` (`INTERNAL_HOSTS`), `server.publicHost`, or a verified gate custom domain in `gate_domains`. For loopback requests, use the actual listening port, including the port assigned when starting with `--port 0`
   (403 `Forbidden host` otherwise). Non-GET requests whose `Origin` header isn't `http://localhost:<port>`,
   `http://127.0.0.1:<port>`, or `https://<allowed public or verified gate host>` get 403 `Forbidden origin`. WebAuthn RP ID / origin checks and OIDC callback URLs (`/api/sso/<id>/callback`) dynamically honor the active allowed public or verified gate request host. When a request arrives on a verified per-gate custom domain (for example `community.example.org`), sign-in branding, initial session gate selection, and SSO discovery/start are automatically scoped to that gate.
 - **Bodies:** `POST` and `PUT` need `Content-Type: application/json` (415 otherwise). The body must be a JSON

@@ -13,14 +13,14 @@ import { noteKey } from './notes.ts';
 import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
 import { randomInt } from 'node:crypto';
 import {
-  CONN_TYPES, SYSTEM_FAMILIES, isClientConnType,
+  CONN_TYPES, SYSTEM_FAMILIES, isClientConnType, isSystemFamily,
   type BoardInfo, type BoardModel, type BoardRevision, type ConnType, type GateRole, type GateUser, type MemPlus, type SsoAccessMode,
   type SystemFamily,
 } from './types.ts';
 import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import { getFamilyAdapter } from './families/index.ts';
-import { capabilitiesFor, checkConnType, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
+import { checkConnType, familySupportsMemPlus, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
 import { normalizeDeviceId, registerBridgeDevice, soleGateBridge, type BridgeBoardVariant, type BridgeKeySource } from './bridge-devices.ts';
 import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice, defaultNetPortFor } from './transports/link-target.ts';
 
@@ -72,13 +72,19 @@ interface GateRow {
   bridge_device?: string | null;
 }
 
-/** A stored conn_type, with anything unknown read as DKS Cellular. */
-const rowConnType = (value: unknown): ConnType =>
-  (CONN_TYPES as readonly unknown[]).includes(value) ? value as ConnType : 'dks_cellular';
+const rowConnType = (value: unknown): ConnType => {
+  if (!(CONN_TYPES as readonly unknown[]).includes(value)) {
+    throw new Error(`Invalid stored conn_type: ${String(value)}`);
+  }
+  return value as ConnType;
+};
 
-/** A stored system_family, defaulting unknown/null rows to Series 30. */
-const rowSystemFamily = (value: unknown): SystemFamily =>
-  (SYSTEM_FAMILIES as readonly unknown[]).includes(value) ? value as SystemFamily : 'series30';
+const rowSystemFamily = (value: unknown): SystemFamily => {
+  if (!isSystemFamily(value)) {
+    throw new Error(`Invalid stored system_family: ${String(value)}`);
+  }
+  return value;
+};
 
 /** A stored board_model; unknown values and models of another family read as Not set. */
 const rowBoardModel = (value: unknown, models: readonly BoardModelProfile[]): BoardModel | null =>
@@ -96,8 +102,7 @@ const rowMemPlus = (value: unknown, supported: boolean): MemPlus | null =>
 const rowBoardProfile = (row: Pick<GateRow, 'board_model' | 'board_revision' | 'mem_plus'>, systemFamily: SystemFamily): ProfileInputs => ({
   boardModel: rowBoardModel(row.board_model, getFamilyAdapter(systemFamily).models),
   boardRevision: rowBoardRevision(row.board_revision),
-  // Whether a family has MemPLUS does not depend on the connection type.
-  memPlus: rowMemPlus(row.mem_plus, capabilitiesFor({ connType: 'dks_cellular', systemFamily }, { enable1812Writes: false }).supportsMemPlus),
+  memPlus: rowMemPlus(row.mem_plus, familySupportsMemPlus(systemFamily)),
 });
 
 /**
@@ -416,7 +421,8 @@ export async function getGate(store: Store, phone: string): Promise<GateRecord |
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @returns Promise resolving to `'series30'` or `'series1812'` (defaults to `'series30'` if absent).
+ * @returns Promise resolving to the gate's `SystemFamily`.
+ * @throws HTTP 404 when no gate row exists for `phone`.
  */
 export async function getGateFamily(store: Store, phone: string): Promise<SystemFamily> {
   const row = await one<{ system_family: string | null }>(
@@ -424,7 +430,8 @@ export async function getGateFamily(store: Store, phone: string): Promise<System
     'SELECT system_family FROM managed_gates WHERE phone = $1',
     [phoneDigits(phone)],
   );
-  return rowSystemFamily(row?.system_family);
+  if (!row) throw httpError('Gate not found', 404);
+  return rowSystemFamily(row.system_family);
 }
 
 /**

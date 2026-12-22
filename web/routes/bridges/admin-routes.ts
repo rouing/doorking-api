@@ -7,7 +7,7 @@ import * as dk from '../../../index.ts';
 import type { Modules } from '../../modules.ts';
 import { G, route, webOnly, type Route } from '../../routing.ts';
 import {
-  normalizeRadioUpdateBody, summarizeAtCommands,
+  summarizeAtCommands,
   type BridgeRouteHelpers,
 } from './shared.ts';
 
@@ -20,7 +20,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-23 / AC-24: LoRa USB stick state & DB-4 cached settings
     webOnly(route('GET', `${G}/bridges/:id/radio`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const live = requireRadioAtFeature(owned.id);
       return [200, {
         readSupported: dk.RADIO_READ_SUPPORTED,
@@ -35,9 +35,9 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-25: update LoRa radio parameters (RC-9, DB-4, SB-20, SB-22, SB-23)
     webOnly(route('PUT', `${G}/bridges/:id/radio`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       requireRadioAtFeature(owned.id);
-      const checked = dk.checkRadioSettings(normalizeRadioUpdateBody(body), owned.radio_settings);
+      const checked = dk.checkRadioSettings(body, owned.radio_settings);
       const changeDesc = checked.changed
         .map((c) => `${c.label} ${c.oldVal ?? '?'}→${c.newVal}`)
         .join(', ');
@@ -50,7 +50,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
             await dk.clearRadioSettings(store, owned.id);
           }
           await dk.addEvent(store, gate.phoneNumber, {
-            user: session!.user,
+            user: session.user,
             action: 'bridge',
             summary: `Changed the bridge radio's settings: ${changeDesc} (failed: ${errorCodeOf(err)})`,
           });
@@ -66,7 +66,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       }
 
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Changed the bridge radio's settings: ${changeDesc}`,
       });
@@ -81,10 +81,10 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-26: run allow-listed RC-9 AT commands (SB-20, SB-22, SB-23)
     webOnly(route('POST', `${G}/bridges/:id/radio/at`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       requireRadioAtFeature(owned.id);
       const commands = dk.checkAtCommands(body.commands);
-      if (commands.some((c) => c.includes('=')) && body.farUnitAcknowledged !== true && body.acknowledgeFarUnit !== true) {
+      if (commands.some((c) => c.includes('=')) && body.farUnitAcknowledged !== true) {
         throw dk.bridgeAdminFailure('invalid_arg', {
           field: 'farUnitAcknowledged',
           message: 'Confirm that the radio at the gate will be changed to match; this bridge cannot change it.',
@@ -100,7 +100,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
             await dk.clearRadioSettings(store, owned.id);
           }
           await dk.addEvent(store, gate.phoneNumber, {
-            user: session!.user,
+            user: session.user,
             action: 'bridge',
             summary: `Sent radio commands: ${cmdDesc} (failed: ${errorCodeOf(err)})`,
           });
@@ -116,7 +116,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       }
 
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Sent radio commands: ${cmdDesc}`,
       });
@@ -131,7 +131,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-27: recover LoRa USB stick from AT command mode (RC-10, SB-20, SB-22, SB-23)
     webOnly(route('POST', `${G}/bridges/:id/radio/recover`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       requireRadioAtFeature(owned.id);
 
       const result = await modules.jobs.withBridgeLock(owned.id, async () => {
@@ -142,7 +142,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
             await dk.clearRadioSettings(store, owned.id);
           }
           await dk.addEvent(store, gate.phoneNumber, {
-            user: session!.user,
+            user: session.user,
             action: 'bridge',
             summary: `Recovered the bridge's radio (failed: ${errorCodeOf(err)})`,
           });
@@ -155,7 +155,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       }
 
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Recovered the bridge's radio (${result.radio})`,
       });
@@ -170,7 +170,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // E220 LoRa radio module configuration read (e220_read)
     webOnly(route('GET', `${G}/bridges/:id/admin/e220`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const e220 = await modules.jobs.withBridgeLock(owned.id, () =>
         bridgeLinks.adminCall(owned.id, 'e220_read', {}),
       );
@@ -180,7 +180,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // E220 LoRa radio module configuration write (e220_write)
     webOnly(route('PUT', `${G}/bridges/:id/admin/e220`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       const parsedResult = dk.E220WriteParamsSchema.safeParse(body);
       if (!parsedResult.success) {
         const issue = parsedResult.error.issues[0];
@@ -196,7 +196,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       await dk.writeBridgeAudit(store, {
         deviceId: owned.id,
         gatePhone: gate.phoneNumber,
-        actor: session!.user,
+        actor: session.user,
         action: 'e220_write',
         detail: {
           address: parsed.address,
@@ -207,7 +207,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
         },
       });
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Updated E220 LoRa radio config on bridge "${owned.name}"`,
       });
@@ -396,7 +396,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-31: generate one-time local auth grant (RC-22, SB-29)
     webOnly(route('POST', `${G}/bridges/:id/local-auth-grant`, 'gate-admin', async ({ session, gate, params, body }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       const live = bridgeLinks.statusOf(owned.id);
       if (!live) throw dk.bridgeAdminFailure('offline');
       if (!live.features.includes('local_auth')) throw dk.bridgeAdminFailure('unsupported');
@@ -405,7 +405,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       if (!Number.isFinite(ttlRaw) || ttlRaw < 30 || ttlRaw > 600) {
         throw dk.httpError('ttlS must be between 30 and 600 seconds.', 400);
       }
-      const grant = dk.generateLocalAuthGrant(session!.user, ttlRaw);
+      const grant = dk.generateLocalAuthGrant(session.user, ttlRaw);
 
       await modules.jobs.withBridgeLock(owned.id, () =>
         bridgeLinks.adminCall(owned.id, 'local_auth_grant', {
@@ -420,12 +420,12 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       await dk.writeBridgeAudit(store, {
         deviceId: owned.id,
         gatePhone: gate.phoneNumber,
-        actor: session!.user,
+        actor: session.user,
         action: 'local_auth_grant_issued',
         detail: { grantId: grant.grantId, ttlS: grant.ttlS },
       });
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Issued one-time local sign-in grant for bridge "${owned.name}" (${grant.ttlS} s TTL)`,
       });
@@ -442,13 +442,13 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-32: reveal offline break-glass local user (DB-6, DB-7, SB-28)
     webOnly(route('POST', `${G}/bridges/:id/local-user/reveal`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminWrite(session!.user, owned.id);
+      await bridges.consumeAdminWrite(session.user, owned.id);
       if (bridgeLinks.isOnline(owned.id)) {
         return [409, { code: 'bridge_online', error: 'The bridge is online. Use a one-time local sign-in grant instead.' }];
       }
-      const revealed = await dk.revealBreakGlassUser(store, owned.id, session!.user, gate.phoneNumber);
+      const revealed = await dk.revealBreakGlassUser(store, owned.id, session.user, gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, {
-        user: session!.user,
+        user: session.user,
         action: 'bridge',
         summary: `Revealed offline break-glass local user for bridge "${owned.name}" (generation ${revealed.generation})`,
       });
@@ -463,15 +463,14 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
     // AC-38: bridge security audit log (DB-7)
     webOnly(route('GET', `${G}/bridges/:id/audit`, 'gate-admin', async ({ session, gate, params, req }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
-      await bridges.consumeAdminRead(session!.user);
+      await bridges.consumeAdminRead(session.user);
       const q = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
       const limit = q.limit !== undefined && q.limit !== '' ? Math.max(1, Math.min(200, Math.floor(Number(q.limit) || 50))) : 50;
-      const beforeRaw = q.before ?? q.beforeId;
-      const beforeId = beforeRaw !== undefined && beforeRaw !== '' ? Number(beforeRaw) : undefined;
+      const beforeId = q.before !== undefined && q.before !== '' ? Number(q.before) : undefined;
       const entries = await dk.listBridgeAudit(store, owned.id, limit, beforeId);
       return [200, {
         entries,
-        nextBefore: entries.length === limit ? entries[entries.length - 1]!.id : null,
+        nextBefore: entries.length === limit ? entries[entries.length - 1].id : null,
       }];
     })),
   ];

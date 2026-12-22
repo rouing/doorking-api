@@ -29,7 +29,7 @@ import { parseRelayStatus1812 } from '../gate-pull.ts';
 import { logger } from '../logging.ts';
 import { noteKey, checkEmail } from '../text.ts';
 import { createSeries1812Transport } from '../transports/index.ts';
-import { series1812VerifyIgnore } from '../transports/series1812-stream.ts';
+import { series1812VerifyIgnore } from '@rouing/doorking-protocol/series1812';
 import {
   addEntry1812, applyResidentEdit1812, deleteResident1812, deviceSlotHolds1812, emptySlots1812, findDuplicates1812,
   isPortalBindableKey1812, isSlotEmpty1812, parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812,
@@ -61,7 +61,7 @@ const SECRET_SLICES_1812 = [
 
 const SECRET_KEYS = new Set<string>(SECRET_SETTING_KEYS_1812);
 
-const RESIDENT_1812_FIELD_LABELS: Record<string, string> = {
+export const RESIDENT_1812_FIELD_LABELS: Record<string, string> = {
   name: 'Name',
   phone: 'Phone',
   devType: 'Device type',
@@ -295,7 +295,7 @@ function series1812ChangeDetails(
     label,
   ).map((change) => ({
     ...change,
-    fields: change.fields.map((field) => ({ ...field, field: RESIDENT_1812_FIELD_LABELS[field.field] })),
+    fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_1812_FIELD_LABELS[field.field] })),
   }));
 
   if (!beforeData.equals(afterData)) {

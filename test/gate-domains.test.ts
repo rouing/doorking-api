@@ -1114,13 +1114,13 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(dk.sanitizeMcpGrant({ origin: 'javascript:alert(1)' })?.origin, undefined);
         assert.strictEqual(dk.sanitizeMcpGrant({ origin: `https://${'a'.repeat(250)}.com` })?.origin, undefined);
 
-        // Mint bearer via body.mcpGrant.origin with verified custom domain origin -> 200 & persisted on session!
+        // Mint bearer via top-level body.origin with verified custom domain origin -> 200 & persisted on session!
         const mintCustom = await call('POST', '/api/session/mint-bearer', {
           cookie: adminACookie,
           body: {
             clientName: 'CustomDomainMcp',
             scopes: ['doorking:read'],
-            mcpGrant: { origin: 'https://GATE.OAKRIDGE.ORG:443/' },
+            origin: 'https://GATE.OAKRIDGE.ORG:443/',
           },
         });
         assert.strictEqual(mintCustom.status, 200);
@@ -1152,7 +1152,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: {
             clientName: 'EvilMcp',
             scopes: ['doorking:read'],
-            mcpGrant: { origin: 'https://evil.example.org' },
+            origin: 'https://evil.example.org',
           },
         });
         assert.strictEqual(mintDisallowed.status, 400);
@@ -1162,7 +1162,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: {
             clientName: 'BadSchemeMcp',
             scopes: ['doorking:read'],
-            mcpGrant: { origin: 'http://hub.example.com' },
+            origin: 'http://hub.example.com',
           },
         });
         assert.strictEqual(mintBadScheme.status, 400);

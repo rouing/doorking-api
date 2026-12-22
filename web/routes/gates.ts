@@ -148,7 +148,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         ? stored.boardModel : dk.checkBoardModel(raw.boardModel, dk.getFamilyAdapter(systemFamily).models),
       boardRevision: stored && raw.boardRevision === undefined ? stored.boardRevision : dk.checkBoardRevision(raw.boardRevision),
       memPlus: stored && raw.memPlus === undefined
-        ? stored.memPlus : dk.checkMemPlus(raw.memPlus, baseCapsOf({ systemFamily }).supportsMemPlus),
+        ? stored.memPlus : dk.checkMemPlus(raw.memPlus, dk.familySupportsMemPlus(systemFamily)),
     };
     dk.checkProfileCombination(profile);
     return profile;
@@ -440,7 +440,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const query = (req.query || {}) as Record<string, unknown>;
       const systemFamily = dk.checkSystemFamily(query.systemFamily);
       const fallbackConnType = query.fallbackConnType === 'true' || query.fallbackConnType === '1';
-      const allowed = baseCapsOf({ systemFamily }).allowedConnTypes;
+      const allowed = dk.familyAllowedConnTypes(systemFamily);
       let connType: dk.ConnType;
       if (query.connType === undefined || query.connType === '') {
         connType = allowed[0];
@@ -1205,9 +1205,9 @@ export function gatesRoutes(modules: Modules): Route[] {
       await dk.addEvent(store, gate.phoneNumber, {
         user: session.user,
         action: 'sso.test',
-        summary: `Tested OIDC discovery for "${runtimeProvider.name}" (${params.id}, ${diag.jwksKeyCount} JWKS key(s))`,
+        summary: `Tested OIDC discovery for "${runtimeProvider.name}" (${params.id}, ${diag.jwksCount} JWKS key(s))`,
       });
-      logger('gates').info`Gate ${gate.phoneNumber}: OIDC discovery tested for ${params.id} "${runtimeProvider.name}" by ${session.user} (jwksKeyCount=${diag.jwksKeyCount})`;
+      logger('gates').info`Gate ${gate.phoneNumber}: OIDC discovery tested for ${params.id} "${runtimeProvider.name}" by ${session.user} (jwksCount=${diag.jwksCount})`;
       await gateAlert(
         gate.phoneNumber,
         'Gate SSO discovery tested',
@@ -1221,7 +1221,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         authorizationEndpoint: diag.authorizationEndpoint,
         tokenEndpoint: diag.tokenEndpoint,
         jwksUri: diag.jwksUri,
-        jwksCount: diag.jwksKeyCount,
+        jwksCount: diag.jwksCount,
         supportsAuthTime: diag.supportsAuthTime,
         testedAt,
       }];

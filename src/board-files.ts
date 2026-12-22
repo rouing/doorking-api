@@ -30,8 +30,7 @@ export const BLOCK_SIZE = 128; // a .map file has one byte per block of this siz
 export const NAMES_ENTRY_SIZE = 20; // one directory entry in names.bin
 export const PHONE_RECORD_SIZE = 10; // one phone.bin record
 export const CARD_RECORD_SIZE = 4; // one cards.bin record
-export const MIN_CARD_NUMBER = 0;
-export const MAX_CARD_NUMBER = 65405; // 0xFF7D: 0xFF7E-0xFF7F reserved, 0xFF80-0xFFFF board status events (DoorKing32.exe.c)
+export { MAX_CARD_NUMBER, MIN_CARD_NUMBER } from '@rouing/doorking-protocol/board-1812';
 export const MASS_ENABLE = 0xab; // cards.bin byte 2 of a Mass-Enable record; byte 3 = its security level
 export const NAMES_MIDDLE_POINTER_OFFSET = 0xf8; // 3-byte big-endian offset of the middle shown entry (DoorKing32.exe.c:119433)
 /**

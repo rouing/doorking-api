@@ -34,11 +34,12 @@ import type { Route } from './routing.ts';
  * Create modules.
  *
  * @param services - Core server services (`config`, `store`, `cameras`, `mailer`).
+ * @param listeningPort - Port actually bound by the HTTP server.
  * @returns Operation result.
  */
-export function createModules(services: Services) {
+export function createModules(services: Services, listeningPort: () => number) {
   const context = createContext(services);
-  const auth = createAuth(context);
+  const auth = createAuth(context, listeningPort);
   const push = createPush(context);
   const mail = createMail({ ...context, ...push, verifiedDomainOf: auth.verifiedDomainOf });
   const webhooks = createWebhooks(context);

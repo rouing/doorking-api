@@ -141,58 +141,6 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       return revokeBridge(session, gate, owned.id, body);
     })),
 
-    // AC-7: get bridge attached to gate
-    webOnly(route('GET', `${G}/bridge`, 'gate-admin', async ({ gate }) => {
-      ensureEnabled();
-      const bridgeId = await gateBridgeId(gate.phoneNumber);
-      if (!bridgeId) return [200, { bridge: null }];
-      const row = await dk.getBridgeDevice(store, bridgeId);
-      if (!row) return [200, { bridge: null }];
-      const info = dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id));
-      const serialBaudWarning = baudWarningFor(gate, info.serialBaud);
-      return [200, { bridge: info, ...(serialBaudWarning && { serialBaudWarning }) }];
-    })),
-
-    // AC-8: rename bridge attached to gate
-    webOnly(route('PUT', `${G}/bridge`, 'gate-admin', async ({ session, gate, body }) => {
-      ensureEnabled();
-      const bridgeId = await gateBridgeId(gate.phoneNumber);
-      if (!bridgeId) {
-        return [409, { error: 'This gate has no bridge device.' }];
-      }
-      const name = parseBridgeName(body.name);
-      const updated = await dk.renameBridgeDevice(store, bridgeId, name);
-      if (!updated) {
-        return [409, { error: 'This gate has no bridge device.' }];
-      }
-      await dk.addEvent(store, gate.phoneNumber, {
-        user: session.user,
-        action: 'bridge',
-        summary: `Renamed bridge device to "${updated.name}"`,
-      });
-      return [200, { bridge: dk.toBridgeDeviceInfo(updated, bridgeLinks.statusOf(updated.id)) }];
-    })),
-
-    // AC-9: identify bridge attached to gate
-    webOnly(route('POST', `${G}/bridge/identify`, 'gate-admin', async ({ gate, body }) => {
-      ensureEnabled();
-      const bridgeId = await gateBridgeId(gate.phoneNumber);
-      if (!bridgeId) {
-        return [409, { error: 'This gate has no bridge device.' }];
-      }
-      return identifyBridge(bridgeId, body);
-    })),
-
-    // AC-10: revoke bridge attached to gate
-    webOnly(route('POST', `${G}/bridge/revoke`, 'gate-admin', async ({ session, gate, body }) => {
-      ensureEnabled();
-      const bridgeId = await gateBridgeId(gate.phoneNumber);
-      if (!bridgeId) {
-        return [409, { error: 'This gate has no bridge device.' }];
-      }
-      return revokeBridge(session, gate, bridgeId, body);
-    })),
-
     // AC-19: live status & diagnostics (RC-6, RC-26)
     webOnly(route('GET', `${G}/bridges/:id/status`, 'gate-admin', async ({ session, gate, params }) => {
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);

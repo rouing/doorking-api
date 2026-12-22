@@ -32,13 +32,13 @@ import {
 import {
   getRelayCodes, pullResidentsImage, pullTransactionsImage, sendResidentsImage, series30VerifyIgnore, setRelayCodes,
   type ByteStream, type Series30Timing, type StreamFactory,
-} from './series30-stream.ts';
+} from '@rouing/doorking-protocol/series30';
 import {
   pullResidents1812, pullTransactions1812, sendResidents1812, series1812VerifyIgnore, type Series1812Timing,
-} from './series1812-stream.ts';
+} from '@rouing/doorking-protocol/series1812';
 import { checkRelays1812Direct, controlRelays1812Direct, type Series1812RelayTiming } from './series1812-relays.ts';
 
-export * from './series30-stream.ts';
+export * from '@rouing/doorking-protocol/series30';
 export * from './link-target.ts';
 export { validateNetworkTarget, openTcpStream, type NetworkTarget, type LookupFn } from './tcp-stream.ts';
 export { canonicalSerialDevice, validateSerialTarget, openSerialStream, type SerialTarget } from './serial-stream.ts';
@@ -163,7 +163,10 @@ export function lockKeyOf(gate: { connType?: ConnType | 'serial_bridge'; systemF
   if (gate.connType === 'serial_bridge') return gate.bridgeDevice ? `bridge:${gate.bridgeDevice}` : '';
   if (gate.connType === 'network_tcp') {
     const host = canonicalNetHost(gate.netHost);
-    return host ? `tcp:${host}:${gate.netPort ?? defaultNetPortFor(gate.systemFamily ?? 'series30')}` : '';
+    if (!host) return '';
+    if (gate.netPort !== undefined) return `tcp:${host}:${gate.netPort}`;
+    if (!gate.systemFamily) throw new Error('network_tcp lock key requires netPort or systemFamily');
+    return `tcp:${host}:${defaultNetPortFor(gate.systemFamily)}`;
   }
   if (gate.connType === 'rs232') {
     const device = canonicalSerialDevice(gate.serialDevice, platform);
@@ -201,6 +204,7 @@ class SoapGateTransport implements GateTransport {
     this.sendOldStamp = sendOldStamp;
   }
   async pull(what: PullKind, request: SessionParams, options: { onStatus?: OnStatus; transactionBytes?: string } = {}) {
+    if (!this.gate.connType) throw new Error('SoapGateTransport.pull requires connType');
     const { files } = await pullFromGate(this.client(), what, request, { ...options, connType: this.gate.connType, startSession: this.startSession });
     return { files };
   }
@@ -212,13 +216,14 @@ class SoapGateTransport implements GateTransport {
    */
   async push(request: SessionParams, { files, maps, onStatus, oldSendStamp }: PushOptions): Promise<PushResult> {
     const connType = this.gate.connType;
+    if (!connType) throw new Error('SoapGateTransport.push requires connType');
     const startSession = this.startSession;
     const names = files['names.bin'];
     if (!this.sendOldStamp || !Buffer.isBuffer(names)) {
       const { status } = await pushToGate(this.client(), request, { files, maps, onStatus, connType, startSession });
       return { status };
     }
-    const incremental = NON_IP_DKS_CONN_TYPES.includes(connType ?? 'dks_cellular');
+    const incremental = NON_IP_DKS_CONN_TYPES.includes(connType);
     const stamped = Buffer.from(names);
     const now = Math.floor(Date.now() / 1000);
     stamped.writeUInt32LE(now, STAMP1_OFFSET);
@@ -237,10 +242,12 @@ class SoapGateTransport implements GateTransport {
     return { status, verifyIgnore: { 'names.bin': [[STAMP1_OFFSET, STAMPS_END]] } };
   }
   checkRelays() {
-    return checkRelays(this.client(), this.gate);
+    if (!this.gate.connType) throw new Error('SoapGateTransport.checkRelays requires connType');
+    return checkRelays(this.client(), { ...this.gate, connType: this.gate.connType });
   }
   controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
-    return controlRelays(this.client(), this.gate, desired, options);
+    if (!this.gate.connType) throw new Error('SoapGateTransport.controlRelays requires connType');
+    return controlRelays(this.client(), { ...this.gate, connType: this.gate.connType }, desired, options);
   }
 }
 
@@ -418,6 +425,7 @@ class Series1812SoapTransport implements GateTransport {
     });
   }
   async pull(what: PullKind, _request: SessionParams, options: { onStatus?: OnStatus } = {}) {
+    if (!this.gate.connType) throw new Error('Series1812SoapTransport.pull requires connType');
     const req = this.sessionRequest(what);
     const { files } = await pullFromGate1812(this.client(), what, req, {
       onStatus: options.onStatus,
@@ -426,6 +434,7 @@ class Series1812SoapTransport implements GateTransport {
     return { files };
   }
   async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
+    if (!this.gate.connType) throw new Error('Series1812SoapTransport.push requires connType');
     assert1812WritesEnabled(this.enable1812Writes);
     const image = requireData1812Image(files);
     const req = this.sessionRequest('send', image);

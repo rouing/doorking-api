@@ -57,11 +57,8 @@ export function localSyncRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${G}/local-sync/:leaseId/complete`, 'gate-admin', async ({ session, gate, params, body }) =>
       completeLocalSync(gate, session, params.leaseId, body), { leaseAuth: true, bodyLimit: LOCAL_SYNC_BODY_LIMIT })),
 
-    webOnly(route('DELETE', `${G}/local-sync/:leaseId`, 'gate-admin', async ({ session, gate, params, body, req }) => {
-      const query = (req.query || {}) as Record<string, string | undefined>;
-      const error = body.error !== undefined ? body.error : query.reason;
-      return [200, await abortLocalSync(gate, session, params.leaseId, { error, log: body.log, errorCode: body.errorCode })];
-    }, { leaseAuth: true })),
+    webOnly(route('DELETE', `${G}/local-sync/:leaseId`, 'gate-admin', async ({ session, gate, params, body }) =>
+      [200, await abortLocalSync(gate, session, params.leaseId, { error: body.error, log: body.log, errorCode: body.errorCode })], { leaseAuth: true })),
 
     webOnly(route('POST', `${G}/local-sync/relay-event`, 'gate-admin', async ({ session, gate, body }) => {
       if (!capsOf(gate).localRelays) {

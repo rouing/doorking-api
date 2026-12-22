@@ -595,10 +595,10 @@ export function itemsOf(
     setting: new Map(Object.entries(working.settings).filter(([k]) => editable.has(k))),
   };
 }
-function itemLabel(kind: ConflictKind, key: string, systemFamily: SystemFamily | undefined, ...values: unknown[]): string {
+function itemLabel(kind: ConflictKind, key: string, systemFamily: SystemFamily, ...values: unknown[]): string {
   if (kind === 'card') return `Card ${key.split('#')[0]}`;
   if (kind === 'setting') {
-    return getFamilyAdapter(systemFamily ?? 'series30').settings.settingMetadataByKey(key)?.name || key;
+    return getFamilyAdapter(systemFamily).settings.settingMetadataByKey(key)?.name || key;
   }
   const name = values.map((value) => (value as ResidentValues | null)?.name).find((given) => given && given.trim());
   return `Directory code ${key}${name ? ` (${name})` : ''}`;
@@ -978,9 +978,10 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
   const head = await one<GateWorkingRow>(store,
     `SELECT w.dir_digits, w.area_code_mode, w.area_codes, w.middle_pointer, w.base_ok, w.saved_at, w.extra, w.sizes, w.conflicts, g.system_family
      FROM gate_working w
-     LEFT JOIN managed_gates g ON g.phone = w.phone
+     JOIN managed_gates g ON g.phone = w.phone
      WHERE w.phone = $1`, [phoneKey]);
   if (!head) return null;
+  if (!head.system_family) throw new Error(`Missing system_family for gate ${phoneKey}`);
   const res = await all<ResidentDbRow>(store, 'SELECT * FROM gate_residents WHERE phone = $1 ORDER BY seq', [phoneKey]);
   const cards = await all<CardDbRow>(store,
     'SELECT slot, card_number, directory_code, raw_code FROM gate_cards WHERE phone = $1 ORDER BY slot', [phoneKey]);
@@ -990,7 +991,7 @@ export async function loadWorkingState(store: Store, phone: string): Promise<Loa
     savedAt: new Date(head.saved_at),
     conflicts: head.conflicts,
     state: {
-      systemFamily: head.system_family ?? 'series30',
+      systemFamily: head.system_family,
       dirDigits: head.dir_digits,
       areaCodeMode: head.area_code_mode === 10 ? 10 : 255,
       areaCodes: head.area_codes,

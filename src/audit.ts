@@ -15,7 +15,7 @@ export type Patch =
   | { whole: true; before: string; after: string }
   | { whole?: undefined; runs: [number, string, string][] };
 
-interface FieldChange { field: string; from: string; to: string }
+interface FieldChange { field: string; from: string; to: string; fieldKey?: string; secret?: boolean }
 export interface RecordChange<L = string> { key: string; label: L; change: 'added' | 'removed' | 'changed'; fields: FieldChange[] }
 
 // Stored event: listHistory fields plus revert data (values, prefs) and frozen pre-2026-11-12 files patches.

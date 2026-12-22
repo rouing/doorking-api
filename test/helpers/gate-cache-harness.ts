@@ -3,7 +3,6 @@ import assert from 'node:assert';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../../index.ts';
@@ -174,12 +173,6 @@ export function softAuthenticator() {
   };
 }
 
-// --- The server (web/app.ts), started for real on a test schema and a spare port ---
-
-export const freePort = () => new Promise((resolve) => {
-  const probe = http.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
-});
-
 // Runs fn({ app, store, call, media, dks }) with a started Application. dks.hold(ms): DKS Cloud requests (a local fake)
 // answer 500 after ms (CheckLogin answers OK at once, after dks.onCheckLogin(fn) has run fn; SendResidentData stores the upload,
 // then answers once dks.onUpload(fn) has run fn; StartSessionSeries30 answers once dks.onStartSession(fn) has run fn).
@@ -247,46 +240,49 @@ export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch =
       setTimeout(() => { res.statusCode = 500; res.end('fake DKS Cloud: no'); }, dks.holdMs);
     });
     await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-    const port = await freePort();
-    const file = path.join(dir, 'config.json');
-    fs.writeFileSync(file, JSON.stringify({ server: { port }, paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-      dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
-    const config = dk.loadConfig({ file, env: {}, args: [] });
-    const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
-    const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, webhookFetch, storeOptions });
-    const logLines = console.log;
-    console.log = () => {}; // the start-up lines
-    try { await app.start(); } finally { console.log = logLines; }
-    const store = app.db();
-    const call = (method, route, { body, cookie, key, host, headers: extra } = {}) => new Promise((resolve, reject) => {
-      const headers = { ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(cookie && { Cookie: cookie }),
-        ...(key && { Authorization: `Bearer ${key}` }), ...(host && { Host: host }), ...extra };
-      const req = http.request({ host: '127.0.0.1', port, path: route, method, headers }, (res) => {
-        let text = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => { text += chunk; });
-        res.on('end', () => resolve({ status: res.statusCode, body: (text.startsWith('{') || text.startsWith('[')) ? JSON.parse(text) : text,
-          cookie: String((res.headers['set-cookie'] || [''])[0]).split(';')[0] }));
-      });
-      req.on('error', reject);
-      req.end(body === undefined ? undefined : JSON.stringify(body));
-    });
     try {
-      await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
-        hold: (ms) => { dks.holdMs = ms; },
-        relays: () => dks.relays,
-        setRelayState: (state) => { dks.relays = state; },
-        failRelays: (on) => { dks.failRelays = on; },
-        relayCalls: () => dks.relayCalls,
-        setRelaysCalls: dks.setRelaysCalls,
-        setResidentFiles: (files) => { dks.residentFiles = files; },
-        onCheckLogin: (fn) => { dks.onCheckLogin = fn; },
-        onUpload: (fn) => { dks.onUpload = fn; },
-        onStartSession: (fn) => { dks.onStartSession = fn; },
-      } });
+      const file = path.join(dir, 'config.json');
+      fs.writeFileSync(file, JSON.stringify({ paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+        dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
+      const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
+      const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
+      const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, webhookFetch, storeOptions });
+      try {
+        const logLines = console.log;
+        console.log = () => {}; // the start-up lines
+        try { await app.start(); } finally { console.log = logLines; }
+        const store = app.db();
+        const port = app.port();
+        const call = (method, route, { body, cookie, key, host, headers: extra } = {}) => new Promise((resolve, reject) => {
+          const headers = { ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(cookie && { Cookie: cookie }),
+            ...(key && { Authorization: `Bearer ${key}` }), ...(host && { Host: host }), ...extra };
+          const req = http.request({ host: '127.0.0.1', port, path: route, method, headers }, (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => { text += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode, body: (text.startsWith('{') || text.startsWith('[')) ? JSON.parse(text) : text,
+              cookie: String((res.headers['set-cookie'] || [''])[0]).split(';')[0] }));
+          });
+          req.on('error', reject);
+          req.end(body === undefined ? undefined : JSON.stringify(body));
+        });
+        await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
+          hold: (ms) => { dks.holdMs = ms; },
+          relays: () => dks.relays,
+          setRelayState: (state) => { dks.relays = state; },
+          failRelays: (on) => { dks.failRelays = on; },
+          relayCalls: () => dks.relayCalls,
+          setRelaysCalls: dks.setRelaysCalls,
+          setResidentFiles: (files) => { dks.residentFiles = files; },
+          onCheckLogin: (fn) => { dks.onCheckLogin = fn; },
+          onUpload: (fn) => { dks.onUpload = fn; },
+          onStartSession: (fn) => { dks.onStartSession = fn; },
+        } });
+      } finally {
+        await app.stop('test');
+        await dropStore(await dk.openStore(storeOptions));
+      }
     } finally {
-      await app.stop('test');
-      await dropStore(await dk.openStore(storeOptions));
       await new Promise((r) => fake.close(r));
     }
   });

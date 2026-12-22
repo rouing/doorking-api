@@ -5,30 +5,24 @@
  * DoorKing 1812 Access Plus `data1812.bin` image (6,144 B = 96 × 64-B blocks, `0x0000..0x17FF`).
  * Offsets and encodings follow `api/docs/BITMAP-1812.md` and `plans/1812-support.md` §3.3.
  */
+import {
+  DATA1812_BLOCK_COUNT, DATA1812_BLOCK_SIZE, DATA1812_FILL_BYTE, DATA1812_SIZE,
+  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_MAX_RELAYS, TROUBLESHOOTING_OFFSET,
+} from '@rouing/doorking-protocol/board-1812';
 import { httpError } from './errors.ts';
 import { pad2 } from './shared.ts';
 
-export const SERIES1812_IMAGE_SIZE = 6_144;
-export const SERIES1812_MAX_RELAYS = 8;
-export const SERIES1812_BUILT_IN_RELAYS = 2;
-export const SERIES1812_ENTRY_CODE_DIGITS = 5;
-
-
-/** Canonical lowercase cache filename and image geometry. */
-export const DATA1812_FILE = 'data1812.bin';
-export const DATA1812_SIZE = SERIES1812_IMAGE_SIZE; // 6,144 bytes (0x1800)
-export const DATA1812_BLOCK_SIZE = 64;
-export const DATA1812_BLOCK_COUNT = 96; // 96 * 64 === 6,144
-export const DATA1812_FILL_BYTE = 0xff;
+export {
+  DATA1812_BLOCK_COUNT, DATA1812_BLOCK_SIZE, DATA1812_FILE, DATA1812_FILL_BYTE, DATA1812_SIZE,
+  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
+  TROUBLESHOOTING_OFFSET, TROUBLESHOOTING_SIZE, VERIFY_IGNORE_1812,
+} from '@rouing/doorking-protocol/board-1812';
 export const EMPTY_UINT24_1812 = 0xffffff;
 export const EMPTY_UINT16_1812 = 0xffff;
 
 /** Magic password substitution applied at `0x17AF..0x17BE` by DKS1812.exe. */
 export const CELL_PASS_PLAIN = 'CellPass';
 export const CELL_PASS_BOARD = 'ZbnAe2319eCCks&B';
-
-/** Read-only opcode-`0x19` diagnostic tail excluded during post-send verification (`[start, end)`). */
-export const VERIFY_IGNORE_1812: readonly (readonly [number, number])[] = [[0x17d4, 0x17e9]];
 
 /** `data1812.bin` field offsets and record strides (`0x0000..0x17FF`). */
 export const MASTER_CODE_OFFSET = 0x0000;
@@ -161,9 +155,6 @@ export const CALLER_ID_ENABLED_OFFSET = 0x17c1;
 export const EXPANSION_RELAY_COUNT_OFFSET = 0x17c2;
 export const ACCOUNT_NAME_OFFSET = 0x17c3;
 export const ACCOUNT_NAME_SIZE = 15;
-
-export const TROUBLESHOOTING_OFFSET = 0x17d4;
-export const TROUBLESHOOTING_SIZE = 21;
 
 export type DevType1812 = 'card' | 'transmitter' | 'access_code' | 'other';
 export type RelayMode1812 = 'momentary' | 'hold';

@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
 
@@ -35,9 +36,13 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@rouing'
 
       - name: Typecheck
         run: npm ci && npm run typecheck
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Native runner per platform (no QEMU); pushes untagged by digest, merge applies tags.
   build:
@@ -79,6 +84,8 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          secrets: |
+            "npmrc=//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
           outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=build-${{ matrix.pair }}
           cache-to: type=gha,mode=max,scope=build-${{ matrix.pair }}

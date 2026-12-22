@@ -4,7 +4,6 @@
  * The server as one object: built from its dependencies (no I/O in the constructor), started and stopped explicitly,
  * so tests can run a real server on a test database and a spare port.
  */
-import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import * as dk from '../index.ts';
 import type { Services } from './context.ts';
@@ -39,7 +38,8 @@ export class Application {
   async start(): Promise<void> {
     const { storeOptions, ...services } = this.options;
     this.store = await dk.openStore(storeOptions).catch((err: Error) => { throw new Error(`Database not available: ${err.message}`); });
-    const modules = createModules({ ...services, store: this.store });
+    let listeningPort = services.config.server.port;
+    const modules = createModules({ ...services, store: this.store }, () => listeningPort);
     this.modules = modules;
     const routes = createRoutes(modules);
     markStepUp(routes);
@@ -51,8 +51,11 @@ export class Application {
     }
     await this.offerFirstSetup(modules);
     this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
-    this.fastify.server.on('upgrade', modules.bridges.handleUpgrade);
+    this.fastify.server.on('upgrade', (req, socket, head) => {
+      void modules.bridges.handleUpgrade(req, socket, head);
+    });
     await this.fastify.listen({ port: modules.context.PORT, host: modules.context.HOST });
+    listeningPort = this.port();
     this.announce(modules);
     this.startBackgroundWork(modules);
   }
@@ -116,7 +119,7 @@ export class Application {
   port(): number {
     const addr = this.fastify?.server.address();
     if (!addr || typeof addr === 'string') throw new Error('Application not listening');
-    return (addr as AddressInfo).port;
+    return addr.port;
   }
 
   /**
@@ -147,13 +150,14 @@ export class Application {
     const { SNAPSHOT_TIDY_MS, tidyAllSnapshots } = modules.snapshots;
     const { sweepSessions } = modules.auth;
     const tidy = () => { tidyAllSnapshots().catch(logged('camera', 'Snapshot clean-up failed')); };
-    checkSchedules();
+    const runScheduleCheck = () => { void checkSchedules(); };
+    runScheduleCheck();
     sendEmails();
     deliverWebhooks();
     tidy();
     this.timers = [
-      setInterval(checkSchedules, SCHEDULE_TICK_MS).unref(),
-      setInterval(sweepSessions, 60000).unref(),
+      setInterval(runScheduleCheck, SCHEDULE_TICK_MS).unref(),
+      setInterval(() => { void sweepSessions(); }, 60000).unref(),
       setInterval(() => { modules.bridges.checkOffline().catch(logged('bridge', 'Offline check failed')); }, 60000).unref(),
       setInterval(sendEmails, 30000).unref(),
       setInterval(deliverWebhooks, 30000).unref(),

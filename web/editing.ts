@@ -31,11 +31,12 @@ export const RESTORE_SUMMARY_PREFIX = 'Restored working copy from pull #';
 export function loadData(
   pulledAt: Date | null,
   values: WorkingState | null,
-  devices: DeviceRange[] | null | undefined = dk.DEFAULT_DEVICE_ASSOCIATION,
-  history?: RcvRecord[] | null,
-  relayLabels?: Partial<Record<string, string>>,
-  systemFamily: SystemFamily = 'series30',
+  devices: DeviceRange[] | null | undefined,
+  history: RcvRecord[] | null | undefined,
+  relayLabels: Partial<Record<string, string>> | undefined,
+  systemFamily: SystemFamily,
 ): { transactions: { updated: Date; rows: TransactionRow[] } | null } {
+  const effectiveDevices = devices ?? dk.DEFAULT_DEVICE_ASSOCIATION;
   if (!pulledAt) return { transactions: null };
   const txCodec = dk.getFamilyAdapter(systemFamily).transactions;
   type Who = { name: string; directoryCode: string };
@@ -63,7 +64,7 @@ export function loadData(
         minute: dk.minuteKey(ts), // snapshot folder (see cameras.ts)
         date: `${record.year}-${String(record.month).padStart(2, '0')}-${String(record.day).padStart(2, '0')}`,
         time: txCodec.formatTime(record),
-        eventType: event.eventType === 'Cards' ? dk.deviceNameFor(devices, event.number as string) : event.eventType,
+        eventType: event.eventType === 'Cards' ? dk.deviceNameFor(effectiveDevices, event.number as string) : event.eventType,
         number: event.number,
         lookup: event.lookup,
         name: who ? who.name : event.lookup === 'card' && values ? 'Unknown' : event.name,

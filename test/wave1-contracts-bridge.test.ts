@@ -186,6 +186,14 @@ test('HTTP contracts: session expiresAt, watch-token, /api/me/sessions, gate-cap
     assert.match(String(watchRes.body.sessionId), /^[0-9a-f]{16}$/);
     assert.ok(typeof watchRes.body.expiresAt === 'string');
 
+    const mintRes = await call('POST', '/api/session/mint-bearer', {
+      cookie,
+      body: { clientName: 'TestBot', scopes: ['doorking:read'] },
+    });
+    assert.strictEqual(mintRes.status, 200);
+    assert.ok(String(mintRes.body.token).startsWith('dks_'));
+    assert.ok(typeof mintRes.body.expiresAt === 'string' && !Number.isNaN(Date.parse(mintRes.body.expiresAt)));
+
     const sessionsRes = await call('GET', '/api/me/sessions', { cookie });
     assert.strictEqual(sessionsRes.status, 200);
     const listedSessions = sessionsRes.body.sessions as Array<{ id: string; client: string }>;
@@ -267,5 +275,30 @@ test('GET /api/gates/:phone/data: filtered cursor pagination returns working nex
     assert.strictEqual(tx3.rows.length, 1);
     assert.strictEqual(tx3.rows[0].lookup, 'card');
     assert.strictEqual(tx3.next, null);
+
+    // W2-1: query must not match entryCode numbers or skew pagination cursors.
+    const matchCode = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?query=1234&limit=1`, { cookie });
+    const missCode = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?query=9999&limit=1`, { cookie });
+    assert.strictEqual(matchCode.status, 200);
+    assert.strictEqual(missCode.status, 200);
+    const matchTx = matchCode.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
+    const missTx = missCode.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
+    assert.ok(matchTx.rows.every((r) => r.lookup !== 'entryCode'));
+    assert.strictEqual(matchTx.rows.length, 1);
+    assert.strictEqual(matchTx.rows[0].lookup, 'card');
+    // Insert an exclusive entryCode (4321) row to verify matching vs non-matching queries yield identical rows and next cursor.
+    const exclusiveEntry = Buffer.from([0x06, 0x15, 0x10 | 0x40, 0x15, 0x01, 0x43, 0x21, 0x12, 0x00, 0x00]);
+    await store.db.query(
+      'INSERT INTO tx_history (phone, seq, raw, year, added_at) VALUES ($1, $2, $3, 2026, now())',
+      [phoneKey, 6, exclusiveEntry.toString('hex')],
+    );
+    const eqHit = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?query=4321&limit=2`, { cookie });
+    const eqMiss = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?query=8765&limit=2`, { cookie });
+    assert.strictEqual(eqHit.status, 200);
+    assert.strictEqual(eqMiss.status, 200);
+    const eqHitTx = eqHit.body.transactions as { rows: unknown[]; next: number | null };
+    assert.deepStrictEqual(eqHitTx, eqMiss.body.transactions);
+    assert.strictEqual(eqHitTx.rows.length, 0);
+    assert.strictEqual(missTx.rows.length, 0);
   })();
 });

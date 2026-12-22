@@ -264,7 +264,7 @@ export function createContext(deps: Services) {
   /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports), built by its family's adapter. */
   const transportHooks: dk.TransportHooks = deps.transportHooks ?? {};
   const localSyncLeaseMs = deps.localSyncLeaseMs;
-  const transportFor = (gate: dk.TransportGate): dk.GateTransport => dk.getFamilyAdapter(gate.systemFamily).transports.createTransport(gate, {
+  const transportFor = (gate: dk.TransportGate & { connType: dk.ConnType }): dk.GateTransport => dk.getFamilyAdapter(gate.systemFamily).transports.createTransport(gate, {
     transports: config.transports,
     client,
     hooks: transportHooks,
@@ -348,25 +348,25 @@ export function createContext(deps: Services) {
   }
   const prefsOf = (phone: string): Promise<GatePrefs> => dk.getPrefs(store, phone);
   const capsOf = (gate: {
-    connType?: dk.ConnType; systemFamily: dk.SystemFamily;
+    connType: dk.ConnType; systemFamily: dk.SystemFamily;
     boardModel?: dk.BoardModel | null; boardRevision?: dk.BoardRevision | null; memPlus?: dk.MemPlus | null;
   }): dk.GateCapabilities =>
     dk.capabilitiesFor(
       {
-        connType: gate.connType ?? 'dks_cellular', systemFamily: gate.systemFamily,
+        connType: gate.connType, systemFamily: gate.systemFamily,
         boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
       },
       { enable1812Writes: config.dks.enable1812Writes },
     );
   /** The capabilities of the gate's family and connection type alone, before its board profile takes anything away. */
-  const baseCapsOf = (gate: { connType?: dk.ConnType; systemFamily: dk.SystemFamily }): dk.GateCapabilities =>
+  const baseCapsOf = (gate: { connType: dk.ConnType; systemFamily: dk.SystemFamily }): dk.GateCapabilities =>
     capsOf({ connType: gate.connType, systemFamily: gate.systemFamily });
   /**
    * The "Area codes" setting of a gate that has none stored: the server default when the gate's family can hold it,
    * otherwise the family's first mode (255 on a family without area codes). The board profile does not change it.
    */
   const areaCodesFallback = (gate: { systemFamily: dk.SystemFamily }): string => {
-    const modes = baseCapsOf(gate).areaCodeModes;
+    const modes = dk.familyAreaCodeModes(gate.systemFamily);
     return modes.includes(dk.areaCodeLimit(defaults.areaCodes)) ? defaults.areaCodes : `${modes[0] ?? 255} Area Codes`;
   };
   /** Returns effective relay display labels for a gate (board names for 1812; prefs.relayLabels for Series-30). */
@@ -459,7 +459,7 @@ export function createContext(deps: Services) {
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
   ) => {
-    const connType = gate.connType ?? 'dks_cellular';
+    const connType = gate.connType;
     const systemFamily = gate.systemFamily;
     const adapter = dk.getFamilyAdapter(systemFamily);
     const baseFile = adapter.relays.openableNeedsBaseFile;

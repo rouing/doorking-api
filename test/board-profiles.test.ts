@@ -393,7 +393,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       // A kept entry changed from 5 to 1 is a user's level, even where 1 is the blank record's.
       const five = image(chip, 0x05);
       const one = dk.applyResidentEdit(five, { directoryCode: '701', securityLevel: 1 });
-      assert.deepEqual(securityOf(blockers(five, one, caps)), [{ field: 'Security', from: '5', to: '1' }], `${label}: 5 to 1, chip ${chip}`);
+      assert.deepEqual(securityOf(blockers(five, one, caps)), [{ field: 'Security', fieldKey: 'securityLevel', from: '5', to: '1' }], `${label}: 5 to 1, chip ${chip}`);
     }
 
     // An explicit level 1 on a new entry is set by a user where the blank record holds level 0.
@@ -401,7 +401,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     const added = dk.applyResidentEdit(dk.addEntry(before, { directoryCode: '702', name: 'New, One' }), { directoryCode: '702', securityLevel: 1 });
     const list = changes(before, added);
     assert.deepEqual(securityOf(dk.profileBlockers(list, caps, dk.blankSecurityLevel(added.names), dk.blankEntryCodes(added))),
-      [{ field: 'Security', from: '', to: '1' }]);
+      [{ field: 'Security', fieldKey: 'securityLevel', from: '', to: '1' }]);
     assert.equal(dk.profileChangeRefusal(gate, list, caps, dk.blankSecurityLevel(added.names), dk.blankEntryCodes(added)), text);
     const one = image(0x01, 0x01);
     const addedOne = dk.applyResidentEdit(dk.addEntry(one, { directoryCode: '702', name: 'New, One' }), { directoryCode: '702', securityLevel: 1 });
@@ -410,14 +410,14 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     // An entry whose name was already blank, with a number, an entry code and level 5, shown or hidden.
     for (const flag of [0x00, 0x20]) {
       const before = image(0x01, 0x05, '', flag);
-      assert.deepEqual(securityOf(changes(before, dk.deleteResident(before, '701'))), [{ field: 'Security', from: '5', to: '1' }]);
+      assert.deepEqual(securityOf(changes(before, dk.deleteResident(before, '701'))), [{ field: 'Security', fieldKey: 'securityLevel', from: '5', to: '1' }]);
       assert.deepEqual(blockers(before, dk.deleteResident(before, '701'), caps), [], `${label}: delete blank-named entry, flag ${flag}`);
     }
     // A deletion saved by an older version, which wrote byte 8 = 0x01 where the blank record is 0xFF; and after tidyBoard.
     for (const name of ['Doe, Jane', '']) {
       const before = image(0x00, 0xff, name, name ? 0x20 : 0x00);
       const legacy = withAccess(dk.deleteResident(before, '701'), 0x01);
-      assert.deepEqual(securityOf(changes(before, legacy)), [{ field: 'Security', from: '0', to: '1' }]);
+      assert.deepEqual(securityOf(changes(before, legacy)), [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }]);
       assert.deepEqual(blockers(before, legacy, caps), [], `${label}: older deletion of ${JSON.stringify(name)}`);
       assert.deepEqual(blockers(before, dk.tidyBoard(legacy), caps), [], `${label}: older deletion of ${JSON.stringify(name)}, tidied`);
     }
@@ -427,11 +427,11 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     const zero = image(0x00, 0xff);
     const cleared = dk.applyResidentEdit(zero, { directoryCode: '701', entryCode: '', securityLevel: 1 });
     assert.equal(dk.residentRows(cleared).rows.find((row) => row.directoryCode === '701')?.entryCode, '');
-    assert.deepEqual(securityOf(blockers(zero, cleared, caps)), [{ field: 'Security', from: '0', to: '1' }], `${label}: kept, code cleared`);
+    assert.deepEqual(securityOf(blockers(zero, cleared, caps)), [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }], `${label}: kept, code cleared`);
     assert.deepEqual(securityOf(blockers(zero, dk.applyResidentEdit(zero, { directoryCode: '701', securityLevel: 5 }), caps)),
-      [{ field: 'Security', from: '0', to: '5' }], `${label}: kept, 0 to 5`);
+      [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '5' }], `${label}: kept, 0 to 5`);
     const deletedAtFive = withAccess(dk.deleteResident(zero, '701'), 0x05);
-    assert.deepEqual(securityOf(blockers(zero, deletedAtFive, caps)), [{ field: 'Security', from: '0', to: '5' }], `${label}: deleted at 5`);
+    assert.deepEqual(securityOf(blockers(zero, deletedAtFive, caps)), [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '5' }], `${label}: deleted at 5`);
     assert.notEqual(dk.profileChangeRefusal(gate, changes(zero, deletedAtFive), caps, '0', dk.blankEntryCodes(deletedAtFive)), null);
     // An entry whose name is cleared but which keeps one other field is not blank, so its 0 to 1 is a user's level.
     for (const [kept, edit] of [
@@ -441,12 +441,12 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       ['cards', { name: '', phone: '', entryCode: '', cards: ['00777'] }],
     ] as const) {
       const after = dk.applyResidentEdit(zero, { directoryCode: '701', ...edit, securityLevel: 1 });
-      assert.deepEqual(securityOf(blockers(zero, after, caps)), [{ field: 'Security', from: '0', to: '1' }], `${label}: blank name, keeps ${kept}`);
+      assert.deepEqual(securityOf(blockers(zero, after, caps)), [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }], `${label}: blank name, keeps ${kept}`);
     }
     for (const chip of [0x00, 0x01]) {
       const base = image(chip, chip ? 0x01 : 0xff);
       const five = dk.applyResidentEdit(dk.addEntry(base, { directoryCode: '702', name: 'New, One' }), { directoryCode: '702', securityLevel: 5 });
-      assert.deepEqual(securityOf(blockers(base, five, caps)), [{ field: 'Security', from: '', to: '5' }], `${label}: new at 5, chip ${chip}`);
+      assert.deepEqual(securityOf(blockers(base, five, caps)), [{ field: 'Security', fieldKey: 'securityLevel', from: '', to: '5' }], `${label}: new at 5, chip ${chip}`);
     }
   }
 });

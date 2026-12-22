@@ -6,7 +6,7 @@ import {
   S30, S30_IMAGE_SIZE, S30_TRANSACTIONS_SIZE, Series30Error, encodeClock, getRelayCodes, masterCodeBytes, packRelays,
   pullResidentsImage, pullTransactionsImage, relayCommand, sendResidentsImage, setRelayCodes, unpackRelays,
   type ByteStream, type Series30Timing,
-} from '../src/transports/series30-stream.ts';
+} from '@rouing/doorking-protocol/series30';
 import { SERIAL_BRIDGE_TIMING } from '../src/transports/bridge-stream.ts';
 
 const FAST: Partial<Series30Timing> = {
@@ -60,7 +60,6 @@ class SimBoard {
     let inboxHead = 0;
     let mode: { kind: 'idle' } | { kind: 'collect'; cmd: number; need: number; got: number[] } | { kind: 'recv'; got: number } = { kind: 'idle' };
     let payload = new Uint8Array(S30_IMAGE_SIZE);
-    const board = this;
     const push = (...bytes: number[]) => { for (const byte of bytes) inbox.push(byte); };
     const onByte = (byte: number) => {
       if (mode.kind === 'collect') {
@@ -69,60 +68,60 @@ class SimBoard {
         const { cmd, got } = mode;
         mode = { kind: 'idle' };
         if (cmd === S30.I) push(S30.X);
-        else if (cmd === S30.F) { board.clock = got; push(S30.X); } else { board.relays = unpackRelays(Uint8Array.from(got)); push(S30.O); }
+        else if (cmd === S30.F) { this.clock = got; push(S30.X); } else { this.relays = unpackRelays(Uint8Array.from(got)); push(S30.O); }
         return;
       }
       if (mode.kind === 'recv') {
         payload[mode.got++] = byte;
-        if (board.takesHeaderStamps && mode.got === 0x1d) { board.stamp1 = u32(payload, 0x15); board.stamp2 = u32(payload, 0x19); }
-        if (board.abortSendAt !== null && mode.got === board.abortSendAt) { board.abortSendAt = null; push(...board.abortPrefix, S30.E); }
+        if (this.takesHeaderStamps && mode.got === 0x1d) { this.stamp1 = u32(payload, 0x15); this.stamp2 = u32(payload, 0x19); }
+        if (this.abortSendAt !== null && mode.got === this.abortSendAt) { this.abortSendAt = null; push(...this.abortPrefix, S30.E); }
         if (mode.got < S30_IMAGE_SIZE) return;
         mode = { kind: 'idle' };
-        board.received = payload;
-        board.stamp1 = u32(payload, 0x15);
-        board.stamp2 = u32(payload, 0x19);
-        const reply = board.finalReply ?? [S30.X];
-        board.finalReply = null;
-        if (board.dropFinalX) board.dropFinalX = false;
-        else if (board.finalDelayMs) setTimeout(() => push(...reply), board.finalDelayMs);
+        this.received = payload;
+        this.stamp1 = u32(payload, 0x15);
+        this.stamp2 = u32(payload, 0x19);
+        const reply = this.finalReply ?? [S30.X];
+        this.finalReply = null;
+        if (this.dropFinalX) this.dropFinalX = false;
+        else if (this.finalDelayMs) setTimeout(() => push(...reply), this.finalDelayMs);
         else push(...reply);
         return;
       }
       switch (byte) {
-        case S30.X: if (!board.silent) push(S30.X); break;
+        case S30.X: if (!this.silent) push(S30.X); break;
         case S30.G: {
-          if (board.noBoardInfo) { push(board.protocol); break; }
+          if (this.noBoardInfo) { push(this.protocol); break; }
           const g = new Uint8Array(9);
-          g[0] = board.protocol;
-          new DataView(g.buffer).setUint32(1, board.stamp1, true);
-          new DataView(g.buffer).setUint32(5, board.stamp2, true);
+          g[0] = this.protocol;
+          new DataView(g.buffer).setUint32(1, this.stamp1, true);
+          new DataView(g.buffer).setUint32(5, this.stamp2, true);
           push(...g);
           break;
         }
         case S30.I: mode = { kind: 'collect', cmd: S30.I, need: 4, got: [] }; break;
         case S30.A: {
-          const echoesCode = board.noBoardInfo || board.protocol < 0x50;
-          const ok = echoesCode ? [...masterCodeBytes(board.masterCode)] : [S30.A, S30.A, S30.A, S30.A];
-          const sentCode = board.lastCode;
-          const head = echoesCode || sentCode === board.masterCode ? ok : [9, 9, 9, 9];
-          push(...head, (board.memoryEnd >> 16) & 0xff, (board.memoryEnd >> 8) & 0xff, board.memoryEnd & 0xff, 0, 0, 0, 0, board.firmware);
+          const echoesCode = this.noBoardInfo || this.protocol < 0x50;
+          const ok = echoesCode ? [...masterCodeBytes(this.masterCode)] : [S30.A, S30.A, S30.A, S30.A];
+          const sentCode = this.lastCode;
+          const head = echoesCode || sentCode === this.masterCode ? ok : [9, 9, 9, 9];
+          push(...head, (this.memoryEnd >> 16) & 0xff, (this.memoryEnd >> 8) & 0xff, this.memoryEnd & 0xff, 0, 0, 0, 0, this.firmware);
           break;
         }
         case S30.F: mode = { kind: 'collect', cmd: S30.F, need: 6, got: [] }; break;
-        case S30.B: for (const byte of board.image) inbox.push(byte); break;
-        case S30.C: for (const byte of board.transactions) inbox.push(byte); break;
+        case S30.B: for (const byte of this.image) inbox.push(byte); break;
+        case S30.C: for (const byte of this.transactions) inbox.push(byte); break;
         case S30.D: payload = new Uint8Array(S30_IMAGE_SIZE); mode = { kind: 'recv', got: 0 }; break;
-        case S30.K: push(...packRelays(board.relays)); break;
+        case S30.K: push(...packRelays(this.relays)); break;
         case S30.M: case S30.P: case S30.R: case S30.T: mode = { kind: 'collect', cmd: byte, need: 3, got: [] }; break;
         case S30.Y: push(S30.Z); break;
         default: break;
       }
     };
     return {
-      async read(count, ms) {
+      read: async (count, ms) => {
         if (inboxHead >= inbox.length && ms > 0) await new Promise((resolve) => { setTimeout(resolve, ms); });
         const avail = inbox.length - inboxHead;
-        const take = Math.min(avail, count, board.readLimit);
+        const take = Math.min(avail, count, this.readLimit);
         const out = new Uint8Array(take);
         for (let i = 0; i < take; i++) out[i] = inbox[inboxHead + i];
         inboxHead += take;
@@ -130,9 +129,9 @@ class SimBoard {
         await Promise.resolve();
         return out;
       },
-      async write(data) {
+      write: async (data) => {
         log.push(...data);
-        if (data[0] === S30.I && data.length === 5) board.lastCode = [...data.subarray(1)].join('');
+        if (data[0] === S30.I && data.length === 5) this.lastCode = [...data.subarray(1)].join('');
         for (const byte of data) onByte(byte);
       },
       async drain() { inbox = []; inboxHead = 0; },

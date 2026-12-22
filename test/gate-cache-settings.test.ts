@@ -1,32 +1,30 @@
 // Run with: node --test test/gate-cache-settings.test.ts
 import test from 'node:test';
 import assert from 'node:assert';
-import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as dk from '../index.ts';
-import { Application } from '../web/app.ts';
-import { withLogContext as withContext } from '../src/logging.ts';
-import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
 import {
-  getGateState, gateStateCounts, txHistoryCount, SIZE,
-  pulledDir, withDir, testConnection, TEST_DB, testStore, dropStore, withStore,
-  T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
-  working, saveWorking, setTalkTime, MAP_SIZE,
-  fullGate, softAuthenticator,
-  freePort, withServer, signIn,
-  holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
+  withDir, withStore, PW, GATE_A, syntheticGate, PHONE, pullInto,
+  working, softAuthenticator, withServer, signIn,
   mockProvider, provider, ssoResult, trackerGate,
-  blankTenGate, shortTenGate, filesOf, baseModes, workingMode, phoneOf101,
-  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine,
+  workingMode,
 } from './helpers/gate-cache-harness.ts';
+
+test('server: a kernel-assigned port is the only allowed loopback port', withServer(async ({ app, call }) => {
+  const port = app.port();
+  const host = `localhost:${port}`;
+  const otherHost = `localhost:${port === 8080 ? 8081 : 8080}`;
+  const options = await call('POST', '/api/passkey/options', { host, body: {}, headers: { Origin: `http://${host}` } });
+  assert.equal(options.status, 200, JSON.stringify(options.body));
+  assert.equal(options.body.rpId, 'localhost');
+  const wrongHost = await call('GET', '/api/health', { host: otherHost });
+  assert.deepEqual([wrongHost.status, wrongHost.body], [403, { error: 'Forbidden host' }]);
+  const wrongOrigin = await call('POST', '/api/passkey/options', { host, body: {}, headers: { Origin: `http://${otherHost}` } });
+  assert.deepEqual([wrongOrigin.status, wrongOrigin.body], [403, { error: 'Forbidden origin' }]);
+}));
 
 test('config: sso and extraPublicHosts are rejected; PG* env, PUBLIC_IP, internalHosts, and customDomains are validated', withDir(async (dir) => {
   const file = path.join(dir, 'config.json');

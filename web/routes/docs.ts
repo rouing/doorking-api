@@ -103,8 +103,7 @@ export function docsRoutes(modules: Modules): Route[] {
     }),
 
     // Direct signed Android APK download (configured via `android.apkPath` in config.json).
-    // Served at both `/download` and `/api/download` (so older cached PWAs whose SW denylist only skips `/api/` work immediately).
-    ...(['/download', '/api/download'] as const).map((urlPath) => route('GET', urlPath, 'public', async ({ reply }) => {
+    route('GET', '/download', 'public', async ({ reply }) => {
       const apkPath = config.android.apkPath;
       if (!apkPath) return [404, { error: 'Android APK is not available on this server' }];
       try {
@@ -114,7 +113,7 @@ export function docsRoutes(modules: Modules): Route[] {
       }
       reply.header('Content-Disposition', 'attachment; filename="doorking-gate.apk"');
       return noCacheFile(reply, path.basename(apkPath), path.dirname(apkPath), 'application/vnd.android.package-archive');
-    })),
+    }),
 
     // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, cached by mtime so edits show at once. Public: no gate data.
     route('GET', '/help', 'public', async ({ reply }) => reply.type('text/html; charset=utf-8').send(await cachedHelpPage(MANUAL))),

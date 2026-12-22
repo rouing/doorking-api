@@ -7,7 +7,7 @@
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
 import { logger } from '../logging.ts';
-import type { ByteStream } from './series30-stream.ts';
+import type { ByteStream } from '@rouing/doorking-protocol/series30';
 
 /** The parts of a Node duplex the adapter needs (net.Socket and SerialPort both qualify). */
 export interface DuplexLike {

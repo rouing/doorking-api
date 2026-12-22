@@ -247,9 +247,9 @@ const fromLoginAuditRow = (row: LoginAuditRow): LoginAuditEntry => ({
  * list becomes the first openable relay (none when there is none).
  * @returns The normalized preferences.
  */
-export function normalizeResidentPortalPrefs(raw: unknown, systemFamily?: SystemFamily, openable?: readonly number[]): ResidentPortalPrefs {
+export function normalizeResidentPortalPrefs(raw: unknown, systemFamily: SystemFamily, openable?: readonly number[]): ResidentPortalPrefs {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const maxRelay = maxRelaysForFamily(systemFamily ?? 'series30') - 1;
+  const maxRelay = maxRelaysForFamily(systemFamily) - 1;
   const offered = (n: number) => Number.isInteger(n) && n >= 0 && n <= maxRelay && (!openable || openable.includes(n));
   const relays = Array.isArray(input.buzzRelays)
     ? [...new Set(input.buzzRelays.map(Number).filter(offered))].sort((a, b) => a - b)

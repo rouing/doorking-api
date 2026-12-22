@@ -22,7 +22,7 @@ export function accountRoutes(modules: Modules): Route[] {
     permittedRelaysForUser, prefsOf, siteNameOf, SOCIAL_GATE_DISABLED, SOCIAL_STAFF_FORBIDDEN, STEP_UP_MS, store,
   } = modules.context;
   const {
-    allSsoProviders, approvals, clientIp, confirmOwnPassword, hostGatePhone, meReply, NO_PASSKEY_SITE, NO_SOCIAL_SITE,
+    allSsoProviders, approvals, clientIp, confirmOwnPassword, hostGatePhone, meReply,
     originForAllowedHost, overLimit, passwordOff, providerOf, pushApprovals, reauthNeed, reauthRefusal, relyingParty,
     RESET_PER_ACCOUNT, socialCookieOpts, socialFlows, socialHubOrigin, socialProviderOf, socialProviders, stepUpRefusal,
     stepUpUntil, strongUntil,
@@ -306,7 +306,7 @@ export function accountRoutes(modules: Modules): Route[] {
     route('GET', '/api/me/passkeys', 'user', async ({ session }) => [200, await passkeysReply(session.user)]),
     route('POST', '/api/me/passkeys/options', 'user', async ({ session, req, body }) => {
       const rp = relyingParty(req);
-      if (!rp) return [400, { error: NO_PASSKEY_SITE }];
+      if (!rp) return [400, { error: modules.auth.NO_PASSKEY_SITE }];
       if (body.auto === true) {
         if (await reauthNeed(session, 'add-passkey') !== 'ok') return [409, { error: 'A passkey is saved automatically only right after signing in, for the first one' }];
         return [200, await dk.autoRegistrationOptions(store, session.user, rp)];
@@ -321,7 +321,7 @@ export function accountRoutes(modules: Modules): Route[] {
     }),
     route('POST', '/api/me/passkeys', 'user', async ({ session, req, body }) => {
       const rp = relyingParty(req);
-      if (!rp) return [400, { error: NO_PASSKEY_SITE }];
+      if (!rp) return [400, { error: modules.auth.NO_PASSKEY_SITE }];
       const add = body.auto === true ? dk.addAutoPasskey : dk.addPasskey;
       const passkey = await add(store, session.user, body.response, body.name, rp);
       approvals.drop(session.user);
@@ -502,7 +502,7 @@ export function accountRoutes(modules: Modules): Route[] {
       }
       const hubOrigin = socialHubOrigin(req);
       const returnHost = requestHost(req);
-      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: NO_SOCIAL_SITE }];
+      if (!hubOrigin || !originForAllowedHost(returnHost)) return [400, { error: modules.auth.NO_SOCIAL_SITE }];
       const isNative = body.native === true;
       let initBindingHash: Buffer = Buffer.alloc(0);
       if (!isNative) {

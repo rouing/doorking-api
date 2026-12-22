@@ -16,7 +16,7 @@ function fakeClient(status, reply = 'OK') {
     setRelays: (u, p, ph, m, settings) => { calls.push(settings); return Promise.resolve(reply); },
   };
 }
-const cred = { user: 'u', password: 'p', phoneNumber: '1', masterCode: 'm', retryMs: 1 };
+const cred = { user: 'u', password: 'p', phoneNumber: '1', masterCode: 'm', retryMs: 1, systemFamily: 'series30', connType: 'dks_cellular' } as const;
 
 test('controlRelays: 20-char Settings = mode letter + 19 states; main-board change -> M', async () => {
   const c = fakeClient('0000000000000000000');
@@ -122,7 +122,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
 
   const jobs = createJobs({
     asGate: () => { throw new Error('unused'); },
-    capsOf: (g) => dk.capabilitiesFor({ connType: g.connType ?? 'dks_cellular', systemFamily: g.systemFamily ?? 'series30' }, { enable1812Writes: false }),
+    capsOf: (g) => dk.capabilitiesFor(g, { enable1812Writes: false }),
     client: () => fakeDks,
     effectiveRelayLabels: async () => ({}),
     transportFor: (g) => dk.createGateTransport(g, { client: () => fakeDks }),
@@ -146,6 +146,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
 
   const gate = {
     phoneNumber: '5550100',
+    systemFamily: 'series30',
     connType: 'dks_cellular',
     masterCode: '1234',
     dksUser: 'dksuser',
@@ -161,6 +162,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
 
   gateRow = {
     phone: '5550100', master_code: encrypt(fakeStore, '1234'), dks_user: 'dksuser', dks_password: encrypt(fakeStore, 'pw'),
+    system_family: gate.systemFamily, conn_type: gate.connType,
     added_by: 'admin', added_at: gate.addedAt,
   };
 

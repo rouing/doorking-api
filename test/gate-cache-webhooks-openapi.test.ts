@@ -1,31 +1,15 @@
 // Run with: node --test test/gate-cache-webhooks-openapi.test.ts
 import test from 'node:test';
 import assert from 'node:assert';
-import cp from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as dk from '../index.ts';
-import { Application } from '../web/app.ts';
-import { withLogContext as withContext } from '../src/logging.ts';
-import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
 import {
-  getGateState, gateStateCounts, txHistoryCount, SIZE,
-  pulledDir, withDir, testConnection, TEST_DB, testStore, dropStore, withStore,
-  T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
-  working, saveWorking, setTalkTime, MAP_SIZE,
-  fullGate, softAuthenticator,
-  freePort, withServer, signIn,
+  withStore, PW, NEW_PW, GATE_A, syntheticGate, PHONE, pullInto,
+  softAuthenticator, withServer, signIn,
   holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
-  mockProvider, provider, ssoResult, trackerGate,
-  blankTenGate, shortTenGate, filesOf, baseModes, workingMode, phoneOf101,
-  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine,
 } from './helpers/gate-cache-harness.ts';
 
 test('server: GET /api/health and /api/version return API metadata, and headless API returns JSON 404 for /', withServer(async ({ call }) => {

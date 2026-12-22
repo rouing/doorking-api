@@ -1,31 +1,15 @@
 // Run with: node --test test/gate-cache.test.ts
 import test from 'node:test';
 import assert from 'node:assert';
-import cp from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as dk from '../index.ts';
-import { Application } from '../web/app.ts';
-import { withLogContext as withContext } from '../src/logging.ts';
 import { helpPage, markdownToHtml } from '../src/markdown.ts';
-import { loadData, RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../web/editing.ts';
-import { isoCBOR } from '@simplewebauthn/server/helpers';
+import { loadData } from '../web/editing.ts';
 import {
-  getGateState, gateStateCounts, txHistoryCount, SIZE,
-  pulledDir, withDir, testConnection, TEST_DB, testStore, dropStore, withStore,
+  getGateState, gateStateCounts, txHistoryCount, withStore,
   T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
-  working, saveWorking, setTalkTime, MAP_SIZE,
-  fullGate, softAuthenticator,
-  freePort, withServer, signIn,
-  holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
-  mockProvider, provider, ssoResult, trackerGate,
-  blankTenGate, shortTenGate, filesOf, baseModes, workingMode, phoneOf101,
-  endedJob, holdAfterLoads, boardBuffers, residentOn, pullLine, baseBoard, rcv,
+  working, saveWorking, setTalkTime, MAP_SIZE, fullGate, shortTenGate, baseBoard, rcv,
 } from './helpers/gate-cache-harness.ts';
 
 test('diffBuffers records changed byte runs and marks length changes as whole', () => {
@@ -62,8 +46,11 @@ test('ensureCache makes a working copy from the pull: files stored encrypted, th
   assert.deepStrictEqual(await gateStateCounts(store, PHONE), { gate_residents: 3, gate_cards: 2, gate_settings: dk.GATE_SETTING_FIELDS.length - 1 });
 }));
 
-test('ensureCache fails when nothing was pulled', withStore(async (store) => {
-  await assert.rejects(() => dk.ensureCache(store, PHONE), (e) => e.status === 404);
+test('ensureCache returns 404 for a registered gate without a pull', withStore(async (store) => {
+  await seedGate(store);
+  await assert.rejects(dk.ensureCache(store, PHONE), {
+    status: 404, message: 'No resident files yet. Pull residents from the gate.',
+  });
 }));
 
 test('an edit is stored as values; the files and change map are built from base + values', withPull(async (store) => {
@@ -583,16 +570,16 @@ test('transactions take names from the working copy values: directory code, entr
     residents: [res('108', 'Lee, K'), res('201', 'Diaz, R', '4821')],
     cards: [{ slot: 0, cardNumber: '12345', directoryCode: '305' }] };
   const history = dk.orderRcvOut(rcv.data, rcv.mtime); // as readTransactionPage returns the saved history
-  const tx = loadData(rcv.mtime, values, null, history).transactions;
+  const tx = loadData(rcv.mtime, values, null, history, undefined, 'series30').transactions;
   assert.deepStrictEqual(tx.rows.map((r) => [r.number, r.name, r.directoryCode]).reverse(),
     [['108', 'Lee, K', '108'], ['4821', 'Diaz, R', '201'], ['12345', '', '305'], ['04369', 'Unknown', '']]);
   assert.ok(tx.rows.every((r) => r.camera));
   const system = dk.orderRcvOut(Buffer.from('1112a35316000000ffff' + '1112e3530b000000ffff' + '1112e3530c000000ffff', 'hex'), rcv.mtime);
-  assert.deepStrictEqual(loadData(rcv.mtime, values, null, system).transactions.rows.map((r) => [r.eventType, r.camera]).reverse(),
+  assert.deepStrictEqual(loadData(rcv.mtime, values, null, system, undefined, 'series30').transactions.rows.map((r) => [r.eventType, r.camera]).reverse(),
     [['RS232', false], ['Hold Begin', false], ['Hold End', false]]);
   assert.strictEqual(tx.updated, rcv.mtime);
-  assert.strictEqual(loadData(null, values).transactions, null); // never pulled
-  assert.deepStrictEqual(loadData(rcv.mtime, values, null, []).transactions.rows, []); // pulled, no events
+  assert.strictEqual(loadData(null, values, null, undefined, undefined, 'series30').transactions, null); // never pulled
+  assert.deepStrictEqual(loadData(rcv.mtime, values, null, [], undefined, 'series30').transactions.rows, []); // pulled, no events
 });
 
 test('transaction years: worked out backwards from the pull, allowing a gate clock a little ahead', () => {

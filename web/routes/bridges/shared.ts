@@ -53,21 +53,6 @@ export function parseLogsQuery(query: unknown): { since: number; max: number } {
   return { since, max };
 }
 
-const UPPER_TO_LOWER_RADIO_KEY: Record<string, string> = {
-  SF: 'sf', BW: 'bw', CR: 'cr', PWR: 'pwr', NETID: 'netId',
-  TXCH: 'txCh', RXCH: 'rxCh', ADDR: 'addr', LBT: 'lbt', KEY: 'key',
-};
-
-export function normalizeRadioUpdateBody(body: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...body };
-  for (const [upper, lower] of Object.entries(UPPER_TO_LOWER_RADIO_KEY)) {
-    if (out[lower] === undefined && out[upper] !== undefined) {
-      out[lower] = out[upper];
-    }
-  }
-  return out;
-}
-
 export function summarizeAtCommands(commands: string[]): string {
   return commands.map((cmd) => (cmd.includes('=') ? cmd : cmd.replace(/\?$/, ''))).join(', ');
 }
@@ -120,7 +105,7 @@ export async function verifyBridgeClaim(
     return [409, { error: 'This bridge is already registered to a gate. An admin of that gate must forget it first.' }];
   }
 
-  let matched = false;
+  let matched: boolean;
   if (canonicalCode !== null) {
     const candidateBuf = Buffer.from(dk.claimCodeHashOf(deviceId, canonicalCode), 'hex');
     const expectedBuf = pending?.claimCodeHash ? Buffer.from(pending.claimCodeHash, 'hex') : DUMMY_SHA256;

@@ -5,7 +5,7 @@ For using the app once it runs, see [MANUAL.md](MANUAL.md).
 
 `doorking-api` (this repository) is the headless Fastify REST API and DKS Cloud worker. In production it is paired with [`doorking-webui`](https://github.com/rouing/doorking-webui) (the static React/MUI SPA and PWA) and optionally [`doorking-mcp`](https://github.com/rouing/doorking-mcp) (the Model Context Protocol server for AI assistants) behind a same-origin HTTPS reverse proxy.
 
-> **Recommended fastest deployment:** Use [**`rouing/doorking-docker`**](https://github.com/rouing/doorking-docker) (prebuilt multi-arch GHCR images) or [**`rouing/doorking-docker-dev`**](https://github.com/rouing/doorking-docker-dev) (build from source with Git submodules) to bring up `api`, `web-ui`, `mcp`, PostgreSQL 18, and a Caddy 2 reverse proxy with a single `docker compose up -d`. The sections below cover bare-metal / VM installation and `config.json` reference.
+> **Docker deployment:** Use [**`rouing/doorking-docker`**](https://github.com/rouing/doorking-docker) for prebuilt multi-arch GHCR images or [**`rouing/doorking-docker-dev`**](https://github.com/rouing/doorking-docker-dev) to build the stack from source with Git submodules. Set up GitHub Packages access below before building from source. The rest of this guide covers bare-metal / VM installation and `config.json`.
 
 ## 1. Requirements
 
@@ -20,6 +20,22 @@ For using the app once it runs, see [MANUAL.md](MANUAL.md).
 | **Disk space** | about 1 GB for the program and camera tools; camera videos need more (about 62 MB per 2-minute clip). |
 
 Check Node with `node --version` (it must print `v24` or later).
+
+Before installing dependencies from source, add a GitHub personal access token (classic) with `read:packages` to `~/.npmrc` so npm can download `@rouing/doorking-protocol`:
+
+```ini
+//npm.pkg.github.com/:_authToken=<TOKEN>
+```
+
+Run `chmod 600 ~/.npmrc`. Each repo-local `.npmrc` already sets `@rouing:registry=https://npm.pkg.github.com` and contains no token.
+
+Local Docker builds of `api` and `web-ui` require the same `~/.npmrc` as a BuildKit secret. Run this from the repository you want to build to keep credentials out of image layers:
+
+```sh
+DOCKER_BUILDKIT=1 docker build --secret id=npmrc,src="$HOME/.npmrc" .
+```
+
+To build the API with [its Compose file](../docker-compose.yml), run `NPMRC_FILE="$HOME/.npmrc" docker compose build` from the API checkout. Compose passes that file as the `npmrc` build secret.
 
 ## 2. Copy the files
 

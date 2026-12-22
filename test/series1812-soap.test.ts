@@ -259,13 +259,13 @@ test('pushToGate1812 blocks with 409 when writes are disabled and sends 12,288 l
     });
 
     await assert.rejects(
-      () => pushToGate1812(client, req, { files: { [DATA1812_FILE]: image }, enable1812Writes: false }),
+      () => pushToGate1812(client, req, { connType: 'dks_cellular', files: { [DATA1812_FILE]: image }, enable1812Writes: false }),
       (err: Error & { status?: number }) => err.status === 409,
     );
     assert.equal(calls.length, 0);
 
     await assert.rejects(
-      () => pushToGate1812(client, req, { files: { [DATA1812_FILE]: Buffer.alloc(100) }, enable1812Writes: true }),
+      () => pushToGate1812(client, req, { connType: 'dks_cellular', files: { [DATA1812_FILE]: Buffer.alloc(100) }, enable1812Writes: true }),
       (err: Error & { status?: number }) => err.status === 400,
     );
     assert.equal(calls.length, 0);

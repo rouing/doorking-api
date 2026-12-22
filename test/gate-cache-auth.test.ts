@@ -118,7 +118,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
     .map((f) => fs.readFileSync(path.join(routesDir, f), 'utf8'))
     .join('\n');
   const spec = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'openapi.json'), 'utf8'));
-  const IGNORED_META = new Set(['GET /api/openapi.json', 'GET /api/docs', 'GET /api/docs/', 'GET /api/docs/{file}', 'GET /api/download']);
+  const IGNORED_META = new Set(['GET /api/openapi.json', 'GET /api/docs', 'GET /api/docs/', 'GET /api/docs/{file}']);
   const apiKeyRoutes = new Map();
   const allRoutes = new Set();
   for (const m of src.matchAll(/(webOnly\()?route\('(GET|POST|PUT|DELETE)', (`[^`]*`|'[^']*'|G), '([a-z-]+)'/g)) {
@@ -198,6 +198,7 @@ test('OpenAPI GateCapabilities properties exist in client type declarations', as
     return members;
   };
   const clients = [
+    { name: '@rouing/doorking-protocol/contracts', rel: path.join('node_modules', '@rouing', 'doorking-protocol', 'dist', 'contracts.d.ts') },
     { name: 'web-ui/src/types.ts', rel: path.join('..', 'web-ui', 'src', 'types.ts') },
     { name: 'mcp/src/client.ts', rel: path.join('..', 'mcp', 'src', 'client.ts') },
   ];
@@ -208,7 +209,16 @@ test('OpenAPI GateCapabilities properties exist in client type declarations', as
         sub.skip(`${client.name} is not present beside api/`);
         return;
       }
-      const members = extractInterfaceMembers(fs.readFileSync(filePath, 'utf8'), 'GateCapabilities');
+      const source = fs.readFileSync(filePath, 'utf8');
+      if (/(?:import|export)\s+(?:type\s+)?\{[^}]*\bGateCapabilities\b[^}]*\}\s+from\s+['"]@rouing\/doorking-protocol/.test(source)
+        && /export\s+(?:type\s+)?\{[^}]*\bGateCapabilities\b/.test(source)) {
+        const contractPath = path.join(apiRoot, 'node_modules', '@rouing', 'doorking-protocol', 'dist', 'contracts.d.ts');
+        const members = extractInterfaceMembers(fs.readFileSync(contractPath, 'utf8'), 'GateCapabilities');
+        const missing = expectedProps.filter((prop) => !members.has(prop));
+        assert.deepStrictEqual(missing, [], `${client.name} (via @rouing/doorking-protocol) GateCapabilities missing OpenAPI fields`);
+        return;
+      }
+      const members = extractInterfaceMembers(source, 'GateCapabilities');
       const missing = expectedProps.filter((prop) => !members.has(prop));
       assert.deepStrictEqual(missing, [], `${client.name} GateCapabilities missing OpenAPI fields`);
     });
@@ -239,7 +249,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   // Foreign key enforcement rejects writes referencing an unregistered gate across all 23 tables.
   await assert.rejects(() => dk.saveSchedule(store, '5559999', 'owner', { days: [1], time: '09:00', actions: ['transactions'] }),
     (err) => err.code === '23503');
-  await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM), (err) => err.code === '23503');
+  await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM), (err) => err.status === 404);
+  await assert.rejects(() => dk.saveCameraSettings(store, '5559999', 'owner', CAM, dk.SERIES30_MAX_RELAYS), (err) => err.code === '23503');
   const tokCheck = await dk.createSession(store, 'owner');
   const sessCheck = await dk.findSession(store, tokCheck, 60_000);
   await assert.rejects(() => dk.setSessionGate(store, sessCheck.tokenHash, '5559999'), (err) => err.code === '23503');
@@ -292,7 +303,8 @@ test('adoptAdminlessGates and managed_gates foreign keys (cascade, set null)', w
   await assert.rejects(() => store.db.query(`INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
     VALUES ('5559999', 3, 255, '[]', 'ffffff', true, $1)`, [T1]), (err) => err.code === '23503');
   const synMissing = syntheticGate();
-  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner', mode: 255 }), (err) => err.code === '23503');
+  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner', mode: 255 }), (err) => err.status === 404);
+  await assert.rejects(() => dk.archivePull(store, '5559999', { 'names.bin': synMissing.names, 'phone.bin': synMissing.phone, 'cards.bin': synMissing.cards }, { actor: 'owner', mode: 255, systemFamily: 'series30' }), (err) => err.code === '23503');
   await assert.rejects(() => dk.queueEmail(store, { to: 'a@example.com', subject: 'Hi', text: 'x', kind: 'alert', gatePhone: '5559999', category: 'gateFailures' }),
     (err) => err.code === '23503');
 

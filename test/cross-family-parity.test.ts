@@ -23,7 +23,7 @@ import {
 import { decodeRcv1812Event, RCV_1812_RECORD_SIZE } from '../src/board-1812-events.ts';
 import { isWeakEntryCode } from '../src/entry-codes.ts';
 import { addEntry1812 } from '../src/residents-1812.ts';
-import { encodeFrame1812, parseHandshake1812, S1812 } from '../src/transports/series1812-stream.ts';
+import { encodeFrame1812, parseHandshake1812, S1812 } from '@rouing/doorking-protocol/series1812';
 import { Application } from '../web/app.ts';
 
 const PW = 'correct horse battery staple';

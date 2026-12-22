@@ -108,7 +108,7 @@ const STEP_UP = [
   `POST ${G}/sso`, `PUT ${G}/sso/:id`, `DELETE ${G}/sso/:id`, `POST ${G}/sso/:id/test`, `POST ${G}/sso/:id/apply-all`,
   `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
   'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
-  `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`, `POST ${G}/bridge/revoke`,
+  `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`,
   `PUT ${G}/bridges/:id/config`, `POST ${G}/bridges/:id/restart`,
   `PUT ${G}/bridges/:id/radio`, `POST ${G}/bridges/:id/radio/at`, `POST ${G}/bridges/:id/radio/recover`,
   `PUT ${G}/bridges/:id/admin/e220`,

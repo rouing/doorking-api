@@ -60,12 +60,18 @@ export function requestHost(req: FastifyRequest): string {
  * Create auth.
  *
  * @param deps - Injected module dependencies.
+ * @param listeningPort - Actual HTTP port for the loopback authorities.
  * @returns Operation result.
  */
-export function createAuth(deps: ContextModule) {
-  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PORT, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, socialFlowsOptions, ssoFlowsOptions, store } = deps;
+export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT) {
+  const { config, gateEvents, IDLE_MS, MAX_AGE_MS, MAX_FAILED_SIGN_INS, PUBLIC_HOSTS, SIGN_IN_WINDOW_MS, STEP_UP_MS, socialFlowsOptions, ssoFlowsOptions, store } = deps;
   const PUBLIC_HOST_SET = new Set(PUBLIC_HOSTS);
   const INTERNAL_HOST_SET = new Set(config.server.internalHosts);
+  const localhostOrigin = () => `http://localhost:${listeningPort()}`;
+  function isLoopbackHost(host: string): boolean {
+    const port = listeningPort();
+    return port > 0 && (host === `127.0.0.1:${port}` || host === `localhost:${port}`);
+  }
   let domainToGate = new Map<string, { phone: string; slug: string | null }>();
   let phoneToDomain = new Map<string, string>();
   async function reloadDomains(): Promise<void> {
@@ -98,9 +104,7 @@ export function createAuth(deps: ContextModule) {
       return false;
     }
     const host = requestHost(req);
-    return host === `127.0.0.1:${PORT}`
-      || host === `localhost:${PORT}`
-      || INTERNAL_HOST_SET.has(host);
+    return isLoopbackHost(host) || INTERNAL_HOST_SET.has(host);
   }
   const isPublicHost = (host: string): boolean => {
     const h = normalizeHostHeader(host);
@@ -108,15 +112,14 @@ export function createAuth(deps: ContextModule) {
   };
   const isAllowedHost = (host: string): boolean => {
     const h = normalizeHostHeader(host);
-    return h === `127.0.0.1:${PORT}`
-      || h === `localhost:${PORT}`
+    return isLoopbackHost(h)
       || PUBLIC_HOST_SET.has(h)
       || domainToGate.has(h)
       || INTERNAL_HOST_SET.has(h);
   };
   const isAllowedOrigin = (origin: string): boolean => {
     const lc = String(origin || '').trim().toLowerCase();
-    if (lc === `http://127.0.0.1:${PORT}` || lc === `http://localhost:${PORT}`) return true;
+    if (lc.startsWith('http://')) return isLoopbackHost(lc.slice('http://'.length));
     if (!lc.startsWith('https://')) return false;
     const hostPart = lc.slice('https://'.length);
     if (!hostPart || hostPart.includes('/')) return false;
@@ -400,8 +403,8 @@ export function createAuth(deps: ContextModule) {
       const webOrigin = `https://${host}`;
       return { rpID: host, origin: androidOrigins.length ? [webOrigin, ...androidOrigins] : webOrigin, challenges };
     }
-    if (host === `localhost:${PORT}`) {
-      const webOrigin = `http://localhost:${PORT}`;
+    if (host.startsWith('localhost:') && isLoopbackHost(host)) {
+      const webOrigin = `http://${host}`;
       return { rpID: 'localhost', origin: androidOrigins.length ? [webOrigin, ...androidOrigins] : webOrigin, challenges };
     }
     return null;
@@ -421,14 +424,13 @@ export function createAuth(deps: ContextModule) {
     const h = normalizeHostHeader(host);
     if (!h) return null;
     if (isPublicHost(h)) return `https://${h}`;
-    if (h === `localhost:${PORT}` || h === `127.0.0.1:${PORT}`) return `http://${h}`;
+    if (isLoopbackHost(h)) return `http://${h}`;
     return null;
   };
   const socialHubOrigin = (req: FastifyRequest): string | null => {
     if (PUBLIC_HOSTS[0]) return `https://${PUBLIC_HOSTS[0]}`;
     return originForAllowedHost(requestHost(req));
   };
-  const NO_SOCIAL_SITE = `Social sign-in works only over HTTPS on a configured domain or at http://localhost:${PORT}`;
   async function reloadSso(): Promise<void> {
     const gateProviders = await dk.loadAllEnabledGateSsoProviders(store);
     ssoProviders = gateProviders;
@@ -462,7 +464,7 @@ export function createAuth(deps: ContextModule) {
     if (PUBLIC_HOSTS[0]) return `https://${PUBLIC_HOSTS[0]}`;
     const rp = relyingParty(req);
     const webOrigin = rp ? (Array.isArray(rp.origin) ? rp.origin[0] : rp.origin) : null;
-    return webOrigin || `http://localhost:${PORT}`;
+    return webOrigin || localhostOrigin();
   };
   /** Base SSO callback URL displayed in Gate SSO admin DTOs (`${publicOrigin}/api/sso`). */
   const gateSsoCallbackBaseUrl = (req: FastifyRequest): string => `${gateSsoOrigin(req)}/api/sso`;
@@ -479,13 +481,12 @@ export function createAuth(deps: ContextModule) {
       ...(includeReqOrigin ? [reqOrigin] : []),
       ...(hubOrigin ? [hubOrigin] : []),
     ];
-    if (!origins.length) origins.push(`http://localhost:${PORT}`);
+    if (!origins.length) origins.push(localhostOrigin());
     return [...new Set(origins)].map((origin) => `${origin}/api/sso/${providerId}/callback`);
   }
   /** Redirect URI displayed in Gate SSO admin DTOs. */
   const gateSsoRedirectUri = (req: FastifyRequest, providerId: string, gatePhone?: string): string =>
     (gatePhone ? gateSsoRedirectUris(req, gatePhone, providerId)[0] : `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`);
-  const NO_SSO_SITE = `Single sign-on works only over HTTPS on a configured domain or at http://localhost:${PORT}`;
   const isPublic = (req: FastifyRequest) => isPublicHost(requestHost(req));
   /**
    * Cookie options for @fastify/cookie: session cookie is SameSite=Strict; SSO binding cookie is SameSite=Lax (cross-site callback).
@@ -625,9 +626,11 @@ export function createAuth(deps: ContextModule) {
     return undefined;
   }
 
-  const NO_PASSKEY_SITE = `Passkeys work only over HTTPS on a configured domain or at http://localhost:${PORT}`;
   return {
     get SSO() { return allSsoProviders(); },
+    get NO_PASSKEY_SITE() { return `Passkeys work only over HTTPS on a configured domain or at ${localhostOrigin()}`; },
+    get NO_SOCIAL_SITE() { return `Social sign-in works only over HTTPS on a configured domain or at ${localhostOrigin()}`; },
+    get NO_SSO_SITE() { return `Single sign-on works only over HTTPS on a configured domain or at ${localhostOrigin()}`; },
     approvals, pushApprovals, biometricChallenges, reauthNeed, RESET_PER_ACCOUNT, PER_ADDRESS, overLimit, clientIp,
     newSetupCode, setupCodeMatches, endSetup, oneSetupAtATime, clearFailedSignIn, signInKeys, countTry, clearFailures,
     sweepSessions, sessionFromToken, sessionClientFor, sessionTokenFor, NATIVE_SESSION_PREFIX, currentSession,
@@ -635,7 +638,7 @@ export function createAuth(deps: ContextModule) {
     relyingParty, isPublic, reloadDomains, isInternalRequest, isPublicHost, isAllowedHost, isAllowedOrigin, gatePhoneForHost,
     hostGatePhone, verifiedDomainOf, allAllowedPublicHosts, verifiedDomainsSnapshot, reloadSso, allSsoProviders,
     loginSsoList, providerOf, ssoFlows, ssoRedirect, gateSsoCallbackBaseUrl, gateSsoRedirectUri, gateSsoRedirectUris,
-    NO_SSO_SITE, socialFlows, socialProviders, socialProviderOf, originForAllowedHost, socialHubOrigin, NO_SOCIAL_SITE,
-    sessionCookieOpts, ssoCookieOpts, socialCookieOpts, confirmOwnPassword, passwordOff, verifySseAuth, openSseStream, NO_PASSKEY_SITE,
+    socialFlows, socialProviders, socialProviderOf, originForAllowedHost, socialHubOrigin,
+    sessionCookieOpts, ssoCookieOpts, socialCookieOpts, confirmOwnPassword, passwordOff, verifySseAuth, openSseStream,
   };
 }

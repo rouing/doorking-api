@@ -40,7 +40,7 @@ import {
   S30_PHONE_LEN,
   type ByteStream,
   type Series30Timing,
-} from './series30-stream.ts';
+} from '@rouing/doorking-protocol/series30';
 
 // --- TC-1 provisional timing for 19200 half-duplex LoRa bridge link ---
 export const SERIAL_BRIDGE_TIMING: Readonly<Series30Timing> = Object.freeze({

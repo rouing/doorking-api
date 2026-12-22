@@ -53,8 +53,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Validates and normalizes a `config_set` request body (`AC-21`, `PC-7`, `UD-F5`, `UD-F12`, `INV-24`).
- * Accepts `RC-5` field names (`ethUseStatic`, `ethIp`, `ethNetmask`, `ethGateway`, `ethDns`) as well as
- * `netMode` (`'dhcp' | 'static'`), `ip`, `mask`, `gw`, `dns`. Strictly rejects any Wi-Fi fields.
+ * Accepts `netMode` (`'dhcp' | 'static'`), `ip`, `mask`, `gw`, `dns` and translates them to firmware `eth*`
+ * RPC fields. Strictly rejects any Wi-Fi fields.
  */
 export function checkConfigSet(body: unknown): ConfigSetPayload {
   if (!isPlainObject(body)) {
@@ -82,7 +82,6 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     out.hostname = body.hostname;
   }
 
-  let ethUseStatic: boolean | undefined;
   if (body.netMode !== undefined) {
     if (body.netMode !== 'dhcp' && body.netMode !== 'static') {
       throw bridgeAdminFailure('invalid_arg', {
@@ -90,55 +89,28 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
         message: "Network mode must be 'dhcp' or 'static'.",
       });
     }
-    ethUseStatic = body.netMode === 'static';
-  }
-  if (body.ethUseStatic !== undefined) {
-    if (typeof body.ethUseStatic !== 'boolean') {
-      throw bridgeAdminFailure('invalid_arg', {
-        field: 'ethUseStatic',
-        message: 'ethUseStatic must be a boolean.',
-      });
-    }
-    if (ethUseStatic !== undefined && ethUseStatic !== body.ethUseStatic) {
-      throw bridgeAdminFailure('invalid_arg', {
-        field: 'ethUseStatic',
-        message: 'netMode and ethUseStatic disagree.',
-      });
-    }
-    ethUseStatic = body.ethUseStatic;
-  }
-  if (ethUseStatic !== undefined) {
-    out.ethUseStatic = ethUseStatic;
+    out.ethUseStatic = body.netMode === 'static';
   }
 
-  const ipPairs: Array<['ethIp' | 'ethNetmask' | 'ethGateway' | 'ethDns', string, string, boolean]> = [
-    ['ethIp', 'ethIp', 'ip', false],
-    ['ethNetmask', 'ethNetmask', 'mask', false],
-    ['ethGateway', 'ethGateway', 'gw', true],
-    ['ethDns', 'ethDns', 'dns', true],
+  const ipFields: Array<['ethIp' | 'ethNetmask' | 'ethGateway' | 'ethDns', string, boolean]> = [
+    ['ethIp', 'ip', false],
+    ['ethNetmask', 'mask', false],
+    ['ethGateway', 'gw', true],
+    ['ethDns', 'dns', true],
   ];
 
-  for (const [targetKey, primary, alias, allowEmpty] of ipPairs) {
-    const hasPrimary = body[primary] !== undefined;
-    const hasAlias = body[alias] !== undefined;
-    const raw = hasPrimary ? body[primary] : body[alias];
-    if (hasPrimary || hasAlias) {
-      if (hasPrimary && hasAlias && body[primary] !== body[alias]) {
-        throw bridgeAdminFailure('invalid_arg', {
-          field: primary,
-          message: `${primary} and ${alias} disagree.`,
-        });
-      }
-      if (typeof raw !== 'string' || ((!allowEmpty || raw !== '') && !isValidIpv4(raw))) {
-        throw bridgeAdminFailure('invalid_arg', {
-          field: hasPrimary ? primary : alias,
-          message: allowEmpty
-            ? 'Enter an IPv4 address such as 192.0.2.10 (or leave empty to clear).'
-            : 'Enter an IPv4 address such as 192.0.2.10.',
-        });
-      }
-      out[targetKey] = raw;
+  for (const [targetKey, inputKey, allowEmpty] of ipFields) {
+    if (body[inputKey] === undefined) continue;
+    const raw = body[inputKey];
+    if (typeof raw !== 'string' || ((!allowEmpty || raw !== '') && !isValidIpv4(raw))) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: inputKey,
+        message: allowEmpty
+          ? 'Enter an IPv4 address such as 192.0.2.10 (or leave empty to clear).'
+          : 'Enter an IPv4 address such as 192.0.2.10.',
+      });
     }
+    out[targetKey] = raw;
   }
 
   if (out.ethUseStatic === true && (!out.ethIp || !out.ethNetmask)) {
@@ -294,7 +266,7 @@ interface RadioFieldSpec {
   max: number;
 }
 
-const RADIO_FIELDS: readonly RadioFieldSpec[] = [
+export const RADIO_FIELDS: readonly RadioFieldSpec[] = [
   { key: 'sf', at: 'SF', label: 'SF', min: 7, max: 12 },
   { key: 'bw', at: 'BW', label: 'Bandwidth', min: 0, max: 2 },
   { key: 'cr', at: 'CR', label: 'Coding rate', min: 1, max: 4 },
@@ -326,7 +298,7 @@ export function checkRadioSettings(
     throw bridgeAdminFailure('invalid_arg', { message: 'Request body must be a JSON object.' });
   }
 
-  if (body.farUnitAcknowledged !== true && body.acknowledgeFarUnit !== true) {
+  if (body.farUnitAcknowledged !== true) {
     throw bridgeAdminFailure('invalid_arg', {
       field: 'farUnitAcknowledged',
       message: 'Confirm that the radio at the gate will be changed to match; this bridge cannot change it.',
