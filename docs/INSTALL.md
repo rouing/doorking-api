@@ -167,7 +167,7 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
 | `database.testName` | `doorking_test` | database the tests use (same login) |
 | `dks.url` | `https://dksdb.dksoftware.com/DkWebService.asmx` | DKS Cloud address (env override `DKS_URL`) |
 | `dks.enable1812Writes` | `false` | operator kill switch for **sending changes** to DoorKing 1812 gates (`Send1812`, direct TCP/RS-232 sends, Web Serial `send`, and `send` schedules). While `false`, those sends return HTTP `409` and clients disable **Send**; pulls, live relays, and working-copy edits (which are only saved on the server and sent later) keep working. Env override `DKS_ENABLE_1812_WRITES=true\|false`. Left `false` by default because sending to 1812 boards has not yet been verified on physical hardware; turn it on only for boards you are prepared to test yourself. Series 30 and Series 4E gates are not affected |
-| `dks.sendOldStamp` | `true` | send the last pull's download stamps as `OldSendStamp` and write new ones on DKS Cloud Series-30 sends |
+| `dks.sendOldStamp` | `true` | on DKS Cloud sends to Series 30 and Series 4E gates, write fresh download stamps so other DoorKing software can tell the board was changed. DKS Cellular and IM Server Modem sends also carry the last pull's stamps as `OldSendStamp`. Does not affect the direct-link or Web Serial stamp check (env override `DKS_SEND_OLD_STAMP=true\|false`) |
 | `security.sessionIdleMinutes` | `30` | browser session sign-out after this long without activity |
 | `security.sessionMaxHours` | `168` | browser session sign-out this long after signing in, even when active (7 days) |
 | `security.nativeSessionIdleDays` | `90` | native mobile/desktop bearer session idle timeout in days |
@@ -219,13 +219,13 @@ Relative paths are relative to the folder `config.json` is in. Unknown names and
   - **Local Claim Code, USB-C console & Local Setup Page (`DC-15`, `DC-27`, `SB-33`):** because `GPIO35` (BOOT) is shared with Ethernet RMII `TXD1` on both Waveshare ESP32-P4 boards, claiming a bridge requires no physical button press: read the 16-hex `deviceId` and RAM-only 8-character Crockford Base32 **Local Claim Code** (`XXXX-XXXX`) from the **USB-C console** (`115200` 8N1) or the bridge's **Local Setup Page** (`http://<bridge-ip>/`), and submit them to `POST /api/gates/:phone/bridges` (verified against `hello.claimCodeHash` with a 5-failure per-`deviceId` lockout per 15 minutes).
   - **Relay-timer never-abandon cadence (`SB-11`):** on `serial_bridge` gates, timed hold-open auto-releases in `relay_timers` are never deleted after a fixed retry limit; while the gate exists and `conn_type = 'serial_bridge'`, failed releases retry every **30 s** for the first 10 attempts and every **5 minutes** thereafter (plus an immediate retry on bridge reconnect when `serialReady` is true), alerting gate admins once on the **3rd failure** and once again after **24 hours** if still unreleased.
   - **Radio & stick firmware security bounds (`SEC-6`, `SEC-10`):** USB LoRa stick firmware updates (`SEC-6`) accept only a hex firmware key from the server's bundled `STICK_FIRMWARES` map (never raw binary bytes or arbitrary URLs), and LoRa radio configuration (`SEC-10`) accepts only bounded structured parameters (`address: 0..65535`, `channel: 0..83`, `airDataRate`, `txPowerDbm`, `netId: 0..255`, `cryptKeyHex: ^[0-9A-Fa-f]{4}$`) and never raw AT command strings.
-- **Browser-bridged Local RS-232 (`local_serial`, Web Serial):** requires **no** `transports.*` toggle in `config.json` and **no** server-side `serialport` addon. A gate admin plugs a USB-to-RS-232 adapter into their laptop at the gate and uses a desktop Chromium browser (Chrome or Edge) over HTTPS (or `http://localhost`) to pull residents (`131,072`-byte `FULLHTTP.BIN`), pull transactions (`100,006`-byte `rcv_out.bin`), send the working copy, or toggle live relays via short-lived server leases (`/api/gates/:phone/local-sync/*`). Works both for standalone `local_serial` gates and as an on-site fallback on any existing DKS Cloud or direct gate.
+- **Browser-bridged Local RS-232 (`local_serial`, Web Serial):** requires **no** `transports.*` toggle in `config.json` and **no** server-side `serialport` addon. A gate admin plugs a USB-to-RS-232 adapter into their laptop at the gate and uses a desktop Chromium browser (Chrome or Edge) over HTTPS (or `http://localhost`) to pull residents (`131,072`-byte `FULLHTTP.BIN` on Series 30/4E, or `6,144`-byte `data1812.bin` on DoorKing 1812), pull transactions (`100,006`-byte `rcv_out.bin` on Series 30/4E, or `6,528`-byte `RCV_OUT.BIN` on 1812), send the working copy, or toggle live relays via short-lived server leases (`/api/gates/:phone/local-sync/*`). Works both for standalone `local_serial` gates and as an on-site fallback on any existing DKS Cloud or direct gate.
 
 *(Note: OpenID Connect SSO providers are configured per gate in **System Settings → Single sign-on (SSO)**, section 6b.)*
 
 **Overrides**, highest first: command-line flags (`--host`, `--port`, `--public-host`, `--media`, `--logs`, `--key-file`, `--site-name`,
 `--memory`, `--area-codes`, `--model`, `--anti-passback`, `--interface-1816`), then environment variables (`HOST`, `PORT`,
-`PUBLIC_HOST`, `PUBLIC_IP`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `BRIDGE_ENABLED`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `DKS_URL`, `DKS_ENABLE_1812_WRITES`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
+`PUBLIC_HOST`, `PUBLIC_IP`, `INTERNAL_HOSTS`, `CUSTOM_DOMAINS_ENABLED`, `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_A_TARGETS`, `CUSTOM_DOMAIN_REQUIRE_TXT`, `TRUST_PROXY`, `BRIDGE_ENABLED`, `ANDROID_PLAY_URL`, `WINDOWS_STORE_URL`, `WINDOWS_DOWNLOAD_URL`, `MEDIA_DIR`, `LOGS_DIR`, `KEY_FILE`, `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `DKS_URL`, `DKS_ENABLE_1812_WRITES`, `DKS_SEND_OLD_STAMP`, `FFMPEG_PATH`), then `config.json`, then the defaults. `--config <file>` (or
 `DOORKING_CONFIG`) reads another config file.
 
 The gate-match values sent to DKS Cloud come from, lowest first: `gateDefaults`, then the command-line flags,
@@ -451,11 +451,24 @@ the slash), `https://<host>/realms/<realm>` (Keycloak), `https://<host>/applicat
 
 ## 7. Update
 
+Before updating, back up the database (section 8) and keep that dump: it is the only way back to an older release.
+
 1. `git pull` in `doorking-api` (or replace the program files, keeping `config.json`, `doorking.key`, `logs/` and `media/`).
 2. `npm install` and restart the API server (`sudo systemctl restart doorking`).
 3. If self-hosting `doorking-webui` without Docker, `git pull`, `npm ci && npm run build`, and copy `dist/` to `/var/www/doorking-web-ui` (an update to the static web UI alone doesn't require restarting the API server; open browser tabs detect the new service worker and prompt to reload). (With `doorking-docker`, simply run `docker compose pull && docker compose up -d`.)
 
 The database updates its own tables on start (see [DB.md](DB.md)); there is no separate migration step.
+
+**Docker (`DKS_SEND_OLD_STAMP`):** both Compose files pass `DKS_SEND_OLD_STAMP` to the `api` service. To turn download-stamp sending off, set `DKS_SEND_OLD_STAMP=false` in `.env` and run `docker compose up -d api`. An empty or absent value keeps the default (`true`).
+
+**Upgrade rollout step (Series 30 gates):** after upgrading, pull residents once on every Series 30 gate—whatever its link—before changing its **Area codes** setting and before any edit or send. If the gate's setting says `10 Area Codes` while the board is still in 255 mode, set it back to `255 Area Codes` before that pull.
+
+**Downgrade steps:** the database cannot be converted back in place. Releases up to `v1.0.30` do not work with a database that migrations `0001`–`0005` have updated.
+1. If you have no dump from before the upgrade, or you need to keep a Series 4E gate, keep the new server. Older releases do not support Series 4E and could treat the board as Series 30.
+2. Release any relay that is held open, and check it at the gate. The older server will not know about the hold.
+3. Stop the new server and back up its database separately.
+4. Restore the pre-upgrade dump into an empty database (section 8), then start the older server. **Everything saved since that dump is lost**, including edits, history and accounts.
+5. Pull residents once on every gate before any edit or send. This matters most for gates set to `10 Area Codes`.
 
 ## 8. Back up
 

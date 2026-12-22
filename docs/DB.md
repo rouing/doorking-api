@@ -327,7 +327,10 @@ Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and p
 | `added_by`, `added_at` | TEXT, TIMESTAMPTZ | who added it, when |
 | `verified` | BOOLEAN, default `true` | `false` while an initial `POST /api/gates` pull is staged; flipped to `true` (with `admin` `gate_access` granted) once the pull succeeds |
 | `conn_type` | TEXT, NOT NULL, default `'dks_cellular'` | connection type: DKS Cloud SOAP (`'dks_cellular'`, `'dks_data_ip'`, `'dks_voip'`, `'im_server_modem'`), server-initiated direct stream (`'network_tcp'`, `'rs232'`, `'serial_bridge'`), or client-bridged browser Web Serial (`'local_serial'`). No SQL schema migration was required to add `'local_serial'` because `conn_type` is `TEXT` and reuses `serial_baud` |
-| `system_family` | TEXT, NOT NULL, default `'series30'` | DoorKing hardware family (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`): `'series30'` (1833/1834/1835/1837/1838), `'series4e'` (1803PC/1815/1817/1818) or `'series1812'` (1812 Access Plus) |
+| `system_family` | TEXT, NOT NULL | DoorKing hardware family, no default (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`): `'series30'` (1833/1834/1835/1837/1838), `'series4e'` (1803PC/1815/1817/1818) or `'series1812'` (1812 Access Plus) |
+| `board_model` | TEXT, null | optional board model (`1833`/`1834`/`1835`/`1837`/`1838` on `series30`; `1803PC`/`1815`/`1817`/`1818` on `series4e`; `NULL` = Not set) |
+| `board_revision` | TEXT, null | optional board revision letter (`NULL` = Unknown) |
+| `mem_plus` | TEXT, null | optional Series 4E MemPLUS flag (`'Y'`, `'N'`, or `NULL` = Not set) |
 | `board_info` | JSONB, null | hardware metadata reported by the board during handshake (e.g. `{ boardId: 1971, fwRev, compatSuffix }`, where `boardId` is the system ID reported in the handshake) |
 | `dks_phone` | TEXT, null | optional 10-digit System Phone sent to DKS Cloud when two panels share one System ID (`phone` holds the gate's synthetic `900...` key; admin-only in `GET /api/gates/:phone/login`) |
 | `net_host` | TEXT, null | direct TCP gate host or IP literal when `conn_type = 'network_tcp'` (admin-only in `GET /api/gates/:phone/login`) |
@@ -484,13 +487,13 @@ pulled `rcv_out.bin` itself isn't kept.
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `copy` | TEXT | `'pulled'`, `'base'`, or `'working'` (`CHECK (copy IN ('pulled', 'base', 'working'))`; `'base'` is the latest residents pull, i.e. what the gate holds) |
-| `name` | TEXT | `names.bin`, `phone.bin`, `cards.bin` (`series30`), or `data1812.bin` (`series1812`); `rcv_out.bin` isn't kept (see `tx_history`). Pending Series-1812 password edits moved out of `gate_files` (`secrets1812.json`) into `gate_working_secrets` in migration `0003_history_prefs_board_model_and_secrets` |
+| `name` | TEXT | `names.bin`, `phone.bin`, `cards.bin` (`series30` / `series4e`), or `data1812.bin` (`series1812`); `rcv_out.bin` isn't kept (see `tx_history`). Pending Series-1812 password edits moved out of `gate_files` (`secrets1812.json`) into `gate_working_secrets` in migration `0003_history_prefs_board_model_and_secrets` |
 | `data` | BYTEA | the file, **encrypted** (12-byte IV, 16-byte tag, ciphertext) |
 | `saved_at` | TIMESTAMPTZ | when it was pulled |
-| `area_code_mode` | INTEGER, null | `10` or `255` on `series30`/`series4e`, `NULL` on `series1812` (`CHECK (area_code_mode IS NULL OR area_code_mode IN (10, 255))`) |
+| `area_code_mode` | INTEGER, null | `10`, `255`, or `NULL` (`CHECK (area_code_mode IS NULL OR area_code_mode IN (10, 255))`). Holds the area-code mode recorded with the stored copy; `NULL` means not recorded (read by detection), or not applicable on `series1812`. A base stored before this column existed has no recorded mode until the gate's next pull or send, which records one (using the gate's area-code setting where neither the pulled image nor the stored base states a mode) |
 
 Primary key (`phone`, `copy`, `name`). Change maps (`.map`) are not stored: they're worked out from `base` and the
-built working copy. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file. The layouts of the files are in [BITMAP.md](BITMAP.md).
+built working copy. Download stamps are not stored separately; expected stamps are read from the base `names.bin`. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file. The layouts of the files are in [BITMAP.md](BITMAP.md).
 
 ### `gate_working_secrets`: pending encrypted working-copy secrets (`src/gate-cache.ts`)
 
@@ -522,8 +525,8 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 |---|---|
 | `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`/`Device`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`), `slot_meta` (nullable `JSONB`: 1812 per-slot metadata such as `slotIndex`, `dirCodeByte`, `deviceOnly`, `devType`, `deviceNumber`, `timeZones`, `relayMode`). Primary key (`phone`, `seq`); index `gate_residents_phone_code` on (`phone`, `directory_code`) |
 | `gate_cards` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
-| `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts` for `series30` or `src/settings-1812.ts` for `series1812`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps, and 1812 troubleshooting/configuration bytes) are stored and written back too; users can't change them. Secret fields are left out: master code (in `managed_gates`), plus 1812 `password` and `dslPassword` (pending edits stored encrypted in `gate_working_secrets`). Primary key (`phone`, `key`) |
-| `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (255 or 10), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` or `{ "data1812.bin": 6144 }` file lengths) |
+| `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts` for `series30` / `series4e` or `src/settings-1812.ts` for `series1812`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps, and 1812 troubleshooting/configuration bytes) are stored and written back too; users can't change them. Secret fields are left out: master code (in `managed_gates`), plus 1812 `password` and `dslPassword` (pending edits stored encrypted in `gate_working_secrets`). Primary key (`phone`, `key`) |
+| `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (`NOT NULL`; `255` or `10`: recorded mode of the working copy; writers set it and no reader derives it from the bytes; `series1812` stores `255` as an unused placeholder), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` or `{ "data1812.bin": 6144 }` file lengths) |
 | `gate_state` | the checks of the latest pull: `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `pulled_at`, `checked_at`, `round_trip_ok`, `problems` (JSONB: `[{ file, bytes, offsets, settings?, error? }]`), `rebuild_ok`, `rebuild_problems` (the rebuild check, same shape; null for pulls checked before 2026-11-13) |
 
 **Building the files** (`buildFiles`): from the base copy, in this order: the directory code digits (if changed);
@@ -559,11 +562,11 @@ length isn't 64000/63104 with an empty directory (the layout is told from the le
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `relay` | INTEGER | relay number (`0`–`18`) |
-| `release_at` | TIMESTAMPTZ, null | when the timer should release the relay; null for a hold recorded without a timer |
+| `release_at` | TIMESTAMPTZ, null | when the timer should release the relay; `NULL` for a hold recorded without a timer |
 | `set_by`, `created_at` | TEXT, TIMESTAMPTZ | user who started the timer, when |
 | `attempts`, `last_error` | INTEGER, TEXT null | release attempts and the latest error |
 
-Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
+Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`. Every recorded relay hold has a row here: non-null `release_at` means a timed auto-release is scheduled, while `NULL` means the relay is recorded as held open with no timer (cleared by releasing the relay or by `DELETE /api/gates/{phone}/relays/{relay}/hold-record`).
 
 ### `gate_pull_archive` and `gate_pull_archive_files`: point-in-time pull snapshots (`src/pull-archive.ts`)
 
@@ -574,7 +577,7 @@ Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`.
 | `pulled_at`, `actor`, `hash` | TIMESTAMPTZ, TEXT, TEXT | pull timestamp, user/schedule actor, content hash |
 | `residents_count`, `cards_count` | INTEGER | summary counts at pull time |
 | `system_family` | TEXT, NOT NULL | hardware family at pull time (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`) |
-| `area_code_mode` | INTEGER, null | `NULL` on `series1812`, `10` or `255` on `series30`/`series4e` (`gate_pull_archive_area_code_mode_check`) |
+| `area_code_mode` | INTEGER, null | `10`, `255`, or `NULL` (`gate_pull_archive_area_code_mode_check`: `NULL` on `series1812`, `10` or `255` on `series30`/`series4e`). An archived pull is skipped only when the gate's newest row has the same `hash` and the same `area_code_mode` |
 
 Inline binary columns (`names_bin`, `phone_bin`, `cards_bin`) were backfilled into `gate_pull_archive_files` and dropped by migration `0001_backfill_pull_archive_files`.
 

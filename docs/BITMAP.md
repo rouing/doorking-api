@@ -14,6 +14,8 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
   stored as raw bytes (`gate_working.extra`, DB.md) and written back, so they are sent exactly as pulled.
 - **Samples:** the values in this gate's pull of 2026-11-13.
 
+Related docs: [`BITMAP-VALIDATION.md`](BITMAP-VALIDATION.md) (binary verification notes), [`BITMAP-40E.MD`](BITMAP-40E.MD) (Series 4E packer/layout details), [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD) (1803PC notes), [`COMPATABILITY.MD`](COMPATABILITY.MD) (cross-model compatibility notes), and [`BITMAP-1812.md`](BITMAP-1812.md) (DoorKing 1812 Access Plus).
+
 ## Encodings
 
 | Name | Bytes | Meaning |
@@ -26,25 +28,32 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | digit flag | 1 | `01` = on, `0A` = off (written like a digit, `0A` = 0) |
 | Unix time | 4 | seconds since 1970-01-01 UTC, little-endian; `FF FF FF FF` = none |
 | time | 2 | hour byte (`80` = set, `+20` = PM, low 5 bits = BCD hour 1–12), then BCD minute; `FF` hour = unset |
-| day mask | 1 | bit 7 = Sun … bit 1 = Sat; `FF` = not set (kept apart from `00`, no days) |
+| day mask | 1 | MSB-first: `0x80` = Sun, `0x40` = Mon, `0x20` = Tue, `0x10` = Wed, `0x08` = Thu, `0x04` = Fri, `0x02` = Sat, `0x01` unused; `FF` = not set (kept apart from `00`, no days) |
 | bit mask | 1 | bit *n* = relay *n* (postal/rotary), elevator *n*+1, or hold-open row *n*+1 (bit 7 = Hol) |
 | text | n | ASCII, space padded |
 
-## names.bin (64000 bytes; 63104 in 10-area-code mode)
+## names.bin (three stored shapes: S1, S2, S3)
+
+Stored `names.bin` buffers take one of three shapes:
+- **S1** (`64,000` B / `0xFA00`): directory at `0xF80`, 255 area codes at `0xA41`.
+- **S2** (`64,000` B / `0xFA00`): directory at `0xF80`, 10 area codes at `0x44` (used when a 10-AC Series 30 image is packed over IP).
+- **S3** (`63,104` B / `0xF680`): directory at `0xC00`, 10 area codes at `0x44` (non-IP 10-AC packer output).
+
+The direct-link and `FULLHTTP.BIN` wire shape is **always** `64,000` bytes (S1 or S2). S3 differs from S2 only by `0x380` bytes of `0xFF` padding at `[0xC00, 0xF80)`.
 
 ### Header and settings
 
 | Offset | Size | Setting | Encoding | Key / page | Notes |
 |---|---|---|---|---|---|
 | `000`–`003` | 4 | Master code | one digit per byte, `00` = 0 | `masterCode` / System Settings (read-only) | written from the master code saved with the gate's login (`managed_gates`), not copied from the pull. `00` = 0 is what DoorKing32's send builders write (character − `'0'`) and its receive check expects; the app also reads `0A` as 0 |
-| `004` | 1 | Relay 1 strike time (s) | byte | `relay1Time` / Relays | `00` while Tracker 1 is ticked |
-| `005` | 1 | Relay 2 strike time (s) | byte | `relay2Time` / Relays | `00` while Tracker 2 is ticked |
+| `004` | 1 | Relay 1 strike time (s) | plain integer byte `0..99` (`0x00..0x63`), **not BCD** | `relay1Time` / Relays | `00` when Additional Relays / Tracker 1 is ticked |
+| `005` | 1 | Relay 2 strike time (s) | plain integer byte `0..99` (`0x00..0x63`), **not BCD** | `relay2Time` / Relays | `00` when Additional Relays / Tracker 2 is ticked |
 | `006` | 1 | Multiple systems | `01` = yes, `0A` = no (digit-style flag) | `multipleSystems` / System Settings (read-only) | System Information checkbox (account record `+0x118`); name from the manual's list; samples `0A` |
 | `007`–`00A` | 4 | Relay 1 tones: Momentary, Hold, Release, Hold 1 Hr | tone | `relay1Tone…` / Relays | |
 | `00B`–`00E` | 4 | Relay 2 tones | tone | `relay2Tone…` / Relays | |
 | `00F` | 1 | Dial type | `01` = Rotary, `0A` = Tone | `dialType` / System Settings (read-only) | labelled "Dial Type:" in DoorKing32's settings report; samples `0A` |
 | `010` | 1 | Talk time | seconds, `FF` = unset (shown m:ss) | `talkTime` / System Settings | |
-| `011` | 1 | Relay 0 strike time (s) | byte | `relay0Time` / Relays | |
+| `011` | 1 | Relay 0 strike time (s) | plain integer byte `0..99` (`0x00..0x63`), **not BCD** | `relay0Time` / Relays | |
 | `012` | 1 | blank (`FF`) | | | |
 | `013`–`014` | 2 | Relay 1 entry code range To (write-only mirror) | BCD | | DoorKing32 mirrors Relay 1's entry code range To (`0B2`–`0B3`, `FF FF` when blank) here on send (`FUN_004aad40` / `FUN_004b0020`), while read-back reads `0B2`–`0B3` (some pulls may hold `FF FF` if written by an older tool or before the range was changed) |
 | `015`–`018` | 4 | Last download stamp 1 | Unix time, little-endian | `downloadStamp1` / System Settings (read-only) | written by the program that last sent; on a receive DoorKing32 compares it with its own copy and, if different, switches to "Send All Data because another PC has downloaded to this System"; samples 2026-11-05 17:40:00 UTC |
@@ -72,7 +81,7 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | `0C6`–`0CD` | 8 | Elevator Reference ER1–ER8 elevators | bit mask (elevator) | `elevator{1–8}Elevators` / Elevator Reference | |
 | `0CE`–`0F6` | 41 | blank (`FF`) | | | |
 | `0F7` | 1 | Relay / Elevator: relay 0 | bit mask (elevator) | `relay0Elevators` / Relay / Elevator | confirmed (`elev3_relay0_elev1`) |
-| `0F8`–`0FA` | 3 | Middle shown directory entry pointer | 24-bit BE offset, counted from `F80` in both modes | written on save (`residents-edit.ts`) | browsing the directory on the gate starts here |
+| `0F8`–`0FA` | 3 | Middle shown directory entry pointer | 24-bit BE offset, counted from `F80` in all three shapes | written on save (`residents-edit.ts`) | browsing the directory on the gate starts here |
 | `0FB` | 1 | Memory chips (reported by the gate) | `00` Standard, `01` MemPLUS, `05` anti-pass back | `memoryChips` / System Settings (read-only) | DoorKing32 writes its MemPLUS choice (0/1) on a send; on a receive (block 1, byte `7B`) it requires `05` for an anti-pass back account and refuses a mismatch ("MemPLUS ENABLE ERROR", "…does not have Anti Pass Back memory chips installed"); samples `05` |
 | `0FC`–`0FF` | 4 | blank (`FF`) | | | |
 
@@ -81,12 +90,14 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | Offset | Size | Setting | Encoding | Key / page |
 |---|---|---|---|---|
 | `100`–`113` | 20 | blank (spaces) | | |
-| `114`–`143` | 48 | System message (single-line display), up to 27 characters | text, padded to 48 | `systemMessage` / Display |
+| `114`–`143` | 48 | System message (single-line display) | text, space-padded to 48 | `systemMessage` / Display |
 | `144` | 1 | blank (space) | | |
-| `145`–`178` | 52 | System instruction (single-line display) | text | `systemInstruction` / Display |
+| `145`–`178` | 52 | System instruction (single-line display) | text, space-padded to 52 | `systemInstruction` / Display |
 | `179`–`18C` | 20 | blank (spaces) | | |
 | `18D`–`18F` | 3 | blank (`FF`) | | |
-| `190`–`22F` | 160 | 8-line display: User message 1–4, Instructions 1–4 (20 each) | text | `displayLine1`–`8` / Display |
+| `190`–`22F` | 160 | 8-line display: User message 1–4, Instructions 1–4 (20 each) | text, space-padded to 20 each | `displayLine1`–`8` / Display |
+
+> **Display text limit callout:** The hardware buffers are `0x114–0x143` = **48 bytes** (DoorKing32 `EM_SETLIMITTEXT=48`), `0x145–0x178` = **52 bytes**, and `0x190–0x22F` = **8 × 20 bytes**. As a product choice, DoorKing Gate Manager intentionally enforces a strict **27-character** input limit on `systemMessage`.
 
 ### Relay / Elevator, Security Levels, Holidays, Anti-Pass Back
 
@@ -107,32 +118,28 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
 | `A2B` | 1 | Re-Sync All Devices | on/off | `apbResyncAll` / Anti-Pass Back | |
 | `A2C`–`A36` | 11 | Re-Sync List | `00` = on (`FF` = off), then 5 × BE16 (`0000` = empty box) | `apbResyncList` / Anti-Pass Back | |
 | `A37` | 1 | Enable Scheduled Re-Sync All | on/off | `apbScheduleEnabled` / Anti-Pass Back | |
-| `A38`–`A3E` | 7 | Scheduled Re-Sync All days | Sat … Sun; ticked day holds 7 − day (Sun = 0), else `FF` | `apbScheduleDays` / Anti-Pass Back | |
+| `A38`–`A3E` | 7 | Scheduled Re-Sync All days | 7 bytes `Sun..Sat` (`i = 0..6`): checked = `i + 1` (`0x01..0x07`), unchecked = `0xFF` | `apbScheduleDays` / Anti-Pass Back | |
 | `A3F`–`A40` | 2 | Scheduled Re-Sync All time | time | `apbScheduleTime` / Anti-Pass Back | |
 
-**Security Levels record.** Record *i* = (level − 2) × 4 + (TZ − 1), at `243` + *i* × 16 (L02 TZ1 = `243`,
-L30 TZ4 = `973`). An all-`FF` record is unused.
+**Security Levels record.** Base is `0x243` (SL `00` and `01` have no records). `offset(SL, TZ) = 0x243 + (SL - 2) * 0x40 + (TZ - 1) * 0x10` for `SL = 02..30`, `TZ = 1..4` (L02 TZ1 = `0x243`, L30 TZ4 = `0x973`). An all-`FF` record is unused. Relay-to-Elevator masks live at `0x0F7` (Relay 0) and `0x231–0x242` (Relays 1..18; `0x230` unused `0xFF`).
 
 | Record byte | Size | Field | Encoding | Notes |
 |---|---|---|---|---|
 | +0 | 2 | Begin | time | |
 | +2 | 2 | End | time | |
-| +4 | 1 | Days | day mask | |
-| +5 | 3 | Relays 0–18 | 24-bit BE, relay *r* = bit *r* + 5 | confirmed relays 0, 1, 7, 18 |
-| +8 | 8 | Floors 1–64 | floor *f* = record byte 15 − ((*f* − 1) ÷ 8), bit (*f* − 1) mod 8 | confirmed floors 1–8 |
+| +4 | 1 | Days | MSB-first day mask (`0x80` = Sun … `0x02` = Sat, `0x01` unused) | |
+| +5 | 3 | Relays 0–18 | 3-byte BE across `record[5..7]`: `record[7 - ((r + 5) >> 3)] \|= 1 << ((r + 5) & 7)` for `r = 0..18` | confirmed relays 0, 1, 7, 18 |
+| +8 | 8 | Floors 1–64 | `record[15 - ((f - 1) >> 3)] \|= 1 << ((f - 1) & 7)` for `f = 1..64` | binary-verified full range |
 
 With Holidays for Security Levels on (`A03`), TZ4 of every level is the Holiday time zone.
 
 ### Area codes and directory
 
-| Offset (255 mode) | Offset (10 mode) | Size | Content |
-|---|---|---|---|
-| `A41`–`C3E` | `044`–`057` | 255 / 10 × 2 | Area-code table, BCD (F-padded); phone.bin's area-code index picks the entry |
-| `C3F`–`F7F` | `A41`–`BFF` | 833 / 447 | blank (`FF`): between the area-code table and the directory |
-| `F80`– | `C00`– | 20 per entry | Directory, A–Z |
-
-Switching modes moves the table and the directory and changes the file length by `0x380`. The middle pointer
-(`0F8`) still counts from `F80`.
+| Offset (S1: 255 mode) | Offset (S2: 10 mode, 64,000 B) | Offset (S3: 10 mode, 63,104 B) | Size | Content |
+|---|---|---|---|---|
+| `A41`–`C3E` | `044`–`057` | `044`–`057` | 255 / 10 × 2 | Area-code table, BCD (F-padded); phone.bin's area-code index picks the entry |
+| `C3F`–`F7F` | `A41`–`F7F` | `A41`–`BFF` | 833 / 1343 / 447 | blank (`FF`): between the area-code table and the directory |
+| `F80`– | `F80`– | `C00`– | 20 per entry | Directory, A–Z |
 
 **Directory entry (20 bytes)**
 
@@ -150,7 +157,7 @@ The directory ends at the first entry without a valid code; free space after it 
 |---|---|---|---|
 | 0–1 | 2 | Directory code | BCD, F-padded; `FF FF` = unused record |
 | 2 | 1 | Area-code index (255 mode) | `FF` = none |
-| 3–5 | 3 | Phone number, 7 digits (255 mode) | 24-bit BE (`00559c06`); `FF FF FF` = none; when high nibble of byte 3 is `0`–`9`, plain 24-bit BE integer (`0`–`9,999,999`); when high nibble is `A`–`F`, encodes (`hi` − 9) leading zeros (`A` = 1 … `F` = 6) followed by the lower 20-bit integer value (`0`–`999,999`) |
+| 3–5 | 3 | Phone number, 7 digits (255 mode) | 24-bit BE (`FUN_00559c06`); `FF FF FF` = none; when high nibble of byte 3 is `0`–`9`, plain 24-bit BE integer (`0`–`9,999,999`); when high nibble is `A`–`F`, encodes (`hi` − 9) leading zeros (`A` = 1 … `F` = 6) followed by the lower 20-bit integer value (`0`–`999,999`) |
 | 2–5 | 4 | 10 mode instead: high nibble of byte 2 = area-code index (`F` = none), then 7 BCD digits | |
 | 6–7 | 2 | Entry code | BCD; `FF FF` = none |
 | 8 | 1 | Security level (bits 0–4, 0–30) and Elevator reference (bits 5–7, stored 0–7, shown 1–8) | packed; `FF` = non-MemPLUS / unset sentinel (distinct from all valid MemPLUS values, whose max is `FE` = level 30 + ER 8) |
@@ -171,7 +178,7 @@ byte 8 = `01` on exactly the 116 populated directory entries and `FF` on the
 
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
-| 0–1 | 2 | Card number | BE16 (`0000`–`FF7D` = 00000–65405; `0000` observed in production data; `FF80`–`FFFF` reserved for board status events; `FF7E`–`FF7F` unused) |
+| 0–1 | 2 | Card number | BE16 (`0000`–`FF7D` = `00000–65405`; lower bound is `0`, not `1`; `65406` and up stay reserved — `FF7E`–`FF7F` unused, `FF80`–`FFFF` board status events) |
 | 2–3 | 2 | Directory code / Mass-Enable | BCD, F-padded; or Mass-Enable record `[cardHi, cardLo, AB, secLevel]` where byte 2 is `AB` and byte 3 is the security level (`00`–`1E`, 0–30) — **real-sample verified**: mass-enabled cards are written as `[BE16 card, AB, 01]`, replacing dir-code records in place |
 
 An all-`FF` record is unused. DoorKing's software keeps the records **sorted by card number, packed from the first
@@ -181,11 +188,9 @@ record** (no unused records in between); the app does the same after each edit (
 
 10,000 records of 10 bytes (a ring buffer), then a 6-byte trailer: bytes 0–1 = `99 99` (fixed magic), byte 2 = `99`
 when the buffer has wrapped (`55` when unwrapped), bytes 3–5 = 24-bit BE next write address (`A0000` + index × 10).
-Production pulls observed on 2026-12-05 are the modem variant instead: a flat N × 10 buffer (7,689 records), no
-magic, no trailer. Record layout confirms: `[BCD month, BCD day, hour byte, BCD minute, type, 2-byte number
-(BCD, or BE16 for cards), relay, FF, FF]`, as in the table below. Event types observed beyond `00`/`01`/`02`:
-`0B`, `0C` (Hold Begin / Hold End) and `16`, `17`, `18`, `1C` (RS232 link events).
-`IM Server Modem` returns a flat *N* × 10-byte incremental buffer without the 6-byte trailer.
+Incremental modem pulls (`IM Server Modem`) return a flat *N* × 10-byte buffer with no magic and no 6-byte trailer,
+unlike the full `100,006`-byte (`0x186A6`) ring buffer above. Record layout from `parseRcvOut` (`src/board-files.ts`):
+`[BCD month, BCD day, hour byte, BCD minute, type, 2-byte number (BCD for codes, 16-bit big-endian for cards), relay, FF, FF]`.
 
 | Byte | Size | Field | Encoding |
 |---|---|---|---|
@@ -193,16 +198,61 @@ magic, no trailer. Record layout confirms: `[BCD month, BCD day, hour byte, BCD 
 | 1 | 1 | Day | BCD |
 | 2 | 1 | Hour | bit 6 = admit (clear = deny), bits 7–6 = event flags, bit 5 = PM, bits 4–0 = BCD hour |
 | 3 | 1 | Minute | BCD |
-| 4 | 1 | Event type | `00` Directory, `01` Entry Code, `02` Card, `04` Open Request, … (`decodeRcvEvent`) |
-| 5–6 | 2 | Number | BCD (codes) or BE16 (cards, or `FF80`–`FFFF` hardware status code when type = `02`) |
-| 7 | 1 | Relay | `12` = Relay 0, `00` = Relay 1, `01` = Relay 2, `02`–`11` = Tracker Boards 1–16 (Relays 3–18), `FC`–`FF` = relay combinations |
-| 8–9 | 2 | blank | `FF FF`; DoorKing32's decoder reads bytes 0–7 only (`FF FF` in all 13,833 sample records) |
+| 4 | 1 | Event type | `0x00..0x25` (complete 38-entry table below; `decodeRcvEvent`) |
+| 5–6 | 2 | Number | BCD (codes) or 16-bit big-endian (cards, or `FF80`–`FFFF` hardware status code when type = `02`) |
+| 7 | 1 | Relay | `12` = Relay 0, `00` = Relay 1, `01` = Relay 2, `02`–`11` = Tracker Boards 1–16 (Relays 3–18), `FC`–`FF` = relay combinations; for types `20` and `21`, the sub-type |
+| 8–9 | 2 | blank | `FF FF`; DoorKing32's decoder reads bytes 0–7 only |
 
 The board stores no year; it is inferred when the file is read.
 
+### Event types (`0x00..0x25`, complete 38-entry table)
+
+Decoded from DoorKing32's jump table (`0x53f928`, 38 entries) and matched by `decodeRcvEvent` in `src/board-files.ts`:
+
+| Type | Event / Text | Notes / Sub-types |
+|---|---|---|
+| `0x00` | `Directory` | 4-digit BCD directory code (`F`-blank) |
+| `0x01` | `Entry Code` | 4-digit BCD entry code |
+| `0x02` | Card / Transmitter / Board Status | `0000`–`FF7D` card (`%05u`); `FF80`–`FFFF` → hardware status table below |
+| `0x03` | *(unused)* | skipped |
+| `0x04` | `Open Request` | |
+| `0x05` | `System` — `H/U` | hang up |
+| `0x06` | `System` — `Admit` | |
+| `0x07` | `System` — `Hold` | |
+| `0x08` | `System` — `Rels` | |
+| `0x09` | `System` — `1 Hour` | |
+| `0x0A` | `System` — `Hr Rel` | |
+| `0x0B` | `Hold Begin` | Hold |
+| `0x0C` | `Hold End` | Rels |
+| `0x0D` | `Modem-to-Modem` — `Download Data` | |
+| `0x0E` | `Modem-to-Modem` — `Upload Data` | |
+| `0x0F` | `Modem-to-Modem` — `Upload Transaction` | |
+| `0x10` | `Modem-to-Modem` — `Unsuccessful` | |
+| `0x11` | `Modem-to-Modem` — `Download Changes Only Data` | |
+| `0x12` | `Modem-to-Modem` — `Download Data Failed` | |
+| `0x13` | `Modem-to-Modem` — `Upload Data Failed` | |
+| `0x14` | `Modem-to-Modem` — `Upload Transactions Failed` | |
+| `0x15` | `Modem-to-Modem` — `Download Chgs Only Failed` | |
+| `0x16` | `RS232` — `Download Data` | |
+| `0x17` | `RS232` — `Upload Data` | |
+| `0x18` | `RS232` — `Upload Trans` | |
+| `0x19` | `RS232` — `Download Data - Failed` | |
+| `0x1A` | `RS232` — `Upload Data - Failed` | |
+| `0x1B` | `RS232` — `Upload Trans - Failed` | |
+| `0x1C` | `RS232` — `Unsuccessful` | |
+| `0x1D` | `RS232` — `Database is Up To Date` | |
+| `0x1E` | `Modem` — `Database is Up To Date` | |
+| `0x1F` | *(unused)* | skipped |
+| `0x20` | `APB Re-Sync` | byte 7: `0` = Re-Sync All Manually, `1` = Re-Sync All By Download, `2` = Re-Sync One Manually, `3` = Re-Sync List By Download, `4` = Scheduled Re-Sync All |
+| `0x21` | `APB Counter` | byte 7: `0` = Set Facility Counter Manually, `1` = Set Facility Counter By Download, `2` = Users In Facility, `3` = Dec Facility Counter Past Zero |
+| `0x22` | `APB Okay` (`IN`) | device `%05u` |
+| `0x23` | `APB Okay` (`OUT`) | device `%05u` |
+| `0x24` | `APB Violation` (`IN`) | device `%05u` |
+| `0x25` | `APB Violation` (`OUT`) | device `%05u` |
+
 ### Gate Operator / 1601 / Tracker hardware status codes (`type = 02`, number `FF80`–`FFFF`)
 
-Verified from `DoorKing32.exe` (`.data:00667e60` → `.rdata`, 128 slots; the 35 populated codes are listed below, and the remaining 93 slots are empty).
+Binary-verified from `DoorKing32.exe` (`.data:00667e60`, 128 slots; 35 populated codes below, remaining 93 empty) and implemented identically in `BOARD_STATUS_EVENTS` (`src/board-files.ts`).
 
 | Code (Hex / Dec) | Status string | Alarm |
 |---|---|---|
@@ -259,3 +309,11 @@ them in its own database (or uses a built-in list), never in the board files.
 DoorKing32 also mirrors some gate settings in `ACCOUNT.DAT`, for example relay 0 postal switch `127`, relay 0
 rotary dial 9 `12A`, Relay / Elevator table `180E` (19 bytes) and Holidays for Security Levels `197E`. The gate
 uses the names.bin bytes.
+
+## Series 4E (`40E`) delta
+
+- **Identity:** models `1803PC`, `1815`, `1817`, `1818`; account series byte `0x2A`; direct-link firmware range `0x15`–`0x1E`; DKS Cloud session call `StartSessionSeries4e` with 10 parameters (`UserID`, `password`, `UserTime`, `DialDelay`, `MasterCode`, `MemorySize`, `PhoneNumber`, `Relay012Hold`, `Interface1816`, `MemPlus`); connection types `im_server_modem`, `rs232`, and `local_serial` only.
+- **Layout:** uses the Series 30 10-area-code packer (`FUN_004ac9f0`) only, so stored shapes are **S2** or **S3** and never **S1**.
+- **Capabilities:** 19 relays (3 built-in; `1818` removes Relay 0); cards, security levels, elevators, and Tracker match Series 30 when MemPLUS is On/Not set and are hidden/refused when MemPLUS is Off. No live relays (including local Web Serial relays), no 255 area codes, no TCP/IP, and no outside-line digit.
+- **Untested on physical 4E hardware:** anti-pass-back on a 4E (existing bytes are preserved; editing is hidden) and direct-link framing (`rs232` / `local_serial`).
+- Plain 40 and 50 Series are separate from this document (see [`COMPATABILITY.MD`](COMPATABILITY.MD)). Detailed 4E notes live in [`BITMAP-40E.MD`](BITMAP-40E.MD) and [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD).

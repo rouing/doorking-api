@@ -39,8 +39,8 @@ encoding, formula and layout claim we could test against the binary matched.
 The one-time doubts about the 35-row hardware-status table were a VA→file-offset
 dump bug and are **retracted** — the doc's table is 100% binary-true (§11.1.1).
 Every previously open item (§2a/§5 lists) was closed in the §11 closure pass
-plus the §11.4 transport addendum. Corrections still to apply to BITMAP.md are
-listed in §6 (BITMAP.md itself is frozen by user rule; this file is the ledger).
+plus the §11.4 transport addendum. The corrections in §6 were applied to
+BITMAP.md on 2026-12-22.
 
 ## 2. Names.bin — verified claims
 
@@ -152,10 +152,9 @@ Hold Begin/End and RS232/Modem transfer events).
 - DKS1812 / `data1812.BIN` (incl. its 500 × 13 `RCV_OUT.BIN` variant) —
   different product, different binary: see `docs/BITMAP-1812.md`.
 
-## 6. Corrections to carry into BITMAP.md
+## 6. Corrections carried into BITMAP.md
 
-*(User rule: BITMAP.md itself is frozen; record corrections here. None of these
-have been applied to the doc yet.)*
+*(The corrections in §6 were applied to BITMAP.md on 2026-12-22.)*
 
 1. **35-row hardware-status table** — no correction needed; it is binary-true
    (§11.1.1). The interim "shifted rows / 6-slot" claim is retracted.
@@ -503,7 +502,5 @@ makes the pull unnecessary:
   are all resolved: the status table was a dump bug (§11.1.1), the
   length-attribution "open discrepancy" is 10-AC transport keying (§11.4),
   and the old §2a/§5 open lists are closed (§11.3).
-- Corrections still to apply to BITMAP.md are queued in §6 (doc frozen by
-  user rule).
 - Only out-of-scope desktop DB items remain in §5 (`ACCOUNT.DAT`,
   `RESIDENT.DAT`, IM-Server flat buffer; DKS1812 → `BITMAP-1812.md`).
