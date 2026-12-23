@@ -185,13 +185,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 
 | Repository | Description |
 |---|---|
-| [`rouing/doorking-api`](https://github.com/rouing/doorking-api) | Headless Fastify 5 REST API, DKS Cloud sync engine, and PostgreSQL 18 backend (this repository) |
-| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui) | React 19 + Material 3 Progressive Web App for administrators and residents |
-| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp) | Model Context Protocol (MCP) server for AI assistants (Streamable HTTP, stdio, OAuth 2.1 + PKCE) |
-| [`rouing/doorking-android`](https://github.com/rouing/doorking-android) | Native Kotlin / Jetpack Compose Android app with Material 3 Expressive UI, Glance widgets, and Android Auto |
-| [`rouing/doorking-win`](https://github.com/rouing/doorking-win) | Native Windows 11 desktop client built with WinUI 3 / Windows App SDK |
-| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker) | Turnkey production Docker Compose stack pulling prebuilt GHCR images |
-| [`rouing/doorking-docker-dev`](https://github.com/rouing/doorking-docker-dev) | Multi-repo local development Docker Compose workspace |
+| **[`rouing/doorking-api`](https://github.com/rouing/doorking-api)** | Headless Fastify REST API, PostgreSQL 18 store, DKS Cloud SOAP & direct transports, Series 30 / 4E / 1812 binary codecs, and OpenAPI docs |
+| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui) | React 19 + Material 3 (`floor/material`) + Vite 8 PWA with Web Serial (`local_serial`) and live bridge provisioning |
+| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp) | REST-backed MCP server (`@rouing/doorking-mcp`) with stdio & Streamable HTTP, OAuth 2.1, and per-relay scopes |
+| [`rouing/doorking-protocol`](https://github.com/rouing/doorking-protocol) | Shared browser-safe TypeScript package (`@rouing/doorking-protocol`) for Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts |
+| [`rouing/doorking-android`](https://github.com/rouing/doorking-android) | Native Kotlin + Jetpack Compose Material 3 app for Android, Wear OS widgets, Android Auto, and AppFunctions |
+| [`rouing/doorking-win`](https://github.com/rouing/doorking-win) | Native Windows 11 WinUI 3 + Windows App SDK + .NET 10 desktop client (ARM64 & x64) |
+| [`rouing/doorking-lora-bridge`](https://github.com/rouing/doorking-lora-bridge) | ESP32-P4 Rev 3.x RS-232/LoRa USB-to-WSS bridge firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`) |
+| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker) | Public Docker Compose + Caddy On-Demand TLS deployment consuming multi-arch GHCR images |
 
 ## Contributing
 

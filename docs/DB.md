@@ -465,7 +465,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 |---|---|---|
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `seq` | INTEGER | order within the gate, oldest first |
-| `raw` | TEXT | the 10-byte (`series30`, 20 hex characters) or 13-byte (`series1812`, 26 hex characters) `rcv_out.bin` record as hex (the 10-byte layout is in [BITMAP.md](BITMAP.md)); on `series1812` the two padding bytes are stored as `0000` and an overlap pull is matched on the first 11 bytes, so padding noise never makes duplicate rows, and the board's `Email Sent` flag stays in the record (returned as `emailSent` by `GET /data`) |
+| `raw` | TEXT | the 10-byte (`series30`, 20 hex characters) or 13-byte (`series1812`, 26 hex characters) `rcv_out.bin` record as hex (the 10-byte layout is in [BITMAP.md](BITMAP.md); the 13-byte `series1812` layout is in [BITMAP-1812.md](BITMAP-1812.md)); on `series1812` the two padding bytes are stored as `0000` and an overlap pull is matched on the first 11 bytes, so padding noise never makes duplicate rows, and the board's `Email Sent` flag stays in the record (returned as `emailSent` by `GET /data`) |
 | `year` | INTEGER | year worked out when the record was first saved (neither `series30` nor `series1812` stores a year on the board) |
 | `added_at` | TIMESTAMPTZ | when the pull that added it ran |
 
@@ -493,7 +493,7 @@ pulled `rcv_out.bin` itself isn't kept.
 | `area_code_mode` | INTEGER, null | `10`, `255`, or `NULL` (`CHECK (area_code_mode IS NULL OR area_code_mode IN (10, 255))`). Holds the area-code mode recorded with the stored copy; `NULL` means not recorded (read by detection), or not applicable on `series1812`. A base stored before this column existed has no recorded mode until the gate's next pull or send, which records one (using the gate's area-code setting where neither the pulled image nor the stored base states a mode) |
 
 Primary key (`phone`, `copy`, `name`). Change maps (`.map`) are not stored: they're worked out from `base` and the
-built working copy. Download stamps are not stored separately; expected stamps are read from the base `names.bin`. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file. The layouts of the files are in [BITMAP.md](BITMAP.md).
+built working copy. Download stamps are not stored separately; expected stamps are read from the base `names.bin`. A DoorKing 1812 image (`data1812.bin`) contains the board's master code and passwords, so it is encrypted like every other board file. The layouts of the Series 30/4E files are in [BITMAP.md](BITMAP.md), and the `series1812` `data1812.bin` layout is in [BITMAP-1812.md](BITMAP-1812.md).
 
 ### `gate_working_secrets`: pending encrypted working-copy secrets (`src/gate-cache.ts`)
 
