@@ -112,9 +112,6 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     bridgeHost: config.transports.bridge.enabled && config.server.publicHost
       ? config.server.publicHost
       : null,
-    bridgeUrl: config.transports.bridge.enabled && config.server.publicHost
-      ? `wss://${config.server.publicHost}/api/bridge/v1`
-      : null,
     radioUpdateEnabled: false,
   });
 

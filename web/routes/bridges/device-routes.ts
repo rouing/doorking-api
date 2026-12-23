@@ -4,8 +4,6 @@
  * Bridge device CRUD, status, config, trial, logs, and restart routes.
  */
 import * as dk from '../../../index.ts';
-import { translateConfigSetForBridge } from '../../../src/bridge-admin.ts';
-import { BRIDGE_WS_PATH, hostOf } from '../../../src/bridge-protocol.ts';
 import type { Modules } from '../../modules.ts';
 import { G, route, webOnly, type Route } from '../../routing.ts';
 import {
@@ -156,8 +154,6 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       const raw = await bridgeLinks.adminCall(owned.id, 'config_get', {});
       const live = bridgeLinks.statusOf(owned.id);
       const hasWifi = Boolean(live?.features.includes('wifi'));
-      const serverHost = raw.serverHost !== undefined ? raw.serverHost : hostOf(raw.serverUrl ?? '');
-      const serverUrl = raw.serverUrl !== undefined ? raw.serverUrl : (serverHost ? `wss://${serverHost}${BRIDGE_WS_PATH}` : '');
       const out: Record<string, unknown> = {
         hostname: raw.hostname,
         netMode: raw.ethUseStatic ? 'static' : 'dhcp',
@@ -165,8 +161,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
         mask: raw.ethNetmask,
         gw: raw.ethGateway,
         dns: raw.ethDns,
-        serverHost,
-        serverUrl,
+        serverHost: raw.serverHost,
         configured: raw.configured,
       };
       if (hasWifi) {
@@ -188,13 +183,11 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
       await bridges.consumeAdminWrite(session.user, owned.id);
       const validated = dk.checkConfigSet(body);
-      const live = bridgeLinks.statusOf(owned.id);
-      const wirePayload = translateConfigSetForBridge(validated, Boolean(live?.features.includes('serverHost')));
       const fieldList = Object.keys(validated).join(', ');
 
       const result = await modules.jobs.withBridgeLock(owned.id, async () => {
         try {
-          return await bridgeLinks.adminCall(owned.id, 'config_set', { ...wirePayload });
+          return await bridgeLinks.adminCall(owned.id, 'config_set', { ...validated });
         } catch (err) {
           await dk.addEvent(store, gate.phoneNumber, {
             user: session.user,
@@ -205,10 +198,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
         }
       });
 
-      const isTrial = result.restarting && (
-        result.trial === true
-        || (result.trial === undefined && (result.trialSeconds ?? 0) > 0)
-      );
+      const isTrial = result.restarting && result.trial === true;
       if (isTrial) {
         const trial = bridges.startConfigTrial(owned.id, {
           user: session.user,

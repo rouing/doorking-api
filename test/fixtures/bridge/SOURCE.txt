@@ -1,5 +1,5 @@
 Source: /home/ubuntu/doorkings/DKS-RS232-USB-BRIDGE (local git)
-Commit: 967d006 (v1.7.0)
+Commit: d6ac8dcf29 (Wave 5B)
 Files:
 - vectors/claim_code.json
 - vectors/protocol.json

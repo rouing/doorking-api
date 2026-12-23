@@ -10,12 +10,9 @@ import {
   ConfigGetResultSchema,
   ConfigSetParamsSchema,
   StatusGetResultSchema,
-  extractBridgeHostFromWssUrl,
-  hostOf,
   isValidBridgeHost,
-  isValidBridgeWssUrl,
 } from '../src/bridge-protocol.ts';
-import { checkConfigSet, translateConfigSetForBridge } from '../src/bridge-admin.ts';
+import { checkConfigSet } from '../src/bridge-admin.ts';
 import {
   createSession,
   findSession,
@@ -37,48 +34,65 @@ test('DC-1 bridge-protocol: host/URL bounds, extraction, and strict validation',
   assert.strictEqual(isValidBridgeHost('bad..host.test'), false);
   assert.strictEqual(isValidBridgeHost('a'.repeat(BRIDGE_HOST_MAX_LEN + 1)), false);
 
-  assert.strictEqual(
-    extractBridgeHostFromWssUrl('wss://Bridge.Example.TEST:443/api/bridge/v1'),
-    'bridge.example.test',
-  );
-  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/api/bridge/v1'), true);
-  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/wrong'), false);
-  assert.strictEqual(isValidBridgeWssUrl('wss://bridge.example.test/api/bridge/v1?x=1'), false);
-  assert.strictEqual(hostOf('wss://Bridge.Example.TEST/api/bridge/v1'), 'bridge.example.test');
-  assert.strictEqual(hostOf(''), '');
+  const validStatus = {
+    firmware: '1.7.0',
+    idf: 'v6.1.1',
+    boardVariant: 'p4-eth',
+    chipRev: 'v3.1',
+    keySource: 'ecdsa_efuse',
+    features: ['admin'],
+    flashEncryptionEnabled: true,
+    nvsEncrypted: true,
+    uptimeS: 10,
+    resetReason: 'power_on',
+    crash: null,
+    heap: { internalFree: 100000, internalMinFree: 90000, psramFree: 1000000 },
+    stacks: { main: 2048 },
+    network: { link: 'ethernet', ethLinkUp: true, ipv4Mode: 'dhcp', ipv4: '10.0.0.5', gateway: '10.0.0.1', dns: '10.0.0.1' },
+    server: { host: 'bridge.example.test', state: 'connected' },
+    serial: { ready: true, baud: 19200, usbVid: '1a86', usbPid: '55d3', rxBytes: 0, txBytes: 0, dropped: 0 },
+    radio: { state: 'ok', profileVerified: true, lastResult: null },
+    config: { configured: true, linked: true, lastChange: 'none' },
+    clock: { floorSet: true, lastServerTimeAt: '2026-12-15T00:00:00Z' },
+  };
+  assert.ok(StatusGetResultSchema.safeParse(validStatus).success);
+  assert.ok(!StatusGetResultSchema.safeParse({
+    ...validStatus,
+    serial: { ...validStatus.serial, usbVid: 0x1a86 },
+  }).success, 'integer usbVid must be rejected');
+  assert.ok(!StatusGetResultSchema.safeParse({
+    ...validStatus,
+    serial: { ...validStatus.serial, usbPid: 0x55d3 },
+  }).success, 'integer usbPid must be rejected');
+  assert.ok(!StatusGetResultSchema.safeParse({
+    ...validStatus,
+    server: { url: 'wss://bridge.example.test/api/bridge/v1', state: 'connected' },
+  }).success, 'server.url without server.host must be rejected');
 
-  assert.ok(StatusGetResultSchema.safeParse({ server: { host: 'bridge.example.test' } }).success === false);
   assert.ok(ConfigSetParamsSchema.safeParse({ serverHost: 'bridge.example.test' }).success);
-  assert.ok(ConfigSetParamsSchema.safeParse({ serverUrl: 'wss://bridge.example.test/api/bridge/v1' }).success);
-  assert.ok(ConfigGetResultSchema.safeParse({ serverHost: 'bridge.example.test' }).success === false);
+  assert.ok(!ConfigGetResultSchema.safeParse({
+    hostname: 'dks-bridge',
+    ethUseStatic: false,
+    ethIp: '',
+    ethNetmask: '',
+    ethGateway: '',
+    ethDns: '',
+    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+    configured: true,
+  }).success, 'ConfigGetResult without serverHost must be rejected');
 });
 
-test('DC-1 bridge-admin: checkConfigSet validates serverHost/serverUrl agreement and translates payload', () => {
+test('DC-1 bridge-admin: checkConfigSet validates serverHost and rejects serverUrl', () => {
   const fromHost = checkConfigSet({ serverHost: 'bridge.example.test' });
   assert.deepStrictEqual(fromHost, { serverHost: 'bridge.example.test' });
 
-  const matching = checkConfigSet({
-    serverHost: 'bridge.example.test',
-    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
-  });
-  assert.strictEqual(matching.serverHost, 'bridge.example.test');
-  assert.strictEqual(matching.serverUrl, 'wss://bridge.example.test/api/bridge/v1');
-
   assert.throws(
-    () => checkConfigSet({
-      serverHost: 'a.example.test',
-      serverUrl: 'wss://b.example.test/api/bridge/v1',
-    }),
-    /disagree|match/i,
+    () => checkConfigSet({ serverUrl: 'wss://bridge.example.test/api/bridge/v1' }),
+    (e: dk.BridgeAdminError) => e.status === 400,
   );
-
-  assert.deepStrictEqual(
-    translateConfigSetForBridge({ serverUrl: 'wss://bridge.example.test/api/bridge/v1' }, true),
-    { serverHost: 'bridge.example.test' },
-  );
-  assert.deepStrictEqual(
-    translateConfigSetForBridge({ serverHost: 'bridge.example.test' }, false),
-    { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+  assert.throws(
+    () => checkConfigSet({ serverHost: 'bridge.example.test:8443' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost',
   );
 });
 

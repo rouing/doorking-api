@@ -5,14 +5,8 @@
  * `PC-7`, `RC-9`, `TC-5`, `UD-F5`, `UD-F12`, `INV-24`).
  */
 import ipaddr from 'ipaddr.js';
+import { parseBridgeAuthority } from '@rouing/doorking-protocol/bridge-host';
 import type { RadioSettingsValues } from './bridge-devices.ts';
-import {
-  BRIDGE_WS_PATH,
-  extractBridgeHostFromWssUrl,
-  hostOf,
-  isValidBridgeHost,
-  isValidBridgeWssUrl,
-} from './bridge-protocol.ts';
 import { bridgeAdminFailure } from './transports/bridge-stream.ts';
 
 export interface ConfigSetPayload {
@@ -23,7 +17,6 @@ export interface ConfigSetPayload {
   ethGateway?: string;
   ethDns?: string;
   serverHost?: string;
-  serverUrl?: string;
   mdnsEnabled?: boolean;
   mdnsHostname?: string;
   dnsPrimary?: string;
@@ -42,6 +35,28 @@ export interface ConfigSetPayload {
 const HOSTNAME_RE = /^[a-z0-9-]{1,32}$/;
 const MDNS_HOSTNAME_RE = /^[a-zA-Z0-9-]{0,63}$/;
 const NO_CTL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;
+const CONFIG_SET_KEYS = new Set([
+  'hostname',
+  'netMode',
+  'ip',
+  'mask',
+  'gw',
+  'dns',
+  'serverHost',
+  'mdnsEnabled',
+  'mdnsHostname',
+  'dnsPrimary',
+  'dnsBackup',
+  'ethPhyMode',
+  'watchdogEnabled',
+  'watchdogTimeoutS',
+  'ntpEnabled',
+  'ntpServer',
+  'timezone',
+  'syslogEnabled',
+  'syslogHost',
+  'syslogPort',
+]);
 
 function isValidIpv4(value: unknown): value is string {
   return typeof value === 'string' && ipaddr.IPv4.isValidFourPartDecimal(value);
@@ -66,6 +81,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
       throw bridgeAdminFailure('invalid_arg', {
         field: key,
         message: 'Wi-Fi settings cannot be changed remotely.',
+      });
+    }
+    if (!CONFIG_SET_KEYS.has(key)) {
+      throw bridgeAdminFailure('invalid_arg', {
+        field: key,
+        message: `Unsupported setting: ${key}.`,
       });
     }
   }
@@ -121,34 +142,16 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
   }
 
   if (body.serverHost !== undefined) {
-    if (!isValidBridgeHost(body.serverHost)) {
+    const normalizedHost = typeof body.serverHost === 'string'
+      ? parseBridgeAuthority(body.serverHost.replace(/^ +| +$/g, ''))
+      : null;
+    if (normalizedHost === null) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'serverHost',
         message: 'Enter a valid server hostname (optional :443 only).',
       });
     }
-    out.serverHost = body.serverHost;
-  }
-
-  if (body.serverUrl !== undefined) {
-    if (!isValidBridgeWssUrl(body.serverUrl)) {
-      throw bridgeAdminFailure('invalid_arg', {
-        field: 'serverUrl',
-        message: 'Enter a valid wss:// server address.',
-      });
-    }
-    out.serverUrl = body.serverUrl;
-  }
-
-  if (out.serverHost !== undefined && out.serverUrl !== undefined) {
-    const fromHost = extractBridgeHostFromWssUrl(`wss://${out.serverHost}${BRIDGE_WS_PATH}`);
-    const fromUrl = extractBridgeHostFromWssUrl(out.serverUrl);
-    if (fromHost !== fromUrl) {
-      throw bridgeAdminFailure('invalid_arg', {
-        field: 'serverHost',
-        message: 'serverHost and serverUrl disagree.',
-      });
-    }
+    out.serverHost = normalizedHost;
   }
 
   for (const boolField of ['mdnsEnabled', 'watchdogEnabled', 'ntpEnabled', 'syslogEnabled'] as const) {
@@ -235,26 +238,6 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     });
   }
 
-  return out;
-}
-
-// Translates a validated `config_set` payload to match whether the target bridge advertises `serverHost`.
-export function translateConfigSetForBridge(
-  payload: ConfigSetPayload,
-  supportsServerHost: boolean,
-): ConfigSetPayload {
-  const out: ConfigSetPayload = { ...payload };
-  if (supportsServerHost) {
-    if (out.serverHost === undefined && out.serverUrl !== undefined) {
-      out.serverHost = hostOf(out.serverUrl);
-    }
-    delete out.serverUrl;
-    return out;
-  }
-  if (out.serverUrl === undefined && out.serverHost !== undefined) {
-    out.serverUrl = `wss://${out.serverHost}${BRIDGE_WS_PATH}`;
-  }
-  delete out.serverHost;
   return out;
 }
 

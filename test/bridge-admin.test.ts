@@ -60,7 +60,7 @@ function makeStatusReply(id: number, variant: 'p4-eth' | 'p4-wifi6', features: s
         ? { wifiSsid: 'GateWiFi', wifiRssi: -55 }
         : { wifiSsid: 'ShouldBeNulled', wifiRssi: -99 }),
     },
-    server: { url: 'wss://gate.example.test/api/bridge/v1', state: 'assigned' },
+    server: { host: 'gate.example.test', state: 'assigned' },
     serial: { ready: true, baud: 19200, usbVid: '1a86', usbPid: '55d3', rxBytes: 10, txBytes: 20, dropped: 0 },
     radio: { state: 'ok', profileVerified: false, lastResult: 'ok' },
     config: { configured: true, linked: true, lastChange: 'none' },
@@ -295,7 +295,7 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
   await acct;
 });
 
-test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// serverUrl, and rejects Wi-Fi (INV-24)', () => {
+test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, serverHost, and rejects Wi-Fi (INV-24) and serverUrl', () => {
   const valid = dk.checkConfigSet({
     hostname: 'gate-bridge-01',
     netMode: 'static',
@@ -303,7 +303,7 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// s
     mask: '255.255.255.0',
     gw: '192.0.2.1',
     dns: '192.0.2.53',
-    serverUrl: 'wss://gate.example.test/api/bridge/v1',
+    serverHost: 'gate.example.test',
   });
   assert.deepEqual(valid, {
     hostname: 'gate-bridge-01',
@@ -312,8 +312,12 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// s
     ethNetmask: '255.255.255.0',
     ethGateway: '192.0.2.1',
     ethDns: '192.0.2.53',
-    serverUrl: 'wss://gate.example.test/api/bridge/v1',
+    serverHost: 'gate.example.test',
   });
+  assert.deepEqual(
+    dk.checkConfigSet({ serverHost: '  Bridge.Example.Test.:443  ' }),
+    { serverHost: 'bridge.example.test' },
+  );
 
   // Rejects Wi-Fi fields (INV-24).
   assert.throws(
@@ -325,13 +329,14 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, wss:// s
     (err: dk.BridgeAdminError) => err.status === 400 && err.field === 'wifiPass',
   );
 
-  // Rejects invalid hostname, IPv4, static without ip/mask, non-wss URL, empty body.
+  // Rejects invalid hostname, IPv4, static without ip/mask, invalid serverHost, removed serverUrl, empty body.
   assert.throws(() => dk.checkConfigSet({ hostname: 'Bad_Host' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'hostname');
   assert.throws(() => dk.checkConfigSet({ ip: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip');
   assert.throws(() => dk.checkConfigSet({ netMode: 'static', ip: '192.0.2.10' }), (e: dk.BridgeAdminError) => e.status === 400);
-  assert.throws(() => dk.checkConfigSet({ serverUrl: 'ws://gate.example.test/api/bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
-  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1\n' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
-  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/ bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
+  assert.throws(() => dk.checkConfigSet({ serverHost: 'gate.example.test:8443' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost');
+  assert.throws(() => dk.checkConfigSet({ serverHost: 'gate.example.test\n' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost');
+  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
+  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1', hostname: 'valid' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
   assert.throws(() => dk.checkConfigSet({}), (e: dk.BridgeAdminError) => e.status === 400);
 
   // Clearing gw and dns with empty string is accepted; invalid non-empty is rejected; eth* REST aliases are rejected as empty/ignored.
@@ -727,7 +732,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
           ethNetmask: '255.255.255.0',
           ethGateway: '192.0.2.1',
           ethDns: '192.0.2.53',
-          serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+          serverHost: 'bridge.example.test',
           configured: true,
           wifiSsid: 'ShouldBeOmitted',
           wifiPassSet: true,
@@ -811,7 +816,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
             ethNetmask: '',
             ethGateway: '',
             ethDns: '',
-            serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+            serverHost: 'bridge.example.test',
             configured: true,
             wifiSsid: 'GateWiFi',
             wifiPassSet: true,
@@ -1026,7 +1031,7 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
         reply.config.lastChange = ethLastChange;
         ws.send(JSON.stringify(reply));
       } else if (msg.op === 'config_set') {
-        ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trialSeconds: 300 }));
+        ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: true, trialSeconds: 300 }));
       } else if (msg.op === 'restart') {
         ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true }));
       }
@@ -1051,7 +1056,7 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
 
     const cfgSetRes = await httpJson(port, 'PUT', `${ethBase}/config`, {
       cookie: adminCookie,
-      body: { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+      body: { serverHost: 'bridge.example.test' },
     });
     assert.equal(cfgSetRes.status, 200);
     assert.equal(cfgSetRes.body.ok, true);
@@ -1370,7 +1375,7 @@ test('Full appliance network & device settings schemas validate extended config 
     heap: { internalFree: 100000, internalMinFree: 90000, psramFree: 1000000 },
     stacks: { main: 2048 },
     network: { link: 'ethernet', ethLinkUp: true, ipv4Mode: 'dhcp', ipv4: '10.0.0.5', gateway: '10.0.0.1', dns: '10.0.0.1' },
-    server: { url: 'wss://bridge.example.test/api/bridge/v1', state: 'connected' },
+    server: { host: 'bridge.example.test', state: 'connected' },
     serial: { ready: true, baud: 19200, rxBytes: 0, txBytes: 0, dropped: 0 },
     radio: { state: 'ok', profileVerified: true, lastResult: null },
     config: { configured: true, linked: true, lastChange: 'none' },
@@ -1387,7 +1392,7 @@ test('Full appliance network & device settings schemas validate extended config 
     ethNetmask: '',
     ethGateway: '',
     ethDns: '',
-    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+    serverHost: 'bridge.example.test',
     configured: true,
   };
   assert.equal(dk.ConfigGetResultSchema.parse(baseCfg).mdnsEnabled, undefined);
@@ -1488,7 +1493,7 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
             ethNetmask: '',
             ethGateway: '',
             ethDns: '',
-            serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+            serverHost: 'bridge.example.test',
             configured: true,
             mdnsEnabled: true,
             mdnsHostname: 'gate-bridge',
@@ -1506,7 +1511,7 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
           }));
         } else if (msg.op === 'config_set') {
           sentConfigs.push(msg);
-          if (msg.serverUrl !== undefined) {
+          if (msg.serverHost !== undefined) {
             ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: true, trialSeconds: 300 }));
           } else {
             ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: false }));
@@ -1603,7 +1608,7 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
       // PUT /config with trial: true starts 300s trial
       const cfgWithTrial = await httpJson(port, 'PUT', `${base}/config`, {
         cookie: adminCookie,
-        body: { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+        body: { serverHost: 'bridge.example.test' },
       });
       assert.equal(cfgWithTrial.status, 200);
       assert.equal(cfgWithTrial.body.trialSeconds, 300);
@@ -1681,6 +1686,65 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
       assert.ok(actions.includes('rtc_set'));
       assert.ok(actions.includes('loglevel_set'));
       assert.ok(actions.includes('coredump_erased'));
+    } finally {
+      await sim.close();
+    }
+  });
+});
+
+test('PUT /config rejects serverUrl and does not start trial when trial is undefined', async () => {
+  await withAdminApp(async ({ port, store, adminCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'Contract Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+      firmware: '1.19.0',
+    });
+
+    let configSetCalls = 0;
+    const sim = await connectSimBridge({
+      port,
+      host: 'bridge.example.test',
+      keyPair: kp,
+      variant: 'p4-eth',
+      features: ['admin'],
+      onAdmin: (msg, ws) => {
+        if (msg.op === 'config_set') {
+          configSetCalls++;
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trialSeconds: 300 }));
+        }
+      },
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      const base = `/api/gates/5551234567/bridges/${kp.deviceId}`;
+
+      const cfgServerUrl = await httpJson(port, 'PUT', `${base}/config`, {
+        cookie: adminCookie,
+        body: { serverUrl: 'wss://bridge.example.test/api/bridge/v1' },
+      });
+      assert.equal(cfgServerUrl.status, 400);
+
+      const cfgMixed = await httpJson(port, 'PUT', `${base}/config`, {
+        cookie: adminCookie,
+        body: { serverUrl: 'wss://bridge.example.test/api/bridge/v1', hostname: 'valid' },
+      });
+      assert.equal(cfgMixed.status, 400);
+      assert.equal(configSetCalls, 0);
+
+      const cfgTrialUndef = await httpJson(port, 'PUT', `${base}/config`, {
+        cookie: adminCookie,
+        body: { serverHost: 'trial-undef.example.test' },
+      });
+      assert.equal(cfgTrialUndef.status, 200);
+      assert.deepEqual(cfgTrialUndef.body, { ok: true, trialId: null, trialSeconds: 0, restarting: true });
+      assert.equal(configSetCalls, 1);
     } finally {
       await sim.close();
     }

@@ -12201,7 +12201,7 @@
           "Gate Admin"
         ],
         "summary": "Get network and server configuration from a Serial Bridge owned by this gate (AC-20)",
-        "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverHost`, transitional `serverUrl`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
+        "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverHost`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -12272,7 +12272,7 @@
           "Gate Admin"
         ],
         "summary": "Update network and server configuration on a Serial Bridge with 300 s auto-revert trial (AC-21, RC-7)",
-        "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverHost` (or transitional `serverUrl`) on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
+        "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverHost` on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -19994,7 +19994,6 @@
           "serialEnabled",
           "bridgeEnabled",
           "bridgeHost",
-          "bridgeUrl",
           "radioUpdateEnabled"
         ],
         "description": "Which direct gate links this server allows (the allow lists themselves are never shown).",
@@ -20021,14 +20020,6 @@
               "null"
             ],
             "description": "Canonical public bridge host when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
-          },
-          "bridgeUrl": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "deprecated": true,
-            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) canonical WebSocket upgrade URL (`wss://<PUBLIC_HOST>/api/bridge/v1`, with no port) when `bridgeEnabled` is true and `server.publicHost` is set; otherwise `null`."
           },
           "radioUpdateEnabled": {
             "type": "boolean",
@@ -20614,14 +20605,12 @@
           "server": {
             "type": "object",
             "required": [
+              "host",
               "state"
             ],
-            "description": "WebSocket server link status (`RC-6`). At least one of `host` or transitional `url` is present.",
+            "description": "WebSocket server link status (`RC-6`).",
             "properties": {
               "host": {
-                "type": "string"
-              },
-              "url": {
                 "type": "string"
               },
               "state": {
@@ -20650,14 +20639,12 @@
               "usbVid": {
                 "type": [
                   "string",
-                  "integer",
                   "null"
                 ]
               },
               "usbPid": {
                 "type": [
                   "string",
-                  "integer",
                   "null"
                 ]
               },
@@ -20762,9 +20749,10 @@
           "ip",
           "mask",
           "gw",
-          "dns"
+          "dns",
+          "serverHost"
         ],
-        "description": "Serial Bridge network and server configuration returned by `GET /api/gates/{phone}/bridges/{id}/config` (`AC-20`, `RC-5`). Returns `serverHost` alongside transitional `serverUrl`. `wifiSsid` and `wifiPassSet` are read-only and present on `p4-wifi6` (`INV-24`).",
+        "description": "Serial Bridge network and server configuration returned by `GET /api/gates/{phone}/bridges/{id}/config` (`AC-20`, `RC-5`). `wifiSsid` and `wifiPassSet` are read-only and present on `p4-wifi6` (`INV-24`).",
         "properties": {
           "hostname": {
             "type": "string",
@@ -20794,11 +20782,6 @@
           "serverHost": {
             "type": "string",
             "description": "Target Serial Bridge server hostname."
-          },
-          "serverUrl": {
-            "type": "string",
-            "deprecated": true,
-            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) target `wss://` Serial Bridge WebSocket URL (`DC-1`, `UD-F12`)."
           },
           "configured": {
             "type": "boolean",
@@ -20914,11 +20897,6 @@
             "type": "string",
             "description": "Target Serial Bridge server hostname."
           },
-          "serverUrl": {
-            "type": "string",
-            "deprecated": true,
-            "description": "Transitional (deprecated pending Wave 5B bridge fleet rollout) target `wss://` server WebSocket URL (`UD-F5`, `UD-F12`)."
-          },
           "mdnsEnabled": {
             "type": "boolean",
             "description": "Whether mDNS responder is enabled."
@@ -21003,16 +20981,16 @@
               "string",
               "null"
             ],
-            "description": "Identifier for the active 300-second auto-revert trial (`null` when `restarting` is `false`)."
+            "description": "Identifier for the active 300-second auto-revert trial (`null` when no timed trial is active, including non-restarting updates and non-trial restarts)."
           },
           "trialSeconds": {
             "type": "integer",
             "minimum": 0,
-            "description": "Auto-revert window in seconds (`300` when restarting into a trial, `0` when nothing changed)."
+            "description": "Auto-revert window in seconds (`300` when restarting into a trial, `0` when no timed trial is active)."
           },
           "restarting": {
             "type": "boolean",
-            "description": "True when the bridge saved a change and is restarting into the 300-second auto-revert trial."
+            "description": "True when the bridge saved a change and is restarting; see `trialId` for whether a 300-second auto-revert trial is active."
           }
         }
       },

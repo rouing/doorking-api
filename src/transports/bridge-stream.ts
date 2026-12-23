@@ -21,8 +21,6 @@ import {
 import {
   BRIDGE_MAX_BINARY_BYTES,
   BRIDGE_MAX_TEXT_BYTES,
-  BRIDGE_WS_PATH,
-  hostOf,
   RC_RESULT_SCHEMAS,
   type AdminResultMsg,
   type CreditMsg,
@@ -706,10 +704,6 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       const result = parsed.data as Record<string, unknown>;
       if (active.op === 'status_get') {
         const statusResult = result as RcAdminResult<'status_get'>;
-        const rawServer = statusResult.server;
-        const serverHost = rawServer.host !== undefined ? rawServer.host : hostOf(rawServer.url ?? '');
-        const serverUrl = rawServer.url !== undefined ? rawServer.url : (serverHost ? `wss://${serverHost}${BRIDGE_WS_PATH}` : '');
-        statusResult.server = { ...rawServer, host: serverHost, url: serverUrl };
         if (!statusResult.features.includes('wifi')) {
           statusResult.network.wifiSsid = null;
           statusResult.network.wifiRssi = null;

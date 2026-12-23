@@ -9,10 +9,7 @@ import crypto from 'node:crypto';
 import {
   BRIDGE_HOST_MAX_LEN,
   BRIDGE_WS_PATH,
-  extractBridgeHostFromWssUrl,
-  hostOf,
   isValidBridgeHost,
-  isValidBridgeWssUrl,
 } from '@rouing/doorking-protocol/bridge-host';
 import { z } from 'zod';
 import { parseP256SpkiKey } from './biometric-keys.ts';
@@ -21,10 +18,7 @@ import { deviceIdOf } from './bridge-devices.ts';
 export {
   BRIDGE_HOST_MAX_LEN,
   BRIDGE_WS_PATH,
-  extractBridgeHostFromWssUrl,
-  hostOf,
   isValidBridgeHost,
-  isValidBridgeWssUrl,
 };
 
 export const BRIDGE_MAX_TEXT_BYTES = 4096;
@@ -220,17 +214,14 @@ export const StatusGetResultSchema = z.object({
     wifiRssi: z.int().min(-127).max(0).nullable().optional(),
   }),
   server: z.object({
-    host: z.string().optional(),
-    url: z.string().optional(),
+    host: z.string(),
     state: z.string(),
-  }).refine((s) => s.host !== undefined || s.url !== undefined, {
-    message: 'server.host or server.url is required',
   }),
   serial: z.object({
     ready: z.boolean(),
     baud: z.int().min(1),
-    usbVid: z.union([z.string(), z.int()]).nullable().optional(),
-    usbPid: z.union([z.string(), z.int()]).nullable().optional(),
+    usbVid: z.string().nullable().optional(),
+    usbPid: z.string().nullable().optional(),
     rxBytes: z.int().min(0),
     txBytes: z.int().min(0),
     dropped: z.int().min(0),
@@ -275,14 +266,11 @@ export const ConfigGetResultSchema = z.object({
   ethNetmask: z.string(),
   ethGateway: z.string(),
   ethDns: z.string(),
-  serverHost: z.string().optional(),
-  serverUrl: z.string().optional(),
+  serverHost: z.string(),
   configured: z.boolean(),
   wifiSsid: z.string().optional(),
   wifiPassSet: z.boolean().optional(),
   ...BridgeExtendedConfigFields,
-}).refine((c) => c.serverHost !== undefined || c.serverUrl !== undefined, {
-  message: 'serverHost or serverUrl is required',
 });
 
 export const ConfigSetParamsSchema = z.object({
@@ -293,7 +281,6 @@ export const ConfigSetParamsSchema = z.object({
   ethGateway: z.string().max(15).optional(),
   ethDns: z.string().max(15).optional(),
   serverHost: z.string().max(BRIDGE_HOST_MAX_LEN).optional(),
-  serverUrl: z.string().max(256).optional(),
   ...BridgeExtendedConfigFields,
 });
 

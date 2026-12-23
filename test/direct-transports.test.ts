@@ -537,7 +537,6 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
       serialEnabled: true,
       bridgeEnabled: false,
       bridgeHost: null,
-      bridgeUrl: null,
       radioUpdateEnabled: false,
     });
 

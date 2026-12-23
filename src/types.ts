@@ -63,7 +63,6 @@ export interface TransportsInfo {
   serialEnabled: boolean;
   bridgeEnabled: boolean;
   bridgeHost: string | null;
-  bridgeUrl: string | null;
   radioUpdateEnabled: boolean;
 }
 
