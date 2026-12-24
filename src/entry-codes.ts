@@ -14,8 +14,8 @@ const WEAK_ENTRY_CODES: Record<number, ReadonlySet<string>> = {
 // True when every digit steps by exactly +1 or exactly -1 from the previous one.
 function isSequentialRun(code: string): boolean {
   const digits = [...code].map(Number);
-  const ascending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] + 1);
-  const descending = digits.every((digit, i) => i === 0 || digit === digits[i - 1] - 1);
+  const ascending = digits.every((digit, i) => i === 0 || digit === (digits[i - 1] ?? -2) + 1);
+  const descending = digits.every((digit, i) => i === 0 || digit === (digits[i - 1] ?? -2) - 1);
   return ascending || descending;
 }
 
@@ -66,11 +66,12 @@ export function isWeakEntryCode(code: string, digits: number): boolean {
  */
 // Unbiased integer in [0, max) using rejection sampling over Web Crypto getRandomValues.
 function randomIndex(max: number): number {
+  if (max <= 0) throw new RangeError(`randomIndex requires max > 0, got ${max}`);
   const limit = Math.floor(0x1_0000_0000 / max) * max;
   const buf = new Uint32Array(1);
   while (true) {
     globalThis.crypto.getRandomValues(buf);
-    const draw = buf[0];
+    const draw = buf[0] ?? 0;
     if (draw < limit) return draw % max;
   }
 }
@@ -94,7 +95,13 @@ export function generateSafeEntryCode(usedCodes: Iterable<string>, digits: numbe
     if (isWeakEntryCode(candidate, digits)) weakRemaining.push(candidate);
     else safeRemaining.push(candidate);
   }
-  if (safeRemaining.length) return safeRemaining[randomIndex(safeRemaining.length)];
-  if (weakRemaining.length) return weakRemaining[randomIndex(weakRemaining.length)];
+  if (safeRemaining.length > 0) {
+    const safe = safeRemaining[randomIndex(safeRemaining.length)];
+    if (safe !== undefined) return safe;
+  }
+  if (weakRemaining.length > 0) {
+    const weak = weakRemaining[randomIndex(weakRemaining.length)];
+    if (weak !== undefined) return weak;
+  }
   throw httpError(`No unused ${digits}-digit entry codes remain.`, 409, 'ENTRY_CODES_EXHAUSTED');
 }

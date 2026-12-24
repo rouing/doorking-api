@@ -23,7 +23,7 @@ export class ArchiveReader {
    * @returns `number` result.
    */
   u8(): number {
-    return this.buf[this.position++];
+    return this.buf[this.position++] ?? 0;
   }
 
   /**

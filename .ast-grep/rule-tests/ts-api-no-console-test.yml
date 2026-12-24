@@ -1,0 +1,13 @@
+id: ts-api-no-console
+valid:
+  - |
+    logger('server').info`Started on port ${port}`;
+  - |
+    logger('auth').warn`Sign-in failed for ${user}`;
+invalid:
+  - |
+    console.log("raw log");
+  - |
+    console.error("raw err", err);
+  - |
+    console.warn("raw warn");

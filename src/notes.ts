@@ -8,7 +8,7 @@
 import { all, one, run, type Store, phoneDigits } from './db.ts';
 import { httpError } from './errors.ts';
 import { NOTE_MAX } from './shared.ts';
-import { noteKey } from './text.ts';
+import { noteKey, toText } from './text.ts';
 export { noteKey };
 
 /**
@@ -48,7 +48,7 @@ export async function getNote(store: Store, phone: string, code: string): Promis
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export async function setNote(store: Store, phone: string, code: string, note: unknown, user: string): Promise<string> {
-  const text = String(note ?? '').trim();
+  const text = toText(note).trim();
   if (text.length > NOTE_MAX) throw httpError(`A note is at most ${NOTE_MAX} characters`);
   if (!text) {
     await run(store, 'DELETE FROM notes WHERE phone = $1 AND code = $2', [phoneDigits(phone), noteKey(code)]);

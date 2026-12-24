@@ -9,7 +9,7 @@ import path from 'node:path';
 import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
 import { bridgeHostOf, createBridges } from '../web/bridges.ts';
-import type { ContextModule } from '../web/context.ts';
+import type { BridgesDeps } from '../web/bridges/helpers.ts';
 import { generateDeviceKeyPair, signAuthPayload } from './fixtures/bridge/protocol.mjs';
 
 function testConnection() {
@@ -270,8 +270,8 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
       logged: () => () => {},
       PUBLIC_HOST: 'hub.example.com',
       store,
-      isPublicHost: (host) => host === 'hub.example.com' || host === 'custom.example.com',
-    } as unknown as ContextModule & { gateAlert: () => Promise<void>; isPublicHost: (h: string) => boolean });
+      isPublicHost: (host: string) => host === 'hub.example.com' || host === 'custom.example.com',
+    } as unknown as BridgesDeps);
 
     const server = http.createServer();
     server.on('upgrade', (req, socket, head) => {
@@ -295,7 +295,8 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
         const timer = setTimeout(() => reject(new Error('Timed out waiting for console_auth_challenge')), 5000);
         ws.on('message', (data, isBinary) => {
           if (isBinary) return;
-          const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+          const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+          const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
           if (msg.type === 'challenge') {
             ws.send(JSON.stringify({
               type: 'auth',

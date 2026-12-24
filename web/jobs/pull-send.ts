@@ -70,8 +70,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
    */
   const pickFamilyFiles = (systemFamily: dk.SystemFamily, files: dk.BoardFiles): dk.BoardFiles | null => {
     const adapter = dk.getFamilyAdapter(systemFamily);
-    if (!adapter.cacheFiles.every((file) => Buffer.isBuffer(files[file]))) return null;
-    return Object.fromEntries(adapter.cacheFiles.map((file) => [file, files[file]]));
+    const picked: dk.BoardFiles = {};
+    for (const file of adapter.cacheFiles) {
+      const buf = files[file];
+      if (!Buffer.isBuffer(buf)) return null;
+      picked[file] = buf;
+    }
+    return picked;
   };
   /**
    * Runs the round-trip and rebuild checks on a pull (gate-state.ts; files: the pull, else the gate's stored files) and
@@ -157,7 +162,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     if (result.outcome === 'new') return ['Working copy made from this pull'];
     if (result.outcome === 'unchanged') return ['The gate holds the same data as before'];
     if (result.outcome === 'refreshed') return ['Working copy updated from this pull (it had no unsent changes)'];
-    if (result.outcome === 'dropped') return [droppedLine(result.dropped!)];
+    if (result.outcome === 'dropped' && result.dropped) return [droppedLine(result.dropped)];
     return [
       `Working copy updated from this pull: ${result.fromGate} change${plural(result.fromGate)} from the gate taken, ${result.kept} unsent change${plural(result.kept)} kept on top`,
       ...(result.conflicts.length ? [`${result.conflicts.length} conflict${plural(result.conflicts.length)} to decide before sending (changed differently at the gate and here): ${
@@ -232,8 +237,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     const result = await applyResidentsPull(gate, files, mode, log, {
       outOfBandNotice: false, sent: { files: sent.storedFiles, mode: sent.mode, verified: false },
     });
-    if (result.outcome !== 'dropped') return `${head} What the gate doesn't hold is still unsent.`;
-    const dropped = result.dropped!;
+    if (result.outcome !== 'dropped' || !result.dropped) return `${head} What the gate doesn't hold is still unsent.`;
+    const dropped = result.dropped;
     let named = '';
     let converted = false;
     let refusal = '';
@@ -335,18 +340,16 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     }
     await dk.markRerollsSynced(store, gate.phoneNumber, cutoff).catch(logged('gate', 'Could not mark rerolls synced'));
     // Notify any portal-enabled resident whose entryCode changed in this send (Push hides the digits).
-    if (beforeCache) {
+    const afterFiles = beforeCache ? pickFamilyFiles(gate.systemFamily, storedFiles) : null;
+    if (beforeCache && afterFiles) {
       try {
         const beforeFiles = dk.extractFiles(adapter, beforeCache, 'base');
-        const afterFiles = pickFamilyFiles(gate.systemFamily, storedFiles);
-        if (afterFiles) {
-          const beforeState = adapter.directory.decodeWorking(beforeFiles, dk.extractMode(adapter, beforeCache, 'base'));
-          const afterState = adapter.directory.decodeWorking(afterFiles, sentMode);
-          const prevCodes = new Map(beforeState.residents.map((r) => [dk.noteKey(r.directoryCode), r.entryCode]));
-          for (const r of afterState.residents) {
-            if (r.entryCode !== (prevCodes.get(dk.noteKey(r.directoryCode)) || '')) {
-              await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, { synced: true });
-            }
+        const beforeState = adapter.directory.decodeWorking(beforeFiles, dk.extractMode(adapter, beforeCache, 'base'));
+        const afterState = adapter.directory.decodeWorking(afterFiles, sentMode);
+        const prevCodes = new Map(beforeState.residents.map((r) => [dk.noteKey(r.directoryCode), r.entryCode]));
+        for (const r of afterState.residents) {
+          if (r.entryCode !== (prevCodes.get(dk.noteKey(r.directoryCode)) || '')) {
+            await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, { synced: true });
           }
         }
       } catch (err) { logger('gate').warn`Resident code-change notice skipped: ${(err as Error).message}`; }
@@ -354,8 +357,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     const lines = later ? ['Check passed: the gate holds what was sent. Changes saved while sending:', ...pullLines(later)]
       : ['Check passed: the gate holds the working copy, which now matches the gate.'];
     for (const line of lines) log(line);
-    if (later?.outcome === 'dropped' && later.dropped!.count) {
-      await dk.addEvent(store, gate.phoneNumber, { user: gate.actor, action: 'send', what: 'send', summary: `Check after the send passed. ${droppedLine(later.dropped!)}.` })
+    if (later?.outcome === 'dropped' && later.dropped?.count) {
+      await dk.addEvent(store, gate.phoneNumber, { user: gate.actor, action: 'send', what: 'send', summary: `Check after the send passed. ${droppedLine(later.dropped)}.` })
         .catch(logged('server', 'History not saved'));
     }
     return later;
@@ -427,7 +430,9 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     const { storedFiles, storedBaseFiles, mode, baseMode } = prepared;
     const workingBufs = triad ? dk.toBoardBuffers(storedFiles, mode) : null;
     dk.refuseDuplicates(adapter, storedFiles, mode);
-    const blankLevel = triad ? dk.blankSecurityLevel(storedFiles['names.bin']) : '';
+    const namesBuf = storedFiles['names.bin'];
+    const baseNamesBuf = storedBaseFiles['names.bin'];
+    const blankLevel = triad && namesBuf ? dk.blankSecurityLevel(namesBuf) : '';
     const blankCodes = workingBufs ? dk.blankEntryCodes(workingBufs) : new Set<string>();
     const caps = capsOf(gate);
     const recordBlockers = triad
@@ -450,8 +455,9 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           key: 'tracker', label: 'Tracker', change: 'changed', fields: [{ field: 'Tracker', from: '', to: 'On' }],
         } });
       }
-      const workingAreaCodes = dk.namesLayout(storedFiles['names.bin'], mode).areaCodeMode;
-      const baseAreaCodes = dk.namesLayout(storedBaseFiles['names.bin'], baseMode).areaCodeMode;
+      const workingAreaCodes = namesBuf ? dk.namesLayout(namesBuf, mode).areaCodeMode : null;
+      const baseAreaCodes = baseNamesBuf ? dk.namesLayout(baseNamesBuf, baseMode).areaCodeMode : null;
+      if (workingAreaCodes === null || baseAreaCodes === null) throw dk.httpError('Missing names.bin in gate cache', 409);
       if (workingAreaCodes !== baseAreaCodes && !caps.areaCodeModes.includes(workingAreaCodes)) {
         configBlockers.push({ capability: 'areaCodeModes', row: {
           key: 'areaCodeMode', label: 'Area-code mode of the working copy', change: 'changed',

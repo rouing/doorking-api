@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import { Application } from '../web/app.ts';
 
 function testConnection() {
@@ -120,8 +121,8 @@ function rawHttp(
       res.setEncoding('utf8');
       res.on('data', (chunk) => { raw += chunk; });
       res.on('end', () => {
-        let parsed: Record<string, unknown> = {};
-        try { parsed = raw && (raw.startsWith('{') || raw.startsWith('[')) ? JSON.parse(raw) : {}; } catch { parsed = {}; }
+        let parsed: Record<string, unknown>;
+        try { parsed = (raw && (raw.startsWith('{') || raw.startsWith('[')) ? JSON.parse(raw) : {}) as Record<string, unknown>; } catch { parsed = {}; }
         resolve({ status: res.statusCode || 0, headers: res.headers, body: parsed, raw, cookies: res.headers['set-cookie'] || [] });
       });
     });
@@ -134,7 +135,7 @@ function rawHttp(
 function extractCookie(cookies: string[], name: string): string {
   const prefix = `${name}=`;
   const hit = cookies.find((c) => c.startsWith(prefix));
-  return hit ? hit.split(';')[0] : '';
+  return hit ? (hit.split(';')[0] ?? '') : '';
 }
 
 function joinCookies(...parts: string[]): string {
@@ -321,37 +322,38 @@ async function withSocialApp(
 
   const fakeDks = http.createServer((req, res) => {
     const action = String(req.headers.soapaction || '');
-    if (/\/CheckLogin"$/.test(action)) return res.end('<CheckLoginResult>OK</CheckLoginResult>');
-    if (/\/GetRelays"$/.test(action)) return res.end('<GetRelaysResult>0000000000000000000</GetRelaysResult>');
-    if (/\/SetRelays"$/.test(action)) return res.end('<SetRelaysResult>OK</SetRelaysResult>');
+    if (/\/CheckLogin"$/.test(action)) { res.end('<CheckLoginResult>OK</CheckLoginResult>'); return; }
+    if (/\/GetRelays"$/.test(action)) { res.end('<GetRelaysResult>0000000000000000000</GetRelaysResult>'); return; }
+    if (/\/SetRelays"$/.test(action)) { res.end('<SetRelaysResult>OK</SetRelaysResult>'); return; }
     if (dksState.residentFiles) {
-      if (/\/StartSessionSeries30"$/.test(action)) return res.end('<StartSessionSeries30Result>sess-social-1</StartSessionSeries30Result>');
+      if (/\/StartSessionSeries30"$/.test(action)) { res.end('<StartSessionSeries30Result>sess-social-1</StartSessionSeries30Result>'); return; }
       if (/\/SendResidentData"$/.test(action)) {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
         req.on('end', () => {
+          const files = must(dksState.residentFiles);
           for (const f of ['names', 'phone', 'cards']) {
             const m = new RegExp(`<${f}_bin>([^<]+)</${f}_bin>`).exec(body);
-            if (m) dksState.residentFiles![`${f}.bin`] = dk.decodeFileText(m[1]);
+            if (m?.[1]) files[`${f}.bin`] = dk.decodeFileText(m[1]);
           }
           res.end('<SendResidentDataResult>OK</SendResidentDataResult>');
         });
         return;
       }
-      if (/\/ReceiveResidentData"$/.test(action)) return res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>');
-      if (/\/GetSessionStatus"$/.test(action)) return res.end('<GetSessionStatusResult>Session Complete: Success</GetSessionStatusResult>');
+      if (/\/ReceiveResidentData"$/.test(action)) { res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>'); return; }
+      if (/\/GetSessionStatus"$/.test(action)) { res.end('<GetSessionStatusResult>Session Complete: Success</GetSessionStatusResult>'); return; }
       if (/\/GetDataFile"$/.test(action)) {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
         req.on('end', () => {
           const match = /<fileType>([^<]+)<\/fileType>/.exec(body);
-          const buf = match && dksState.residentFiles![match[1]];
+          const buf = match?.[1] ? must(dksState.residentFiles)[match[1]] : undefined;
           if (!buf) { res.statusCode = 404; res.end('missing'); return; }
           res.end(`<GetDataFileResult>${dk.encodeFileText(buf)}</GetDataFileResult>`);
         });
         return;
       }
-      if (/\/EndSession"$/.test(action)) return res.end('<EndSessionResult>OK</EndSessionResult>');
+      if (/\/EndSession"$/.test(action)) { res.end('<EndSessionResult>OK</EndSessionResult>'); return; }
     }
     res.statusCode = 500;
     res.end('fake DKS error');
@@ -436,7 +438,7 @@ async function withSocialApp(
   }
 }
 
-async function seedGate(store: dk.Store, phone: string, addedBy: string, prefs: Partial<dk.GatePrefs> = {}) {
+async function seedGate(store: dk.Store, phone: string, addedBy: string, prefs: Record<string, unknown> = {}) {
   await dk.run(
     store,
     `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, system_family)
@@ -514,7 +516,7 @@ async function runWebSocialFlow(
   const flowCookie = extractCookie(beginRes.cookies, 'dk_social_flow');
   assert.ok(flowCookie, 'begin must set dk_social_flow cookie');
   const idpUrl = new URL(String(beginRes.headers.location));
-  const state = idpUrl.searchParams.get('state')!;
+  const state = must(idpUrl.searchParams.get('state'));
   idp.lastNonce = idpUrl.searchParams.get('nonce') || '';
   assert.ok(state);
   const providerId = String(startBody.provider);
@@ -595,14 +597,14 @@ test('1. socialLogin config schema validation, forced allowEmailAutoLink=false, 
     assert.equal(cfg1.socialLogin.enabled, true);
     assert.equal(cfg1.socialLogin.providers.length, 5);
     const byId = new Map(cfg1.socialLogin.providers.map((p) => [p.id, p]));
-    assert.equal(byId.get('g')!.allowEmailAutoLink, true);
-    assert.equal(byId.get('g')!.pkce, true);
-    assert.equal(byId.get('ms-c')!.allowEmailAutoLink, false, 'Microsoft common MUST force allowEmailAutoLink=false');
-    assert.equal(byId.get('fb')!.allowEmailAutoLink, false, 'Facebook MUST force allowEmailAutoLink=false');
-    assert.equal(byId.get('fb')!.graphVersion, 'v24.0');
-    assert.equal(byId.get('ap')!.pkce, false);
-    assert.ok(byId.get('ap')!.privateKey?.includes('BEGIN PRIVATE KEY'));
-    assert.equal(byId.get('li')!.pkce, false);
+    assert.equal(must(byId.get('g')).allowEmailAutoLink, true);
+    assert.equal(must(byId.get('g')).pkce, true);
+    assert.equal(must(byId.get('ms-c')).allowEmailAutoLink, false, 'Microsoft common MUST force allowEmailAutoLink=false');
+    assert.equal(must(byId.get('fb')).allowEmailAutoLink, false, 'Facebook MUST force allowEmailAutoLink=false');
+    assert.equal(must(byId.get('fb')).graphVersion, 'v24.0');
+    assert.equal(must(byId.get('ap')).pkce, false);
+    assert.ok(must(byId.get('ap')).privateKey?.includes('BEGIN PRIVATE KEY'));
+    assert.equal(must(byId.get('li')).pkce, false);
 
     // maskedConfig redacts secrets
     const redacted = JSON.stringify(dk.maskedConfig(cfg1));
@@ -658,14 +660,17 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
 
   // 2a. Apple client_secret JWT minting + ES256 verification
   const appleProv: dk.SocialProviderConfig = {
-    id: 'apple', kind: 'apple', name: 'Apple', clientId: 'com.example.web',
+    id: 'apple', kind: 'apple', name: 'Apple', clientId: 'com.example.web', clientSecret: '',
     teamId: 'TEAM123456', keyId: 'KEY9876543', privateKey: appleKeys.privatePem,
     pkce: false, allowEmailAutoLink: false, nativeGoogle: false,
   };
   const appleJwt = dk.mintAppleClientSecret(appleProv, 1_700_000_000_000);
-  const [hB64, pB64, sB64] = appleJwt.split('.');
-  const hdr = JSON.parse(Buffer.from(hB64, 'base64url').toString('utf8'));
-  const pay = JSON.parse(Buffer.from(pB64, 'base64url').toString('utf8'));
+  const [rawH, rawP, rawS] = appleJwt.split('.');
+  const hB64 = must(rawH);
+  const pB64 = must(rawP);
+  const sB64 = must(rawS);
+  const hdr = JSON.parse(Buffer.from(hB64, 'base64url').toString('utf8')) as { alg: string; kid: string };
+  const pay = JSON.parse(Buffer.from(pB64, 'base64url').toString('utf8')) as { iss: string; sub: string; aud: string; exp: number; iat: number };
   assert.equal(hdr.alg, 'ES256');
   assert.equal(hdr.kid, 'KEY9876543');
   assert.equal(pay.iss, 'TEAM123456');
@@ -728,8 +733,8 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   assert.equal(fbRes.identity.subject, 'fb-user-99');
   assert.equal(fbRes.identity.email, '', 'Facebook missing email must map to empty string');
   assert.equal(fbRes.identity.emailVerified, null, 'Facebook emailVerified must be null');
-  assert.equal(fbCalls[0].method, 'POST', 'Facebook token exchange must be POST');
-  assert.ok(fbCalls[0].body?.includes('code_verifier='), 'Facebook token exchange must include PKCE code_verifier');
+  assert.equal(must(fbCalls[0]).method, 'POST', 'Facebook token exchange must be POST');
+  assert.ok(must(fbCalls[0]).body?.includes('code_verifier='), 'Facebook token exchange must include PKCE code_verifier');
 
   // 2c. Google, Microsoft consumers & common, Apple form_post user JSON, and LinkedIn userinfo fallback
   const idpState: MockIdpState = { claims: {}, userinfo: {}, facebookMe: {}, lastNonce: '' };
@@ -752,7 +757,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const googAuthUrl = new URL(gStart.url);
   assert.equal(googAuthUrl.searchParams.get('hd'), null, 'Google social must NOT set hd parameter');
   assert.equal(googAuthUrl.searchParams.get('code_challenge_method'), 'S256');
-  idpState.lastNonce = googAuthUrl.searchParams.get('nonce')!;
+  idpState.lastNonce = must(googAuthUrl.searchParams.get('nonce'));
   idpState.claims = { sub: 'g-1', email: 'g@example.com', email_verified: true, name: 'G User' };
   const gRes = await dk.finishSocialFlow(oidcFlows, googProv, { code: 'c1', state: gStart.state, cookieBinding: gStart.cookieBinding });
   assert.equal(gRes.identity.subject, 'g-1');
@@ -767,7 +772,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const msStart = await dk.startSocialFlow(oidcFlows, msConsProv, {
     ...baseStartOpts, redirectUri: 'https://hub.example.com/api/social/ms-cons/callback',
   });
-  idpState.lastNonce = new URL(msStart.url).searchParams.get('nonce')!;
+  idpState.lastNonce = must(new URL(msStart.url).searchParams.get('nonce'));
   idpState.claims = {
     sub: 'ms-sub-1', preferred_username: 'msuser@outlook.com', xms_edov: '1', name: 'MS User',
   };
@@ -784,7 +789,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const mscStart = await dk.startSocialFlow(oidcFlows, msCommProv, {
     ...baseStartOpts, redirectUri: 'https://hub.example.com/api/social/ms-comm/callback',
   });
-  idpState.lastNonce = new URL(mscStart.url).searchParams.get('nonce')!;
+  idpState.lastNonce = must(new URL(mscStart.url).searchParams.get('nonce'));
   idpState.claims = {
     iss: `https://login.microsoftonline.com/${tid}/v2.0`,
     tid, sub: 'msc-sub-1', email: 'work@contoso.com', xms_edov: true,
@@ -796,7 +801,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const mscBadStart = await dk.startSocialFlow(oidcFlows, msCommProv, {
     ...baseStartOpts, redirectUri: 'https://hub.example.com/api/social/ms-comm/callback',
   });
-  idpState.lastNonce = new URL(mscBadStart.url).searchParams.get('nonce')!;
+  idpState.lastNonce = must(new URL(mscBadStart.url).searchParams.get('nonce'));
   idpState.claims = {
     iss: 'https://login.microsoftonline.com/not-a-uuid/v2.0',
     tid: 'not-a-uuid', sub: 'msc-sub-2', email: 'bad@contoso.com',
@@ -813,7 +818,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const appleAuthUrl = new URL(apStart.url);
   assert.equal(appleAuthUrl.searchParams.get('response_mode'), 'form_post');
   assert.equal(appleAuthUrl.searchParams.get('scope'), 'name email');
-  idpState.lastNonce = appleAuthUrl.searchParams.get('nonce')!;
+  idpState.lastNonce = must(appleAuthUrl.searchParams.get('nonce'));
   idpState.claims = {
     sub: 'apple-sub-1', email: 'hidden@privaterelay.appleid.com', email_verified: 'true', is_private_email: 'true',
   };
@@ -832,7 +837,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   const apStart2 = await dk.startSocialFlow(oidcFlows, appleProv, {
     ...baseStartOpts, redirectUri: 'https://hub.example.com/api/social/apple/callback',
   });
-  idpState.lastNonce = new URL(apStart2.url).searchParams.get('nonce')!;
+  idpState.lastNonce = must(new URL(apStart2.url).searchParams.get('nonce'));
   const apRes2 = await dk.finishSocialFlow(oidcFlows, appleProv, {
     code: 'c5b',
     state: apStart2.state,
@@ -851,7 +856,7 @@ test('2. all 5 provider protocol adapters (Apple ES256 & form_post, Facebook app
   });
   const liAuthUrl = new URL(liStart.url);
   assert.equal(liAuthUrl.searchParams.get('code_challenge'), null, 'LinkedIn PKCE defaults off');
-  idpState.lastNonce = liAuthUrl.searchParams.get('nonce')!;
+  idpState.lastNonce = must(liAuthUrl.searchParams.get('nonce'));
   idpState.claims = { sub: 'li-sub-1' };
   idpState.userinfo = { sub: 'li-sub-1', email: 'li@example.com', email_verified: true, name: 'LI Resident' };
   const liRes = await dk.finishSocialFlow(oidcFlows, liProv, { code: 'c6', state: liStart.state, cookieBinding: liStart.cookieBinding });
@@ -1006,8 +1011,8 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
     assert.equal(phoneUpdate.status, 200);
     const cacheA = await dk.readCacheFiles(store, GATE_A);
     const cacheB = await dk.readCacheFiles(store, GATE_B);
-    const resA = dk.decodeWorking({ names: cacheA['names.bin'].data, phone: cacheA['phone.bin'].data, cards: cacheA['cards.bin'].data, areaCodeMode: cacheA['names.bin'].mode }).residents[0];
-    const resB = dk.decodeWorking({ names: cacheB['names.bin'].data, phone: cacheB['phone.bin'].data, cards: cacheB['cards.bin'].data, areaCodeMode: cacheB['names.bin'].mode }).residents.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey('201'))!;
+    const resA = must(dk.decodeWorking({ names: must(cacheA['names.bin']).data, phone: must(cacheA['phone.bin']).data, cards: must(cacheA['cards.bin']).data, areaCodeMode: must(cacheA['names.bin']).mode }).residents[0]);
+    const resB = must(dk.decodeWorking({ names: must(cacheB['names.bin']).data, phone: must(cacheB['phone.bin']).data, cards: must(cacheB['cards.bin']).data, areaCodeMode: must(cacheB['names.bin']).mode }).residents.find((r) => dk.noteKey(r.directoryCode) === dk.noteKey('201')));
     assert.equal(resA.phone, '555-1111', 'Gate A unit phone must NOT be modified by hybrid social_resident');
     assert.equal(resB.phone, '555-7777', 'Gate B unit phone SHOULD be updated');
 
@@ -1026,7 +1031,7 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
     assert.equal(goodMint.status, 200);
     const mintedToken = String(goodMint.body.token);
     assert.ok(mintedToken.startsWith('dks_'));
-    const mintedRow = await dk.findSession(store, mintedToken.slice(4));
+    const mintedRow = await dk.findSession(store, mintedToken.slice(4), 60 * 60_000);
     assert.equal(mintedRow?.authClass, 'social_resident');
     assert.equal((await rawHttp(port, 'GET', `/api/gates/${GATE_A}/residents`, { host: hubHost, bearer: mintedToken })).status, 403);
     assert.equal((await rawHttp(port, 'GET', `/api/portal/gates/${GATE_A}/me`, { host: hubHost, bearer: mintedToken })).status, 403);
@@ -1172,7 +1177,7 @@ test('8. atomic resident invite via Apple form_post (preserves HOA email), staff
     assert.equal(userRow?.hasPassword, false);
     const rawUser = await dk.one<{ password_hash: string }>(store, 'SELECT password_hash FROM users WHERE username = $1', ['newres']);
     assert.equal(rawUser?.password_hash, '!sso');
-    assert.equal(await dk.peekToken(store, resTok, 'invite'), null);
+    assert.equal(await dk.peekToken(store, 'invite', resTok), null);
 
     // Also test Origin: null is accepted on Apple form_post callback
     const appleNullOrigin = await runWebSocialFlow(
@@ -1287,7 +1292,7 @@ test('9-10. custom-domain hub relay, Login CSRF, ticket/code replay, MCP trampol
     const natBegin = await rawHttp(port, 'GET', `${natBeginUrl.pathname}${natBeginUrl.search}`, { host: hubHost });
     assert.equal(natBegin.status, 302);
     const natIdpUrl = new URL(String(natBegin.headers.location));
-    const natState = natIdpUrl.searchParams.get('state')!;
+    const natState = must(natIdpUrl.searchParams.get('state'));
     idp.lastNonce = natIdpUrl.searchParams.get('nonce') || '';
     const natFlowCookie = extractCookie(natBegin.cookies, 'dk_social_flow');
     assert.ok(natFlowCookie, 'native begin must set dk_social_flow cookie');
@@ -1306,7 +1311,7 @@ test('9-10. custom-domain hub relay, Login CSRF, ticket/code replay, MCP trampol
     assert.equal(natCb2.status, 303);
     assert.equal(natCb2.headers.location, deepLink);
 
-    const natCode = new URL(deepLink).searchParams.get('code')!;
+    const natCode = must(new URL(deepLink).searchParams.get('code'));
     // Correct verifier -> 200 with social_resident bearer token
     const goodEx = await rawHttp(port, 'POST', '/api/social/native-exchange', {
       host: hubHost, body: { code: natCode, verifier: nativeVerifier },
@@ -1328,14 +1333,14 @@ test('9-10. custom-domain hub relay, Login CSRF, ticket/code replay, MCP trampol
     const natBeginUrl2 = new URL(String(natStart2.body.url));
     const natBegin2 = await rawHttp(port, 'GET', `${natBeginUrl2.pathname}${natBeginUrl2.search}`, { host: hubHost });
     const natIdpUrl2 = new URL(String(natBegin2.headers.location));
-    const natState2 = natIdpUrl2.searchParams.get('state')!;
+    const natState2 = must(natIdpUrl2.searchParams.get('state'));
     idp.lastNonce = natIdpUrl2.searchParams.get('nonce') || '';
     const natFlowCookie2 = extractCookie(natBegin2.cookies, 'dk_social_flow');
     assert.ok(natFlowCookie2, 'native begin must set dk_social_flow cookie');
     const natCbBad = await rawHttp(port, 'GET', `/api/social/google/callback?code=nat-c2&state=${encodeURIComponent(natState2)}`, {
       host: hubHost, cookie: natFlowCookie2,
     });
-    const natCode2 = new URL(String(natCbBad.headers.location)).searchParams.get('code')!;
+    const natCode2 = must(new URL(String(natCbBad.headers.location)).searchParams.get('code'));
     const badEx = await rawHttp(port, 'POST', '/api/social/native-exchange', {
       host: hubHost, body: { code: natCode2, verifier: 'wrong-verifier' },
     });
@@ -1534,7 +1539,7 @@ test('12. native social link mode (success + error), Apple isPrivateEmail auto-l
     const linkFlowCookie = extractCookie(linkBegin.cookies, 'dk_social_flow');
     assert.ok(linkFlowCookie, 'native link begin MUST set dk_social_flow cookie');
     const linkIdpUrl = new URL(String(linkBegin.headers.location));
-    const linkState = linkIdpUrl.searchParams.get('state')!;
+    const linkState = must(linkIdpUrl.searchParams.get('state'));
     idp.lastNonce = linkIdpUrl.searchParams.get('nonce') || '';
     idp.claims = { sub: 'li-native-link-sub', email: 'res1@example.com', email_verified: true };
 
@@ -1558,8 +1563,8 @@ test('12. native social link mode (success + error), Apple isPrivateEmail auto-l
     assert.equal(listAfterLink.status, 200);
     const linkedList = listAfterLink.body.identities as Array<{ provider: string; subject: string }>;
     assert.equal(linkedList.length, 1);
-    assert.equal(linkedList[0].provider, 'linkedin');
-    assert.equal(linkedList[0].subject, 'li-native-link-sub');
+    assert.equal(must(linkedList[0]).provider, 'linkedin');
+    assert.equal(must(linkedList[0]).subject, 'li-native-link-sub');
 
     // Native link error path: res2 tries to link the SAME LinkedIn subject already linked to res1 -> 303 doorking://social/callback?error=...
     const res2Login = await rawHttp(port, 'POST', '/api/session', {
@@ -1580,7 +1585,7 @@ test('12. native social link mode (success + error), Apple isPrivateEmail auto-l
     const errFlowCookie = extractCookie(errBegin.cookies, 'dk_social_flow');
     assert.ok(errFlowCookie, 'native link begin MUST set dk_social_flow cookie');
     const errIdpUrl = new URL(String(errBegin.headers.location));
-    const errState = errIdpUrl.searchParams.get('state')!;
+    const errState = must(errIdpUrl.searchParams.get('state'));
     idp.lastNonce = errIdpUrl.searchParams.get('nonce') || '';
     idp.claims = { sub: 'li-native-link-sub', email: 'res2@example.com', email_verified: true };
 
@@ -1608,7 +1613,7 @@ test('12. native social link mode (success + error), Apple isPrivateEmail auto-l
       assert.equal(csrfBegin.status, 302);
       assert.ok(extractCookie(csrfBegin.cookies, 'dk_social_flow'), `native link begin must set dk_social_flow (${csrfCase.label})`);
       const csrfIdpUrl = new URL(String(csrfBegin.headers.location));
-      const csrfState = csrfIdpUrl.searchParams.get('state')!;
+      const csrfState = must(csrfIdpUrl.searchParams.get('state'));
       idp.lastNonce = csrfIdpUrl.searchParams.get('nonce') || '';
       idp.claims = { sub: csrfCase.sub, email: 'res2@example.com', email_verified: true };
 
@@ -1657,9 +1662,11 @@ test('12. native social link mode (success + error), Apple isPrivateEmail auto-l
       kind: 'apple',
       name: 'Apple',
       clientId: 'com.example.web',
+      clientSecret: '',
       teamId: 'TEAM123456',
       keyId: 'KEY1234567',
       privateKey: appleKeys.privatePem,
+      pkce: false,
       allowEmailAutoLink: true,
     };
     await assert.rejects(

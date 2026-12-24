@@ -11,6 +11,7 @@ import { all, one, run, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import type { Schedule, ScheduleInput } from './types.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { SCHEDULE_ACTIONS } from './shared.ts';
 
 // Transfers in the order they run: send first (it ends with a check pull of residents), then the pulls, then
@@ -22,16 +23,10 @@ interface ScheduleRow {
 }
 
 type Timed = Pick<ScheduleInput, 'days' | 'time'>;
-type RunFields = Partial<Record<'lastDue' | 'lastRun' | 'lastResult' | 'lastError', unknown>>;
+type RunFields = Partial<Record<'lastDue' | 'lastRun' | 'lastResult' | 'lastError', string | null>>;
 
 
-/**
- * Validates and normalizes a schedule payload (`days`: 0–6 = Sun–Sat, `time`: 24-hour `HH:MM`, `actions`, `enabled`).
- *
- * @param body - Unvalidated schedule input.
- * @returns Normalized `ScheduleInput`.
- * @throws HTTP 400 error on invalid input.
- */
+/** Validates and normalizes a schedule payload (`days`: 0–6 = Sun–Sat, `time`: 24-hour `HH:MM`, `actions`, `enabled`). */
 export function normalizeSchedule(body: unknown): ScheduleInput {
   const input = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as {
     days?: unknown; time?: unknown; actions?: unknown; enabled?: unknown;
@@ -39,11 +34,13 @@ export function normalizeSchedule(body: unknown): ScheduleInput {
   const days = [...new Set((Array.isArray(input.days) ? input.days : []).map(Number))]
     .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6).sort();
   if (!days.length) throw httpError('Pick at least one day');
-  const match = /^(\d{1,2}):(\d{2})$/.exec(String(input.time || '').trim());
-  if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) throw httpError('Time must be HH:MM (24-hour)');
+  const match = /^(\d{1,2}):(\d{2})$/.exec(toText(input.time).trim());
+  const hourStr = match?.[1];
+  const minuteStr = match?.[2];
+  if (!hourStr || !minuteStr || Number(hourStr) > 23 || Number(minuteStr) > 59) throw httpError('Time must be HH:MM (24-hour)');
   const actions = SCHEDULE_ACTIONS.filter((action) => Array.isArray(input.actions) && input.actions.includes(action));
   if (!actions.length) throw httpError('Pick at least one transfer');
-  const time = `${match[1].padStart(2, '0')}:${match[2]}`;
+  const time = `${hourStr.padStart(2, '0')}:${minuteStr}`;
   return { days, time, actions, enabled: input.enabled !== false };
 }
 
@@ -93,15 +90,11 @@ export function nextDue(schedule: Timed, now: Date = new Date()): Date | null {
 /**
  * Due when enabled and its latest due time is after the one last handled (set to the save time on each save,
  * so a new or edited entry waits for its next time).
- *
- * @param schedule - Scheduled transfer entry.
- * @param [now] - Reference local `Date` (defaults to `new Date()`).
- * @returns True when the schedule is enabled and due.
  */
 export function scheduleIsDue(schedule: Timed & { enabled?: boolean; lastDue?: string | null }, now: Date = new Date()): boolean {
   if (!schedule.enabled) return false;
   const due = lastDue(schedule, now);
-  return Boolean(due) && due! > new Date(schedule.lastDue || 0);
+  return due !== null && due > new Date(schedule.lastDue || 0);
 }
 
 function fromRow(row: ScheduleRow, now: Date = new Date()): Schedule {
@@ -178,17 +171,11 @@ export async function deleteSchedule(store: Store, phone: string, id: string): P
   if (!changes) throw httpError('Schedule not found', 404);
 }
 
-/**
- * Updates the run fields: lastDue, lastRun, lastResult, lastError (only those given).
- *
- * @param store - Database store handle.
- * @param id - Unique record identifier.
- * @param fields - Field names or field updates.
- */
+/** Updates the run fields: lastDue, lastRun, lastResult, lastError (only those given). */
 export async function updateScheduleRun(store: Store, id: string, fields: RunFields): Promise<void> {
   const cols = { lastDue: 'last_due', lastRun: 'last_run', lastResult: 'last_result', lastError: 'last_error' } as const;
   const keys = (Object.keys(cols) as (keyof typeof cols)[]).filter((key) => key in fields);
   if (!keys.length) return;
   await run(store, `UPDATE schedules SET ${keys.map((key, i) => `${cols[key]} = $${i + 1}`).join(', ')} WHERE id = $${keys.length + 1}`,
-    [...keys.map((key) => (fields[key] == null ? null : String(fields[key]))), String(id)]);
+    [...keys.map((key) => fields[key] ?? null), String(id)]);
 }

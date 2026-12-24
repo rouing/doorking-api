@@ -72,7 +72,11 @@ export class TtlMap<V> {
   set(key: string, value: V, now = Date.now(), ttlMs = this.ttlMs): void {
     this.sweep(now);
     this.items.delete(key);
-    while (this.items.size >= this.maxEntries && this.items.size > 0) this.items.delete(this.items.keys().next().value!);
+    while (this.items.size >= this.maxEntries && this.items.size > 0) {
+      const oldest = this.items.keys().next().value;
+      if (oldest === undefined) break;
+      this.items.delete(oldest);
+    }
     this.items.set(key, { value, expiresAt: now + ttlMs });
   }
   get(key: string, now = Date.now()): V | undefined {

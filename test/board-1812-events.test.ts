@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { assertDefined, must } from './helpers/assert.ts';
 import {
   buildTxMarker1812,
   decodeRcv1812Event,
@@ -93,8 +94,8 @@ test('wrapped header (b[0] & 1) starts at (head+1)%500 and ends at head', () => 
   const records = orderRcvOut1812(buf, new Date(2026, 5, 1));
   assert.equal(records.length, 500);
   // 1-based head=2 -> 0-based newest=1, oldest=2
-  assert.equal(records[0].day, (2 % 28) + 1);
-  assert.equal(records[499].day, (1 % 28) + 1);
+  assert.equal(must(records[0]).day, (2 % 28) + 1);
+  assert.equal(must(records[499]).day, (1 % 28) + 1);
 });
 
 test('head === 0 maps to 499 and tail < head clamps head to tail', () => {
@@ -127,7 +128,7 @@ test('header byte b[2] = 0x99 is decoded as ordinary LE head byte (no 0x99 speci
   writeRec(capped, 499, { month: 6, day: 9, minute: 0, hour: 0, event: 0x07 });
   const cappedRecs = orderRcvOut1812(capped, new Date(2026, 6, 1));
   assert.equal(cappedRecs.length, 1);
-  assert.equal(cappedRecs[0].day, 9);
+  assert.equal(must(cappedRecs[0]).day, 9);
 });
 
 test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe strings', () => {
@@ -164,13 +165,14 @@ test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe 
     single.writeUInt16LE(1, 1);
     single.writeUInt16LE(1, 3);
     writeRec(single, 0, { month: 4, day: 1, minute: 30, hour: 23, dirCode: 42, device: 123456, event: code });
-    const rec = orderRcvOut1812(single, new Date(2026, 4, 1))[0];
+    const rec = must(orderRcvOut1812(single, new Date(2026, 4, 1))[0]);
     assert.equal(rec.codeType, code);
     const ev = decodeRcv1812Event(rec);
-    assert.equal(ev.eventType, EVENT_TABLE_1812[code].eventType);
+    const expected = must(EVENT_TABLE_1812[code]);
+    assert.equal(ev.eventType, expected.eventType);
     assert.ok(ev.eventType.length > 0 && !ev.eventType.startsWith('Event 0x'), `code 0x${code.toString(16)} is placeholder`);
-    assert.equal(ev.name, EVENT_TABLE_1812[code].name);
-    assert.equal(ev.access, EVENT_TABLE_1812[code].access);
+    assert.equal(ev.name, expected.name);
+    assert.equal(ev.access, expected.access);
     if (code === 0x26 || code === 0x27) {
       assert.equal(ev.lookup, 'directory');
       assert.equal(ev.number, '42');
@@ -194,10 +196,12 @@ test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe 
   writeRec(paddedBuf, 0, { month: 4, day: 1, minute: 30, hour: 12, dirCode: 5, device: 0, event: 0x26 });
   writeRec(paddedBuf, 1, { month: 4, day: 1, minute: 31, hour: 12, dirCode: 0, device: 123, event: 0x1f });
   const paddedRecs = orderRcvOut1812(paddedBuf, new Date(2026, 4, 1));
-  assert.equal(decodeRcv1812Event(paddedRecs[0]).number, '05');
-  assert.equal(paddedRecs[0].code, '05');
-  assert.equal(decodeRcv1812Event(paddedRecs[1]).number, '00123');
-  assert.equal(paddedRecs[1].code, '00123');
+  const padded0 = must(paddedRecs[0]);
+  const padded1 = must(paddedRecs[1]);
+  assert.equal(decodeRcv1812Event(padded0).number, '05');
+  assert.equal(padded0.code, '05');
+  assert.equal(decodeRcv1812Event(padded1).number, '00123');
+  assert.equal(padded1.code, '00123');
 
   // Out-of-range event code decodes as "Undefined Event!".
   const bad = Buffer.alloc(RCV_1812_RECORD_SIZE, 0);
@@ -213,13 +217,15 @@ test('year rollover assigns year - 1 when month > currentMonth', () => {
   writeRec(buf, 1, { month: 1, day: 2, minute: 5, hour: 6, event: 0x02 });
   // pulledAt = 2026-01-15 -> Dec is 2025, Jan is 2026
   const records = orderRcvOut1812(buf, new Date(2026, 0, 15));
-  assert.equal(records[0].year, 2025);
-  assert.equal(records[1].year, 2026);
-  assert.equal(hasValidDate1812(records[0]), true);
-  assert.equal(hour241812(records[0]), 23);
-  assert.equal(formatTime1812(records[0]), '23:59');
-  assert.equal(formatTime1812(records[1]), '06:05');
-  assert.equal(recordTime1812(records[0]), new Date(2025, 11, 31, 23, 59).getTime());
+  const decRec = must(records[0]);
+  const janRec = must(records[1]);
+  assert.equal(decRec.year, 2025);
+  assert.equal(janRec.year, 2026);
+  assert.equal(hasValidDate1812(decRec), true);
+  assert.equal(hour241812(decRec), 23);
+  assert.equal(formatTime1812(decRec), '23:59');
+  assert.equal(formatTime1812(janRec), '06:05');
+  assert.equal(recordTime1812(decRec), new Date(2025, 11, 31, 23, 59).getTime());
 });
 
 test('relay mask at +0x0A is MSB-first (0x80 -> [0], 0x01 -> [7]) and EmailSent uses byte[3] & 0x80', () => {
@@ -228,6 +234,9 @@ test('relay mask at +0x0A is MSB-first (0x80 -> [0], 0x01 -> [7]) and EmailSent 
   writeRec(buf, 1, { month: 8, day: 10, minute: 16, hour: 14, emailSent: false, event: 0x20, device: 999, relays: 0x01 });
   writeRec(buf, 2, { month: 8, day: 10, minute: 17, hour: 15, emailSent: false, event: 0x06, relays: 0x80 });
   const [r0, r1, r2] = orderRcvOut1812(buf, new Date(2026, 8, 1));
+  assertDefined(r0);
+  assertDefined(r1);
+  assertDefined(r2);
 
   assert.deepEqual(decodeRcv1812RelayNumbers(r0), [0]);
   assert.deepEqual(decodeRcv1812RelayNumbers(r1), [7]);
@@ -268,7 +277,7 @@ test('overlap merge where only +0x0B..+0x0C padding differ shares identical dedu
 
   const [recA] = orderRcvOut1812(bufA, new Date(2026, 10, 1));
   const [recB] = orderRcvOut1812(bufB, new Date(2026, 10, 1));
-  assert.equal(recA.raw, recB.raw);
+  assert.equal(must(recA).raw, must(recB).raw);
   assert.equal(parseRcv1812Raw(rawA, 2026).raw, parseRcv1812Raw(rawB, 2026).raw);
 
   // Simulate mergeTransactions overlap comparison with dedupKey1812.

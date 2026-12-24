@@ -2,7 +2,7 @@
  * @module src/migrations
  *
  * Schema bootstrap and numbered, advisory-locked migrations applied by `openStore()` (src/db.ts).
- * Greenfield databases run `sql/schema.sql` and seed baseline versions `1..5`. Existing databases execute each
+ * Greenfield databases run `sql/schema.sql` and seed baseline versions `1..6`. Existing databases execute each
  * pending migration in its own advisory-locked transaction, re-checking `schema_migrations` after acquiring the lock.
  */
 import fs from 'node:fs';
@@ -13,7 +13,9 @@ import { logger } from './logging.ts';
 import type { BoardModel, SystemFamily } from './types.ts';
 
 const MIGRATIONS_DIR = new URL('../sql/migrations/', import.meta.url);
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-bundled migration SQL resolved from import.meta.url
 const MIGRATION_0001_SQL = fs.readFileSync(fileURLToPath(new URL('0001_backfill_pull_archive_files.sql', MIGRATIONS_DIR)), 'utf8');
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-bundled migration SQL resolved from import.meta.url
 const MIGRATION_0004_SQL = fs.readFileSync(fileURLToPath(new URL('0004_step_up_and_console_auth.sql', MIGRATIONS_DIR)), 'utf8');
 
 const ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))";
@@ -398,6 +400,11 @@ const MIGRATIONS: readonly Migration[] = [
     name: '0005_backfill_history_field_keys',
     apply: migrateBackfillHistoryFieldKeys,
   },
+  {
+    version: 6,
+    name: '0006_normalize_sql_naming_and_identity',
+    apply: async (tx) => { await tx.db.query(MIGRATION_0006_SQL); },
+  },
 ];
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
@@ -443,24 +450,16 @@ async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
         const field = rawField as Record<string, unknown>;
         if (typeof field.fieldKey === 'string' && field.fieldKey.length > 0) continue;
         if (typeof field.field !== 'string') continue;
-        if (isSetting) {
-          const meta = settingMetaByName.get(field.field);
-          if (!meta) continue;
-          field.fieldKey = meta.key;
-          field.secret = meta.secret;
+        const meta = isSetting ? settingMetaByName.get(field.field) : undefined;
+        if (isSetting && !meta) continue;
+        const residentKey = isSetting ? undefined : residentKeyByLabel.get(field.field);
+        const resolvedMeta = meta ?? (residentKey ? undefined : settingMetaByName.get(field.field));
+        if (resolvedMeta) {
+          field.fieldKey = resolvedMeta.key;
+          field.secret = resolvedMeta.secret;
           changed = true;
-          continue;
-        }
-        const residentKey = residentKeyByLabel.get(field.field);
-        if (residentKey) {
+        } else if (residentKey) {
           field.fieldKey = residentKey;
-          changed = true;
-          continue;
-        }
-        const meta = settingMetaByName.get(field.field);
-        if (meta) {
-          field.fieldKey = meta.key;
-          field.secret = meta.secret;
           changed = true;
         }
       }
@@ -470,6 +469,118 @@ async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
     }
   }
 }
+
+const MIGRATION_0006_SQL = `
+DO $$
+DECLARE
+  v_schema TEXT := current_schema();
+  v_tbl TEXT;
+  v_rel regclass;
+  v_attidentity "char";
+  v_old_seq TEXT;
+  v_new_seq TEXT;
+  v_last_value BIGINT;
+  v_is_called BOOLEAN;
+  v_pair RECORD;
+  v_old_exists BOOLEAN;
+  v_new_exists BOOLEAN;
+BEGIN
+  FOREACH v_tbl IN ARRAY ARRAY[
+    'bridge_audit_log',
+    'portal_events',
+    'resident_code_rerolls',
+    'resident_requests',
+    'suspicious_reports',
+    'login_audit'
+  ] LOOP
+    v_rel := to_regclass(format('%I.%I', v_schema, v_tbl));
+    IF v_rel IS NULL THEN
+      CONTINUE;
+    END IF;
+    SELECT a.attidentity INTO v_attidentity
+      FROM pg_attribute a
+     WHERE a.attrelid = v_rel AND a.attname = 'id' AND NOT a.attisdropped;
+    -- Skip already-IDENTITY columns ('a' / 'd') or tables lacking an id column.
+    IF v_attidentity IS DISTINCT FROM '' THEN
+      CONTINUE;
+    END IF;
+
+    EXECUTE format('LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE', v_schema, v_tbl);
+
+    v_old_seq := pg_get_serial_sequence(format('%I.%I', v_schema, v_tbl), 'id');
+    IF v_old_seq IS NOT NULL THEN
+      EXECUTE format('SELECT last_value, is_called FROM %s', v_old_seq)
+        INTO v_last_value, v_is_called;
+    END IF;
+
+    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN id DROP DEFAULT', v_schema, v_tbl);
+    IF v_old_seq IS NOT NULL THEN
+      EXECUTE format('DROP SEQUENCE IF EXISTS %s', v_old_seq);
+    END IF;
+    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY', v_schema, v_tbl);
+
+    IF v_old_seq IS NOT NULL THEN
+      v_new_seq := pg_get_serial_sequence(format('%I.%I', v_schema, v_tbl), 'id');
+      PERFORM setval(v_new_seq::regclass, v_last_value, v_is_called);
+    END IF;
+  END LOOP;
+
+  FOR v_pair IN
+    SELECT old_name, new_name FROM (VALUES
+      ('bridge_devices_owner', 'bridge_devices_owner_idx'),
+      ('bridge_console_auth_pending_device_idx', 'bridge_console_auth_pending_device_uniq'),
+      ('history_phone', 'history_phone_idx'),
+      ('schedules_phone', 'schedules_phone_idx'),
+      ('snapshots_phone_active', 'snapshots_phone_active_idx'),
+      ('tx_history_phone_year', 'tx_history_phone_year_idx'),
+      ('gate_residents_phone_code', 'gate_residents_phone_code_idx'),
+      ('gate_cards_phone_code', 'gate_cards_phone_code_idx'),
+      ('sessions_username', 'sessions_username_idx'),
+      ('sessions_gate', 'sessions_gate_idx'),
+      ('gate_access_username', 'gate_access_username_idx'),
+      ('api_keys_phone', 'api_keys_phone_idx'),
+      ('passkeys_username', 'passkeys_username_idx'),
+      ('user_identities_username', 'user_identities_username_idx'),
+      ('user_social_identities_username', 'user_social_identities_username_idx'),
+      ('push_subscriptions_username', 'push_subscriptions_username_idx'),
+      ('resident_portal_username', 'resident_portal_username_idx'),
+      ('portal_events_phone_ts', 'portal_events_phone_ts_idx'),
+      ('portal_events_unit_ts', 'portal_events_unit_ts_idx'),
+      ('resident_code_rerolls_unit', 'resident_code_rerolls_unit_idx'),
+      ('resident_requests_phone', 'resident_requests_phone_idx'),
+      ('resident_requests_username', 'resident_requests_username_idx'),
+      ('suspicious_reports_phone', 'suspicious_reports_phone_idx'),
+      ('login_audit_created', 'login_audit_created_idx'),
+      ('login_audit_username', 'login_audit_username_idx'),
+      ('email_tokens_username', 'email_tokens_username_idx'),
+      ('emails_due', 'emails_due_idx'),
+      ('emails_gate_phone_id', 'emails_gate_phone_id_idx'),
+      ('relay_timers_due', 'relay_timers_due_idx'),
+      ('gate_pull_archive_phone', 'gate_pull_archive_phone_idx'),
+      ('webhooks_phone', 'webhooks_phone_idx'),
+      ('webhook_deliveries_due', 'webhook_deliveries_due_idx'),
+      ('webhook_deliveries_webhook', 'webhook_deliveries_webhook_idx'),
+      ('webhook_deliveries_phone_id', 'webhook_deliveries_phone_id_idx'),
+      ('fcm_tokens_username', 'fcm_tokens_username_idx'),
+      ('fcm_tokens_session_hash', 'fcm_tokens_session_hash_idx'),
+      ('biometric_keys_username', 'biometric_keys_username_idx'),
+      ('biometric_keys_session_hash', 'biometric_keys_session_hash_idx')
+    ) AS t(old_name, new_name)
+  LOOP
+    SELECT EXISTS (
+      SELECT 1 FROM pg_indexes WHERE schemaname = v_schema AND indexname = v_pair.old_name
+    ) INTO v_old_exists;
+    SELECT EXISTS (
+      SELECT 1 FROM pg_indexes WHERE schemaname = v_schema AND indexname = v_pair.new_name
+    ) INTO v_new_exists;
+    IF v_old_exists AND NOT v_new_exists THEN
+      EXECUTE format('ALTER INDEX %I.%I RENAME TO %I', v_schema, v_pair.old_name, v_pair.new_name);
+    ELSIF v_old_exists AND v_new_exists THEN
+      EXECUTE format('DROP INDEX %I.%I', v_schema, v_pair.old_name);
+    END IF;
+  END LOOP;
+END $$;
+`;
 
 // Applies declarative schema.sql and pending numbered migrations, serialized per PostgreSQL schema.
 export async function runMigrations(store: Store, schemaSql: string): Promise<void> {

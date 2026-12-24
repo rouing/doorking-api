@@ -41,14 +41,16 @@ export function schedulesRoutes(modules: Modules): Route[] {
     route('POST', `${G}/schedules`, 'gate-admin', async ({ session, gate, body }) => {
       assertAllowedScheduleActions(capsOf(gate), body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body);
-      logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${out!.id} added by ${session.user} (${scheduleText(out!)})`;
+      if (!out) return [404, { error: 'Schedule not found' }];
+      logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${out.id} added by ${session.user} (${scheduleText(out)})`;
       return [201, out];
     }),
 
     route('PUT', `${G}/schedules/:id`, 'gate-admin', async ({ session, gate, params, body }) => {
       assertAllowedScheduleActions(capsOf(gate), body);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body, params.id);
-      logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${params.id} changed by ${session.user} (${scheduleText(out!)})`;
+      if (!out) return [404, { error: 'Schedule not found' }];
+      logger('schedule').info`Gate ${gate.phoneNumber}: schedule ${params.id} changed by ${session.user} (${scheduleText(out)})`;
       return [200, out];
     }),
 

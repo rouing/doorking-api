@@ -297,7 +297,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const profiled = { connType, systemFamily, ...checkedProfile(systemFamily, body) };
       const direct = dk.isDirectConnType(connType);
       const masterCode = dk.checkMasterCode(body.masterCode);
-      if (!direct && (!String(body.dksUser || '').trim() || !body.dksPassword)) {
+      if (!direct && (!dk.toText(body.dksUser).trim() || !body.dksPassword)) {
         return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
       let bridgeClaim: dk.BridgeClaim | undefined;
@@ -434,14 +434,16 @@ export function gatesRoutes(modules: Modules): Route[] {
       const systemFamily = dk.checkSystemFamily(query.systemFamily);
       const fallbackConnType = query.fallbackConnType === 'true' || query.fallbackConnType === '1';
       const allowed = dk.familyAllowedConnTypes(systemFamily);
+      const firstAllowed = allowed[0];
+      if (!firstAllowed) throw dk.httpError('No connection types configured for gate family', 500);
       let connType: dk.ConnType;
       if (query.connType === undefined || query.connType === '') {
-        connType = allowed[0];
+        connType = firstAllowed;
       } else if (fallbackConnType) {
         const candidate = typeof query.connType === 'string' && (dk.CONN_TYPES as readonly string[]).includes(query.connType)
           ? (query.connType as dk.ConnType)
           : null;
-        connType = candidate && allowed.includes(candidate) ? candidate : allowed[0];
+        connType = candidate && allowed.includes(candidate) ? candidate : firstAllowed;
       } else {
         connType = dk.checkConnTypeForFamily(dk.checkConnType(query.connType), systemFamily);
       }
@@ -502,13 +504,13 @@ export function gatesRoutes(modules: Modules): Route[] {
       const direct = dk.isDirectConnType(nextConnType);
       const clientLocal = dk.isClientConnType(nextConnType);
       if (!direct && !clientLocal) {
-        const dksUser = body.dksUser === undefined ? gate.dksUser : String(body.dksUser).trim();
+        const dksUser = body.dksUser === undefined ? gate.dksUser : dk.toText(body.dksUser).trim();
         if (!dksUser || !(body.dksPassword || gate.dksPassword)) return [400, { error: 'The gate\'s DKS user and password are required' }];
       }
       const profile = checkedProfile(gate.systemFamily, body, gate);
       const profileChanged = (['boardModel', 'boardRevision', 'memPlus'] as const).some((key) => profile[key] !== gate[key]);
       const profiled: Gate = { ...gate, ...profile };
-      if (body.masterCode !== undefined && body.masterCode !== null && String(body.masterCode).trim() !== '') {
+      if (body.masterCode !== undefined && body.masterCode !== null && dk.toText(body.masterCode).trim() !== '') {
         dk.checkMasterCode(body.masterCode);
       }
       const loginChange = await dk.withAutoBridge(store, gate, body);
@@ -590,7 +592,8 @@ export function gatesRoutes(modules: Modules): Route[] {
         ).catch(logged('email', 'Admin audit alert not sent'));
         return [200, { ...await loginInfo({ ...profiled, ...next }), changed: true }];
       }
-      const saved = updated!;
+      if (!updated) throw dk.httpError('Gate update failed', 500);
+      const saved = updated;
       await dk.cancelRelayTimers(store, gate.phoneNumber);
       const typeLabel = dk.CONN_TYPE_META.local_serial.label;
       const what = typeChanged ? `connection type (now ${typeLabel})` : `serial baud rate (${nextBaud})`;
@@ -676,7 +679,8 @@ export function gatesRoutes(modules: Modules): Route[] {
         return null;
       });
       if (refused) return refused;
-      const updated = saved!;
+      if (!saved) throw dk.httpError('Gate update failed', 500);
+      const updated = saved;
       const updatedGate = asGate(updated, gate.role, session.user);
       await dk.cancelRelayTimers(store, gate.phoneNumber);
       const typeLabel = dk.CONN_TYPE_META.local_serial.label;
@@ -705,7 +709,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(route('GET', `${G}/users`, 'gate-admin', async ({ gate }) => [200, { users: await dk.gateUsers(store, gate.phoneNumber) }])),
     webOnly(route('POST', `${G}/users`, 'gate-admin', async ({ session, gate, body }) => {
       const role = dk.checkRole(body.role || 'readonly');
-      if (await dk.getUser(store, String(body.username ?? ''))) {
+      if (await dk.getUser(store, dk.toText(body.username))) {
         return [409, { error: `The username "${dk.userKey(body.username)}" already exists. Share this gate with them instead.`, exists: true }];
       }
       /**
@@ -755,7 +759,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     })),
     webOnly(route('POST', `${G}/share`, 'gate-admin', async ({ session, gate, body }) => {
       const role = dk.checkRole(body.role || 'readonly');
-      const rawTarget = String(body.username ?? body.identifier ?? body.email ?? '');
+      const rawTarget = dk.toText(body.username ?? body.identifier ?? body.email);
       const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
       const [name, site] = await Promise.all([gateName(gate.phoneNumber), siteNameOf(gate.phoneNumber)]);
       await accessEmail(target, (user) => dk.messages.accessGranted(appUrlForGate(gate.phoneNumber), user.username, session.user, name, roleText(role), { brandName: site || undefined }), gate.phoneNumber);
@@ -940,7 +944,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${G}/alerts/test`, 'gate-admin', async ({ session, gate, body }) => {
       let category: dk.AlertCategory = 'gateFailures';
       if (body.category !== undefined && body.category !== null && body.category !== '') {
-        const rawCat = String(body.category).trim();
+        const rawCat = dk.toText(body.category).trim();
         if (!dk.ALERT_CATEGORIES.includes(rawCat as dk.AlertCategory)) {
           return [400, { error: `Unknown alert category "${rawCat}"` }];
         }

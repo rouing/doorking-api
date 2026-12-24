@@ -160,7 +160,8 @@ function randomFromAlphabet(length: number, alphabet: string): string {
     const bytes = crypto.randomBytes(length * 2);
     for (const byte of bytes) {
       if (byte < limit) {
-        chars.push(alphabet[byte % alphabet.length]);
+        const ch = alphabet[byte % alphabet.length];
+        if (ch !== undefined) chars.push(ch);
         if (chars.length === length) break;
       }
     }
@@ -263,7 +264,8 @@ export async function ensureBreakGlassUser(
       action: 'local_user_rotated',
       detail: { generation: 1, initial: true },
     });
-    return toBreakGlassRecord(inserted!, cred.password);
+    if (!inserted) throw httpError('Failed to create break-glass credential.', 500);
+    return toBreakGlassRecord(inserted, cred.password);
   });
 }
 
@@ -293,12 +295,13 @@ export async function rerollBreakGlassUser(
        RETURNING *`,
       [deviceId, cred.username, cred.saltHex, cred.verifierHex, passwordEnc],
     );
+    if (!row) throw httpError('Failed to rotate break-glass credential.', 500);
     await writeBridgeAudit(tx, {
       deviceId,
       action: 'local_user_rotated',
-      detail: { generation: row!.generation },
+      detail: { generation: row.generation },
     });
-    return toBreakGlassRecord(row!, cred.password);
+    return toBreakGlassRecord(row, cred.password);
   });
 }
 
@@ -387,7 +390,8 @@ export async function writeBridgeAudit(store: Store, entry: BridgeAuditEntryInpu
      RETURNING *`,
     [entry.deviceId, gatePhone, actor, entry.action, detail ? JSON.stringify(detail) : null],
   );
-  return toAuditEvent(row!);
+  if (!row) throw httpError('Failed to write bridge audit event.', 500);
+  return toAuditEvent(row);
 }
 
 /** Lists `DB-7` bridge security audit events for `deviceId`, newest first. */
@@ -476,7 +480,8 @@ export async function createConsoleAuth(
          RETURNING *`,
         [code, deviceId, requestId, clampedTtl],
       );
-      return toConsoleAuthRecord(row!);
+      if (!row) throw httpError('Failed to create console sign-in code.', 500);
+      return toConsoleAuthRecord(row);
     } catch (err) {
       if (typeof err === 'object' && err !== null && 'code' in err && err.code === '23505') {
         const active = await one<ConsoleAuthRow>(
@@ -564,7 +569,8 @@ async function resolveConsoleAuth(
         RETURNING *`,
       [clean, targetStatus, cleanActor],
     );
-    return { expired: false, record: toConsoleAuthRecord(updated!) };
+    if (!updated) throw httpError('Failed to update console sign-in code.', 500);
+    return { expired: false, record: toConsoleAuthRecord(updated) };
   });
   // Throw after commit so the 'expired' status update persists.
   if (outcome.expired) {

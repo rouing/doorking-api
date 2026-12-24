@@ -1,0 +1,70 @@
+id: api-no-family-literal
+language: typescript
+severity: error
+message: Avoid comparing systemFamily directly to a literal family name outside api/src/families/.
+note: Dispatch through getFamilyAdapter(systemFamily) or capabilitiesFor(gate) per Contract C2 / E3.
+files:
+  - "src/**/*.ts"
+  - "web/**/*.ts"
+ignores:
+  - "src/families/**"
+rule:
+  any:
+    - pattern: $A === 'series30'
+    - pattern: $A !== 'series30'
+    - pattern: $A == 'series30'
+    - pattern: $A != 'series30'
+    - pattern: "'series30' === $A"
+    - pattern: "'series30' !== $A"
+    - pattern: "'series30' == $A"
+    - pattern: "'series30' != $A"
+    - pattern: $A === 'series4e'
+    - pattern: $A !== 'series4e'
+    - pattern: $A == 'series4e'
+    - pattern: $A != 'series4e'
+    - pattern: "'series4e' === $A"
+    - pattern: "'series4e' !== $A"
+    - pattern: "'series4e' == $A"
+    - pattern: "'series4e' != $A"
+    - pattern: $A === 'series1812'
+    - pattern: $A !== 'series1812'
+    - pattern: $A == 'series1812'
+    - pattern: $A != 'series1812'
+    - pattern: "'series1812' === $A"
+    - pattern: "'series1812' !== $A"
+    - pattern: "'series1812' == $A"
+    - pattern: "'series1812' != $A"
+    - pattern: $A === "series30"
+    - pattern: $A !== "series30"
+    - pattern: $A == "series30"
+    - pattern: $A != "series30"
+    - pattern: '"series30" === $A'
+    - pattern: '"series30" !== $A'
+    - pattern: '"series30" == $A'
+    - pattern: '"series30" != $A'
+    - pattern: $A === "series4e"
+    - pattern: $A !== "series4e"
+    - pattern: $A == "series4e"
+    - pattern: $A != "series4e"
+    - pattern: '"series4e" === $A'
+    - pattern: '"series4e" !== $A'
+    - pattern: '"series4e" == $A'
+    - pattern: '"series4e" != $A'
+    - pattern: $A === "series1812"
+    - pattern: $A !== "series1812"
+    - pattern: $A == "series1812"
+    - pattern: $A != "series1812"
+    - pattern: '"series1812" === $A'
+    - pattern: '"series1812" !== $A'
+    - pattern: '"series1812" == $A'
+    - pattern: '"series1812" != $A'
+    - kind: switch_case
+      has:
+        field: value
+        any:
+          - pattern: "'series30'"
+          - pattern: "'series4e'"
+          - pattern: "'series1812'"
+          - pattern: '"series30"'
+          - pattern: '"series4e"'
+          - pattern: '"series1812"'

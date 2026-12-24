@@ -85,7 +85,7 @@ export async function verifyBridgeClaim(
 
   let canonicalCode: string | null = null;
   const rawClaim = input.claimCode;
-  if (rawClaim !== undefined && rawClaim !== null && String(rawClaim).trim() !== '') {
+  if (rawClaim !== undefined && rawClaim !== null && dk.toText(rawClaim).trim() !== '') {
     canonicalCode = dk.normalizeClaimCode(rawClaim);
   } else if (!bootButtonActive) {
     return [400, { error: 'Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).' }];
@@ -115,7 +115,7 @@ export async function verifyBridgeClaim(
     matched = Boolean(pending && bootButtonActive);
   }
 
-  if (!matched) {
+  if (!matched || !pending) {
     if (claimAttempt.isFifth) {
       bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
       return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
@@ -126,11 +126,11 @@ export async function verifyBridgeClaim(
   await bridges.resetClaimFailures(deviceId);
   return {
     id: deviceId,
-    spkiBase64: pending!.spkiBase64,
+    spkiBase64: pending.spkiBase64,
     name,
-    boardVariant: pending!.boardVariant,
-    keySource: pending!.keySource,
-    firmware: pending!.firmware,
+    boardVariant: pending.boardVariant,
+    keySource: pending.keySource,
+    firmware: pending.firmware,
   };
 }
 

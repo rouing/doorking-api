@@ -89,6 +89,7 @@ export async function validateNetworkTarget(host: string, port: number, cfg: Tra
   const addresses = resolved.map((entry) => ipaddr.process(entry.address));
   for (const addr of addresses) checkAddress(addr, cfg, cidrs);
   const first = addresses[0];
+  if (!first) throw linkError('The gate host could not be resolved', 400, name);
   return { ip: first.toString(), family: first.kind() === 'ipv6' ? 6 : 4, port: checkedPort };
 }
 

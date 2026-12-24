@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import test from 'node:test';
 import {
   DATA1812_BLOCK_SIZE,
@@ -143,9 +144,9 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
       return;
     }
 
-    const seq = data[0];
-    const op = data[1];
-    const totalLen = data[2];
+    const seq = must(data[0]);
+    const op = must(data[1]);
+    const totalLen = must(data[2]);
     assert.equal(totalLen, data.length, `Frame length byte ${totalLen} must equal buffer length ${data.length}`);
     const payload = data.subarray(3);
     commands.push({ op, seq, payload: new Uint8Array(payload) });
@@ -157,7 +158,7 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
       return;
     }
     if (op === S1812.SET_ADDR) {
-      addr = (payload[0] << 8) | payload[1];
+      addr = (must(payload[0]) << 8) | must(payload[1]);
       addrSeeks.push(addr);
       if (phase === 'auth_seek' && addr === 0) phase = 'auth_mode';
       pushFrame(seq, S1812.SET_ADDR);
@@ -600,10 +601,12 @@ test('10-block address check follows FUN_004a15e0 (0x09 <expected> then 0x08; on
   assert.deepEqual(result.data.subarray(0, TROUBLESHOOTING_OFFSET), image.subarray(0, TROUBLESHOOTING_OFFSET));
   // Verify 0x09 <0x0280> immediately preceded the first 0x08 check, followed by 0x09 <0x0000> rewind.
   const firstQueryIdx = board.commands.findIndex((c) => c.op === S1812.QUERY_ADDR);
-  assert.equal(board.commands[firstQueryIdx - 1].op, S1812.SET_ADDR);
-  assert.deepEqual([...board.commands[firstQueryIdx - 1].payload], [0x02, 0x80]);
-  assert.equal(board.commands[firstQueryIdx + 1].op, S1812.SET_ADDR);
-  assert.deepEqual([...board.commands[firstQueryIdx + 1].payload], [0x00, 0x00]);
+  const prevCmd = must(board.commands[firstQueryIdx - 1]);
+  const nextCmd = must(board.commands[firstQueryIdx + 1]);
+  assert.equal(prevCmd.op, S1812.SET_ADDR);
+  assert.deepEqual([...prevCmd.payload], [0x02, 0x80]);
+  assert.equal(nextCmd.op, S1812.SET_ADDR);
+  assert.deepEqual([...nextCmd.payload], [0x00, 0x00]);
 });
 
 test('end-of-transfer address mismatch rewinds 6 blocks for data1812.bin and 2 blocks for RCV_OUT.BIN', async () => {
@@ -680,7 +683,7 @@ test('0x07 Set Clock retries on non-0x0B reply and sends 0x21 only after 0x0B su
 
   assert.equal(attempts, 3);
   assert.equal(board.clockPayloads.length, 3);
-  assert.deepEqual([...board.clockPayloads[0]], [0x07, 0x00, 0x45, 0x00, 12, 19, 26, 7]);
+  assert.deepEqual([...must(board.clockPayloads[0])], [0x07, 0x00, 0x45, 0x00, 12, 19, 26, 7]);
   assert.equal(board.commands.filter((c) => c.op === S1812.FINALIZE).length, 1);
 });
 

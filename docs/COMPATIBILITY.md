@@ -1,4 +1,4 @@
-# COMPATABILITY.MD — DoorKing Model, Control Board, Software & Bitmap Compatibility Matrix
+# COMPATIBILITY.md — DoorKing Model, Control Board, Software & Bitmap Compatibility Matrix
 
 *Updated 2026-12-19.* Authoritative cross-reference for humans and AI agents
 mapping **Entry-System Model × Control Board P/N × Board Revision × Software

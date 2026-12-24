@@ -5,6 +5,8 @@ import {
   areaCodeLimit, areaCodeUsage, convertAreaCodeMode, convertDirDigits, findDuplicates, checkName,
 } from '../src/residents-edit.ts';
 import { namesFromWire, namesToWire, parsePhoneBin, parseNamesBin, residentRows } from '../src/board-files.ts';
+import type { BoardBuffers } from '../src/residents-edit.ts';
+import { must } from './helpers/assert.ts';
 
 // Rebuilds the real baseline record we captured from the gate for "Doe, Jane" / 701.
 const ENTRY_OFF = 0x1084; // directory entry 13
@@ -25,7 +27,7 @@ function baseline() {
 
 test('findDuplicates: directory codes, entry codes and cards held by more than one entry', () => {
   const names = Buffer.alloc(64000, 0xff);
-  const entry = (o, name, code) => {
+  const entry = (o: number, name: string, code: string) => {
     names.write(name.padEnd(15, ' '), o, 15, 'latin1');
     names[o + 15] = 0x20;
     names.write(code.padStart(4, ' '), o + 16, 4, 'latin1');
@@ -44,9 +46,9 @@ test('findDuplicates: directory codes, entry codes and cards held by more than o
   entry(0xfa8, 'Brown, B', '102'); // a second directory entry with code 102
   const d = findDuplicates(bufs);
   assert.deepStrictEqual(d.map((x) => [x.kind, x.value]), [['directoryCode', '102'], ['entryCode', '1234'], ['card', '00504']]);
-  assert.deepStrictEqual(d[0].holders, ['Jones, A', 'Brown, B']);
-  assert.match(d[1].text, /^Entry code 1234 is used by directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/);
-  assert.match(d[2].text, /^Card 00504 is assigned to directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/);
+  assert.deepStrictEqual(must(d[0]).holders, ['Jones, A', 'Brown, B']);
+  assert.match(must(d[1]).text, /^Entry code 1234 is used by directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/);
+  assert.match(must(d[2]).text, /^Card 00504 is assigned to directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/);
 });
 
 test('encodeBcd right-justifies with leading-F padding, matching the gate', () => {
@@ -65,21 +67,21 @@ test('Hide matches the live gate byte change (0x20 -> 0x00 at entry byte 15)', (
 test('Elevator ref 2 matches the live gate byte change (0x01 -> 0x21 at phone byte 8)', () => {
   const r = applyResidentEdit(baseline(), { directoryCode: '701', elevatorRef: 2 });
   assert.strictEqual(r.phone[PHONE_OFF + 8], 0x21);
-  assert.strictEqual(parsePhoneBin(r.phone)[0].elevatorRef, 2);
-  assert.strictEqual(parsePhoneBin(r.phone)[0].securityLevel, 1); // low bits untouched
+  assert.strictEqual(must(parsePhoneBin(r.phone)[0]).elevatorRef, 2);
+  assert.strictEqual(must(parsePhoneBin(r.phone)[0]).securityLevel, 1); // low bits untouched
 });
 
 test('Floor 5 matches the live gate byte change (0xFF -> 0x05 at phone byte 9)', () => {
   const r = applyResidentEdit(baseline(), { directoryCode: '701', floor: 5 });
   assert.strictEqual(r.phone[PHONE_OFF + 9], 0x05);
-  assert.strictEqual(parsePhoneBin(r.phone)[0].floor, 5);
+  assert.strictEqual(must(parsePhoneBin(r.phone)[0]).floor, 5);
   const cleared = applyResidentEdit(r, { directoryCode: '701', floor: '' });
   assert.strictEqual(cleared.phone[PHONE_OFF + 9], 0xff);
 });
 
 test('security level packs into bits 0-4 without disturbing the elevator bits', () => {
   const r = applyResidentEdit(baseline(), { directoryCode: '701', elevatorRef: 3, securityLevel: 30 });
-  const p = parsePhoneBin(r.phone)[0];
+  const p = must(parsePhoneBin(r.phone)[0]);
   assert.strictEqual(p.securityLevel, 30);
   assert.strictEqual(p.elevatorRef, 3);
   assert.strictEqual(r.phone[PHONE_OFF + 8], (2 << 5) | 30);
@@ -89,20 +91,20 @@ test('name, entry code and phone round-trip through the parser', () => {
   const r = applyResidentEdit(baseline(), {
     directoryCode: '701', name: 'Smith, Jane', entryCode: '1234', phone: '5551234', areaCode: '214',
   });
-  const dir = parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701');
+  const dir = must(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701'));
   assert.strictEqual(dir.name, 'Smith, Jane');
   assert.strictEqual(dir.flag, 0x20); // flag preserved
-  const p = parsePhoneBin(r.phone)[0];
+  const p = must(parsePhoneBin(r.phone)[0]);
   assert.strictEqual(p.entryCode, '1234');
   assert.strictEqual(p.phone, '555-1234');
-  assert.strictEqual(parseNamesBin(r.names, r.areaCodeMode).areaCodes[p.areaCodeIndex], '214');
+  assert.strictEqual(parseNamesBin(r.names, r.areaCodeMode).areaCodes[must(p.areaCodeIndex)], '214');
 });
 
 test('cards add and remove against the 4-byte records', () => {
   const added = applyResidentEdit(baseline(), { directoryCode: '701', cards: ['504', '10002'] });
-  const mine = (buf) => [...Array(buf.length / 4).keys()]
+  const mine = (buf: Buffer) => [...Array(buf.length / 4).keys()]
     .map((i) => buf.subarray(i * 4, i * 4 + 4))
-    .filter((r) => !r.every((b) => b === 0xff) && r.readUInt16BE(0) !== undefined && r[2] === 0xf7 && r[3] === 0x01)
+    .filter((r) => !r.every((b) => b === 0xff) && r[2] === 0xf7 && r[3] === 0x01)
     .map((r) => r.readUInt16BE(0));
   assert.deepStrictEqual(mine(added.cards).sort((a, b) => a - b), [504, 10002]);
   const removed = applyResidentEdit(added, { directoryCode: '701', cards: ['504'] });
@@ -114,15 +116,15 @@ test('phone longer than 7 digits is rejected (area code is separate)', () => {
 });
 
 test('unknown directory code is a 404', () => {
-  assert.throws(() => applyResidentEdit(baseline(), { directoryCode: '999', name: 'x' }), (e) => e.status === 404);
+  assert.throws(() => applyResidentEdit(baseline(), { directoryCode: '999', name: 'x' }), (e: Error & { status?: number }) => e.status === 404);
 });
 
 // Gives entry 0 a vacant code plus a blanked phone record, so addEntry has a real empty slot to fill.
-function withVacant(code) {
+function withVacant(code: string) {
   const b = baseline();
   b.names.write(code, 0xf80 + 17, 3, 'latin1'); // entry 0 already has blank name + flag 0x00
   const bcd = Buffer.from([0xf0 | Number(code[0]), (Number(code[1]) << 4) | Number(code[2])]);
-  Buffer.from([bcd[0], bcd[1], 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff]).copy(b.phone, 0);
+  Buffer.from([must(bcd[0]), must(bcd[1]), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff]).copy(b.phone, 0);
   return b;
 }
 
@@ -130,10 +132,10 @@ test('emptySlots lists vacant codes and addEntry fills one as a shown resident',
   const b = withVacant('101');
   assert.ok(emptySlots(b.names, b.areaCodeMode).includes('101'));
   const r = addEntry(b, { directoryCode: '101', name: 'New, Person', phone: '5559999', entryCode: '4321', securityLevel: 2, floor: 3, elevatorRef: 1 });
-  const dir = parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '101');
+  const dir = must(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '101'));
   assert.strictEqual(dir.name, 'New, Person');
   assert.strictEqual(dir.flag, 0x20); // shown resident
-  const p = parsePhoneBin(r.phone).find((x) => x.directoryCode === '101');
+  const p = must(parsePhoneBin(r.phone).find((x) => x.directoryCode === '101'));
   assert.strictEqual(p.phone, '555-9999');
   assert.strictEqual(p.entryCode, '4321');
   assert.strictEqual(p.securityLevel, 2);
@@ -143,13 +145,13 @@ test('emptySlots lists vacant codes and addEntry fills one as a shown resident',
 
 test('addEntry as a vendor sets the vendor bit and leaves it out of the resident directory', () => {
   const r = addEntry(withVacant('102'), { directoryCode: '102', name: 'Acme Co', vendor: true, entryCode: '1122', cards: ['55'] });
-  const dir = parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '102');
+  const dir = must(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '102'));
   assert.strictEqual(dir.flag & 0x01, 0x01); // vendor
   assert.strictEqual(dir.flag & 0x20, 0x00); // not shown among residents
 });
 
 test('addEntry refuses an occupied code (409) and a blank name', () => {
-  assert.throws(() => addEntry(baseline(), { directoryCode: '701', name: 'x' }), (e) => e.status === 409); // 701 = Cody
+  assert.throws(() => addEntry(baseline(), { directoryCode: '701', name: 'x' }), (e: Error & { status?: number }) => e.status === 409); // 701 = Cody
   assert.throws(() => addEntry(withVacant('101'), { directoryCode: '101', name: '  ' }), /name is required/);
 });
 
@@ -171,14 +173,14 @@ test('a directory code holds at most 25 cards', () => {
 test('an entry code or card held by another directory code is refused (409)', () => {
   const b = applyResidentEdit(withVacant('101'), { directoryCode: '701', cards: ['504'] }); // 701 has entry code 4821
   assert.throws(() => addEntry(b, { directoryCode: '101', name: 'New, Person', entryCode: '4821' }),
-    (e) => e.status === 409 && /Entry code 4821 is already used by directory code 701 \(Doe, Jane\)/.test(e.message));
+    (e: Error & { status?: number }) => e.status === 409 && /Entry code 4821 is already used by directory code 701 \(Doe, Jane\)/.test(e.message));
   assert.throws(() => addEntry(b, { directoryCode: '101', name: 'New, Person', cards: ['00504'] }),
-    (e) => e.status === 409 && /Card 504 is already assigned to directory code 701/.test(e.message));
+    (e: Error & { status?: number }) => e.status === 409 && /Card 504 is already assigned to directory code 701/.test(e.message));
   // Unchanged values on the same code are accepted; a card freed from 701 can then go to 101.
   const same = applyResidentEdit(b, { directoryCode: '701', entryCode: '4821', cards: ['504'], name: 'Doe, J' });
   const freed = applyResidentEdit(same, { directoryCode: '701', cards: [] });
   const r = addEntry(freed, { directoryCode: '101', name: 'New, Person', entryCode: '1111', cards: ['504'] });
-  assert.strictEqual(parsePhoneBin(r.phone).find((x) => x.directoryCode === '101').entryCode, '1111');
+  assert.strictEqual(must(parsePhoneBin(r.phone).find((x) => x.directoryCode === '101')).entryCode, '1111');
 });
 
 test('delete returns the slot to the gate empty-slot format (name blank, flag 0x00, phone blanked, no cards)', () => {
@@ -195,11 +197,11 @@ test('delete returns the slot to the gate empty-slot format (name blank, flag 0x
     .filter((rec) => rec[2] === 0xf7 && rec[3] === 0x01);
   assert.strictEqual(mine.length, 0);
   // the record no longer parses as a resident
-  assert.strictEqual(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701').name, '');
+  assert.strictEqual(must(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701')).name, '');
 });
 
 test('delete leaves byte 8 as a blank record holds it on that image: 0xFF without MemPLUS (names.bin 0xFB = 0x00), else 0x01', () => {
-  for (const [chip, level, blank] of [[0x00, 0xff, 0xff], [0x00, 0x05, 0xff], [0x01, 0x05, 0x01], [0xff, 0xff, 0x01]]) {
+  for (const [chip, level, blank] of [[0x00, 0xff, 0xff], [0x00, 0x05, 0xff], [0x01, 0x05, 0x01], [0xff, 0xff, 0x01]] as const) {
     const start = baseline();
     start.names[0xfb] = chip;
     start.phone[PHONE_OFF + 8] = level;
@@ -207,7 +209,7 @@ test('delete leaves byte 8 as a blank record holds it on that image: 0xFF withou
     assert.strictEqual(r.phone[PHONE_OFF + 8], blank, `chip ${chip}, byte 8 ${level}`);
     // The same byte a new record gets on that image.
     const added = addEntry(r, { directoryCode: '702', name: 'New, One' });
-    const at = parsePhoneBin(added.phone).find((x) => x.directoryCode === '702').recordOffset;
+    const at = must(parsePhoneBin(added.phone).find((x) => x.directoryCode === '702')).recordOffset;
     assert.strictEqual(added.phone[at + 8], blank, `new record, chip ${chip}`);
   }
 });
@@ -215,7 +217,7 @@ test('delete leaves byte 8 as a blank record holds it on that image: 0xFF withou
 // Small directory in DoorKing32 order: empty slot, residents by name, vendor last. Phone records in code order.
 function sorted() {
   const names = Buffer.alloc(64000, 0xff);
-  const rows = [['', 0x00, '010'], ['Adams, A', 0x20, '300'], ['miles, b', 0x20, '200'], ['Young, C', 0x00, '400'], ['Acme Co', 0x01, '900']];
+  const rows: [string, number, string][] = [['', 0x00, '010'], ['Adams, A', 0x20, '300'], ['miles, b', 0x20, '200'], ['Young, C', 0x00, '400'], ['Acme Co', 0x01, '900']];
   rows.forEach(([n, f, c], i) => {
     const o = 0xf80 + i * 20;
     names.write(n.padEnd(15, ' '), o, 15, 'latin1');
@@ -228,9 +230,9 @@ function sorted() {
   });
   return { names, phone, cards: Buffer.alloc(32000, 0xff), areaCodeMode: 255 as const };
 }
-const dirOrder = (names) => parseNamesBin(names, 255).directory.map((e) => e.directoryCode);
-const phoneOrder = (phone) => parsePhoneBin(phone).map((p) => p.directoryCode);
-const pointer = (names) => (names[0xf8] << 16) | (names[0xf9] << 8) | names[0xfa];
+const dirOrder = (names: Buffer) => parseNamesBin(names, 255).directory.map((e) => e.directoryCode);
+const phoneOrder = (phone: Buffer) => parsePhoneBin(phone).map((p) => p.directoryCode);
+const pointer = (names: Buffer) => (must(names[0xf8]) << 16) | (must(names[0xf9]) << 8) | must(names[0xfa]);
 
 test('addEntry inserts a new code in name order (ignoring case) and code order, like DoorKing32', () => {
   const r = addEntry(sorted(), { directoryCode: '555', name: 'MMTEST', securityLevel: 1, elevatorRef: 1 });
@@ -258,11 +260,11 @@ test('removeDirectoryCode takes the code out and closes the gap, undoing addEntr
   assert.ok(r.phone.equals(start.phone));
   assert.ok(r.cards.equals(start.cards));
   assert.ok(r.names.subarray(0xf80).equals(start.names.subarray(0xf80)));
-  assert.throws(() => removeDirectoryCode(r, '555'), (e) => e.status === 404);
+  assert.throws(() => removeDirectoryCode(r, '555'), (e: Error & { status?: number }) => e.status === 404);
 });
 
 test('applyShownRule: residents are shown only with a name and a phone number; vendors never', () => {
-  const flag = (b, code) => parseNamesBin(b.names, b.areaCodeMode).directory.find((e) => e.directoryCode === code).flag;
+  const flag = (b: BoardBuffers, code: string) => must(parseNamesBin(b.names, b.areaCodeMode).directory.find((e) => e.directoryCode === code)).flag;
   const noPhone = applyShownRule(applyResidentEdit(baseline(), { directoryCode: '701', phone: '' }), '701');
   assert.strictEqual(flag(noPhone, '701'), 0x00);
   const back = applyShownRule(applyResidentEdit(noPhone, { directoryCode: '701', phone: '5551234', hidden: true }), '701');
@@ -319,7 +321,7 @@ test('middle pointer updates only when the directory changes', () => {
 });
 
 // Area-code table at 0xA41 (2-byte BCD entries); Cody's phone record points at entry 0.
-function withAreaCodes(codes) {
+function withAreaCodes(codes: string[]) {
   const b = baseline();
   codes.forEach((c, i) => Buffer.from(c, 'hex').copy(b.names, 0xa41 + i * 2));
   b.phone[PHONE_OFF + 2] = 0;
@@ -369,8 +371,8 @@ test('convertAreaCodeMode switches to the 10-area-code layout and back, as DoorK
   const n10 = parseNamesBin(ten.names, ten.areaCodeMode);
   assert.strictEqual(n10.areaCodeMode, 10);
   assert.deepStrictEqual(n10.areaCodes, ['972']);
-  assert.strictEqual(n10.directory.find((e) => e.directoryCode === '701').name, 'Doe, Jane');
-  const p10 = parsePhoneBin(ten.phone, 10).find((p) => p.directoryCode === '701');
+  assert.strictEqual(must(n10.directory.find((e) => e.directoryCode === '701')).name, 'Doe, Jane');
+  const p10 = must(parsePhoneBin(ten.phone, 10).find((p) => p.directoryCode === '701'));
   assert.deepStrictEqual([p10.areaCodeIndex, p10.phone], [0, '555-0142']);
 
   const edited = applyResidentEdit(ten, { directoryCode: '701', name: 'Doe, J', areaCode: '214', phone: '5551234' });
@@ -384,9 +386,9 @@ test('convertAreaCodeMode switches to the 10-area-code layout and back, as DoorK
   assert.ok(short.names.equals(back.names) && short.phone.equals(back.phone));
   assert.deepStrictEqual(parseNamesBin(back.names, back.areaCodeMode).areaCodes, ['972', '214']);
   assert.ok(back.names.subarray(0x44, 0x58).every((v) => v === 0xff));
-  const p255 = parsePhoneBin(back.phone).find((p) => p.directoryCode === '701');
+  const p255 = must(parsePhoneBin(back.phone).find((p) => p.directoryCode === '701'));
   assert.deepStrictEqual([p255.areaCodeIndex, p255.phone], [1, '555-1234']);
-  assert.strictEqual(parseNamesBin(back.names, back.areaCodeMode).directory.find((e) => e.directoryCode === '701').name, 'Doe, J');
+  assert.strictEqual(must(parseNamesBin(back.names, back.areaCodeMode).directory.find((e) => e.directoryCode === '701')).name, 'Doe, J');
 });
 
 test('convertAreaCodeMode refuses 10 mode while more than 10 area codes are in use', () => {
@@ -394,7 +396,7 @@ test('convertAreaCodeMode refuses 10 mode while more than 10 area codes are in u
   const b = withAreaCodes(codes);
   // Give each area code a user: phone records after Cody's, codes 800-810.
   codes.forEach((_, i) => Buffer.from([0xf8, i, i, 0x74, 0xf0, 0xe6, 0xff, 0xff, 0x01, 0xff]).copy(b.phone, PHONE_OFF + 10 * (i + 1)));
-  assert.throws(() => convertAreaCodeMode(b, 10), (e) => e.status === 409 && /uses 11 area codes/.test(e.message));
+  assert.throws(() => convertAreaCodeMode(b, 10), (e: Error & { status?: number }) => e.status === 409 && /uses 11 area codes/.test(e.message));
 });
 
 test('convertDirDigits 3 -> 4 adds leading zeros everywhere, as DoorKing32 does', () => {
@@ -431,7 +433,7 @@ test('convertDirDigits 4 -> 3 wipes all resident data and keeps the rest of the 
 });
 
 test('adding a code is refused when the directory holds as many codes as the System memory', () => {
-  const withMemory = (n) => {
+  const withMemory = (n: number) => {
     const b = baseline(); // 14 codes
     b.names.writeUIntBE(0xf80 + n * 20, 0xbf, 3);
     b.names.writeUIntBE(0x10d80 + n * 10, 0xc2, 3);
@@ -446,11 +448,11 @@ test('a names entry with no phone record can be renamed; a phone field for it ad
   const b = baseline();
   b.phone.fill(0xff, PHONE_OFF, PHONE_OFF + 10);
   const r = applyResidentEdit(b, { directoryCode: '701', name: 'Doe, Janet', phone: '', entryCode: '', floor: '' });
-  assert.strictEqual(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701').name, 'Doe, Janet');
+  assert.strictEqual(must(parseNamesBin(r.names, r.areaCodeMode).directory.find((e) => e.directoryCode === '701')).name, 'Doe, Janet');
   assert.ok(r.phone.equals(b.phone));
   // A phone field with a value (as the edit form sends security level 1): a blank record is added first.
   const e = applyResidentEdit(b, { directoryCode: '701', name: 'Doe, Janet', securityLevel: 1, entryCode: '', phone: '5550100' });
-  const rec = parsePhoneBin(e.phone).find((x) => x.directoryCode === '701');
+  const rec = must(parsePhoneBin(e.phone).find((x) => x.directoryCode === '701'));
   assert.deepStrictEqual([rec.phone, rec.securityLevel], ['555-0100', 1]);
 });
 
@@ -466,7 +468,7 @@ test('applyResidentEdit: local numbers with leading zeros are stored with the 25
     ['5551234', '555-1234', '54b482']]) {
     const r = applyResidentEdit(baseline(), { directoryCode: '701', phone: typed });
     assert.strictEqual(r.phone.subarray(PHONE_OFF + 3, PHONE_OFF + 6).toString('hex'), bytes, typed);
-    assert.strictEqual(parsePhoneBin(r.phone).find((p) => p.directoryCode === '701').phone, shown, typed);
+    assert.strictEqual(must(parsePhoneBin(r.phone).find((p) => p.directoryCode === '701')).phone, shown, typed);
   }
 });
 
@@ -484,7 +486,7 @@ test('convertAreaCodeMode converts from the mode the buffers carry: a blank-tabl
   assert.strictEqual(r.areaCodeMode, 255);
   assert.strictEqual(r.names.length, 64000);
   assert.strictEqual(r.phone.subarray(PHONE_OFF + 2, PHONE_OFF + 6).toString('hex'), 'ff54b03e'); // rewritten in 255 mode
-  const p = parsePhoneBin(r.phone, 255).find((x) => x.directoryCode === '701');
+  const p = must(parsePhoneBin(r.phone, 255).find((x) => x.directoryCode === '701'));
   assert.deepStrictEqual([p.areaCodeIndex, p.phone], [null, '555-0142']);
   // With no recorded mode the same bytes are detected as 255 mode, so nothing is converted.
   const detected = convertAreaCodeMode({ ...ten, areaCodeMode: null }, 255);
@@ -507,15 +509,15 @@ test('an edit keeps the area-code mode of its input', () => {
 });
 
 test('A new entry that leaves the card, security, elevator and floor fields out gets no card, no floor and the record byte of the image', () => {
-  const recordOf = (b, code) => {
-    const rows = residentRows(b).rows.find((row) => row.directoryCode === code);
-    const rec = parsePhoneBin(b.phone).find((entry) => entry.directoryCode === code);
+  const recordOf = (b: BoardBuffers, code: string) => {
+    const rows = must(residentRows(b).rows.find((row) => row.directoryCode === code));
+    const rec = must(parsePhoneBin(b.phone).find((entry) => entry.directoryCode === code));
     return { cards: rows.cards, floor: rows.floor, byte8: b.phone[rec.recordOffset + 8] };
   };
   // MemPLUS image (names.bin 0xFB is not 0x00): byte 8 = 0x01, read as security level 1 and elevator reference 1.
   const added = addEntry(baseline(), { directoryCode: '702', name: 'Roe, R', phone: '5550102' });
   assert.deepStrictEqual(recordOf(added, '702'), { cards: [], floor: '', byte8: 0x01 });
-  const row = residentRows(added).rows.find((entry) => entry.directoryCode === '702');
+  const row = must(residentRows(added).rows.find((entry) => entry.directoryCode === '702'));
   assert.deepStrictEqual([row.securityLevel, row.elevatorRef], [1, 1]);
   // Without MemPLUS (0xFB = 0x00) the byte is 0xFF, also when an existing entry gets its first phone record.
   const plain = baseline();

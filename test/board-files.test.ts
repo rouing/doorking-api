@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 
 // names.bin -> { key: value }.
 const gateSettingsJson = (buf: Buffer): Record<string, string> =>
@@ -12,7 +13,7 @@ const ENTRY_SIZE = 20;
 
 // Builds a names.bin with the given directory entries ({ code, name, flag }).
 // A trailing non-matching entry stops the parser, mirroring a real board image.
-function namesBinWith(entries) {
+function namesBinWith(entries: Array<{ code: string; name: string; flag: number }>) {
   const buf = Buffer.alloc(64000);
   entries.forEach((e, i) => {
     const o = DIRECTORY_OFFSET + i * ENTRY_SIZE;
@@ -54,8 +55,8 @@ test('namesResidentCounts: residents + vendors equals the occupied directory siz
 
 const HOLDOPEN_OFFSET = 0x6f;
 // One hold-open record: hour byte 0x80|PM|bcdHour, bcd minute, and day bits (bit7=Sun .. bit1=Sat).
-function holdOpenRow(beginHour, beginPm, endHour, endPm, dayIdxs) {
-  const hr = (h, pm) => 0x80 | (pm ? 0x20 : 0) | (((Math.floor(h / 10) << 4) | (h % 10)));
+function holdOpenRow(beginHour: number, beginPm: boolean, endHour: number, endPm: boolean, dayIdxs: number[]) {
+  const hr = (h: number, pm: boolean) => 0x80 | (pm ? 0x20 : 0) | (((Math.floor(h / 10) << 4) | (h % 10)));
   let flags = 0;
   for (const d of dayIdxs) flags |= 1 << (7 - d);
   return [hr(beginHour, beginPm), 0, hr(endHour, endPm), 0, flags];
@@ -90,7 +91,7 @@ test('gate settings: hold-open relay fields encode one byte per relay, bit per r
 });
 
 // Anti-Pass Back (names.bin block 20). Expected bytes are the ones DoorKing32 wrote in the one-change diffs.
-const apbBytes = (buf) => buf.subarray(0xa04, 0xa41).toString('hex');
+const apbBytes = (buf: Buffer) => buf.subarray(0xa04, 0xa41).toString('hex');
 
 test('Anti-Pass Back: an all-0xFF block 20 reads as unset', () => {
   const s = gateSettingsJson(Buffer.alloc(64000, 0xff));
@@ -107,7 +108,7 @@ test('Anti-Pass Back: settings encode to the bytes DoorKing32 writes', () => {
     apbMode: 'Trap', apbRelaysIn: '18,0,5', apbRelaysOut: '2', apbCounterEvery: '30 Mins', apbCounterReset: '123',
     apbResyncList: '11111,,,,55555', apbScheduleEnabled: 'Yes', apbScheduleDays: '1100011', apbScheduleTime: '23:45',
   });
-  const b = (o) => buffer[o];
+  const b = (o: number) => buffer[o];
   assert.strictEqual(b(0xa04), 0x03);
   assert.strictEqual(buffer.subarray(0xa05, 0xa0f).toString('hex'), '000512ffffffffffffff');
   assert.strictEqual(buffer.subarray(0xa0f, 0xa19).toString('hex'), '02ffffffffffffffffff');
@@ -131,7 +132,7 @@ test('Anti-Pass Back: settings encode to the bytes DoorKing32 writes', () => {
 
 test('Anti-Pass Back: observed values for mode, re-sync all, days and time', () => {
   const base = Buffer.alloc(64000, 0xff);
-  const one = (changes) => dk.applyGateSettings(base, changes).buffer;
+  const one = (changes: Record<string, string>) => dk.applyGateSettings(base, changes).buffer;
   assert.deepStrictEqual(['Passive', 'Active', 'Trap'].map((m) => one({ apbMode: m })[0xa04]), [1, 2, 3]);
   assert.deepStrictEqual(['15 Mins', 'Hour'].map((m) => one({ apbCounterEvery: m })[0xa19]), [1, 3]);
   assert.strictEqual(one({ apbResyncAll: 'Yes' })[0xa2b], 0x00);
@@ -189,7 +190,7 @@ test('namesLayout: detects 10-AC-over-IP names.bin (64,000 B, dir @ 0xF80, area 
   const parsed = dk.parseNamesBin(buf, null);
   assert.strictEqual(parsed.areaCodeMode, 10);
   assert.deepStrictEqual(parsed.areaCodes, ['214']);
-  assert.strictEqual(parsed.directory[0].directoryCode, '001');
+  assert.strictEqual(must(parsed.directory[0]).directoryCode, '001');
 });
 
 // A names.bin with one directory entry at `dirAt` (` 001`), every other byte 0xFF.
@@ -213,8 +214,9 @@ test('namesLayout: a given mode is not detected; a 10-mode image with both table
   Buffer.from([0xf0, 0x01, 0xf5, 0x55, 0x01, 0x23, 0xff, 0xff, 0x01, 0xff]).copy(phone, 0); // 10 mode: no area code, 555-0123
   const cards = Buffer.alloc(32000, 0xff);
   const [row] = dk.residentRows({ names, phone, cards, areaCodeMode: 10 }).rows;
-  assert.deepStrictEqual([row.directoryCode, row.areaCodeIndex, row.phone], ['001', null, '555-0123']);
-  assert.notStrictEqual(dk.residentRows({ names, phone, cards, areaCodeMode: null }).rows[0].phone, '555-0123', 'detected as 255 it reads otherwise');
+  const r0 = must(row);
+  assert.deepStrictEqual([r0.directoryCode, r0.areaCodeIndex, r0.phone], ['001', null, '555-0123']);
+  assert.notStrictEqual(must(dk.residentRows({ names, phone, cards, areaCodeMode: null }).rows[0]).phone, '555-0123', 'detected as 255 it reads otherwise');
   // A 255 table with a code is still read in the mode given.
   const with255 = Buffer.from(names);
   with255.set([0xf2, 0x14], 0xa41);
@@ -225,7 +227,7 @@ test('namesLayout: in 10 mode the directory is at 0xC00 in a 63,104-byte image, 
   assert.deepStrictEqual(dk.namesLayout(namesImage(dk.NAMES_10_LENGTH, 0xc00), 10), LAYOUT_10);
   assert.deepStrictEqual(dk.namesLayout(Buffer.alloc(dk.NAMES_10_LENGTH, 0xff), 10), LAYOUT_10, 'an empty 63,104-byte directory too');
   assert.deepStrictEqual(dk.namesLayout(namesImage(64000, 0xc00), 10), LAYOUT_10);
-  assert.strictEqual(dk.parseNamesBin(namesImage(64000, 0xc00), 10).directory[0].entryOffset, 0xc00);
+  assert.strictEqual(must(dk.parseNamesBin(namesImage(64000, 0xc00), 10).directory[0]).entryOffset, 0xc00);
   assert.deepStrictEqual(dk.namesLayout(Buffer.alloc(64000, 0xff), 10), LAYOUT_10_IP);
 });
 
@@ -281,7 +283,7 @@ test('namesToWire / namesFromWire: a round trip gives back S1, S2 and S3, and th
   assert.ok(s3Wire.subarray(0, 0xc00).equals(s3.subarray(0, 0xc00)));
   assert.ok(s3Wire.subarray(dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH).every((b) => b === 0xff));
   assert.ok(s3Wire.subarray(0xf80).equals(s3.subarray(0xc00)));
-  assert.strictEqual(dk.parseNamesBin(s3Wire, 10).directory[0].entryOffset, 0xf80);
+  assert.strictEqual(must(dk.parseNamesBin(s3Wire, 10).directory[0]).entryOffset, 0xf80);
   assert.deepStrictEqual([dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_LENGTH], [dk.NAMES_LAYOUTS[10].directoryOffset, dk.FULLHTTP_NAMES_LEN - dk.NAMES_10_LENGTH]);
   assert.throws(() => dk.namesToWire(Buffer.alloc(63999)), /got 63999/);
   assert.throws(() => dk.namesFromWire(Buffer.alloc(dk.NAMES_10_LENGTH), 63104), /got 63104/);
@@ -320,7 +322,7 @@ test('Anti-Pass Back: clearing returns block 20 settings to 0xFF; bad values are
     apbResyncList: '', apbScheduleEnabled: 'No', apbScheduleDays: '0000000', apbScheduleTime: '',
   }).buffer;
   assert.strictEqual(apbBytes(cleared), 'ff'.repeat(0x3d));
-  const bad = (changes, re) => assert.throws(() => dk.applyGateSettings(Buffer.alloc(64000, 0xff), changes), re);
+  const bad = (changes: Record<string, string>, re: RegExp) => assert.throws(() => dk.applyGateSettings(Buffer.alloc(64000, 0xff), changes), re);
   bad({ apbRelaysIn: '0,1,2,3,4,5,6,7,8,9,10' }, /up to 10 relays/);
   bad({ apbRelaysOut: '19' }, /relays 0-18/);
   bad({ apbMode: 'On' }, /one of Off, Passive, Active, Trap/);
@@ -330,7 +332,7 @@ test('Anti-Pass Back: clearing returns block 20 settings to 0xFF; bad values are
 
 test('Outside line digit at 0x1D: 9 -> 09, 0 -> 00, blank -> FF (matches DoorKing32)', () => {
   const base = Buffer.alloc(64000, 0xff);
-  const one = (v) => dk.applyGateSettings(base, { outsideLineDigit: v });
+  const one = (v: string) => dk.applyGateSettings(base, { outsideLineDigit: v });
   assert.strictEqual(one('9').buffer[0x1d], 0x09);
   assert.strictEqual(one('0').buffer[0x1d], 0x00);
   assert.strictEqual(dk.applyGateSettings(one('9').buffer, { outsideLineDigit: '' }).buffer[0x1d], 0xff);
@@ -363,7 +365,7 @@ test('Read-only System fields from the decompiled DoorKing32: dial type, multipl
 
 test('Talk time at 0x10 is seconds (minutes * 60 + seconds); facility codes are 0-255', () => {
   const base = Buffer.alloc(64000, 0xff);
-  const one = (changes) => dk.applyGateSettings(base, changes).buffer;
+  const one = (changes: Record<string, string>) => dk.applyGateSettings(base, changes).buffer;
   assert.strictEqual(one({ talkTime: '1:30' })[0x10], 90);
   assert.strictEqual(one({ talkTime: '45' })[0x10], 45);
   assert.strictEqual(gateSettingsJson(one({ talkTime: '0:45' })).talkTime, '0:45');
@@ -484,7 +486,9 @@ test('Relay strike times: an edit with leading zeros is read by its value', () =
 
 test('Security levels: 116 records of 16 bytes from 0x243; relays in 3 bytes (relay r = bit r + 5), floors in 8 bytes', () => {
   const begins = dk.GATE_SETTING_FIELDS.filter((f) => /^sec\d+tz\dBegin$/.test(f.key));
-  assert.deepStrictEqual([begins.length, begins[0].key, begins[0].offset, begins.at(-1).key, begins.at(-1).offset],
+  const firstBegin = must(begins[0]);
+  const lastBegin = must(begins.at(-1));
+  assert.deepStrictEqual([begins.length, firstBegin.key, firstBegin.offset, lastBegin.key, lastBegin.offset],
     [116, 'sec2tz1Begin', 0x243, 'sec30tz4Begin', 0x243 + 115 * 16]);
   const r = dk.applyGateSettings(Buffer.alloc(64000, 0xff), {
     sec2tz1Begin: '08:00', sec2tz1End: '17:30', sec2tz1Days: '0111110', sec2tz1Relays: `1${'0'.repeat(17)}1`, sec2tz1Floors: '1,9,64',
@@ -560,7 +564,7 @@ const rcvRec = (type: number, number: string, relay = 0x00, admit = true) =>
   Buffer.concat([Buffer.from([0x01, 0x02, 0x08 | (admit ? 0x40 : 0), 0x00, type]), Buffer.from(number, 'hex'), Buffer.from([relay, 0xff, 0xff])]);
 const ringTrailer = (wrapped: boolean, next: number) =>
   Buffer.concat([Buffer.from([0x99, 0x99, wrapped ? 0x99 : 0x55]), Buffer.from((0xa0000 + next * 10).toString(16).padStart(6, '0'), 'hex')]);
-const codes = (records) => records.map((record) => record.code);
+const codes = (records: Array<{ code: string | null }>) => records.map((record) => record.code);
 
 test('orderRcvOut: TMP.BIN unwrapped / wrapped ring, flat incremental records, empty buffer', () => {
   const ring = [rcvRec(0, '0101'), rcvRec(0, '0102'), rcvRec(0, '0103'), Buffer.alloc(10, 0xff)];
@@ -582,7 +586,7 @@ test('orderRcvOut: TMP.BIN unwrapped / wrapped ring, flat incremental records, e
 
 test('orderRcvOut keeps record types 0x03 and 0x1F in ring order; the Series-30 codec marks them hidden for reads', () => {
   const at = new Date('2026-03-01T00:00:00Z');
-  const types = (records) => records.map((record) => record.codeType);
+  const types = (records: Array<{ codeType: number }>) => records.map((record) => record.codeType);
   // Unwrapped ring: the next write index (5) counts the 0x03 and 0x1F slots like any other.
   const unwrapped = [rcvRec(0, '0101'), rcvRec(0x03, '0102'), rcvRec(0x1f, '0102'), rcvRec(0, '0103'), rcvRec(0, '0104'), rcvRec(0, '0105'), Buffer.alloc(10, 0xff)];
   assert.deepStrictEqual(types(dk.orderRcvOut(Buffer.concat([...unwrapped, ringTrailer(false, 5)]), at)), [0, 0x03, 0x1f, 0, 0]);
@@ -621,7 +625,7 @@ test('decodeRcvEvent: board status events 0xFF80-0xFFFF have their DoorKing32 te
   assert.deepStrictEqual([close.eventType, close.number, close.name, close.lookup, close.alarm, close.access, close.relay],
     ['Board Status', '65408', 'Gate Close Edge Activated', null, undefined, '', '']);
   for (const [number, name] of [['ff81', 'Gate Shut Down'], ['ffa0', 'Gate Shut Down'], ['ffe1', 'Gate Forced'],
-    ['ffe2', 'Gate Obstruction'], ['fff2', 'Pedestrian Gate Stuck Open'], ['fff4', '1601 Obstruction']]) {
+    ['ffe2', 'Gate Obstruction'], ['fff2', 'Pedestrian Gate Stuck Open'], ['fff4', '1601 Obstruction']] as const) {
     assert.deepStrictEqual([ev(number).name, ev(number).alarm, ev(number).lookup], [name, true, null], number);
   }
   assert.deepStrictEqual([ev('fffd').name, ev('fffd').alarm], ['Gate Open Edge Activated', undefined]);
@@ -690,9 +694,9 @@ function phase0Gate({ memPlus = true } = {}) {
 }
 const MASTER = { masterCode: '1234' };
 // What writeCacheFiles requires of an edit: decode + build from the base gives the edited files back.
-const assertSaves = (base, edited) => {
+const assertSaves = (base: dk.BoardBuffers, edited: dk.BoardBuffers) => {
   const built = dk.buildFiles(base, dk.decodeWorking(edited), MASTER);
-  for (const n of ['names', 'phone', 'cards']) assert.ok(built[n].equals(edited[n]), `${n}.bin round-trips`);
+  for (const n of ['names', 'phone', 'cards'] as const) assert.ok(built[n].equals(edited[n]), `${n}.bin round-trips`);
 };
 
 test('relay 1 entry code range "to" is mirrored to names.bin 0x013-0x014; pull checks still pass', () => {
@@ -725,23 +729,23 @@ test('non-MemPLUS boards: phone byte 8 = 0xFF reads as security level 0 / elevat
   assertSaves(base, renamed);
   // Setting a security level starts from elevator reference 1, not 8.
   const level = dk.applyResidentEdit(base, { directoryCode: '101', securityLevel: 3 });
-  assert.deepStrictEqual([level.phone[8], dk.parsePhoneBin(level.phone)[0].elevatorRef], [0x03, 1]);
+  assert.deepStrictEqual([level.phone[8], must(dk.parsePhoneBin(level.phone)[0]).elevatorRef], [0x03, 1]);
   assertSaves(base, level);
   // Setting an elevator reference starts from security level 0, not 31.
   const elevator = dk.applyResidentEdit(base, { directoryCode: '101', elevatorRef: 4 });
-  assert.deepStrictEqual([elevator.phone[8], dk.parsePhoneBin(elevator.phone)[0].securityLevel], [0x60, 0]);
+  assert.deepStrictEqual([elevator.phone[8], must(dk.parsePhoneBin(elevator.phone)[0]).securityLevel], [0x60, 0]);
   // Both back to 0 restores 0xFF.
   assert.strictEqual(dk.applyResidentEdit(level, { directoryCode: '101', securityLevel: 0, elevatorRef: 0 }).phone[8], 0xff);
   assert.throws(() => dk.applyResidentEdit(base, { directoryCode: '101', securityLevel: 2, elevatorRef: 0 }), /Elevator reference must be 1-8/);
   // A new code on a non-MemPLUS board gets 0xFF too, and the result saves.
   const added = dk.addEntry(base, { directoryCode: '103', name: 'Park, A', phone: '0123456' });
-  const record = dk.parsePhoneBin(added.phone).find((p) => p.directoryCode === '103');
+  const record = must(dk.parsePhoneBin(added.phone).find((p) => p.directoryCode === '103'));
   assert.deepStrictEqual([record.securityLevel, record.elevatorRef, record.phone], [0, 0, '012-3456']);
-  assert.strictEqual(added.phone[dk.findPhoneRecord(added.phone, '103') + 8], 0xff);
+  assert.strictEqual(added.phone[must(dk.findPhoneRecord(added.phone, '103')) + 8], 0xff);
   assertSaves(base, added);
   // A MemPLUS board's new code keeps 0x01.
   const memPlus = dk.addEntry(phase0Gate(), { directoryCode: '103', name: 'Park, A' });
-  assert.strictEqual(memPlus.phone[dk.findPhoneRecord(memPlus.phone, '103') + 8], 0x01);
+  assert.strictEqual(memPlus.phone[must(dk.findPhoneRecord(memPlus.phone, '103')) + 8], 0x01);
 });
 
 test('cards.bin: Mass-Enable records are kept through edits, refused as duplicates, and not unassigned cards', () => {

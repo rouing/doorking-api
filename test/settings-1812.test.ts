@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import test from 'node:test';
 import {
   ACCOUNT_NAME_OFFSET, ALLOW_TT_OFFSET, blankData1812, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_DAYS_OFFSET,
@@ -308,7 +309,7 @@ test('applySettings1812 round-trips edits across groups while preserving unmappe
     },
   );
 
-  const out = res.files[DATA1812_FILE];
+  const out = must(res.files[DATA1812_FILE]);
   const map = byKey(decodeSettings1812(res.files));
   assert.equal(map.get('accountName')?.value, 'Updated Site');
   assert.equal(map.get('intercomMode')?.value, 'No');
@@ -378,7 +379,7 @@ test('decode clamps SystemAttNum, StrikeTimeTries/Min, and TalkTime edges', () =
     ['4:15', 255, '4:15'],
   ] as const) {
     const res = applySettings1812({ [DATA1812_FILE]: buf }, { talkTime: text });
-    assert.equal(res.files[DATA1812_FILE][TALK_TIME_OFFSET], expectedByte);
+    assert.equal(must(res.files[DATA1812_FILE])[TALK_TIME_OFFSET], expectedByte);
     assert.equal(byKey(decodeSettings1812(res.files)).get('talkTime')?.value, decoded);
   }
   for (const invalid of ['0:09', '0:00', '4:16']) {
@@ -395,7 +396,7 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
   buf[GMT_OFFSET_OFFSET] = 0xff;
   assert.equal(byKey(decodeSettings1812({ [DATA1812_FILE]: buf })).get('emailGmtOffset')?.value, '-1');
   const gmtRes = applySettings1812({ [DATA1812_FILE]: buf }, { emailGmtOffset: '-1' });
-  assert.equal(gmtRes.files[DATA1812_FILE][GMT_OFFSET_OFFSET], 0xff);
+  assert.equal(must(gmtRes.files[DATA1812_FILE])[GMT_OFFSET_OFFSET], 0xff);
   assert.equal(gmtRes.changed.length, 0);
 
   // G-13: prototype-property keys refused
@@ -419,9 +420,10 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
   raw[EMAIL_SMTP_PORT_OFFSET] = 0xff;
   raw[EMAIL_SMTP_PORT_OFFSET + 1] = 0xff;
   const noopRes = applySettings1812({ [DATA1812_FILE]: raw }, { accountName: 'New', emailSmtpPort: '25', phoneDarh: '' });
-  assert.equal(noopRes.files[DATA1812_FILE][EMAIL_SMTP_PORT_OFFSET], 0xff);
-  assert.equal(noopRes.files[DATA1812_FILE][EMAIL_SMTP_PORT_OFFSET + 1], 0xff);
-  assert.equal(noopRes.files[DATA1812_FILE][0x000f], 0xff);
+  const noopData = must(noopRes.files[DATA1812_FILE]);
+  assert.equal(noopData[EMAIL_SMTP_PORT_OFFSET], 0xff);
+  assert.equal(noopData[EMAIL_SMTP_PORT_OFFSET + 1], 0xff);
+  assert.equal(noopData[0x000f], 0xff);
   assert.deepEqual(noopRes.changed.map((c) => c.key), ['accountName']);
 
   // G-4 seam: skipValidation bypasses firmware gates and tone uniqueness
@@ -445,7 +447,7 @@ test('applySettings1812 enforces relay tone uniqueness with HTTP 409', () => {
   assert.equal(byKey(decodeSettings1812(ok.files)).get('relay1ToneMomentary')?.value, '9');
   // Clearing tone to blank writes 0x0C
   const cleared = applySettings1812(ok.files, { relay1ToneMomentary: '' });
-  assert.equal(cleared.files[DATA1812_FILE][RELAYS_OFFSET + RELAY_STRIDE + 0x10], RELAY_TONE_NONE);
+  assert.equal(must(cleared.files[DATA1812_FILE])[RELAYS_OFFSET + RELAY_STRIDE + 0x10], RELAY_TONE_NONE);
 });
 
 test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
@@ -524,20 +526,20 @@ test('flashCode RelayMode and TimeZones own disjoint bits regardless of key orde
     { [DATA1812_FILE]: legacy },
     { flashCode1TimeZones: '1', flashCode1RelayMode: 'hold' },
   );
-  assert.equal(orderA.files[DATA1812_FILE][offset], 0x82);
-  assert.equal(orderB.files[DATA1812_FILE][offset], 0x82);
+  assert.equal(must(orderA.files[DATA1812_FILE])[offset], 0x82);
+  assert.equal(must(orderB.files[DATA1812_FILE])[offset], 0x82);
 
   // Editing RelayMode alone preserves bits 0..6 (0x0A -> 0x8A)
   const modeOnly = applySettings1812(
     { [DATA1812_FILE]: legacy },
     { flashCode1RelayMode: 'hold' },
   );
-  assert.equal(modeOnly.files[DATA1812_FILE][offset], 0x8a);
+  assert.equal(must(modeOnly.files[DATA1812_FILE])[offset], 0x8a);
 
   // Editing TimeZones alone preserves bit 7 (0x8A -> 0x84 for T2)
   const tzOnly = applySettings1812(
     modeOnly.files,
     { flashCode1TimeZones: '2' },
   );
-  assert.equal(tzOnly.files[DATA1812_FILE][offset], 0x84);
+  assert.equal(must(tzOnly.files[DATA1812_FILE])[offset], 0x84);
 });

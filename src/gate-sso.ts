@@ -18,13 +18,13 @@ import {
   type DnsLookupFn,
 } from './sso.ts';
 import { getUser, userKey } from './users.ts';
+import { isValidDnsLabel } from './text.ts';
 import type { GateRole, SsoAccessMode, SsoProviderInfo } from './types.ts';
 
 export const GATE_SSO_ID_RE = /^g-[0-9a-f]{8}$/;
 export type SsoMode = SsoAccessMode;
 
 const MAX_PROVIDERS_PER_GATE = 10;
-const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 
 export interface GateSsoRoleMap {
   claim?: string;
@@ -112,7 +112,10 @@ export const GateSsoRoleMapSchema = z.strictObject({
 });
 
 const allowedDomainsSchema = z.array(
-  z.string().trim().toLowerCase().refine((d) => DOMAIN_RE.test(d), { error: 'Each allowed domain must be a valid domain name (e.g. acme.com)' }),
+  z.string().trim().toLowerCase().refine((d) => {
+    const labels = d.split('.');
+    return labels.length >= 2 && labels.every(isValidDnsLabel);
+  }, { error: 'Each allowed domain must be a valid domain name (e.g. acme.com)' }),
 ).max(50, 'At most 50 allowed domains').transform((arr) => [...new Set(arr)]);
 
 const strongAcrsSchema = z.array(z.string().trim().min(1).max(128))
@@ -333,7 +336,8 @@ export async function createGateSsoProvider(store: Store, phone: string, rawInpu
         input.maxAgeHours, input.passwords, input.defaultForNew, input.showOnLogin,
         input.nativeGoogle, input.enabled,
       ]);
-    return toProviderInfo(row!);
+    if (!row) throw httpError('SSO provider could not be created', 500);
+    return toProviderInfo(row);
   });
 }
 
@@ -491,7 +495,8 @@ export async function updateGateSsoProvider(
         nextMaxAge, nextPasswords, nextDefaultForNew, nextShowOnLogin,
         nextNativeGoogle, nextEnabled, resetTested,
       ]);
-    return toProviderInfo(updated!);
+    if (!updated) throw httpError('SSO provider could not be updated', 500);
+    return toProviderInfo(updated);
   });
 }
 

@@ -9,6 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import { blankData1812, DATA1812_FILE, DATA1812_SIZE, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, MASTER_CODE_OFFSET, MASTER_CODE_SIZE, PASSWORD_OFFSET, PASSWORD_SIZE } from '../src/board-1812.ts';
 import { BridgeOtaValidationError, fetchGithubAssetBuffer } from '../src/bridge-ota.ts';
 import { generateSafeEntryCode } from '../src/entry-codes.ts';
@@ -143,15 +144,17 @@ test('G-1/G-3: createSafeFetch strips sensitive headers cross-origin, preserves 
   assert.equal(captured.length, 3);
 
   // Same-origin redirect preserves authorization but strips host.
-  assert.equal(captured[1].headers.get('host'), null);
-  assert.equal(captured[1].headers.get('authorization'), 'Bearer secret-tok');
-  assert.equal(captured[1].headers.get('cookie'), 'sid=abc');
+  const sameOrigin = must(captured[1]);
+  assert.equal(sameOrigin.headers.get('host'), null);
+  assert.equal(sameOrigin.headers.get('authorization'), 'Bearer secret-tok');
+  assert.equal(sameOrigin.headers.get('cookie'), 'sid=abc');
 
   // Cross-origin redirect strips host, authorization, proxy-authorization, and cookie.
-  assert.equal(captured[2].headers.get('host'), null);
-  assert.equal(captured[2].headers.get('authorization'), null);
-  assert.equal(captured[2].headers.get('proxy-authorization'), null);
-  assert.equal(captured[2].headers.get('cookie'), null);
+  const crossOrigin = must(captured[2]);
+  assert.equal(crossOrigin.headers.get('host'), null);
+  assert.equal(crossOrigin.headers.get('authorization'), null);
+  assert.equal(crossOrigin.headers.get('proxy-authorization'), null);
+  assert.equal(crossOrigin.headers.get('cookie'), null);
 });
 
 test('G-2: fetchGithubAssetBuffer translates RESPONSE_TOO_LARGE into BridgeOtaValidationError (HTTP 400)', async () => {
@@ -170,7 +173,7 @@ test('G-2: fetchGithubAssetBuffer translates RESPONSE_TOO_LARGE into BridgeOtaVa
     ),
     (err: unknown) => err instanceof BridgeOtaValidationError
       && err.status === 400
-      && err.code === 'bridge_ota_invalid_size',
+      && err.code === 'BRIDGE_OTA_INVALID_SIZE',
   );
 });
 
@@ -236,7 +239,7 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
       res.on('data', (chunk) => { raw += chunk; });
       res.on('end', () => {
         const setCookie = res.headers['set-cookie']?.[0]?.split(';')[0] ?? '';
-        resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {}, cookie: setCookie });
+        resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown>, cookie: setCookie });
       });
     });
     req.on('error', reject);

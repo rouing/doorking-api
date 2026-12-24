@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import {
   S30, S30_IMAGE_SIZE, S30_TRANSACTIONS_SIZE, Series30Error, encodeClock, getRelayCodes, masterCodeBytes, packRelays,
   pullResidentsImage, pullTransactionsImage, relayCommand, sendResidentsImage, setRelayCodes, unpackRelays,
@@ -15,7 +16,7 @@ const FAST: Partial<Series30Timing> = {
 };
 
 const pattern = (size: number, seed: number): Uint8Array => Uint8Array.from({ length: size }, (_, i) => (i * 31 + seed * 7 + (i >> 8)) & 0xff);
-const u32 = (bytes: Uint8Array, at: number): number => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
+const u32 = (bytes: Uint8Array, at: number): number => (must(bytes[at]) | (must(bytes[at + 1]) << 8) | (must(bytes[at + 2]) << 16) | (must(bytes[at + 3]) << 24)) >>> 0;
 
 /** A Series-30 board: answers each host write per the DoorKing32 wire protocol and records everything. */
 class SimBoard {
@@ -123,7 +124,7 @@ class SimBoard {
         const avail = inbox.length - inboxHead;
         const take = Math.min(avail, count, this.readLimit);
         const out = new Uint8Array(take);
-        for (let i = 0; i < take; i++) out[i] = inbox[inboxHead + i];
+        for (let i = 0; i < take; i++) out[i] = must(inbox[inboxHead + i]);
         inboxHead += take;
         if (inboxHead >= inbox.length) { inbox = []; inboxHead = 0; }
         await Promise.resolve();
@@ -181,7 +182,7 @@ test("pull residents: pre-flush, X/G board info, I + binary master code, X/A con
   const image = await pullResidentsImage(board.connect, { masterCode: '1234', timing: FAST, onStatus: (l) => lines.push(l), now: () => new Date(2026, 11, 6, 13, 30) });
   assert.deepEqual(image, board.image);
   assert.equal(board.connects, 1);
-  const wire = board.wire[0];
+  const wire = must(board.wire[0]);
   assert.deepEqual(wire.slice(0, 7), [S30.X, S30.G, S30.I, 1, 2, 3, 4]);
   assert.deepEqual(wire.slice(7), [S30.X, S30.A, S30.F, 0x30, 0xa1, 0x06, 0x12, 1, 0x26, S30.B, S30.X]);
   assert.deepEqual(board.clock, [0x30, 0xa1, 0x06, 0x12, 1, 0x26]);
@@ -192,7 +193,7 @@ test("pull residents on a pre-0x50 board: no 'I'; the 'A' reply echoes the maste
   const board = new SimBoard();
   board.protocol = 0x45;
   await pullResidentsImage(board.connect, { masterCode: '1234', timing: FAST });
-  const wire = board.wire[0];
+  const wire = must(board.wire[0]);
   assert.deepEqual(wire.slice(0, 5), [S30.X, S30.G, S30.X, S30.A, S30.F]);
   assert.deepEqual(wire.slice(11), [S30.B, S30.X]);
   board.masterCode = '4321';
@@ -204,7 +205,7 @@ test("a wrong master code or an incompatible board is not retried, and the host 
   await assert.rejects(pullResidentsImage(board.connect, { masterCode: '9999', timing: FAST }),
     (err: Series30Error) => err.retryable === false && /rejected the master code/.test(err.message));
   assert.equal(board.connects, 1);
-  assert.equal(board.wire[0].at(-1), S30.E);
+  assert.equal(must(board.wire[0]).at(-1), S30.E);
   const old = new SimBoard();
   old.firmware = 0x10;
   await assert.rejects(pullResidentsImage(old.connect, { masterCode: '1234', timing: FAST }), /not compatible \(firmware 0x10/);
@@ -225,7 +226,7 @@ test("pull transactions: 'C' returns the 100,006-byte TMP.BIN, then 'X'", async 
   const board = new SimBoard();
   const data = await pullTransactionsImage(board.connect, { masterCode: '1234', timing: FAST });
   assert.deepEqual(data, board.transactions);
-  assert.equal(commands(board.wire[0]).slice(-2), 'CX');
+  assert.equal(commands(must(board.wire[0])).slice(-2), 'CX');
 });
 
 test("send residents: 'D', header with stamps at 0x15/0x19, 0xFF piece 3 (firmware < 0x32), names, 0xFF pad, phone, cards; final X", async () => {
@@ -233,7 +234,7 @@ test("send residents: 'D', header with stamps at 0x15/0x19, 0xFF piece 3 (firmwa
   const image = pattern(S30_IMAGE_SIZE, 5);
   const result = await sendResidentsImage(board.connect, image, { masterCode: '1234', timing: FAST, stamp1: 0x11223344, now: () => new Date(1_800_000_000_000) });
   assert.deepEqual(result, { outcome: 'sent', stamp1: 0x11223344, stamp2: 1_800_000_000, firmware: 0x31 });
-  const got = board.received!;
+  const got = must(board.received);
   assert.equal(u32(got, 0x15), 0x11223344);
   assert.equal(u32(got, 0x19), 1_800_000_000);
   assert.deepEqual(got.subarray(0, 0x15), image.subarray(0, 0x15));
@@ -243,8 +244,9 @@ test("send residents: 'D', header with stamps at 0x15/0x19, 0xFF piece 3 (firmwa
   assert.ok(got.subarray(64000, 64000 + 0x1380).every((b) => b === 0xff));
   assert.deepEqual(got.subarray(64000 + 0x1380), image.subarray(64000 + 0x1380));
   // FUN_004cc2b0: the board's final 'X' ends the session; the host sends nothing after the last cards byte.
-  assert.equal(board.wire[0][board.wire[0].length - 1 - S30_IMAGE_SIZE], S30.D);
-  assert.deepEqual(board.wire[0].slice(-4), [...image.subarray(S30_IMAGE_SIZE - 4)]);
+  const w0 = must(board.wire[0]);
+  assert.equal(w0[w0.length - 1 - S30_IMAGE_SIZE], S30.D);
+  assert.deepEqual(w0.slice(-4), [...image.subarray(S30_IMAGE_SIZE - 4)]);
 });
 
 test('send residents on firmware 0x32 includes image 0xC00-0xF80 in header piece 3', async () => {
@@ -252,7 +254,7 @@ test('send residents on firmware 0x32 includes image 0xC00-0xF80 in header piece
   board.firmware = 0x32;
   const image = pattern(S30_IMAGE_SIZE, 6);
   await sendResidentsImage(board.connect, image, { masterCode: '1234', timing: FAST });
-  assert.deepEqual(board.received!.subarray(0xc00, 0xf80), image.subarray(0xc00, 0xf80));
+  assert.deepEqual(must(board.received).subarray(0xc00, 0xf80), image.subarray(0xc00, 0xf80));
 });
 
 test("an 'E' from the board mid-send fails the attempt (host sends 'E') and the retry sends everything again", async () => {
@@ -263,9 +265,9 @@ test("an 'E' from the board mid-send fails the attempt (host sends 'E') and the 
   const result = await sendResidentsImage(board.connect, image, { masterCode: '1234', timing: FAST, onStatus: (l) => lines.push(l) });
   assert.equal(result.outcome, 'sent');
   assert.equal(board.connects, 2);
-  assert.equal(board.wire[0].at(-1), S30.E);
+  assert.equal(must(board.wire[0]).at(-1), S30.E);
   assert.ok(lines.some((l) => /aborted the send \(E\) during names/.test(l)));
-  assert.deepEqual(board.received!.subarray(0xf80, 64000), image.subarray(0xf80, 64000));
+  assert.deepEqual(must(board.received).subarray(0xf80, 64000), image.subarray(0xf80, 64000));
 });
 
 test("a retry after a full transmission whose stamps the board reports sends 'H' instead of resending", async () => {
@@ -277,7 +279,7 @@ test("a retry after a full transmission whose stamps the board reports sends 'H'
   assert.equal(result.outcome, 'resumed');
   assert.equal(result.stamp1, 1234567);
   assert.equal(board.connects, 2);
-  const second = board.wire[1];
+  const second = must(board.wire[1]);
   assert.ok(second.includes(S30.H));
   assert.ok(!second.includes(S30.D));
   assert.equal(second.length < 64, true);
@@ -331,7 +333,7 @@ test("send: DoorKing32's 22-byte status frame (0x16 at offset 16) completes the 
   const result = await sendResidentsImage(board.connect, pattern(S30_IMAGE_SIZE, 10), { masterCode: '1234', timing: FAST });
   assert.equal(result.outcome, 'sent');
   assert.equal(board.connects, 1);
-  assert.notEqual(board.wire[0].at(-1), S30.X);
+  assert.notEqual(must(board.wire[0]).at(-1), S30.X);
 });
 
 test("send: an 'E' instead of the final 'X' fails the attempt at once", async () => {
@@ -397,7 +399,7 @@ test('expectedStamps: a board that still reports the expected stamps is sent to'
 });
 
 test("expectedStamps: either stamp differing refuses with BOARD_CHANGED_OUT_OF_BAND, not retried, no 'D' on the wire", async () => {
-  for (const [stamp1, stamp2] of [[STAMPED.stamp1, STAMPED.stamp2 + 1], [STAMPED.stamp1 + 1, STAMPED.stamp2]]) {
+  for (const [stamp1, stamp2] of [[STAMPED.stamp1, STAMPED.stamp2 + 1], [STAMPED.stamp1 + 1, STAMPED.stamp2]] as const) {
     const board = stampedBoard(stamp1, stamp2);
     await assert.rejects(sendResidentsImage(board.connect, pattern(S30_IMAGE_SIZE, 14), { masterCode: '1234', timing: FAST, now: sendNow, expectedStamps: STAMPED }),
       (err: Series30Error) => err instanceof Series30Error && err.code === 'BOARD_CHANGED_OUT_OF_BAND' && err.retryable === false
@@ -425,7 +427,7 @@ test('expectedStamps: no check when null or absent, when the board stamps are bl
     assert.equal(result.outcome, 'sent', name);
     assert.equal(board.connects, 1, name);
   }
-  assert.ok(!commands(noInfo.wire[0].slice(0, 4)).includes('I'), 'the no-board-info board took no master code by I');
+  assert.ok(!commands(must(noInfo.wire[0]).slice(0, 4)).includes('I'), 'the no-board-info board took no master code by I');
 });
 
 test("expectedStamps: the resume case still sends 'H' though the board now reports this send's stamps", async () => {
@@ -435,8 +437,8 @@ test("expectedStamps: the resume case still sends 'H' though the board now repor
   assert.equal(result.outcome, 'resumed');
   assert.equal(board.connects, 2);
   assert.notEqual(board.stamp2, STAMPED.stamp2);
-  assert.equal(board.wire[1].at(-1), S30.H);
-  assert.ok(!board.wire[1].includes(S30.D));
+  assert.equal(must(board.wire[1]).at(-1), S30.H);
+  assert.ok(!must(board.wire[1]).includes(S30.D));
 });
 
 test('expectedStamps: after an attempt aborted past header piece 0, the retry sends though the board reports the new stamps', async () => {
@@ -447,9 +449,10 @@ test('expectedStamps: after an attempt aborted past header piece 0, the retry se
   const result = await sendResidentsImage(board.connect, image, { masterCode: '1234', timing: FAST, stamp1: 1234567, expectedStamps: STAMPED });
   assert.equal(result.outcome, 'sent');
   assert.equal(board.connects, 2);
-  assert.equal(board.wire[0].at(-1), S30.E);
-  assert.equal(board.wire[1][board.wire[1].length - 1 - S30_IMAGE_SIZE], S30.D);
-  assert.deepEqual(board.received!.subarray(0xf80, 64000), image.subarray(0xf80, 64000));
+  assert.equal(must(board.wire[0]).at(-1), S30.E);
+  const w1 = must(board.wire[1]);
+  assert.equal(w1[w1.length - 1 - S30_IMAGE_SIZE], S30.D);
+  assert.deepEqual(must(board.received).subarray(0xf80, 64000), image.subarray(0xf80, 64000));
   assert.equal(board.stamp1, 1234567);
 });
 
@@ -568,7 +571,7 @@ test('SimBoard over simulated slow half-duplex link (scaled 250 ms RTT, echo los
   const nextImage = pattern(S30_IMAGE_SIZE, 99);
   const sent = await sendResidentsImage(slowHalfDuplexConnect, nextImage, { masterCode: '1234', timing: SCALED_TIMING });
   assert.equal(sent.outcome, 'sent');
-  assert.equal(Buffer.compare(board.received!.subarray(0xf80, 64000), nextImage.subarray(0xf80, 64000)), 0);
+  assert.equal(Buffer.compare(must(board.received).subarray(0xf80, 64000), nextImage.subarray(0xf80, 64000)), 0);
 
   // 3. Relays (set + get).
   const wanted = '1' + '0'.repeat(18);

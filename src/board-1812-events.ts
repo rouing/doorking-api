@@ -124,7 +124,7 @@ export function dedupKey1812(raw: string): string {
 // True when the record's EmailSent bit (byte[3] & 0x80) is set.
 export function isEmailSent1812(transaction: { raw: string } | Buffer): boolean {
   const buf = Buffer.isBuffer(transaction) ? transaction : Buffer.from(transaction.raw, 'hex');
-  return buf.length > 3 && (buf[3] & 0x80) !== 0;
+  return buf.length > 3 && ((buf[3] ?? 0) & 0x80) !== 0;
 }
 
 // Maps an event code to its canonical lookup number (2-digit DirCode for 0x26/0x27, 5-digit padded Access Code for 0x1E..0x21).
@@ -147,19 +147,20 @@ function shouldShowRelays(eventCode: number, mask: number): boolean {
 // Parses a single 13-byte raw binary record (at `offset` within `buf`) into RcvRecord.
 export function parseRcv1812Record(buf: Buffer, offset = 0, year?: number): RcvRecord {
   const rec = buf.subarray(offset, offset + RCV_1812_RECORD_SIZE);
-  const hour = rec[3] & 0x1f;
-  const emailSent = (rec[3] & 0x80) !== 0;
-  const eventCode = rec[9];
+  const b3 = rec[3] ?? 0;
+  const hour = b3 & 0x1f;
+  const emailSent = (b3 & 0x80) !== 0;
+  const eventCode = rec[9] ?? 0;
 
   return {
-    month: rec[0],
-    day: rec[1],
+    month: rec[0] ?? 0,
+    day: rec[1] ?? 0,
     hour,
-    minute: rec[2],
+    minute: rec[2] ?? 0,
     pm: hour >= 12,
     eventFlags: emailSent ? 1 : 0,
     codeType: eventCode,
-    code: eventCodeValue(eventCode, rec[4], readRawUint24LE(rec, 6)),
+    code: eventCodeValue(eventCode, rec[4] ?? 0, readRawUint24LE(rec, 6)),
     raw: normalizeRaw1812(rec),
     ...(year !== undefined && { year }),
   };
@@ -202,7 +203,7 @@ export function orderRcvOut1812(buf: Buffer, pulledAt: Date = new Date()): RcvRe
   );
   if (available === 0) return [];
 
-  const wrapped = (buf[0] & 0x01) !== 0;
+  const wrapped = ((buf[0] ?? 0) & 0x01) !== 0;
   let head = buf.readUInt16LE(1);
   const tail = buf.readUInt16LE(3);
   if (tail < head) head = tail;
@@ -228,7 +229,7 @@ export function orderRcvOut1812(buf: Buffer, pulledAt: Date = new Date()): RcvRe
 export function decodeRcv1812RelayNumbers(transaction: { raw: string }): number[] {
   const rec = Buffer.from(transaction.raw, 'hex');
   if (rec.length <= 0x0a) return [];
-  const mask = rec[0x0a];
+  const mask = rec[0x0a] ?? 0;
   const relays: number[] = [];
   for (let i = 0; i < SERIES1812_MAX_RELAYS; i++) {
     if ((mask & (0x80 >> i)) !== 0) relays.push(i);
@@ -239,21 +240,24 @@ export function decodeRcv1812RelayNumbers(transaction: { raw: string }): number[
 // Decodes a 13-byte 1812 transaction record into the shared RcvEvent display shape.
 export function decodeRcv1812Event(transaction: { raw: string; eventFlags?: number }, relayLabels?: RelayLabels): RcvEvent {
   const rec = Buffer.from(transaction.raw, 'hex');
-  const emailSent = transaction.eventFlags !== undefined ? transaction.eventFlags === 1 : rec.length > 3 && (rec[3] & 0x80) !== 0;
+  const emailSent = transaction.eventFlags !== undefined ? transaction.eventFlags === 1 : rec.length > 3 && ((rec[3] ?? 0) & 0x80) !== 0;
   if (rec.length < RCV_1812_DEDUP_BYTES) {
     return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
   }
   const eventCode = rec[9];
+  if (eventCode === undefined) {
+    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
+  }
   const def = EVENT_TABLE_1812[eventCode];
   if (!def) {
     return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
   }
-  const relay = shouldShowRelays(eventCode, rec[0x0a])
+  const relay = shouldShowRelays(eventCode, rec[0x0a] ?? 0)
     ? decodeRcv1812RelayNumbers(transaction).map((r) => relayLabels?.[String(r)] || `Relay ${r}`).join(', ')
     : '';
 
   if (eventCode === 0x26 || eventCode === 0x27) {
-    const number = eventCodeValue(eventCode, rec[4], 0);
+    const number = eventCodeValue(eventCode, rec[4] ?? 0, 0);
     return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup: 'directory', emailSent };
   }
   if (eventCode > 0x19 && eventCode < 0x26) {

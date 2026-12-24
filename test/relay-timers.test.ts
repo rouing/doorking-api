@@ -1,6 +1,7 @@
 // Run with: node --test test/relay-timers.test.ts
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { must } from './helpers/assert.ts';
 import {
   cancelRelayTimers,
   parseHoldDuration,
@@ -124,10 +125,11 @@ test('recordRelayTimerFailure ignores stale releaseAt and cancelRelayTimers clea
   await recordRelayHold(store, '5551234', 1, t1, 'alice');
   assert.equal(await recordRelayTimerFailure(store, '5551234', 1, new Date(Date.now() + 999_000).toISOString(), 'stale'), 0);
   assert.equal(await recordRelayTimerFailure(store, '5551234', 1, t1.toISOString(), 'timeout'), 1);
-  assert.equal(rows[0].attempts, 1);
+  const row0 = must(rows[0]);
+  assert.equal(row0.attempts, 1);
   assert.equal(await cancelRelayTimers(store, '5551234', 1), 1);
-  assert.equal(rows[0].release_at, null);
-  assert.equal(rows[0].attempts, 0);
+  assert.equal(row0.release_at, null);
+  assert.equal(row0.attempts, 0);
 });
 
 test('relayHoldRefusal formats board-seen and user-initiated holds cleanly', () => {

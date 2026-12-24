@@ -12,6 +12,7 @@ import { checkRole, type GateRole } from './gate-list.ts';
 import { userKey } from './users.ts';
 import type { ApiKeyInfo, ApiKeyScope } from './types.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 
 export type { ApiKeyInfo, ApiKeyScope };
 const API_KEY_EXPIRY_DAYS = [0, 30, 90, 365]; // 0 = never
@@ -94,7 +95,7 @@ const fromRow = (row: ApiKeyRow): ApiKeyInfo => ({
  */
 export async function createApiKey(store: Store, phone: string, { name, role, expiresDays = 0, scopes }: { name: unknown; role: unknown; expiresDays?: unknown; scopes?: unknown },
   by: string): Promise<{ key: string; apiKey: ApiKeyInfo }> {
-  const label = String(name ?? '').trim();
+  const label = toText(name).trim();
   if (!label || label.length > NAME_MAX) throw httpError(`Give the key a name of 1-${NAME_MAX} characters`);
   const checkedRole = checkRole(role);
   const days = Number(expiresDays || 0);
@@ -106,7 +107,8 @@ export async function createApiKey(store: Store, phone: string, { name, role, ex
   await run(store, `INSERT INTO api_keys (id, phone, name, role, secret_hash, created_by, created_at, expires_at, scopes)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [id, phoneDigits(phone), label, checkedRole, sha256(key).toString('hex'), userKey(by),
     now.toISOString(), days ? new Date(now.getTime() + days * DAY_MS).toISOString() : null, checkedScopes ? JSON.stringify(checkedScopes) : null]);
-  const row = (await one<ApiKeyRow>(store, 'SELECT * FROM api_keys WHERE id = $1', [id]))!;
+  const row = await one<ApiKeyRow>(store, 'SELECT * FROM api_keys WHERE id = $1', [id]);
+  if (!row) throw httpError('API key could not be loaded', 500);
   return { key, apiKey: fromRow(row) };
 }
 
@@ -145,10 +147,11 @@ export async function revokeApiKey(store: Store, phone: string, id: string): Pro
  * @returns Promise resolving to `{ id: string; phone: string; name: string; role: GateRole } | null`.
  */
 export async function findApiKey(store: Store, key: unknown): Promise<{ id: string; phone: string; name: string; role: GateRole; scopes: ApiKeyScope[] | null } | null> {
-  const match = /^dkg_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(String(key ?? ''));
+  const rawKey = toText(key);
+  const match = /^dkg_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(rawKey);
   if (!match) return null;
   const row = await one<ApiKeyRow>(store, 'SELECT * FROM api_keys WHERE id = $1', [match[1]]);
-  if (!row || !crypto.timingSafeEqual(sha256(String(key)), Buffer.from(row.secret_hash, 'hex'))) return null;
+  if (!row || !crypto.timingSafeEqual(sha256(rawKey), Buffer.from(row.secret_hash, 'hex'))) return null;
   const now = Date.now();
   if (row.expires_at && new Date(row.expires_at).getTime() <= now) return null;
   if (!row.last_used_at || now - new Date(row.last_used_at).getTime() > 60000) {

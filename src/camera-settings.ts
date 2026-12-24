@@ -9,10 +9,11 @@ import { getGateFamily } from './gate-list.ts';
 import { maxRelaysForFamily, SERIES30_MAX_RELAYS } from './gate-pull.ts';
 import type { CameraChannel, CameraSettings } from './types.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 
 /** Settings as validated by normalizeCameraSettings; with the recorder password for the runner. */
 export type CameraConfig = Omit<CameraSettings, 'savedBy' | 'savedAt'>;
-export type WithPassword = { password: string };
+export interface WithPassword { password: string }
 export interface Recorder { serial: string; username: string; password: string }
 
 export type Shifts = Record<string, number>;
@@ -56,10 +57,12 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
   );
 
   const channelsSchema = z.preprocess(
-    (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === 'object' && item.channel !== '' && item.channel != null) : []),
+    (value): unknown[] => (Array.isArray(value)
+      ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && (item as Record<string, unknown>).channel !== '' && (item as Record<string, unknown>).channel !== null && (item as Record<string, unknown>).channel !== undefined))
+      : []),
     z.array(z.object({
       channel: z.preprocess((value) => Number(value), z.int({ error: 'Channels must be 1-64' }).min(1, { error: 'Channels must be 1-64' }).max(64, { error: 'Channels must be 1-64' })),
-      name: z.preprocess((value) => String(value || '').trim().slice(0, 40), z.string()),
+      name: z.preprocess((value) => toText(value).trim().slice(0, 40), z.string()),
       relays: channelRelaysSchema,
     }).transform(({ channel, name, relays }) => ({
       channel,
@@ -82,8 +85,8 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
 
   return z.object({
     enabled: z.unknown().optional().transform((value) => value !== false),
-    serial: z.preprocess((value) => String(value || '').trim(), z.string().regex(/^[A-Za-z0-9]{6,32}$/, { error: 'Recorder serial must be 6-32 letters and digits' })),
-    username: z.preprocess((value) => String(value || '').trim().slice(0, 64), z.string().min(1, { error: 'Recorder username is required' })),
+    serial: z.preprocess((value) => toText(value).trim(), z.string().regex(/^[A-Za-z0-9]{6,32}$/, { error: 'Recorder serial must be 6-32 letters and digits' })),
+    username: z.preprocess((value) => toText(value).trim().slice(0, 64), z.string().min(1, { error: 'Recorder username is required' })),
     channels: channelsSchema,
     clockOffset: intField(0, -86400, 86400, 'Clock offset must be whole seconds within a day'),
     mode: z.preprocess((value) => value || 'snapshots', z.enum(CAMERA_MODES, { error: `Save must be ${CAMERA_MODES.join(' or ')}` })),
@@ -118,7 +121,7 @@ function cameraConfigSchema(maxRelays: number): z.ZodType {
  */
 export function normalizeCameraSettings(body: unknown, maxRelays: number = SERIES30_MAX_RELAYS): CameraConfig {
   const parsed = cameraConfigSchema(maxRelays).safeParse(body && typeof body === 'object' && !Array.isArray(body) ? body : {});
-  if (!parsed.success) throw httpError(parsed.error.issues[0].message);
+  if (!parsed.success) throw httpError(parsed.error.issues[0]?.message ?? 'Invalid camera settings');
   return parsed.data as CameraConfig;
 }
 
@@ -168,13 +171,15 @@ export async function saveCameraSettings(
 ): Promise<CameraSettings | null> {
   const resolvedMaxRelays = maxRelays ?? maxRelaysForFamily(await getGateFamily(store, phone));
   const settings = normalizeCameraSettings(body, resolvedMaxRelays);
-  const password = String((body && typeof body === 'object' && (body as { password?: unknown }).password) || '');
+  const password = toText(body && typeof body === 'object' ? (body as { password?: unknown }).password : '');
   const old = await one<{ password: string }>(store, 'SELECT password FROM cameras WHERE phone = $1', [phoneDigits(phone)]);
   if (!password && !old) throw httpError('Recorder password is required');
+  const savedPassword = password ? encrypt(store, password) : old?.password;
+  if (!savedPassword) throw httpError('Recorder password is required');
   await run(store, `INSERT INTO cameras (phone, data, password, saved_by, saved_at) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (phone) DO UPDATE SET data = excluded.data, password = excluded.password, saved_by = excluded.saved_by,
     saved_at = excluded.saved_at`,
-  [phoneDigits(phone), JSON.stringify(settings), password ? encrypt(store, password) : old!.password, String(user), new Date().toISOString()]);
+  [phoneDigits(phone), JSON.stringify(settings), savedPassword, String(user), new Date().toISOString()]);
   return getCameraSettings(store, phone);
 }
 

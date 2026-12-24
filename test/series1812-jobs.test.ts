@@ -7,8 +7,9 @@ import { blankData1812, DATA1812_FILE, RESIDENT_DEVICE_OFF, RESIDENT_DIR_CODE_OF
 import { addEntry1812 } from '../src/residents-1812.ts';
 import { encrypt } from '../src/db.ts';
 import type { Schedule } from '../src/types.ts';
-import { createGateEventBus, type Gate } from '../web/context.ts';
+import { createGateEventBus, type Gate, type SnapRun } from '../web/context.ts';
 import { createJobs } from '../web/jobs.ts';
+import type { JobsDeps } from '../web/jobs/transfers-core.ts';
 
 function makeFakeStore(
   gateRow: Record<string, unknown>,
@@ -65,8 +66,8 @@ function makeFakeStore(
           return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
         }
         if (/^SELECT \* FROM relay_timers WHERE release_at <= \$1/i.test(sql)) {
-          const cutoff = Date.parse(String(params[0] ?? new Date().toISOString()));
-          const rows = [...timers.values()].filter((row) => row.release_at && Date.parse(String(row.release_at)) <= cutoff);
+          const cutoff = Date.parse(dk.toText(params[0] ?? new Date().toISOString()));
+          const rows = [...timers.values()].filter((row) => row.release_at && Date.parse(dk.toText(row.release_at)) <= cutoff);
           return { rows, rowCount: rows.length };
         }
         if (/^SELECT \* FROM relay_timers WHERE phone = \$1/i.test(sql)) {
@@ -90,6 +91,10 @@ function make1812Gate(connType: dk.ConnType, phone = '5550182'): Gate {
     phoneNumber: phone,
     systemFamily: 'series1812',
     connType,
+    boardInfo: null,
+    boardModel: null,
+    boardRevision: null,
+    memPlus: null,
     masterCode: '1234',
     dksUser: 'dksuser',
     dksPassword: 'pw',
@@ -150,7 +155,7 @@ function makeFakeTransport(ops: string[], relayStates: string[], controlLog: Arr
   };
 }
 
-function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialStates = Array(8).fill('0') } = {}) {
+function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialStates = Array<string>(8).fill('0') } = {}) {
   const ops: string[] = [];
   const timers = new Map<string, Record<string, unknown>>();
   const scheduleRuns: Array<{ sql: string; params: unknown[] }> = [];
@@ -164,14 +169,14 @@ function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialS
   const gateEvents = createGateEventBus();
 
   const jobs = createJobs({
-    asGate: (_rec, role, actor) => ({ ...gate, role, actor }),
-    baseCapsOf: (g) => dk.capabilitiesFor({ connType: g.connType ?? connType, systemFamily: g.systemFamily ?? 'series1812' }, { enable1812Writes }),
-    capsOf: (g) => dk.capabilitiesFor({ connType: g.connType ?? connType, systemFamily: g.systemFamily ?? 'series1812' }, { enable1812Writes }),
+    asGate: (_rec: dk.GateRecord, role: dk.GateRole, actor: string) => ({ ...gate, role, actor }),
+    baseCapsOf: (g: Gate) => dk.capabilitiesFor({ connType: g.connType, systemFamily: g.systemFamily }, { enable1812Writes }),
+    capsOf: (g: Gate) => dk.capabilitiesFor({ connType: g.connType, systemFamily: g.systemFamily }, { enable1812Writes }),
     client: () => ({} as dk.DksCloudClient),
     effectiveRelayLabels: async () => ({ 3: 'Service Gate' }),
     transportFor: () => transport,
-    config: { schedules: { checkSeconds: 30 } },
-    defaults: {},
+    config: { schedules: { checkSeconds: 30 } } as dk.ServerConfig,
+    defaults: { siteName: '', memorySize: '', areaCodes: '', modelNumber: '', antiPassBack: '', interface1816: '', dialDelay: '' },
     emitWebhook: () => {},
     GATE_CONFIG_KEYS: [],
     gateAlert: async () => ({ emailed: 0, pushed: 0 }),
@@ -179,14 +184,13 @@ function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialS
     logged: () => () => {},
     notifyResidentCodeChanged: async () => {},
     prefsOf: async () => ({}),
-    queueSnapshots: async () => ({}),
-    refuseDuplicates: async () => {},
+    queueSnapshots: async () => ({} as SnapRun),
     scheduledSnapshots: async () => ({}),
     sendGateSyncPush: async () => {},
-    serial: async (_phone, fn) => fn(),
+    serial: async <T,>(_phone: string, fn: () => Promise<T>) => fn(),
     siteNameOf: async () => 'Test 1812 Gate',
     store: store as unknown as dk.Store,
-  });
+  } as unknown as JobsDeps);
 
   return { jobs, gate, ops, timers, controlLog, initialStates, gateEvents, scheduleRuns, scheduleRecorded: scheduleRecorded.promise };
 }
@@ -270,7 +274,7 @@ test('startSend (series1812): throws 409 synchronously when writes disabled and 
   try {
     let threw: (Error & { status?: number }) | null = null;
     try {
-      jobs.startSend(gate, {
+      void jobs.startSend(gate, {
         files: {},
         storedFiles: {},
         storedBaseFiles: {},

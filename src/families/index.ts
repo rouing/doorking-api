@@ -87,7 +87,8 @@ export function extractMode(
   cacheFiles: Record<string, { mode: AreaCodeMode | null; baseMode: AreaCodeMode | null }>,
   which: 'data' | 'base',
 ): AreaCodeMode | null {
-  const entry = cacheFiles[adapter.cacheFiles[0]];
+  const firstKey = adapter.cacheFiles[0];
+  const entry = firstKey ? cacheFiles[firstKey] : undefined;
   if (!entry) return null;
   return which === 'data' ? entry.mode : entry.baseMode;
 }

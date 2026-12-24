@@ -13,6 +13,7 @@ import type { TransportsConfig } from '../src/config.ts';
 import type { LookupFn } from '../src/transports/tcp-stream.ts';
 import { DATA1812_FILE, DATA1812_SIZE, EXPANSION_RELAY_COUNT_OFFSET, maxRelaysFromData1812 } from '../src/board-1812.ts';
 import { requireGateMasterCode, scrubLinkTargets } from '../src/transports/node-stream.ts';
+import { must } from './helpers/assert.ts';
 
 type NetCfg = TransportsConfig['network'];
 
@@ -83,7 +84,7 @@ async function startMockRelayServer(onFrame: FrameHandler): Promise<MockServer> 
     socket.on('data', (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
       while (pending.length >= 3) {
-        const len = pending[2];
+        const len = must(pending[2]);
         if (pending.length < len) break;
         const frame = pending.subarray(0, len);
         pending = pending.subarray(len);
@@ -103,11 +104,11 @@ async function startMockRelayServer(onFrame: FrameHandler): Promise<MockServer> 
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
   const realCreate = net.createConnection;
-  net.createConnection = ((...args: unknown[]) => {
+  net.createConnection = (...args: unknown[]) => {
     const opts = args[0] as { host?: string; port?: number; family?: number };
     connectCalls.push({ host: opts.host, port: opts.port, family: opts.family });
     return realCreate({ host: '127.0.0.1', port: addr.port, family: 4 });
-  }) as typeof net.createConnection;
+  };
 
   return {
     sessions,
@@ -164,9 +165,10 @@ test('checkRelays1812Direct authenticates BE Master Code, reads status, sends 01
 
     assert.equal(srv.connectCalls.length, 1);
     assert.deepEqual(srv.connectCalls[0], { host: TEST_IP, port: TEST_PORT, family: 4 });
-    await srv.sessions[0].closed;
-    assert.equal(srv.sessions[0].disconnects, 1);
-    assert.deepEqual(srv.sessions[0].frames, [RELAY_1812_AUTH_FRAME, RELAY_1812_STATUS_FRAME, RELAY_1812_DISCONNECT_FRAME]);
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.equal(s0.disconnects, 1);
+    assert.deepEqual(s0.frames, [RELAY_1812_AUTH_FRAME, RELAY_1812_STATUS_FRAME, RELAY_1812_DISCONNECT_FRAME]);
   } finally {
     await srv.close();
   }
@@ -182,9 +184,10 @@ test('Master Code mismatch is non-retryable (403) and still sends 01 0C 03 and c
       assert.match(err.message, /master code mismatch/i);
       return true;
     });
-    await srv.sessions[0].closed;
-    assert.equal(srv.sessions[0].disconnects, 1);
-    assert.deepEqual(srv.sessions[0].frames, [RELAY_1812_AUTH_FRAME, RELAY_1812_DISCONNECT_FRAME]);
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.equal(s0.disconnects, 1);
+    assert.deepEqual(s0.frames, [RELAY_1812_AUTH_FRAME, RELAY_1812_DISCONNECT_FRAME]);
   } finally {
     await srv.close();
   }
@@ -228,20 +231,21 @@ test('controlRelays1812Direct sends Hold/Release only for differing relays and c
     if (frame.equals(RELAY_1812_AUTH_FRAME)) socket.write(makeAuthReply(1234));
     else if (frame.equals(RELAY_1812_STATUS_FRAME)) socket.write(makeStatusReply(stateByte, 0x00));
     else if (frame[1] === 0x11) {
-      if (frame[3] === 0x01) stateByte |= frame[4];
-      else stateByte &= ~frame[4];
+      if (frame[3] === 0x01) stateByte |= must(frame[4]);
+      else stateByte &= ~must(frame[4]);
       socket.write(makeAckReply(0x11, 0x00));
     }
   });
   try {
     const result = await controlRelays1812Direct(GATE, { 0: true, 1: true }, defaultOptions());
-    assert.equal(result.before[0].code, '1');
-    assert.equal(result.before[1].code, '0');
-    assert.equal(result.after[0].code, '1');
-    assert.equal(result.after[1].code, '1');
+    assert.equal(must(result.before[0]).code, '1');
+    assert.equal(must(result.before[1]).code, '0');
+    assert.equal(must(result.after[0]).code, '1');
+    assert.equal(must(result.after[1]).code, '1');
 
-    await srv.sessions[0].closed;
-    assert.deepEqual(srv.sessions[0].frames, [
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.deepEqual(s0.frames, [
       RELAY_1812_AUTH_FRAME,
       RELAY_1812_STATUS_FRAME,
       build1812RelayCommandFrame(1, true),
@@ -273,8 +277,9 @@ test('knownCurrent skips pre-read and verifyAfter: false skips follow-up 01 10 0
     assert.deepEqual(result.after[0], { relay: 0, code: '2', state: 'Unknown' });
     assert.deepEqual(result.after[1], { relay: 1, code: '0', state: 'Off' });
 
-    await srv.sessions[0].closed;
-    assert.deepEqual(srv.sessions[0].frames, [
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.deepEqual(s0.frames, [
       RELAY_1812_AUTH_FRAME,
       build1812RelayCommandFrame(0, true),
       RELAY_1812_DISCONNECT_FRAME,
@@ -303,11 +308,12 @@ test('0x16 command reply re-polls 01 10 03 and succeeds when target relay change
       defaultOptions(),
       { knownCurrent: known, verifyAfter: false },
     );
-    assert.equal(result.after[0].code, '1');
-    assert.equal(result.after[0].state, 'On');
+    assert.equal(must(result.after[0]).code, '1');
+    assert.equal(must(result.after[0]).state, 'On');
 
-    await srv.sessions[0].closed;
-    assert.deepEqual(srv.sessions[0].frames, [
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.deepEqual(s0.frames, [
       RELAY_1812_AUTH_FRAME,
       build1812RelayCommandFrame(0, true),
       RELAY_1812_STATUS_FRAME, // triggered by 0x16; real status confirms relay 0 is On
@@ -328,7 +334,7 @@ test('0x16 followed by unchanged 01 10 03 status resends 01 11 05 and succeeds o
       if (cmdCount === 1) {
         socket.write(makeAckReply(0x16, 0x00));
       } else {
-        stateByte |= frame[4];
+        stateByte |= must(frame[4]);
         socket.write(makeAckReply(0x11, 0x00));
       }
     } else if (frame.equals(RELAY_1812_STATUS_FRAME)) {
@@ -338,10 +344,11 @@ test('0x16 followed by unchanged 01 10 03 status resends 01 11 05 and succeeds o
   try {
     const result = await controlRelays1812Direct(GATE, { 0: true }, defaultOptions());
     assert.equal(cmdCount, 2);
-    assert.equal(result.after[0].code, '1');
+    assert.equal(must(result.after[0]).code, '1');
 
-    await srv.sessions[0].closed;
-    assert.deepEqual(srv.sessions[0].frames, [
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    assert.deepEqual(s0.frames, [
       RELAY_1812_AUTH_FRAME,
       RELAY_1812_STATUS_FRAME,
       build1812RelayCommandFrame(0, true),
@@ -367,9 +374,10 @@ test('0x16 followed by persistently unchanged status exhausts the 4-retry budget
       controlRelays1812Direct(GATE, { 0: true }, defaultOptions(), { knownCurrent: known }),
       { status: 502 },
     );
-    await srv.sessions[0].closed;
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
     // 4 retries consumed across 2x (0x16 + unchanged), then 3rd 0x16 exhausts the shared budget.
-    assert.deepEqual(srv.sessions[0].frames, [
+    assert.deepEqual(s0.frames, [
       RELAY_1812_AUTH_FRAME,
       build1812RelayCommandFrame(0, true),
       RELAY_1812_STATUS_FRAME,
@@ -378,7 +386,7 @@ test('0x16 followed by persistently unchanged status exhausts the 4-retry budget
       build1812RelayCommandFrame(0, true),
       RELAY_1812_DISCONNECT_FRAME,
     ]);
-    assert.equal(srv.sessions[0].disconnects, 1);
+    assert.equal(s0.disconnects, 1);
   } finally {
     await srv.close();
   }
@@ -434,10 +442,11 @@ test('retry budget exhausts after 4 retries on malformed status replies and stil
   });
   try {
     await assert.rejects(checkRelays1812Direct(GATE, defaultOptions()), { status: 502 });
-    await srv.sessions[0].closed;
-    const statusCount = srv.sessions[0].frames.filter((f) => f.equals(RELAY_1812_STATUS_FRAME)).length;
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    const statusCount = s0.frames.filter((f) => f.equals(RELAY_1812_STATUS_FRAME)).length;
     assert.equal(statusCount, 5); // 1 initial attempt + 4 retries
-    assert.equal(srv.sessions[0].disconnects, 1);
+    assert.equal(s0.disconnects, 1);
   } finally {
     await srv.close();
   }
@@ -453,10 +462,11 @@ test('per-frame read timeout retries up to 4 times then fails with 502 and close
       checkRelays1812Direct(GATE, defaultOptions({ timing: { connectTimeoutMs: 500, readTimeoutMs: 40, maxRetries: 4 } })),
       { status: 502 },
     );
-    await srv.sessions[0].closed;
-    const statusCount = srv.sessions[0].frames.filter((f) => f.equals(RELAY_1812_STATUS_FRAME)).length;
+    const s0 = must(srv.sessions[0]);
+    await s0.closed;
+    const statusCount = s0.frames.filter((f) => f.equals(RELAY_1812_STATUS_FRAME)).length;
     assert.equal(statusCount, 5);
-    assert.equal(srv.sessions[0].disconnects, 1);
+    assert.equal(s0.disconnects, 1);
   } finally {
     await srv.close();
   }
@@ -465,10 +475,10 @@ test('per-frame read timeout retries up to 4 times then fails with 502 and close
 test('SSRF: DNS resolving to one public + one blocked IP, private IPs, and port 1500 not in allowedPorts are rejected', async () => {
   let connected = false;
   const realCreate = net.createConnection;
-  net.createConnection = ((..._args: unknown[]) => {
+  net.createConnection = (..._args: unknown[]) => {
     connected = true;
     throw new Error('should never connect');
-  }) as typeof net.createConnection;
+  };
   try {
     const mixedLookup: LookupFn = async () => [
       { address: '93.184.216.34', family: 4 },
@@ -498,11 +508,11 @@ test('SSRF: DNS resolving to one public + one blocked IP, private IPs, and port 
 
 test('port 1500 succeeds when added to allowedPorts, and socket errors scrub IP/port from public message', async () => {
   const realCreate = net.createConnection;
-  net.createConnection = (() => {
+  net.createConnection = () => {
     const sock = new net.Socket();
     queueMicrotask(() => sock.emit('error', Object.assign(new Error(`connect ECONNREFUSED ${TEST_IP}:1500`), { code: 'ECONNREFUSED' })));
     return sock;
-  }) as typeof net.createConnection;
+  };
   try {
     await assert.rejects(
       checkRelays1812Direct(GATE, defaultOptions()),

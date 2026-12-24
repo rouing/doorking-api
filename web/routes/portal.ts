@@ -382,7 +382,7 @@ export function portalRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${P}/buzz`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
       const caps = capsOf(gate);
       if (!caps.liveRelays) return dk.liveRelaysReply(gate, caps);
-      const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, body.code ? String(body.code) : undefined);
+      const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(gate, session.user, dk.toText(body.code) || undefined);
       if (!portal.buzzEnabled && !isAdmin) return [403, { error: 'Remote gate opening is not enabled for this community.' }];
       if (portal.requirePasskeyForBuzz && !strongUntil(session)) return stepUpRefusal(session, '', { requireStrong: true });
       const allowedRelays = await permittedRelaysForUser(gate, gate.role, session.user, {
@@ -447,7 +447,7 @@ export function portalRoutes(modules: Modules): Route[] {
     // "Reroll my gate code": serialized inside `withHistory` so concurrent double-taps cannot bypass the daily cap
     // or collide on generated codes; the auto-send claims the gate (`withAccount`) before it prepares and starts the send.
     webOnly(route('POST', `${P}/reroll-code`, 'gate-resident', async ({ session, gate, body }): Promise<Reply> => {
-      const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { portal, unit } = await resolveResidentContext(gate, session.user, dk.toText(body.code) || undefined);
       if (portal.maxRerollsPerDay <= 0) return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       if (adapter.directory.deviceSlotHolds(unit)) {
@@ -500,7 +500,7 @@ export function portalRoutes(modules: Modules): Route[] {
       }
       if (typeof body.hidden !== 'boolean') return [400, { error: 'hidden must be a boolean' }];
       const hidden = body.hidden;
-      const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { portal, unit } = await resolveResidentContext(gate, session.user, dk.toText(body.code) || undefined);
       const opts = await editOpts(gate);
       const actionWord = hidden ? 'hid' : 'showed';
       const editReply = await withHistory(
@@ -556,16 +556,16 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // "Report as suspicious" on one of the resident's own transactions -> alerts gate admins.
     webOnly(route('POST', `${P}/activity/report`, 'gate-resident', async ({ session, gate, body }) => {
-      const { unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { unit } = await resolveResidentContext(gate, session.user, dk.toText(body.code) || undefined);
       const txSource = body.txSource === 'portal' ? 'portal' : 'gate';
-      const txKey = String(body.txKey || '').trim();
+      const txKey = dk.toText(body.txKey).trim();
       const rows = await ownActivityRows(gate, unit, 200);
       const match = rows.find((r) => (r.source || 'gate') === txSource && r.txKey === txKey);
       if (!match) return [404, { error: 'Transaction not found in your unit\'s activity.' }];
       const txSummary = `${match.eventType} (${match.access}) · ${match.date} ${match.time}${match.number ? ` · #${match.number}` : ''}`;
       const { report, created } = await dk.reportSuspiciousActivity(store, {
         phone: gate.phoneNumber, directoryCode: unit.directoryCode, username: session.user,
-        txSource, txKey, txTs: new Date(match.ts).toISOString(), txSummary, note: String(body.note ?? ''),
+        txSource, txKey, txTs: new Date(match.ts).toISOString(), txSummary, note: dk.toText(body.note),
       });
       if (created) {
         await gateAlert(gate.phoneNumber, `Suspicious activity reported (Unit ${unit.directoryCode})`,
@@ -585,7 +585,7 @@ export function portalRoutes(modules: Modules): Route[] {
       if (await overLimit(`portal-req:${gate.phoneNumber}:${session.user}`, 10)) {
         return [429, { error: 'Too many change requests submitted. Try again in a few minutes.' }];
       }
-      const { portal, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { portal, unit } = await resolveResidentContext(gate, session.user, dk.toText(body.code) || undefined);
       if (!portal.allowRequests) return [403, { error: 'Change requests are not enabled on this gate.' }];
       const payload = body.kind === 'phone'
         ? dk.getFamilyAdapter(gate.systemFamily).directory.validatePortalPhonePayload(unit, body.payload)
@@ -602,7 +602,7 @@ export function portalRoutes(modules: Modules): Route[] {
 
     // Pre-filled ResidentInstructions.pdf locked to the resident's own unit.
     webOnly(route('POST', `${P}/instructions.pdf`, 'gate-resident', async ({ session, gate, body, reply }) => {
-      const { prefs, list, unit } = await resolveResidentContext(gate, session.user, body.code ? String(body.code) : undefined);
+      const { prefs, list, unit } = await resolveResidentContext(gate, session.user, dk.toText(body.code) || undefined);
       return sendInstructionsPdf(reply, {
         residentName: unit.name,
         directoryCode: unit.directoryCode,
@@ -629,7 +629,7 @@ export function portalRoutes(modules: Modules): Route[] {
       200, { reports: await withResidentNames(gate.phoneNumber, dk.listSuspiciousReports(store, gate.phoneNumber)) },
     ])),
     webOnly(route('POST', `${G}/suspicious-reports/:id/resolve`, 'gate-admin', async ({ session, gate, params, body }) => {
-      const report = await dk.resolveSuspiciousReport(store, gate.phoneNumber, Number(params.id), session.user, String(body.reviewNote ?? ''));
+      const report = await dk.resolveSuspiciousReport(store, gate.phoneNumber, Number(params.id), session.user, dk.toText(body.reviewNote));
       return [200, { report }];
     })),
 
@@ -640,14 +640,14 @@ export function portalRoutes(modules: Modules): Route[] {
     webOnly(route('POST', `${G}/resident-requests/:id/review`, 'gate-editor', async ({ session, gate, params, body }) => {
       const decision = body.decision === 'approved' ? 'approved' : body.decision === 'rejected' ? 'rejected' : '';
       if (!decision) return [400, { error: 'decision must be approved or rejected' }];
-      const reviewNote = String(body.reviewNote ?? '').trim();
+      const reviewNote = dk.toText(body.reviewNote).trim();
       const requestId = Number(params.id);
       const opts = await editOpts(gate);
       const result = await serial(gate.phoneNumber, () => dk.transaction(store, async (tx): Promise<Reply | { request: ResidentRequest }> => {
         const pending = await dk.getPendingResidentRequest(tx, gate.phoneNumber, requestId);
         if (decision === 'approved' && body.apply !== false && pending.kind === 'phone') {
           const adapter = dk.getFamilyAdapter(gate.systemFamily);
-          const phoneUpdate = adapter.directory.phoneFields(String(pending.payload.phone ?? ''), { keepLeadingOne: true });
+          const phoneUpdate = adapter.directory.phoneFields(dk.toText(pending.payload.phone), { keepLeadingOne: true });
           if (phoneUpdate) {
             const before = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
             const ctx = {

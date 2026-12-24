@@ -79,6 +79,7 @@
           "Gate"
         ],
         "summary": "The gate",
+        "operationId": "getGatesByPhone",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
         "parameters": [
@@ -114,6 +115,7 @@
           "Gate Admin"
         ],
         "summary": "Leave a gate (revoke own access)",
+        "operationId": "deleteGatesByPhone",
         "x-auth": "session",
         "x-role": "readonly",
         "security": [
@@ -156,6 +158,7 @@
           "Gate connection"
         ],
         "summary": "Current gate connection",
+        "operationId": "getGatesByPhoneJob",
         "x-role": "readonly",
         "description": "Poll this after `POST /pull` or `POST /send` (every few seconds) until `state` is done or failed. One connection runs at a time across all gates.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -193,6 +196,7 @@
           "Gate connection"
         ],
         "summary": "Stream live gate job, relay, and snapshot events (SSE)",
+        "operationId": "getGatesByPhoneEvents",
         "x-role": "readonly",
         "x-auth": "apikey",
         "description": "Server-Sent Events (`text/event-stream`) pushing initial and live `job`, `status`, `relay`, and `snapshot` frames for this gate.\n\n**Read-only or admin key (`gate:read`).**",
@@ -230,6 +234,7 @@
           "Gate connection"
         ],
         "summary": "Pull from the gate",
+        "operationId": "postGatesByPhonePull",
         "x-role": "readonly",
         "description": "Reads residents or transactions from the gate through DKS Cloud (takes a minute or more). Progress: `GET /job`.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -319,6 +324,7 @@
           "Gate connection"
         ],
         "summary": "Preview a send",
+        "operationId": "getGatesByPhoneSend",
         "x-role": "readonly",
         "description": "What `POST /send` would change (including 64-byte `changedBlocks` on Series 1812). Works on Series 1812 even while `capabilities.writesEnabled` is `false`.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -357,6 +363,7 @@
           "Gate connection"
         ],
         "summary": "Send the working copy to the gate",
+        "operationId": "postGatesByPhoneSend",
         "x-role": "admin",
         "description": "**Changes the gate.** Sends the changed blocks, then pulls residents to check the gate holds them. Refused (`409`) with duplicates (Series 30 and Series 1812), conflicts not yet decided, or a missing working copy.\n\n`forceOverwrite: true` (send even when the board's download stamps differ from the last pull's) is accepted only from a signed-in gate admin's session; from an API key or an AI client (MCP session) it is refused with `403`.\n\nOn Series 1812 gates, returns `409 Conflict` while `dks.enable1812Writes` is off (`capabilities.writesEnabled: false`).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -447,6 +454,7 @@
           "Transactions"
         ],
         "summary": "Transactions",
+        "operationId": "getGatesByPhoneData",
         "x-role": "readonly",
         "description": "The transaction history, newest first, with names from the working copy, one page at a time: the newest `limit` hardware rows (default 2000, at most 10000); `transactions.next` is the `before` that asks for the older page (null when there is none). Optional filters (`eventType`, `cardNumber`, `directoryCode`, `from`, `to`, `query`) filter server-side across paginated chunks and return a `transactions.next` cursor when older history remains. In-window resident-portal events merged into a chunk may cause `rows.length` to exceed `limit` slightly so `transactions.next` stays an exact `tx_history` cursor without gaps or duplicates.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -511,6 +519,7 @@
           "Residents"
         ],
         "summary": "Residents and vendors",
+        "operationId": "getGatesByPhoneResidents",
         "x-role": "readonly",
         "description": "The working copy (what the gate holds plus unsent changes).\n\n**Read-only or admin key.**",
         "parameters": [
@@ -546,6 +555,7 @@
           "Residents"
         ],
         "summary": "Add a resident or vendor",
+        "operationId": "postGatesByPhoneResidents",
         "x-role": "editor",
         "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`) and returns the resolved `directoryCode` across all families. On Series 30 and Series 4E gates, both `directoryCode` and `name` are required. Writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
         "parameters": [
@@ -631,6 +641,7 @@
           "Residents"
         ],
         "summary": "Suggest safe entry codes",
+        "operationId": "getGatesByPhoneResidentsSuggestCode",
         "x-role": "readonly",
         "description": "Generates one or more cryptographically random, non-weak keypad entry codes that do not collide with existing entry codes, directory codes, or 1812 access-code devices in the gate's working copy (`4` digits on Series 30 / Series 4E, `5` digits on Series 1812).\n\n**Read-only or admin key.**",
         "parameters": [
@@ -696,6 +707,7 @@
           "Residents"
         ],
         "summary": "Generate a filled ResidentInstructions.pdf handout",
+        "operationId": "postGatesByPhoneResidentsInstructionsPdf",
         "x-role": "readonly",
         "description": "Fills DoorKing's official 1-page Resident Instructions form with the resident's name, directory code, entry code (4-digit on Series 30, 5-digit on Series 1812), Touch-Tone grant access digit, and building manager phone number.",
         "parameters": [
@@ -764,6 +776,7 @@
           "Residents"
         ],
         "summary": "One resident or vendor",
+        "operationId": "getGatesByPhoneResidentsByCode",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
         "parameters": [
@@ -802,6 +815,7 @@
           "Residents"
         ],
         "summary": "Change a resident or vendor",
+        "operationId": "putGatesByPhoneResidentsByCode",
         "x-role": "editor",
         "description": "Only the fields given change (working copy). An entry code, card, or 1812 device held by another slot is refused (`409`), and writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, `:code` is authoritative (`slotIndex` and `directoryCode` in the body are ignored), device-only slots (`50..99` / `dev-51..dev-100`) allow clearing `name` when a device number is set, and linking Resident Portal fields (`email`, `portalEnabled`) to a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
         "parameters": [
@@ -860,6 +874,7 @@
           "Residents"
         ],
         "summary": "Blank a resident's slot",
+        "operationId": "deleteGatesByPhoneResidentsByCode",
         "x-role": "editor",
         "description": "The code stays as an empty unit.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -903,6 +918,7 @@
           "Residents"
         ],
         "summary": "A directory code's change history",
+        "operationId": "getGatesByPhoneResidentsByCodeHistory",
         "x-role": "readonly",
         "description": "The changes History recorded for this directory code (its fields and its note), newest first, with who made each one and when. Pulls and sends that list it are included.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -1021,6 +1037,7 @@
           "Residents"
         ],
         "summary": "Set the local note",
+        "operationId": "putGatesByPhoneResidentsByCodeNote",
         "x-role": "editor",
         "description": "Up to 500 characters, kept in this app only (never on the gate). Blank clears it.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -1088,6 +1105,7 @@
           "Residents"
         ],
         "summary": "Remove a directory code",
+        "operationId": "deleteGatesByPhoneDirectoryCodesByCode",
         "x-role": "editor",
         "description": "Takes the code off the gate entirely (working copy).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -1131,6 +1149,7 @@
           "Residents"
         ],
         "summary": "Change the number of digits in directory codes",
+        "operationId": "putGatesByPhoneDirDigits",
         "x-role": "editor",
         "description": "Decreasing **wipes all residents** and needs `confirm: true`. Refused with `409 Conflict` on Series 1812 gates (fixed 1–2 digit directory codes).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -1197,6 +1216,7 @@
           "Settings"
         ],
         "summary": "Gate settings",
+        "operationId": "getGatesByPhoneSettings",
         "x-role": "readonly",
         "description": "Every decoded setting: working-copy value and the gate's value. Secret values are masked.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -1232,6 +1252,7 @@
           "Settings"
         ],
         "summary": "Change gate settings",
+        "operationId": "putGatesByPhoneSettings",
         "x-role": "editor",
         "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored. Validation returns `400 Bad Request` when an edited relay 0–2 entry-code range is incomplete (must set both `From` and `To` or clear both), has `From > To`, or overlaps another relay's valid range, or when a relay strike time is outside `0..99`. Assigning a duplicate relay tone-open digit on active relays returns `409 Conflict` across all board families, and editing fields gated off by the active board profile (including `outsideLineDigit`, Relay 0, security levels, Anti-Pass Back, and elevator settings) returns `409 Conflict`.\n\n**Editor or admin key.**",
         "parameters": [
@@ -1318,6 +1339,7 @@
           "Settings"
         ],
         "summary": "Working copy status",
+        "operationId": "getGatesByPhoneWorkingCopy",
         "x-role": "readonly",
         "description": "Whether anything is unsent, the changed blocks per file, and the conflicts to decide. Each residents pull updates the working copy at once, with unsent changes kept on top.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -1374,6 +1396,7 @@
           "Settings"
         ],
         "summary": "Reset to gate",
+        "operationId": "deleteGatesByPhoneWorkingCopy",
         "x-role": "editor",
         "description": "Throws away unsent changes and conflicts: the working copy becomes what the gate holds (the last pull). Refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -1421,6 +1444,7 @@
           "Settings"
         ],
         "summary": "Download a board file",
+        "operationId": "getGatesByPhoneFilesByName",
         "x-role": "admin",
         "description": "The working copy's names.bin (contains the master code), phone.bin, cards.bin, data1812.bin (Series 1812), or a .map.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -1462,6 +1486,7 @@
           "Settings"
         ],
         "summary": "Preferences",
+        "operationId": "getGatesByPhonePrefs",
         "x-role": "readonly",
         "description": "Kept in this app only, never sent to the gate.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -1497,6 +1522,7 @@
           "Settings"
         ],
         "summary": "Change preferences",
+        "operationId": "putGatesByPhonePrefs",
         "x-role": "editor",
         "description": "Any of the keys; `relayLabels` changes only the relays given. Changing `gateConfig.areaCodes` converts the working copy (409 when it can't). Refused with `409 Conflict`: changing `gateConfig.areaCodes` on a Series 1812 gate or to a mode outside `capabilities.areaCodeModes`, turning `gateConfig.antiPassBack` on while `capabilities.supportsApb` is `false`, and a `tracker` change that leaves it enabled while `capabilities.supportsTracker` is `false`. Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Any prevTime1/prevTime2 in a request is ignored.\n\n**Admin key only** (403 for a read-only key).\n\nOn Series 1812 gates, relay names live on the board image: sending `relayLabels` in `PUT /prefs` unconditionally returns `409 Conflict` (`Relay names for this gate are stored on the board. Update them via PUT /settings instead.`). Submitting a differing `areaCodes` also returns `409 Conflict`.",
         "parameters": [
@@ -1555,6 +1581,7 @@
           "Settings"
         ],
         "summary": "Send a test gate alert (email and push) for a specific alert category",
+        "operationId": "postGatesByPhoneAlertsTest",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -1632,6 +1659,7 @@
           "Settings"
         ],
         "summary": "Get per-gate outbound email settings",
+        "operationId": "getGatesByPhoneEmail",
         "description": "Returns the gate's outbound email configuration (platform default with custom display name / Reply-To, or per-gate BYO SMTP). Stored SMTP passwords are never returned.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1675,6 +1703,7 @@
           "Settings"
         ],
         "summary": "Save per-gate outbound email settings",
+        "operationId": "putGatesByPhoneEmail",
         "description": "Updates a gate's outbound email mode (`default` or `smtp`), From display name, Reply-To address, and optional BYO SMTP server settings. Validates SSRF/DNS safety and port allowlist (25, 465, 587, 2525) and requires re-entering the SMTP password when changing host or username.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1732,6 +1761,7 @@
           "Settings"
         ],
         "summary": "Reset per-gate outbound email settings to platform default",
+        "operationId": "deleteGatesByPhoneEmail",
         "description": "Deletes custom outbound email and BYO SMTP configuration for this gate and reverts to platform default settings.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1778,6 +1808,7 @@
           "Settings"
         ],
         "summary": "Send a test email using the gate's saved outbound email configuration",
+        "operationId": "postGatesByPhoneEmailTest",
         "description": "Sends a test email to the authenticated gate admin's own verified email address using the currently saved outbound email configuration (BYO SMTP or platform default). Rate-limited to 5 attempts per 15 minutes per gate and per user.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1830,6 +1861,7 @@
           "Settings"
         ],
         "summary": "List recent outbox emails attributed to this gate",
+        "operationId": "getGatesByPhoneEmails",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -1892,6 +1924,7 @@
           "Gate Admin"
         ],
         "summary": "List per-gate staff SSO providers",
+        "operationId": "getGatesByPhoneSso",
         "description": "Returns configured per-gate OIDC SSO providers for this gate (staff/admin only, web-only). Client secrets are never returned.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1932,6 +1965,7 @@
           "Gate Admin"
         ],
         "summary": "Create a per-gate staff SSO provider",
+        "operationId": "postGatesByPhoneSso",
         "description": "Creates an OIDC SSO provider scoped exclusively to this gate's staff/admin accounts. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -1996,6 +2030,7 @@
           "Gate Admin"
         ],
         "summary": "Update a per-gate staff SSO provider",
+        "operationId": "putGatesByPhoneSsoById",
         "description": "Updates settings for a per-gate SSO provider. Omit or leave clientSecret empty to preserve the existing encrypted secret. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -2067,6 +2102,7 @@
           "Gate Admin"
         ],
         "summary": "Delete a per-gate staff SSO provider",
+        "operationId": "deleteGatesByPhoneSsoById",
         "description": "Deletes a per-gate SSO provider, resets gate_access assignments, and unlinks identities after confirming no linked user would lose their last sign-in method. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -2132,6 +2168,7 @@
           "Gate Admin"
         ],
         "summary": "Test OIDC discovery and JWKS reachability for a per-gate SSO provider",
+        "operationId": "postGatesByPhoneSsoByIdTest",
         "description": "Fetches the provider's /.well-known/openid-configuration and jwks_uri through SSRF-guarded HTTPS fetches and records testedAt on success. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -2184,6 +2221,7 @@
           "Gate Admin"
         ],
         "summary": "Bulk-assign a per-gate SSO provider to all non-resident gate staff",
+        "operationId": "postGatesByPhoneSsoByIdApplyAll",
         "description": "Sets sso_provider_id and sso_mode (optional or required) for all non-resident staff/admin accounts on this gate. Requiring SSO demands a prior successful discovery test and at least one gate admin already linked to the provider. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -2249,6 +2287,7 @@
           "Settings"
         ],
         "summary": "Upload or replace a gate's custom logo",
+        "operationId": "putGatesByPhoneLogo",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2318,6 +2357,7 @@
           "Settings"
         ],
         "summary": "Remove one branding slot or all custom branding assets for a gate",
+        "operationId": "deleteGatesByPhoneLogo",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2369,6 +2409,7 @@
           "Settings"
         ],
         "summary": "Update a gate's logo display mode and sign-in URL slug",
+        "operationId": "putGatesByPhoneLogoSettings",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2430,6 +2471,7 @@
           "Settings"
         ],
         "summary": "Get a gate's custom domain configuration and expected DNS records",
+        "operationId": "getGatesByPhoneDomain",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -2472,6 +2514,7 @@
           "Settings"
         ],
         "summary": "Configure or update a gate's custom domain (pending DNS verification)",
+        "operationId": "putGatesByPhoneDomain",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2531,6 +2574,7 @@
           "Settings"
         ],
         "summary": "Remove a gate's custom domain binding",
+        "operationId": "deleteGatesByPhoneDomain",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2596,6 +2640,7 @@
           "Settings"
         ],
         "summary": "Verify DNS records (CNAME or A/AAAA, and optional TXT) for a gate's custom domain",
+        "operationId": "postGatesByPhoneDomainVerify",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2650,6 +2695,7 @@
           "Auth & Session"
         ],
         "summary": "Serve a gate custom logo by opaque immutable token",
+        "operationId": "getBrandingByToken",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -2693,6 +2739,7 @@
           "History"
         ],
         "summary": "History",
+        "operationId": "getGatesByPhoneHistory",
         "x-role": "readonly",
         "description": "Up to 500 events, newest first, and the gate's users. Key actions show as `api:<key name>`.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -2744,6 +2791,7 @@
           "History"
         ],
         "summary": "Revert a change",
+        "operationId": "postGatesByPhoneHistoryByIdRevert",
         "x-role": "editor",
         "description": "Undoes that change in the working copy; refused (409) when a later change touched the same data or it was reverted already. A revert that replaces the working copy as a whole (of an Area codes or directory code digits change, of a Reset to gate or a pull-archive restore or of a revert of one at any depth, or of an entry with whole-file patches written before 2026-11-12) is also refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended; other reverts are not.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -2809,6 +2857,7 @@
           "Relays"
         ],
         "summary": "Relay states (live)",
+        "operationId": "getGatesByPhoneRelays",
         "x-role": "readonly",
         "description": "Asks the gate now (DKS `GetRelays` on Series 30; `GetRelays1812` / direct TCP on Series 1812). Each call reaches the gate: don't poll it often. On Series 1812, fills `name` from the board image labels and reports `{ code: '2', state: 'Unknown' }` on expansion communication errors.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -2879,6 +2928,7 @@
           "Relays"
         ],
         "summary": "Hold open or release relays",
+        "operationId": "putGatesByPhoneRelays",
         "x-role": "admin",
         "description": "**Changes the gate now** (DKS `SetRelays` on Series 30; `SetRelays1812` / direct TCP on Series 1812). `true` = Active (held open) until set back to `false`. Series 30: relays 0-2 (except a Tracker command relay), 3-10 with Tracker 2, 11-18 with Tracker 1. Series 1812: relays 0-7 bounded to openable relays and `mcpGrant.relays`; `rs232` has no live relays.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -2990,6 +3040,7 @@
           "Schedules"
         ],
         "summary": "Scheduled transfers",
+        "operationId": "getGatesByPhoneSchedules",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
         "parameters": [
@@ -3033,6 +3084,7 @@
           "Schedules"
         ],
         "summary": "Add a scheduled transfer",
+        "operationId": "postGatesByPhoneSchedules",
         "x-role": "admin",
         "description": "Runs on the server at the given days and time (server local time), with the gate's DKS login. Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3100,6 +3152,7 @@
           "Schedules"
         ],
         "summary": "Replace a scheduled transfer",
+        "operationId": "putGatesByPhoneSchedulesById",
         "x-role": "admin",
         "description": "Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3154,6 +3207,7 @@
           "Schedules"
         ],
         "summary": "Delete a scheduled transfer",
+        "operationId": "deleteGatesByPhoneSchedulesById",
         "x-role": "admin",
         "description": "**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3199,6 +3253,7 @@
           "Schedules"
         ],
         "summary": "Run a scheduled transfer now",
+        "operationId": "postGatesByPhoneSchedulesByIdRun",
         "x-role": "admin",
         "description": "Queues it after any running connection; its next time is unchanged.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3258,6 +3313,7 @@
           "Cameras"
         ],
         "summary": "Camera settings",
+        "operationId": "getGatesByPhoneCameras",
         "x-role": "readonly",
         "description": "Never includes the recorder password.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -3305,6 +3361,7 @@
           "Cameras"
         ],
         "summary": "Save camera settings",
+        "operationId": "putGatesByPhoneCameras",
         "x-role": "admin",
         "description": "A blank `password` keeps the saved one.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3365,6 +3422,7 @@
           "Cameras"
         ],
         "summary": "Remove camera settings",
+        "operationId": "deleteGatesByPhoneCameras",
         "x-role": "admin",
         "description": "Saved pictures are kept.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3407,6 +3465,7 @@
           "Cameras"
         ],
         "summary": "Test: a live picture per channel",
+        "operationId": "postGatesByPhoneCamerasTest",
         "x-role": "admin",
         "description": "Pictures are then at `/snapshots/live/ch<N>.jpg`.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3480,6 +3539,7 @@
           "Cameras"
         ],
         "summary": "Live view (MJPEG)",
+        "operationId": "getGatesByPhoneCamerasLiveByChannel",
         "x-role": "readonly",
         "description": "A multipart MJPEG stream (for an `<img>`); `?quality=high` for the main stream.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -3524,6 +3584,7 @@
           "Cameras"
         ],
         "summary": "Snapshot log and run",
+        "operationId": "getGatesByPhoneSnapshots",
         "x-role": "readonly",
         "description": "Per transaction minute (match a transaction's `minute`), and the current or last run.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -3577,6 +3638,7 @@
           "Cameras"
         ],
         "summary": "Delete every saved picture",
+        "operationId": "deleteGatesByPhoneSnapshots",
         "x-role": "admin",
         "description": "And the snapshot log.\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3625,6 +3687,7 @@
           "Cameras"
         ],
         "summary": "Fetch pictures",
+        "operationId": "postGatesByPhoneSnapshotsRun",
         "x-role": "readonly",
         "description": "For pending transactions, or only `minute`. Never for gate data transfers (RS232, modem), hold-open events (Hold Begin / Hold End), anti-pass back maintenance (Re-Sync, Counter) and System relay commands other than a momentary open (System Admit): 400 for a minute with only those.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -3689,6 +3752,7 @@
           "Cameras"
         ],
         "summary": "Stop the snapshot run",
+        "operationId": "postGatesByPhoneSnapshotsStop",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
         "parameters": [
@@ -3742,6 +3806,7 @@
           "Cameras"
         ],
         "summary": "A picture or video",
+        "operationId": "getGatesByPhoneSnapshotsByMinuteByFile",
         "x-role": "readonly",
         "description": "JPEG, or MP4 (supports Range requests).\n\n**Read-only or admin key.**",
         "parameters": [
@@ -3792,6 +3857,7 @@
           "Cameras"
         ],
         "summary": "Fetch one picture again",
+        "operationId": "postGatesByPhoneSnapshotsByMinuteByFileRefresh",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
         "parameters": [
@@ -3857,6 +3923,7 @@
           "Settings"
         ],
         "summary": "Decide a conflict",
+        "operationId": "postGatesByPhoneWorkingCopyConflicts",
         "x-role": "editor",
         "description": "Keeps the working copy's value (`mine`) or takes the gate's (`gate`, saved like an edit; recorded in History).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
@@ -3961,6 +4028,7 @@
           "Relays"
         ],
         "summary": "Cancel a relay auto-release timer",
+        "operationId": "deleteGatesByPhoneRelaysByRelayTimer",
         "x-role": "admin",
         "description": "Cancels an active timed hold-open auto-release timer without changing the physical relay state. Relay index is bounded to 0-18 on Series 30 and 0-7 on Series 1812.\n\n**Admin key only.**",
         "parameters": [
@@ -4001,6 +4069,7 @@
           "Relays"
         ],
         "summary": "Momentarily pulse a relay open",
+        "operationId": "postGatesByPhoneRelaysByRelayPulse",
         "x-auth": "apikey",
         "x-role": "editor",
         "description": "Staff momentary pulse (`gate-editor`; not in step-up so Wear OS can open without passkey step-up). Delegated MCP sessions require the `doorking:physical` scope and per-relay authorization. Pre-arms `relay_timers` before calling `controlRelays` and auto-releases after `pulseSeconds` (default `4`, clamped to `2-15`).",
@@ -4138,6 +4207,7 @@
           "Relays"
         ],
         "summary": "Remove the record that a relay is held open",
+        "operationId": "deleteGatesByPhoneRelaysByRelayHoldRecord",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -4225,6 +4295,7 @@
           "Working copy"
         ],
         "summary": "List archived residents pulls",
+        "operationId": "getGatesByPhonePullArchive",
         "x-role": "readonly",
         "description": "Lists up to 50 distinct archived residents pulls for point-in-time comparison or rollback.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -4246,6 +4317,7 @@
           "Working copy"
         ],
         "summary": "Diff working copy against an archived pull",
+        "operationId": "getGatesByPhonePullArchiveByIdDiff",
         "x-role": "readonly",
         "description": "Returns the From -> To changes needed to restore the working copy to the archived pull.\n\n**Read-only or admin key.**",
         "parameters": [
@@ -4270,6 +4342,7 @@
           "Working copy"
         ],
         "summary": "Restore an archived pull into the working copy",
+        "operationId": "postGatesByPhonePullArchiveByIdRestore",
         "x-role": "editor",
         "description": "Replaces the working copy with an archived pull (recorded in History; does not touch the gate until Send). Refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended.\n\n**Admin key only.**",
         "parameters": [
@@ -4313,6 +4386,7 @@
           "Transactions"
         ],
         "summary": "Access hygiene and traffic audit",
+        "operationId": "getGatesByPhoneAudit",
         "x-role": "readonly",
         "description": "Returns dormant credentials, active unknown cards, high-frequency entry codes, and traffic statistics over the last `days` (1-730, default 90).\n\n**Read-only or admin key.**",
         "parameters": [
@@ -4337,6 +4411,7 @@
           "Residents"
         ],
         "summary": "Bulk edit or delete directory entries",
+        "operationId": "postGatesByPhoneResidentsBulk",
         "x-role": "editor",
         "description": "Applies setSecurityLevel, delete, or removeCode to up to 500 directory codes in one working-copy History entry. `setSecurityLevel` is refused with `409 Conflict` on any gate or board profile with `supportsSecurityLevels: false`.\n\n**Editor or admin key.**",
         "parameters": [
@@ -4373,6 +4448,7 @@
           "Residents"
         ],
         "summary": "Bulk import residents/vendors (with dry-run preview)",
+        "operationId": "postGatesByPhoneResidentsImport",
         "x-role": "editor",
         "description": "Imports up to 500 resident/vendor/device rows into the working copy. Set `dryRun: true` to preview added/updated counts, per-row validation errors (including non-object rows), and From -> To changes without saving; applying with any row errors returns `400 Bad Request` with `errors`. On Series 1812 gates, omitting `directoryCode` and `slotIndex` allocates from `0..49` by default or from `50..99` when `deviceOnly: true`.\n\n**Editor or admin key.**",
         "parameters": [
@@ -4487,6 +4563,7 @@
           "System"
         ],
         "summary": "API & database liveness check",
+        "operationId": "getHealth",
         "x-auth": "public",
         "security": [],
         "responses": {
@@ -4509,6 +4586,7 @@
           "System"
         ],
         "summary": "API version, limits, and supported API key scopes",
+        "operationId": "getVersion",
         "x-auth": "public",
         "security": [],
         "responses": {
@@ -4531,6 +4609,7 @@
           "Auth & Session"
         ],
         "summary": "Resolve dynamic sign-in branding and staff-only SSO options for a username or email",
+        "operationId": "postAuthLookup",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4576,6 +4655,7 @@
           "Auth & Session"
         ],
         "summary": "Discover staff-only SSO providers for a username or email before login",
+        "operationId": "postSsoDiscover",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4621,6 +4701,7 @@
           "Auth & Session"
         ],
         "summary": "Get current session state",
+        "operationId": "getSession",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -4649,6 +4730,7 @@
           "Auth & Session"
         ],
         "summary": "Sign in with username/email and password",
+        "operationId": "postSession",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4690,6 +4772,7 @@
           "Auth & Session"
         ],
         "summary": "Sign out and revoke current session",
+        "operationId": "deleteSession",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4728,6 +4811,7 @@
           "Auth & Session"
         ],
         "summary": "Mint a device-scoped Wear OS session token",
+        "operationId": "postSessionWatchToken",
         "description": "Creates a distinct `wear` session sharing the native lifetime policy and preserving `authClass`. Refused with `403` when called with a delegated `mcpGrant` session.",
         "x-auth": "session",
         "security": [
@@ -4783,6 +4867,7 @@
           "Auth & Session"
         ],
         "summary": "Mint a delegated long-lived native bearer session with validated MCP grant",
+        "operationId": "postSessionMintBearer",
         "x-auth": "session",
         "security": [
           {
@@ -4890,6 +4975,7 @@
           "Auth & Session"
         ],
         "summary": "Create first administrator account using console setup code",
+        "operationId": "postSetup",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4940,6 +5026,7 @@
           "Auth & Session"
         ],
         "summary": "Confirm pending email address token",
+        "operationId": "postEmailVerify",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -4979,6 +5066,7 @@
           "Auth & Session"
         ],
         "summary": "Request password reset email",
+        "operationId": "postPasswordResetRequest",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5018,6 +5106,7 @@
           "Auth & Session"
         ],
         "summary": "Complete password reset with email token",
+        "operationId": "postPasswordReset",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5061,6 +5150,7 @@
           "Auth & Session"
         ],
         "summary": "Validate an account invitation token",
+        "operationId": "postInviteCheck",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5101,6 +5191,7 @@
           "Auth & Session"
         ],
         "summary": "Accept an invitation and set password",
+        "operationId": "postInvite",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5145,6 +5236,7 @@
           "Passkeys"
         ],
         "summary": "Start WebAuthn passkey sign-in challenge",
+        "operationId": "postPasskeyOptions",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5177,6 +5269,7 @@
           "Passkeys"
         ],
         "summary": "Verify WebAuthn passkey assertion and sign in",
+        "operationId": "postPasskeySession",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5209,6 +5302,7 @@
           "Passkeys"
         ],
         "summary": "Start step-up passkey verification challenge",
+        "operationId": "postMeStepUpOptions",
         "x-auth": "session",
         "security": [
           {
@@ -5254,6 +5348,7 @@
           "Passkeys"
         ],
         "summary": "Issue single-use challenge for hardware biometric key step-up",
+        "operationId": "postMeStepUpBiometricOptions",
         "x-auth": "session",
         "security": [
           {
@@ -5322,6 +5417,7 @@
           "Passkeys"
         ],
         "summary": "Confirm step-up verification via passkey, password, or hardware biometric signature",
+        "operationId": "postMeStepUp",
         "x-auth": "session",
         "security": [
           {
@@ -5398,6 +5494,7 @@
           "Passkeys"
         ],
         "summary": "List registered passkeys and push approval availability",
+        "operationId": "getMePasskeys",
         "x-auth": "session",
         "security": [
           {
@@ -5448,6 +5545,7 @@
           "Passkeys"
         ],
         "summary": "Save newly registered passkey",
+        "operationId": "postMePasskeys",
         "x-auth": "session",
         "security": [
           {
@@ -5493,6 +5591,7 @@
           "Passkeys"
         ],
         "summary": "Start new passkey registration challenge",
+        "operationId": "postMePasskeysOptions",
         "x-auth": "session",
         "security": [
           {
@@ -5538,6 +5637,7 @@
           "Passkeys"
         ],
         "summary": "Generate one-time approval code for adding a passkey on another device",
+        "operationId": "postMePasskeysApproval",
         "x-auth": "session",
         "security": [
           {
@@ -5583,6 +5683,7 @@
           "Passkeys"
         ],
         "summary": "Start push-notification passkey approval request with 2-digit number match",
+        "operationId": "postMePasskeyApprovalRequests",
         "x-auth": "session",
         "security": [
           {
@@ -5656,6 +5757,7 @@
           "Passkeys"
         ],
         "summary": "List pending push passkey approval requests for the signed-in user",
+        "operationId": "getMePasskeyApprovalRequestsPending",
         "x-auth": "session",
         "security": [
           {
@@ -5699,6 +5801,7 @@
           "Passkeys"
         ],
         "summary": "Poll status of a passkey approval request created by this session",
+        "operationId": "getMePasskeyApprovalRequestsById",
         "x-auth": "session",
         "security": [
           {
@@ -5765,6 +5868,7 @@
           "Passkeys"
         ],
         "summary": "Approve (with 2-digit number match and hardware biometric signature) or deny a passkey approval request",
+        "operationId": "postMePasskeyApprovalRequestsByIdRespond",
         "x-auth": "session",
         "security": [
           {
@@ -5863,6 +5967,7 @@
           "Passkeys"
         ],
         "summary": "Rename a registered passkey",
+        "operationId": "putMePasskeysById",
         "x-auth": "session",
         "security": [
           {
@@ -5916,6 +6021,7 @@
           "Passkeys"
         ],
         "summary": "Delete a registered passkey",
+        "operationId": "deleteMePasskeysById",
         "x-auth": "session",
         "security": [
           {
@@ -5957,6 +6063,7 @@
           "Single Sign-On"
         ],
         "summary": "Start OIDC sign-in flow",
+        "operationId": "postSsoStart",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -5997,6 +6104,7 @@
           "Single Sign-On"
         ],
         "summary": "Exchange RFC 8252 one-time native SSO code for bearer session",
+        "operationId": "postSsoNativeExchange",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6037,6 +6145,7 @@
           "Single Sign-On"
         ],
         "summary": "Issue a single-use nonce for native Google ID token sign-in",
+        "operationId": "postSsoGoogleNonce",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6091,6 +6200,7 @@
           "Single Sign-On"
         ],
         "summary": "Verify a native Google ID token and establish a session",
+        "operationId": "postSsoGoogleIdToken",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6149,6 +6259,7 @@
           "Single Sign-On"
         ],
         "summary": "Link an additional OIDC identity to current account",
+        "operationId": "postMeSsoStart",
         "x-auth": "session",
         "security": [
           {
@@ -6199,6 +6310,7 @@
           "Single Sign-On"
         ],
         "summary": "OIDC authorization code callback",
+        "operationId": "getSsoByProviderCallback",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -6227,6 +6339,7 @@
           "Single Sign-On"
         ],
         "summary": "List linked SSO identities",
+        "operationId": "getMeSso",
         "x-auth": "session",
         "security": [
           {
@@ -6270,6 +6383,7 @@
           "Single Sign-On"
         ],
         "summary": "Unlink an SSO identity",
+        "operationId": "deleteMeSsoByProviderBySubject",
         "x-auth": "session",
         "security": [
           {
@@ -6314,6 +6428,7 @@
           "Single Sign-On"
         ],
         "summary": "Start consumer social login or resident invite acceptance flow",
+        "operationId": "postSocialStart",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6373,6 +6488,7 @@
           "Single Sign-On"
         ],
         "summary": "Hub hop that consumes a single-use init ticket and redirects to the social IdP",
+        "operationId": "getSocialBegin",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -6393,6 +6509,7 @@
           "Single Sign-On"
         ],
         "summary": "Social OAuth/OIDC authorization code callback",
+        "operationId": "getSocialByIdCallback",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -6411,6 +6528,7 @@
           "Single Sign-On"
         ],
         "summary": "Sign in with Apple form_post callback",
+        "operationId": "postSocialByIdCallback",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -6454,6 +6572,7 @@
           "Single Sign-On"
         ],
         "summary": "Return-host finish hop that issues a SameSite=Strict social_resident session cookie",
+        "operationId": "getSocialFinish",
         "x-auth": "public",
         "security": [],
         "parameters": [
@@ -6474,6 +6593,7 @@
           "Single Sign-On"
         ],
         "summary": "Exchange a native social login code and verifier for a social_resident bearer session",
+        "operationId": "postSocialNativeExchange",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6536,6 +6656,7 @@
           "Single Sign-On"
         ],
         "summary": "Issue a single-use nonce for native Android Google social sign-in",
+        "operationId": "postSocialGoogleNonce",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6588,6 +6709,7 @@
           "Single Sign-On"
         ],
         "summary": "Verify a native Android Google ID token and issue a social_resident bearer session",
+        "operationId": "postSocialGoogleIdToken",
         "x-auth": "public",
         "security": [],
         "requestBody": {
@@ -6656,6 +6778,7 @@
           "Single Sign-On"
         ],
         "summary": "List linked consumer social identities and linkability status",
+        "operationId": "getMeSocial",
         "x-auth": "session",
         "security": [
           {
@@ -6720,6 +6843,7 @@
           "Single Sign-On"
         ],
         "summary": "Start linking a consumer social identity to the signed-in account",
+        "operationId": "postMeSocialStart",
         "x-auth": "session",
         "security": [
           {
@@ -6783,6 +6907,7 @@
           "Single Sign-On"
         ],
         "summary": "Unlink a consumer social identity",
+        "operationId": "deleteMeSocialByProviderBySubject",
         "x-auth": "session",
         "security": [
           {
@@ -6834,6 +6959,7 @@
           "Account"
         ],
         "summary": "Get current user profile, hidden relays, and accessible portal relays",
+        "operationId": "getMe",
         "x-auth": "session",
         "security": [
           {
@@ -6963,6 +7089,7 @@
           "Account"
         ],
         "summary": "Update profile preferences, email, phone, dark mode, or hidden relays",
+        "operationId": "putMe",
         "x-auth": "session",
         "security": [
           {
@@ -7094,6 +7221,7 @@
           "Account"
         ],
         "summary": "Resend pending email verification message",
+        "operationId": "postMeEmailResend",
         "x-auth": "session",
         "security": [
           {
@@ -7139,6 +7267,7 @@
           "Account"
         ],
         "summary": "Change account password",
+        "operationId": "putMePassword",
         "x-auth": "session",
         "security": [
           {
@@ -7192,6 +7321,7 @@
           "Account"
         ],
         "summary": "List Web Push subscriptions and VAPID public key",
+        "operationId": "getMePush",
         "x-auth": "session",
         "security": [
           {
@@ -7239,6 +7369,7 @@
           "Account"
         ],
         "summary": "Register Web Push subscription",
+        "operationId": "postMePush",
         "x-auth": "session",
         "security": [
           {
@@ -7284,6 +7415,7 @@
           "Account"
         ],
         "summary": "Remove Web Push subscription",
+        "operationId": "deleteMePushById",
         "x-auth": "session",
         "security": [
           {
@@ -7325,6 +7457,7 @@
           "Account"
         ],
         "summary": "Send test Web Push notification",
+        "operationId": "postMePushTest",
         "x-auth": "session",
         "security": [
           {
@@ -7370,6 +7503,7 @@
           "Account"
         ],
         "summary": "List Android FCM push tokens for current user",
+        "operationId": "getMeFcm",
         "x-auth": "session",
         "security": [
           {
@@ -7401,6 +7535,7 @@
           "Account"
         ],
         "summary": "Register or update Android FCM push token",
+        "operationId": "postMeFcm",
         "x-auth": "session",
         "security": [
           {
@@ -7457,6 +7592,7 @@
           "Account"
         ],
         "summary": "Unregister Android FCM push token by raw token or ID",
+        "operationId": "postMeFcmUnregister",
         "x-auth": "session",
         "security": [
           {
@@ -7507,6 +7643,7 @@
           "Account"
         ],
         "summary": "Delete an Android FCM push token by ID",
+        "operationId": "deleteMeFcmById",
         "x-auth": "session",
         "security": [
           {
@@ -7545,6 +7682,7 @@
           "Account"
         ],
         "summary": "Send test Android FCM push notification",
+        "operationId": "postMeFcmTest",
         "x-auth": "session",
         "security": [
           {
@@ -7587,6 +7725,7 @@
           "Account"
         ],
         "summary": "List registered hardware biometric keys for current user",
+        "operationId": "getMeBiometricKeys",
         "x-auth": "session",
         "security": [
           {
@@ -7628,6 +7767,7 @@
           "Account"
         ],
         "summary": "Register an Android Keystore ECDSA P-256 public key for hardware biometric step-up",
+        "operationId": "postMeBiometricKeys",
         "x-auth": "session",
         "security": [
           {
@@ -7710,6 +7850,7 @@
           "Account"
         ],
         "summary": "Delete a registered hardware biometric key",
+        "operationId": "deleteMeBiometricKeysById",
         "x-auth": "session",
         "security": [
           {
@@ -7758,6 +7899,7 @@
           "Account"
         ],
         "summary": "List connected AI / MCP clients and their delegated relay permissions",
+        "operationId": "getMeAiClients",
         "x-auth": "session",
         "security": [
           {
@@ -7801,6 +7943,7 @@
           "Account"
         ],
         "summary": "List active sign-in sessions for the signed-in user",
+        "operationId": "getMeSessions",
         "description": "Lists active web, native, and Wear OS sessions with their 16-hex prefix IDs and expiry timestamps.",
         "x-auth": "session",
         "security": [
@@ -7845,6 +7988,7 @@
           "Account"
         ],
         "summary": "Revoke an active sign-in session by 16-hex prefix ID",
+        "operationId": "deleteMeSessionsById",
         "x-auth": "session",
         "security": [
           {
@@ -7900,6 +8044,7 @@
           "Account"
         ],
         "summary": "Revoke a connected AI / MCP client session",
+        "operationId": "deleteMeAiClientsById",
         "x-auth": "session",
         "security": [
           {
@@ -7948,6 +8093,7 @@
           "Gate"
         ],
         "summary": "Select active gate on session",
+        "operationId": "putSessionGate",
         "x-auth": "session",
         "security": [
           {
@@ -7999,6 +8145,7 @@
           "Gate"
         ],
         "summary": "Clear active gate on session",
+        "operationId": "deleteSessionGate",
         "x-auth": "session",
         "security": [
           {
@@ -8034,6 +8181,7 @@
           "Gate"
         ],
         "summary": "List all gates accessible to the signed-in user",
+        "operationId": "getGates",
         "x-auth": "session",
         "security": [
           {
@@ -8075,6 +8223,7 @@
           "Gate"
         ],
         "summary": "Add a new gate (DKS Cloud, network_tcp or rs232) and start initial verification pull",
+        "operationId": "postGates",
         "x-auth": "session",
         "security": [
           {
@@ -8273,6 +8422,7 @@
           "Gate"
         ],
         "summary": "Add a Local RS-232 (Web Serial) gate using an initial board image pulled by the browser",
+        "operationId": "postGatesLocalSerial",
         "description": "Adds a gate with `connType: local_serial` synchronously after validating the initial board image pulled via Web Serial (131,072-byte `FULLHTTP.BIN` for Series 30, 6,144-byte `data1812.bin` for Series 1812). Requires explicit `systemFamily` (`series30`, `series4e`, or `series1812`) and accepts optional `boardInfo` on 1812. Allocates a synthetic `900...` key when `phoneNumber` is omitted. Requires a staff account and recent step-up confirmation.",
         "x-auth": "session",
         "security": [
@@ -8428,6 +8578,7 @@
           "Gate"
         ],
         "summary": "Poll latest add-gate verification pull job",
+        "operationId": "getGateAdd",
         "x-auth": "session",
         "security": [
           {
@@ -8463,6 +8614,7 @@
           "Gate"
         ],
         "summary": "Capabilities of a gate about to be added, for a family, connection type and board profile",
+        "operationId": "getGateCapabilities",
         "description": "Answers the capability set a new gate would have, with no gate needed; the parameters are checked as on POST /api/gates (`systemFamily` is required). An omitted connType answers for the first entry of the family's allowedConnTypes. A connType the family does not allow, a bad profile input or a board revision without a board model is 400. firmwareRange is the range of board firmware the family accepts on a direct link, or null for series1812.",
         "x-auth": "session",
         "security": [
@@ -8547,6 +8699,7 @@
           "Gate Admin"
         ],
         "summary": "Get the gate connection details (DKS user, connection type, System Phone, direct target; secrets omitted)",
+        "operationId": "getGatesByPhoneLogin",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8586,6 +8739,7 @@
           "Gate Admin"
         ],
         "summary": "Update the gate connection: DKS login, master code, connection type, System Phone or direct-link target",
+        "operationId": "putGatesByPhoneLogin",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8767,6 +8921,7 @@
           "Gate Admin"
         ],
         "summary": "Switch a gate to Local RS-232 (Web Serial) or update its master code / baud rate with an optional verified browser pull",
+        "operationId": "postGatesByPhoneLoginLocalSerial",
         "description": "Requires a gate admin session with recent step-up confirmation. Changing `masterCode` requires `verifiedImageB64` (strict base64 131,072-byte `FULLHTTP.BIN` on Series 30, or 6,144-byte `data1812.bin` on Series 1812 pulled using the new code). Answers `409` while a relay hold is recorded and the request would change the gate to a connection type without live relay control; the message names each relay. A change that keeps the connection type drops the auto-release time of a recorded hold; the hold stays recorded, untimed. Also answers `409` if `serialBaud` is not in the gate's `serialBauds` or if the gate's lock is held.",
         "x-auth": "session",
         "x-role": "admin",
@@ -8854,6 +9009,7 @@
           "Gate Admin"
         ],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
+        "operationId": "postGatesByPhoneLocalSyncBegin",
         "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Passing `forceOverwrite` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false` or board-profile blockers exist, or when another operation holds the gate's lock or lease.",
         "x-auth": "session",
         "x-role": "admin",
@@ -9035,6 +9191,7 @@
           "Gate Admin"
         ],
         "summary": "Extend an active Local RS-232 (Web Serial) sync lease and update transfer progress",
+        "operationId": "postGatesByPhoneLocalSyncByLeaseIdHeartbeat",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9132,6 +9289,7 @@
           "Gate Admin"
         ],
         "summary": "Complete an active Local RS-232 (Web Serial) sync lease and commit the binary payload",
+        "operationId": "postGatesByPhoneLocalSyncByLeaseIdComplete",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9292,6 +9450,7 @@
           "Gate Admin"
         ],
         "summary": "Abort or cancel an active Local RS-232 (Web Serial) sync lease",
+        "operationId": "deleteGatesByPhoneLocalSyncByLeaseId",
         "description": "Accepts an optional JSON body ({ error, log, errorCode }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts). The server copies `errorCode` to `Job.errorCode` only when its value is `BOARD_CHANGED_OUT_OF_BAND` and the abort fails the job (an `error` is given or a send is in its `writing` or `verifying` phase).",
         "x-auth": "session",
         "x-role": "admin",
@@ -9379,6 +9538,7 @@
           "Gate Admin"
         ],
         "summary": "Record a browser-reported Web Serial relay toggle in history, webhooks, and SSE",
+        "operationId": "postGatesByPhoneLocalSyncRelayEvent",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9486,6 +9646,7 @@
           "Gate Admin"
         ],
         "summary": "List gate users and roles",
+        "operationId": "getGatesByPhoneUsers",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9533,6 +9694,7 @@
           "Gate Admin"
         ],
         "summary": "Create and invite a user on this gate",
+        "operationId": "postGatesByPhoneUsers",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9584,6 +9746,7 @@
           "Gate Admin"
         ],
         "summary": "Resend invitation email to a gate user",
+        "operationId": "postGatesByPhoneUsersByUsernameInvite",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9638,6 +9801,7 @@
           "Gate Admin"
         ],
         "summary": "Grant an existing user access to this gate",
+        "operationId": "postGatesByPhoneShare",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9689,6 +9853,7 @@
           "Gate Admin"
         ],
         "summary": "Update a gate user's role, email, phone, or SSO settings",
+        "operationId": "putGatesByPhoneUsersByUsername",
         "description": "Updates a user's gate role (`admin`, `editor`, `readonly`, or `resident`), email address, phone number, and/or staff-only SSO settings (`ssoMode`, `ssoProviderId`). At least one field must be provided. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -9762,6 +9927,7 @@
           "Gate Admin"
         ],
         "summary": "Remove a user from this gate",
+        "operationId": "deleteGatesByPhoneUsersByUsername",
         "description": "Revokes a user's access to this gate. Removing a resident also deactivates their portal access (`resident_portal.enabled = false`) and deletes the portal user account if no other gate access remains, without deleting the resident directory entry. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -9827,6 +9993,7 @@
           "Gate Admin"
         ],
         "summary": "Force a password reset for a gate user",
+        "operationId": "postGatesByPhoneUsersByUsernameForcePasswordReset",
         "description": "Forces a password reset for a user on this gate, revoking their active sessions and either setting a temporary password (`mustChangePassword = true`) or sending a password reset email. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -9916,6 +10083,7 @@
           "Gate Admin"
         ],
         "summary": "Reset all passkeys and biometric keys for a gate user",
+        "operationId": "deleteGatesByPhoneUsersByUsernameMfa",
         "description": "Removes all registered passkeys and hardware biometric keys for a user on this gate. Admin-only, web-only, and step-up protected.",
         "x-auth": "session",
         "x-role": "admin",
@@ -9985,6 +10153,7 @@
           "Gate Admin"
         ],
         "summary": "List gate API keys (secrets never returned)",
+        "operationId": "getGatesByPhoneApiKeys",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10032,6 +10201,7 @@
           "Gate Admin"
         ],
         "summary": "Create a gate API key with role and optional granular scopes",
+        "operationId": "postGatesByPhoneApiKeys",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10115,6 +10285,7 @@
           "Gate Admin"
         ],
         "summary": "Revoke a gate API key",
+        "operationId": "deleteGatesByPhoneApiKeysById",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10167,6 +10338,7 @@
           "Gate Admin"
         ],
         "summary": "Permanently delete all local data for this gate",
+        "operationId": "postGatesByPhoneDeleteData",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10205,15 +10377,15 @@
                     "removed": {
                       "type": "object",
                       "required": [
-                        "managed_gates",
-                        "user_identities"
+                        "managedGates",
+                        "userIdentities"
                       ],
                       "properties": {
-                        "managed_gates": {
+                        "managedGates": {
                           "type": "integer",
                           "minimum": 0
                         },
-                        "user_identities": {
+                        "userIdentities": {
                           "type": "integer",
                           "minimum": 0
                         }
@@ -10242,6 +10414,7 @@
           "Gate Admin"
         ],
         "summary": "Resend Resident Portal invite email for a directory entry",
+        "operationId": "postGatesByPhoneResidentsByCodeResendInvite",
         "x-auth": "session",
         "x-role": "editor",
         "security": [
@@ -10300,6 +10473,7 @@
           "Webhooks"
         ],
         "summary": "List outbound webhooks and recent deliveries",
+        "operationId": "getGatesByPhoneWebhooks",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10354,6 +10528,7 @@
           "Webhooks"
         ],
         "summary": "Create an outbound HMAC-signed webhook",
+        "operationId": "postGatesByPhoneWebhooks",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10405,6 +10580,7 @@
           "Webhooks"
         ],
         "summary": "Update webhook URL, events, or enabled state",
+        "operationId": "putGatesByPhoneWebhooksById",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10457,6 +10633,7 @@
           "Webhooks"
         ],
         "summary": "Delete an outbound webhook",
+        "operationId": "deleteGatesByPhoneWebhooksById",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10502,6 +10679,7 @@
           "Webhooks"
         ],
         "summary": "Queue a test webhook delivery",
+        "operationId": "postGatesByPhoneWebhooksByIdTest",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -10556,6 +10734,7 @@
           "Resident Portal"
         ],
         "summary": "Get resident unit profile, masked code, and portal settings",
+        "operationId": "getPortalGatesByPhoneMe",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10597,6 +10776,7 @@
           "Resident Portal"
         ],
         "summary": "Check Buzz Me In availability and cooldown",
+        "operationId": "getPortalGatesByPhoneStatus",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10638,6 +10818,7 @@
           "Resident Portal"
         ],
         "summary": "Stream live resident portal status updates (SSE)",
+        "operationId": "getPortalGatesByPhoneEvents",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10679,6 +10860,7 @@
           "Resident Portal"
         ],
         "summary": "Buzz Me In (momentary relay pulse for resident)",
+        "operationId": "postPortalGatesByPhoneBuzz",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10770,6 +10952,7 @@
           "Resident Portal"
         ],
         "summary": "Generate a new personal 4-digit keypad entry code",
+        "operationId": "postPortalGatesByPhoneRerollCode",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10828,6 +11011,7 @@
           "Resident Portal"
         ],
         "summary": "Toggle resident unit visibility in the gate entry-panel directory",
+        "operationId": "postPortalGatesByPhoneVisibility",
         "description": "Toggles `hidden` on the resident's directory listing in the working copy. Refused with `409 Conflict` when no working copy is loaded or on Series 1812 gates (`supportsHiddenDirectory: false`).",
         "x-auth": "session",
         "x-role": "resident",
@@ -10931,6 +11115,7 @@
           "Resident Portal"
         ],
         "summary": "List resident unit access activity",
+        "operationId": "getPortalGatesByPhoneActivity",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -10972,6 +11157,7 @@
           "Resident Portal"
         ],
         "summary": "Fetch authorized snapshot or video clip for resident activity",
+        "operationId": "getPortalGatesByPhoneSnapshotsByMinuteByFile",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -11020,6 +11206,7 @@
           "Resident Portal"
         ],
         "summary": "Flag an unrecognized transaction as suspicious",
+        "operationId": "postPortalGatesByPhoneActivityReport",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -11071,6 +11258,7 @@
           "Resident Portal"
         ],
         "summary": "List own submitted change requests",
+        "operationId": "getPortalGatesByPhoneRequests",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -11118,6 +11306,7 @@
           "Resident Portal"
         ],
         "summary": "Submit a resident profile/card change request",
+        "operationId": "postPortalGatesByPhoneRequests",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -11173,6 +11362,7 @@
           "Resident Portal"
         ],
         "summary": "Download personalized ResidentInstructions.pdf",
+        "operationId": "postPortalGatesByPhoneInstructionsPdf",
         "x-auth": "session",
         "x-role": "resident",
         "security": [
@@ -11224,6 +11414,7 @@
           "Portal Admin"
         ],
         "summary": "List recent sign-in audit events",
+        "operationId": "getGatesByPhoneLoginAudit",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -11273,6 +11464,7 @@
           "Portal Admin"
         ],
         "summary": "List resident suspicious-activity reports",
+        "operationId": "getGatesByPhoneSuspiciousReports",
         "x-auth": "session",
         "x-role": "readonly",
         "security": [
@@ -11322,6 +11514,7 @@
           "Portal Admin"
         ],
         "summary": "Resolve a suspicious-activity report",
+        "operationId": "postGatesByPhoneSuspiciousReportsByIdResolve",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -11376,6 +11569,7 @@
           "Portal Admin"
         ],
         "summary": "List resident self-service change requests",
+        "operationId": "getGatesByPhoneResidentRequests",
         "x-auth": "session",
         "x-role": "readonly",
         "security": [
@@ -11425,6 +11619,7 @@
           "Portal Admin"
         ],
         "summary": "Approve (into working copy) or reject a resident change request",
+        "operationId": "postGatesByPhoneResidentRequestsByIdReview",
         "x-auth": "session",
         "x-role": "editor",
         "security": [
@@ -11494,6 +11689,7 @@
           "System"
         ],
         "summary": "Introspect a gate API key (phone, role, scopes)",
+        "operationId": "getKeyInfo",
         "x-auth": "public",
         "security": [
           {
@@ -11564,6 +11760,7 @@
           "System"
         ],
         "summary": "Serial Bridge WebSocket endpoint (AC-1)",
+        "operationId": "getBridgeV1",
         "description": "WebSocket upgrade endpoint for ESP32-P4 Serial Bridge hardware (`wss://<PUBLIC_HOST>/api/bridge/v1`). Non-upgrade HTTP `GET` requests return `426 Upgrade Required`.",
         "x-auth": "public",
         "security": [],
@@ -11587,6 +11784,7 @@
           "Gate Admin"
         ],
         "summary": "List Serial Bridge devices owned by this gate (AC-2)",
+        "operationId": "getGatesByPhoneBridges",
         "description": "Returns every Serial Bridge device owned by this gate (`bridge_devices.gate_phone = phone`, `AC-2`, web-only gate-admin), ordered by registration time (`registered_at ASC`), with `active: true` on the gate's currently active `managed_gates.bridge_device`.",
         "x-auth": "session",
         "x-role": "admin",
@@ -11645,6 +11843,7 @@
           "Gate Admin"
         ],
         "summary": "Register (claim) a pending Serial Bridge device for this gate (AC-3, AC-39)",
+        "operationId": "postGatesByPhoneBridges",
         "description": "Claims a connected pending ESP32-P4 Serial Bridge device to this gate (`AC-3`, `AC-39`, `SB-33`, web-only gate-admin, requires recent passkey/biometric/MFA step-up confirmation). Normalizes the 16-character hex `deviceId` and 8-character Crockford Base32 `claimCode` (`XXXX-XXXX`, required on ESP32-P4 unless an optional external `boot_button` press is active within 120 s), compares `sha256(\"dks-claim-v1\\n\" + deviceId + \"\\n\" + canonicalClaimCode)` against the device's in-memory `claimCodeHash` (`DC-27`) in constant time (enforcing a 5-failure per-`deviceId` brute-force lockout per 15 minutes that returns `429`), persists `board_variant`, `key_source`, and `gate_phone`, and when `assign: true` also sets the gate's `connType` to `\"serial_bridge\"` and active `bridgeDevice` to this bridge.",
         "x-auth": "session",
         "x-role": "admin",
@@ -11740,6 +11939,7 @@
           "Gate Admin"
         ],
         "summary": "Check pending Serial Bridge readiness",
+        "operationId": "getGatesByPhoneBridgesPendingById",
         "description": "Lightweight admin-only readiness check for a pending ESP32-P4 Serial Bridge device (`deviceId` as 16-character lowercase hex). Returns `{ deviceId, ready: true, boardVariant, firmware }` once the pending device has connected and sent `hello`, `{ deviceId, ready: false, alreadyRegistered: true }` if already registered, or `{ deviceId, ready: false }` otherwise.",
         "x-auth": "session",
         "x-role": "admin",
@@ -11823,6 +12023,7 @@
           "Gate Admin"
         ],
         "summary": "Rename a Serial Bridge device owned by this gate (AC-4)",
+        "operationId": "putGatesByPhoneBridgesById",
         "description": "Renames a Serial Bridge device owned by this gate (`AC-4`, web-only gate-admin) and logs the change to gate History.",
         "x-auth": "session",
         "x-role": "admin",
@@ -11899,6 +12100,7 @@
           "Gate Admin"
         ],
         "summary": "Forget (delete) a Serial Bridge device owned by this gate (AC-5)",
+        "operationId": "deleteGatesByPhoneBridgesById",
         "description": "Deletes a Serial Bridge row owned by this gate (`AC-5`, web-only gate-admin, requires step-up confirmation; returns `409` while the bridge is the gate's active, non-revoked bridge).",
         "x-auth": "session",
         "x-role": "admin",
@@ -11961,6 +12163,7 @@
           "Gate Admin"
         ],
         "summary": "Trigger an identify signal on a Serial Bridge owned by this gate (AC-6, AC-39)",
+        "operationId": "postGatesByPhoneBridgesByIdIdentify",
         "description": "Sends `{\"type\":\"identify\",\"seconds\":<1..60>}` (`DC-16`, default `10` seconds) to an online bridge owned by this gate (`AC-6`, `AC-39`, web-only gate-admin). `ledSupported` is `true` only when `features` includes `\"identify_led\"` (optional external LED; otherwise logs an identify notice on the USB-C UART0 console and sets `identifying: true` in local `info` / `GET /`).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12047,6 +12250,7 @@
           "Gate Admin"
         ],
         "summary": "Revoke a Serial Bridge device owned by this gate immediately (AC-10)",
+        "operationId": "postGatesByPhoneBridgesByIdRevoke",
         "description": "Immediately revokes a Serial Bridge device owned by this gate (`AC-10`, web-only gate-admin, requires step-up confirmation and `{ confirm: true }`). Marks the device revoked (`DB-3`, ownership stays with the gate), closes its live WebSocket with code `4003` (1-hour persistent reconnect hold across software restarts), ends any running job or admin call with `BRIDGE_REVOKED`, and records the revocation in gate History.",
         "x-auth": "session",
         "x-role": "admin",
@@ -12128,6 +12332,7 @@
           "Gate Admin"
         ],
         "summary": "Get live status and diagnostics from a Serial Bridge owned by this gate (AC-19, RC-6, RC-26)",
+        "operationId": "getGatesByPhoneBridgesByIdStatus",
         "description": "Queries a connected Serial Bridge owned by this gate via `status_get` (`AC-19`, `RC-6`, `RC-26`, `AC-39`, web-only gate-admin) and returns a flat `BridgeAdminStatus` object (`StatusGetResultSchema`) with hardware identity (`boardVariant`, `chipRev`, `keySource`, `features`, `flashEncryptionEnabled`, `nvsEncrypted`), runtime/memory diagnostics (`crash`, `heap`, `stacks`, `config`, `clock`), LAN/Wi-Fi network configuration (`network`, where `wifiSsid` and `wifiRssi` are `null` when `!features.includes('wifi')`), WebSocket server link (`server`), USB OTG serial state (`serial`), and LoRa stick radio state (`radio`, with nullable `lastResult`).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12201,6 +12406,7 @@
           "Gate Admin"
         ],
         "summary": "Get network and server configuration from a Serial Bridge owned by this gate (AC-20)",
+        "operationId": "getGatesByPhoneBridgesByIdConfig",
         "description": "Queries a connected Serial Bridge owned by this gate via `config_get` (`AC-20`, web-only gate-admin) and returns `hostname`, `netMode`, `ip`, `mask`, `gw`, `dns`, `serverHost`, and (when `features` includes `'wifi'` on `p4-wifi6`) read-only `wifiSsid` and `wifiPassSet` (`INV-24`).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12272,6 +12478,7 @@
           "Gate Admin"
         ],
         "summary": "Update network and server configuration on a Serial Bridge with 300 s auto-revert trial (AC-21, RC-7)",
+        "operationId": "putGatesByPhoneBridgesByIdConfig",
         "description": "Updates `hostname`, Ethernet IPv4 settings (`netMode`, `ip`, `mask`, `gw`, `dns`), and/or `serverHost` on a Serial Bridge owned by this gate via `config_set` (`AC-21`, `RC-7`, `UD-F5`, web-only gate-admin, requires step-up confirmation). Wi-Fi credentials are never accepted remotely (`INV-24`). Changed settings run under a 300-second auto-revert trial that commits when the bridge completes `welcome` after restarting and reverts automatically otherwise.",
         "x-auth": "session",
         "x-role": "admin",
@@ -12366,6 +12573,7 @@
           "Gate Admin"
         ],
         "summary": "Poll the status of a Serial Bridge configuration auto-revert trial (SB-21, RC-7)",
+        "operationId": "getGatesByPhoneBridgesByIdConfigTrial",
         "description": "Returns the current or most recent 300-second `config_set` auto-revert trial state (`none`, `pending`, `committed`, `reverted`, or `timed_out`) for a Serial Bridge owned by this gate (`SB-21`, `RC-7`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12430,6 +12638,7 @@
           "Gate Admin"
         ],
         "summary": "Read diagnostic log lines from a Serial Bridge owned by this gate (AC-29, RC-12)",
+        "operationId": "getGatesByPhoneBridgesByIdLogs",
         "description": "Reads buffered diagnostic log entries from a connected Serial Bridge owned by this gate via `logs_get` (`AC-29`, `RC-12`, web-only gate-admin). Never contains Wi-Fi passwords, private keys, nonces, signatures, `otaToken`, or plaintext `claimCode` (`UD-F22`).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12509,6 +12718,7 @@
           "Gate Admin"
         ],
         "summary": "Restart a Serial Bridge owned by this gate (AC-28, RC-11)",
+        "operationId": "postGatesByPhoneBridgesByIdRestart",
         "description": "Restarts a connected Serial Bridge owned by this gate through the firmware `dks_restart` gate (`AC-28`, `RC-11`, `AD-38`, web-only gate-admin, requires step-up confirmation). Refused when a board session or radio command transaction is active.",
         "x-auth": "session",
         "x-role": "admin",
@@ -12609,6 +12819,7 @@
           "Gate Admin"
         ],
         "summary": "Get LoRa USB stick radio settings and cached DB-4 parameters for a Serial Bridge (AC-23, AC-24, DB-4)",
+        "operationId": "getGatesByPhoneBridgesByIdRadio",
         "description": "Returns cached `DB-4` LoRa radio settings (`cached`, `cachedAt`, `cachedSource`), whether live AT query commands are supported (`readSupported`), the current `radio` state, and live-queried settings (`live`) when available (`AC-23`, `AC-24`, `DB-4`, `TC-5`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12680,6 +12891,7 @@
           "Gate Admin"
         ],
         "summary": "Update LoRa USB stick radio parameters on a Serial Bridge (AC-25, RC-9)",
+        "operationId": "putGatesByPhoneBridgesByIdRadio",
         "description": "Validates and applies `RC-9` LoRa radio parameter changes (`SF`, `BW`, `CR`, `PWR`, `NETID`, `TXCH`, `RXCH`, `ADDR`, `LBT`, `KEY`) via a guarded Radio Command Transaction (`radio_at`) at 19200 8N1 (`AC-25`, `RC-9`, `UD-F4`, web-only gate-admin, requires step-up confirmation and `farUnitAcknowledged: true`). Saves verified settings to `DB-4` (`radio_settings`, `source = 'set'`).",
         "x-auth": "session",
         "x-role": "admin",
@@ -12774,6 +12986,7 @@
           "Gate Admin"
         ],
         "summary": "Run advanced allow-listed RC-9 AT commands on a Serial Bridge's LoRa USB stick (AC-26, RC-9)",
+        "operationId": "postGatesByPhoneBridgesByIdRadioAt",
         "description": "Runs 1 to 8 allow-listed `RC-9` AT commands inside a guarded Radio Command Transaction (`radio_at`) on a Serial Bridge owned by this gate (`AC-26`, `RC-9`, web-only gate-admin, requires step-up confirmation). Commands that mutate radio link parameters require `farUnitAcknowledged: true`.",
         "x-auth": "session",
         "x-role": "admin",
@@ -12868,6 +13081,7 @@
           "Gate Admin"
         ],
         "summary": "Recover a Serial Bridge's LoRa USB stick from AT command mode (AC-27, RC-10)",
+        "operationId": "postGatesByPhoneBridgesByIdRadioRecover",
         "description": "Runs a recovery Radio Command Transaction (`radio_recover`, `AC-27`, `RC-10`, `UD-B7`, web-only gate-admin, requires step-up confirmation) that enters AT command mode at 19200 8N1 and confirms `AT+EXIT` back to transparent stream mode.",
         "x-auth": "session",
         "x-role": "admin",
@@ -12953,6 +13167,7 @@
           "Gate Admin"
         ],
         "summary": "Read E220 LoRa radio module configuration from a Serial Bridge",
+        "operationId": "getGatesByPhoneBridgesByIdAdminE220",
         "description": "Reads the live E220 LoRa radio module configuration (`e220_read`) over the bridge admin channel (web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13032,6 +13247,7 @@
           "Gate Admin"
         ],
         "summary": "Write E220 LoRa radio module configuration on a Serial Bridge",
+        "operationId": "putGatesByPhoneBridgesByIdAdminE220",
         "description": "Validates and writes E220 LoRa radio module parameters (`e220_write`, web-only gate-admin, requires step-up confirmation). Records an audit event in `bridge_audit_log` without logging `key`.",
         "x-auth": "session",
         "x-role": "admin",
@@ -13124,6 +13340,7 @@
           "Gate Admin"
         ],
         "summary": "Enable or disable BLE advertising on a Serial Bridge",
+        "operationId": "postGatesByPhoneBridgesByIdAdminBle",
         "description": "Enables or disables BLE advertising on the bridge (`ble_set`, web-only gate-admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13225,6 +13442,7 @@
           "Gate Admin"
         ],
         "summary": "Read bridge RTC clock and SNTP sync status",
+        "operationId": "getGatesByPhoneBridgesByIdAdminRtc",
         "description": "Reads the bridge RTC epoch, ISO timestamp, SNTP sync flag, and timezone (`rtc_get`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13304,6 +13522,7 @@
           "Gate Admin"
         ],
         "summary": "Set bridge RTC clock epoch",
+        "operationId": "putGatesByPhoneBridgesByIdAdminRtc",
         "description": "Sets the bridge RTC clock to the given Unix epoch (`rtc_set`, web-only gate-admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13406,6 +13625,7 @@
           "Gate Admin"
         ],
         "summary": "Set ESP-IDF log level on a Serial Bridge",
+        "operationId": "postGatesByPhoneBridgesByIdAdminLoglevel",
         "description": "Sets the runtime ESP-IDF log verbosity for a component tag (or `*`) via `loglevel_set` (web-only gate-admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13513,6 +13733,7 @@
           "Gate Admin"
         ],
         "summary": "Check or download bridge coredump ELF",
+        "operationId": "getGatesByPhoneBridgesByIdAdminCoredump",
         "description": "When `?format=json`, returns coredump presence, size, and crash summary. Otherwise downloads the raw coredump ELF binary (`coredump_get`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13601,6 +13822,7 @@
           "Gate Admin"
         ],
         "summary": "Erase bridge coredump partition",
+        "operationId": "deleteGatesByPhoneBridgesByIdAdminCoredump",
         "description": "Erases any stored coredump on the bridge (`coredump_get` with `{ erase: true }`, web-only gate-admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-role": "admin",
@@ -13683,6 +13905,7 @@
           "Gate Admin"
         ],
         "summary": "Issue a one-time local Security 2 sign-in grant (AC-31, RC-22)",
+        "operationId": "postGatesByPhoneBridgesByIdLocalAuthGrant",
         "description": "Generates a single-use SRP6a local sign-in grant (`AC-31`, `RC-22`, `SB-29`, web-only gate-admin, requires step-up confirmation) and pushes it to the online bridge.",
         "x-auth": "session",
         "x-role": "admin",
@@ -13762,7 +13985,8 @@
           "Gate Admin"
         ],
         "summary": "Reveal the offline break-glass local user credential (AC-32, DB-6)",
-        "description": "Reveals the encrypted break-glass local user credential (`AC-32`, `SB-28`, web-only gate-admin, requires step-up confirmation) ONLY when the bridge is offline; refuses `409 bridge_online` while online.",
+        "operationId": "postGatesByPhoneBridgesByIdLocalUserReveal",
+        "description": "Reveals the encrypted break-glass local user credential (`AC-32`, `SB-28`, web-only gate-admin, requires step-up confirmation) ONLY when the bridge is offline; refuses `409 BRIDGE_ONLINE` while online.",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -13828,6 +14052,7 @@
           "Gate Admin"
         ],
         "summary": "List bridge security audit events (AC-38, DB-7)",
+        "operationId": "getGatesByPhoneBridgesByIdAudit",
         "description": "Returns paginated bridge security audit events (`AC-38`, `DB-7`, web-only gate-admin), newest first.",
         "x-auth": "session",
         "x-role": "admin",
@@ -13900,7 +14125,8 @@
           "Gate Admin"
         ],
         "summary": "Start a variant-checked bridge firmware OTA update (AC-36, RC-24)",
-        "description": "Validates `release.boardVariant === device.boardVariant` (`409 bridge_ota_variant_mismatch`, `SB-34`), issues a single-use `otaToken`, and sends `ota_start` (`AC-36`, `RC-24`, web-only gate-admin, requires step-up confirmation).",
+        "operationId": "postGatesByPhoneBridgesByIdOtaStart",
+        "description": "Validates `release.boardVariant === device.boardVariant` (`409 BRIDGE_OTA_VARIANT_MISMATCH`, `SB-34`), issues a single-use `otaToken`, and sends `ota_start` (`AC-36`, `RC-24`, web-only gate-admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -14008,6 +14234,7 @@
           "Gate Admin"
         ],
         "summary": "Get bridge firmware OTA progress (AC-37)",
+        "operationId": "getGatesByPhoneBridgesByIdOtaStatus",
         "description": "Returns the in-memory OTA progress state for this bridge (`AC-37`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -14071,6 +14298,7 @@
           "Gate Admin"
         ],
         "summary": "Abort an in-progress bridge firmware OTA update (AC-37, RC-25)",
+        "operationId": "postGatesByPhoneBridgesByIdOtaAbort",
         "description": "Sends `ota_abort` to the bridge and revokes outstanding OTA tokens (`AC-37`, `RC-25`, web-only gate-admin).",
         "x-auth": "session",
         "x-role": "admin",
@@ -14314,6 +14542,7 @@
           "System"
         ],
         "summary": "Inspect a bridge console device-code sign-in request (AC-33, DB-8)",
+        "operationId": "getBridgeConsoleAuthByCode",
         "description": "Returns pending or registered bridge details for an 8-character console sign-in code (`AC-33`, web-only gate admin).",
         "x-auth": "session",
         "security": [
@@ -14358,6 +14587,7 @@
           "System"
         ],
         "summary": "Approve or deny a bridge console sign-in request (AC-33, SB-30, SB-33)",
+        "operationId": "postBridgeConsoleAuthByCodeApprove",
         "description": "Approves or denies a bridge console `login` challenge (`AC-33`, web-only gate admin, step-up confirmation required). When approved on an unlinked pending bridge, claims and registers it to the approving user and pushes their `gate-admin` gates over WebSocket.",
         "x-auth": "session",
         "x-step-up": true,
@@ -14465,6 +14695,7 @@
           "System"
         ],
         "summary": "Download a bridge firmware OTA binary (AC-34, SB-31)",
+        "operationId": "getBridgeV1OtaByReleaseId",
         "description": "Streams the firmware `.bin` directly (`200`, `Content-Length`, `Cache-Control: no-store`, no redirects) after verifying the single-use `otaToken` (`AC-34`).",
         "x-auth": "public",
         "security": [],
@@ -14500,6 +14731,7 @@
           "System"
         ],
         "summary": "Check latest GitHub bridge OTA release",
+        "operationId": "getBridgeOtaReleasesGithubLatest",
         "description": "Fetches the latest GitHub release for the configured bridge firmware repository, parses `ota-manifest.json` (with a 5-minute in-memory cache unless `refresh=1`), and cross-checks local stored releases by `(boardVariant, sha256)`.",
         "x-auth": "session",
         "security": [
@@ -14544,6 +14776,7 @@
           "System"
         ],
         "summary": "Pull and import bridge OTA release from GitHub",
+        "operationId": "postBridgeOtaReleasesGithubImport",
         "description": "Downloads bridge firmware binaries from the latest or specified GitHub release tag, verifies SHA-256 against `ota-manifest.json` (and `SHA256SUMS` when present), deduplicates already-imported `(boardVariant, sha256)` releases, and stores new releases (requires gate-admin access and step-up confirmation).",
         "x-auth": "session",
         "x-step-up": true,
@@ -14702,6 +14935,7 @@
           "System"
         ],
         "summary": "List bridge firmware OTA releases (AC-35, DB-9, DB-10)",
+        "operationId": "getAdminBridgeOtaReleases",
         "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth`, `p4-wifi6`, or `p4-nano`).",
         "x-auth": "session",
         "security": [
@@ -14755,6 +14989,7 @@
           "System"
         ],
         "summary": "Upload a bridge firmware OTA release (AC-35, DB-9, DB-10)",
+        "operationId": "postAdminBridgeOtaReleases",
         "description": "Uploads a bridge firmware `.bin` (up to 4 MiB) as JSON (`binaryBase64`) or raw `application/octet-stream` with `X-DKS-OTA-*` headers (`AC-35`, web-only staff admin, requires step-up confirmation).",
         "x-auth": "session",
         "x-step-up": true,
@@ -15408,7 +15643,7 @@
         }
       },
       "Forbidden": {
-        "description": "The key is for another gate, or a read-only key tried an admin operation.",
+        "description": "Access denied: the key or account lacks the required gate/scope/role, or a strong-admin passkey/password step-up challenge is required (stepUp: true).",
         "content": {
           "application/json": {
             "schema": {
@@ -15510,6 +15745,15 @@
           },
           "reason": {
             "type": "string"
+          },
+          "stepUp": {
+            "type": "boolean"
+          },
+          "hasPasskey": {
+            "type": "boolean"
+          },
+          "canUsePassword": {
+            "type": "boolean"
           }
         },
         "required": [

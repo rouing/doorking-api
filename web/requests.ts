@@ -215,7 +215,7 @@ function registerGlobalHooks(
     const requestId = crypto.randomUUID().slice(0, 8);
     requestIds.set(req, requestId);
     requestStarts.set(req, Date.now());
-    const pathname = req.url.split('?')[0];
+    const pathname = req.url.split('?')[0] ?? req.url;
     withLogContext({ requestId }, () => {
       logger('request').debug`-> ${req.method} ${pathname}`;
     });
@@ -246,16 +246,17 @@ function registerGlobalHooks(
     const requestId = requestIds.get(req);
     const start = requestStarts.get(req);
     const ms = start !== undefined ? Date.now() - start : 0;
-    const pathname = req.url.split('?')[0];
+    const pathname = req.url.split('?')[0] ?? req.url;
     withLogContext({ ...(requestId && { requestId }) }, () => {
       logger('request').debug`<- ${req.method} ${pathname} ${reply.statusCode} (${ms} ms)`;
     });
   });
   fastify.setErrorHandler((err, req, reply) => {
     const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
+    const pathname = req.url.split('?')[0] ?? req.url;
     return withLogContext({ requestId }, () => {
-      const out = errorReply(err, req, req.url.split('?')[0]);
-      return sendReply(reply, out, req, req.url.split('?')[0]);
+      const out = errorReply(err, req, pathname);
+      return sendReply(reply, out, req, pathname);
     });
   });
 }
@@ -269,10 +270,11 @@ function registerGlobalHooks(
 function registerNotFound(fastify: FastifyInstance, routes: Route[]): void {
   const routeMatchers = routes.map((route) => ({
     method: route.method,
+    // eslint-disable-next-line security/detect-non-literal-regexp -- compiled once from static internal route table patterns
     re: new RegExp(`^${route.pattern.replace(/\./g, '\\.').replace(/:(\w+)/g, '([^/]+)')}$`),
   }));
   fastify.setNotFoundHandler((req, reply) => {
-    const pathname = req.url.split('?')[0];
+    const pathname = req.url.split('?')[0] ?? req.url;
     const allow = routeMatchers.filter((matcher) => matcher.re.test(pathname)).map((matcher) => matcher.method);
     if (allow.length && !allow.includes(req.method as Route['method'])) {
       return reply.header('Allow', allow.join(', ')).code(405).send({ error: 'Method not allowed' });
@@ -374,9 +376,10 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
    * @returns Promise resolving to an API-key `Session` or an HTTP error `Reply`.
    */
   async function apiKeySession(req: FastifyRequest, route: Route, params: Record<string, string>, pathname: string): Promise<Session | Reply> {
-    const authorization = req.headers.authorization!;
+    const authorization = req.headers.authorization ?? '';
     const bearer = /^Bearer\s+(\S+)$/i.exec(authorization);
-    const apiKey = bearer ? await dk.findApiKey(store, bearer[1]) : null;
+    const token = bearer?.[1];
+    const apiKey = token ? await dk.findApiKey(store, token) : null;
     if (!apiKey) {
       logger('api').warn`${req.method} ${pathname}: refused, ${bearer ? 'invalid or expired API key' : 'not a Bearer token'}`;
       return [401, { error: bearer ? 'Invalid or expired API key' : 'Use the header Authorization: Bearer <API key>' }];
@@ -407,8 +410,9 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
     if (route.pattern === '/api/bridge/v1/ota/:releaseId') return null;
     if (req.headers.authorization === undefined) return currentSession(req);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization);
-    if (bearer && bearer[1].startsWith(NATIVE_SESSION_PREFIX)) {
-      const nativeSession = await sessionFromToken(bearer[1].slice(NATIVE_SESSION_PREFIX.length));
+    const token = bearer?.[1];
+    if (token && token.startsWith(NATIVE_SESSION_PREFIX)) {
+      const nativeSession = await sessionFromToken(token.slice(NATIVE_SESSION_PREFIX.length));
       if (nativeSession) return nativeSession;
       return route.scope === 'public' ? null : [401, { error: 'Session expired. Sign in again.' }];
     }
@@ -449,7 +453,7 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
    * @returns Promise resolving to the Fastify reply or `undefined` when hijacked.
    */
   async function dispatchRoute(route: Route, req: FastifyRequest, reply: FastifyReply) {
-    const pathname = req.url.split('?')[0];
+    const pathname = req.url.split('?')[0] ?? req.url;
     const params = (req.params || {}) as Record<string, string>;
     const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
     return withLogContext({ requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) }, async () => {
@@ -475,20 +479,21 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
               }
             }
           }
-          const gate = route.scope.startsWith('gate') ? await routeGate(session!, params.phone) : null;
+          const gate = route.scope.startsWith('gate') && session ? await routeGate(session, params.phone ?? '') : null;
           if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
             return sendReply(reply, [403, { error: 'Staff access is required for this page.' }], req, pathname);
           }
           if (gate && route.scope === 'gate-admin' && gate.role !== 'admin') return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
           if (gate && route.scope === 'gate-editor' && gate.role === 'readonly') return sendReply(reply, [403, { error: 'Editor or admin access is required for this change.' }], req, pathname);
           const gateRequiresStrong = !route.leaseAuth && req.method !== 'GET' && gate && gate.role === 'admin'
+            && session && !session.apiKey && !session.mcpGrant
             && (route.scope === 'gate-admin' || route.scope === 'gate-editor')
-            && !session!.apiKey && !session!.mcpGrant && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
-          if (gateRequiresStrong && !strongUntil(session!)) {
-            return sendReply(reply, await stepUpRefusal(session!, '', { requireStrong: true }), req, pathname);
+            && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
+          if (gateRequiresStrong && session && !strongUntil(session)) {
+            return sendReply(reply, await stepUpRefusal(session, '', { requireStrong: true }), req, pathname);
           }
-          if (route.stepUp && !session!.apiKey && !session!.mcpGrant && !stepUpUntil(session!)) {
-            return sendReply(reply, await stepUpRefusal(session!), req, pathname);
+          if (route.stepUp && session && !session.apiKey && !session.mcpGrant && !stepUpUntil(session)) {
+            return sendReply(reply, await stepUpRefusal(session), req, pathname);
           }
           const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
           const out = await route.handler({ session, gate, params, body, req, reply });

@@ -30,7 +30,7 @@ import {
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '@rouing/doorking-protocol/series30';
-import { checkEmail } from '../text.ts';
+import { checkEmail, toText } from '../text.ts';
 import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow, SendChange } from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
@@ -62,7 +62,8 @@ function validateRelayToneEdits30(
   for (const setting of decodeGateSettings(requireFile(files, 'names.bin'))) {
     const match = /^relay(\d)(Tone\w+)$/.exec(setting.key);
     if (!match || !setting.value || skip.includes(Number(match[1]))) continue;
-    uses.set(setting.value, [...(uses.get(setting.value) || []), `Relay ${match[1]} ${TONE_NAMES[match[2]] || match[2]}`]);
+    const toneKey = match[2] ?? '';
+    uses.set(setting.value, [...(uses.get(setting.value) || []), `Relay ${match[1]} ${TONE_NAMES[toneKey] || toneKey}`]);
   }
   const clash = [...uses].filter(([, list]) => list.length > 1).map(([code, list]) => `${code} (${list.join(', ')})`);
   if (clash.length) {
@@ -83,9 +84,9 @@ function fileTriple(files: BoardFiles): Omit<BoardBuffers, 'areaCodeMode'> {
     throw new Error(`Series-30 board files missing: ${missing.join(', ')}`);
   }
   return {
-    names: files['names.bin'],
-    phone: files['phone.bin'],
-    cards: files['cards.bin'],
+    names: requireFile(files, 'names.bin'),
+    phone: requireFile(files, 'phone.bin'),
+    cards: requireFile(files, 'cards.bin'),
   };
 }
 
@@ -114,7 +115,7 @@ function series30ChangeDetails(
   const rows = (bufs: BoardBuffers) => decoded('residents', () => residentRows(bufs).rows);
   const label = (resident: ResidentRow) => `${resident.type} ${resident.directoryCode}${resident.name ? ` (${resident.name})` : ''}`;
   const out: SendChange[] = diffRecords(rows(beforeBufs), rows(afterBufs), 'directoryCode', Object.keys(RESIDENT_FIELD_LABELS), label)
-    .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_FIELD_LABELS[field.field] })) }));
+    .map((change) => ({ ...change, fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_FIELD_LABELS[field.field] ?? field.field })) }));
   if (!beforeBufs.names.equals(afterBufs.names)) {
     const settings = (buf: Buffer): GateSetting[] => decoded('gate settings', () => decodeGateSettings(buf));
     const changed = diffRecords(settings(beforeBufs.names), settings(afterBufs.names), 'key', ['value'], (setting) => setting);
@@ -137,8 +138,10 @@ function series30ChangeDetails(
   }
   if (!out.length) {
     for (const name of SERIES30_CACHE_FILES) {
-      if (before[name].equals(after[name])) continue;
-      const patch = diffBuffers(before[name], after[name]);
+      const prevBuf = before[name];
+      const nextBuf = after[name];
+      if (!prevBuf || !nextBuf || prevBuf.equals(nextBuf)) continue;
+      const patch = diffBuffers(prevBuf, nextBuf);
       const bytes = patch.whole ? 'layout changed' : `${patch.runs.reduce((total, run) => total + run[1].length / 2, 0)} bytes changed`;
       out.push({ key: name.replace(/\.bin$/, ''), label: name, change: 'changed', fields: [{ field: 'Other data', from: '', to: bytes }] });
     }
@@ -170,9 +173,11 @@ function buildSeries30TxMarker(buf: Buffer, prevMarker?: string | null): string 
       if (!allFF(rec)) records.push(rec);
     }
     if (!records.length) return null;
-    record = records[records.length - 1];
+    const last = records[records.length - 1];
+    if (!last) return null;
+    record = last;
     const prev = prevMarker && /^[0-9a-f]{24}$/i.test(prevMarker) ? Buffer.from(prevMarker, 'hex').readUInt16LE(0) : null;
-    index = prev !== null && prev < RING_RECORDS && !/^0{24}$/.test(prevMarker!)
+    index = prev !== null && prev < RING_RECORDS && typeof prevMarker === 'string' && !/^0{24}$/.test(prevMarker)
       ? (prev + records.length) % RING_RECORDS
       : (records.length - 1) % RING_RECORDS;
   }
@@ -326,21 +331,21 @@ export const series30Adapter: GateFamilyAdapter = {
       return { code: target, row };
     },
     validateCreateBody(body) {
-      const isVendor = body.vendor === true || String(body.type ?? '').toLowerCase() === 'vendor';
+      const isVendor = body.vendor === true || toText(body.type).toLowerCase() === 'vendor';
       if (!isVendor && body.email !== undefined) checkEmail(body.email);
-      const previewCode = String(body.directoryCode ?? '').trim();
+      const previewCode = toText(body.directoryCode).trim();
       return { previewSummary: `Added ${isVendor ? 'vendor' : 'resident'} ${previewCode}`.trim() };
     },
     createResident(files, mode, body, opts) {
-      const isVendor = body.vendor === true || String(body.type ?? '').toLowerCase() === 'vendor';
+      const isVendor = body.vendor === true || toText(body.type).toLowerCase() === 'vendor';
       checkName(body.name);
       const { email: _email, portalEnabled: _portal, type: _type, ...fields } = body;
       const preserveHidden = typeof body.hidden === 'boolean';
       const beforeBufs = toBoardBuffers(files, mode);
       const afterBufs = tidyBoard(
-        applyShownRule(addEntry(beforeBufs, { ...(fields as ResidentEdit), vendor: isVendor }, opts), String(body.directoryCode ?? ''), { preserveHidden }),
+        applyShownRule(addEntry(beforeBufs, { ...(fields as ResidentEdit), vendor: isVendor }, opts), toText(body.directoryCode), { preserveHidden }),
       );
-      const createdCode = String(body.directoryCode ?? '').replace(/\D/g, '').padStart(namesDirDigits(afterBufs.names), '0');
+      const createdCode = toText(body.directoryCode).replace(/\D/g, '').padStart(namesDirDigits(afterBufs.names), '0');
       const summary = `Added ${isVendor ? 'vendor' : 'resident'} ${createdCode}`.trim();
       return {
         files: fromBoardBuffers(afterBufs),
@@ -372,7 +377,7 @@ export const series30Adapter: GateFamilyAdapter = {
     bulkResidents(files, mode, action, rawCodes, { securityLevel, editOpts }) {
       const beforeBufs = toBoardBuffers(files, mode);
       const digits = namesDirDigits(beforeBufs.names);
-      const codes = [...new Set(rawCodes.map((c) => String(c ?? '').trim().padStart(digits, '0')))];
+      const codes = [...new Set(rawCodes.map((c) => toText(c).trim().padStart(digits, '0')))];
       const handlers: Record<DirectoryBulkAction, (bufs: BoardBuffers, code: string) => BoardBuffers> = {
         setSecurityLevel: (bufs, code) => applyResidentEdit(bufs, { directoryCode: code, securityLevel }, editOpts),
         delete: (bufs, code) => deleteResident(bufs, code),
@@ -405,7 +410,7 @@ export const series30Adapter: GateFamilyAdapter = {
 
       for (const [index, raw] of rawRows.entries()) {
         const item = (raw && typeof raw === 'object' ? raw : {}) as ResidentEdit & { note?: unknown };
-        const rawCode = String(item.directoryCode ?? '').trim();
+        const rawCode = toText(item.directoryCode).trim();
         const code = rawCode ? rawCode.padStart(digits, '0') : '';
         try {
           if (!code) throw httpError('Directory code is required');
@@ -439,6 +444,7 @@ export const series30Adapter: GateFamilyAdapter = {
     recordSize: RECORD_SIZE,
     parseRaw(rawHex: string, year?: number): RcvRecord {
       const parsed = parseRcvOut(Buffer.from(rawHex, 'hex'))[0];
+      if (!parsed) throw new Error('Invalid Series-30 transaction record');
       return year !== undefined ? { ...parsed, year } : parsed;
     },
     orderPull(buf: Buffer, pulledAt: Date = new Date()): RcvRecord[] {

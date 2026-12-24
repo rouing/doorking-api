@@ -39,7 +39,7 @@ export function loadData(
   const effectiveDevices = devices ?? dk.DEFAULT_DEVICE_ASSOCIATION;
   if (!pulledAt) return { transactions: null };
   const txCodec = dk.getFamilyAdapter(systemFamily).transactions;
-  type Who = { name: string; directoryCode: string };
+  interface Who { name: string; directoryCode: string }
   const by = { card: new Map<string | null, Who>(), entryCode: new Map<string | null, Who>(), directory: new Map<string | null, Who>() };
   for (const resident of values ? values.residents : []) {
     if (resident.entryCode) by.entryCode.set(resident.entryCode, resident);
@@ -145,7 +145,7 @@ function createWorkingCopy(deps: ContextModule) {
       family.then((f) => dk.readTransactionPage(store, phone, { ...page, systemFamily: f })),
       dk.txPulledAt(store, phone), dk.loadWorkingState(store, phone),
       family,
-      page.before != null
+      page.before !== undefined
         ? family.then((boundaryFamily) => dk.one<{ raw: string; year: number }>(
           store,
           'SELECT raw, year FROM tx_history WHERE phone = $1 AND seq >= $2 AND NOT (raw LIKE ANY($3::text[])) ORDER BY seq ASC LIMIT 1',
@@ -167,15 +167,15 @@ function createWorkingCopy(deps: ContextModule) {
       const parsed = boundaryCodec.parseRaw(prevBoundaryRow.raw, prevBoundaryRow.year);
       if (boundaryCodec.hasValidDate(parsed)) upperBound = boundaryCodec.recordTime(parsed);
     }
-    const oldestHwTs = tx.next != null && hwRows.length ? hwRows[hwRows.length - 1].ts : -Infinity;
+    const oldestHwTs = tx.next !== null && tx.next !== undefined && hwRows.length ? (hwRows[hwRows.length - 1]?.ts ?? -Infinity) : -Infinity;
     const hwTimestamps = hwRows.map((r) => r.ts).filter((ts) => ts > 0);
     const minHwTs = hwTimestamps.length ? Math.min(...hwTimestamps) : Infinity;
     const maxHwTs = hwTimestamps.length ? Math.max(...hwTimestamps) : -Infinity;
 
-    const shouldLoadPortal = page.before == null || hwRows.length > 0;
+    const shouldLoadPortal = page.before === undefined || hwRows.length > 0;
     const portalLimit = Math.min(500, Math.max(200, page.limit));
-    const afterTs = tx.next != null && Number.isFinite(minHwTs) ? Math.min(oldestHwTs, minHwTs) - portalWindow : undefined;
-    const beforeTs = page.before != null
+    const afterTs = tx.next !== null && tx.next !== undefined && Number.isFinite(minHwTs) ? Math.min(oldestHwTs, minHwTs) - portalWindow : undefined;
+    const beforeTs = page.before !== undefined
       ? (Number.isFinite(upperBound) ? Math.max(maxHwTs, upperBound) : maxHwTs) + portalWindow
       : undefined;
     const portalEvents = shouldLoadPortal
@@ -243,6 +243,7 @@ function createWorkingCopy(deps: ContextModule) {
     const boardInfo = gate.boardInfo ?? null;
     const adapter = dk.getFamilyAdapter(systemFamily);
     const settingsFile = adapter.cacheFiles[0];
+    if (!settingsFile) throw dk.httpError('Missing settings file for gate family', 500);
     const status = await dk.ensureCache(store, phone);
     const file = await dk.readCacheFile(store, phone, settingsFile);
     const hide = (value: string) => '•'.repeat(value.length);
@@ -282,10 +283,12 @@ function createWorkingCopy(deps: ContextModule) {
   ): Promise<[200, Pick<FamilyApplySettingsResult, 'changed'> & { changedBlocks: number[] }] | [400 | 409, { error: string }]> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const settingsFile = adapter.cacheFiles[0];
+    if (!settingsFile) throw dk.httpError('Missing settings file for gate family', 500);
     const file = await dk.readCacheFile(db, gate.phoneNumber, settingsFile);
     const { files: updatedFiles, changed } = adapter.settings.applySettingEdits({ [settingsFile]: file.data }, changes, gate.boardInfo ?? null);
     const buffer = updatedFiles[settingsFile];
     if (!changed.length) return [400, { error: 'No changes to save' }];
+    if (!buffer) throw dk.httpError('Updated settings buffer missing', 500);
     const caps = capsOf(gate);
     for (const { key } of changed) {
       const meta = adapter.settings.settingMetadataByKey(key);
@@ -307,8 +310,10 @@ function createWorkingCopy(deps: ContextModule) {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const [notes, portals] = await Promise.all([dk.getNotes(store, gate.phoneNumber), dk.getResidentPortals(store, gate.phoneNumber)]);
     const { files: work, status: cache } = await dk.readCache(store, gate.phoneNumber);
-    const primary = work[adapter.cacheFiles[0]];
-    const updated = new Date(Math.max(...adapter.cacheFiles.map((name) => work[name].savedTime.getTime())));
+    const primaryFile = adapter.cacheFiles[0];
+    const primary = primaryFile ? work[primaryFile] : undefined;
+    if (!primary) throw dk.httpError('Missing primary cache file', 500);
+    const updated = new Date(Math.max(...adapter.cacheFiles.map((name) => work[name]?.savedTime.getTime() ?? 0)));
     const snapshot = adapter.directory.editorSnapshot(dk.extractFiles(adapter, work, 'data'), dk.extractMode(adapter, work, 'data'));
     const rows = snapshot.rows.map((resident) => {
       const key = dk.noteKey(resident.directoryCode);
@@ -346,7 +351,11 @@ function createWorkingCopy(deps: ContextModule) {
    */
   async function readBuffers(phone: string, db: dk.Store = store): Promise<BoardBuffers> {
     const work = await dk.readCacheFiles(db, phone);
-    return { names: work['names.bin'].data, phone: work['phone.bin'].data, cards: work['cards.bin'].data, areaCodeMode: work['names.bin'].mode };
+    const names = work['names.bin'];
+    const phoneEntry = work['phone.bin'];
+    const cards = work['cards.bin'];
+    if (!names || !phoneEntry || !cards) throw dk.httpError('Missing Series 30 cache files', 500);
+    return { names: names.data, phone: phoneEntry.data, cards: cards.data, areaCodeMode: names.mode };
   }
   /**
    * Reads the three working-copy buffers (or takes them from ctx.beforeFiles, as withHistory read them), runs a transform,
@@ -369,7 +378,7 @@ function createWorkingCopy(deps: ContextModule) {
     }
     if (!names.length && out.areaCodeMode === bufs.areaCodeMode) return [200, { changed: {}, cache: await dk.cacheStatus(db, phone) }];
     const saved = await dk.saveCacheFiles(db, phone, Object.fromEntries(WORK_FILES.map((file) => [`${file}.bin`, out[file]])), out.areaCodeMode);
-    return [200, { changed: Object.fromEntries(names.map((name) => [`${name}.bin`, saved.blocks[`${name}.bin`]])), cache: saved.status }];
+    return [200, { changed: Object.fromEntries(names.map((name) => [`${name}.bin`, saved.blocks[`${name}.bin`] ?? []])), cache: saved.status }];
   }
   /**
    * Family-aware working-copy board files (`BoardFiles`) with their area-code mode, or null when there is no working
@@ -472,7 +481,10 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     fields?: object): string | null {
     if (!before || !after) return null;
     const caps = capsOf(gate);
-    const guarded = (key: string) => Object.hasOwn(dk.ENTRY_FIELD_REQUIRES, key) && caps[dk.ENTRY_FIELD_REQUIRES[key].requires] === false;
+    const guarded = (key: string) => {
+      const req = dk.ENTRY_FIELD_REQUIRES[key];
+      return req !== undefined && caps[req.requires] === false;
+    };
     if (fields && !Object.keys(fields).some(guarded)) return null;
     return dk.profileChangeRefusal(gate, changeDetails(before, after, { allRows: true }), caps, dk.blankSecurityLevel(after.names),
       dk.blankEntryCodes(after));
@@ -509,7 +521,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
       const was = flat(before[key]);
       const now = flat(after[key]);
       const fields = [...new Set([...Object.keys(was), ...Object.keys(now)])]
-        .map((field) => ({ field, from: String(was[field] ?? ''), to: String(now[field] ?? '') }))
+        .map((field) => ({ field, from: dk.shown(was[field]), to: dk.shown(now[field]) }))
         .filter((field) => field.from !== field.to);
       return { key, label: PREF_LABELS[key] || key, change: 'changed' as const, fields };
     });
@@ -534,11 +546,15 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     const now = known || await workingFiles(gate.phoneNumber, gate.systemFamily, db);
     // A change of area-code mode alone (a blank-table conversion) changes no byte and is still a change.
     const changed = Boolean(before && now
-      && (before.mode !== now.mode || adapter.cacheFiles.some((file) => !before.files[file].equals(now.files[file]))));
-    const values = changed
-      ? dk.diffStates(adapter.directory.decodeWorking(before!.files, before!.mode), adapter.directory.decodeWorking(now!.files, now!.mode)) : null;
+      && (before.mode !== now.mode || adapter.cacheFiles.some((file) => {
+        const b = before.files[file];
+        const n = now.files[file];
+        return !b || !n || !b.equals(n);
+      })));
+    const values = changed && before && now
+      ? dk.diffStates(adapter.directory.decodeWorking(before.files, before.mode), adapter.directory.decodeWorking(now.files, now.mode)) : null;
     if (!changed && !prefs) return null;
-    const details = [...(changed ? adapter.directory.changeDetails(before!.files, before!.mode, now!.files, now!.mode) : []), ...(prefs ? prefsDetails(prefs) : [])];
+    const details = [...(changed && before && now ? adapter.directory.changeDetails(before.files, before.mode, now.files, now.mode) : []), ...(prefs ? prefsDetails(prefs) : [])];
     const event = await dk.addEvent(db, gate.phoneNumber, {
       user: session.user, action: 'change', ...entry, details, ...(values && { values }), ...(prefs && { prefs }),
     });
@@ -633,7 +649,9 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     } catch (err) { throw dk.httpError(`Cannot revert: ${(err as Error).message}`, 409); }
     const files: BoardFiles = {};
     for (const name of adapter.cacheFiles) {
-      if (!built[name].equals(before.files[name])) files[name] = built[name];
+      const next = built[name];
+      const prev = before.files[name];
+      if (next && (!prev || !next.equals(prev))) files[name] = next;
     }
     return { files, mode: undone.areaCodeMode };
   }
@@ -841,7 +859,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
   async function savePrefs(gate: Gate, body: Body, was: GatePrefs, tx: dk.Store = store): Promise<Reply> {
     const caps = capsOf(gate);
     const prefs: Partial<GatePrefs> = {};
-    if (body.adminPhone !== undefined) prefs.adminPhone = String(body.adminPhone ?? '').trim().slice(0, 30);
+    if (body.adminPhone !== undefined) prefs.adminPhone = dk.toText(body.adminPhone).trim().slice(0, 30);
     if (body.requireStrongAdmin !== undefined) {
       if (gate.role !== 'admin') throw dk.httpError('Only a gate admin can change admin security policy.', 403);
       if (typeof body.requireStrongAdmin === 'boolean') prefs.requireStrongAdmin = body.requireStrongAdmin;
@@ -938,8 +956,8 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     return dk.transaction(tx, async (db) => {
       if (gateConfig && caps.supportsAreaCodes && gateConfig.areaCodes !== undefined) {
         // A blank setting converts to the fallback, so the fallback is what the board must be able to hold.
-        const setting = prefs.gateConfig!.areaCodes || areaCodesFallback(gate);
-        const wasSetting = String(was.gateConfig?.areaCodes ?? '').trim() || areaCodesFallback(gate);
+        const setting = prefs.gateConfig?.areaCodes || areaCodesFallback(gate);
+        const wasSetting = dk.toText(was.gateConfig?.areaCodes).trim() || areaCodesFallback(gate);
         const mode = dk.areaCodeLimit(setting);
         if (mode !== dk.areaCodeLimit(wasSetting) && !caps.areaCodeModes.includes(mode)) {
           throw dk.httpError(`This gate's board cannot be set to ${setting}`, 409);
@@ -967,7 +985,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       key,
       raw[key] !== undefined ? configValue(raw[key]) : configValue(base?.[key]),
     ]));
-    cfg.antiPassBack = cfg.antiPassBack.toUpperCase();
+    cfg.antiPassBack = (cfg.antiPassBack ?? '').toUpperCase();
     if (cfg.areaCodes && !AREA_CODE_SETTINGS.includes(cfg.areaCodes)) {
       throw dk.httpError(`Area codes must be ${AREA_CODE_SETTINGS.join(' or ')}`);
     }
@@ -997,13 +1015,16 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     } catch (err) { throw dk.httpError((err as Error).message, 409); }
     const afterFiles = ctx.afterFiles;
     const afterMode = ctx.afterMode ?? null;
-    return afterFiles && (afterMode !== before.areaCodeMode || WORK_FILES.some((file) => !afterFiles[`${file}.bin`].equals(before[file]))) ? before : null;
+    return afterFiles && (afterMode !== before.areaCodeMode || WORK_FILES.some((file) => {
+      const next = afterFiles[`${file}.bin`];
+      return !next || !next.equals(before[file]);
+    })) ? before : null;
   }
   return { savePrefs, gateConfigFrom, applyAreaCodeSetting };
 }
 
 /** A gate-configuration value as it is stored: trimmed, cut to 40 characters, and trimmed again. */
-const configValue = (raw: unknown): string => String(raw ?? '').trim().slice(0, 40).trim();
+const configValue = (raw: unknown): string => dk.toText(raw).trim().slice(0, 40).trim();
 
 // Whether a normalized gate configuration has Anti-Pass Back enabled.
 export const antiPassBackOn = (cfg: { antiPassBack?: unknown } | undefined): boolean =>
@@ -1036,20 +1057,24 @@ export function createEditing(deps: ContextModule) {
     const db = ctx.tx;
     let beforeFiles = ctx.beforeFiles;
     let beforeMode = ctx.beforeMode;
-    if (!beforeFiles || !adapter.cacheFiles.every((name) => Buffer.isBuffer(beforeFiles![name]))) {
+    if (!beforeFiles || !adapter.cacheFiles.every((name) => Buffer.isBuffer(beforeFiles?.[name]))) {
       const work = await dk.readCacheFiles(db, phone);
       beforeFiles = dk.extractFiles(adapter, work, 'data');
       beforeMode = dk.extractMode(adapter, work, 'data');
     }
     const out = transform(beforeFiles, beforeMode);
-    const changedNames = adapter.cacheFiles.filter((name) => !out.files[name].equals(beforeFiles[name]));
+    const changedNames = adapter.cacheFiles.filter((name) => {
+      const next = out.files[name];
+      const prev = beforeFiles[name];
+      return !next || !prev || !next.equals(prev);
+    });
     ctx.afterFiles = out.files;
     ctx.afterMode = out.mode;
     if (!changedNames.length && out.mode === beforeMode) {
       return [200, { changed: {}, cache: await dk.cacheStatus(db, phone) }];
     }
     const saved = await dk.saveCacheFiles(db, phone, out.files, out.mode);
-    return [200, { changed: Object.fromEntries(changedNames.map((name) => [name, saved.blocks[name]])), cache: saved.status }];
+    return [200, { changed: Object.fromEntries(changedNames.map((name) => [name, saved.blocks[name] ?? []])), cache: saved.status }];
   }
 
   /** Applies a resident edit inside `withHistory` via the gate's family adapter (shared by staff, portal, and account phone sync). */

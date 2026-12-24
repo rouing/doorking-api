@@ -30,6 +30,7 @@ import { parseInviteData, peekToken, useToken } from './email.ts';
 import { acceptInviteWithSso, createSsoUser, getUser, recordSignIn, userKey } from './users.ts';
 import { isResidentOnlyUser } from './gate-list.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { TtlMap } from './shared.ts';
 import type { GateRole, SsoAccessMode, SsoProviderInfo } from './types.ts';
 
@@ -63,7 +64,7 @@ function checkEntraTenantPath(url: URL, host: string): void {
  * addresses when `!allowLocal`).
  */
 export function validateOidcIssuerUrl(raw: unknown, { allowLocal = false }: { allowLocal?: boolean } = {}): string {
-  const text = String(raw ?? '').trim();
+  const text = toText(raw).trim();
   let url: URL;
   try {
     url = new URL(text);
@@ -315,8 +316,8 @@ export class SsoFlows {
   }
 
   consumeNativeCode(code: unknown, verifier: unknown, now = Date.now()): { username: string; strong: boolean } {
-    const key = String(code || '').trim();
-    const rawVerifier = String(verifier || '').trim();
+    const key = toText(code).trim();
+    const rawVerifier = toText(verifier).trim();
     const entry = this.nativeCodes.take(key, now);
     if (!entry || !rawVerifier) {
       throw httpError('This sign-in code has expired or was already used. Try signing in again.', 401);
@@ -385,7 +386,7 @@ export async function startSso(
     redirect_uri: redirectUri, scope: 'openid email profile', state, nonce, prompt: 'select_account',
     code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256',
   };
-  if (isGoogle(provider) && provider.allowedDomains.length === 1) params.hd = provider.allowedDomains[0];
+  if (isGoogle(provider) && provider.allowedDomains.length === 1 && provider.allowedDomains[0]) params.hd = provider.allowedDomains[0];
   Object.assign(params, freshSignIn(provider, mode));
   sso.putFlow(state, { provider: provider.id, nonce, verifier, binding, redirectUri, mode, username, inviteToken, native, nativeVerifierHash, at: now }, now);
   return { url: oidc.buildAuthorizationUrl(config, params).href, binding, ...(nativeVerifier && { nativeVerifier }) };
@@ -425,7 +426,7 @@ export function claimsOf(claims: Record<string, unknown>, groupClaim = 'groups')
   const groups = Array.isArray(rawGroups) ? rawGroups.filter((item): item is string => typeof item === 'string')
     : typeof rawGroups === 'string' ? [rawGroups] : [];
   return {
-    subject: String(claims.sub ?? ''), email: userKey(email),
+    subject: toText(claims.sub), email: userKey(email),
     emailVerified: !address(claims.email) || verified === undefined ? null : verified === true || verified === 'true',
     name: typeof claims.name === 'string' ? claims.name : '', hd: typeof claims.hd === 'string' ? claims.hd.toLowerCase() : '',
     auth: { amr, acr, authTime },
@@ -557,8 +558,8 @@ interface ParsedGoogleJwt {
 
 export function parseGoogleJwt(idToken: string): ParsedGoogleJwt {
   const parts = typeof idToken === 'string' ? idToken.split('.') : [];
-  if (parts.length !== 3 || parts.some((p) => !p)) throw httpError('Invalid Google ID token', 401);
   const [headerB64, payloadB64, sigB64] = parts;
+  if (parts.length !== 3 || !headerB64 || !payloadB64 || !sigB64) throw httpError('Invalid Google ID token', 401);
   if (!B64URL_RE.test(sigB64)) throw httpError('Invalid Google ID token', 401);
   const header = decodeJwtObject(headerB64);
   if (header.alg !== 'RS256' && header.alg !== 'ES256') throw httpError('Unsupported Google ID token algorithm', 401);
@@ -663,32 +664,18 @@ export async function verifyGoogleIdToken(
 }
 
 /**
- * The identity's email when it can be matched to accounts for this provider: not marked unverified (and strictly
- * `emailVerified === true` when `requireVerified` is enabled, e.g. for gate-scoped third-party IdPs) and, when the
- * provider has allowedDomains, from one of them (Google: also its Workspace domain, so a personal Google account made
- * with a work address doesn't count). '' when it can't.
- *
- * @param provider - Configured OpenID Connect SSO provider.
- * @param id - Verified identity claims.
- * @param [requireVerified] - Require explicit `emailVerified === true` (default: `Boolean(provider.scopePhone)`).
- * @returns `string` result.
+ * The identity's email when verified and matching `provider.allowedDomains` (Google: also its Workspace `hd` domain);
+ * '' otherwise.
  */
 function trustedEmail(provider: SsoProvider, id: SsoClaims): string {
   if (!id.email || id.emailVerified !== true) return '';
   if (!provider.allowedDomains.length) return id.email;
-  if (!provider.allowedDomains.includes(id.email.split('@')[1])) return '';
+  if (!provider.allowedDomains.includes(id.email.split('@')[1] ?? '')) return '';
   if (isGoogle(provider) && !provider.allowedDomains.includes(id.hd)) return '';
   return id.email;
 }
 
-/**
- * Why an identity's email can't be matched to accounts (trustedEmail gave ''), for the person signing in.
- *
- * @param provider - Configured OpenID Connect SSO provider.
- * @param id - Verified identity claims.
- * @param [requireVerified] - Whether explicit `emailVerified === true` was required.
- * @returns `string` result.
- */
+// Why an identity's email can't be matched to accounts (trustedEmail gave ''), for the person signing in.
 function untrustedReason(provider: SsoProvider, id: SsoClaims): string {
   const ask = `Ask a gate admin to invite you, then accept the invitation with ${provider.name}; or sign in another way and link it in User Settings.`;
   if (!id.email) return `${provider.name} didn't give an email address, and this ${provider.name} account isn't linked to an account here. ${ask}`;
@@ -696,7 +683,7 @@ function untrustedReason(provider: SsoProvider, id: SsoClaims): string {
   if (id.emailVerified !== true) {
     return `${provider.name} didn't verify ${id.email} (email_verified is required), so it can't be matched to an account here. ${ask}`;
   }
-  if (provider.allowedDomains.length && !provider.allowedDomains.includes(id.email.split('@')[1])) {
+  if (provider.allowedDomains.length && !provider.allowedDomains.includes(id.email.split('@')[1] ?? '')) {
     return `${id.email} can't sign in here: only accounts from ${provider.allowedDomains.join(', ')} can.`;
   }
   return `${id.email} isn't a ${provider.allowedDomains.join(' or ')} Google Workspace account. Sign in with your Workspace account.`;
@@ -1085,7 +1072,8 @@ export async function unlinkIdentity(store: Store, username: string, { provider,
   const rest = await all<{ provider: string; subject: string }>(store, 'SELECT provider, subject FROM user_identities WHERE username = $1', [name]);
   if (!rest.some((row) => row.provider === provider && row.subject === subject)) throw httpError('That sign-in is not linked to your account', 404);
   const others = rest.filter((row) => !(row.provider === provider && row.subject === subject));
-  const user = (await getUser(store, name))!;
+  const user = await getUser(store, name);
+  if (!user) throw httpError(`No user "${name}"`, 404);
   let canPassword = user.hasPassword;
   if (canPassword) {
     const staffGates = await all<{ phone: string; sso_provider_id: string | null; sso_mode: string }>(store,

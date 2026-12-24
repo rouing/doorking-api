@@ -10,6 +10,18 @@ import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
+import { must } from './helpers/assert.ts';
+
+interface SsoClaims {
+  subject: string; email: string; emailVerified: boolean | null; name: string; hd: string;
+  auth: { amr: string[]; acr: string; authTime: number | null };
+  groups: string[];
+}
+interface SsoResult {
+  mode: 'signin' | 'link' | 'invite'; username?: string; inviteToken?: string; identity: SsoClaims; strong: boolean;
+  native?: boolean; nativeVerifierHash?: Buffer;
+}
+const urlText = (url: string | URL | Request): string => typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -162,11 +174,12 @@ function withServer(
   };
 }
 
-function makeClaims(overrides: Partial<dk.SsoClaims> = {}): dk.SsoClaims {
+function makeClaims(overrides: Partial<SsoClaims> = {}): SsoClaims {
   return {
     subject: 'sub-1',
     email: 'staff@acme.com',
     emailVerified: true,
+    name: '',
     hd: 'acme.com',
     groups: [],
     auth: { acr: '', amr: [], authTime: Math.floor(Date.now() / 1000) },
@@ -174,14 +187,13 @@ function makeClaims(overrides: Partial<dk.SsoClaims> = {}): dk.SsoClaims {
   };
 }
 
-function makeSigninResult(claims: Partial<dk.SsoClaims> = {}): dk.SsoResult {
+function makeSigninResult(claims: Partial<SsoClaims> = {}): SsoResult {
   return {
     mode: 'signin',
     username: '',
     inviteToken: '',
     strong: false,
     native: false,
-    nativeVerifierHash: '',
     identity: makeClaims(claims),
   };
 }
@@ -265,7 +277,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     const publicDns: dk.DnsLookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
     let touchedMetadata = false;
     const redirectFetch = (async (url: string | URL | Request) => {
-      const href = String(url);
+      const href = urlText(url);
       if (href.includes('169.254.169.254')) {
         touchedMetadata = true;
         return new Response('secret', { status: 200 });
@@ -291,7 +303,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
 
     // Valid discovery + JWKS fetch succeeds and returns diagnostics.
     const goodFetch = (async (url: string | URL | Request) => {
-      const href = String(url);
+      const href = urlText(url);
       if (href.endsWith('/.well-known/openid-configuration')) {
         return new Response(JSON.stringify({
           issuer: 'https://idp.example.com',
@@ -326,7 +338,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       allowedDomains: ['acme.com', 'other.com'],
       autoCreate: false,
     });
-    const [provP] = await dk.loadAllEnabledGateSsoProviders(store);
+    const provP = must((await dk.loadAllEnabledGateSsoProviders(store))[0]);
     assert.strictEqual(provP.id, pDto.id);
 
     // 2a. Gate P provider CANNOT auto-link by email to admin of Gate Q!
@@ -342,13 +354,13 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
 
     // Even with autoCreate=true, Gate P provider CANNOT silently take over existing Gate Q admin email (409).
     await dk.updateGateSsoProvider(store, GATE_P.phoneNumber, pDto.id, { autoCreate: true });
-    const [provPAuto] = await dk.loadAllEnabledGateSsoProviders(store);
+    const provPAuto = must((await dk.loadAllEnabledGateSsoProviders(store))[0]);
     await assert.rejects(
       () => dk.completeSso(store, provPAuto, makeSigninResult({ subject: 'evil-sub2', email: 'adminq@other.com', hd: 'other.com' })),
       (e: Error & { status?: number }) => e.status === 409 && /Account Settings/.test(e.message),
     );
     await dk.updateGateSsoProvider(store, GATE_P.phoneNumber, pDto.id, { autoCreate: false });
-    const [provPNoAuto] = await dk.loadAllEnabledGateSsoProviders(store);
+    const provPNoAuto = must((await dk.loadAllEnabledGateSsoProviders(store))[0]);
 
     // 2b. Gate P provider CANNOT redeem an invite issued for Gate Q (neither via signin email match nor via invite token)!
     await dk.createUser(store, { username: 'inviteq', email: 'inviteq@other.com', createdBy: 'adminq', invite: true });
@@ -360,7 +372,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     );
     await assert.rejects(
       () => dk.completeSso(store, provPNoAuto, {
-        mode: 'invite', username: '', inviteToken: tokQ, strong: false, native: false, nativeVerifierHash: '',
+        mode: 'invite', username: '', inviteToken: tokQ, strong: false, native: false,
         identity: makeClaims({ subject: 'sub-invq2', email: 'inviteq@other.com', hd: 'other.com' }),
       }),
       (e: Error & { status?: number }) => e.status === 403 && /different gate/.test(e.message),
@@ -376,7 +388,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     );
     await assert.rejects(
       () => dk.completeSso(store, provPNoAuto, {
-        mode: 'invite', username: '', inviteToken: tokRes, strong: false, native: false, nativeVerifierHash: '',
+        mode: 'invite', username: '', inviteToken: tokRes, strong: false, native: false,
         identity: makeClaims({ subject: 'sub-res2', email: 'resinv@acme.com', hd: 'acme.com' }),
       }),
       (e: Error & { status?: number }) => e.status === 403 && /Resident Portal/.test(e.message),
@@ -411,7 +423,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     );
     // Explicit authenticated link from Account Settings succeeds for sharedmgr (since they are staff on Gate P), then signin works!
     const linked = await dk.completeSso(store, provPNoAuto, {
-      mode: 'link', username: 'sharedmgr', inviteToken: '', strong: false, native: false, nativeVerifierHash: '',
+      mode: 'link', username: 'sharedmgr', inviteToken: '', strong: false, native: false,
       identity: makeClaims({ subject: 'sub-shared', email: 'shared@acme.com', hd: 'acme.com' }),
     });
     assert.strictEqual(linked.outcome, 'linked');
@@ -428,7 +440,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     // 2g. Non-member (adminq) cannot link Gate P's provider via completeLink!
     await assert.rejects(
       () => dk.completeSso(store, provPNoAuto, {
-        mode: 'link', username: 'adminq', inviteToken: '', strong: false, native: false, nativeVerifierHash: '',
+        mode: 'link', username: 'adminq', inviteToken: '', strong: false, native: false,
         identity: makeClaims({ subject: 'sub-adminq', email: 'adminq@other.com', hd: 'other.com' }),
       }),
       (e: Error & { status?: number }) => e.status === 403,
@@ -440,7 +452,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       allowedDomains: ['acme.com'],
       roleMap: { claim: 'groups', map: { editors: 'editor' } },
     });
-    const [provPCreate] = await dk.loadAllEnabledGateSsoProviders(store);
+    const provPCreate = must((await dk.loadAllEnabledGateSsoProviders(store))[0]);
     const created = await dk.completeSso(store, provPCreate, makeSigninResult({
       subject: 'sub-newbie', email: 'newbie@acme.com', hd: 'acme.com', groups: ['editors'],
     }));
@@ -492,7 +504,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
         map: {
           editors: 'editor',
           '*': 'admin',
-          crossGate: { [GATE_Q.phoneNumber]: 'admin', '*': 'admin' },
+          crossGate: { [GATE_Q.phoneNumber]: 'admin', '*': 'admin' } as unknown as dk.StaffGateRole,
         },
       },
     };
@@ -610,8 +622,8 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     await dk.run(store, 'INSERT INTO user_identities (provider, subject, username, email, linked_at) VALUES ($1, $2, $3, $4, $5)',
       [pDto2.id, 'sub-clean', 'adminp', 'adminp@acme.com', new Date().toISOString()]);
     const removed = await dk.deleteGateData(store, GATE_P.phoneNumber);
-    assert.strictEqual(removed.user_identities, 1);
-    assert.strictEqual(removed.managed_gates, 1);
+    assert.strictEqual(removed.userIdentities, 1);
+    assert.strictEqual(removed.managedGates, 1);
     assert.strictEqual(await dk.one(store, 'SELECT 1 FROM gate_sso_providers WHERE id = $1', [pDto2.id]), undefined);
     assert.strictEqual(await dk.one(store, 'SELECT 1 FROM user_identities WHERE provider = $1', [pDto2.id]), undefined);
   }));
@@ -661,8 +673,9 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual('clientSecret' in created, false);
       assert.strictEqual(created.showOnLogin, false);
       assert.strictEqual(created.nativeGoogle, false);
-      assert.strictEqual(created.redirectUri, `https://gate.example.com/api/sso/${created.id}/callback`);
-      assert.deepStrictEqual(created.redirectUris, [`https://gate.example.com/api/sso/${created.id}/callback`]);
+      const createdId = dk.toText(created.id);
+      assert.strictEqual(created.redirectUri, `https://gate.example.com/api/sso/${createdId}/callback`);
+      assert.deepStrictEqual(created.redirectUris, [`https://gate.example.com/api/sso/${createdId}/callback`]);
 
       // GET /api/gates/:phone/sso lists sanitized DTOs (no clientSecret, no globalProviders) and callbackBaseUrl.
       const listRes = await call('GET', `/api/gates/${GATE_P.phoneNumber}/sso`, { cookie: adminCookie });
@@ -673,7 +686,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
 
       // PUT preserving blank clientSecret keeps existing secret and updates name without clearing testedAt.
       await dk.markGateSsoTested(store, GATE_P.phoneNumber, String(created.id));
-      const putKeep = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+      const putKeep = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
         body: { name: 'Oak Ridge Workspace', clientSecret: '' },
       });
@@ -683,7 +696,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(runtimeAfterKeep?.clientSecret, 'super-secret-gate-google');
 
       // PUT changing clientId resets testedAt = null!
-      const putReset = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+      const putReset = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
         body: { clientId: 'gate-google-cid-2.apps.googleusercontent.com' },
       });
@@ -702,7 +715,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
 
       // Enable showOnLogin=true: bare GET /api/session STILL returns [] (generic hub is always email-first),
       // while ?gate=oak-ridge shows Gate P provider WITHOUT googleClientId (nativeGoogle=false)!
-      const putShowOnLogin = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+      const putShowOnLogin = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
         body: { showOnLogin: true },
       });
@@ -722,10 +735,10 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       const ssoSlug = sessSlug.body.sso as Array<Record<string, unknown>>;
       const gateBtn = ssoSlug.find((p) => p.id === created.id);
       assert.ok(gateBtn, 'gate provider shown when ?gate=<slug> matches and showOnLogin=true');
-      assert.strictEqual('googleClientId' in gateBtn!, false, 'nativeGoogle=false must omit googleClientId');
+      assert.strictEqual('googleClientId' in gateBtn, false, 'nativeGoogle=false must omit googleClientId');
 
       // Turn showOnLogin back to false: ?gate=oak-ridge hides it again.
-      const putHideAgain = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+      const putHideAgain = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
         body: { showOnLogin: false },
       });
@@ -747,7 +760,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       });
       assert.strictEqual(newUserRes.status, 201);
       await dk.run(store, "UPDATE users SET email = 'staff1@oakridge.example.com', pending_email = NULL WHERE username = 'staff1'");
-      const staff1Row = (newUserRes.body.users as Array<Record<string, unknown>>).find((u) => u.username === 'staff1')!;
+      const staff1Row = must((newUserRes.body.users as Array<Record<string, unknown>>).find((u) => u.username === 'staff1'));
       assert.strictEqual(staff1Row.ssoMode, 'optional');
       assert.strictEqual(staff1Row.ssoProviderId, created.id);
 
@@ -757,8 +770,9 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(lookupStaff.body.ssoRequired, false);
       const lookupProvs = lookupStaff.body.providers as Array<Record<string, unknown>>;
       assert.strictEqual(lookupProvs.length, 1);
-      assert.strictEqual(lookupProvs[0].id, created.id);
-      assert.strictEqual('googleClientId' in lookupProvs[0], false);
+      const lookupProv0 = must(lookupProvs[0]);
+      assert.strictEqual(lookupProv0.id, created.id);
+      assert.strictEqual('googleClientId' in lookupProv0, false);
 
       // Resident-only user with SAME email domain (@oakridge.example.com) gets providers: [], ssoRequired: false on BOTH lookup and discover!
       await dk.createUser(store, { username: 'res1', password: PW, email: 'res1@oakridge.example.com', createdBy: 'adminp', mustChangePassword: false });
@@ -780,13 +794,13 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(putResSso.status, 400);
 
       // apply-all rejects legacy { mode } payload (400), refuses before testedAt (409), refuses without linked admin (409), then succeeds with { ssoMode } and returns users!
-      const applyBadField = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}/apply-all`, {
+      const applyBadField = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}/apply-all`, {
         cookie: adminCookie,
         body: { mode: 'required' },
       });
       assert.strictEqual(applyBadField.status, 400);
 
-      const applyBeforeTest = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}/apply-all`, {
+      const applyBeforeTest = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}/apply-all`, {
         cookie: adminCookie,
         body: { ssoMode: 'required' },
       });
@@ -794,7 +808,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.match(String(applyBeforeTest.body.error), /Test Discovery/i);
 
       await dk.markGateSsoTested(store, GATE_P.phoneNumber, String(created.id));
-      const applyNoAdmin = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}/apply-all`, {
+      const applyNoAdmin = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}/apply-all`, {
         cookie: adminCookie,
         body: { ssoMode: 'required' },
       });
@@ -804,7 +818,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       // Link adminp to provider, then apply-all(required) updates ONLY staff rows (adminp + staff1 = 2), leaving res1 untouched!
       await dk.run(store, 'INSERT INTO user_identities (provider, subject, username, email, linked_at) VALUES ($1, $2, $3, $4, $5)',
         [created.id, 'sub-adminp', 'adminp', 'adminp@acme.com', new Date().toISOString()]);
-      const applyOk = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}/apply-all`, {
+      const applyOk = await call('POST', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}/apply-all`, {
         cookie: adminCookie,
         body: { ssoMode: 'required' },
       });
@@ -832,13 +846,13 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
         body: { role: 'resident' },
       });
       assert.strictEqual(downgrade.status, 200);
-      const downgradedUser = (downgrade.body.users as Array<Record<string, unknown>>).find((u) => u.username === 'staff1')!;
+      const downgradedUser = must((downgrade.body.users as Array<Record<string, unknown>>).find((u) => u.username === 'staff1'));
       assert.strictEqual(downgradedUser.role, 'resident');
       assert.strictEqual(downgradedUser.ssoMode, 'off');
       assert.strictEqual(downgradedUser.ssoProviderId, null);
 
       // Enabling nativeGoogle=true exposes googleClientId on discovery & allows google-nonce!
-      const putNative = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, {
+      const putNative = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
         body: { nativeGoogle: true },
       });
@@ -848,13 +862,14 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       assert.strictEqual(discoverUnknownCorp.body.ssoRequired, false);
       const corpProvs = discoverUnknownCorp.body.providers as Array<Record<string, unknown>>;
       assert.strictEqual(corpProvs.length, 1);
-      assert.strictEqual(corpProvs[0].googleClientId, 'gate-google-cid-2.apps.googleusercontent.com');
-      assert.strictEqual(corpProvs[0].hostedDomain, 'oakridge.example.com');
+      const corpProv0 = must(corpProvs[0]);
+      assert.strictEqual(corpProv0.googleClientId, 'gate-google-cid-2.apps.googleusercontent.com');
+      assert.strictEqual(corpProv0.hostedDomain, 'oakridge.example.com');
       const nonceOk = await call('POST', '/api/sso/google-nonce', { body: { provider: created.id } });
       assert.strictEqual(nonceOk.status, 200);
 
       // DELETE provider succeeds cleanly (adminp has password + passkey) and removes it from live registry!
-      const delRes = await call('DELETE', `/api/gates/${GATE_P.phoneNumber}/sso/${created.id}`, { cookie: adminCookie });
+      const delRes = await call('DELETE', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, { cookie: adminCookie });
       assert.strictEqual(delRes.status, 200);
       assert.strictEqual(delRes.body.ok, true);
       const discoverAfterDel = await call('POST', '/api/sso/discover', { body: { identifier: 'newperson@oakridge.example.com' } });
@@ -886,7 +901,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     await dk.run(store, "UPDATE users SET email = 'unverif@acme.com', pending_email = NULL WHERE username = 'unverif'");
     await dk.grantAccess(store, GATE_P.phoneNumber, 'unverif', 'editor', 'adminp');
     await dk.setUserGateSso(store, GATE_P.phoneNumber, 'unverif', { ssoMode: 'optional', ssoProviderId: pDto.id });
-    const [gateProv] = await dk.loadAllEnabledGateSsoProviders(store);
+    const gateProv = must((await dk.loadAllEnabledGateSsoProviders(store))[0]);
 
     await assert.rejects(
       () => dk.completeSso(store, gateProv, makeSigninResult({ subject: 'sub-null-ev', email: 'unverif@acme.com', emailVerified: null })),
@@ -950,7 +965,7 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
   test('8. HTTP POST /api/gates/:phone/sso/:id/test returns 200 on pass & fail, 400 on bad ID, 404 on missing provider; HTTP PUT lockout guard', async () => {
     let failDiscovery = false;
     const mockFetch = (async (url: string | URL | Request) => {
-      const href = String(url);
+      const href = urlText(url);
       if (failDiscovery) return new Response('upstream failure', { status: 503 });
       if (href.endsWith('/.well-known/openid-configuration')) {
         return new Response(JSON.stringify({
@@ -1110,5 +1125,18 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
     const unknownCorp = await dk.discoverStaffSso(store, 'stranger@corp.oakridge.example', allProviders);
     assert.deepStrictEqual(unknownCorp.providers.map((p) => p.id), [restrictedProv.id]);
     assert.strictEqual(unknownCorp.ssoRequired, false);
+  }));
+
+  test('10. allowedDomains accepts consecutive-hyphen and xn-- DNS labels', withStore(async (store) => {
+    await seedTwoGates(store);
+    const created = await dk.createGateSsoProvider(store, GATE_P.phoneNumber, {
+      name: 'IDN OIDC',
+      issuer: 'https://idn-oidc.example.com',
+      clientId: 'idn-cid',
+      clientSecret: 'idn-sec',
+      allowedDomains: ['a--b.example.com', 'xn--bcher-kva.example.com'],
+      defaultForNew: false,
+    });
+    assert.deepStrictEqual(created.allowedDomains, ['a--b.example.com', 'xn--bcher-kva.example.com']);
   }));
 });

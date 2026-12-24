@@ -11,6 +11,7 @@ import { createFcmSender } from '../src/fcm.ts';
 import { PUSH_APPROVAL_TTL_MS, PasskeyPushApprovals } from '../src/passkey-approvals.ts';
 import { channelsForRelays, frameJobs } from '../src/snapshot-files.ts';
 import type { CameraChannel } from '../src/types.ts';
+import { must } from './helpers/assert.ts';
 
 function rawTx({ type = 2, admit = true, flags = 0x12 }: { type?: number; admit?: boolean; flags?: number }): string {
   const buf = Buffer.alloc(10, 0xff);
@@ -139,16 +140,18 @@ test('decodeRcvRelayNumbers, minuteRelays, pendingMinutes, and frameJobs filter 
     { ts: min3, eventType: 'Cards', access: 'Admit', relay: 5 }, // unmapped relay
   ];
   const relays = minuteRelays(cfg, rows);
-  assert.deepEqual([...relays.get(minuteKey(min1))!], [0]);
-  assert.deepEqual([...relays.get(minuteKey(min2))!].sort(), [0, 1]);
-  assert.deepEqual([...relays.get(minuteKey(min3))!], [5]);
+  assert.deepEqual([...must(relays.get(minuteKey(min1)))], [0]);
+  assert.deepEqual([...must(relays.get(minuteKey(min2)))].sort(), [0, 1]);
+  assert.deepEqual([...must(relays.get(minuteKey(min3)))], [5]);
 
   const pending = pendingMinutes(cfg, rows, {}, now);
   assert.equal(pending.length, 2); // min3 skipped because no camera covers relay 5
   const byMin = Object.fromEntries(pending.map((p) => [p.minute, p]));
-  assert.deepEqual(byMin[minuteKey(min1)].channels?.map((c) => c.channel), [1]);
-  assert.deepEqual(byMin[minuteKey(min2)].channels?.map((c) => c.channel), [1, 2]);
-  assert.deepEqual(frameJobs(cfg, byMin[minuteKey(min1)].channels).map((j) => j.file), ['ch1-00.jpg', 'ch1-30.jpg']);
+  const p1 = must(byMin[minuteKey(min1)]);
+  const p2 = must(byMin[minuteKey(min2)]);
+  assert.deepEqual(p1.channels?.map((c) => c.channel), [1]);
+  assert.deepEqual(p2.channels?.map((c) => c.channel), [1, 2]);
+  assert.deepEqual(frameJobs(cfg, p1.channels).map((j) => j.file), ['ch1-00.jpg', 'ch1-30.jpg']);
 });
 
 test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong number denies, expiry', () => {
@@ -166,10 +169,11 @@ test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong n
 
   const pending = pa.listPendingForUser('alice', t0 + 1000);
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].id, created.id);
-  assert.equal(pending[0].challenge, created.challenge);
-  assert.deepEqual(pending[0].choices, created.choices);
-  assert.equal('numberMatch' in pending[0], false);
+  const first = must(pending[0]);
+  assert.equal(first.id, created.id);
+  assert.equal(first.challenge, created.challenge);
+  assert.deepEqual(first.choices, created.choices);
+  assert.equal('numberMatch' in first, false);
 
   // Wrong session or wrong user cannot read requester status.
   assert.equal(pa.getForRequester('alice', 'other-hash', created.id, t0 + 1000), null);
@@ -186,7 +190,7 @@ test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong n
 
   // Wrong number marks denied and prevents subsequent approval.
   const req2 = pa.create('alice', 'sess-hash-2', { deviceLabel: 'Firefox', ip: '198.51.100.7' }, t0);
-  const wrongChoice = req2.choices.find((n) => n !== req2.numberMatch)!;
+  const wrongChoice = must(req2.choices.find((n) => n !== req2.numberMatch));
   assert.deepEqual(pa.approve('alice', req2.id, wrongChoice, 'XXXXYYYY', t0 + 1000), { ok: false, status: 'denied' });
   assert.equal(pa.getForRequester('alice', 'sess-hash-2', req2.id, t0 + 1000)?.status, 'denied');
   assert.equal(pa.getForRequester('alice', 'sess-hash-2', req2.id, t0 + 1000)?.approvalCode, undefined);
@@ -220,11 +224,11 @@ test('createFcmSender merges custom data fields into message.data', async () => 
 
   const sentMessages: Array<Record<string, unknown>> = [];
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === 'https://oauth2.googleapis.com/token') {
       return new Response(JSON.stringify({ access_token: 'tok-xyz', expires_in: 3600 }), { status: 200 });
     }
-    sentMessages.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    sentMessages.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>);
     return new Response('{"name":"projects/demo-doorking/messages/2"}', { status: 200 });
   }) as typeof fetch;
 
@@ -242,7 +246,7 @@ test('createFcmSender merges custom data fields into message.data', async () => 
       },
     });
     assert.deepEqual(res, { ok: true });
-    const msg = sentMessages[0].message as { data: Record<string, string> };
+    const msg = must(sentMessages[0]).message as { data: Record<string, string> };
     assert.equal(msg.data.type, 'passkey_approval');
     assert.equal(msg.data.requestId, 'req-1');
     assert.equal(msg.data.choices, '[12,45,78]');

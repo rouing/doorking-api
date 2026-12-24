@@ -14,6 +14,7 @@ import {
   writeAscii1812,
 } from '../src/board-1812.ts';
 import { DksCloudClient } from '../src/dks-cloud.ts';
+import { must } from './helpers/assert.ts';
 import {
   build1812ModelNumber,
   buildSession1812Request,
@@ -33,7 +34,7 @@ interface SoapCall {
 
 const soapElements = (body: string, op: string): string[] => {
   const inner = new RegExp(`<${op}\\b[^>]*>([\\s\\S]*?)</${op}>`).exec(body)?.[1] ?? '';
-  return [...inner.matchAll(/<([A-Za-z0-9_]+)>/g)].map((match) => match[1]);
+  return [...inner.matchAll(/<([A-Za-z0-9_]+)>/g)].map((match) => must(match[1]));
 };
 
 const soapField = (body: string, name: string): string | undefined =>
@@ -176,28 +177,30 @@ test('StartSessionSystem1812 and StartSessionSystem1812Cell emit exact WSDL elem
       user: 'acct1', password: 'secret', masterCode: '0099', phoneNumber: '5550101', connType: 'im_server_modem', numberRings: 3, now,
     });
     await client.startSessionSystem1812(modemReq);
+    const c0 = must(calls[0]);
     assert.deepEqual(
-      soapElements(calls[0].body, 'StartSessionSystem1812'),
+      soapElements(c0.body, 'StartSessionSystem1812'),
       ['UserID', 'password', 'UserTime', 'DialDelay', 'MasterCode', 'ModelNumber', 'PhoneNumber'],
     );
-    assert.equal(soapField(calls[0].body, 'UserID'), 'acct1');
-    assert.equal(soapField(calls[0].body, 'password'), 'secret');
-    assert.equal(soapField(calls[0].body, 'UserTime'), 'Sat Dec  5 12:34:56 2026');
-    assert.equal(soapField(calls[0].body, 'DialDelay'), '17');
-    assert.equal(soapField(calls[0].body, 'MasterCode'), '99');
-    assert.equal(soapField(calls[0].body, 'ModelNumber'), '012AA000');
-    assert.equal(soapField(calls[0].body, 'PhoneNumber'), '5550101');
+    assert.equal(soapField(c0.body, 'UserID'), 'acct1');
+    assert.equal(soapField(c0.body, 'password'), 'secret');
+    assert.equal(soapField(c0.body, 'UserTime'), 'Sat Dec  5 12:34:56 2026');
+    assert.equal(soapField(c0.body, 'DialDelay'), '17');
+    assert.equal(soapField(c0.body, 'MasterCode'), '99');
+    assert.equal(soapField(c0.body, 'ModelNumber'), '012AA000');
+    assert.equal(soapField(c0.body, 'PhoneNumber'), '5550101');
 
     const cellReq = buildSession1812Request('residents', {
       user: 'acct1', password: 'secret', masterCode: '0123', phoneNumber: '5550101', connType: 'dks_cellular', now,
     });
     await client.startSessionSystem1812Cell(cellReq);
+    const c1 = must(calls[1]);
     assert.deepEqual(
-      soapElements(calls[1].body, 'StartSessionSystem1812Cell'),
+      soapElements(c1.body, 'StartSessionSystem1812Cell'),
       ['UserID', 'password', 'UserTime', 'MasterCode', 'ModelNumber', 'PhoneNumber'],
     );
-    assert.equal(soapField(calls[1].body, 'DialDelay'), undefined);
-    assert.equal(soapField(calls[1].body, 'MasterCode'), '123');
+    assert.equal(soapField(c1.body, 'DialDelay'), undefined);
+    assert.equal(soapField(c1.body, 'MasterCode'), '123');
   });
 });
 
@@ -223,20 +226,21 @@ test('pullFromGate1812 handles residents (data1812.BIN) and transactions (500, R
     });
 
     const resPull = await pullFromGate1812(client, 'residents', req, { connType: 'dks_cellular', waitOptions: { intervalMs: 1 } });
-    assert.equal(resPull.files[DATA1812_FILE].length, DATA1812_SIZE);
-    assert.equal(resPull.files[DATA1812_FILE][0], 0xab);
-    assert.equal(soapField(calls.find((c) => c.op === 'GetDataFile')!.body, 'fileType'), 'data1812.BIN');
+    const resDataFile = must(resPull.files[DATA1812_FILE]);
+    assert.equal(resDataFile.length, DATA1812_SIZE);
+    assert.equal(resDataFile[0], 0xab);
+    assert.equal(soapField(must(calls.find((c) => c.op === 'GetDataFile')).body, 'fileType'), 'data1812.BIN');
 
     calls.length = 0;
     const modemReq = buildSession1812Request('transactions', {
       user: 'acct1', password: 'pw', masterCode: '1234', phoneNumber: '5550102', connType: 'im_server_modem',
     });
     const txPull = await pullFromGate1812(client, 'transactions', modemReq, { connType: 'im_server_modem', waitOptions: { intervalMs: 1 } });
-    assert.equal(txPull.files['rcv_out.bin'].length, 6_528);
-    assert.equal(soapField(calls.find((c) => c.op === 'ReceiveTransactionData')!.body, 'TransactionBytes'), '500');
-    assert.equal(soapField(calls.find((c) => c.op === 'GetDataFile')!.body, 'fileType'), 'RCV_OUT.BIN');
-    assert.equal(calls[0].op, 'StartSessionSystem1812');
-    assert.equal(calls.at(-1)!.op, 'EndSession');
+    assert.equal(must(txPull.files['rcv_out.bin']).length, 6_528);
+    assert.equal(soapField(must(calls.find((c) => c.op === 'ReceiveTransactionData')).body, 'TransactionBytes'), '500');
+    assert.equal(soapField(must(calls.find((c) => c.op === 'GetDataFile')).body, 'fileType'), 'RCV_OUT.BIN');
+    assert.equal(must(calls[0]).op, 'StartSessionSystem1812');
+    assert.equal(must(calls.at(-1)).op, 'EndSession');
 
     // Wrong case is rejected before hitting the wire
     await assert.rejects(() => client.getDataFile('sess-p1', 'data1812.bin'), /data1812\.BIN/);
@@ -276,14 +280,13 @@ test('pushToGate1812 blocks with 409 when writes are disabled and sends 12,288 l
       connType: 'dks_cellular',
       waitOptions: { intervalMs: 1 },
     });
-    const sendCall = calls.find((c) => c.op === 'Send1812')!;
-    assert.ok(sendCall);
+    const sendCall = must(calls.find((c) => c.op === 'Send1812'));
     assert.deepEqual(soapElements(sendCall.body, 'Send1812'), ['SessionID', 'data1812_bin']);
-    const hex = soapField(sendCall.body, 'data1812_bin')!;
+    const hex = must(soapField(sendCall.body, 'data1812_bin'));
     assert.equal(hex.length, 12_288);
     assert.match(hex, /^[0-9a-f]{12288}$/);
     assert.equal(hex.slice(0x20, 0x24), 'abcd');
-    assert.equal(calls.at(-1)!.op, 'EndSession');
+    assert.equal(must(calls.at(-1)).op, 'EndSession');
   });
 });
 
@@ -297,8 +300,8 @@ test('parseRelayStatus1812 decodes state/error bytes and rejects invalid replies
 
   // Built-in relays 0..1 ignore error bits
   const builtIn = parseRelayStatus1812('ABCDEFGH00C0');
-  assert.equal(builtIn[0].state, 'Off');
-  assert.equal(builtIn[1].state, 'Off');
+  assert.equal(must(builtIn[0]).state, 'Off');
+  assert.equal(must(builtIn[1]).state, 'Off');
 
   for (const bad of [null, undefined, '', '   ', 'Error: timeout', 'error', '0123456789a', '00000000zzzz']) {
     assert.throws(() => parseRelayStatus1812(bad));
@@ -335,12 +338,13 @@ test('checkRelays1812 and controlRelays1812 are sessionless, diff changes, respe
 
     const status = await checkRelays1812(client, cred);
     assert.equal(status.length, 4);
-    assert.equal(status[0].state, 'On');
-    assert.equal(status[2].code, '2');
-    assert.deepEqual(soapElements(calls[0].body, 'GetRelays1812'), ['UserID', 'Password', 'PhoneNumber', 'MasterCode']);
-    assert.equal(soapField(calls[0].body, 'UserID'), 'acct1');
-    assert.equal(soapField(calls[0].body, 'Password'), 'pw');
-    assert.equal(soapField(calls[0].body, 'MasterCode'), '55');
+    assert.equal(must(status[0]).state, 'On');
+    assert.equal(must(status[2]).code, '2');
+    const getCall = must(calls[0]);
+    assert.deepEqual(soapElements(getCall.body, 'GetRelays1812'), ['UserID', 'Password', 'PhoneNumber', 'MasterCode']);
+    assert.equal(soapField(getCall.body, 'UserID'), 'acct1');
+    assert.equal(soapField(getCall.body, 'Password'), 'pw');
+    assert.equal(soapField(getCall.body, 'MasterCode'), '55');
     assert.ok(!calls.some((c) => c.op.startsWith('StartSession')));
 
     // Out-of-range relay rejected by cred.maxRelays (4 -> 0..3) before hitting SetRelays1812
@@ -377,8 +381,8 @@ test('checkRelays1812 and controlRelays1812 are sessionless, diff changes, respe
     assert.equal(setTries, 3);
     assert.deepEqual(delays, [2500, 2500]);
     assert.equal(calls.length, 3);
-    assert.equal(res.after[1].state, 'On');
-    assert.deepEqual(soapElements(calls[0].body, 'SetRelays1812'), ['UserID', 'Password', 'PhoneNumber', 'MasterCode', 'Settings']);
+    assert.equal(must(res.after[1]).state, 'On');
+    assert.deepEqual(soapElements(must(calls[0]).body, 'SetRelays1812'), ['UserID', 'Password', 'PhoneNumber', 'MasterCode', 'Settings']);
   });
 });
 

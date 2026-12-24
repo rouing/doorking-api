@@ -1,0 +1,17 @@
+# High-signal OpenAPI structural ruleset for DoorKing (api/docs/openapi.json).
+# Focuses on real spec/schema/ref/parameter bugs without style noise (missing examples/descriptions).
+extends:
+  - - vacuum:oas
+    - "off"
+rules:
+  oas3-schema: true
+  path-params: true
+  path-declarations-must-exist: true
+  path-not-include-query: true
+  operation-operationId: true
+  operation-operationId-unique: true
+  operation-parameters: true
+  oas3-operation-security-defined: true
+  duplicated-entry-in-enum: true
+  no-$ref-siblings: true
+  oas3-api-servers: true

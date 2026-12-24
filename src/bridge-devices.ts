@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { userKey } from './users.ts';
 
 export type BridgeBoardVariant = 'p4-eth' | 'p4-wifi6' | 'p4-nano';
@@ -108,7 +109,7 @@ export function displayIdOf(id: string): string {
 
 /** Normalizes a user-entered bridge device ID or throws the `AC-17` 400 error. */
 export function normalizeDeviceId(input: unknown): string {
-  const clean = String(input ?? '').trim().replace(/[-\s]/g, '').toLowerCase();
+  const clean = toText(input).trim().replace(/[-\s]/g, '').toLowerCase();
   if (!DEVICE_ID_RE.test(clean)) {
     throw httpError('Enter the 16-character bridge ID shown by the device (digits 0-9 and letters a-f).');
   }
@@ -117,7 +118,7 @@ export function normalizeDeviceId(input: unknown): string {
 
 /** Normalizes a user-entered Crockford Base32 claim code to canonical `XXXX-XXXX` or throws the `AC-17` 400 error. */
 export function normalizeClaimCode(input: unknown): string {
-  const clean = String(input ?? '').trim().replace(/[-\s]/g, '').toUpperCase();
+  const clean = toText(input).trim().replace(/[-\s]/g, '').toUpperCase();
   if (!CLAIM_CODE_CLEAN_RE.test(clean)) {
     throw httpError('Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).');
   }
@@ -193,7 +194,8 @@ export async function registerBridgeDevice(
          RETURNING *`,
         [params.id, params.spkiBase64, name, owner, firmware, boardVariant, keySource, gatePhone],
       );
-      return inserted!;
+      if (!inserted) throw httpError('Failed to register bridge device.', 500);
+      return inserted;
     } catch (err) {
       if ((err as { code?: string })?.code === '23505') {
         throw httpError('This bridge was just registered by someone else.', 409);
@@ -325,7 +327,7 @@ export async function soleGateBridge(store: Store, gatePhone: string): Promise<s
     'SELECT id FROM bridge_devices WHERE gate_phone = $1 AND revoked_at IS NULL LIMIT 2',
     [phoneDigits(gatePhone)],
   );
-  return rows.length === 1 ? rows[0].id : null;
+  return rows.length === 1 ? (rows[0]?.id ?? null) : null;
 }
 
 /** Updates `last_seen_at` (and optionally `firmware`) at most once per minute (`DB-3`). */
@@ -360,7 +362,7 @@ export async function bridgeChoiceRefusal(
   if (opts.bridgeEnabled === false) {
     return { status: 403, message: 'Serial bridge gate connections are turned off on this server' };
   }
-  const clean = String(id ?? '').trim().replace(/[-\s]/g, '').toLowerCase();
+  const clean = toText(id).trim().replace(/[-\s]/g, '').toLowerCase();
   if (!DEVICE_ID_RE.test(clean)) {
     return { status: 400, message: 'Choose a bridge device (its 16-character ID).' };
   }

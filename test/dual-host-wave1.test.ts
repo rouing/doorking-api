@@ -13,6 +13,7 @@ import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { createAuth } from '../web/auth.ts';
 import { createContext } from '../web/context.ts';
+import { must } from './helpers/assert.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -80,8 +81,8 @@ function httpJson(
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
       res.on('end', () => {
-        let parsed: Record<string, unknown> = {};
-        try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
+        let parsed: Record<string, unknown>;
+        try { parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { parsed = { raw }; }
         resolve({ status: res.statusCode || 0, body: parsed, cookies: res.headers['set-cookie'] || [] });
       });
     });
@@ -119,7 +120,7 @@ test('config: apps defaults, env overrides, and strict HTTPS validation', () => 
       ['ANDROID_PLAY_URL', 'http://play.example.com/insecure'],
       ['WINDOWS_STORE_URL', 'javascript:alert(1)'],
       ['WINDOWS_DOWNLOAD_URL', 'ftp://downloads.example.com/app.msix'],
-    ]) {
+    ] as const) {
       assert.throws(
         () => dk.loadConfig({ file, env: { [envKey]: badUrl }, args: [] }),
         /must be an https:\/\/ URL/,
@@ -180,7 +181,7 @@ test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, 
       assert.equal(rp.rpID, lc);
       assert.ok(Array.isArray(rp.origin));
       assert.equal(rp.origin[0], `https://${lc}`);
-      assert.ok(rp.origin[1].startsWith('android:apk-key-hash:'));
+      assert.ok(must(rp.origin[1]).startsWith('android:apk-key-hash:'));
       assert.equal(auth.isPublic(reqFor(host)), true);
       assert.equal(auth.ssoRedirect(reqFor(host), provider), `https://${lc}/api/sso/${provider.id}/callback`);
     }
@@ -228,11 +229,11 @@ test('email encrypted body and body_html: roundtrip, plain-text only, and NULL s
     assert.deepEqual(res, { sent: 2, failed: 0 });
     assert.equal(delivered.length, 2);
 
-    const mpDelivered = delivered.find((m) => m.to === 'alice@example.com')!;
+    const mpDelivered = must(delivered.find((m) => m.to === 'alice@example.com'));
     assert.equal(mpDelivered.text, 'Secret token 12345');
     assert.equal(mpDelivered.html, '<p>Secret token <strong>12345</strong></p>');
 
-    const legacyDelivered = delivered.find((m) => m.to === 'legacy@example.com')!;
+    const legacyDelivered = must(delivered.find((m) => m.to === 'legacy@example.com'));
     assert.equal(legacyDelivered.text, 'Legacy body text');
     assert.equal('html' in legacyDelivered, false);
 
@@ -552,8 +553,10 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
         subject: 'sub-sso-1',
         email: 'sso@example.com',
         emailVerified: true,
+        name: '',
+        hd: '',
         groups: [],
-        auth: { amr: [], acr: null, authTime: null },
+        auth: { amr: [], acr: '', authTime: null },
       },
       strong: false,
       native: false,

@@ -107,7 +107,14 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     tidyingAll = true;
     try {
       const phones = new Set((await dk.all<{ phone: string }>(store, 'SELECT phone FROM cameras')).map((row) => row.phone));
-      if (fs.existsSync(ROOT)) for (const name of fs.readdirSync(ROOT)) if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots'))) phones.add(name);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
+      if (fs.existsSync(ROOT)) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
+        for (const name of fs.readdirSync(ROOT)) {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- name is digits-only under ROOT
+          if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots'))) phones.add(name);
+        }
+      }
       for (const phone of phones) {
         try { await tidyGateSnapshots(phone, path.join(ROOT, phone)); } catch (err) {
           logger('camera').error`Gate ${phone}: snapshot clean-up failed: ${(err as Error).message}`;
@@ -208,8 +215,8 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     mode: 'Save', frames: 'Frames per transaction', framesAfter: 'Frames after the minute', clipTries: 'Video tries', events: 'Transactions', backfillHours: 'Look back (hours)',
     keepDays: 'Keep pictures',
   };
-  const cameraText = (key: string, value: unknown): string => (key === 'keepDays' ? (value && (typeof value === 'number' || typeof value === 'string') ? `${value} days` : 'Forever') : value == null ? '' : key === 'channels'
-    ? (value as CameraChannel[]).map((channel) => `${channel.channel}${channel.name ? ` ${channel.name}` : ''}${channel.relays?.length ? ` (relays ${channel.relays.join(', ')})` : ''}`).join(', ') : String(value));
+  const cameraText = (key: string, value: unknown): string => (key === 'keepDays' ? (value && (typeof value === 'number' || typeof value === 'string') ? `${value} days` : 'Forever') : value === null || value === undefined ? '' : key === 'channels'
+    ? (value as CameraChannel[]).map((channel) => `${channel.channel}${channel.name ? ` ${channel.name}` : ''}${channel.relays?.length ? ` (relays ${channel.relays.join(', ')})` : ''}`).join(', ') : dk.toText(value));
   /**
    * Saves the gate's camera settings and records the change (never the password) in the gate's history.
    *

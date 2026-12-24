@@ -11,6 +11,22 @@ import {
   softAuthenticator, withServer, signIn,
   holdQuery, CLEAR_RELAY_HOLD_SQL, RELAY_BUSY_TEXT, gateLoginAs, withHeldWebhook,
 } from './helpers/gate-cache-harness.ts';
+import { must } from './helpers/assert.ts';
+
+interface HttpErr extends Error { status?: number }
+interface ChangeField { field: string; from?: unknown; to?: unknown }
+interface ChangeRow { key: string; fields: ChangeField[] }
+interface RelayItem { relay: number }
+interface JobDto { state?: string; phoneNumber?: string; account?: string; finishedAt?: unknown }
+interface GateListRow { phoneNumber: string; role: string }
+interface RegOpts { rp: { id?: string }; challenge: string }
+interface AuthOpts { rpId?: string; challenge: string }
+const portOf = (server: http.Server): number => {
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Server not listening');
+  return addr.port;
+};
+const isHttpErr = (err: unknown): err is HttpErr => err instanceof Error;
 
 test('server: GET /api/health and /api/version return API metadata, and headless API returns JSON 404 for /', withServer(async ({ call }) => {
   const health = await call('GET', '/api/health');
@@ -51,13 +67,13 @@ test('server: scoped API keys enforce granular permissions alongside gate role',
   assert.strictEqual(gotVendor.body.type, 'Vendor');
   const deniedSend = await call('POST', `/api/gates/${GATE_A.phoneNumber}/send`, { key: scopedKey, body: {} });
   assert.strictEqual(deniedSend.status, 403);
-  assert.match(deniedSend.body.error, /gate:send/);
+  assert.match(dk.toText(deniedSend.body.error), /gate:send/);
   const deniedRelay = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { key: scopedKey, body: { relay: 0, action: 'open' } });
   assert.strictEqual(deniedRelay.status, 403);
-  assert.match(deniedRelay.body.error, /relays:trigger/);
+  assert.match(dk.toText(deniedRelay.body.error), /relays:trigger/);
   const deniedTx = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data`, { key: scopedKey });
   assert.strictEqual(deniedTx.status, 403);
-  assert.match(deniedTx.body.error, /transactions:read/);
+  assert.match(dk.toText(deniedTx.body.error), /transactions:read/);
 }));
 
 test('server: GET /send returns human-readable From -> To changes for unsent edits', withServer(async ({ store, call }) => {
@@ -70,10 +86,11 @@ test('server: GET /send returns human-readable From -> To changes for unsent edi
   assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/settings`, { cookie, body: { talkTime: '2:00' } })).status, 200);
   const preview = await call('GET', `/api/gates/${GATE_A.phoneNumber}/send`, { cookie });
   assert.strictEqual(preview.status, 200);
-  assert.ok(Array.isArray(preview.body.changes) && preview.body.changes.length >= 2);
-  const resChange = preview.body.changes.find((c) => c.key === '101');
+  const changes = preview.body.changes as ChangeRow[];
+  assert.ok(Array.isArray(changes) && changes.length >= 2);
+  const resChange = changes.find((c) => c.key === '101');
   assert.ok(resChange && resChange.fields.some((f) => f.field === 'Name' && f.from === 'Smith, J' && f.to === 'Smith, Jane'));
-  const talkChange = preview.body.changes.find((c) => c.key === 'talkTime');
+  const talkChange = changes.find((c) => c.key === 'talkTime');
   assert.ok(talkChange && talkChange.fields.some((f) => f.to === '2:00'));
 }));
 
@@ -83,8 +100,9 @@ test('server: timed Safe Hold-Open saves a relay timer, cancels cleanly, and aut
   const cookie = await signIn(call, 'alice', PW);
   const held = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, { cookie, body: { '1': true, holdMinutes: 30 } });
   assert.strictEqual(held.status, 200);
-  assert.strictEqual(held.body.timers.length, 1);
-  assert.strictEqual(held.body.timers[0].relay, 1);
+  const heldTimers = held.body.timers as RelayItem[];
+  assert.strictEqual(heldTimers.length, 1);
+  assert.strictEqual(must(heldTimers[0]).relay, 1);
   assert.strictEqual(dks.relays()[1], '1');
   // Move timer into the past and trigger checkRelayTimers -> relay auto-releases and timer clears.
   await dk.recordRelayHold(store, GATE_A.phoneNumber, 1, new Date(Date.now() - 1000), 'alice');
@@ -104,7 +122,8 @@ test('server: a board profile removes opening a relay, never releasing it', with
   await dk.registerGate(store, GATE_A, 'alice');
   const cookie = await signIn(call, 'alice', PW);
   const relays = `/api/gates/${GATE_A.phoneNumber}/relays`;
-  const profile = (boardModel, boardRevision = null) => dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel, boardRevision, memPlus: null });
+  const profile = (boardModel: dk.BoardModel | null, boardRevision: dk.BoardRevision | null = null) =>
+    dk.setGateBoardProfile(store, GATE_A.phoneNumber, { boardModel, boardRevision, memPlus: null });
 
   // Relay 0 on an 1834 is not offered: opening it is the 400 that names the model; releasing it still works.
   assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': true, holdMinutes: 30 } })).status, 200);
@@ -120,7 +139,7 @@ test('server: a board profile removes opening a relay, never releasing it', with
   await dk.setPrefs(store, GATE_A.phoneNumber, { tracker: { enabled: true, tracker1: true, tracker2: false } });
   const tracker = await call('PUT', relays, { cookie, body: { '12': true } });
   assert.strictEqual(tracker.status, 400);
-  assert.match(tracker.body.error, /^The 1834 does not have Tracker expansion\./);
+  assert.match(dk.toText(tracker.body.error), /^The 1834 does not have Tracker expansion\./);
   assert.strictEqual((await call('PUT', relays, { cookie, body: { '12': false } })).status, 200);
   // In one request, the release of a relay the profile removed does not block the opening of one it offers.
   assert.strictEqual((await call('PUT', relays, { cookie, body: { '0': false, '2': true } })).status, 200);
@@ -132,14 +151,14 @@ test('server: a board profile removes opening a relay, never releasing it', with
   assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 30 } })).status, 200);
   await profile('1833', 'X');
   const text = 'Live relay control needs board revision Y or later, and this gate\'s board revision is set to X. If that is wrong, change it in Gate login.';
-  for (const [method, url, body] of [['GET', relays], ['PUT', relays, { '1': true }], ['DELETE', `${relays}/1/timer`]]) {
+  for (const [method, url, body] of [['GET', relays], ['PUT', relays, { '1': true }], ['DELETE', `${relays}/1/timer`]] as const) {
     const refused = await call(method, url, { cookie, body });
     assert.strictEqual(refused.status, 409, `${method} ${url}`);
     assert.strictEqual(refused.body.error, text, `${method} ${url}`);
   }
   assert.deepStrictEqual((await dk.listRelayTimers(store, GATE_A.phoneNumber)).map((t) => t.relay), [1], 'the cancel was refused');
-  await assert.rejects(app.modules.jobs.pulseRelay({ ...(await dk.getGate(store, GATE_A.phoneNumber)), role: 'admin', actor: 'alice' }, 1, 2),
-    (err) => err.status === 409 && err.message === text);
+  await assert.rejects(app.modules.jobs.pulseRelay({ ...must(await dk.getGate(store, GATE_A.phoneNumber)), role: 'admin', actor: 'alice', user: 'dksuser', password: 'dks-secret', dir: '' }, 1, 2),
+    (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === text);
   const released = await call('PUT', relays, { cookie, body: { '1': false } });
   assert.strictEqual(released.status, 200);
   assert.strictEqual(dks.relays()[1], '0');
@@ -200,7 +219,7 @@ test('server: relay hold records follow each relay path, and timer lists only sh
   dks.setRelayState('0000100000000000000');
   const read = await call('GET', relays, { cookie });
   assert.strictEqual(read.status, 200);
-  assert.deepStrictEqual(read.body.timers.map((t) => t.relay), [1]);
+  assert.deepStrictEqual((read.body.timers as RelayItem[]).map((t) => t.relay), [1]);
   assert.deepStrictEqual(await holds(), [[1, 'timed', 'alice'], [4, 'untimed', dk.RELAY_HOLD_SEEN_ON_BOARD]]);
   dks.failRelays(true);
   assert.notStrictEqual((await call('GET', relays, { cookie })).status, 200);
@@ -215,19 +234,19 @@ test('server: relay hold records follow each relay path, and timer lists only sh
   dks.failRelays(true);
   await app.modules.jobs.checkRelayTimers();
   dks.failRelays(false);
-  assert.strictEqual((await dk.listRelayTimers(store, phone))[0].attempts, 1);
+  assert.strictEqual(must((await dk.listRelayTimers(store, phone))[0]).attempts, 1);
 
   // A due timer whose row was renewed after it was found due sends no release, keeps its row and writes no event.
   await dk.run(store, 'DELETE FROM relay_timers WHERE phone = $1', [phone]);
   await dk.recordRelayHold(store, phone, 3, new Date(Date.now() - 1000), 'alice');
   const renewedAt = new Date(Date.now() + 3_600_000);
-  const query = store.db.query;
-  store.db.query = async (sql, params) => {
+  const query = store.db.query.bind(store.db);
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (/^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql)) {
-      await query.call(store.db, 'UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
+      await query('UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
     }
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   const callsBefore = dks.relayCalls();
   const eventsBefore = (await dk.listHistory(store, phone)).length;
   try { await app.modules.jobs.checkRelayTimers(); } finally { store.db.query = query; }
@@ -248,14 +267,14 @@ test('server: "Remove record" deletes one hold row, sends nothing, and is audite
   await dk.registerGate(store, GATE_A, 'alice');
   const cookie = await signIn(call, 'alice', PW);
   const phone = GATE_A.phoneNumber;
-  const remove = (relay, opts = { cookie }) => call('DELETE', `/api/gates/${phone}/relays/${relay}/hold-record`, opts);
+  const remove = (relay: number, opts: { cookie?: string; key?: string } = { cookie }) => call('DELETE', `/api/gates/${phone}/relays/${relay}/hold-record`, opts);
   await dk.recordRelayHold(store, phone, 1, new Date(Date.now() + 60_000), 'alice');
   await dk.recordRelayHold(store, phone, 2, null, dk.RELAY_HOLD_SEEN_ON_BOARD);
   // It needs no relay control: below Rev Y on a link without live relays it still works.
   await dk.updateGateLogin(store, phone, { connType: 'im_server_modem' });
   await dk.setGateBoardProfile(store, phone, { boardModel: '1833', boardRevision: 'X', memPlus: null });
   const login = await call('GET', `/api/gates/${phone}/login`, { cookie });
-  assert.deepStrictEqual(login.body.relayHolds.map((h) => h.relay), [1, 2]);
+  assert.deepStrictEqual((login.body.relayHolds as RelayItem[]).map((h) => h.relay), [1, 2]);
 
   const stepUp = await remove(1);
   assert.strictEqual(stepUp.status, 403);
@@ -266,9 +285,9 @@ test('server: "Remove record" deletes one hold row, sends nothing, and is audite
   assert.strictEqual(none.status, 404);
   assert.strictEqual(none.body.error, 'No hold is recorded for this relay');
   // Refused while the gate's connection is busy.
-  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
-  let finish;
-  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  const gate = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'alice', user: 'dksuser', password: 'dks-secret', dir: '' };
+  let finish!: () => void;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise<void>((resolve) => { finish = resolve; }));
   assert.strictEqual((await remove(1)).status, 409);
   finish();
   await holding;
@@ -276,7 +295,7 @@ test('server: "Remove record" deletes one hold row, sends nothing, and is audite
   const calls = dks.relayCalls();
   const timed = await remove(1);
   assert.strictEqual(timed.status, 200);
-  assert.deepStrictEqual(timed.body.relayHolds.map((h) => h.relay), [2]);
+  assert.deepStrictEqual((timed.body.relayHolds as RelayItem[]).map((h) => h.relay), [2]);
   const untimed = await remove(2);
   assert.strictEqual(untimed.status, 200);
   assert.deepStrictEqual(untimed.body.relayHolds, []);
@@ -331,19 +350,19 @@ test('server: a failed auto-release is not counted against a hold renewed meanwh
   await dk.recordRelayHold(store, phone, 2, new Date(Date.now() - 2000), 'alice');
   // The hold is renewed between the failed release and the failure count; the renewed time is already due.
   const renewedAt = new Date(Date.now() - 1000);
-  const query = store.db.query;
-  store.db.query = async (sql, params) => {
+  const query = store.db.query.bind(store.db);
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (/^UPDATE relay_timers SET attempts = attempts \+ 1/.test(sql)) {
-      await query.call(store.db, 'UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
+      await query('UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [phone, renewedAt.toISOString()]);
     }
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   dks.failRelays(true);
   try { await app.modules.jobs.checkRelayTimers(); } finally {
     store.db.query = query;
     dks.failRelays(false);
   }
-  const [row] = await dk.listRelayHolds(store, phone);
+  const row = must((await dk.listRelayHolds(store, phone))[0]);
   assert.deepStrictEqual([row.relay, row.releaseAt, row.attempts, row.lastError], [2, renewedAt.toISOString(), 0, null]);
   // No backoff was set for the renewed timer: the next check releases it.
   const callsBefore = dks.setRelaysCalls.length;
@@ -396,7 +415,7 @@ test('server: "Remove record" is refused to a gate editor, a read-only user and 
     ['eddie', 403, 'Only a gate admin can do this. Your access to this gate is read only.'],
     ['robin', 403, 'Only a gate admin can do this. Your access to this gate is read only.'],
     ['other', 404, 'Gate not found, or you have no access to it'],
-  ]) {
+  ] as const) {
     const cookie = await signIn(call, username, PW);
     assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200, username);
     const refused = await call('DELETE', `/api/gates/${phone}/relays/1/hold-record`, { cookie });
@@ -410,8 +429,9 @@ test('server: Gate login refuses a board profile that takes away what the gate u
   const phone = GATE_A.phoneNumber;
   const { login, profile, loginEvents } = await gateLoginAs(store, call, phone);
   const relayCalls = dks.relayCalls();
-  const holdText = async (holds) => dk.relayHoldRefusal(holds, await app.modules.context.effectiveRelayLabels(phone));
-  const refused = async (body, error) => {
+  const holdText = async (holds: ReadonlyArray<Pick<dk.RelayHold, 'relay' | 'setBy'>>) =>
+    dk.relayHoldRefusal(holds, await app.modules.context.effectiveRelayLabels(phone));
+  const refused = async (body: Record<string, unknown>, error: string) => {
     const res = await login(body);
     assert.deepStrictEqual([res.status, res.body.error], [409, error], JSON.stringify(body));
     assert.deepStrictEqual(await profile(), [null, null, null], 'nothing saved');
@@ -454,15 +474,15 @@ test('server: Gate login holds the gate\'s lock from its guards to its save', wi
   const { cookie, login, profile, loginEvents } = await gateLoginAs(store, call, phone);
   const relays = `/api/gates/${phone}/relays`;
   const holds = async () => (await dk.listRelayHolds(store, phone)).map((h) => h.relay);
-  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  const gate = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'alice', user: 'dksuser', password: 'dks-secret', dir: '' };
   const busyText = 'A live relay check is running on this gate\'s DKS login. Try again in a moment.';
 
   // While the lock is held: a timed hold, Buzz and a Web Serial lease are refused and write no row; each synchronous save is refused.
-  let finish;
-  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  let finish!: () => void;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise<void>((resolve) => { finish = resolve; }));
   try {
     assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } })).status, 409);
-    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err) => err.status === 409);
+    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err: unknown) => isHttpErr(err) && err.status === 409);
     assert.strictEqual((await call('POST', `/api/gates/${phone}/local-sync/begin`, { cookie, body: { what: 'relays' } })).status, 409);
     for (const body of [{ boardModel: '1833' }, { dksUser: 'otheruser', dksPassword: 'other-secret' }]) {
       const res = await login(body);
@@ -471,24 +491,24 @@ test('server: Gate login holds the gate\'s lock from its guards to its save', wi
   } finally { finish(); await holding; }
   assert.deepStrictEqual(await holds(), []);
   assert.deepStrictEqual(await profile(), [null, null, null]);
-  assert.strictEqual((await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
+  assert.strictEqual(must(await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
   assert.deepStrictEqual(await loginEvents(), []);
   assert.strictEqual((await call('PUT', relays, { cookie, body: { '1': false } })).status, 200, 'the next relay command is accepted');
 
   // A timed hold asked for while the guard reads the hold rows is refused, and the profile is saved with no row.
-  const query = store.db.query;
+  const query = store.db.query.bind(store.db);
   let armed = true;
-  let raced;
-  store.db.query = async (sql, params) => {
+  let raced: { status: number; body: Record<string, unknown> } | undefined;
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (armed && /^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql)) {
       armed = false;
       raced = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } });
     }
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   let saved;
   try { saved = await login({ boardModel: '1833', boardRevision: 'X' }); } finally { store.db.query = query; }
-  assert.deepStrictEqual([raced.status, raced.body.error], [409, busyText]);
+  assert.deepStrictEqual([must(raced).status, must(raced).body.error], [409, busyText]);
   assert.strictEqual(saved.status, 200);
   assert.deepStrictEqual(await profile(), ['1833', 'X', null]);
   assert.deepStrictEqual(await holds(), []);
@@ -501,7 +521,7 @@ test('server: Gate login holds the gate\'s lock from its guards to its save', wi
   assert.strictEqual(seen.status, 409);
   assert.strictEqual(seen.body.error, dk.relayHoldRefusal([{ relay: 2, setBy: 'bob' }], await app.modules.context.effectiveRelayLabels(phone)));
   assert.deepStrictEqual(await profile(), [null, null, null]);
-  assert.strictEqual((await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
+  assert.strictEqual(must(await dk.getGate(store, phone)).dksUser, GATE_A.dksUser);
 }));
 
 test('server: the gate\'s lock holds a gate whose lock key is empty', withServer(async ({ app, store, dks }) => {
@@ -509,16 +529,16 @@ test('server: the gate\'s lock holds a gate whose lock key is empty', withServer
   await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'alice');
   await dk.run(store, 'UPDATE managed_gates SET dks_user = $1 WHERE phone = $2', ['', phone]);
-  const gate = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  const gate = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'alice', user: '', password: 'dks-secret', dir: '' };
   assert.strictEqual(app.modules.jobs.lockKeyOf(gate), '');
   const calls = dks.relayCalls();
 
-  let finish;
-  const holding = app.modules.jobs.withAccount(gate, () => new Promise((resolve) => { finish = resolve; }));
+  let finish!: () => void;
+  const holding = app.modules.jobs.withAccount(gate, () => new Promise<void>((resolve) => { finish = resolve; }));
   try {
     assert.strictEqual(app.modules.jobs.accountBusy(gate), true);
-    await assert.rejects(app.modules.jobs.withAccount(gate, async () => 'ran'), (err) => err.status === 409 && err.message === RELAY_BUSY_TEXT);
-    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err) => err.status === 409 && err.message === RELAY_BUSY_TEXT);
+    await assert.rejects(app.modules.jobs.withAccount(gate, async () => 'ran'), (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === RELAY_BUSY_TEXT);
+    await assert.rejects(app.modules.jobs.pulseRelay(gate, 1, 2), (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === RELAY_BUSY_TEXT);
   } finally { finish(); await holding; }
   assert.strictEqual(dks.relayCalls(), calls, 'no relay call was made');
   assert.strictEqual(app.modules.jobs.accountBusy(gate), false);
@@ -528,7 +548,7 @@ test('server: a saved board profile is audited on every branch of Gate login, af
   const phone = GATE_A.phoneNumber;
   const { login, profile, loginEvents } = await gateLoginAs(store, call, phone);
   await dk.setPrefs(store, phone, { alerts: { extraRecipients: [{ email: 'audit@example.org', categories: ['adminAudit'] }] } });
-  const alerts = async () => Number((await dk.one(store, 'SELECT count(*) AS n FROM emails WHERE subject LIKE $1', ['%Gate board profile changed%'])).n);
+  const alerts = async () => Number(must(await dk.one<{ n: string | number }>(store, 'SELECT count(*) AS n FROM emails WHERE subject LIKE $1', ['%Gate board profile changed%'])).n);
   const PROFILE_EVENT = 'Changed the gate\'s board profile';
 
   // A profile-only save: changed: true, one event and one alert.
@@ -539,9 +559,9 @@ test('server: a saved board profile is audited on every branch of Gate login, af
   assert.deepStrictEqual([same.status, same.body.changed], [200, false]);
 
   // The check job is refused as busy before mutating board profile: profile stays '1835' and no extra audit is written.
-  const other = { ...GATE_A, phoneNumber: '5550199', dksUser: 'otheruser', connType: 'dks_cellular', role: 'admin', actor: 'alice' };
-  let finish;
-  const holding = app.modules.jobs.withAccount(other, () => new Promise((resolve) => { finish = resolve; }));
+  const other = { ...GATE_A, phoneNumber: '5550199', dksUser: 'otheruser', connType: 'dks_cellular' as const, boardInfo: null, boardModel: null, boardRevision: null, memPlus: null, addedBy: 'alice', addedAt: '', role: 'admin' as const, actor: 'alice', user: 'otheruser', password: 'dks-secret', dir: '' };
+  let finish!: () => void;
+  const holding = app.modules.jobs.withAccount(other, () => new Promise<void>((resolve) => { finish = resolve; }));
   let busy;
   try { busy = await login({ masterCode: '5678', dksUser: 'otheruser', dksPassword: 'other-secret', boardModel: '1837' }); } finally { finish(); await holding; }
   assert.strictEqual(busy.status, 409);
@@ -549,12 +569,12 @@ test('server: a saved board profile is audited on every branch of Gate login, af
   assert.deepStrictEqual([await loginEvents(), await alerts()], [[PROFILE_EVENT], 1]);
 
   // The check job starts: it is already claimed when the profile's event is written.
-  const query = store.db.query;
-  let stateAtEvent;
-  store.db.query = async (sql, params) => {
-    if (/^INSERT INTO history/.test(sql) && String(params?.[2]).includes(PROFILE_EVENT)) stateAtEvent = app.modules.jobs.currentJob(phone).state;
-    return query.call(store.db, sql, params);
-  };
+  const query = store.db.query.bind(store.db);
+  let stateAtEvent: string | undefined;
+  store.db.query = (async (sql: string, params?: unknown[]) => {
+    if (/^INSERT INTO history/.test(sql) && dk.toText(params?.[2]).includes(PROFILE_EVENT)) stateAtEvent = app.modules.jobs.currentJob(phone).state;
+    return query(sql, params);
+  }) as typeof store.db.query;
   let started;
   try { started = await login({ masterCode: '5678', boardModel: '1838' }); } finally { store.db.query = query; }
   assert.deepStrictEqual([started.status, started.body], [202, { checking: true }]);
@@ -569,38 +589,38 @@ test('server: a request that can start a hold is refused when the gate\'s connec
   const { cookie } = await gateLoginAs(store, call, phone);
   const relays = `/api/gates/${phone}/relays`;
   const busyText = 'A live relay check is running on this gate\'s DKS login. Try again in a moment.';
-  const stale = { ...(await dk.getGate(store, phone)), role: 'admin', actor: 'alice' };
+  const stale = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'alice', user: 'dksuser', password: 'dks-secret', dir: '' };
   const session = { user: 'alice', tokenHash: 'test-token' };
   await dk.updateGateLogin(store, phone, { masterCode: '9999' });
   const calls = dks.relayCalls();
 
-  await assert.rejects(app.modules.jobs.pulseRelay(stale, 1, 2), (err) => err.status === 409 && err.message === busyText);
-  await assert.rejects(app.modules.jobs.beginLocalSync(stale, session, 'relays'), (err) => err.status === 409 && err.message === busyText);
+  await assert.rejects(app.modules.jobs.pulseRelay(stale, 1, 2), (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === busyText);
+  await assert.rejects(app.modules.jobs.beginLocalSync(stale, session, 'relays'), (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === busyText);
   assert.notStrictEqual(app.modules.jobs.currentJob(phone).state, 'running', 'no lease is left behind');
   assert.strictEqual(app.modules.jobs.accountBusy(stale), false);
   // A gate read that throws leaves no lease behind either.
-  const query = store.db.query;
-  store.db.query = async (sql, params) => {
+  const query = store.db.query.bind(store.db);
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (/^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/.test(sql)) throw new Error('simulated read failure');
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   try {
     await assert.rejects(app.modules.jobs.beginLocalSync(stale, session, 'relays'), /simulated read failure/);
   } finally { store.db.query = query; }
   assert.notStrictEqual(app.modules.jobs.currentJob(phone).state, 'running');
 
   // PUT /relays given the gate before the change (the change is saved right after the route has read the gate).
-  const raceRelays = async (body, change) => {
+  const raceRelays = async (body: Record<string, unknown>, change: () => Promise<unknown>) => {
     let armed = true;
-    store.db.query = async (sql, params) => {
+    store.db.query = (async (sql: string, params?: unknown[]) => {
       if (armed && /^SELECT \* FROM managed_gates WHERE phone = \$1 AND verified = true$/.test(sql)) {
         armed = false;
-        const result = await query.call(store.db, sql, params);
+        const result = await query(sql, params);
         await change();
         return result;
       }
-      return query.call(store.db, sql, params);
-    };
+      return query(sql, params);
+    }) as typeof store.db.query;
     try { return await call('PUT', relays, { cookie, body }); } finally { store.db.query = query; }
   };
   const opened = await raceRelays({ '1': true, holdMinutes: 5 }, () => dk.updateGateLogin(store, phone, { masterCode: '1234' }));
@@ -625,8 +645,8 @@ test('server: the default Buzz relay is the first openable one, and a present li
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, { ...GATE_A, systemFamily: 'series4e', connType: 'im_server_modem', boardModel: '1818' }, 'alice');
   const cookie = await signIn(call, 'alice', PW);
-  const save = (residentPortal) => call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie, body: { residentPortal } });
-  const stored = async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal.buzzRelays;
+  const save = (residentPortal: Record<string, unknown>) => call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie, body: { residentPortal } });
+  const stored = async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal?.buzzRelays;
   // The 1818 has no Relay 0: a stored [0] becomes [] on a pulse-seconds save, and Buzz offers no relay.
   await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true, buzzRelays: [0] } });
   assert.strictEqual((await save({ pulseSeconds: 5 })).status, 200);
@@ -657,10 +677,10 @@ test('server: pull archive dedupes identical pulls, diffs against working copy, 
   assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie, body: { name: 'Smith, Edited' } })).status, 200);
   const list = await call('GET', `/api/gates/${GATE_A.phoneNumber}/pull-archive`, { cookie });
   assert.strictEqual(list.status, 200);
-  assert.strictEqual(list.body.pulls.length, 1);
+  assert.strictEqual((list.body.pulls as unknown[]).length, 1);
   const diff = await call('GET', `/api/gates/${GATE_A.phoneNumber}/pull-archive/${first.id}/diff`, { cookie });
   assert.strictEqual(diff.status, 200);
-  assert.ok(diff.body.changes.some((c) => c.key === '101' && c.fields.some((f) => f.from === 'Smith, Edited' && f.to === 'Smith, J')));
+  assert.ok((diff.body.changes as ChangeRow[]).some((c) => c.key === '101' && c.fields.some((f) => f.from === 'Smith, Edited' && f.to === 'Smith, J')));
   const restored = await call('POST', `/api/gates/${GATE_A.phoneNumber}/pull-archive/${first.id}/restore`, { cookie, body: {} });
   assert.strictEqual(restored.status, 200);
   const after = await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie });
@@ -671,9 +691,9 @@ test('buildAccessAudit finds dormant credentials, unknown cards, entry-code freq
   await pullInto(store);
   await dk.ensureCache(store, PHONE);
   // Seed two transactions: card 00504 (belongs to 101 Smith, J) admitted, and unknown card 20000 admitted; 102 stays dormant.
-  const bcd = (n) => parseInt(String(n), 16);
+  const bcd = (n: number) => parseInt(String(n), 16);
   const now = new Date();
-  const makeRec = (type, cardNum, admit) => {
+  const makeRec = (type: number, cardNum: number, admit: boolean) => {
     const h = now.getHours() % 12 || 12;
     const b = Buffer.from([bcd(now.getMonth() + 1), bcd(now.getDate()), bcd(h) | (now.getHours() >= 12 ? 0x20 : 0) | (admit ? 0x40 : 0), bcd(now.getMinutes()), type, 0, 0, 0, 0xff, 0xff]);
     b.writeUInt16BE(cardNum, 5);
@@ -684,7 +704,8 @@ test('buildAccessAudit finds dormant credentials, unknown cards, entry-code freq
   assert.ok(audit.dormant.some((d) => d.directoryCode === '102'), '102 has an entry code with no recent use');
   assert.ok(!audit.dormant.some((d) => d.directoryCode === '101'), '101 used card 00504 recently');
   assert.strictEqual(audit.unknownCards.length, 1);
-  assert.deepStrictEqual([audit.unknownCards[0].cardNumber, audit.unknownCards[0].uses, audit.unknownCards[0].admits, audit.unknownCards[0].denies], ['20000', 2, 1, 1]);
+  const unknown0 = must(audit.unknownCards[0]);
+  assert.deepStrictEqual([unknown0.cardNumber, unknown0.uses, unknown0.admits, unknown0.denies], ['20000', 2, 1, 1]);
   assert.strictEqual(audit.traffic.admits, 2);
   assert.strictEqual(audit.traffic.denies, 1);
 }));
@@ -693,22 +714,22 @@ test('webhooks: SSRF URL blocking, HMAC-SHA256 signing, delivery, retry backoff,
   assert.throws(() => dk.checkWebhookUrl('http://example.com/hook'), /https/);
   assert.throws(() => dk.checkWebhookUrl('https://127.0.0.1/hook'), /loopback/);
   assert.throws(() => dk.checkWebhookUrl('https://169.254.169.254/latest/meta-data'), /loopback/);
-  const received = [];
+  const received: Array<{ headers: http.IncomingHttpHeaders; body: string }> = [];
   let failNext = true;
   const receiver = http.createServer((req, res) => {
     let body = '';
-    req.on('data', (c) => { body += c; });
+    req.on('data', (c: Buffer) => { body += c.toString('utf8'); });
     req.on('end', () => {
       received.push({ headers: req.headers, body });
       res.statusCode = failNext ? 500 : 200;
       res.end('ok');
     });
   });
-  await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => { receiver.listen(0, '127.0.0.1', () => r()); });
   await dk.createUser(store, { username: 'alice', password: 'alice-password-123', createdBy: 't' });
   await dk.registerGate(store, GATE_A, 'alice');
   try {
-    const url = `http://127.0.0.1:${receiver.address().port}/hook`;
+    const url = `http://127.0.0.1:${portOf(receiver)}/hook`;
     const { webhook, secret } = await dk.createWebhook(store, PHONE, { name: 'HA', url, events: ['relay.changed'] }, 'alice', true);
     assert.ok(secret.startsWith('whsec_'));
     assert.strictEqual(await dk.queueWebhookEvent(store, PHONE, 'pull.completed', {}), 0);
@@ -719,22 +740,23 @@ test('webhooks: SSRF URL blocking, HMAC-SHA256 signing, delivery, retry backoff,
     // First delivery fails (500) -> stays queued for retry.
     assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store, { fetchFn: localFetch }), { sent: 0, failed: 1 });
     let deliveries = await dk.listWebhookDeliveries(store, PHONE);
-    assert.deepStrictEqual([deliveries[0].status, deliveries[0].attempts, deliveries[0].lastStatus], ['queued', 1, 500]);
+    const del0 = must(deliveries[0]);
+    assert.deepStrictEqual([del0.status, del0.attempts, del0.lastStatus], ['queued', 1, 500]);
     // Second delivery succeeds (200) -> marked sent, valid HMAC signature.
     failNext = false;
     await dk.run(store, 'UPDATE webhook_deliveries SET next_try = now() - interval \'1 minute\'');
     assert.deepStrictEqual(await dk.deliverQueuedWebhooks(store, { fetchFn: localFetch }), { sent: 1, failed: 0 });
     deliveries = await dk.listWebhookDeliveries(store, PHONE);
-    assert.strictEqual(deliveries[0].status, 'sent');
-    const last = received[received.length - 1];
+    assert.strictEqual(must(deliveries[0]).status, 'sent');
+    const last = must(received[received.length - 1]);
     assert.strictEqual(last.headers['x-doorking-event'], 'relay.changed');
-    assert.strictEqual(last.headers['x-doorking-signature'], dk.signWebhookPayload(secret, String(last.headers['x-doorking-timestamp']), last.body));
+    assert.strictEqual(last.headers['x-doorking-signature'], dk.signWebhookPayload(secret, dk.toText(last.headers['x-doorking-timestamp']), last.body));
     // Test ping works synchronously and delete cascades deliveries.
     assert.strictEqual((await dk.sendTestWebhook(store, PHONE, webhook.id, localFetch)).ok, true);
     await dk.deleteWebhook(store, PHONE, webhook.id);
     assert.deepStrictEqual(await dk.listWebhookDeliveries(store, PHONE), []);
   } finally {
-    await new Promise((r) => receiver.close(r));
+    await new Promise<void>((r) => { receiver.close(() => r()); });
   }
 }));
 
@@ -794,7 +816,7 @@ test('server: editor role edits working copy + bulk/import, but cannot send, con
     body: { dryRun: true, rows: [{ directoryCode: '101', name: 'Smith, Imported' }, { directoryCode: '104', name: 'New Person', phone: '5550104', areaCode: '214' }] },
   });
   assert.strictEqual(preview.status, 200);
-  assert.deepStrictEqual([preview.body.added, preview.body.updated, preview.body.errors.length], [1, 1, 0]);
+  assert.deepStrictEqual([preview.body.added, preview.body.updated, (preview.body.errors as unknown[]).length], [1, 1, 0]);
   // dryRun did not save.
   assert.strictEqual((await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents/101`, { cookie: edCookie })).body.name, 'Smith, Ed');
   // Apply import saves both in one History entry.
@@ -831,9 +853,9 @@ test('server: simultaneous wrong sign-ins cannot burst past the rate limit', wit
 test('server: changing your own password needs the current one, and a different new one', withServer(async ({ store, call }) => {
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
-  const change = (current, password) => call('PUT', '/api/me/password', { cookie, body: { current, password } });
+  const change = (current: string, password: string) => call('PUT', '/api/me/password', { cookie, body: { current, password } });
   assert.strictEqual((await change('wrong password here', NEW_PW)).status, 403);
-  assert.match((await change(PW, PW)).body.error, /different/);
+  assert.match(dk.toText((await change(PW, PW)).body.error), /different/);
   assert.strictEqual((await change(PW, NEW_PW)).status, 200);
   assert.ok(await dk.authenticate(store, 'alice', NEW_PW));
 }));
@@ -873,12 +895,12 @@ test('server: one gate connection at a time per DKS account; gates on other acco
   await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550122', dksUser: 'DKSUser' }, 'alice'); // the same login as GATE_A
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(800);
-  const pull = (phone) => call('POST', `/api/gates/${phone}/pull`, { cookie, body: { what: 'transactions' } });
+  const pull = (phone: string) => call('POST', `/api/gates/${phone}/pull`, { cookie, body: { what: 'transactions' } });
   assert.strictEqual((await pull(GATE_A.phoneNumber)).status, 202);
   assert.strictEqual((await pull('5550111')).status, 202, 'another DKS account is not blocked');
   const same = await pull('5550122');
   assert.strictEqual(same.status, 409);
-  assert.match(same.body.error, /same DKS login/);
+  assert.match(dk.toText(same.body.error), /same DKS login/);
   assert.strictEqual((await call('GET', '/api/gates/5550122/job', { cookie })).body.busyElsewhere, true);
   assert.strictEqual((await call('GET', '/api/gates/5550122/relays', { cookie })).status, 409, 'relay calls wait for the account too');
   const job = (await call('GET', `/api/gates/${GATE_A.phoneNumber}/job`, { cookie })).body;
@@ -905,15 +927,15 @@ test('server: the gate-add window shows the newest add of the user', withServer(
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(100);
-  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
-  const settled = async () => { while ((await call('GET', '/api/gate-add', { cookie })).body.job?.state === 'running') await new Promise((r) => setTimeout(r, 50)); };
+  const add = (phoneNumber: string) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
+  const settled = async () => { while (((await call('GET', '/api/gate-add', { cookie })).body.job as JobDto | undefined)?.state === 'running') await new Promise((r) => setTimeout(r, 50)); };
   for (const phone of ['5550111', '5550122']) {
     assert.strictEqual((await add(phone)).status, 202);
     await settled();
   }
   dks.hold(800);
   assert.strictEqual((await add('5550111')).status, 202);
-  const { job } = (await call('GET', '/api/gate-add', { cookie })).body;
+  const job = (await call('GET', '/api/gate-add', { cookie })).body.job as JobDto;
   assert.deepStrictEqual([job.phoneNumber, job.state, job.account], ['5550111', 'running', undefined]);
 }));
 
@@ -929,12 +951,12 @@ test('server: saved videos: byte ranges, a cancelled request closes the file, a 
   assert.strictEqual(jpg.status, 200);
   const missingJpg = await call('GET', `/api/gates/${GATE_A.phoneNumber}/snapshots/20261019-0955/ch9-00.jpg`, { cookie });
   assert.deepStrictEqual([missingJpg.status, missingJpg.body], [404, { error: 'Snapshot not found' }]);
-  const get = (range, { cancel = false } = {}) => new Promise((resolve, reject) => {
+  const get = (range: string, { cancel = false } = {}) => new Promise<{ status: number | undefined; range?: string; length?: number }>((resolve, reject) => {
     const req = http.get({ agent: false, host: '127.0.0.1', port: app.port(), path: `/api/gates/${GATE_A.phoneNumber}/snapshots/20261019-0955/ch1.mp4`,
       headers: { Cookie: cookie, ...(range && { Range: range }) } }, (res) => {
       if (cancel) { res.once('data', () => { req.destroy(); resolve({ status: res.statusCode }); }); return; }
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode, range: res.headers['content-range'], length: Buffer.concat(chunks).length }));
     });
     req.on('error', reject);
@@ -971,17 +993,17 @@ test('DksCloudClient: builds escaped SOAP envelopes and parses normal, empty, en
   let status = 200;
   let lastBody = '';
   const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       lastBody = Buffer.concat(chunks).toString('utf8');
       res.statusCode = status;
       res.end(reply);
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${server.address().port}/DkWebService.asmx`;
-  const env = (inner) => `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>${inner}</soap:Body></soap:Envelope>`;
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => resolve()); });
+  const url = `http://127.0.0.1:${portOf(server)}/DkWebService.asmx`;
+  const env = (inner: string) => `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>${inner}</soap:Body></soap:Envelope>`;
   const client = new dk.DksCloudClient({ url });
   try {
     reply = env('<CheckLoginResponse xmlns="http://offbyone.org/DkRemoteModemWebService"><CheckLoginResult>OK</CheckLoginResult></CheckLoginResponse>');
@@ -1010,7 +1032,7 @@ test('DksCloudClient: builds escaped SOAP envelopes and parses normal, empty, en
     reply = '<!DOCTYPE foo [<!ENTITY xxe "pwned">]><GetSessionStatusResult>&xxe;</GetSessionStatusResult>';
     await assert.rejects(() => client.getSessionStatus('s1'), /DOCTYPE/);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
   }
 });
 
@@ -1025,7 +1047,7 @@ test('server: two gates added at once on the same DKS login: one starts, the oth
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const cookie = await signIn(call, 'alice', PW);
   dks.hold(300);
-  const add = (phoneNumber) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
+  const add = (phoneNumber: string) => call('POST', '/api/gates', { cookie, body: { systemFamily: 'series30', phoneNumber, masterCode: '1234', dksUser: 'u', dksPassword: 'p' } });
   const replies = await Promise.all([add('5550111'), add('5550122')]);
   assert.deepStrictEqual(replies.map((reply) => reply.status).sort(), [202, 409]);
 }));
@@ -1041,9 +1063,9 @@ test('server: POST /api/gates failed add cleans up pending row + prefs before re
   assert.deepStrictEqual((await call('GET', '/api/gates', { cookie })).body.gates, []);
 
   // Poll GET /api/gate-add until it leaves 'running'; the very first non-running reply must already have cleaned up.
-  let job;
+  let job: JobDto;
   for (;;) {
-    job = (await call('GET', '/api/gate-add', { cookie })).body.job;
+    job = (await call('GET', '/api/gate-add', { cookie })).body.job as JobDto;
     if (job.state !== 'running') break;
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -1053,7 +1075,7 @@ test('server: POST /api/gates failed add cleans up pending row + prefs before re
 
   // Immediate retry succeeds cleanly with 202.
   assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
-  while ((await call('GET', '/api/gate-add', { cookie })).body.job?.state === 'running') {
+  while (((await call('GET', '/api/gate-add', { cookie })).body.job as JobDto | undefined)?.state === 'running') {
     await new Promise((r) => setTimeout(r, 20));
   }
   assert.strictEqual((await dk.all(store, 'SELECT 1 FROM managed_gates WHERE phone = $1', ['5550177'])).length, 0);
@@ -1068,9 +1090,9 @@ test('server: POST /api/gates successful add passes FKs, confirms verified = tru
   const body = { systemFamily: 'series30', phoneNumber: '5550188', masterCode: '1234', dksUser: 'u', dksPassword: 'p', gateConfig: { siteName: 'Oak Ridge' } };
   assert.strictEqual((await call('POST', '/api/gates', { cookie, body })).status, 202);
 
-  let job;
+  let job: JobDto;
   for (;;) {
-    job = (await call('GET', '/api/gate-add', { cookie })).body.job;
+    job = (await call('GET', '/api/gate-add', { cookie })).body.job as JobDto;
     if (job.state !== 'running') break;
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -1080,26 +1102,26 @@ test('server: POST /api/gates successful add passes FKs, confirms verified = tru
   // Immediately visible to GET /api/gates and readers, with verified = true, admin role, and staged prefs + working data preserved.
   const list = await call('GET', '/api/gates', { cookie });
   assert.strictEqual(list.status, 200);
-  assert.deepStrictEqual(list.body.gates.map((g) => [g.phoneNumber, g.role]), [['5550188', 'admin']]);
-  assert.strictEqual((await dk.one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', ['5550188']))!.verified, true);
-  assert.strictEqual((await dk.getPrefs(store, '5550188')).gateConfig.siteName, 'Oak Ridge');
+  assert.deepStrictEqual((list.body.gates as GateListRow[]).map((g) => [g.phoneNumber, g.role]), [['5550188', 'admin']]);
+  assert.strictEqual(must(await dk.one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', ['5550188'])).verified, true);
+  assert.strictEqual((await dk.getPrefs(store, '5550188')).gateConfig?.siteName, 'Oak Ridge');
   assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_residents WHERE phone = $1', ['5550188'])).length, 3);
   assert.strictEqual((await dk.all(store, 'SELECT 1 FROM gate_pull_archive WHERE phone = $1', ['5550188'])).length, 1);
 }));
 
 test('server: scheduled transfers queue per DKS account', withServer(async ({ app, store, call, dks }) => {
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
-  const gates = [GATE_A.phoneNumber, '5550111', '5550122'];
+  const gates: [string, string, string] = [GATE_A.phoneNumber, '5550111', '5550122'];
   await dk.registerGate(store, GATE_A, 'alice');
   await dk.registerGate(store, { ...GATE_A, phoneNumber: gates[1], dksUser: 'otheruser' }, 'alice');
   await dk.registerGate(store, { ...GATE_A, phoneNumber: gates[2] }, 'alice'); // the same login as GATE_A
-  const keys = [];
+  const keys: string[] = [];
   for (const phone of gates) keys.push((await dk.createApiKey(store, phone, { name: 'script', role: 'admin' }, 'alice')).key);
   dks.hold(800);
-  const ids = [];
-  for (const phone of gates) ids.push((await dk.saveSchedule(store, phone, 'alice', { days: [0], time: '03:00', actions: ['transactions'], enabled: false })).id);
+  const ids: string[] = [];
+  for (const phone of gates) ids.push(must(await dk.saveSchedule(store, phone, 'alice', { days: [0], time: '03:00', actions: ['transactions'], enabled: false })).id);
   // Queued at the same moment (as due schedules are): the two on one login (either may go first) run one after the other.
-  const schedules = await Promise.all(gates.map((phone, i) => dk.getSchedule(store, phone, ids[i])));
+  const schedules = await Promise.all(gates.map(async (phone, i) => must(await dk.getSchedule(store, phone, must(ids[i])))));
   assert.deepStrictEqual(await Promise.all(schedules.map((schedule) => app.modules.jobs.queueSchedule(schedule, true))), [true, true, true]);
   await new Promise((r) => setTimeout(r, 200));
   const states = async () => Promise.all(gates.map(async (phone, i) => (await call('GET', `/api/gates/${phone}/job`, { key: keys[i] })).body.state));
@@ -1107,11 +1129,11 @@ test('server: scheduled transfers queue per DKS account', withServer(async ({ ap
   assert.strictEqual(first[1], 'running', 'another DKS login runs at the same time');
   assert.deepStrictEqual([first[0], first[2]].sort(), ['idle', 'running'], 'one of the two on the same DKS login waits');
   const waiting = first[0] === 'idle' ? 0 : 2;
-  assert.strictEqual((await dk.getSchedule(store, gates[waiting], ids[waiting])).lastRun, null, 'it waits: it did not run (and fail as busy)');
+  assert.strictEqual(must(await dk.getSchedule(store, must(gates[waiting]), must(ids[waiting]))).lastRun, null, 'it waits: it did not run (and fail as busy)');
   // Both are known as queued or running: Run now again starts neither a second time.
   assert.deepStrictEqual(await Promise.all(schedules.map((schedule) => app.modules.jobs.queueSchedule(schedule, true))), [false, false, false]);
   // Deleted while it waits: it doesn't run.
-  assert.strictEqual((await call('DELETE', `/api/gates/${gates[waiting]}/schedules/${ids[waiting]}`, { key: keys[waiting] })).status, 200);
+  assert.strictEqual((await call('DELETE', `/api/gates/${must(gates[waiting])}/schedules/${must(ids[waiting])}`, { key: keys[waiting] })).status, 200);
   await new Promise((r) => setTimeout(r, 1500));
   assert.strictEqual((await states())[waiting], 'idle');
 }));
@@ -1122,16 +1144,16 @@ test('server: a passkey is saved without the password only for the first one, ri
   await dk.createUser(store, { username: 'alice', password: PW, createdBy: 'test', mustChangePassword: false });
   const host = `localhost:${app.port()}`;
   const signInOn = async () => (await call('POST', '/api/session', { host, body: { user: 'alice', password: PW } })).cookie;
-  const autoOptions = (cookie) => call('POST', '/api/me/passkeys/options', { host, cookie, body: { auto: true } });
+  const autoOptions = (cookie: string) => call('POST', '/api/me/passkeys/options', { host, cookie, body: { auto: true } });
   const fresh = await autoOptions(await signInOn());
   assert.strictEqual(fresh.status, 200, JSON.stringify(fresh.body));
-  assert.strictEqual(fresh.body.authenticatorSelection.userVerification, 'preferred');
+  assert.strictEqual((fresh.body.authenticatorSelection as { userVerification?: string }).userVerification, 'preferred');
   const cookie = await signInOn();
   await store.db.query("UPDATE sessions SET created_at = now() - interval '3 minutes' WHERE username = 'alice'");
   assert.strictEqual((await autoOptions(cookie)).status, 409, 'signed in more than 2 minutes ago');
   const now = await signInOn();
   const key = softAuthenticator();
-  const options = (await autoOptions(now)).body;
+  const options = (await autoOptions(now)).body as unknown as RegOpts;
   const added = await call('POST', '/api/me/passkeys', { host, cookie: now, body: { auto: true, name: 'Saved', response: key.register(options, `http://${host}`, { uv: false }) } });
   assert.strictEqual(added.status, 201, JSON.stringify(added.body));
   assert.strictEqual((await autoOptions(now)).status, 409, 'the account has a passkey now');
@@ -1155,22 +1177,23 @@ test('server: a device signed in with a passkey approves another device to add o
   const rp = { rpID: 'localhost', origin, challenges: new dk.PasskeyChallenges() };
   await dk.addPasskey(store, 'alice', laptop.register(await dk.registrationOptions(store, 'alice', rp), origin), 'Laptop', rp);
   // The laptop signs in with its passkey (a confirmed session) and creates a code.
-  const signInOptions = (await call('POST', '/api/passkey/options', { host, body: {} })).body;
+  const signInOptions = (await call('POST', '/api/passkey/options', { host, body: {} })).body as unknown as AuthOpts;
   const laptopCookie = (await call('POST', '/api/passkey/session', { host, body: { response: laptop.signIn(signInOptions, 1, origin) } })).cookie;
   const approval = await call('POST', '/api/me/passkeys/approval', { host, cookie: laptopCookie, body: {} });
   assert.strictEqual(approval.status, 201, JSON.stringify(approval.body));
-  assert.match(approval.body.code, /^[A-HJKMNP-Z2-9]{8}$/);
+  const code = dk.toText(approval.body.code);
+  assert.match(code, /^[A-HJKMNP-Z2-9]{8}$/);
   // The phone signs in with the password: without the code it must confirm with a passkey it doesn't have.
   const phoneCookie = (await call('POST', '/api/session', { host, body: { user: 'alice', password: PW } })).cookie;
-  const options = (body) => call('POST', '/api/me/passkeys/options', { host, cookie: phoneCookie, body });
+  const options = (body: Record<string, unknown>) => call('POST', '/api/me/passkeys/options', { host, cookie: phoneCookie, body });
   assert.strictEqual((await options({})).body.stepUp, true);
   assert.strictEqual((await options({ approval: 'WRONGCOD' })).status, 403);
-  const typed = `${approval.body.code.slice(0, 4).toLowerCase()}-${approval.body.code.slice(4)}`; // as typed: case and dash ignored
+  const typed = `${code.slice(0, 4).toLowerCase()}-${code.slice(4)}`; // as typed: case and dash ignored
   const phone = softAuthenticator();
   const allowed = await options({ approval: typed });
   assert.strictEqual(allowed.status, 200, JSON.stringify(allowed.body));
-  assert.strictEqual((await call('POST', '/api/me/passkeys', { host, cookie: phoneCookie, body: { name: 'Phone', response: phone.register(allowed.body, origin) } })).status, 201);
-  assert.strictEqual((await options({ approval: approval.body.code })).status, 403, 'used up once a passkey was added');
+  assert.strictEqual((await call('POST', '/api/me/passkeys', { host, cookie: phoneCookie, body: { name: 'Phone', response: phone.register(allowed.body as unknown as RegOpts, origin) } })).status, 201);
+  assert.strictEqual((await options({ approval: code })).status, 403, 'used up once a passkey was added');
   // Five wrong codes drop a code.
   const second = (await call('POST', '/api/me/passkeys/approval', { host, cookie: laptopCookie, body: {} })).body.code;
   for (let i = 0; i < 5; i++) await options({ approval: 'WRONGCOD' });

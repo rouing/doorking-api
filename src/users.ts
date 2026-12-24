@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { checkEmail, userKey } from './text.ts';
+import { checkEmail, toText, userKey } from './text.ts';
 export { checkEmail, userKey };
 import { PASSWORD_MIN } from './shared.ts';
 import type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass } from './types.ts';
@@ -118,15 +118,8 @@ export function checkUsername(given: unknown): string {
   return name;
 }
 
-/**
- * Check password.
- *
- * @param password - Plain-text password.
- * @returns `string` result.
- * @throws HTTP 400 error on invalid input or conflict.
- */
 export function checkPassword(password: unknown): string {
-  const text = String(password ?? '');
+  const text = toText(password);
   if (text.length < PASSWORD_MIN) throw httpError(`Password must be at least ${PASSWORD_MIN} characters`);
   if (text.length > PASSWORD_MAX) throw httpError(`Password must be at most ${PASSWORD_MAX} characters`);
   return text;
@@ -135,13 +128,9 @@ export function checkPassword(password: unknown): string {
 /**
  * The user's phone number in international form (E.164: + country code and digits), or '' for none.
  * Validated and normalized via libphonenumber-js; numbers without a leading + default to US/Canada (+1).
- *
- * @param given - Unvalidated caller input.
- * @returns `string` result.
- * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkUserPhone(given: unknown): string {
-  const raw = String(given ?? '').trim();
+  const raw = toText(given).trim();
   if (!raw) return '';
   if (!/^\+?[\d\s().-]+$/.test(raw)) {
     throw httpError('A phone number may only have digits, spaces, dashes, brackets and a leading +');
@@ -153,12 +142,7 @@ export function checkUserPhone(given: unknown): string {
   return parsed.number;
 }
 
-/**
- * scrypt$N$r$p$salt$hash (base64).
- *
- * @param password - Plain-text password.
- * @returns Promise resolving to `string`.
- */
+// scrypt$N$r$p$salt$hash (base64).
 async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16);
   const { N, r, p, keylen } = SCRYPT;
@@ -166,16 +150,9 @@ async function hashPassword(password: string): Promise<string> {
   return ['scrypt', N, r, p, salt.toString('base64'), hash.toString('base64')].join('$');
 }
 
-/**
- * Verify password.
- *
- * @param password - Plain-text password.
- * @param stored - `string` value.
- * @returns Promise resolving to `true` when the condition holds.
- */
 async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [kind, n, r, p, salt, hash] = String(stored).split('$');
-  if (kind !== 'scrypt' || !hash) return false;
+  if (kind !== 'scrypt' || !salt || !hash) return false;
   const want = Buffer.from(hash, 'base64');
   const got = await scrypt(password, Buffer.from(salt, 'base64'), want.length,
     { N: Number(n), r: Number(r), p: Number(p), maxmem: 128 * Number(n) * Number(r) * 2 });
@@ -184,14 +161,9 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
 /** Compared against when the username is unknown, so a wrong username takes as long as a wrong password. */
 const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 
-/**
- * User count.
- *
- * @param store - Database store handle.
- * @returns Promise resolving to `number`.
- */
 export async function userCount(store: Store): Promise<number> {
-  return Number((await one<{ n: number }>(store, 'SELECT COUNT(*) AS n FROM users'))!.n);
+  const row = await one<{ n: number }>(store, 'SELECT COUNT(*) AS n FROM users');
+  return Number(row?.n ?? 0);
 }
 
 /**
@@ -227,20 +199,6 @@ export async function clearMustChangePassword(store: Store, username: string): P
 interface CreateUserParams {
   username: unknown; password?: unknown; email?: unknown; createdBy: string; mustChangePassword?: boolean; invite?: boolean;
 }
-/**
- * Create user.
- *
- * @param store - Database store handle.
- * @param options - Options object.
- * @param options.username - Local account username.
- * @param options.password - Plain-text password.
- * @param [options.email] - Email address.
- * @param options.createdBy - Username of the creator.
- * @param [options.mustChangePassword] - Must change password.
- * @param [options.invite] - Whether the account is being invited without a password.
- * @returns Promise resolving to `User`.
- * @throws HTTP 400/409 error on invalid input or conflict.
- */
 export async function createUser(store: Store, { username, password, email = '', createdBy, mustChangePassword = true, invite = false }:
   CreateUserParams): Promise<User> {
   const name = checkUsername(username);
@@ -253,7 +211,9 @@ export async function createUser(store: Store, { username, password, email = '',
     VALUES ($1, $2, $3, false, $4, $5, $6, 0) ON CONFLICT (username) DO NOTHING`,
   [name, hash, mail || null, invite ? false : mustChangePassword, new Date().toISOString(), userKey(createdBy)]);
   if (!added) throw httpError(`The username "${name}" is already taken`, 409); // created at the same moment
-  return (await getUser(store, name))!;
+  const created = await getUser(store, name);
+  if (!created) throw new Error(`Failed to load created user "${name}"`);
+  return created;
 }
 
 /**
@@ -269,17 +229,7 @@ export async function acceptInvite(store: Store, username: string, password: unk
   const hash = await hashPassword(checkPassword(password));
   return takeInvite(store, name, hash, expectedEmail);
 }
-/**
- * Sets the password hash of an invited account only while it still has none (one UPDATE, so of two acceptances at
- * once only one wins) and confirms the invited email.
- *
- * @param store - Database store handle.
- * @param name - Display name or filename.
- * @param hash - `string` value.
- * @param [expectedEmail] - Optional invited email from the token to verify against `pending_email`.
- * @returns Promise resolving to `User`.
- * @throws HTTP 409 error on invalid input or conflict.
- */
+// Sets the password hash only while it still has none (single UPDATE so concurrent accepts can't both win).
 async function takeInvite(store: Store, name: string, hash: string, expectedEmail = ''): Promise<User> {
   return transaction(store, async (tx) => {
     const row = await one<{ pending_email: string | null }>(tx,
@@ -288,7 +238,9 @@ async function takeInvite(store: Store, name: string, hash: string, expectedEmai
     const expected = userKey(expectedEmail);
     const mail = row.pending_email && (!expected || expected === row.pending_email) ? row.pending_email : null;
     if (mail && !(await emailTaken(tx, mail, name))) await confirmEmail(tx, name, mail);
-    return (await getUser(tx, name))!;
+    const accepted = await getUser(tx, name);
+    if (!accepted) throw new Error(`Failed to load invited user "${name}"`);
+    return accepted;
   });
 }
 
@@ -319,7 +271,7 @@ export async function acceptInviteWithSso(store: Store, username: string, expect
  */
 /** Normalizes an email local-part into a valid 3–28 character username base, appending `-{attempt}` safely within 32 chars. */
 function usernameCandidate(email: string, attempt: number): string {
-  let base = email.split('@')[0].replace(/[^a-z0-9._-]+/g, '.').replace(/^[^a-z0-9]+/, '').slice(0, 28).replace(/[._-]+$/, '');
+  let base = (email.split('@')[0] ?? '').replace(/[^a-z0-9._-]+/g, '.').replace(/^[^a-z0-9]+/, '').slice(0, 28).replace(/[._-]+$/, '');
   if (base.length < 3) base = `${base || 'user'}${'000'.slice(base.length)}`.slice(0, 28);
   if (attempt === 1) return base;
   const suffix = `-${attempt}`;
@@ -334,18 +286,17 @@ export async function createSsoUser(store: Store, { email, createdBy }: { email:
     const name = await uniqueUsernameForEmail(store, mail);
     const added = await run(store, `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
       VALUES ($1, $2, $3, false, false, $4, $5, 0) ON CONFLICT (username) DO NOTHING`, [name, SSO_ONLY, mail, new Date().toISOString(), userKey(createdBy)]);
-    if (added) return (await getUser(store, name))!;
+    if (added) {
+      const created = await getUser(store, name);
+      if (!created) throw new Error(`Failed to load created SSO user "${name}"`);
+      return created;
+    }
   }
 }
 
 /**
  * Makes `address` the user's confirmed email, if it is still their pending one and no other account has confirmed
- * it meanwhile. Returns the user, or throws (409 taken, 400 no longer pending).
- *
- * @param store - Database store handle.
- * @param username - Local account username.
- * @param address - `string` value.
- * @returns Promise resolving to `User`.
+ * it meanwhile. Throws 409 when taken, 400 when no longer pending.
  */
 export async function confirmEmail(store: Store, username: string, address: string): Promise<User> {
   const name = userKey(username);
@@ -357,7 +308,9 @@ export async function confirmEmail(store: Store, username: string, address: stri
     await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [name, mail]);
     await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind = \'reset\'', [name]); // links sent to the old address
   });
-  return (await getUser(store, name))!;
+  const updated = await getUser(store, name);
+  if (!updated) throw new Error(`Failed to load user "${name}" after email confirmation`);
+  return updated;
 }
 
 /**
@@ -418,7 +371,7 @@ export async function authenticate(store: Store, username: string, password: unk
    */
   const why = row && refuse ? await refuse(row.username) : null;
   const usable = row && !why && hasPasswordHash(row.password_hash);
-  const ok = await verifyPassword(String(password ?? ''), usable ? row.password_hash : await DUMMY_HASH) && usable;
+  const ok = await verifyPassword(toText(password), usable ? row.password_hash : await DUMMY_HASH) && usable;
   if (!row || !ok) return null;
   await recordSignIn(store, row.username);
   return getUser(store, row.username);
@@ -498,17 +451,10 @@ export async function deleteUserCompletely(store: Store, username: string): Prom
   });
 }
 
-/**
- * True when `password` is the user's current one (to confirm a sensitive change, such as adding a passkey).
- *
- * @param store - Database store handle.
- * @param username - Local account username.
- * @param password - Plain-text password.
- * @returns Promise resolving to `true` when the condition holds.
- */
+/** True when `password` matches the user's current password. */
 export async function checkOwnPassword(store: Store, username: string, password: unknown): Promise<boolean> {
   const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1', [userKey(username)]);
-  return Boolean(row) && verifyPassword(String(password ?? ''), row!.password_hash);
+  return row ? verifyPassword(toText(password), row.password_hash) : false;
 }
 
 /**
@@ -539,17 +485,9 @@ export async function setPassword(store: Store, username: string, password: unkn
 /**
  * The user's own password change: the new password must differ from the current one, which the caller has checked
  * (web/auth.ts confirmOwnPassword, with its failed-try limits).
- *
- * @param store - Database store handle.
- * @param username - Local account username.
- * @param options - Options object.
- * @param options.current - Current password or state.
- * @param options.next - New value or next state.
- * @param options.keepSession - Session token hash to keep signed in.
- * @throws HTTP 400 error on invalid input or conflict.
  */
 export async function changeOwnPassword(store: Store, username: string, { current, next, keepSession }: { current: unknown; next: unknown; keepSession: string }): Promise<void> {
-  if (String(next ?? '') === String(current ?? '')) throw httpError('The new password must be different from the current one');
+  if (toText(next) === toText(current)) throw httpError('The new password must be different from the current one');
   await setPassword(store, username, next, { keepSession });
 }
 
@@ -630,7 +568,9 @@ export async function updateUserSettings(store: Store, username: string, { email
       const normalized = normalizeGateRelayMap(hiddenRelays);
       await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [name, JSON.stringify(normalized)]);
     }
-    return (await getUser(tx, name))!;
+    const updated = await getUser(tx, name);
+    if (!updated) throw new Error(`Failed to load updated user "${name}"`);
+    return updated;
   });
 }
 
@@ -660,7 +600,9 @@ export async function adminUpdateUserContact(
       const normalized = checkUserPhone(phone);
       await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [name, normalized || null]);
     }
-    return (await getUser(tx, name))!;
+    const updated = await getUser(tx, name);
+    if (!updated) throw new Error(`Failed to load updated user "${name}"`);
+    return updated;
   });
 }
 
@@ -789,7 +731,7 @@ export function normalizeMcpOrigin(raw: unknown): string | undefined {
 export function sanitizeMcpGrant(raw: unknown): McpGrant | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const clientName = String(obj.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
+  const clientName = toText(obj.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
   const scopes = Array.isArray(obj.scopes)
     ? [...new Set(obj.scopes.map(String).filter((s) => MCP_GRANT_SCOPES.has(s)))]
     : ['doorking:read'];
@@ -854,16 +796,13 @@ const PRIVATE_PROXY_RE = /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.
 /**
  * The client's address. Behind Caddy/NGINX on loopback (or a private Docker/LAN subnet when trustPrivate is true),
  * the last entry of X-Forwarded-For is the proxy's view of the client; from anywhere else the header is ignored.
- *
- * @param remote - Socket remote address.
- * @param forwarded - `X-Forwarded-For` header value.
- * @param [trustPrivate] - When `true`, also trust `X-Forwarded-For` from RFC 1918 private proxy subnets.
- * @returns `string` result.
  */
 export function clientAddress(remote: string | undefined, forwarded: unknown, trustPrivate = false): string {
   const from = remote || '';
   const trusted = trustPrivate ? PRIVATE_PROXY_RE : LOOPBACK_RE;
-  if (typeof forwarded === 'string' && forwarded.trim() && trusted.test(from)) return forwarded.split(',').pop()!.trim();
+  if (typeof forwarded === 'string' && forwarded.trim() && trusted.test(from)) {
+    return forwarded.split(',').pop()?.trim() || from;
+  }
   return from;
 }
 

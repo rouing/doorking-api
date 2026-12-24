@@ -16,6 +16,7 @@ import pg from 'pg';
 import { checkPrivate } from './config.ts';
 import { logger } from './logging.ts';
 import { runMigrations } from './migrations.ts';
+import { toText } from './text.ts';
 
 /**
  * Gates are keyed by the digits of their phone number.
@@ -23,7 +24,7 @@ import { runMigrations } from './migrations.ts';
  * @param phone - Gate system phone number (digits or formatted).
  * @returns `string` result.
  */
-export const phoneDigits = (phone: unknown): string => String(phone || '').replace(/\D/g, '');
+export const phoneDigits = (phone: unknown): string => toText(phone).replace(/\D/g, '');
 
 /** Timestamps come back as ISO strings (as stored before), bigints (COUNT, identities) as numbers. */
 const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (value: string) => Date;
@@ -36,6 +37,7 @@ export interface Store { pool: pg.Pool; db: Queryable; key: Buffer; schema: stri
 
 /** The schema (tables, indexes), applied every time a store opens; every statement is idempotent. */
 export const SCHEMA_FILE = fileURLToPath(new URL('../sql/schema.sql', import.meta.url));
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-bundled schema.sql path derived from import.meta.url
 const SCHEMA = fs.readFileSync(SCHEMA_FILE, 'utf8');
 
 /**
@@ -46,11 +48,15 @@ const SCHEMA = fs.readFileSync(SCHEMA_FILE, 'utf8');
  * @throws Error when validation or the underlying operation fails.
  */
 function readKey(file: string): Buffer {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured server encryption keyFile path
   if (!fs.existsSync(file)) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- parent directory of configured keyFile path
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- writes newly generated key to configured keyFile path
     fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
   }
   checkPrivate(file);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads configured keyFile path
   const key = Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'hex');
   if (key.length !== 32) throw new Error(`${file} is not a valid key (64 hex digits)`);
   return key;
@@ -214,7 +220,7 @@ export function decryptBytes(store: Store, data: Buffer): Buffer {
  */
 export function decrypt(store: Store, value: unknown): string {
   const [version, iv, tag, data] = String(value).split(':');
-  if (version !== 'v1' || data === undefined) throw new Error('Not an encrypted value');
+  if (version !== 'v1' || iv === undefined || tag === undefined || data === undefined) throw new Error('Not an encrypted value');
   const decipher = crypto.createDecipheriv('aes-256-gcm', store.key, Buffer.from(iv, 'base64'));
   decipher.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
@@ -315,8 +321,9 @@ async function ensureRole(client: pg.Client, user: string, password: string): Pr
 async function ensureDatabase(client: pg.Client, admin: pg.ClientConfig, database: string, user: string): Promise<string> {
   const id = (name: string) => client.escapeIdentifier(name);
   const existing = await client.query<{ owner: string }>('SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1', [database]);
-  if (existing.rowCount) {
-    const owner = existing.rows[0].owner;
+  const firstRow = existing.rows[0];
+  if (firstRow) {
+    const owner = firstRow.owner;
     return `Database ${database}: already exists, owned by ${owner}${owner === user ? '' : ` (not ${user}: it may not be allowed to create tables there)`}`;
   }
   await client.query(`CREATE DATABASE ${id(database)} OWNER ${id(user)}`);

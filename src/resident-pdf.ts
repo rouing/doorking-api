@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type RGB } from 'pdf-lib';
 import { fmtPhone } from './shared.ts';
+import { toText } from './text.ts';
 
 const RESIDENT_INSTRUCTIONS_TEMPLATE = path.join(import.meta.dirname, '..', 'docs', 'ResidentInstructions.pdf');
 
@@ -39,7 +40,7 @@ interface ResidentPdfFields {
  */
 /** Sanitizes text to printable WinAnsi-safe ASCII so pdf-lib standard Helvetica never throws on Unicode. */
 const toPdfAscii = (raw: unknown, maxLen: number): string =>
-  String(raw ?? '')
+  toText(raw)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^\x20-\x7e]/g, '')
@@ -93,12 +94,12 @@ function drawGrantAccessDigit(page: PDFPage, rawDigit: unknown, { bold, ink }: P
 }
 
 function drawEntryCodeBoxes(page: PDFPage, rawEntryCode: unknown, { bold, ink }: PdfFonts): void {
-  const entryDigits = String(rawEntryCode ?? '').replace(/\D/g, '').slice(0, 4);
+  const entryDigits = toText(rawEntryCode).replace(/\D/g, '').slice(0, 4);
   if (!entryDigits) return;
   const padded = entryDigits.padStart(4, '0');
   const size = 13;
   for (let i = 0; i < 4; i++) {
-    const ch = padded[i];
+    const ch = padded[i] ?? '0';
     const width = bold.widthOfTextAtSize(ch, size);
     page.drawText(ch, { x: 481.06 + i * 22.5 - width / 2, y: 111.2, size, font: bold, color: ink });
   }
@@ -109,6 +110,7 @@ const templateCache = new Map<string, Promise<Buffer>>();
 function readTemplateCached(templatePath: string): Promise<Buffer> {
   let cached = templateCache.get(templatePath);
   if (!cached) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers pass the static template constant or a server-configured template path
     cached = fs.promises.readFile(templatePath).catch((err) => {
       templateCache.delete(templatePath);
       throw err;
@@ -124,6 +126,7 @@ export async function fillResidentInstructionsPdf(
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.load(await readTemplateCached(templatePath));
   const page = doc.getPages()[0];
+  if (!page) throw new Error('Resident instructions PDF template has no pages');
   const fonts: PdfFonts = {
     font: await doc.embedFont(StandardFonts.Helvetica),
     bold: await doc.embedFont(StandardFonts.HelveticaBold),

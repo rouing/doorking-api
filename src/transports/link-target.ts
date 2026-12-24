@@ -7,6 +7,7 @@
 
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
+import { toText } from '../text.ts';
 import type { SystemFamily } from '../types.ts';
 
 /** The default Series-30 network module port. */
@@ -34,14 +35,11 @@ export const SERIAL_DEVICE_RE = /^(\/dev\/tty(USB|ACM|S)\d+|COM\d+)$/;
 export const COM_PORT_RE = /^COM\d+$/;
 
 /**
- * The canonical form of a gate host: trimmed, one outer [...] pair and a trailing dot removed, lower case, and IP
- * literals normalized (::ffff:192.168.1.50 -> 192.168.1.50, 2001:0db8::1 -> 2001:db8::1).
- *
- * @param host - Hostname or IP literal as entered.
- * @returns The canonical host ('' when blank).
+ * Canonical form of a gate host: trimmed, outer `[...]` and trailing dot removed, lowercased, and IP literals
+ * normalized (`::ffff:192.168.1.50` -> `192.168.1.50`, `2001:0db8::1` -> `2001:db8::1`).
  */
 export function canonicalNetHost(host: unknown): string {
-  let name = String(host ?? '').trim();
+  let name = toText(host).trim();
   if (name.startsWith('[') && name.endsWith(']')) name = name.slice(1, -1);
   name = name.replace(/\.$/, '').toLowerCase();
   return ipaddr.isValid(name) ? ipaddr.process(name).toString() : name;
@@ -75,15 +73,9 @@ export function checkNetPort(port: unknown, defaultPort = DEFAULT_NET_PORT): num
   return value;
 }
 
-/**
- * Checks a serial device name's format.
- *
- * @param device - e.g. /dev/ttyUSB0 or COM3.
- * @returns The trimmed name.
- * @throws HTTP 400 when blank or not a tty/COM name.
- */
+/** Checks a serial device name's format (`/dev/tty*` or `COM*`); throws HTTP 400 when blank or malformed. */
 export function checkSerialDevice(device: unknown): string {
-  const name = String(device ?? '').trim();
+  const name = toText(device).trim();
   if (!name) throw httpError('The gate\'s serial device is required for an rs232 connection');
   if (!SERIAL_DEVICE_RE.test(name)) throw httpError('The serial device must be like /dev/ttyUSB0, /dev/ttyACM0, /dev/ttyS0 or COM3');
   return name;

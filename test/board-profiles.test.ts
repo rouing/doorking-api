@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 
 const SERIES30_MODELS = ['1833', '1834', '1835', '1837', '1838'] as const;
 const SERIES4E_MODELS = ['1803PC', '1815', '1817', '1818'] as const;
@@ -22,7 +23,7 @@ function baseOf(systemFamily: 'series30' | 'series4e'): dk.GateCapabilities {
     localRelays: systemFamily === 'series30',
     areaCodeModes: systemFamily === 'series30' ? [10, 255] : [10],
     serialBauds: [9600, 19200],
-  } as dk.GateCapabilities;
+  };
 }
 
 function profiled(systemFamily: 'series30' | 'series4e', inputs: Partial<dk.ProfileInputs>): Record<string, unknown> {
@@ -117,30 +118,45 @@ function assertNoMore(lower: dk.GateCapabilities, upper: dk.GateCapabilities, la
 test('laws through capabilitiesFor over every family, connection type, model, revision and MemPLUS: never more than the base, Not set never hides, all Not set is the base, no list emptied', () => {
   const wOff = { enable1812Writes: false };
   const models = [null, ...SERIES30_MODELS, ...SERIES4E_MODELS] as const;
+  const checkInputs = (
+    systemFamily: (typeof dk.SYSTEM_FAMILIES)[number],
+    connType: (typeof dk.CONN_TYPES)[number],
+    base: dk.GateCapabilities,
+    caps: (inputs: dk.ProfileInputs) => dk.GateCapabilities,
+    inputs: dk.ProfileInputs,
+  ) => {
+    const label = `${systemFamily} ${connType} ${inputs.boardModel} ${inputs.boardRevision} ${inputs.memPlus}`;
+    const result = caps(inputs);
+    assertNoMore(result, base, `L1 ${label}`);
+    for (const key of ['boardModel', 'boardRevision', 'memPlus'] as const) {
+      if (inputs[key] !== null) assertNoMore(result, caps({ ...inputs, [key]: null }), `L2 ${key} ${label}`);
+    }
+    // L4
+    if (base.areaCodeModes.length) assert.ok(result.areaCodeModes.length > 0, `L4 areaCodeModes ${label}`);
+    if (base.serialBauds.length) assert.ok(result.serialBauds.length > 0, `L4 serialBauds ${label}`);
+    assert.equal(result.maxRelays, base.supportsTracker && !result.supportsTracker ? base.builtInRelays : base.maxRelays, `maxRelays ${label}`);
+    assert.equal(result.builtInRelays, base.builtInRelays, `builtInRelays ${label}`);
+  };
+  const checkModel = (
+    systemFamily: (typeof dk.SYSTEM_FAMILIES)[number],
+    connType: (typeof dk.CONN_TYPES)[number],
+    base: dk.GateCapabilities,
+    caps: (inputs: dk.ProfileInputs) => dk.GateCapabilities,
+    boardModel: (typeof models)[number],
+  ) => {
+    for (const boardRevision of [null, ...REVISIONS]) {
+      for (const memPlus of MEMPLUS) {
+        checkInputs(systemFamily, connType, base, caps, { boardModel, boardRevision, memPlus });
+      }
+    }
+  };
   for (const systemFamily of dk.SYSTEM_FAMILIES) {
     for (const connType of dk.CONN_TYPES) {
       const base = dk.capabilitiesFor({ connType, systemFamily }, wOff);
       const caps = (inputs: dk.ProfileInputs) => dk.capabilitiesFor({ connType, systemFamily, ...inputs }, wOff);
       // L3
       assert.deepEqual(caps({ boardModel: null, boardRevision: null, memPlus: null }), base, `${systemFamily} ${connType}`);
-      for (const boardModel of models) {
-        for (const boardRevision of [null, ...REVISIONS]) {
-          for (const memPlus of MEMPLUS) {
-            const inputs: dk.ProfileInputs = { boardModel, boardRevision, memPlus };
-            const label = `${systemFamily} ${connType} ${boardModel} ${boardRevision} ${memPlus}`;
-            const result = caps(inputs);
-            assertNoMore(result, base, `L1 ${label}`);
-            for (const key of ['boardModel', 'boardRevision', 'memPlus'] as const) {
-              if (inputs[key] !== null) assertNoMore(result, caps({ ...inputs, [key]: null }), `L2 ${key} ${label}`);
-            }
-            // L4
-            if (base.areaCodeModes.length) assert.ok(result.areaCodeModes.length > 0, `L4 areaCodeModes ${label}`);
-            if (base.serialBauds.length) assert.ok(result.serialBauds.length > 0, `L4 serialBauds ${label}`);
-            assert.equal(result.maxRelays, base.supportsTracker && !result.supportsTracker ? base.builtInRelays : base.maxRelays, `maxRelays ${label}`);
-            assert.equal(result.builtInRelays, base.builtInRelays, `builtInRelays ${label}`);
-          }
-        }
-      }
+      for (const boardModel of models) checkModel(systemFamily, connType, base, caps, boardModel);
     }
   }
 });
@@ -176,7 +192,7 @@ test('profileRules: family rules first, then the model\'s; a model of another fa
   assert.deepEqual(dk.SERIES30_MODELS.map((m) => m.model), [...SERIES30_MODELS]);
   assert.deepEqual(dk.SERIES4E_MODELS.map((m) => m.model), [...SERIES4E_MODELS]);
   assert.equal(dk.SERIES4E_FAMILY_RULES.length, 1);
-  assert.equal(dk.SERIES4E_FAMILY_RULES[0].whenMemPlus, 'N');
+  assert.equal(must(dk.SERIES4E_FAMILY_RULES[0]).whenMemPlus, 'N');
   const rules = [...dk.SERIES4E_FAMILY_RULES, ...dk.SERIES30_MODELS.flatMap((m) => m.rules), ...dk.SERIES4E_MODELS.flatMap((m) => m.rules)];
   for (const rule of rules) assert.ok(rule.evidence.trim().length > 0, JSON.stringify(rule.removes));
 });
@@ -272,7 +288,7 @@ test('settingRequires: one table of keys and groups, key rules first; the decode
   assert.deepEqual(dk.settingRequires('sec2tz1Begin', 'Security'), ['supportsSecurityLevels']);
   assert.deepEqual(dk.settingRequires('holidaysForSecurity', 'Holidays'), ['supportsSecurityLevels']);
   assert.deepEqual(dk.settingRequires('apbMode', 'Anti-Pass Back'), ['supportsApb']);
-  for (const [key, group] of [['relay1Time', 'Relays'], ['holdOpenRelay1', 'Hold Open'], ['talkTime', 'System'], ['holiday1', 'Holidays']]) {
+  for (const [key, group] of [['relay1Time', 'Relays'], ['holdOpenRelay1', 'Hold Open'], ['talkTime', 'System'], ['holiday1', 'Holidays']] as const) {
     assert.deepEqual(dk.settingRequires(key, group), [], key);
   }
 });
@@ -312,7 +328,7 @@ test('profileBlockers: changes that add or alter data for a removed capability; 
     entry('changed', [['Phone', '', '5550101'], ['Security', '', '1'], ['Elevator', '', '1']]),
     entry('changed', [['Name', 'Smith, J', 'Smith, Jo']]),
     setting('relay1Time', 'Relays'),
-    { key: 'names', label: 'names.bin', change: 'changed', fields: [{ field: 'Other data', from: '', to: '3 bytes changed' }] },
+    { key: 'names', label: 'names.bin', change: 'changed' as const, fields: [{ field: 'Other data', from: '', to: '3 bytes changed' }] },
   ];
   // On an image whose blank record holds security level 1 (byte 8 = 0x01).
   assert.deepEqual(dk.profileBlockers([...blocking, ...passing], series30, '1', new Set()), [], 'a gate with every capability has no blockers');
@@ -326,7 +342,7 @@ test('profileBlockers: changes that add or alter data for a removed capability; 
     [setting('outsideLineDigit', 'System')]);
   // The refusal text names the capability of the first blocker.
   assert.equal(dk.profileChangeRefusal({ systemFamily: 'series30', boardModel: '1834' }, passing, caps1834, '1', new Set()), null);
-  assert.equal(dk.profileChangeRefusal({ systemFamily: 'series30', boardModel: '1834' }, [passing[0], blocking[4]], caps1834, '1', new Set()),
+  assert.equal(dk.profileChangeRefusal({ systemFamily: 'series30', boardModel: '1834' }, [must(passing[0]), must(blocking[4])], caps1834, '1', new Set()),
     'The 1834 does not have elevator control. If the model is wrong, change it in Gate login.');
   assert.equal(dk.profileChangeRefusal({ systemFamily: 'series4e' }, [setting('outsideLineDigit', 'System')], fourE, '1', new Set()),
     'The outside-line digit is not supported on Series 4E gates');
@@ -452,7 +468,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
 });
 
 test('profileCheck: the Memory chips byte of the base against the Series 30 model or the Series 4E MemPLUS input', () => {
-  const chipsOffset = dk.GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips')!.offset;
+  const chipsOffset = must(dk.GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips')).offset;
   const names = (chip: number) => {
     const buf = Buffer.alloc(chipsOffset + 1, 0xff);
     buf[chipsOffset] = chip;

@@ -11,12 +11,17 @@ import {
   T1, PW, NEW_PW, GATE_A, T2, syntheticGate, PHONE, seedGate, pullInto, withPull,
   working, saveWorking, setTalkTime, MAP_SIZE, fullGate, shortTenGate, baseBoard, rcv,
 } from './helpers/gate-cache-harness.ts';
+import { must } from './helpers/assert.ts';
+
+interface HttpErr extends Error { status?: number }
+const isErr = (e: unknown): e is HttpErr => e instanceof Error;
 
 test('diffBuffers records changed byte runs and marks length changes as whole', () => {
   const before = Buffer.alloc(64, 0x20);
   const after = Buffer.from(before);
   after.write('Smith', 10, 'latin1');
   const patch = dk.diffBuffers(before, after);
+  assert.ok(!patch.whole);
   assert.strictEqual(patch.runs.length, 1);
   const whole = dk.diffBuffers(before, Buffer.alloc(80, 0x20));
   assert.ok(whole.whole);
@@ -39,10 +44,10 @@ test('ensureCache makes a working copy from the pull: files stored encrypted, th
   assert.deepStrictEqual([status.exists, status.edited, status.conflicts], [true, false, []]);
   const pulled = syntheticGate();
   const w = await working(store);
-  for (const n of ['names', 'phone', 'cards']) assert.ok(w[n].equals(pulled[n]), `${n}.bin is built back exactly`);
-  const raw = (await store.db.query("SELECT data FROM gate_files WHERE copy = 'base' AND name = 'names.bin'")).rows[0].data;
+  for (const n of ['names', 'phone', 'cards'] as const) assert.ok(w[n].equals(pulled[n]), `${n}.bin is built back exactly`);
+  const raw = must(await dk.one<{ data: Buffer }>(store, "SELECT data FROM gate_files WHERE copy = 'base' AND name = 'names.bin'")).data;
   assert.ok(!raw.includes(Buffer.from('Smith, J')), 'stored encrypted');
-  assert.strictEqual((await store.db.query("SELECT COUNT(*) AS n FROM gate_files WHERE copy = 'working'")).rows[0].n, 0);
+  assert.strictEqual(must(await dk.one<{ n: number }>(store, "SELECT COUNT(*) AS n FROM gate_files WHERE copy = 'working'")).n, 0);
   assert.deepStrictEqual(await gateStateCounts(store, PHONE), { gate_residents: 3, gate_cards: 2, gate_settings: dk.GATE_SETTING_FIELDS.length - 1 });
 }));
 
@@ -56,11 +61,11 @@ test('ensureCache returns 404 for a registered gate without a pull', withStore(a
 test('an edit is stored as values; the files and change map are built from base + values', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
   assert.deepStrictEqual(await setTalkTime(store, '2:30'), { changedBlocks: [0] });
-  const map = await dk.cacheFileData(store, PHONE, 'names.map');
+  const map = must(await dk.cacheFileData(store, PHONE, 'names.map'));
   assert.strictEqual(map.length, MAP_SIZE);
   assert.deepStrictEqual([...map.keys()].filter((i) => map[i]), [0]);
-  assert.strictEqual((await store.db.query("SELECT value FROM gate_settings WHERE key = 'talkTime'")).rows[0].value, '2:30');
-  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(syntheticGate().names), 'the gate\'s copy is unchanged');
+  assert.strictEqual(must(await dk.one<{ value: string }>(store, "SELECT value FROM gate_settings WHERE key = 'talkTime'")).value, '2:30');
+  assert.ok(must(must(await dk.readBaseFiles(store, PHONE)).files['names.bin']).equals(syntheticGate().names), 'the gate\'s copy is unchanged');
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, true);
 }));
 
@@ -80,7 +85,7 @@ test('resident edits, adds, deletes and removed codes are stored as values and r
     { directory_code: '102', name: '', type: 'Resident', entry_code: '', area_code: '' },
     { directory_code: '105', name: 'Adams, A', type: 'Resident', entry_code: '', area_code: '512' },
   ]);
-  assert.deepStrictEqual((await store.db.query('SELECT card_number FROM gate_cards ORDER BY slot')).rows.map((r) => r.card_number),
+  assert.deepStrictEqual((await dk.all<{ card_number: string }>(store, 'SELECT card_number FROM gate_cards ORDER BY slot')).map((r) => r.card_number),
     ['12001', '00504', '15984']);
 }));
 
@@ -94,17 +99,17 @@ test('a new code added after a rename keeps its place, and a digit-count decreas
   await saveWorking(store, wiped);
   const w = await working(store);
   assert.ok(w.names.equals(wiped.names) && w.phone.equals(wiped.phone));
-  assert.strictEqual((await store.db.query('SELECT COUNT(*) AS n FROM gate_residents')).rows[0].n, 0);
+  assert.strictEqual(must(await dk.one<{ n: number }>(store, 'SELECT COUNT(*) AS n FROM gate_residents')).n, 0);
 }));
 
 test('an edit that the values cannot describe is refused, and nothing is saved', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
   const names = Buffer.from((await working(store)).names);
-  names[0x2000] ^= 0xff; // free space after the directory: no value describes it
-  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', names, 255), (e) => e.status === 409 && /can't be stored/.test(e.message));
+  names[0x2000] = (names[0x2000] ?? 0) ^ 0xff; // free space after the directory: no value describes it
+  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', names, 255), (e) => isErr(e) && e.status === 409 && /can't be stored/.test(e.message));
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
   await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'names.bin', Buffer.alloc(100), 255), /must stay 64000 bytes/);
-  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'rcv_out.bin', Buffer.alloc(100), 255), (e) => e.status === 404);
+  await assert.rejects(() => dk.writeCacheFile(store, PHONE, 'rcv_out.bin', Buffer.alloc(100), 255), (e) => isErr(e) && e.status === 404);
 }));
 
 test('editing is locked when the pull fails the round-trip check', withStore(async (store) => {
@@ -112,7 +117,7 @@ test('editing is locked when the pull fails the round-trip check', withStore(asy
   gate.names[0x07] = 0x0c; // not a tone digit: can't be written back
   await pullInto(store, gate);
   await dk.ensureCache(store, PHONE);
-  await assert.rejects(() => setTalkTime(store, '2:30'), (e) => e.status === 409 && /locked/.test(e.message));
+  await assert.rejects(() => setTalkTime(store, '2:30'), (e) => isErr(e) && e.status === 409 && /locked/.test(e.message));
 }));
 
 test('names.bin may switch area-code layout: a 63,104-byte base converted to 255 grows by 0x380', withStore(async (store) => {
@@ -121,8 +126,8 @@ test('names.bin may switch area-code layout: a 63,104-byte base converted to 255
   assert.strictEqual(s1.names.length, 64000);
   await saveWorking(store, s1);
   assert.strictEqual((await working(store)).names.length, 64000);
-  assert.strictEqual((await dk.cacheFileData(store, PHONE, 'names.map')).length, Math.ceil(64000 / 128));
-  assert.ok((await dk.prepareSend(store, PHONE)).changedBlocks['names.bin'].length > 0);
+  assert.strictEqual(must(await dk.cacheFileData(store, PHONE, 'names.map')).length, Math.ceil(64000 / 128));
+  assert.ok(must((await dk.prepareSend(store, PHONE)).changedBlocks['names.bin']).length > 0);
   // A 64,000-byte image converted to 10 area codes keeps its length.
   assert.strictEqual(dk.convertAreaCodeMode(syntheticGate(), 10).names.length, 64000);
 }));
@@ -142,15 +147,15 @@ test('a residents pull updates the working copy at once, with unsent changes kep
   assert.deepStrictEqual([r.outcome, r.kept, r.fromGate, r.conflicts, r.notKept, r.status.conflicts], ['rebased', 2, 2, [], [], []]);
   const w = dk.decodeWorking(await working(store));
   assert.deepStrictEqual([w.settings.talkTime, w.settings.outsideLineDigit], ['2:30', '9']);
-  const res = (code) => w.residents.find((x) => x.directoryCode === code);
-  assert.deepStrictEqual([res('101').name, res('102').phone], ['Smith, John', dk.decodeWorking(dk.applyResidentEdit(g2, { directoryCode: '102', phone: '5550142' })).residents[1].phone]);
+  const res = (code: string) => must(w.residents.find((x) => x.directoryCode === code));
+  assert.deepStrictEqual([res('101').name, res('102').phone], ['Smith, John', must(dk.decodeWorking(dk.applyResidentEdit(g2, { directoryCode: '102', phone: '5550142' })).residents[1]).phone]);
   // The gate's copy is the pull, and only the unsent changes differ from it.
-  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(g2.names));
-  const unsent = dk.diffStates(dk.decodeWorking(g2), w);
-  assert.deepStrictEqual([Object.keys(unsent.residents), Object.keys(unsent.settings)], [['102'], ['talkTime']]);
+  assert.ok(must(must(await dk.readBaseFiles(store, PHONE)).files['names.bin']).equals(g2.names));
+  const unsent = must(dk.diffStates(dk.decodeWorking(g2), w));
+  assert.deepStrictEqual([Object.keys(must(unsent.residents)), Object.keys(must(unsent.settings))], [['102'], ['talkTime']]);
   // After a send the gate confirmed, nothing is unsent.
   await dk.replaceBase(store, PHONE, (await dk.prepareSend(store, PHONE)).files, 255);
-  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, (await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(g2.names)], [false, false]);
+  assert.deepStrictEqual([(await dk.cacheStatus(store, PHONE)).edited, must(must(await dk.readBaseFiles(store, PHONE)).files['names.bin']).equals(g2.names)], [false, false]);
 }));
 
 test('an item changed differently at the gate and here is a conflict: the change here is kept until decided, sends wait', withPull(async (store) => {
@@ -162,7 +167,7 @@ test('an item changed differently at the gate and here is a conflict: the change
   assert.deepStrictEqual([r.outcome, r.kept, r.conflicts.map((c) => c.label)], ['rebased', 2, ['Directory code 101 (Smith, Jane)', 'Talk time (m:ss)']]);
   assert.deepStrictEqual(r.status.conflicts.map((c) => [c.kind, c.key, c.gate, c.mine]),
     [['resident', '101', 'Name "Smith, Joan"', 'Name "Smith, Jane"'], ['setting', 'talkTime', '"1:30"', '"2:30"']]);
-  await assert.rejects(() => dk.prepareSend(store, PHONE), (e) => e.status === 409 && /2 conflict/.test(e.message));
+  await assert.rejects(() => dk.prepareSend(store, PHONE), (e: unknown) => isErr(e) && e.status === 409 && /2 conflict/.test(e.message));
   assert.strictEqual((await pullInto(store, g)).outcome, 'unchanged');
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).conflicts.length, 2); // still to decide
   let st = await dk.resolveConflict(store, PHONE, { kind: 'setting', key: 'talkTime', choice: 'gate' });
@@ -170,10 +175,10 @@ test('an item changed differently at the gate and here is a conflict: the change
   assert.strictEqual(dk.decodeWorking(await working(store)).settings.talkTime, '1:30');
   st = await dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'mine' });
   assert.deepStrictEqual(st.conflicts, []);
-  assert.strictEqual(dk.decodeWorking(await working(store)).residents.find((x) => x.directoryCode === '101').name, 'Smith, Jane');
-  assert.ok((await dk.prepareSend(store, PHONE)).changedBlocks['names.bin'].length);
-  await assert.rejects(() => dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'mine' }), (e) => e.status === 404);
-  await assert.rejects(() => dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'both' }), (e) => e.status === 400);
+  assert.strictEqual(must(dk.decodeWorking(await working(store)).residents.find((x) => x.directoryCode === '101')).name, 'Smith, Jane');
+  assert.ok(must((await dk.prepareSend(store, PHONE)).changedBlocks['names.bin']).length);
+  await assert.rejects(() => dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'mine' }), (e: unknown) => isErr(e) && e.status === 404);
+  await assert.rejects(() => dk.resolveConflict(store, PHONE, { kind: 'resident', key: '101', choice: 'both' }), (e: unknown) => isErr(e) && e.status === 400);
 }));
 
 test('a resident removed at the gate but changed here is a conflict; taking the gate\'s removes it', withPull(async (store) => {
@@ -188,15 +193,15 @@ test('a resident removed at the gate but changed here is a conflict; taking the 
 test('a layout change drops unsent changes; a change the files can\'t take is reported and left out', withPull(async (store) => {
   await setTalkTime(store, '2:30');
   const r = await pullInto(store, dk.convertDirDigits(syntheticGate(), 4));
-  assert.deepStrictEqual([r.outcome, r.dropped.count, (await dk.cacheStatus(store, PHONE)).edited], ['dropped', 1, false]);
-  assert.match(r.dropped.reason, /digits/);
+  assert.deepStrictEqual([r.outcome, must(r.dropped).count, (await dk.cacheStatus(store, PHONE)).edited], ['dropped', 1, false]);
+  assert.match(must(r.dropped).reason, /digits/);
   // Here a new code 1104 gets entry code 9999; at the gate someone else (1105) got 9999 meanwhile.
   const base = await working(store);
   await saveWorking(store, dk.addEntry(base, { directoryCode: '1104', name: 'New, Person', entryCode: '9999' }));
   const g = dk.addEntry(base, { directoryCode: '1105', name: 'Gate, Added', entryCode: '9999' });
   const r2 = await pullInto(store, g);
   assert.deepStrictEqual([r2.outcome, r2.kept, r2.notKept.map((n) => n.label)], ['rebased', 0, ['Directory code 1104 (New, Person)']]);
-  assert.match(r2.notKept[0].error, /9999/);
+  assert.match(must(r2.notKept[0]).error, /9999/);
   assert.ok((await working(store)).names.equals(g.names));
 }));
 
@@ -207,12 +212,12 @@ test('a layout change counts as dropped only the unsent changes the gate does no
   await saveWorking(store, edited);
   const renamed = dk.applyResidentEdit(syntheticGate(), { directoryCode: '102', name: 'ACME Freight' });
   const r = await pullInto(store, dk.convertAreaCodeMode(renamed, 10));
-  assert.deepStrictEqual([r.outcome, r.dropped.count, r.status.edited], ['dropped', 1, false]);
+  assert.deepStrictEqual([r.outcome, must(r.dropped).count, r.status.edited], ['dropped', 1, false]);
   // A removed entry stays a dropped change when the gate's directory code digits changed (its codes are other ones).
   await dk.resetCache(store, PHONE);
   await saveWorking(store, dk.removeDirectoryCode(dk.deleteResident(await working(store), '102'), '102'));
   const digits = await pullInto(store, dk.convertDirDigits(syntheticGate(), 4));
-  assert.deepStrictEqual([digits.outcome, digits.dropped.count], ['dropped', 1]);
+  assert.deepStrictEqual([digits.outcome, must(digits.dropped).count], ['dropped', 1]);
 }));
 
 test('resetCache replaces saved edits with the last pull', withPull(async (store) => {
@@ -221,14 +226,14 @@ test('resetCache replaces saved edits with the last pull', withPull(async (store
   const status = await dk.resetCache(store, PHONE);
   assert.deepStrictEqual([status.edited, status.conflicts], [false, []]);
   assert.ok((await working(store)).names.equals(syntheticGate().names));
-  assert.ok((await dk.cacheFileData(store, PHONE, 'names.map')).equals(Buffer.alloc(MAP_SIZE)));
+  assert.ok(must(await dk.cacheFileData(store, PHONE, 'names.map')).equals(Buffer.alloc(MAP_SIZE)));
 }));
 
 test('resetCache drops the working copy when a gate file is missing', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
   await store.db.query("DELETE FROM gate_files WHERE copy = 'base' AND name = 'cards.bin'");
   const status = await dk.resetCache(store, PHONE);
-  assert.strictEqual(status.files.find((f) => f.name === 'cards.bin').cached, false);
+  assert.strictEqual(must(status.files.find((f) => f.name === 'cards.bin')).cached, false);
   assert.strictEqual(await dk.cacheFileData(store, PHONE, 'cards.bin'), null);
 }));
 
@@ -236,7 +241,7 @@ test('cacheFileData only serves working-copy .bin and .map files', withPull(asyn
   await dk.ensureCache(store, PHONE);
   assert.ok(await dk.cacheFileData(store, PHONE, 'names.bin'));
   assert.ok(await dk.cacheFileData(store, PHONE, 'phone.map'));
-  for (const name of ['../names.bin', 'base/names.bin', 'rcv_out.bin', 'ACCOUNT.DAT', null]) {
+  for (const name of ['../names.bin', 'base/names.bin', 'rcv_out.bin', 'ACCOUNT.DAT', '']) {
     assert.strictEqual(await dk.cacheFileData(store, PHONE, name), null);
   }
 }));
@@ -247,21 +252,21 @@ test('prepareSend returns every file with its .map and the changed blocks', with
   const { files, maps, changedBlocks } = await dk.prepareSend(store, PHONE);
   assert.deepStrictEqual(Object.keys(files).sort(), [...dk.CACHE_FILES].sort());
   assert.deepStrictEqual(changedBlocks, { 'names.bin': [3], 'phone.bin': [], 'cards.bin': [] });
-  assert.strictEqual(maps['names.bin'][3], 1);
-  assert.ok(files['names.bin'].equals((await working(store)).names));
+  assert.strictEqual(must(maps['names.bin'])[3], 1);
+  assert.ok(must(files['names.bin']).equals((await working(store)).names));
 }));
 
 test('prepareSend refuses when nothing changed, files are missing, or conflicts wait', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
-  await assert.rejects(() => dk.prepareSend(store, PHONE), (e) => e.status === 409 && /no changes/.test(e.message));
+  await assert.rejects(() => dk.prepareSend(store, PHONE), (e: unknown) => isErr(e) && e.status === 409 && /no changes/.test(e.message));
   await setTalkTime(store, '2:30');
   const newer = syntheticGate();
   newer.names[0x10] = 90;
   await pullInto(store, newer);
-  await assert.rejects(() => dk.prepareSend(store, PHONE), (e) => e.status === 409 && /conflict/.test(e.message));
+  await assert.rejects(() => dk.prepareSend(store, PHONE), (e: unknown) => isErr(e) && e.status === 409 && /conflict/.test(e.message));
   await store.db.query("DELETE FROM gate_files WHERE copy = 'base' AND name = 'cards.bin'");
   await dk.resetCache(store, PHONE);
-  await assert.rejects(() => dk.prepareSend(store, PHONE), (e) => e.status === 409 && /missing files/.test(e.message));
+  await assert.rejects(() => dk.prepareSend(store, PHONE), (e: unknown) => isErr(e) && e.status === 409 && /missing files/.test(e.message));
 }));
 
 test('tidied edits save to the working copy and are what a send writes', withPull(async (store) => {
@@ -275,7 +280,7 @@ test('tidied edits save to the working copy and are what a send writes', withPul
   assert.deepStrictEqual(dk.parseNamesBin(w.names, w.areaCodeMode).directory.map((e) => e.directoryCode), ['103', '101', '102']);
   assert.deepStrictEqual([0, 4, 8, 12].map((o) => w.cards.subarray(o, o + 4).toString('hex')), ['0007f103', '01f8f103', '3e70ffff', 'ffffffff']);
   const sent = (await dk.prepareSend(store, PHONE)).files;
-  assert.ok(sent['names.bin'].equals(b.names) && sent['cards.bin'].equals(b.cards));
+  assert.ok(must(sent['names.bin']).equals(b.names) && must(sent['cards.bin']).equals(b.cards));
 }));
 
 test('after a send, an edit saved while it ran is kept on top of the check pull', withPull(async (store) => {
@@ -287,25 +292,25 @@ test('after a send, an edit saved while it ran is kept on top of the check pull'
   assert.strictEqual((await dk.verifySend(store, PHONE, pulled, sent)).matches, true);
   assert.strictEqual((await dk.verifySend(store, PHONE, sent)).matches, false); // the working copy moved on
   const r = await dk.acceptSentPull(store, PHONE, pulled, 255, sent, 255);
-  assert.deepStrictEqual([r.outcome, r.kept, r.conflicts], ['rebased', 1, []]);
+  assert.deepStrictEqual([must(r).outcome, must(r).kept, must(r).conflicts], ['rebased', 1, []]);
   const rows = dk.residentRows(await working(store)).rows;
-  assert.deepStrictEqual([rows.find((x) => x.directoryCode === '101').name, rows.find((x) => x.directoryCode === '102').entryCode], ['Smith, Joan', '4321']);
-  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(sent['names.bin']));
+  assert.deepStrictEqual([must(rows.find((x) => x.directoryCode === '101')).name, must(rows.find((x) => x.directoryCode === '102')).entryCode], ['Smith, Joan', '4321']);
+  assert.ok(must(must(await dk.readBaseFiles(store, PHONE)).files['names.bin']).equals(must(sent['names.bin'])));
 }));
 
 // A send of card 00777 added to 101, the given edits saved while it runs, and the check pull holding what was sent.
-async function sendCardWithLaterEdits(store, ...later) {
+async function sendCardWithLaterEdits(store: dk.Store, ...later: Array<(b: dk.BoardBuffers) => dk.BoardBuffers>) {
   await dk.ensureCache(store, PHONE);
   await saveWorking(store, dk.tidyBoard(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['00504', '00777'] })));
   const sent = await dk.prepareSend(store, PHONE);
   for (const edit of later) await saveWorking(store, edit(await working(store)));
   return dk.acceptSentPull(store, PHONE, { ...sent.storedFiles }, 255, sent.storedFiles, sent.mode);
 }
-const cardsOf101 = (b) => dk.residentRows(b).rows.find((r) => r.directoryCode === '101').cards;
-const withoutCard777 = (b) => dk.tidyBoard(dk.applyResidentEdit(b, { directoryCode: '101', cards: ['00504'] }));
-const newEntryCode102 = (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '4321' });
+const cardsOf101 = (b: dk.BoardBuffers) => must(dk.residentRows(b).rows.find((r) => r.directoryCode === '101')).cards;
+const withoutCard777 = (b: dk.BoardBuffers) => dk.tidyBoard(dk.applyResidentEdit(b, { directoryCode: '101', cards: ['00504'] }));
+const newEntryCode102 = (b: dk.BoardBuffers) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '4321' });
 // The unsent changes as GET /send lists them: rows of the working copy against the base.
-async function unsentRows(store) {
+async function unsentRows(store: dk.Store) {
   const adapter = dk.getFamilyAdapter('series30');
   const files = await dk.readCacheFiles(store, PHONE);
   return adapter.directory.changeDetails(dk.extractFiles(adapter, files, 'base'), dk.extractMode(adapter, files, 'base'),
@@ -324,7 +329,7 @@ test('after a send, a sent item put back and an unrelated edit saved while it ra
   const r = await sendCardWithLaterEdits(store, withoutCard777, newEntryCode102);
   assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 2, 0, []]);
   const w = await working(store);
-  assert.deepStrictEqual([cardsOf101(w), dk.residentRows(w).rows.find((x) => x.directoryCode === '102').entryCode], [['00504'], '4321']);
+  assert.deepStrictEqual([cardsOf101(w), must(dk.residentRows(w).rows.find((x) => x.directoryCode === '102')).entryCode], [['00504'], '4321']);
   assert.deepStrictEqual(cardsOf101(await baseBoard(store)), ['00504', '00777']);
   assert.deepStrictEqual(await unsentRows(store), ['Resident 101 (Smith, J)', 'Vendor 102 (ACME Deliveries)']);
 }));
@@ -333,13 +338,13 @@ test('after a send, an unrelated edit saved while it ran is the only unsent chan
   const r = await sendCardWithLaterEdits(store, newEntryCode102);
   assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 1, 0, []]);
   const w = await working(store);
-  assert.deepStrictEqual([cardsOf101(w), dk.residentRows(w).rows.find((x) => x.directoryCode === '102').entryCode], [['00504', '00777'], '4321']);
+  assert.deepStrictEqual([cardsOf101(w), must(dk.residentRows(w).rows.find((x) => x.directoryCode === '102')).entryCode], [['00504', '00777'], '4321']);
   assert.deepStrictEqual(await unsentRows(store), ['Vendor 102 (ACME Deliveries)']);
 }));
 
 // A send of card 00777 added to 101 and 102's entry code 4321, the given edits saved while it runs, and a check pull
 // of what was sent changed by gate(); the check does not verify.
-async function sendWithFailedCheck(store, gate, ...later) {
+async function sendWithFailedCheck(store: dk.Store, gate: (b: dk.BoardBuffers) => dk.BoardBuffers, ...later: Array<(b: dk.BoardBuffers) => dk.BoardBuffers>) {
   await dk.ensureCache(store, PHONE);
   await saveWorking(store, newEntryCode102(dk.tidyBoard(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['00504', '00777'] }))));
   const sent = await dk.prepareSend(store, PHONE);
@@ -348,7 +353,7 @@ async function sendWithFailedCheck(store, gate, ...later) {
   return dk.applyPull(store, PHONE, { 'names.bin': board.names, 'phone.bin': board.phone, 'cards.bin': board.cards }, 255, new Date(),
     { files: sent.storedFiles, mode: sent.mode, verified: false });
 }
-const entryCodeOf102 = (b) => dk.residentRows(b).rows.find((x) => x.directoryCode === '102').entryCode;
+const entryCodeOf102 = (b: dk.BoardBuffers) => must(dk.residentRows(b).rows.find((x) => x.directoryCode === '102')).entryCode;
 
 test('after a failed check, a sent change the board did not take and that was changed again during the send is one unsent change with the later value', withPull(async (store) => {
   const r = await sendWithFailedCheck(store, (b) => dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '5678' }),
@@ -362,7 +367,7 @@ test('after a failed check, a sent change the board did not take and that was ch
 
 test('after a failed check, a sent card the board did not take is reported as not kept when the gate filled every card slot meanwhile, and an edit saved during the send is kept', withPull(async (store) => {
   // The board kept its cards.bin, and another program filled every free slot with a card of no directory code.
-  const filled = (b) => {
+  const filled = (b: dk.BoardBuffers) => {
     const cards = Buffer.from(syntheticGate().cards);
     for (let slot = 0; slot < cards.length / 4; slot++) {
       if (cards[slot * 4] !== 0xff) continue;
@@ -387,7 +392,7 @@ test('a phone record whose directory code is not decimal is left out instead of 
 });
 
 test('a new area code after an unsent area-code mode change rebuilds against the new table', () => {
-  let base = syntheticGate(); // 255 mode, table 805, 213 (now unused), 310
+  let base: dk.BoardBuffers = syntheticGate(); // 255 mode, table 805, 213 (now unused), 310
   base = dk.applyResidentEdit(base, { directoryCode: '101', areaCode: '805' });
   base = dk.applyResidentEdit(base, { directoryCode: '102', areaCode: '213', phone: '5550142' });
   base = dk.applyResidentEdit(base, { directoryCode: '102', areaCode: '310' });
@@ -400,7 +405,7 @@ test('a new area code after an unsent area-code mode change rebuilds against the
 test('entry codes swapped between residents rebuild without a duplicate error', () => {
   const g = syntheticGate();
   const w = dk.decodeWorking(g);
-  const code = (c) => w.residents.find((r) => r.directoryCode === c);
+  const code = (c: string) => must(w.residents.find((r) => r.directoryCode === c));
   [code('101').entryCode, code('102').entryCode] = [code('102').entryCode, code('101').entryCode];
   const rows = dk.residentRows(dk.buildFiles(g, w)).rows;
   assert.deepStrictEqual(rows.slice(0, 2).map((r) => r.entryCode), ['5678', '1234']);
@@ -412,11 +417,12 @@ test('saveCacheFiles and readCache give the same files and status as the separat
   const edited = dk.applyResidentEdit(await working(store), { directoryCode: '101', name: 'Smith, Joan' });
   const saved = await dk.saveCacheFiles(store, PHONE, { 'names.bin': edited.names, 'phone.bin': edited.phone, 'cards.bin': edited.cards }, edited.areaCodeMode);
   const status = await dk.cacheStatus(store, PHONE);
-  assert.deepStrictEqual(saved.status.files.map((f) => f.changedBlocks), status.files.map((f) => f.changedBlocks));
+  const blocksOf = (files: Awaited<ReturnType<typeof dk.cacheStatus>>['files']) => files.map((f) => (f.cached ? f.changedBlocks : []));
+  assert.deepStrictEqual(blocksOf(saved.status.files), blocksOf(status.files));
   assert.strictEqual(saved.status.edited, true);
   const again = await dk.readCache(store, PHONE);
-  assert.ok(again.files['names.bin'].data.equals(edited.names));
-  assert.deepStrictEqual(again.status.files.map((f) => f.changedBlocks), status.files.map((f) => f.changedBlocks));
+  assert.ok(must(again.files['names.bin']).data.equals(edited.names));
+  assert.deepStrictEqual(blocksOf(again.status.files), blocksOf(status.files));
 }));
 
 test('after a send with no edits meanwhile, the check pull becomes the base and the working copy', withPull(async (store) => {
@@ -425,12 +431,12 @@ test('after a send with no edits meanwhile, the check pull becomes the base and 
   const sent = (await dk.prepareSend(store, PHONE)).files;
   assert.strictEqual(await dk.acceptSentPull(store, PHONE, { ...sent }, 255, sent, 255), null);
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
-  assert.ok((await dk.readBaseFiles(store, PHONE)).files['names.bin'].equals(sent['names.bin']));
+  assert.ok(must(must(await dk.readBaseFiles(store, PHONE)).files['names.bin']).equals(must(sent['names.bin'])));
 }));
 
 test('cards are matched by card number, so re-packed slots never make a false conflict', withPull(async (store) => {
   await dk.ensureCache(store, PHONE);
-  const cardsOf = (b) => Object.fromEntries(dk.residentRows(b).rows.map((r) => [r.directoryCode, [...r.cards].sort()]));
+  const cardsOf = (b: dk.BoardBuffers) => Object.fromEntries(dk.residentRows(b).rows.map((r) => [r.directoryCode, [...r.cards].sort()]));
   // Here: card 200 added to 101 (tidied: it takes slot 0). At the gate: card 50 added to 102 (also slot 0).
   await saveWorking(store, dk.tidyBoard(dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['504', '200'] })));
   const r = await pullInto(store, dk.tidyBoard(dk.applyResidentEdit(syntheticGate(), { directoryCode: '102', cards: ['50'] })));
@@ -443,8 +449,8 @@ test('cards are matched by card number, so re-packed slots never make a false co
 test('reverting a card change still works after a later edit re-packed the slots', () => {
   const gate = syntheticGate();
   const b1 = dk.tidyBoard(dk.applyResidentEdit(gate, { directoryCode: '101', cards: ['504', '900'] }));
-  const p1 = dk.diffStates(dk.decodeWorking(gate), dk.decodeWorking(b1));
-  assert.deepStrictEqual(Object.keys(p1.cards), ['00900']); // 15984 only moved slot: not a change
+  const p1 = must(dk.diffStates(dk.decodeWorking(gate), dk.decodeWorking(b1)));
+  assert.deepStrictEqual(Object.keys(must(p1.cards)), ['00900']); // 15984 only moved slot: not a change
   const b2 = dk.tidyBoard(dk.applyResidentEdit(b1, { directoryCode: '102', cards: ['100'] })); // moves 900 to another slot
   const undone = dk.undoValues(dk.decodeWorking(b2), p1);
   assert.ok(undone);
@@ -459,7 +465,7 @@ test('verifySend reports matching files and the blocks that differ', withPull(as
   const pulled = { 'names.bin': w.names, 'phone.bin': w.phone, 'cards.bin': w.cards };
   assert.deepStrictEqual(await dk.verifySend(store, PHONE, pulled), { matches: true, differentBlocks: {} });
   const names = Buffer.from(w.names);
-  names[0x300] ^= 0xff;
+  names[0x300] = (names[0x300] ?? 0) ^ 0xff;
   const result = await dk.verifySend(store, PHONE, { ...pulled, 'names.bin': names, 'cards.bin': Buffer.alloc(10) });
   assert.strictEqual(result.matches, false);
   assert.deepStrictEqual(result.differentBlocks, { 'names.bin': [6], 'cards.bin': 'size differs' });
@@ -471,7 +477,7 @@ test('rebuild check: the files come out of the values alone, with the master cod
   const w = dk.decodeWorking(gate);
   assert.deepStrictEqual(w.extra, { '037': '01', '043': '01', '230': '12' });
   assert.deepStrictEqual(w.sizes, { names: 64000, phone: 30080, cards: 32000 });
-  assert.strictEqual(w.residents.find((r) => r.directoryCode === '103').name, ''); // the gate's empty slot
+  assert.strictEqual(must(w.residents.find((r) => r.directoryCode === '103')).name, ''); // the gate's empty slot
   assert.deepStrictEqual(dk.checkRebuild(gate, { masterCode: '1209' }), { ok: true, problems: [] });
   // Without the master code only its 4 bytes are missing.
   assert.deepStrictEqual(dk.checkRebuild(gate).problems, [{ file: 'names.bin', bytes: 4, offsets: ['0x0', '0x1', '0x2', '0x3'], settings: ['masterCode'] }]);
@@ -501,10 +507,12 @@ test('working copies and sends carry the master code saved with the gate login, 
   await pullInto(store); // a pull whose master code bytes differ (FF)
   await dk.resetCache(store, PHONE);
   assert.deepStrictEqual([...(await working(store)).names.subarray(0, 4)], [1, 2, 0, 9]);
-  assert.deepStrictEqual((await dk.cacheStatus(store, PHONE)).files.find((f) => f.name === 'names.bin').changedBlocks, [0]);
+  const namesFile = must((await dk.cacheStatus(store, PHONE)).files.find((f) => f.name === 'names.bin'));
+  assert.ok(namesFile.cached);
+  assert.deepStrictEqual(namesFile.changedBlocks, [0]);
   await setTalkTime(store, '2:30'); // a save rebuilds with the same code
   const { files, changedBlocks } = await dk.prepareSend(store, PHONE);
-  assert.deepStrictEqual([...files['names.bin'].subarray(0, 4)], [1, 2, 0, 9]);
+  assert.deepStrictEqual([...must(files['names.bin']).subarray(0, 4)], [1, 2, 0, 9]);
   assert.deepStrictEqual(changedBlocks['names.bin'], [0]);
   assert.throws(() => dk.buildFiles(same, dk.decodeWorking(same), { masterCode: '12a9' }), /4 digits/);
 }));
@@ -518,7 +526,7 @@ test('buildFiles writes read-only settings and extra bytes from their stored val
   // Every read-only value, including the raw "? (...)" form, writes back the bytes it came from.
   for (const f of dk.WRITTEN_FIELDS.filter((x) => !x.editable)) {
     for (const bytes of [gate.names.subarray(f.offset, f.offset + f.type.size), Buffer.alloc(f.type.size, 0xff), Buffer.alloc(f.type.size, 0x07)]) {
-      assert.ok(f.type.encode(f.type.decode(bytes)).equals(bytes), `${f.key} ${bytes.toString('hex')}`);
+      assert.ok(f.type.encode && f.type.decode && f.type.encode(f.type.decode(bytes)).equals(bytes), `${f.key} ${bytes.toString('hex')}`);
     }
   }
   assert.throws(() => dk.applyGateSettings(gate.names, { dialType: 'Rotary' }), /read-only/);
@@ -552,7 +560,8 @@ test('round-trip check: the files rebuild byte for byte from their decoded value
 });
 
 test('day fields keep "not set" (FF) apart from "no days" (00)', () => {
-  const f = dk.GATE_SETTING_FIELDS.find((x) => x.key === 'holdOpen1Days');
+  const f = must(dk.GATE_SETTING_FIELDS.find((x) => x.key === 'holdOpen1Days'));
+  assert.ok(f.type.encode);
   assert.strictEqual(f.type.decode(Buffer.from([0xff])), '');
   assert.deepStrictEqual([...f.type.encode('')], [0xff]);
   assert.strictEqual(f.type.decode(Buffer.from([0x00])), '0000000');
@@ -564,27 +573,27 @@ test('transactions take names from the working copy values: directory code, entr
   // Records as the gate writes them: directory code 108, entry code 4821, card 12345; then card 04369 (0x1111, not on file).
   const rcv = { data: Buffer.from('1112a35300f10800ffff' + '1112e54401482100ffff' + '1112e53802303900ffff'
     + '1112e53802111100ffff', 'hex'), mtime: new Date(2026, 10, 12, 18) };
-  const res = (directoryCode, name, entryCode = '') => ({ directoryCode, name, entryCode, type: 'Resident', hidden: false,
-    areaCode: '', phone: '', securityLevel: '', floor: '', elevatorRef: '' });
-  const values = { dirDigits: 3, areaCodeMode: 255, areaCodes: [], middlePointer: '', settings: {},
+  const res = (directoryCode: string, name: string, entryCode = '') => ({ directoryCode, name, entryCode, type: 'Resident' as const, hidden: false,
+    areaCode: '', phone: '', securityLevel: '' as const, floor: '' as const, elevatorRef: '' as const });
+  const values: dk.WorkingState = { dirDigits: 3, areaCodeMode: 255, areaCodes: [], middlePointer: '', settings: {},
     residents: [res('108', 'Lee, K'), res('201', 'Diaz, R', '4821')],
     cards: [{ slot: 0, cardNumber: '12345', directoryCode: '305' }] };
   const history = dk.orderRcvOut(rcv.data, rcv.mtime); // as readTransactionPage returns the saved history
-  const tx = loadData(rcv.mtime, values, null, history, undefined, 'series30').transactions;
+  const tx = must(loadData(rcv.mtime, values, null, history, undefined, 'series30').transactions);
   assert.deepStrictEqual(tx.rows.map((r) => [r.number, r.name, r.directoryCode]).reverse(),
     [['108', 'Lee, K', '108'], ['4821', 'Diaz, R', '201'], ['12345', '', '305'], ['04369', 'Unknown', '']]);
   assert.ok(tx.rows.every((r) => r.camera));
   const system = dk.orderRcvOut(Buffer.from('1112a35316000000ffff' + '1112e3530b000000ffff' + '1112e3530c000000ffff', 'hex'), rcv.mtime);
-  assert.deepStrictEqual(loadData(rcv.mtime, values, null, system, undefined, 'series30').transactions.rows.map((r) => [r.eventType, r.camera]).reverse(),
+  assert.deepStrictEqual(must(loadData(rcv.mtime, values, null, system, undefined, 'series30').transactions).rows.map((r) => [r.eventType, r.camera]).reverse(),
     [['RS232', false], ['Hold Begin', false], ['Hold End', false]]);
   assert.strictEqual(tx.updated, rcv.mtime);
   assert.strictEqual(loadData(null, values, null, undefined, undefined, 'series30').transactions, null); // never pulled
-  assert.deepStrictEqual(loadData(rcv.mtime, values, null, [], undefined, 'series30').transactions.rows, []); // pulled, no events
+  assert.deepStrictEqual(must(loadData(rcv.mtime, values, null, [], undefined, 'series30').transactions).rows, []); // pulled, no events
 });
 
 test('transaction years: worked out backwards from the pull, allowing a gate clock a little ahead', () => {
-  const rec = (mmdd) => `${mmdd}a35300f10800ffff`;
-  const years = (dates, pulledAt) => dk.orderRcvOut(Buffer.from(dates.map(rec).join(''), 'hex'), pulledAt).map((record) => record.year);
+  const rec = (mmdd: string) => `${mmdd}a35300f10800ffff`;
+  const years = (dates: string[], pulledAt: Date) => dk.orderRcvOut(Buffer.from(dates.map(rec).join(''), 'hex'), pulledAt).map((record) => record.year);
   const nov21 = new Date(2026, 10, 21, 23, 59);
   assert.deepStrictEqual(years(['1120', '1122'], nov21), [2026, 2026], 'gate a few minutes ahead past midnight');
   assert.deepStrictEqual(years(['1225', '1120', '1121'], nov21), [2025, 2026, 2026], 'later in the year: the year before');
@@ -596,31 +605,33 @@ test('History values patches: only what changed, reverted exactly, refused when 
   const gate = syntheticGate();
   const w0 = dk.decodeWorking(gate);
   const renamed = dk.applyResidentEdit(gate, { directoryCode: '101', name: 'Smith, Joan' });
-  const p1 = dk.diffStates(w0, dk.decodeWorking(renamed));
-  assert.deepStrictEqual(Object.keys(p1.residents), ['101']);
-  assert.deepStrictEqual(Object.keys(p1.layout), ['middlePointer']); // the directory changed, so the pointer was recomputed
+  const p1 = must(dk.diffStates(w0, dk.decodeWorking(renamed)));
+  assert.deepStrictEqual(Object.keys(must(p1.residents)), ['101']);
+  assert.deepStrictEqual(Object.keys(must(p1.layout)), ['middlePointer']); // the directory changed, so the pointer was recomputed
   assert.ok(!p1.cards && !p1.settings);
-  assert.deepStrictEqual([p1.residents['101'][0].name, p1.residents['101'][1].name], ['Smith, J', 'Smith, Joan']);
+  const r101 = must(must(p1.residents)['101']);
+  assert.deepStrictEqual([r101[0]?.name, r101[1]?.name], ['Smith, J', 'Smith, Joan']);
   assert.strictEqual(dk.diffStates(w0, dk.decodeWorking(gate)), null);
   // A later, unrelated change is kept; the rename is undone.
   const later = { ...renamed, names: dk.applyGateSettings(renamed.names, { talkTime: '2:30' }).buffer };
-  const undone = dk.undoValues(dk.decodeWorking(later), p1);
+  const undone = must(dk.undoValues(dk.decodeWorking(later), p1));
   const back = dk.buildFiles(gate, undone);
-  assert.strictEqual(dk.residentRows(back).rows.find((r) => r.directoryCode === '101').name, 'Smith, J');
-  assert.strictEqual(dk.decodeGateSettings(back.names).find((x) => x.key === 'talkTime').value, '2:30');
+  assert.strictEqual(must(dk.residentRows(back).rows.find((r) => r.directoryCode === '101')).name, 'Smith, J');
+  assert.strictEqual(must(dk.decodeGateSettings(back.names).find((x) => x.key === 'talkTime')).value, '2:30');
   // A later change to the same resident blocks it.
   const again = dk.applyResidentEdit(renamed, { directoryCode: '101', name: 'Smith, Jane' });
   assert.strictEqual(dk.undoValues(dk.decodeWorking(again), p1), null);
   // An added code: the patch has the new row (and any entries it moved); undoing removes it.
   const added = dk.addEntry(gate, { directoryCode: '100', name: 'Adams, A' });
-  const p2 = dk.diffStates(w0, dk.decodeWorking(added));
-  assert.ok(p2.residents['100'][0] === null && p2.residents['100'][1].name === 'Adams, A');
-  assert.deepStrictEqual(dk.fileDifferences(dk.buildFiles(gate, dk.undoValues(dk.decodeWorking(added), p2)), gate), []);
+  const p2 = must(dk.diffStates(w0, dk.decodeWorking(added)));
+  const r100 = must(must(p2.residents)['100']);
+  assert.ok(r100[0] === null && r100[1]?.name === 'Adams, A');
+  assert.deepStrictEqual(dk.fileDifferences(dk.buildFiles(gate, must(dk.undoValues(dk.decodeWorking(added), p2))), gate), []);
   // Digit count: layout and every code change; undoing restores 3 digits.
   const four = dk.convertDirDigits(gate, 4);
-  const p3 = dk.diffStates(w0, dk.decodeWorking(four));
-  assert.deepStrictEqual(p3.layout.dirDigits, [3, 4]);
-  assert.deepStrictEqual(dk.fileDifferences(dk.buildFiles(gate, dk.undoValues(dk.decodeWorking(four), p3)), gate), []);
+  const p3 = must(dk.diffStates(w0, dk.decodeWorking(four)));
+  assert.deepStrictEqual(must(p3.layout).dirDigits, [3, 4]);
+  assert.deepStrictEqual(dk.fileDifferences(dk.buildFiles(gate, must(dk.undoValues(dk.decodeWorking(four), p3))), gate), []);
 });
 
 test('reverting a values patch goes through the same save check as an edit', withPull(async (store) => {
@@ -628,8 +639,8 @@ test('reverting a values patch goes through the same save check as an edit', wit
   const before = await working(store);
   const edited = dk.applyResidentEdit(before, { directoryCode: '102', name: 'FedEx', entryCode: '9999' });
   await saveWorking(store, edited);
-  const patch = dk.diffStates(dk.decodeWorking(before), dk.decodeWorking(await working(store)));
-  const undone = dk.undoValues(dk.decodeWorking(await working(store)), patch);
+  const patch = must(dk.diffStates(dk.decodeWorking(before), dk.decodeWorking(await working(store))));
+  const undone = must(dk.undoValues(dk.decodeWorking(await working(store)), patch));
   await saveWorking(store, dk.buildFiles(syntheticGate(), undone));
   assert.strictEqual((await dk.cacheStatus(store, PHONE)).edited, false);
   assert.deepStrictEqual((await store.db.query("SELECT name, entry_code FROM gate_residents WHERE directory_code = '102'")).rows,
@@ -654,7 +665,7 @@ test('deleteGateData removes every row about one gate, all access to it, and not
   await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550111' }, 'user1');
   await dk.grantAccess(store, '5550100', 'user2', 'readonly', 'user1');
   const tok = await dk.createSession(store, 'user2');
-  const sess = await dk.findSession(store, tok, 60000);
+  const sess = must(await dk.findSession(store, tok, 60000));
   await dk.setSessionGate(store, sess.tokenHash, '5550100');
   await dk.setPrefs(store, '5550100', { relayLabels: { 0: 'Gate' } });
   await dk.setPrefs(store, '5550111', { relayLabels: { 0: 'Other' } });
@@ -664,14 +675,14 @@ test('deleteGateData removes every row about one gate, all access to it, and not
   await dk.upsertGateEmailSettings(store, '5550100', { mode: 'default', fromName: 'Gate A', replyTo: 'a@example.com' }, 'user1', emailCtx);
   await dk.upsertGateEmailSettings(store, '5550111', { mode: 'default', fromName: 'Gate B', replyTo: 'b@example.com' }, 'user1', emailCtx);
   const removed = await dk.deleteGateData(store, '555-0100');
-  assert.deepStrictEqual(removed, { managed_gates: 1, user_identities: 0 });
+  assert.deepStrictEqual(removed, { managedGates: 1, userIdentities: 0 });
   assert.deepStrictEqual(await dk.getNotes(store, '5550100'), {});
   assert.deepStrictEqual(await dk.listHistory(store, '5550100'), []);
   assert.deepStrictEqual(await dk.userGates(store, 'user2'), []);
   assert.deepStrictEqual((await dk.userGates(store, 'user1')).map((g) => g.phoneNumber), ['5550111']);
-  assert.strictEqual((await dk.findSession(store, tok, 60000)).gate, null);
+  assert.strictEqual(must(await dk.findSession(store, tok, 60000)).gate, null);
   assert.deepStrictEqual(await dk.getPrefs(store, '5550100'), {});
-  assert.strictEqual((await dk.getPrefs(store, '5550111')).relayLabels['0'], 'Other');
+  assert.strictEqual((await dk.getPrefs(store, '5550111')).relayLabels?.['0'], 'Other');
   assert.strictEqual((await dk.getGateEmailSettings(store, '5550100', emailCtx)).fromName, '');
   assert.strictEqual((await dk.getGateEmailSettings(store, '5550111', emailCtx)).fromName, 'Gate B');
   await assert.rejects(() => dk.deleteGateData(store, ''), /phone number required/);
@@ -688,18 +699,18 @@ test('history lists newest first, hides patches and marks reverted events', with
   const list = await dk.listHistory(store, '5550100');
   assert.deepStrictEqual(list.map((e) => e.summary), ['Reverted: first', 'Pulled residents', 'first']);
   assert.ok(list.every((e) => !('files' in e)));
-  assert.strictEqual(list[2].revertible, false);
-  assert.strictEqual(list[2].revertedBy.user, 'user2');
-  assert.strictEqual(list[0].revertible, false);
-  assert.strictEqual(list[1].revertible, false);
-  assert.ok((await dk.historyEvent(store, '5550100', list.at(-1).id)).event.files); // kept viewable for audit
+  assert.strictEqual(must(list[2]).revertible, false);
+  assert.strictEqual(must(must(list[2]).revertedBy).user, 'user2');
+  assert.strictEqual(must(list[0]).revertible, false);
+  assert.strictEqual(must(list[1]).revertible, false);
+  assert.ok(must(must(await dk.historyEvent(store, '5550100', must(list.at(-1)).id)).event).files); // kept viewable for audit
 }));
 
 test('entryHistory: one directory code\'s changes, newest first, with who and when, and reverts marked', withStore(async (store) => {
   await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
   await dk.registerGate(store, GATE_A, 'user1');
   await dk.registerGate(store, { ...GATE_A, phoneNumber: '5550199' }, 'user1');
-  const det = (key, fields, change = 'changed') => ({ key, label: `Resident ${key}`, change, fields });
+  const det = (key: string, fields: Array<{ field: string; from: string; to: string }>, change = 'changed') => ({ key, label: `Resident ${key}`, change, fields });
   const a = await dk.addEvent(store, '5550100', { user: 'ann', action: 'change', summary: 'Edited directory code 101',
     details: [det('101', [{ field: 'Name', from: 'Smith, J', to: 'Smith, Jo' }])] });
   await dk.addEvent(store, '5550100', { user: 'bob', action: 'change', summary: 'Edited directory code 102', details: [det('102', [])] });
@@ -709,9 +720,9 @@ test('entryHistory: one directory code\'s changes, newest first, with who and wh
   await dk.addEvent(store, '5550199', { user: 'zed', action: 'change', summary: 'other gate', details: [det('101', [])] });
   const h = await dk.entryHistory(store, '5550100', '101');
   assert.deepStrictEqual(h.map((c) => [c.user, c.action]), [['cy', 'revert'], ['bob', 'note'], ['ann', 'change']]);
-  assert.deepStrictEqual(h[2].fields, [{ field: 'Name', from: 'Smith, J', to: 'Smith, Jo' }]);
-  assert.strictEqual(h[2].revertedBy.user, 'cy');
-  assert.strictEqual(h[1].revertedBy, null);
+  assert.deepStrictEqual(must(h[2]).fields, [{ field: 'Name', from: 'Smith, J', to: 'Smith, Jo' }]);
+  assert.strictEqual(must(must(h[2]).revertedBy).user, 'cy');
+  assert.strictEqual(must(h[1]).revertedBy, null);
   assert.deepStrictEqual(await dk.entryHistory(store, '5550100', '999'), []);
 }));
 
@@ -741,8 +752,8 @@ test('transaction history keeps events that leave the gate buffer and adds only 
   assert.ok(saved.every((t) => t.year === 2026 && t.code === '12345'));
   // Pages, newest first: 3, then the 3 before them, then the last one.
   const p1 = await dk.readTransactionPage(store, '5550100', { limit: 3 });
-  const p2 = await dk.readTransactionPage(store, '5550100', { limit: 3, before: p1.next });
-  const p3 = await dk.readTransactionPage(store, '5550100', { limit: 3, before: p2.next });
+  const p2 = await dk.readTransactionPage(store, '5550100', { limit: 3, before: p1.next ?? undefined });
+  const p3 = await dk.readTransactionPage(store, '5550100', { limit: 3, before: p2.next ?? undefined });
   assert.deepStrictEqual([p1, p2, p3].map((p) => p.records.map((t) => t.minute)), [[14, 30, 31], [11, 12, 13], [10]]);
   assert.strictEqual(p3.next, null);
   assert.strictEqual(await txHistoryCount(store, '5550100'), 7);
@@ -750,14 +761,14 @@ test('transaction history keeps events that leave the gate buffer and adds only 
   // The last pull time is recorded even when a pull adds nothing; an older time never replaces a newer one.
   const later = new Date(2026, 9, 22);
   assert.deepStrictEqual(await dk.mergeTransactions(store, '5550100', rcv(30, 31), later), { added: 0, kept: 2, gap: false });
-  assert.strictEqual((await dk.txPulledAt(store, '5550100')).getTime(), later.getTime());
+  assert.strictEqual(must(await dk.txPulledAt(store, '5550100')).getTime(), later.getTime());
   await dk.mergeTransactions(store, '5550100', rcv(31), at);
-  assert.strictEqual((await dk.txPulledAt(store, '5550100')).getTime(), later.getTime());
+  assert.strictEqual(must(await dk.txPulledAt(store, '5550100')).getTime(), later.getTime());
   assert.strictEqual(await dk.txPulledAt(store, '5550199'), null);
 }));
 
 // The same, of a type the transaction list does not show (0x03, 0x1F).
-const rcvHidden = (type, minute) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${minute}`), type, 0x30, 0x39, 0, 0xff, 0xff]);
+const rcvHidden = (type: number, minute: number) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${minute}`), type, 0x30, 0x39, 0, 0xff, 0xff]);
 
 test('transaction history stores 0x03 / 0x1F records, so later pulls overlap them, but never reads them', withStore(async (store) => {
   await seedGate(store, PHONE);
@@ -770,21 +781,21 @@ test('transaction history stores 0x03 / 0x1F records, so later pulls overlap the
   assert.deepStrictEqual(await dk.mergeTransactions(store, PHONE, Buffer.concat([rcvHidden(0x03, 11), rcv(12), rcvHidden(0x1f, 13), rcv(14)]), at),
     { added: 1, kept: 3, gap: false });
   assert.strictEqual(await txHistoryCount(store, PHONE), 5);
-  assert.strictEqual((await dk.one<{ n: number }>(store, 'SELECT COUNT(DISTINCT raw) AS n FROM tx_history WHERE phone = $1', [PHONE]))!.n, 5);
+  assert.strictEqual(must(await dk.one<{ n: number }>(store, 'SELECT COUNT(DISTINCT raw) AS n FROM tx_history WHERE phone = $1', [PHONE])).n, 5);
 
-  const minutes = (page) => page.records.map((t) => t.minute);
+  const minutes = (page: { records: Array<{ minute: number }> }) => page.records.map((t) => t.minute);
   const all = await dk.readTransactionPage(store, PHONE);
   assert.deepStrictEqual(minutes(all), [10, 12, 14]);
   assert.strictEqual(all.next, null);
   // Pages count shown records only; the hidden ones between them are skipped.
   const p1 = await dk.readTransactionPage(store, PHONE, { limit: 1 });
-  const p2 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p1.next });
-  const p3 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p2.next });
+  const p2 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p1.next ?? undefined });
+  const p3 = await dk.readTransactionPage(store, PHONE, { limit: 1, before: p2.next ?? undefined });
   assert.deepStrictEqual([p1, p2, p3].map(minutes), [[14], [12], [10]]);
   assert.strictEqual(p3.next, null);
   const q1 = await dk.readTransactionPage(store, PHONE, { limit: 2 });
   assert.deepStrictEqual(minutes(q1), [12, 14]);
-  assert.deepStrictEqual(minutes(await dk.readTransactionPage(store, PHONE, { limit: 2, before: q1.next })), [10]);
+  assert.deepStrictEqual(minutes(await dk.readTransactionPage(store, PHONE, { limit: 2, before: q1.next ?? undefined })), [10]);
   assert.deepStrictEqual(await dk.readTransactionsForMinute(store, PHONE, '20261020-0911'), []);
   assert.deepStrictEqual((await dk.readTransactionsForMinute(store, PHONE, '20261020-0912')).map((t) => t.minute), [12]);
   const audit = await dk.buildAccessAudit(store, PHONE, { now: at.getTime() });
@@ -796,9 +807,9 @@ test('database encrypts master codes and DKS logins, and keeps prefs per gate', 
   assert.notStrictEqual(dk.encrypt(store, 'secret'), dk.encrypt(store, 'secret'));
   await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
   await dk.registerGate(store, { ...GATE_A, phoneNumber: '555-0100' }, 'USER1');
-  const g = await dk.getGate(store, '5550100');
+  const g = must(await dk.getGate(store, '5550100'));
   assert.deepStrictEqual([g.masterCode, g.dksUser, g.dksPassword, g.addedBy], ['1234', 'dksuser', 'dks-secret', 'user1']);
-  const raw = (await store.db.query('SELECT master_code, dks_password FROM managed_gates')).rows[0];
+  const raw = must(await dk.one<{ master_code: string; dks_password: string }>(store, 'SELECT master_code, dks_password FROM managed_gates'));
   assert.ok(!raw.master_code.includes('1234') && !raw.dks_password.includes('dks-secret'));
   await dk.setPrefs(store, '555-0100', { relayLabels: { 0: 'Gate' } });
   await dk.setPrefs(store, '5550100', { gateConfig: { siteName: 'A' } });
@@ -811,7 +822,8 @@ test('accounts: the same username created twice at once gives one account and on
   const make = () => dk.createUser(store, { username: 'alex', password: PW, createdBy: 't' });
   const results = await Promise.allSettled([make(), make()]);
   assert.deepStrictEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected']);
-  assert.strictEqual(results.find((result) => result.status === 'rejected').reason.status, 409);
+  const rej = must(results.find((result): result is PromiseRejectedResult => result.status === 'rejected'));
+  assert.strictEqual(isErr(rej.reason) && rej.reason.status, 409);
 }));
 
 test('accounts: rules, scrypt hashes, unique usernames and emails, own settings and password', withStore(async (store) => {
@@ -823,15 +835,15 @@ test('accounts: rules, scrypt hashes, unique usernames and emails, own settings 
   assert.strictEqual(await dk.userCount(store), 0);
   const u = await dk.createUser(store, { username: 'Jane', password: PW, email: 'Jane@Example.com', createdBy: 'admin' });
   assert.deepStrictEqual([u.username, u.email, u.pendingEmail, u.mustChangePassword, u.createdBy], ['jane', '', 'jane@example.com', true, 'admin']);
-  const hash = (await store.db.query('SELECT password_hash FROM users')).rows[0].password_hash;
+  const hash = must(await dk.one<{ password_hash: string }>(store, 'SELECT password_hash FROM users')).password_hash;
   assert.ok(hash.startsWith('scrypt$') && !hash.includes(PW));
-  await assert.rejects(() => dk.createUser(store, { username: 'JANE', password: PW, createdBy: 'x' }), (e) => e.status === 409 && /already taken/.test(e.message));
+  await assert.rejects(() => dk.createUser(store, { username: 'JANE', password: PW, createdBy: 'x' }), (e: unknown) => isErr(e) && e.status === 409 && /already taken/.test(e.message));
   await dk.confirmEmail(store, 'jane', 'jane@example.com');
-  assert.strictEqual((await dk.getUser(store, 'jane')).email, 'jane@example.com');
+  assert.strictEqual(must(await dk.getUser(store, 'jane')).email, 'jane@example.com');
   await assert.rejects(() => dk.createUser(store, { username: 'john', password: PW, email: 'jane@EXAMPLE.com', createdBy: 'x' }), /already used/);
   assert.strictEqual(await dk.authenticate(store, 'jane', 'wrong password!!'), null);
   assert.strictEqual(await dk.authenticate(store, 'nobody', PW), null);
-  const signed = await dk.authenticate(store, 'JANE', PW);
+  const signed = must(await dk.authenticate(store, 'JANE', PW));
   assert.deepStrictEqual([signed.username, signed.signIns, Boolean(signed.lastSignIn)], ['jane', 1, true]);
   // Own settings: email (unique once confirmed, '' removes) and dark mode.
   await dk.createUser(store, { username: 'john', password: PW, email: 'john@example.com', createdBy: 'x' });
@@ -851,19 +863,19 @@ test('accounts: rules, scrypt hashes, unique usernames and emails, own settings 
   assert.strictEqual((await dk.updateUserSettings(store, 'jane', { dark: false })).phone, '+12145550100'); // untouched
   assert.strictEqual((await dk.updateUserSettings(store, 'jane', { phone: '' })).phone, '');
   // Own password change (the route checks the current one): ends the other sessions, keeps this one; clears must-change.
-  const keep = await dk.findSession(store, await dk.createSession(store, 'jane'), 60000);
+  const keep = must(await dk.findSession(store, await dk.createSession(store, 'jane'), 60000));
   assert.ok(Math.abs(keep.createdAt - Date.now()) < 60000); // when it signed in (passkey changes on SSO-only accounts)
   const othertoken = await dk.createSession(store, 'jane');
   await assert.rejects(() => dk.changeOwnPassword(store, 'jane', { current: PW, next: PW, keepSession: keep.tokenHash }), /different/);
   await dk.changeOwnPassword(store, 'jane', { current: PW, next: NEW_PW, keepSession: keep.tokenHash });
   assert.strictEqual(await dk.findSession(store, othertoken, 60000), null);
   assert.ok(await dk.findSession(store, '0'.repeat(64), 60000) === null);
-  assert.strictEqual((await dk.getUser(store, 'jane')).mustChangePassword, false);
+  assert.strictEqual(must(await dk.getUser(store, 'jane')).mustChangePassword, false);
   assert.ok(await dk.authenticate(store, 'jane', NEW_PW));
   // The CLI's reset: a temporary password the user must change; every session ends.
   await dk.setPassword(store, 'jane', PW, { mustChange: true });
-  assert.strictEqual((await dk.getUser(store, 'jane')).mustChangePassword, true);
-  assert.strictEqual((await store.db.query("SELECT COUNT(*)::int AS n FROM sessions WHERE username = 'jane'")).rows[0].n, 0);
+  assert.strictEqual(must(await dk.getUser(store, 'jane')).mustChangePassword, true);
+  assert.strictEqual(must(await dk.one<{ n: number }>(store, "SELECT COUNT(*)::int AS n FROM sessions WHERE username = 'jane'")).n, 0);
 }));
 
 test('email: confirmation, unconfirmed addresses never block, reset lookup, invitations, notifications switch', withStore(async (store) => {
@@ -879,7 +891,7 @@ test('email: confirmation, unconfirmed addresses never block, reset lookup, invi
   assert.strictEqual(await dk.useToken(store, 'verify', t2), null);
   assert.deepStrictEqual(await dk.useToken(store, 'verify', t3), { username: 'ann', data: 'ann@example.com' });
   assert.strictEqual(await dk.useToken(store, 'verify', t3), null); // once only
-  assert.ok(!(await store.db.query('SELECT token_hash FROM email_tokens')).rows.some((r) => r.token_hash === t3));
+  assert.ok(!(await dk.all<{ token_hash: string }>(store, 'SELECT token_hash FROM email_tokens')).some((r) => r.token_hash === t3));
   u = await dk.confirmEmail(store, 'ann', 'ann@example.com');
   assert.deepStrictEqual([u.email, u.pendingEmail], ['ann@example.com', '']);
   u = await dk.updateUserSettings(store, 'ann', { email: 'new@example.com' });
@@ -895,8 +907,8 @@ test('email: confirmation, unconfirmed addresses never block, reset lookup, invi
   assert.strictEqual(await dk.useToken(store, 'reset', t4), null);
   assert.strictEqual(await dk.deleteExpiredTokens(store), 0); // useToken already removed it
   // Reset: by username or confirmed email; never for an account without one.
-  assert.strictEqual((await dk.userForReset(store, 'ANN@example.com')).username, 'ann');
-  assert.strictEqual((await dk.userForReset(store, 'ann')).username, 'ann');
+  assert.strictEqual(must(await dk.userForReset(store, 'ANN@example.com')).username, 'ann');
+  assert.strictEqual(must(await dk.userForReset(store, 'ann')).username, 'ann');
   await dk.createUser(store, { username: 'cyd', password: PW, createdBy: 't', email: 'cyd@example.com' });
   assert.strictEqual(await dk.userForReset(store, 'cyd'), null); // unconfirmed
   assert.strictEqual(await dk.userForReset(store, 'nobody'), null);
@@ -909,7 +921,7 @@ test('email: confirmation, unconfirmed addresses never block, reset lookup, invi
   // Accepted twice at once (link and single sign-on): only one wins.
   const both = await Promise.allSettled([dk.acceptInvite(store, 'dee', NEW_PW), dk.acceptInviteWithSso(store, 'dee')]);
   assert.deepStrictEqual(both.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
-  const accepted = await dk.getUser(store, 'dee');
+  const accepted = must(await dk.getUser(store, 'dee'));
   if (!(await dk.authenticate(store, 'dee', NEW_PW))) await dk.setPassword(store, 'dee', NEW_PW); // the SSO one won
   assert.deepStrictEqual([accepted.invited, accepted.email, accepted.pendingEmail], [false, 'dee@example.com', '']);
   await assert.rejects(() => dk.acceptInvite(store, 'dee', NEW_PW), /already used/);
@@ -921,34 +933,35 @@ test('email: confirmation, unconfirmed addresses never block, reset lookup, invi
   assert.deepStrictEqual((await dk.alertRecipients(store, '5550100')).map((r) => r.username).sort(), ['ann', 'dee']);
   await dk.updateUserSettings(store, 'dee', { notifyAlerts: false, notifyAccess: false });
   assert.deepStrictEqual((await dk.alertRecipients(store, '5550100')).map((r) => r.username), ['ann']);
-  assert.strictEqual((await dk.getUser(store, 'dee')).notifyAccess, false);
+  assert.strictEqual(must(await dk.getUser(store, 'dee')).notifyAccess, false);
   assert.ok((await dk.gateUsers(store, '5550100')).every((g) => g.invited === false));
   await dk.updateUserSettings(store, 'bob', { phone: '2145550100' });
-  assert.strictEqual((await dk.gateUsers(store, '5550100')).find((g) => g.username === 'bob').phone, '+12145550100');
+  assert.strictEqual(must((await dk.gateUsers(store, '5550100')).find((g) => g.username === 'bob')).phone, '+12145550100');
 }));
 
 test('email outbox: bodies encrypted until sent, retries with a growing wait, then given up', withStore(async (store) => {
-  const sent = [];
+  const sent: Array<Parameters<dk.Mailer['sendMail']>[0]> = [];
   let fail = false;
-  const mailer = { sendMail: async (m) => { if (fail) throw new Error('SMTP 421 try later'); sent.push(m); } };
+  const mailer: dk.Mailer = { sendMail: async (m) => { if (fail) throw new Error('SMTP 421 try later'); sent.push(m); } };
   const id = await dk.queueEmail(store, { to: 'a@example.com', subject: 'Hi', text: 'secret link https://x/#reset=abc', kind: 'reset' });
-  const raw = (await store.db.query('SELECT body FROM emails WHERE id = $1', [id])).rows[0].body;
+  const raw = must(await dk.one<{ body: string }>(store, 'SELECT body FROM emails WHERE id = $1', [id])).body;
   assert.ok(raw.startsWith('v1:') && !raw.includes('reset=abc'));
   assert.deepStrictEqual(await dk.sendQueued(store, mailer, 'Gate <gate@example.com>'), { sent: 1, failed: 0 });
-  assert.deepStrictEqual([sent[0].to, sent[0].from, sent[0].text], ['a@example.com', 'Gate <gate@example.com>', 'secret link https://x/#reset=abc']);
-  let row = (await store.db.query('SELECT status, body, sent_at FROM emails WHERE id = $1', [id])).rows[0];
-  assert.deepStrictEqual([row.status, row.body, Boolean(row.sent_at)], ['sent', null, true]);
+  const s0 = must(sent[0]);
+  assert.deepStrictEqual([s0.to, s0.from, s0.text], ['a@example.com', 'Gate <gate@example.com>', 'secret link https://x/#reset=abc']);
+  const sentRow = must(await dk.one<{ status: string; body: string | null; sent_at: string | null }>(store, 'SELECT status, body, sent_at FROM emails WHERE id = $1', [id]));
+  assert.deepStrictEqual([sentRow.status, sentRow.body, Boolean(sentRow.sent_at)], ['sent', null, true]);
   fail = true;
   const id2 = await dk.queueEmail(store, { to: 'b@example.com', subject: 'Hi', text: 'x', kind: 'access' });
-  const logs = [];
+  const logs: string[] = [];
   for (let i = 0; i < 6; i++) {
     await dk.sendQueued(store, mailer, 'g@example.com', (m) => logs.push(m));
     await store.db.query("UPDATE emails SET next_try = now() WHERE id = $1 AND status = 'queued'", [id2]); // skip the wait
   }
-  row = (await store.db.query('SELECT status, attempts, error, body FROM emails WHERE id = $1', [id2])).rows[0];
-  assert.deepStrictEqual([row.status, row.attempts, row.error, row.body], ['failed', 6, 'SMTP 421 try later', null]);
-  assert.match(logs[0], /trying again in 1 min/);
-  assert.match(logs[5], /given up/);
+  const failRow = must(await dk.one<{ status: string; attempts: number; error: string | null; body: string | null }>(store, 'SELECT status, attempts, error, body FROM emails WHERE id = $1', [id2]));
+  assert.deepStrictEqual([failRow.status, failRow.attempts, failRow.error, failRow.body], ['failed', 6, 'SMTP 421 try later', null]);
+  assert.match(must(logs[0]), /trying again in 1 min/);
+  assert.match(must(logs[5]), /given up/);
   assert.deepStrictEqual((await dk.listEmails(store)).map((e) => [e.to, e.status]), [['b@example.com', 'failed'], ['a@example.com', 'sent']]);
   assert.match(dk.messages.reset('https://gate.example.com', 'ann', 'TOK').text, /https:\/\/gate\.example\.com\/#reset=TOK/);
 }));
@@ -957,20 +970,20 @@ test('sessions: stored hashed, found by token, ended when idle, open gate kept',
   await dk.createUser(store, { username: 'jane', password: PW, createdBy: 't' });
   const tok = await dk.createSession(store, 'jane');
   assert.match(tok, /^[a-f0-9]{64}$/);
-  const row = (await store.db.query('SELECT token_hash FROM sessions')).rows[0];
+  const row = must(await dk.one<{ token_hash: string }>(store, 'SELECT token_hash FROM sessions'));
   assert.ok(row.token_hash !== tok);
-  const sess = await dk.findSession(store, tok, 60000);
+  const sess = must(await dk.findSession(store, tok, 60000));
   assert.deepStrictEqual([sess.username, sess.gate], ['jane', null]);
   await dk.registerGate(store, GATE_A, 'jane');
   await dk.setSessionGate(store, sess.tokenHash, '5550100');
-  assert.strictEqual((await dk.findSession(store, tok, 60000)).gate, '5550100');
+  assert.strictEqual(must(await dk.findSession(store, tok, 60000)).gate, '5550100');
   await store.db.query("UPDATE sessions SET last_seen = now() - interval '2 hours'");
   assert.deepStrictEqual(await dk.sweepSessions(store, 3600000), ['jane']);
   assert.strictEqual(await dk.findSession(store, tok, 3600000), null);
   const t2 = await dk.createSession(store, 'jane');
   await store.db.query("UPDATE sessions SET last_seen = now() - interval '2 hours'");
   assert.strictEqual(await dk.findSession(store, t2, 3600000), null); // idle: refused and deleted
-  assert.strictEqual((await store.db.query('SELECT COUNT(*)::int AS n FROM sessions')).rows[0].n, 0);
+  assert.strictEqual(must(await dk.one<{ n: number }>(store, 'SELECT COUNT(*)::int AS n FROM sessions')).n, 0);
 }));
 
 test('clientAddress trusts X-Forwarded-For only from Caddy on this machine; signInKeys', () => {
@@ -985,7 +998,7 @@ test('clientAddress trusts X-Forwarded-For only from Caddy on this machine; sign
 test('reauthNeeded: who must re-confirm before an email or passkey change', () => {
   const H = 3600000;
   const base = { strong: false, hasPassword: true, passkeys: 0, signedInAt: 0, resetAt: null, now: 4 * H, windowMs: 3 * H };
-  const need = (over, change) => dk.reauthNeeded({ ...base, ...over }, change);
+  const need = (over: Record<string, unknown>, change: 'email' | 'add-passkey' | 'remove-passkey') => dk.reauthNeeded({ ...base, ...over }, change);
   assert.strictEqual(need({ strong: true, passkeys: 2 }, 'remove-passkey'), 'ok');
   assert.strictEqual(need({}, 'email'), 'password');
   assert.strictEqual(need({}, 'add-passkey'), 'password'); // the first passkey
@@ -1017,9 +1030,9 @@ test('sessions end after their maximum age; a reset by email stops older reset l
   await store.db.query("UPDATE sessions SET created_at = now() - interval '8 days'");
   assert.deepStrictEqual(await dk.sweepSessions(store, 3600000, 7 * 86400000), ['jane']);
   const old = await dk.createToken(store, 'reset', 'jane');
-  assert.strictEqual((await dk.getUser(store, 'jane')).resetAt, null);
+  assert.strictEqual(must(await dk.getUser(store, 'jane')).resetAt, null);
   await dk.setPassword(store, 'jane', NEW_PW, { byEmail: true });
-  assert.ok((await dk.getUser(store, 'jane')).resetAt);
+  assert.ok(must(await dk.getUser(store, 'jane')).resetAt);
   assert.strictEqual(await dk.useToken(store, 'reset', old), null);
 }));
 
@@ -1029,14 +1042,14 @@ test('gates: added once, roles, sharing, and a gate always keeps an admin', with
   await assert.rejects(() => dk.registerGate(store, { ...GATE_A, dksUser: '' }, 'ann'), /DKS user and password/);
   await dk.registerGate(store, GATE_A, 'ann');
   assert.strictEqual(await dk.gateExists(store, '555-0100'), true);
-  await assert.rejects(() => dk.registerGate(store, GATE_A, 'bob'), (e) => e.status === 409 && e.message === dk.ALREADY_ADDED);
+  await assert.rejects(() => dk.registerGate(store, GATE_A, 'bob'), (e: unknown) => isErr(e) && e.status === 409 && e.message === dk.ALREADY_ADDED);
   assert.strictEqual(await dk.accessOf(store, '5550100', 'ann'), 'admin');
   assert.strictEqual(await dk.accessOf(store, '5550100', 'bob'), null);
   // Sharing: existing users only, once.
-  await assert.rejects(() => dk.grantAccess(store, '5550100', 'nobody', 'readonly', 'ann'), (e) => e.status === 404);
+  await assert.rejects(() => dk.grantAccess(store, '5550100', 'nobody', 'readonly', 'ann'), (e: unknown) => isErr(e) && e.status === 404);
   await assert.rejects(() => dk.grantAccess(store, '5550100', 'bob', 'owner', 'ann'), /admin, editor or readonly/);
   await dk.grantAccess(store, '5550100', 'BOB', 'readonly', 'ann');
-  await assert.rejects(() => dk.grantAccess(store, '5550100', 'bob', 'admin', 'ann'), (e) => e.status === 409 && /already has access/.test(e.message));
+  await assert.rejects(() => dk.grantAccess(store, '5550100', 'bob', 'admin', 'ann'), (e: unknown) => isErr(e) && e.status === 409 && /already has access/.test(e.message));
   assert.deepStrictEqual((await dk.userGates(store, 'bob')).map((g) => [g.phoneNumber, g.role]), [['5550100', 'readonly']]);
   assert.deepStrictEqual((await dk.gateUsers(store, '5550100')).map((u) => [u.username, u.role, u.grantedBy]), [['ann', 'admin', 'ann'], ['bob', 'readonly', 'ann']]);
   // The last admin can't be demoted or removed (or leave); with a second admin they can.
@@ -1045,7 +1058,7 @@ test('gates: added once, roles, sharing, and a gate always keeps an admin', with
   await dk.setRole(store, '5550100', 'bob', 'admin');
   await dk.revokeAccess(store, '5550100', 'ann');
   assert.deepStrictEqual((await dk.gateUsers(store, '5550100')).map((u) => u.username), ['bob']);
-  await assert.rejects(() => dk.revokeAccess(store, '5550100', 'cyd'), (e) => e.status === 404);
+  await assert.rejects(() => dk.revokeAccess(store, '5550100', 'cyd'), (e: unknown) => isErr(e) && e.status === 404);
   // The gate's login: blank password keeps the saved one; master code checked.
   const g = await dk.updateGateLogin(store, '5550100', { dksUser: 'other', dksPassword: '' });
   assert.deepStrictEqual([g.dksUser, g.dksPassword, g.masterCode], ['other', 'dks-secret', '1234']);
@@ -1063,10 +1076,10 @@ test('API keys: per gate, shown once, stored hashed, role and expiry, revoked at
   const { key, apiKey } = await dk.createApiKey(store, '555-0100', { name: 'Home Assistant', role: 'readonly' }, 'ANN');
   assert.match(key, /^dkg_[0-9a-f]{12}_[A-Za-z0-9_-]{43}$/);
   assert.deepStrictEqual([apiKey.name, apiKey.role, apiKey.createdBy, apiKey.expiresAt, apiKey.lastUsedAt], ['Home Assistant', 'readonly', 'ann', null, null]);
-  const row = (await store.db.query('SELECT * FROM api_keys')).rows[0];
+  const row = must(await dk.one<Record<string, unknown>>(store, 'SELECT * FROM api_keys'));
   assert.ok(!JSON.stringify(row).includes(key.slice(17))); // the secret after dkg_<id>_
   assert.deepStrictEqual(await dk.findApiKey(store, key), { id: apiKey.id, phone: '5550100', name: 'Home Assistant', role: 'readonly', scopes: null });
-  assert.ok((await dk.listApiKeys(store, '5550100'))[0].lastUsedAt);
+  assert.ok(must((await dk.listApiKeys(store, '5550100'))[0]).lastUsedAt);
   assert.strictEqual(await dk.findApiKey(store, `${key.slice(0, -1)}${key.endsWith('A') ? 'B' : 'A'}`), null); // wrong secret
   assert.strictEqual(await dk.findApiKey(store, 'dkg_nothex'), null);
   // Not tied to its creator: it keeps working when they lose access.
@@ -1074,16 +1087,16 @@ test('API keys: per gate, shown once, stored hashed, role and expiry, revoked at
   await dk.grantAccess(store, '5550100', 'bob', 'admin', 'ann');
   const bobs = await dk.createApiKey(store, '5550100', { name: 'Bob script', role: 'admin', expiresDays: 30 }, 'bob');
   await dk.revokeAccess(store, '5550100', 'bob');
-  assert.strictEqual((await dk.findApiKey(store, bobs.key)).role, 'admin');
-  assert.ok(new Date(bobs.apiKey.expiresAt).getTime() > Date.now() + 29 * 86400000);
+  assert.strictEqual(must(await dk.findApiKey(store, bobs.key)).role, 'admin');
+  assert.ok(new Date(must(bobs.apiKey.expiresAt)).getTime() > Date.now() + 29 * 86400000);
   await store.db.query("UPDATE api_keys SET expires_at = now() - interval '1 minute' WHERE id = $1", [bobs.apiKey.id]);
   assert.strictEqual(await dk.findApiKey(store, bobs.key), null); // expired
   // Revoking is per gate and immediate; deleting the gate's data removes its keys.
-  await assert.rejects(() => dk.revokeApiKey(store, '5550111', apiKey.id), (e) => e.status === 404);
+  await assert.rejects(() => dk.revokeApiKey(store, '5550111', apiKey.id), (e: unknown) => isErr(e) && e.status === 404);
   assert.strictEqual(await dk.revokeApiKey(store, '5550100', apiKey.id), 'Home Assistant');
   assert.strictEqual(await dk.findApiKey(store, key), null);
   const other = await dk.createApiKey(store, '5550111', { name: 'Other', role: 'readonly' }, 'ann');
-  assert.strictEqual((await dk.deleteGateData(store, '5550111')).managed_gates, 1);
+  assert.strictEqual((await dk.deleteGateData(store, '5550111')).managedGates, 1);
   assert.strictEqual(await dk.findApiKey(store, other.key), null);
 }));
 

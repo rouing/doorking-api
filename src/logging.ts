@@ -105,6 +105,7 @@ interface LoggingOptions {
  */
 export async function configureLogging({ logsDir, toConsole = true, consoleLevel = 'info', fileLevel = 'debug',
   maxBytes = 5 * 1024 * 1024, maxFiles = 5 }: LoggingOptions): Promise<void> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-configured logs directory
   fs.mkdirSync(logsDir, { recursive: true });
   const text = redactByPattern(getTextFormatter({ timestamp: 'none', category: '.', value: 'bare' }), SECRET_TEXT);
   const json = redactByPattern(jsonLine, SECRET_TEXT);

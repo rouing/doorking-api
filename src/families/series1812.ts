@@ -73,6 +73,7 @@ export const RESIDENT_1812_FIELD_LABELS: Record<string, string> = {
 
 function requireData1812(files: BoardFiles): Buffer {
   const buf = files[DATA1812_FILE];
+  if (!Buffer.isBuffer(buf)) throw new Error(`Missing required buffer: ${DATA1812_FILE}`);
   assertData1812(buf);
   return buf;
 }
@@ -146,14 +147,14 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
     nonSecretChanges[key] = value;
   }
   if (Object.keys(nonSecretChanges).length) {
-    out = applySettings1812({ [DATA1812_FILE]: out }, nonSecretChanges, undefined, { skipValidation: true }).files[DATA1812_FILE];
+    out = requireData1812(applySettings1812({ [DATA1812_FILE]: out }, nonSecretChanges, undefined, { skipValidation: true }).files);
   }
 
   const secretChanges: Record<string, unknown> = {};
   if (opts?.secrets?.password !== undefined) secretChanges.password = opts.secrets.password;
   if (opts?.secrets?.dslPassword !== undefined) secretChanges.dslPassword = opts.secrets.dslPassword;
   if (Object.keys(secretChanges).length) {
-    out = applySettings1812({ [DATA1812_FILE]: out }, secretChanges, undefined, { skipValidation: true }).files[DATA1812_FILE];
+    out = requireData1812(applySettings1812({ [DATA1812_FILE]: out }, secretChanges, undefined, { skipValidation: true }).files);
   }
 
   if (opts?.masterCode !== undefined && opts.masterCode !== '') {
@@ -171,7 +172,8 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
   }
   const orderedSlots = [...wanted.keys()].sort((a, b) => a - b);
   for (const slot of orderedSlots) {
-    const r = wanted.get(slot)!;
+    const r = wanted.get(slot);
+    if (!r) continue;
     out = addEntry1812(out, {
       slotIndex: slot,
       name: r.name,
@@ -295,7 +297,7 @@ function series1812ChangeDetails(
     label,
   ).map((change) => ({
     ...change,
-    fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_1812_FIELD_LABELS[field.field] })),
+    fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_1812_FIELD_LABELS[field.field] ?? field.field })),
   }));
 
   if (!beforeData.equals(afterData)) {
@@ -437,7 +439,7 @@ export const series1812Adapter: GateFamilyAdapter = {
       const offset = RELAYS_OFFSET + RELAY_MOMENTARY_OFF;
       if (!Buffer.isBuffer(data) || data.length <= offset) return '9';
       const tone = data[offset];
-      return tone <= 9 ? String(tone) : '9';
+      return tone !== undefined && tone <= 9 ? String(tone) : '9';
     },
     findDuplicates(files) {
       const data = files[DATA1812_FILE];
@@ -531,6 +533,23 @@ export const series1812Adapter: GateFamilyAdapter = {
       const errors: { row: number; directoryCode: string; error: string }[] = [];
       const notesToSave: [string, string][] = [];
 
+      const pickImportSlot = (item: ResidentEdit1812): number => {
+        const explicitSlot = parseExplicitSlot1812(item);
+        if (explicitSlot !== null) return explicitSlot;
+        const wantDeviceOnly = item.deviceOnly === true;
+        const start = wantDeviceOnly ? RESIDENT_DIR_SLOTS : 0;
+        const end = wantDeviceOnly ? RESIDENT_SLOT_COUNT : RESIDENT_DIR_SLOTS;
+        for (let i = start; i < end; i++) {
+          if (isSlotEmpty1812(simulated, i)) return i;
+        }
+        throw httpError(
+          wantDeviceOnly
+            ? `All ${RESIDENT_SLOT_COUNT - RESIDENT_DIR_SLOTS} device-only slots are full. Remove one first.`
+            : `All ${RESIDENT_DIR_SLOTS} resident slots are full. Remove one first.`,
+          409,
+        );
+      };
+
       for (const [index, raw] of rawRows.entries()) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
           errors.push({ row: index + 1, directoryCode: '', error: 'Import row must be an object.' });
@@ -540,27 +559,7 @@ export const series1812Adapter: GateFamilyAdapter = {
         const { note, ...fields } = item;
         let code = previewSlotText1812(item.directoryCode ?? item.slotIndex);
         try {
-          const explicitSlot = parseExplicitSlot1812(item);
-          let slot: number;
-          if (explicitSlot !== null) {
-            slot = explicitSlot;
-          } else {
-            const wantDeviceOnly = item.deviceOnly === true;
-            const start = wantDeviceOnly ? RESIDENT_DIR_SLOTS : 0;
-            const end = wantDeviceOnly ? RESIDENT_SLOT_COUNT : RESIDENT_DIR_SLOTS;
-            slot = -1;
-            for (let i = start; i < end; i++) {
-              if (isSlotEmpty1812(simulated, i)) { slot = i; break; }
-            }
-            if (slot < 0) {
-              throw httpError(
-                wantDeviceOnly
-                  ? `All ${RESIDENT_SLOT_COUNT - RESIDENT_DIR_SLOTS} device-only slots are full. Remove one first.`
-                  : `All ${RESIDENT_DIR_SLOTS} resident slots are full. Remove one first.`,
-                409,
-              );
-            }
-          }
+          const slot = pickImportSlot(item);
           code = slotKey1812(slot);
           const isNew = isSlotEmpty1812(simulated, slot);
           simulated = isNew

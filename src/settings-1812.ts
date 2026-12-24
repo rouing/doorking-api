@@ -151,6 +151,7 @@ function parseOptionalIntInRange(value: string, min: number, max: number, label:
 function decodeDate1812(buf: Buffer, offset: number): string {
   const month = buf[offset];
   const day = buf[offset + 1];
+  if (month === undefined || day === undefined) return '';
   if (month === DATA1812_FILL_BYTE || day === DATA1812_FILL_BYTE) return '';
   if (month < 1 || month > 12 || day < 1 || day > 31) return '';
   return `${pad2(month)}-${pad2(day)}`;
@@ -175,7 +176,7 @@ function writeDate1812(buf: Buffer, offset: number, value: string, label: string
 }
 
 function decodeDevice1812(buf: Buffer, offset: number): string {
-  const devType = decodeDevType1812(buf[offset]);
+  const devType = decodeDevType1812(buf[offset] ?? 0xff);
   if (!devType) return '';
   const num = readUint24LE(buf, offset + 1);
   if (num === null) return '';
@@ -273,7 +274,7 @@ function boolField(
     editable,
     minFwRev: opts.minFwRev,
     help: opts.help,
-    decode: (buf) => boolText(inverted ? decodeInvertedBool1812(buf[offset]) : decodeBool1812(buf[offset])),
+    decode: (buf) => boolText(inverted ? decodeInvertedBool1812(buf[offset] ?? 0) : decodeBool1812(buf[offset] ?? 0)),
     encode: editable
       ? (buf, value) => {
         const flag = parseBoolText(value, name);
@@ -311,7 +312,7 @@ function byteNumberField(
     max,
     help: opts.help,
     note: opts.note,
-    decode: (buf) => (opts.decode ? opts.decode(buf[offset]) : String(buf[offset])),
+    decode: (buf) => { const b = buf[offset] ?? 0; return opts.decode ? opts.decode(b) : String(b); },
     encode: editable
       ? (buf, value) => {
         if (opts.allowBlank) {
@@ -340,9 +341,9 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'dayMask',
       editable: true,
-      decode: (buf) => decodeDayMask1812(buf[offset]).days,
+      decode: (buf) => decodeDayMask1812(buf[offset] ?? 0).days,
       encode: (buf, value) => {
-        const currentHoliday = decodeDayMask1812(buf[offset]).holiday;
+        const currentHoliday = decodeDayMask1812(buf[offset] ?? 0).holiday;
         buf[offset] = encodeDayMask1812(value, currentHoliday);
       },
     },
@@ -354,9 +355,9 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'bool',
       editable: true,
-      decode: (buf) => boolText(decodeDayMask1812(buf[offset]).holiday),
+      decode: (buf) => boolText(decodeDayMask1812(buf[offset] ?? 0).holiday),
       encode: (buf, value) => {
-        const currentDays = decodeDayMask1812(buf[offset]).days;
+        const currentDays = decodeDayMask1812(buf[offset] ?? 0).days;
         buf[offset] = encodeDayMask1812(currentDays, parseBoolText(value, `${label} holiday`));
       },
     },
@@ -391,7 +392,7 @@ function scheduleGroupFields(
       size: 1,
       kind: 'relayMask',
       editable: true,
-      decode: (buf) => formatRelayMask1812(buf[baseOffset + 6]),
+      decode: (buf) => formatRelayMask1812(buf[baseOffset + 6] ?? 0),
       encode: (buf, value) => {
         buf[baseOffset + 6] = parseRelayMask1812(value);
       },
@@ -438,7 +439,7 @@ function buildFieldDefs(): SettingDef1812[] {
       editable: true,
       maxLength: 5,
       help: 'Format m:ss from 0:10 to 4:15.',
-      decode: (buf) => decodeTalkTime1812(buf[TALK_TIME_OFFSET]).text,
+      decode: (buf) => decodeTalkTime1812(buf[TALK_TIME_OFFSET] ?? 0).text,
       encode: (buf, value) => writeTalkTimeText(buf, value),
     },
     byteNumberField('numberRings', 'General', 'Number of rings', NUMBER_RINGS_OFFSET, 2, 9, {
@@ -535,7 +536,7 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'enum',
         editable: true,
         options: TONE_OPTIONS,
-        decode: (buf) => decodeTone1812(buf[base + tone.off]),
+        decode: (buf) => decodeTone1812(buf[base + tone.off] ?? 0),
         encode: (buf, value) => {
           buf[base + tone.off] = encodeTone1812(value, `Relay ${i} ${tone.label}`);
         },
@@ -566,7 +567,7 @@ function buildFieldDefs(): SettingDef1812[] {
       options: CALL_FORWARD_OPTIONS,
       help: 'Off, always forward calls, or forward only during the scheduled times below.',
       decode: (buf) => {
-        const raw = buf[CALL_FORWARD_OFFSET];
+        const raw = buf[CALL_FORWARD_OFFSET] ?? 0;
         return raw <= 2 ? String(raw) : '0';
       },
       encode: (buf, value) => {
@@ -636,7 +637,7 @@ function buildFieldDefs(): SettingDef1812[] {
         max: 99,
         decode: (buf) => {
           const year = buf[base + HOLIDAY_YEAR_OFF];
-          return year === DATA1812_FILL_BYTE ? '' : pad2(year);
+          return year === undefined || year === DATA1812_FILL_BYTE ? '' : pad2(year);
         },
         encode: (buf, value) => {
           const parsed = parseOptionalIntInRange(value, 0, 99, `Holiday ${i + 1} year`);
@@ -717,13 +718,13 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'enum',
         editable: true,
         options: RELAY_MODE_OPTIONS,
-        decode: (buf) => decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF]).relayMode,
+        decode: (buf) => decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF] ?? 0xff).relayMode,
         encode: (buf, value) => {
           const trimmed = value.trim();
           if (trimmed !== 'momentary' && trimmed !== 'hold') {
             throw httpError(`Flash code ${i + 1} relay mode must be momentary or hold.`, 400);
           }
-          const prev = buf[base + FLASH_CODE_TZ_MORH_OFF];
+          const prev = buf[base + FLASH_CODE_TZ_MORH_OFF] ?? DATA1812_FILL_BYTE;
           const tzBits = prev === DATA1812_FILL_BYTE ? 0 : prev & 0x7f;
           buf[base + FLASH_CODE_TZ_MORH_OFF] = tzBits | (trimmed === 'hold' ? 0x80 : 0);
         },
@@ -737,13 +738,13 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'text',
         editable: true,
         maxLength: 13,
-        decode: (buf) => decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF]).timeZones.join(','),
+        decode: (buf) => decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF] ?? 0xff).timeZones.join(','),
         encode: (buf, value) => {
           const trimmed = value.trim();
           const tzs = trimmed
             ? trimmed.split(',').map((part) => parseIntInRange(part, 0, 6, `Flash code ${i + 1} time zones`))
             : [];
-          const prev = buf[base + FLASH_CODE_TZ_MORH_OFF];
+          const prev = buf[base + FLASH_CODE_TZ_MORH_OFF] ?? DATA1812_FILL_BYTE;
           const mode = prev !== DATA1812_FILL_BYTE && (prev & 0x80) !== 0 ? 'hold' : 'momentary';
           buf[base + FLASH_CODE_TZ_MORH_OFF] = encodeTzMorh1812(tzs, mode);
         },
@@ -803,7 +804,7 @@ function buildFieldDefs(): SettingDef1812[] {
       min: -12,
       max: 14,
       decode: (buf) => {
-        const raw = buf[GMT_OFFSET_OFFSET];
+        const raw = buf[GMT_OFFSET_OFFSET] ?? 0;
         return String(raw > 0x7f ? raw - 0x100 : raw);
       },
       encode: (buf, value) => {
@@ -855,6 +856,7 @@ function buildFieldDefs(): SettingDef1812[] {
   // Verified in DKS1812.exe.txt: .text:0049a109..0049a19d and .text:004a3844..004a3903 loop i = 0..0x34 at +0x23b.
   for (let i = 0; i < TX_NOTIFY_COUNT; i++) {
     const def = EVENT_TABLE_1812[i];
+    if (!def) continue;
     const label = [def.eventType.trim(), def.name.trim(), def.access.trim()].filter(Boolean).join(' — ');
     fields.push(boolField(`notifyTx${i.toString(16).padStart(2, '0')}`, 'Email Notifications', label, TX_NOTIFY_OFFSET + i));
   }
@@ -1049,14 +1051,14 @@ function checkUniqueRelayTones(buf: Buffer, changedKeys: Set<string>): void {
   const touchesToneOrCount = changedKeys.has('expansionRelayCount')
     || [...changedKeys].some((key) => key.startsWith('relay') && key.includes('Tone'));
   if (!touchesToneOrCount) return;
-  const rawExp = buf[EXPANSION_RELAY_COUNT_OFFSET];
+  const rawExp = buf[EXPANSION_RELAY_COUNT_OFFSET] ?? 0;
   const expansion = rawExp <= 6 ? rawExp : 6;
   const activeCount = SERIES1812_BUILT_IN_RELAYS + expansion;
   const seen = new Map<string, string>();
   for (let i = 0; i < activeCount; i++) {
     const base = RELAYS_OFFSET + i * RELAY_STRIDE;
     for (const tone of TONE_FIELDS) {
-      const val = decodeTone1812(buf[base + tone.off]);
+      const val = decodeTone1812(buf[base + tone.off] ?? 0);
       if (!val) continue;
       const existing = seen.get(val);
       if (existing) {
@@ -1118,7 +1120,9 @@ export function applySettings1812(
 
   const bytes: FamilyApplySettingsResult['bytes'] = [];
   for (let i = 0; i < out.length; i++) {
-    if (out[i] !== base[i]) bytes.push({ offset: i, from: base[i], to: out[i] });
+    const from = base[i];
+    const to = out[i];
+    if (from !== undefined && to !== undefined && from !== to) bytes.push({ offset: i, from, to });
   }
   return {
     files: { ...files, [DATA1812_FILE]: out },

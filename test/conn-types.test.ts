@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import { Application } from '../web/app.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -37,14 +38,15 @@ function ringBuffer(records: Buffer[], { wrapped = false, next = records.length 
 
 const CRED = { user: 'u', password: 'p', phoneNumber: '5550100', masterCode: '1234' };
 
-type Call = { op: string; args: unknown[] };
+interface Call { op: string; args: unknown[] }
+type PullClient = Parameters<typeof dk.pullFromGate>[0];
 
 // A fake DKS client for gate-pull: records every call; `files` answers GetDataFile; `wait` decides the session outcome.
 function fakeClient(opts: {
   files?: Record<string, Buffer>;
   wait?: (opts: { timeoutMs?: number }) => Promise<{ status: string; success: boolean }>;
   sendReply?: string;
-} = {}) {
+} = {}): PullClient & { calls: Call[]; ops: () => string[] } {
   const calls: Call[] = [];
   const rec = (op: string, value: string) => (...args: unknown[]): Promise<string> => { calls.push({ op, args }); return Promise.resolve(value); };
   return {
@@ -67,7 +69,7 @@ function fakeClient(opts: {
       const buf = opts.files?.[name];
       return buf ? Promise.resolve(buf) : Promise.reject<Buffer>(new Error(`no ${name}`));
     },
-  };
+  } as unknown as PullClient & { calls: Call[]; ops: () => string[] };
 }
 
 // A fake DkWebService.asmx: `handler(op, body)` returns [status, resultText] (or a raw string body for non-XML).
@@ -114,7 +116,7 @@ test('FULLHTTP.BIN: pack/unpack is a byte-exact round trip with a 0xFF gap at th
   const back = dk.unpackFullHttpBin(image);
   for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(back[name].equals(files[name]), name);
   // Copies, not views: changing the image leaves the unpacked files alone.
-  image[0] ^= 0xff;
+  image[0] = must(image[0]) ^ 0xff;
   assert.ok(back['names.bin'].equals(files['names.bin']));
   assert.ok(dk.packFullHttpBin(back).equals(dk.packFullHttpBin(files)));
 });
@@ -256,7 +258,7 @@ test('pullFromGate residents: client modes read one FULLHTTP.BIN names.bin and s
     const client = fakeClient({ files: { 'names.bin': image } });
     const { files: got } = await dk.pullFromGate(client, 'residents', {} as dk.SessionSeries30Params, { connType: t });
     assert.deepEqual(client.calls.filter((c) => c.op === 'GetDataFile').map((c) => c.args[1]), ['names.bin'], t);
-    for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(got[name].equals(files[name]), `${t} ${name}`);
+    for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(must(got[name]).equals(must(files[name])), `${t} ${name}`);
     assert.equal(client.ops().includes('CancelSession'), false);
     assert.equal(client.ops().at(-1), 'EndSession');
   }
@@ -264,7 +266,7 @@ test('pullFromGate residents: client modes read one FULLHTTP.BIN names.bin and s
     const client = fakeClient({ files });
     const { files: got } = await dk.pullFromGate(client, 'residents', {} as dk.SessionSeries30Params, { connType: t });
     assert.deepEqual(client.calls.filter((c) => c.op === 'GetDataFile').map((c) => c.args[1]), ['names.bin', 'phone.bin', 'cards.bin'], t);
-    assert.ok(got['names.bin'].equals(files['names.bin']));
+    assert.ok(must(got['names.bin']).equals(must(files['names.bin'])));
   }
 });
 
@@ -273,16 +275,16 @@ test('pullFromGate: session wait defaults to 20 minutes for IM Server Modem, 15 
     const client = fakeClient({ files: { 'rcv_out.bin': Buffer.alloc(0) } });
     const marker = 'AB'.repeat(12);
     const { files } = await dk.pullFromGate(client, 'transactions', {} as dk.SessionSeries30Params, { connType: t, transactionBytes: marker });
-    const wait = client.calls.find((c) => c.op === 'WaitForSession')!.args[1] as { timeoutMs: number };
+    const wait = must(client.calls.find((c) => c.op === 'WaitForSession')).args[1] as { timeoutMs: number };
     assert.equal(wait.timeoutMs, (t === 'im_server_modem' ? 20 : 15) * 60_000, t);
-    assert.equal(client.calls.find((c) => c.op === 'ReceiveTransactionData')!.args[1], marker);
-    assert.equal(files['rcv_out.bin'].length, 0); // an empty incremental pull is a valid result
+    assert.equal(must(client.calls.find((c) => c.op === 'ReceiveTransactionData')).args[1], marker);
+    assert.equal(must(files['rcv_out.bin']).length, 0); // an empty incremental pull is a valid result
   }
   // Without a marker the all-zero marker (whole buffer) is used; waitOptions still override the default.
   const client = fakeClient({ files: { 'rcv_out.bin': Buffer.alloc(0) } });
   await dk.pullFromGate(client, 'transactions', {} as dk.SessionSeries30Params, { connType: 'dks_cellular', waitOptions: { timeoutMs: 5 } });
-  assert.equal(client.calls.find((c) => c.op === 'ReceiveTransactionData')!.args[1], '0'.repeat(24));
-  assert.equal((client.calls.find((c) => c.op === 'WaitForSession')!.args[1] as { timeoutMs: number }).timeoutMs, 5);
+  assert.equal(must(client.calls.find((c) => c.op === 'ReceiveTransactionData')).args[1], '0'.repeat(24));
+  assert.equal((must(client.calls.find((c) => c.op === 'WaitForSession')).args[1] as { timeoutMs: number }).timeoutMs, 5);
 });
 
 test('pullFromGate / pushToGate: CancelSession before EndSession on timeout or failure, never on success', async () => {
@@ -320,9 +322,9 @@ test('pushToGate: client modes send the packed image as names_bin with the other
       await dk.pushToGate(client, dk.buildSessionRequest('send', { ...CRED, residentCounts: [1, 0], connType: t }), {
         files, maps, connType: t, waitOptions: { intervalMs: 1 },
       });
-      const start = seen.find((s) => s.op === 'StartSessionSeries30')!.body;
+      const start = must(seen.find((s) => s.op === 'StartSessionSeries30')).body;
       assert.equal(field(start, 'MasterCode'), '1234,Client');
-      const send = seen.find((s) => s.op === 'SendResidentData')!.body;
+      const send = must(seen.find((s) => s.op === 'SendResidentData')).body;
       assert.ok(dk.decodeFileText(field(send, 'names_bin')).equals(dk.packFullHttpBin(files)), t);
       for (const empty of ['phone_bin', 'cards_bin', 'names_map', 'phone_map', 'cards_map']) assert.equal(field(send, empty), '', `${t} ${empty}`);
       assert.deepEqual(seen.map((s) => s.op).slice(-1), ['EndSession']);
@@ -331,7 +333,7 @@ test('pushToGate: client modes send the packed image as names_bin with the other
   // Cellular keeps the three files and their maps.
   const client = fakeClient();
   await dk.pushToGate(client, {} as dk.SessionSeries30Params, { files, maps, connType: 'dks_cellular' });
-  const arg = client.calls.find((c) => c.op === 'SendResidentData')!.args[1] as { files: Record<string, Buffer>; fullImage?: Buffer };
+  const arg = must(client.calls.find((c) => c.op === 'SendResidentData')).args[1] as { files: Record<string, Buffer>; fullImage?: Buffer };
   assert.equal(arg.fullImage, undefined);
   assert.deepEqual(Object.keys(arg.files).sort(), ['cards.bin', 'names.bin', 'phone.bin']);
 });
@@ -340,7 +342,7 @@ test('DksCloudClient.sendResidentData: names.bin alone with no maps leaves the o
   await withSoapServer(() => [200, 'OK'], async (url, seen) => {
     const image = dk.packFullHttpBin(residentFiles());
     await new dk.DksCloudClient({ url }).sendResidentData('s', { files: { 'names.bin': image } });
-    const body = seen[0].body;
+    const body = must(seen[0]).body;
     assert.equal(dk.decodeFileText(field(body, 'names_bin')).length, 131072);
     for (const empty of ['phone_bin', 'cards_bin', 'names_map', 'phone_map', 'cards_map']) assert.equal(field(body, empty), '');
   });
@@ -368,7 +370,7 @@ test('oldSendStamp: stamp 2 is the high and stamp 1 the low 32 bits, in decimal;
   assert.equal(dk.oldSendStamp(stampedNames(0xffffffff, 0xffffffff)), '');
 });
 
-type SentArg = { files: Record<string, Buffer>; maps: Record<string, Buffer>; oldSendStamp: string; fullImage?: Buffer };
+interface SentArg { files: Record<string, Buffer>; maps: Record<string, Buffer>; oldSendStamp: string; fullImage?: Buffer }
 
 // One push through the SOAP transport with the recording client; returns what reached SendResidentData.
 async function soapPush(connType: dk.ConnType, sendOldStamp: boolean | undefined, files: Record<string, Buffer>, maps: Record<string, Buffer>, oldSendStamp: string) {
@@ -377,7 +379,7 @@ async function soapPush(connType: dk.ConnType, sendOldStamp: boolean | undefined
     client: () => client, ...(sendOldStamp !== undefined && { sendOldStamp }),
   });
   const result = await transport.push({} as dk.SessionParams, { files, maps, oldSendStamp, expectedStamps: { stamp1: 1, stamp2: 2 } });
-  const arg = client.calls.find((c) => c.op === 'SendResidentData')!.args[1] as SentArg;
+  const arg = must(client.calls.find((c) => c.op === 'SendResidentData')).args[1] as SentArg;
   return { result, arg };
 }
 
@@ -411,17 +413,19 @@ test('SOAP transport push: the stamp write goes into clones; block 0 of the name
       const filesCopy = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)]));
       const mapsCopy = Object.fromEntries(Object.entries(maps).map(([k, v]) => [k, Buffer.from(v)]));
       const { result, arg } = await soapPush(connType, true, files, maps, dk.oldSendStamp(files['names.bin']));
-      assert.ok(fresh(arg.files['names.bin']), `${connType}: the upload carries new stamps`);
+      const sentNames = must(arg.files['names.bin']);
+      const sentNamesMap = must(arg.maps['names.bin']);
+      assert.ok(fresh(sentNames), `${connType}: the upload carries new stamps`);
       const rest = (b: Buffer) => Buffer.concat([b.subarray(0, 0x15), b.subarray(0x1d)]);
-      assert.ok(rest(arg.files['names.bin']).equals(rest(files['names.bin'])), `${connType}: nothing else in names.bin changes`);
-      assert.ok(arg.files['phone.bin'].equals(files['phone.bin']) && arg.files['cards.bin'].equals(files['cards.bin']));
-      assert.equal(arg.maps['names.bin'][0], 1, `${connType}: block 0 marked`);
-      assert.equal(arg.maps['names.bin'][7], 1);
-      assert.equal(arg.maps['names.bin'].subarray(1).filter((b) => b).length, 1, 'no other block marked');
-      assert.ok(arg.maps['phone.bin'].equals(maps['phone.bin']));
+      assert.ok(rest(sentNames).equals(rest(files['names.bin'])), `${connType}: nothing else in names.bin changes`);
+      assert.ok(must(arg.files['phone.bin']).equals(files['phone.bin']) && must(arg.files['cards.bin']).equals(files['cards.bin']));
+      assert.equal(sentNamesMap[0], 1, `${connType}: block 0 marked`);
+      assert.equal(sentNamesMap[7], 1);
+      assert.equal(sentNamesMap.subarray(1).filter((b) => b).length, 1, 'no other block marked');
+      assert.ok(must(arg.maps['phone.bin']).equals(maps['phone.bin']));
       assert.equal(arg.fullImage, undefined);
-      for (const name of Object.keys(files)) assert.ok(files[name].equals(filesCopy[name]), `${connType}: ${name} passed in is unchanged`);
-      for (const name of Object.keys(maps)) assert.ok(maps[name].equals(mapsCopy[name]), `${connType}: map of ${name} passed in is unchanged`);
+      for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(files[name].equals(must(filesCopy[name])), `${connType}: ${name} passed in is unchanged`);
+      for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(maps[name].equals(must(mapsCopy[name])), `${connType}: map of ${name} passed in is unchanged`);
       assert.deepEqual(result.verifyIgnore, { 'names.bin': [[0x15, 0x1d]] });
     }
 
@@ -431,14 +435,14 @@ test('SOAP transport push: the stamp write goes into clones; block 0 of the name
       const maps = { 'names.bin': Buffer.alloc(500, 1) };
       const { result, arg } = await soapPush(connType, true, files, maps, dk.oldSendStamp(files['names.bin']));
       assert.ok(arg.fullImage, `${connType}: the whole image is sent`);
-      const sentNames = dk.unpackFullHttpBin(arg.fullImage!)['names.bin'];
+      const sentNames = dk.unpackFullHttpBin(must(arg.fullImage))['names.bin'];
       assert.ok(fresh(sentNames), `${connType}: the uploaded image carries new stamps`);
       const expected = dk.packFullHttpBin(files);
       expected.set(sentNames.subarray(0x15, 0x1d), 0x15);
-      assert.ok(arg.fullImage!.equals(expected), `${connType}: nothing else in the image changes`);
+      assert.ok(must(arg.fullImage).equals(expected), `${connType}: nothing else in the image changes`);
       assert.deepEqual(arg.maps, {}, `${connType}: no map is sent`);
       assert.equal(arg.oldSendStamp, '');
-      for (const name of Object.keys(files)) assert.ok(files[name].equals(filesCopy[name]), `${connType}: ${name} passed in is unchanged`);
+      for (const name of ['names.bin', 'phone.bin', 'cards.bin'] as const) assert.ok(files[name].equals(must(filesCopy[name])), `${connType}: ${name} passed in is unchanged`);
       assert.ok(maps['names.bin'].every((b) => b === 1));
       assert.deepEqual(result.verifyIgnore, { 'names.bin': [[0x15, 0x1d]] });
     }
@@ -453,7 +457,7 @@ test('SOAP transport push: the stamp write goes into clones; block 0 of the name
         assert.equal(arg.maps['names.bin'], maps['names.bin']);
         assert.equal(arg.maps['names.bin'][0], 0);
       } else {
-        assert.ok(arg.fullImage!.equals(dk.packFullHttpBin(files)));
+        assert.ok(must(arg.fullImage).equals(dk.packFullHttpBin(files)));
       }
       assert.equal(result.verifyIgnore, undefined);
     }
@@ -490,7 +494,7 @@ test('relays: UserID "/cellular" for DKS Cellular, "/client" for Data over IP an
     for (const [t, userId] of Object.entries(expected) as [dk.ConnType, string][]) {
       seen.length = 0;
       await dk.checkRelays(client, { ...credentials, connType: t });
-      assert.equal(field(seen[0].body, 'UserID'), userId, `GetRelays ${t}`);
+      assert.equal(field(must(seen[0]).body, 'UserID'), userId, `GetRelays ${t}`);
       seen.length = 0;
       await dk.controlRelays(client, { ...credentials, connType: t, retryMs: 1 }, { 1: true });
       assert.ok(seen.some((s) => s.op === 'SetRelays' && field(s.body, 'UserID') === userId), `SetRelays ${t}`);
@@ -508,7 +512,7 @@ test('relays: UserID "/cellular" for DKS Cellular, "/client" for Data over IP an
 test('DksCloudClient retries: transient replies/faults/5xx are retried; credential failures and 4xx are not', async () => {
   const script = (replies: [number, string][]) => {
     let i = 0;
-    return (op: string): [number, string] => (op === 'StartSessionSeries30' ? replies[Math.min(i++, replies.length - 1)] : [200, 'OK']);
+    return (op: string): [number, string] => (op === 'StartSessionSeries30' ? must(replies[Math.min(i++, replies.length - 1)]) : [200, 'OK']);
   };
   const starts = (seen: { op: string }[]) => seen.filter((s) => s.op === 'StartSessionSeries30').length;
   const request = dk.buildSessionRequest('residents', { ...CRED, connType: 'dks_cellular' });
@@ -551,20 +555,22 @@ test('buildTxMarker: ring buffer index + newest record, incremental index advanc
     rec.copy(out, 2);
     return out.toString('hex').toUpperCase();
   };
-  assert.equal(dk.buildTxMarker(ringBuffer(recs)), marker(2, recs[2]));
+  assert.equal(dk.buildTxMarker(ringBuffer(recs)), marker(2, must(recs[2])));
   // Wrapped with the next write at 0: the newest record is the last slot.
   const full = Array.from({ length: 10000 }, (_, i) => txRecord(i % 2 ? 0x21 : 0x20));
-  assert.equal(dk.buildTxMarker(ringBuffer(full, { wrapped: true, next: 0 })), marker(9999, full[9999]));
+  assert.equal(dk.buildTxMarker(ringBuffer(full, { wrapped: true, next: 0 })), marker(9999, must(full[9999])));
   assert.equal(dk.buildTxMarker(ringBuffer([], { next: 0 })), null);
   // Incremental (flat N x 10): previous index advanced by the records read.
+  const rec0 = must(recs[0]);
+  const rec1 = must(recs[1]);
   const flat = Buffer.concat(recs.slice(0, 2));
-  assert.equal(dk.buildTxMarker(flat, marker(5, recs[0])), marker(7, recs[1]));
-  assert.equal(dk.buildTxMarker(flat, marker(9999, recs[0])), marker(1, recs[1]));
-  assert.equal(dk.buildTxMarker(flat, null), marker(1, recs[1]));
-  assert.equal(dk.buildTxMarker(flat, '0'.repeat(24)), marker(1, recs[1]));
-  assert.equal(dk.buildTxMarker(Buffer.alloc(0), marker(5, recs[0])), null);
+  assert.equal(dk.buildTxMarker(flat, marker(5, rec0)), marker(7, rec1));
+  assert.equal(dk.buildTxMarker(flat, marker(9999, rec0)), marker(1, rec1));
+  assert.equal(dk.buildTxMarker(flat, null), marker(1, rec1));
+  assert.equal(dk.buildTxMarker(flat, '0'.repeat(24)), marker(1, rec1));
+  assert.equal(dk.buildTxMarker(Buffer.alloc(0), marker(5, rec0)), null);
   assert.equal(dk.buildTxMarker(Buffer.alloc(30, 0xff)), null);
-  assert.match(dk.buildTxMarker(flat)!, /^[0-9A-F]{24}$/);
+  assert.match(must(dk.buildTxMarker(flat)), /^[0-9A-F]{24}$/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -612,8 +618,8 @@ test('gate list: conn_type stored on add, kept or changed by updateGateLogin, li
   await assert.rejects(dk.registerGate(store, { ...GATE, connType: 'cellular' }, 'admin'), (err: Error & { status?: number }) => err.status === 400);
   await dk.registerGate(store, { ...GATE, connType: 'dks_voip' }, 'admin');
   await dk.registerGate(store, { ...GATE, phoneNumber: '5550101' }, 'admin');
-  assert.equal((await dk.getGate(store, GATE.phoneNumber))!.connType, 'dks_voip');
-  assert.equal((await dk.getGate(store, '5550101'))!.connType, 'dks_cellular');
+  assert.equal(must(await dk.getGate(store, GATE.phoneNumber)).connType, 'dks_voip');
+  assert.equal(must(await dk.getGate(store, '5550101')).connType, 'dks_cellular');
   assert.deepEqual((await dk.userGates(store, 'admin')).map((g) => [g.phoneNumber, g.connType]),
     [[GATE.phoneNumber, 'dks_voip'], ['5550101', 'dks_cellular']]);
 
@@ -624,7 +630,7 @@ test('gate list: conn_type stored on add, kept or changed by updateGateLogin, li
 
   // Pending adds store it too; corrupt persisted types must not select a fallback transport.
   await dk.beginAddGate(store, { ...GATE, phoneNumber: '5550102', connType: 'dks_data_ip' }, 'admin');
-  assert.equal((await dk.one<{ conn_type: string }>(store, 'SELECT conn_type FROM managed_gates WHERE phone = $1', ['5550102']))!.conn_type, 'dks_data_ip');
+  assert.equal(must(await dk.one<{ conn_type: string }>(store, 'SELECT conn_type FROM managed_gates WHERE phone = $1', ['5550102'])).conn_type, 'dks_data_ip');
   await dk.run(store, "UPDATE managed_gates SET conn_type = 'garbage' WHERE phone = '5550101'");
   await assert.rejects(dk.getGate(store, '5550101'), { message: 'Invalid stored conn_type: garbage' });
 }));
@@ -658,7 +664,7 @@ test('board profile inputs: the three validators, and the gate list stores and r
   const profile = (g: { boardModel: unknown; boardRevision: unknown; memPlus: unknown } | null) => g && [g.boardModel, g.boardRevision, g.memPlus];
   assert.deepEqual(profile(await dk.getGate(store, GATE.phoneNumber)), ['1818', 'C', 'N']);
   assert.deepEqual(profile(await dk.getGate(store, '5550101')), [null, null, null]);
-  assert.deepEqual((await dk.userGates(store, 'admin')).map((g) => [g.phoneNumber, g.systemFamily, ...profile(g)!]),
+  assert.deepEqual((await dk.userGates(store, 'admin')).map((g) => [g.phoneNumber, g.systemFamily, ...must(profile(g))]),
     [[GATE.phoneNumber, 'series4e', '1818', 'C', 'N'], ['5550101', 'series30', null, null, null]]);
 
   // The one writer after a gate exists: changes, clears, and refuses a revision without a model.
@@ -678,7 +684,7 @@ test('board profile inputs: the three validators, and the gate list stores and r
   await dk.run(store, "UPDATE managed_gates SET board_model = '1818', board_revision = 'k', mem_plus = 'X' WHERE phone = '5550101'");
   assert.deepEqual(profile(await dk.getGate(store, '5550101')), [null, null, null]);
   await dk.run(store, "UPDATE managed_gates SET board_model = 'garbage' WHERE phone = $1", [GATE.phoneNumber]);
-  assert.equal((await dk.getGate(store, GATE.phoneNumber))!.boardModel, null);
+  assert.equal(must(await dk.getGate(store, GATE.phoneNumber)).boardModel, null);
 }));
 
 test('mergeTransactions: IM Server Modem incremental pulls never gap, accept 0 bytes, and keep/advance the marker', withStore(async (store) => {
@@ -702,7 +708,7 @@ test('mergeTransactions: IM Server Modem incremental pulls never gap, accept 0 b
 
   // Non-empty incremental pull: only new events, no overlap yet no gap, marker advanced.
   const delta = Buffer.concat([txRecord(0x20), txRecord(0x21)]);
-  const nextMarker = dk.buildTxMarker(delta, firstMarker)!;
+  const nextMarker = must(dk.buildTxMarker(delta, firstMarker));
   assert.deepEqual(await dk.mergeTransactions(store, phone, delta, at, { incremental: true, nextMarker }), { added: 2, kept: 0, gap: false });
   assert.equal(await dk.txLastMarker(store, phone), nextMarker);
   assert.equal(Buffer.from(nextMarker, 'hex').readUInt16LE(0), 4);
@@ -743,11 +749,11 @@ function syntheticFiles(mode: 10 | 255 = 255, areaCode = '214', phone = '5550101
   return { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards };
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 type BoardFiles = Record<string, Buffer>;
 // What the fake board holds. A send stores what was uploaded, or what afterSend makes of it (given the upload and
 // the files held before).
-type FakeBoard = { files: BoardFiles; afterSend?: (uploaded: BoardFiles, held: BoardFiles) => BoardFiles };
+interface FakeBoard { files: BoardFiles; afterSend?: (uploaded: BoardFiles, held: BoardFiles) => BoardFiles }
 
 async function withServer(fn: (ctx: {
   store: dk.Store;
@@ -774,7 +780,7 @@ async function withServer(fn: (ctx: {
       if (op === 'GetDataFile') {
         const name = /<fileType>([^<]+)<\/fileType>/.exec(body)?.[1] || '';
         if (name === 'rcv_out.bin') return result(dk.encodeFileText(tx.data));
-        const buf = clientMode ? (name === 'names.bin' ? dk.packFullHttpBin(board.files as Parameters<typeof dk.packFullHttpBin>[0]) : null)
+        const buf = clientMode ? (name === 'names.bin' ? dk.packFullHttpBin(board.files as unknown as Parameters<typeof dk.packFullHttpBin>[0]) : null)
           : board.files[name] ?? null;
         if (!buf) { res.statusCode = 500; return res.end('no such file'); }
         return result(dk.encodeFileText(buf));
@@ -818,7 +824,7 @@ async function withServer(fn: (ctx: {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) as Record<string, unknown> : {} }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -862,8 +868,8 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
 
     const list = await call('GET', '/api/gates');
     assert.equal(list.status, 200);
-    const listed = (Array.isArray(list.body) ? list.body : (list.body.gates as Record<string, unknown>[]))
-      .find((g: Record<string, unknown>) => g.phoneNumber === GATE.phoneNumber)!;
+    const listItems = (Array.isArray(list.body) ? list.body : list.body.gates) as Record<string, unknown>[];
+    const listed = must(listItems.find((g) => g.phoneNumber === GATE.phoneNumber));
     assert.equal(listed.connType, 'dks_data_ip');
     assert.deepEqual(listed.capabilities, dk.capabilitiesFor({ connType: 'dks_data_ip', systemFamily: 'series30' }, { enable1812Writes: false }));
     const info = await call('GET', G);
@@ -883,7 +889,7 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     soap.length = 0;
     const relays = await call('GET', `${G}/relays`);
     assert.equal(relays.status, 200);
-    assert.equal(field(soap.find((s) => s.op === 'GetRelays')!.body, 'UserID'), `${GATE.dksUser}/client`);
+    assert.equal(field(must(soap.find((s) => s.op === 'GetRelays')).body, 'UserID'), `${GATE.dksUser}/client`);
 
     // Unchanged login and type: saved at once.
     const same = await call('PUT', `${G}/login`, { connType: 'dks_data_ip' });
@@ -896,8 +902,8 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     soap.length = 0;
     const change = await call('PUT', `${G}/login`, { connType: 'im_server_modem' });
     assert.deepEqual([change.status, change.body], [202, { checking: true }]);
-    await waitFor(async () => (await dk.getGate(store, GATE.phoneNumber))!.connType === 'im_server_modem');
-    const start = soap.find((s) => s.op === 'StartSessionSeries30')!.body;
+    await waitFor(async () => must(await dk.getGate(store, GATE.phoneNumber)).connType === 'im_server_modem');
+    const start = must(soap.find((s) => s.op === 'StartSessionSeries30')).body;
     assert.deepEqual([field(start, 'MasterCode'), field(start, 'DialDelay')], ['1234', '20']);
     assert.deepEqual(soap.filter((s) => s.op === 'GetDataFile').map((s) => field(s.body, 'fileType')), ['names.bin', 'phone.bin', 'cards.bin']);
     const history = await dk.listHistory(store, GATE.phoneNumber);
@@ -907,7 +913,7 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
     // IM Server Modem: no live relays anywhere, and no SOAP relay call is made.
     soap.length = 0;
     for (const [method, url, body] of [['GET', `${G}/relays`], ['PUT', `${G}/relays`, { 1: true }], ['POST', `${P}/buzz`, {}]] as const) {
-      const res = await call(method, url, body as Record<string, unknown> | undefined);
+      const res = await call(method, url, body);
       assert.deepEqual([res.status, res.body.error], [409, dk.LIVE_RELAYS_UNSUPPORTED], `${method} ${url}`);
     }
     assert.equal(soap.filter((s) => /Relays$/.test(s.op)).length, 0);
@@ -933,7 +939,7 @@ test('routes: add a DKS Data over IP gate, read/change its connection type, IM S
       });
       assert.equal(job.state, 'done', JSON.stringify(job.log));
       return { log: (job.log as { message?: string }[] | string[]).map((l) => (typeof l === 'string' ? l : String(l.message))).join('\n'),
-        bytes: field(soap.find((s) => s.op === 'ReceiveTransactionData')!.body, 'TransactionBytes') };
+        bytes: field(must(soap.find((s) => s.op === 'ReceiveTransactionData')).body, 'TransactionBytes') };
     };
     tx.data = Buffer.concat([txRecord(0x10), txRecord(0x11)]);
     const first = await pullTransactions();
@@ -962,7 +968,7 @@ const workingModeOf = async (store: dk.Store) => (await dk.one<{ m: number }>(st
 const archiveModesOf = async (store: dk.Store) => (await dk.all<{ m: number | null }>(store,
   'SELECT area_code_mode AS m FROM gate_pull_archive WHERE phone = $1 ORDER BY id', [GATE.phoneNumber])).map((r) => r.m);
 // The four bytes after the directory code of 101's phone record in the working copy, as hex.
-const workingPhone101 = async (store: dk.Store) => (await dk.readCacheFiles(store, GATE.phoneNumber))['phone.bin'].data.subarray(2, 6).toString('hex');
+const workingPhone101 = async (store: dk.Store) => must((await dk.readCacheFiles(store, GATE.phoneNumber))['phone.bin']).data.subarray(2, 6).toString('hex');
 const G_URL = `/api/gates/${GATE.phoneNumber}`;
 
 async function addGate(store: dk.Store, call: (m: string, u: string, b?: Record<string, unknown>) => Promise<Reply>, connType: string, gateConfig: Record<string, string>) {
@@ -989,15 +995,15 @@ for (const connType of ['dks_data_ip', 'dks_voip'] as const) {
     { timeout: 60000 }, () => withServer(async ({ store, call, board }) => {
       board.files = syntheticFiles(10, '');
       await addGate(store, call, connType, TEN);
-      const base = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
-      assert.deepEqual([base.mode, base.files['names.bin'].length, await workingModeOf(store), await archiveModesOf(store)], [10, 64000, 10, [10]]);
+      const base = must(await dk.readBaseFiles(store, GATE.phoneNumber));
+      assert.deepEqual([base.mode, must(base.files['names.bin']).length, await workingModeOf(store), await archiveModesOf(store)], [10, 64000, 10, [10]]);
       assert.equal((await call('GET', `${G_URL}/residents/101`)).body.phone, '555-0101');
       assert.equal((await call('PUT', `${G_URL}/residents/101`, { phone: '5550199' })).status, 200);
       assert.equal(await workingPhone101(store), 'f5550199');
       const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
       assert.equal(job.state, 'done', job.log);
       assert.match(job.log, /Check passed/);
-      assert.equal(board.files['phone.bin'].subarray(2, 6).toString('hex'), 'f5550199', 'the board got the number as BCD');
+      assert.equal(must(board.files['phone.bin']).subarray(2, 6).toString('hex'), 'f5550199', 'the board got the number as BCD');
       assert.deepEqual([await baseModesOf(store), await workingModeOf(store), await archiveModesOf(store)], [[10], 10, [10, 10]]);
       assert.equal((await call('GET', `${G_URL}/residents/101`)).body.phone, '555-0199');
     }));
@@ -1013,13 +1019,13 @@ test('area-code mode on dks_cellular: a 63,104-byte pull records 10 by its lengt
   { timeout: 60000 }, () => withServer(async ({ store, call, board }) => {
     board.files = s3Files();
     await addGate(store, call, 'dks_cellular', TWO_FIFTY_FIVE);
-    const base = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
-    assert.deepEqual([base.mode, base.files['names.bin'].length, await workingModeOf(store)], [10, dk.NAMES_10_LENGTH, 10]);
+    const base = must(await dk.readBaseFiles(store, GATE.phoneNumber));
+    assert.deepEqual([base.mode, must(base.files['names.bin']).length, await workingModeOf(store)], [10, dk.NAMES_10_LENGTH, 10]);
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
-    const after = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
-    assert.deepEqual([after.mode, after.files['names.bin'].length], [10, dk.NAMES_10_LENGTH]);
+    const after = must(await dk.readBaseFiles(store, GATE.phoneNumber));
+    assert.deepEqual([after.mode, must(after.files['names.bin']).length], [10, dk.NAMES_10_LENGTH]);
   }));
 
 // The child element names of a SOAP call body, in order.
@@ -1034,30 +1040,30 @@ test('Series 4E: Add Gate refuses the four TCP/IP types; on IM Server Modem the 
       assert.match(String(res.body.error), /not supported for Series 4E gates/);
     }
     assert.equal(await dk.gateKeyTaken(store, GATE.phoneNumber), false);
-    assert.deepEqual(soap, []);
+    assert.equal(soap.length, 0);
 
     board.files = s3Files();
-    const pulled = Buffer.from(board.files['names.bin']);
+    const pulled = Buffer.from(must(board.files['names.bin']));
     assert.equal((await call('POST', '/api/gates', { ...GATE, systemFamily: 'series4e', connType: 'im_server_modem', gateConfig: TEN })).status, 202);
     await waitFor(async () => (await dk.one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [GATE.phoneNumber]))?.verified);
-    assert.equal((await dk.getGate(store, GATE.phoneNumber))!.systemFamily, 'series4e');
+    assert.equal(must(await dk.getGate(store, GATE.phoneNumber)).systemFamily, 'series4e');
     assert.ok(!soap.some((s) => s.op === 'StartSessionSeries30'));
-    const start = soap.find((s) => s.op === 'StartSessionSeries4e')!.body;
+    const start = must(soap.find((s) => s.op === 'StartSessionSeries4e')).body;
     assert.deepEqual(soapElements(start, 'StartSessionSeries4e'),
       ['UserID', 'password', 'UserTime', 'DialDelay', 'MasterCode', 'MemorySize', 'PhoneNumber', 'Relay012Hold', 'Interface1816', 'MemPlus']);
     assert.deepEqual([field(start, 'MasterCode'), field(start, 'DialDelay'), field(start, 'MemPlus')], ['1234', '20', 'Y']);
-    const base = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
-    assert.deepEqual([base.mode, base.files['names.bin'].length], [10, dk.NAMES_10_LENGTH]);
-    assert.ok(base.files['names.bin'].equals(pulled), 'stored as pulled');
+    const base = must(await dk.readBaseFiles(store, GATE.phoneNumber));
+    assert.deepEqual([base.mode, must(base.files['names.bin']).length], [10, dk.NAMES_10_LENGTH]);
+    assert.ok(must(base.files['names.bin']).equals(pulled), 'stored as pulled');
 
     soap.length = 0;
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
     assert.deepEqual(soap.filter((s) => s.op.startsWith('StartSession')).map((s) => s.op), ['StartSessionSeries4e', 'StartSessionSeries4e']);
-    const after = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
-    assert.deepEqual([after.mode, after.files['names.bin'].length], [10, dk.NAMES_10_LENGTH]);
-    assert.ok(after.files['names.bin'].equals(board.files['names.bin']), 'the check pull is stored as pulled');
+    const after = must(await dk.readBaseFiles(store, GATE.phoneNumber));
+    assert.deepEqual([after.mode, must(after.files['names.bin']).length], [10, dk.NAMES_10_LENGTH]);
+    assert.ok(must(after.files['names.bin']).equals(must(board.files['names.bin'])), 'the check pull is stored as pulled');
   }));
 
 test('area-code mode on dks_data_ip: the setting decides with no base, the base\'s recorded mode after, and a verified send the mode sent',
@@ -1077,7 +1083,7 @@ test('area-code mode on dks_data_ip: the setting decides with no base, the base\
     assert.deepEqual([await baseModesOf(store), await workingModeOf(store)], [[10], 255]);
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
-    assert.equal(dk.namesModeEvidence(board.files['names.bin']), null);
+    assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), null);
     assert.deepEqual([await baseModesOf(store), await workingModeOf(store), (await archiveModesOf(store)).at(-1)], [[255], 255, 255]);
     assert.equal((await call('GET', `${G_URL}/residents/101`)).body.phone, '555-0101');
   }));
@@ -1127,7 +1133,7 @@ for (const how of ['restore', 'revert'] as const) {
         assert.equal((await call('POST', `${G_URL}/pull-archive/${first}/restore`, {})).status, 200);
       } else {
         const events = (await call('GET', `${G_URL}/history`)).body.events as { id: string; summary: string }[];
-        const conversion = events.find((e) => e.summary === 'Changed Gate configuration')!;
+        const conversion = must(events.find((e) => e.summary === 'Changed Gate configuration'));
         assert.equal((await call('POST', `${G_URL}/history/${conversion.id}/revert`, {})).status, 200);
       }
       assert.deepEqual([await baseModesOf(store), await workingModeOf(store)], [[10], 255]);
@@ -1146,7 +1152,7 @@ for (const how of ['restore', 'revert'] as const) {
       assert.deepEqual((await call('GET', `${G_URL}/send`)).body.profileBlockers, []);
       const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
       assert.equal(job.state, 'done', job.log);
-      assert.equal(dk.namesModeEvidence(board.files['names.bin']), 10);
+      assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), 10);
     }));
 }
 
@@ -1170,7 +1176,7 @@ test('area-code mode on dks_data_ip: Area codes 10 saved while a send of a block
     if (send.status === 202) await waitFor(async () => ['done', 'failed'].includes(String((await call('GET', `${G_URL}/job`)).body.state)));
     const stated = soap.filter((s) => s.op === 'StartSessionSeries30').map((s) => field(s.body, 'AreaCodes'));
     assert.ok(!stated.includes('255 Area Codes'), `upload sessions stated ${JSON.stringify(stated)}`);
-    assert.equal(dk.namesModeEvidence(board.files['names.bin']), 10, 'the board holds a 10-mode image');
+    assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), 10, 'the board holds a 10-mode image');
     // The send refused the 255 copy it had loaded.
     assert.deepEqual([send.status, send.body.error], [409, MODE_BLOCKER_TEXT]);
   }));
@@ -1231,7 +1237,7 @@ test('area-code mode on dks_data_ip, a base stored before modes were recorded: s
     await addGate(store, call, 'dks_data_ip', TWO_FIFTY_FIVE);
     await forgetRecordedModes(store);
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
-    const names = Buffer.from(board.files['names.bin']);
+    const names = Buffer.from(must(board.files['names.bin']));
     names[0x1d] = 9; // the outside line digit, changed at the gate
     board.files = { ...board.files, 'names.bin': names };
     const job = await runJob(call, 'POST', `${G_URL}/pull`, { what: 'residents' });
@@ -1254,10 +1260,10 @@ test('area-code mode on dks_cellular: a 255-to-10 conversion send the board did 
     assert.match(kept.log, /The gate holds the same data as before/);
     assert.deepEqual([await baseModesOf(store), await workingModeOf(store), (await call('GET', `${G_URL}/send`)).status], [[255], 10, 200]);
     // The board takes the phone.bin only: its names.bin still states nothing, and the returned phone.bin is the uploaded one.
-    board.afterSend = (uploaded, held) => ({ ...held, 'phone.bin': uploaded['phone.bin'] });
+    board.afterSend = (uploaded, held) => ({ ...held, 'phone.bin': must(uploaded['phone.bin']) });
     const mixed = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(mixed.state, 'failed');
-    assert.equal(dk.namesModeEvidence(board.files['names.bin']), null);
+    assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), null);
     assert.deepEqual(await baseModesOf(store), [10]);
   }));
 
@@ -1268,9 +1274,9 @@ const withoutStamps = (names: Buffer): Buffer => { const copy = Buffer.from(name
 
 // The base and the working copy as stored, and whether they are the same bytes.
 async function storedCopies(store: dk.Store) {
-  const base = (await dk.readBaseFiles(store, GATE.phoneNumber))!;
+  const base = must(await dk.readBaseFiles(store, GATE.phoneNumber));
   const work = await dk.readCacheFiles(store, GATE.phoneNumber);
-  const same = ['names.bin', 'phone.bin', 'cards.bin'].every((n) => work[n].data.equals(base.files[n]));
+  const same = (['names.bin', 'phone.bin', 'cards.bin'] as const).every((n) => must(work[n]).data.equals(must(base.files[n])));
   return { base, work, same };
 }
 
@@ -1281,17 +1287,19 @@ for (const connType of ['dks_cellular', 'im_server_modem'] as const) {
       await addGate(store, call, connType, TWO_FIFTY_FIVE);
       assert.equal((await call('PUT', `${G_URL}/prefs`, { gateConfig: TEN })).status, 200);
       const pending = await storedCopies(store);
-      assert.deepEqual([pending.base.mode, pending.work['names.bin'].mode, pending.work['names.bin'].data.length], [255, 10, 64000]);
+      assert.deepEqual([pending.base.mode, must(pending.work['names.bin']).mode, must(pending.work['names.bin']).data.length], [255, 10, 64000]);
       const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
       assert.equal(job.state, 'done', job.log);
       assert.doesNotMatch(job.log, /Changes saved while sending/);
-      assert.equal(board.files['names.bin'].length, dk.NAMES_10_LENGTH, 'the board got 63,104 bytes');
+      const boardNames = must(board.files['names.bin']);
+      const pendingNamesData = must(pending.work['names.bin']).data;
+      assert.equal(boardNames.length, dk.NAMES_10_LENGTH, 'the board got 63,104 bytes');
       // The upload carries new download stamps (0x15-0x1C); every other byte is the working copy's.
-      const uploaded = dk.namesToWire(board.files['names.bin']);
-      assert.ok(withoutStamps(uploaded).equals(withoutStamps(pending.work['names.bin'].data)));
-      assert.notDeepEqual(dk.readDownloadStamps(uploaded), dk.readDownloadStamps(pending.work['names.bin'].data));
+      const uploaded = dk.namesToWire(boardNames);
+      assert.ok(withoutStamps(uploaded).equals(withoutStamps(pendingNamesData)));
+      assert.notDeepEqual(dk.readDownloadStamps(uploaded), dk.readDownloadStamps(pendingNamesData));
       const after = await storedCopies(store);
-      assert.deepEqual([after.base.mode, after.base.files['names.bin'].length, after.same, (await dk.cacheStatus(store, GATE.phoneNumber)).edited],
+      assert.deepEqual([after.base.mode, must(after.base.files['names.bin']).length, after.same, (await dk.cacheStatus(store, GATE.phoneNumber)).edited],
         [10, dk.NAMES_10_LENGTH, true, false]);
       assert.equal((await call('GET', `${G_URL}/residents/101`)).body.areaCode, '214');
     }));
@@ -1302,32 +1310,32 @@ test('non-IP send on dks_cellular: a 64,000-byte base and working copy in 10 mod
     board.files = syntheticFiles(10, '');
     await addGate(store, call, 'dks_cellular', TEN);
     const before = await storedCopies(store);
-    assert.deepEqual([before.base.mode, before.base.files['names.bin'].length], [10, 64000]);
+    assert.deepEqual([before.base.mode, must(before.base.files['names.bin']).length], [10, 64000]);
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const sent = await call('GET', `${G_URL}/send`);
-    const blocks = (sent.body.changedBlocks as Record<string, number[]>)['names.bin'];
-    assert.ok(blocks.includes(0xc00 / 128) && !blocks.includes(0xf80 / 128), `the map compares the two copies cut alike: ${blocks}`);
+    const blocks = must((sent.body.changedBlocks as Record<string, number[]>)['names.bin']);
+    assert.ok(blocks.includes(0xc00 / 128) && !blocks.includes(0xf80 / 128), `the map compares the two copies cut alike: ${blocks.join(',')}`);
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
     assert.doesNotMatch(job.log, /Changes saved while sending/);
-    assert.equal(board.files['names.bin'].length, dk.NAMES_10_LENGTH);
+    assert.equal(must(board.files['names.bin']).length, dk.NAMES_10_LENGTH);
     const after = await storedCopies(store);
-    assert.deepEqual([after.base.mode, after.base.files['names.bin'].length, after.same], [10, dk.NAMES_10_LENGTH, true]);
+    assert.deepEqual([after.base.mode, must(after.base.files['names.bin']).length, after.same], [10, dk.NAMES_10_LENGTH, true]);
     assert.equal((await call('GET', `${G_URL}/residents/101`)).body.name, 'Smith, Joan');
   }));
 
 test('non-IP send on dks_cellular: the cut follows the recorded mode, so a 255-mode image with a blank pad range uploads 64,000 bytes',
   { timeout: 60000 }, () => withServer(async ({ store, call, board }) => {
     board.files = syntheticFiles(255, '');
-    assert.ok(board.files['names.bin'].subarray(dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH).every((b) => b === 0xff));
+    assert.ok(must(board.files['names.bin']).subarray(dk.NAMES_PAD_OFFSET, dk.NAMES_PAD_OFFSET + dk.NAMES_PAD_LENGTH).every((b) => b === 0xff));
     await addGate(store, call, 'dks_cellular', TWO_FIFTY_FIVE);
     assert.equal((await storedCopies(store)).base.mode, 255);
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
-    assert.equal(board.files['names.bin'].length, 64000);
+    assert.equal(must(board.files['names.bin']).length, 64000);
     const after = await storedCopies(store);
-    assert.deepEqual([after.base.mode, after.base.files['names.bin'].length, after.same], [255, 64000, true]);
+    assert.deepEqual([after.base.mode, must(after.base.files['names.bin']).length, after.same], [255, 64000, true]);
   }));
 
 test('non-IP send on dks_cellular: a 255-to-10 conversion is sent when the 255 table has a code in slot 224 or higher',
@@ -1336,7 +1344,7 @@ test('non-IP send on dks_cellular: a 255-to-10 conversion is sent when the 255 t
     const slot = 230;
     files['names.bin'].fill(0xff, 0xa41, 0xa43);
     dk.encodeBcd('214', 2).copy(files['names.bin'], 0xa41 + 2 * slot);
-    files['phone.bin'][dk.findPhoneRecord(files['phone.bin'], '101')! + 2] = slot;
+    files['phone.bin'][must(dk.findPhoneRecord(files['phone.bin'], '101')) + 2] = slot;
     assert.ok(0xa41 + 2 * slot >= dk.NAMES_PAD_OFFSET, 'the code lies in the range a 63,104-byte image lacks');
     board.files = files;
     await addGate(store, call, 'dks_cellular', TWO_FIFTY_FIVE);
@@ -1345,7 +1353,7 @@ test('non-IP send on dks_cellular: a 255-to-10 conversion is sent when the 255 t
     const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(job.state, 'done', job.log);
     const after = await storedCopies(store);
-    assert.deepEqual([after.base.mode, after.base.files['names.bin'].length, after.same], [10, dk.NAMES_10_LENGTH, true]);
+    assert.deepEqual([after.base.mode, must(after.base.files['names.bin']).length, after.same], [10, dk.NAMES_10_LENGTH, true]);
     assert.equal((await call('GET', `${G_URL}/residents/101`)).body.areaCode, '214');
   }));
 
@@ -1369,16 +1377,16 @@ test('a gate whose base is 63,104 bytes stores a dks_data_ip pull at 64,000 byte
   { timeout: 60000 }, () => withServer(async ({ store, call, board }) => {
     board.files = s3Files();
     await addGate(store, call, 'dks_cellular', TEN);
-    assert.equal((await storedCopies(store)).base.files['names.bin'].length, dk.NAMES_10_LENGTH);
+    assert.equal(must((await storedCopies(store)).base.files['names.bin']).length, dk.NAMES_10_LENGTH);
     const change = await call('PUT', `${G_URL}/login`, { connType: 'dks_data_ip' });
     assert.equal(change.status, 202);
-    await waitFor(async () => (await dk.getGate(store, GATE.phoneNumber))!.connType === 'dks_data_ip'
+    await waitFor(async () => must(await dk.getGate(store, GATE.phoneNumber)).connType === 'dks_data_ip'
       && (await call('GET', `${G_URL}/job`)).body.state !== 'running');
     assert.equal((await runJob(call, 'POST', `${G_URL}/pull`, { what: 'residents' })).state, 'done');
     const after = await storedCopies(store);
-    assert.deepEqual([after.base.mode, after.base.files['names.bin'].length], [10, 64000]);
-    assert.deepEqual([after.work['names.bin'].mode, after.work['names.bin'].data.length], [10, 64000]);
-    assert.ok(after.base.files['names.bin'].equals(dk.namesToWire(board.files['names.bin'])));
+    assert.deepEqual([after.base.mode, must(after.base.files['names.bin']).length], [10, 64000]);
+    assert.deepEqual([must(after.work['names.bin']).mode, must(after.work['names.bin']).data.length], [10, 64000]);
+    assert.ok(must(after.base.files['names.bin']).equals(dk.namesToWire(must(board.files['names.bin']))));
     assert.equal((await call('GET', `${G_URL}/residents/101`)).body.name, 'Smith, J');
   }));
 
@@ -1395,15 +1403,15 @@ test('area-code mode on dks_data_ip: a 255-to-10 conversion uploads 64,000 bytes
     assert.deepEqual([await baseModesOf(store), await workingModeOf(store), (await call('GET', `${G_URL}/send`)).status], [[255], 10, 200]);
     // The board takes the upload except one names.bin byte.
     board.afterSend = (uploaded) => {
-      const names = Buffer.from(uploaded['names.bin']);
-      names[0x1d] ^= 0x01;
+      const names = Buffer.from(must(uploaded['names.bin']));
+      names[0x1d] = must(names[0x1d]) ^ 0x01;
       return { ...uploaded, 'names.bin': names };
     };
     const mixed = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
     assert.equal(mixed.state, 'failed');
     assert.match(mixed.log, /"names\.bin":\[0\]/);
-    assert.equal(board.files['names.bin'].length, 64000);
-    assert.equal(dk.namesModeEvidence(board.files['names.bin']), null);
+    assert.equal(must(board.files['names.bin']).length, 64000);
+    assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), null);
     assert.deepEqual(await baseModesOf(store), [10]);
   }));
 
@@ -1411,8 +1419,8 @@ test('area-code mode on dks_data_ip: a 255-to-10 conversion uploads 64,000 bytes
 // Gate login: the board profile, and a change of connection type while a relay hold is recorded
 
 // Download stamps on a DKS Cloud send through the routes, and the notice of a residents pull.
-const stampsOfBase = async (store: dk.Store) => dk.readDownloadStamps((await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin'))!);
-const lastSend = (soap: { op: string; body: string }[]) => soap.filter((s) => s.op === 'SendResidentData').at(-1)!.body;
+const stampsOfBase = async (store: dk.Store) => dk.readDownloadStamps(must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin')));
+const lastSend = (soap: { op: string; body: string }[]) => must(soap.filter((s) => s.op === 'SendResidentData').at(-1)).body;
 const OUT_OF_BAND_NOTICE = 'This system was programmed from another PC since the last pull.';
 
 test('DKS Cloud send: the base\'s OldSendStamp goes out, the upload carries new stamps, and the check pull makes them the base',
@@ -1423,7 +1431,7 @@ test('DKS Cloud send: the base\'s OldSendStamp goes out, the upload carries new 
     board.files = files;
     await addGate(store, call, 'dks_cellular', TWO_FIFTY_FIVE);
     assert.deepEqual(await stampsOfBase(store), { stamp1: 1700000000, stamp2: 1700000300 });
-    const base = (await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin'))!;
+    const base = must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin'));
 
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const before = Math.floor(Date.now() / 1000);
@@ -1497,7 +1505,7 @@ test('DKS Cloud send: the send claims the gate before it is prepared, so a resid
     files['names.bin'].writeUInt32LE(1700000300, 0x19);
     board.files = files;
     await addGate(store, call, 'dks_cellular', TWO_FIFTY_FIVE);
-    const base = Buffer.from((await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin'))!);
+    const base = Buffer.from(must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin')));
     // An unsent change here: 101's phone number.
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { phone: '5550199' })).status, 200);
 
@@ -1505,7 +1513,7 @@ test('DKS Cloud send: the send claims the gate before it is prepared, so a resid
     const send = await sendHeldAfterLoad(store, call, async () => {
       const pull = await call('POST', `${G_URL}/pull`, { what: 'residents' });
       assert.deepEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
-      assert.ok((await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin'))!.equals(base), 'the base is untouched');
+      assert.ok(must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin')).equals(base), 'the base is untouched');
     });
     assert.equal(send.status, 202, JSON.stringify(send.body));
     const job = await waitFor(async () => {
@@ -1523,7 +1531,7 @@ test('DKS Cloud send: the resident counts of the session are those of the upload
     const adapter = dk.getFamilyAdapter('series30');
     const workingCounts = async () => {
       const work = await dk.readCacheFiles(store, GATE.phoneNumber);
-      return adapter.directory.soapResidentCounts!(dk.extractFiles(adapter, work, 'data'), dk.extractMode(adapter, work, 'data'));
+      return adapter.directory.soapResidentCounts?.(dk.extractFiles(adapter, work, 'data'), dk.extractMode(adapter, work, 'data'));
     };
     assert.equal((await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status, 200);
     const snapshotCounts = await workingCounts();
@@ -1541,12 +1549,12 @@ test('DKS Cloud send: the resident counts of the session are those of the upload
     });
     assert.equal(job.state, 'done', JSON.stringify(job.log));
     const sessionCounts = soap.filter((s) => s.op === 'StartSessionSeries30')
-      .map((s) => /\{(-?\d+),(-?\d+)\}$/.exec(field(s.body, 'UserID'))!.slice(1).map(Number))
-      .filter(([a, b]) => a >= 0 && b >= 0);
+      .map((s) => must(/\{(-?\d+),(-?\d+)\}$/.exec(field(s.body, 'UserID'))).slice(1).map(Number))
+      .filter(([a, b]) => a !== undefined && b !== undefined && a >= 0 && b >= 0);
     const uploaded = lastSend(soap);
     const uploadedFiles = { 'names.bin': dk.decodeFileText(field(uploaded, 'names_bin')), 'phone.bin': dk.decodeFileText(field(uploaded, 'phone_bin')),
       'cards.bin': dk.decodeFileText(field(uploaded, 'cards_bin')) };
-    assert.deepEqual(sessionCounts, [adapter.directory.soapResidentCounts!(uploadedFiles, 255)]);
+    assert.deepEqual(sessionCounts, [adapter.directory.soapResidentCounts?.(uploadedFiles, 255)]);
     assert.deepEqual(sessionCounts, [snapshotCounts]);
     // The added resident was not uploaded and stays an unsent change.
     assert.notDeepEqual(await workingCounts(), snapshotCounts);
@@ -1564,7 +1572,7 @@ test('residents pull: a base replaced with other download stamps gives one notic
     assert.ok(!same.log.includes(OUT_OF_BAND_NOTICE));
     assert.equal(await notices(), 0);
 
-    const elsewhere = { ...board.files, 'names.bin': Buffer.from(board.files['names.bin']) };
+    const elsewhere = { ...board.files, 'names.bin': Buffer.from(must(board.files['names.bin'])) };
     elsewhere['names.bin'].writeUInt32LE(1700000000, 0x15);
     elsewhere['names.bin'].writeUInt32LE(1700000300, 0x19);
     board.files = elsewhere;
@@ -1632,7 +1640,7 @@ test('Gate login: a change to a connection type without live relays is refused w
     const dksLogin = await call('PUT', `${G_URL}/login`, { dksUser: 'otheruser', dksPassword: 'other-secret' });
     assert.deepEqual([dksLogin.status, dksLogin.body.changed], [200, true]);
     assert.equal((await runJob(call, 'PUT', `${G_URL}/login`, { connType: 'dks_cellular' })).state, 'done');
-    assert.deepEqual([(await dk.getGate(store, phone))!.connType, await dk.listRelayHolds(store, phone)], ['dks_cellular', rows]);
+    assert.deepEqual([must(await dk.getGate(store, phone)).connType, await dk.listRelayHolds(store, phone)], ['dks_cellular', rows]);
 
     // After a release the change is accepted.
     const released = await call('PUT', `${G_URL}/relays`, { 1: false, 2: false });
@@ -1671,7 +1679,7 @@ test('Gate login: the check job refuses a row written after the route\'s guard; 
     const job = (await call('GET', `${G_URL}/job`)).body;
     assert.equal(job.error, `${NO_LIVE_RELAYS('IM Server Modem')}Relay 1 is recorded as held open (set by admin). ${RELEASE_FIRST}`);
     assert.equal(soap.filter((s) => /^StartSession/.test(s.op)).length, 0, 'no board contact');
-    assert.equal((await dk.getGate(store, phone))!.connType, 'dks_data_ip');
+    assert.equal(must(await dk.getGate(store, phone)).connType, 'dks_data_ip');
     assert.equal(await loginEventsOf(store), 0);
 
     // Fallback: a timed row written while the check job saves the new type is kept, untimed.
@@ -1683,7 +1691,7 @@ test('Gate login: the check job refuses a row written after the route\'s guard; 
       await dk.recordRelayHold(store, phone, 2, new Date(Date.now() + 60_000), 'admin');
     }, () => runJob(call, 'PUT', `${G_URL}/login`, { connType: 'im_server_modem' }));
     assert.equal(saved.state, 'done', saved.log);
-    assert.equal((await dk.getGate(store, phone))!.connType, 'im_server_modem');
+    assert.equal(must(await dk.getGate(store, phone)).connType, 'im_server_modem');
     assert.deepEqual(await holdsOf(store), [[2, 'untimed', 'admin']]);
   }));
 
@@ -1691,7 +1699,7 @@ test('Gate login: the board profile is saved with the request, its refusals save
   { timeout: 60000 }, () => withServer(async ({ store, call, soap }) => {
     await addGate(store, call, 'dks_data_ip', TWO_FIFTY_FIVE);
     const phone = GATE.phoneNumber;
-    const profile = async () => { const g = (await dk.getGate(store, phone))!; return [g.boardModel, g.boardRevision, g.memPlus]; };
+    const profile = async () => { const g = must(await dk.getGate(store, phone)); return [g.boardModel, g.boardRevision, g.memPlus]; };
 
     // A profile-only save answers changed: true; a blank string clears an input as null does.
     const saved = await call('PUT', `${G_URL}/login`, { boardModel: '1833' });
@@ -1715,18 +1723,18 @@ test('Gate login: the board profile is saved with the request, its refusals save
     // The check job's session request carries the new profile.
     soap.length = 0;
     assert.equal((await runJob(call, 'PUT', `${G_URL}/login`, { masterCode: '5678', boardModel: '1834' })).state, 'done');
-    assert.equal(field(soap.find((s) => s.op === 'StartSessionSeries30')!.body, 'ModelNumber'), '1834');
+    assert.equal(field(must(soap.find((s) => s.op === 'StartSessionSeries30')).body, 'ModelNumber'), '1834');
     assert.deepEqual(await profile(), ['1834', null, null]);
 
     // Baud: a switch to Local RS-232 with none stored takes the highest rate the profile leaves (19200 needs Rev M on an 1833).
     const local = await call('PUT', `${G_URL}/login`, { connType: 'local_serial', boardModel: '1833', boardRevision: 'K' });
     assert.deepEqual([local.status, local.body.serialBaud, local.body.boardRevision], [200, 9600, 'K']);
     const removed = '19200 baud needs board revision M or later, and this gate\'s board revision is set to K. If that is wrong, change it in Gate login.';
-    for (const [method, url] of [['PUT', `${G_URL}/login`], ['POST', `${G_URL}/login/local-serial`]]) {
+    for (const [method, url] of [['PUT', `${G_URL}/login`], ['POST', `${G_URL}/login/local-serial`]] as const) {
       const res = await call(method, url, { serialBaud: 19200 });
       assert.deepEqual([res.status, res.body.error], [409, removed], url);
     }
-    assert.equal((await dk.getGate(store, phone))!.serialBaud, 9600);
+    assert.equal(must(await dk.getGate(store, phone)).serialBaud, 9600);
     // A revision and a rate in one request: accepted both ways.
     const up = await call('PUT', `${G_URL}/login`, { boardRevision: 'M', serialBaud: 19200 });
     assert.deepEqual([up.status, up.body.serialBaud, up.body.boardRevision], [200, 19200, 'M']);
@@ -1794,10 +1802,10 @@ test('GET /api/gate-capabilities answers for a family, a connection type and a p
       ...GATE, connType: 'dks_data_ip', boardModel: '1834', boardRevision: 'z', gateConfig: TWO_FIFTY_FIVE,
     })).status, 202);
     await waitFor(async () => (await dk.one<{ verified: boolean }>(store, 'SELECT verified FROM managed_gates WHERE phone = $1', [GATE.phoneNumber]))?.verified);
-    assert.equal(field(soap.find((s) => s.op === 'StartSessionSeries30')!.body, 'ModelNumber'), '1834');
+    assert.equal(field(must(soap.find((s) => s.op === 'StartSessionSeries30')).body, 'ModelNumber'), '1834');
     const want = caps({ connType: 'dks_data_ip', systemFamily: 'series30', boardModel: '1834', boardRevision: 'Z' });
     const listed = (await call('GET', '/api/gates')).body.gates as Record<string, unknown>[];
-    for (const info of [listed.find((g) => g.phoneNumber === GATE.phoneNumber)!, (await call('GET', G_URL)).body]) {
+    for (const info of [must(listed.find((g) => g.phoneNumber === GATE.phoneNumber)), (await call('GET', G_URL)).body]) {
       assert.deepEqual([info.boardModel, info.boardRevision, info.memPlus, info.capabilities], ['1834', 'Z', null, want]);
     }
     const login = (await call('GET', `${G_URL}/login`)).body;
@@ -1853,18 +1861,18 @@ test('serial_bridge: a bridge stays owned by its gate across connection-type swi
   // Away from serial_bridge: the active pointer clears, ownership stays.
   const away = await dk.updateGateLogin(store, '5550100', { connType: 'dks_cellular', dksUser: 'dksuser', dksPassword: 'dks-secret' });
   assert.equal(away.bridgeDevice, undefined);
-  assert.equal((await dk.getBridgeDevice(store, idA))!.gate_phone, '5550100');
+  assert.equal(must(await dk.getBridgeDevice(store, idA)).gate_phone, '5550100');
   assert.equal(await dk.one(store, 'SELECT 1 AS x FROM managed_gates WHERE bridge_device = $1', [idA]), undefined);
 
   // Back to serial_bridge without naming a bridge: the gate's only bridge is auto-selected.
   const back = await dk.updateGateLogin(store, '5550100', { connType: 'serial_bridge' });
   assert.equal(back.bridgeDevice, idA);
-  assert.equal((await dk.getBridgeDevice(store, idA))!.gate_phone, '5550100');
+  assert.equal(must(await dk.getBridgeDevice(store, idA)).gate_phone, '5550100');
 
   // A revoked bridge cannot be chosen; forgetting the active one is refused, a revoked one is deleted.
   await dk.revokeBridgeDevice(store, idA, 'admin');
   assert.equal((await dk.bridgeChoiceRefusal(store, idA, { phone: '5550100' }))?.status, 400);
   assert.equal(await dk.forgetBridgeDevice(store, idA, '5550101'), false);
   assert.equal(await dk.forgetBridgeDevice(store, idA, '5550100'), true);
-  assert.equal((await dk.getGate(store, '5550100'))!.bridgeDevice, undefined);
+  assert.equal(must(await dk.getGate(store, '5550100')).bridgeDevice, undefined);
 }));

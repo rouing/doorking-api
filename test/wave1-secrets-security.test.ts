@@ -9,6 +9,7 @@ import { isBlockedIp } from '../src/net-safety.ts';
 import { checkWebhookUrl } from '../src/webhooks.ts';
 import type { SendChange } from '../src/types.ts';
 import { withStore, syntheticGate, GATE_A, PW, T1 } from './helpers/gate-cache-harness.ts';
+import { must } from './helpers/assert.ts';
 
 const BRIDGE_DEVICE_ID = 'aa'.repeat(16);
 
@@ -52,8 +53,9 @@ test('encrypted gate_working_secrets stays encrypted in DB, rebases cleanly, and
     [dk.phoneDigits(GATE_A.phoneNumber)],
   );
   assert.equal(rawRows.length, 1);
-  assert.equal(rawRows[0]!.key, 'masterCode');
-  assert.ok(!rawRows[0]!.ciphertext.includes(testCode), 'secret must be encrypted at rest');
+  const rawRow = must(rawRows[0]);
+  assert.equal(rawRow.key, 'masterCode');
+  assert.ok(!rawRow.ciphertext.includes(testCode), 'secret must be encrypted at rest');
 
   const loaded = await dk.loadWorkingSecrets(store, GATE_A.phoneNumber);
   assert.equal(loaded.secrets?.masterCode, testCode);
@@ -90,15 +92,16 @@ test('series30Adapter changeDetails emits fieldKey and secret: true for secret s
   Buffer.from([5, 6, 7, 8]).copy(namesAfter, 0);
   const before = { 'names.bin': namesBefore, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
   const after = { 'names.bin': namesAfter, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
-  const mode = (gate.areaCodeMode ?? 255) as dk.AreaCodeMode;
-  const details = dk.series30Adapter.directory.changeDetails(before, mode, after, mode) as SendChange[];
+  const mode = gate.areaCodeMode ?? 255;
+  const details: SendChange[] = dk.series30Adapter.directory.changeDetails(before, mode, after, mode);
   const mc = details.find((item) => item.key === 'masterCode');
   assert.ok(mc, 'expected masterCode change entry');
   assert.equal(mc.fields.length, 1);
-  assert.equal(mc.fields[0]!.fieldKey, 'masterCode');
-  assert.equal(mc.fields[0]!.secret, true);
-  assert.equal(mc.fields[0]!.from, '••••');
-  assert.equal(mc.fields[0]!.to, '••••');
+  const mcField = must(mc.fields[0]);
+  assert.equal(mcField.fieldKey, 'masterCode');
+  assert.equal(mcField.secret, true);
+  assert.equal(mcField.from, '••••');
+  assert.equal(mcField.to, '••••');
 });
 
 test('bridge_console_auth pending -> approve/deny lifecycle is SQL-only with request_id persisted', withStore(async (store: dk.Store) => {
@@ -143,16 +146,16 @@ test('bridge_console_auth pending -> approve/deny lifecycle is SQL-only with req
   });
   assert.equal(res.sent, true);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0]!.msg.id, 42);
-  assert.equal(sent[0]!.msg.status, 'approved');
+  assert.equal(must(sent[0]).msg.id, 42);
+  assert.equal(must(sent[0]).msg.status, 'approved');
 
   const deniedChallenge = await dk.createConsoleAuth(store, BRIDGE_DEVICE_ID, 300, 43);
   const denied = await dk.denyConsoleAuth(store, deniedChallenge.code, 'admin1');
   assert.equal(denied.status, 'denied');
   assert.equal(denied.requestId, 43);
   await bridges.resolveConsoleAuthChallenge(deniedChallenge.code, { status: 'denied' });
-  assert.equal(sent[1]!.msg.id, 43);
-  assert.equal(sent[1]!.msg.status, 'denied');
+  assert.equal(must(sent[1]).msg.id, 43);
+  assert.equal(must(sent[1]).msg.status, 'denied');
 }));
 
 function authDeps(store: dk.Store): ContextModule {

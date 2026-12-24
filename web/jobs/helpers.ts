@@ -23,8 +23,11 @@ export const LOCAL_SYNC_RELAY_HARD_DEADLINE_MS = 5 * 60_000;
 /** The send was refused because the board's download stamps are not those of the last pull. */
 export const BOARD_CHANGED_OUT_OF_BAND: JobErrorCode = 'BOARD_CHANGED_OUT_OF_BAND';
 export const OUT_OF_BAND_NOTICE = 'This system was programmed from another PC since the last pull.';
-export const MEMORY_CHIPS_FIELD = dk.GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips')!;
+const memoryChipsField = dk.GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips');
+if (!memoryChipsField) throw new Error('GATE_SETTING_FIELDS missing memoryChips');
+export const MEMORY_CHIPS_FIELD = memoryChipsField;
 export const LOCAL_SYNC_HEARTBEAT_INTERVAL_MS = 30_000;
+// eslint-disable-next-line security/detect-unsafe-regex -- bounded fixed-count (3+1) hex-byte config mask
 const CONFIG_MASTER_CODE_RE = /(\bconfig\s+)(?:(?:0x)?[0-9a-f]{2}\s+){3}(?:0x)?[0-9a-f]{2}\b/gi;
 
 /**
@@ -106,7 +109,9 @@ export function stampsDiffer(before: Buffer, after: Buffer | undefined): boolean
 /** Sanitizes a single client-supplied log or error line (strips control chars, scrubs targets, masks config master-code bytes). */
 export function sanitizeClientLine(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return dk.scrubLinkTargets(raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim())
+  // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control chars from untrusted client logs
+  const noControl = raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  return dk.scrubLinkTargets(noControl)
     .replace(CONFIG_MASTER_CODE_RE, '$1** ** ** **')
     .slice(0, MAX_CLIENT_LOG_LINE_LEN);
 }

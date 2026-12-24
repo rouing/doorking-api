@@ -468,7 +468,7 @@ export async function startSocialFlow(
   const cookieBinding = crypto.randomBytes(24).toString('base64url');
   const cookieBindingHash = sha256Buf(cookieBinding);
   const nativeVerifier = opts.native && !opts.nativeChallenge ? crypto.randomBytes(32).toString('base64url') : undefined;
-  const nativeChallenge = opts.native ? (opts.nativeChallenge ?? sha256Buf(nativeVerifier!)) : undefined;
+  const nativeChallenge = opts.native ? (opts.nativeChallenge ?? (nativeVerifier ? sha256Buf(nativeVerifier) : undefined)) : undefined;
 
   let authUrl: URL;
   if (provider.kind === 'facebook') {
@@ -686,13 +686,16 @@ export async function finishSocialFlow(
       let emailVerified = parseBoolOrTrueString(claims.email_verified);
       let name = typeof claims.name === 'string' ? claims.name.trim().slice(0, 120) : '';
       if ((!email || emailVerified === null) && tokens.access_token) {
-        try {
-          const userInfo = (await oidc.fetchUserInfo(config, tokens.access_token, subject)) as Record<string, unknown>;
-          if (!email) email = normalizeEmailClaim(userInfo.email);
-          if (emailVerified === null) emailVerified = parseBoolOrTrueString(userInfo.email_verified);
-          if (!name && typeof userInfo.name === 'string') name = userInfo.name.trim().slice(0, 120);
-        } catch (err) {
-          logger('sso').warn`Social UserInfo fallback failed for ${provider.id}: ${(err as Error).message}`;
+        const userInfo = await oidc.fetchUserInfo(config, tokens.access_token, subject)
+          .then((res) => res as Record<string, unknown>)
+          .catch((err: unknown) => {
+            logger('sso').warn`Social UserInfo fallback failed for ${provider.id}: ${(err as Error).message}`;
+            return null;
+          });
+        if (userInfo) {
+          email ||= normalizeEmailClaim(userInfo.email);
+          emailVerified ??= parseBoolOrTrueString(userInfo.email_verified);
+          name ||= typeof userInfo.name === 'string' ? userInfo.name.trim().slice(0, 120) : '';
         }
       }
       identity = { subject, email, emailVerified, name };

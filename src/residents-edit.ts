@@ -20,6 +20,7 @@ import {
 import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
 import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { MAX_CARDS_PER_ENTRY } from './shared.ts';
 import type { AreaCodeMode } from './types.ts';
 
@@ -40,16 +41,11 @@ interface AreaCodeUse { index: number; code: string | null; uses: number }
 const PHONE_FIELDS = ['areaCode', 'phone', 'entryCode', 'securityLevel', 'elevatorRef', 'floor'] as const;
 const NAMES_AREA_CODE_SLOTS = 255;
 
-const digits = (text: unknown): string => String(text == null ? '' : text).replace(/\D/g, '');
+const digits = (text: unknown): string => toText(text).replace(/\D/g, '');
 
 /**
  * Right-justify decimal digits into nbytes (leading-F padding), matching the bcd() decoder.
  * Empty -> all 0xFF (the "unset" convention the parsers use).
- *
- * @param value - Input value.
- * @param nbytes - `number` value.
- * @returns `Buffer` result.
- * @throws HTTP 400 error on invalid input or conflict.
  */
 export function encodeBcd(value: unknown, nbytes: number): Buffer {
   const typed = digits(value);
@@ -57,7 +53,7 @@ export function encodeBcd(value: unknown, nbytes: number): Buffer {
   if (typed.length > nbytes * 2) throw httpError(`"${typed}" is too long for ${nbytes * 2} digits`);
   const nibbles = typed.padStart(nbytes * 2, 'f').split('').map((digit) => (digit === 'f' ? 0xf : Number(digit)));
   const out = Buffer.alloc(nbytes);
-  for (let i = 0; i < nbytes; i++) out[i] = (nibbles[i * 2] << 4) | nibbles[i * 2 + 1];
+  for (let i = 0; i < nbytes; i++) out[i] = ((nibbles[i * 2] ?? 0) << 4) | (nibbles[i * 2 + 1] ?? 0);
   return out;
 }
 
@@ -122,14 +118,8 @@ function phoneEnd(phone: Buffer): number {
   return end;
 }
 
-/**
- * DoorKing32 order: empty slots, then residents (shown or hidden), then vendors; each by name ignoring case.
- *
- * @param names - Raw `names.bin` buffer.
- * @param offset - Byte offset.
- * @returns `number` result.
- */
-const entryGroup = (names: Buffer, offset: number): number => (names[offset + 15] & 0x01 ? 2 : isEmptySlot(names, offset) ? 0 : 1);
+// DoorKing32 order: empty slots, then residents (shown or hidden), then vendors; each by name ignoring case.
+const entryGroup = (names: Buffer, offset: number): number => ((names[offset + 15] ?? 0) & 0x01 ? 2 : isEmptySlot(names, offset) ? 0 : 1);
 const nameKey = (name: string): string => name.toUpperCase();
 
 /**
@@ -144,7 +134,9 @@ function updateMiddlePointer(names: Buffer, mode: AreaCodeMode | null): void {
   const shown: number[] = [];
   for (let offset = start; isEntryAt(names, offset); offset += NAMES_ENTRY_SIZE) if (names[offset + 15] === 0x20) shown.push(offset);
   if (!shown.length) return;
-  const offset = shown[Math.floor((shown.length - 1) / 2)] + (NAMES_LAYOUTS[255].directoryOffset - start);
+  const mid = shown[Math.floor((shown.length - 1) / 2)];
+  if (mid === undefined) return;
+  const offset = mid + (NAMES_LAYOUTS[255].directoryOffset - start);
   names[NAMES_MIDDLE_POINTER_OFFSET] = (offset >> 16) & 0xff;
   names[NAMES_MIDDLE_POINTER_OFFSET + 1] = (offset >> 8) & 0xff;
   names[NAMES_MIDDLE_POINTER_OFFSET + 2] = offset & 0xff;
@@ -165,28 +157,17 @@ export function withPointer<T extends { names: Buffer; areaCodeMode: AreaCodeMod
   return result;
 }
 
-/**
- * Find phone record.
- *
- * @param phone - Gate system phone number (digits or formatted).
- * @param code - Directory code, HTTP status code, or verification code.
- * @returns `number` result.
- */
 export function findPhoneRecord(phone: Buffer, code: string): number | null {
   let found: number | null = null;
   forEachPhoneRecord(phone, (rec, offset) => {
     if (bcd(rec.subarray(0, 2)) === code) { found = offset; return false; }
+    return undefined;
   });
   return found;
 }
 
-/**
- * Area-code slots allowed by the gate's "Area codes" setting ('10 Area Codes' or '255 Area Codes').
- *
- * @param setting - `unknown` value.
- * @returns `number` result.
- */
-export const areaCodeLimit = (setting: unknown): AreaCodeMode => (/^\s*10\b/.test(String(setting || '')) ? 10 : NAMES_AREA_CODE_SLOTS);
+/** Area-code slots allowed by the gate's "Area codes" setting ('10 Area Codes' or '255 Area Codes'). */
+export const areaCodeLimit = (setting: unknown): AreaCodeMode => (/^\s*10\b/.test(toText(setting)) ? 10 : NAMES_AREA_CODE_SLOTS);
 
 /**
  * Finds the area-code table index for value, appending to the first free slot (below limit) when absent.
@@ -231,7 +212,7 @@ function phoneAreaIndexes(phone: Buffer, mode = 255): [number, number][] {
   const out: [number, number][] = [];
   forEachPhoneRecord(phone, (rec, phoneOffset) => {
     const i = readPhoneFields(rec, mode).areaCodeIndex;
-    out.push([phoneOffset, i == null ? 0xff : i]);
+    out.push([phoneOffset, i === undefined || i === null ? 0xff : i]);
   });
   return out;
 }
@@ -298,33 +279,17 @@ export function tidyBoard(buffers: BoardBuffers): BoardBuffers {
 
 type NamesOf = Pick<BoardBuffers, 'names' | 'areaCodeMode'>;
 
-/**
- * "directory code 101 (Smith, J)" for conflict messages; names is optional.
- *
- * @param bufs - names.bin and its area-code mode.
- * @param code - Directory code, HTTP status code, or verification code.
- * @returns `string` result.
- */
+// "directory code 101 (Smith, J)" for conflict messages; names is optional.
 function holderLabel(bufs: NamesOf | undefined, code: string | null): string {
   const offset = bufs ? findNamesEntry(bufs.names, bufs.areaCodeMode, code) : null;
-  const name = offset !== null ? bufs!.names.toString('latin1', offset, offset + 15).trim() : '';
+  const name = bufs && offset !== null ? bufs.names.toString('latin1', offset, offset + 15).trim() : '';
   return `directory code ${code}${name ? ` (${name})` : ''}`;
 }
 
-/**
- * desired = array of card-number strings. Adds missing ones to free (all-0xFF) slots, clears removed ones; Mass-Enable
- * records (byte 2 = 0xAB) are never touched, and their card numbers are refused (409).
- * A card number already held by another directory code is refused (409); more than MAX_CARDS_PER_ENTRY cards too,
- * unless the entry already had that many (only removing is then allowed to stay above it).
- *
- * @param cards - Raw `cards.bin` buffer or list of card numbers.
- * @param code - Directory code, HTTP status code, or verification code.
- * @param desired - Map of relay numbers to desired active state (`true` = held open).
- * @param [names] - names.bin and its area-code mode (for the holder in messages).
- * @throws HTTP 400 error on invalid input or conflict.
- */
+// Adds missing card numbers to free (all-0xFF) slots and clears removed ones. Mass-Enable records (byte 2 = 0xAB)
+// and cards held by another directory code are refused (409).
 function applyCards(cards: Buffer, code: string, desired: unknown, names?: NamesOf): void {
-  if (desired != null && !Array.isArray(desired)) throw httpError('Cards must be a list of card numbers');
+  if (desired !== undefined && desired !== null && !Array.isArray(desired)) throw httpError('Cards must be a list of card numbers');
   const want = new Set((desired || []).map((card) => digits(card)).filter(Boolean).map((card) => String(Number(card)))); // "5" and "00005" are one card
   const have = new Set<string>();
   const free: number[] = [];
@@ -357,7 +322,7 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Names
       if (owner !== code) throw httpError(`Card ${num} is already assigned to ${holderLabel(names, owner)}`, 409);
     });
     const offset = free.shift();
-    if (offset == null) throw httpError('No free card slots on the gate');
+    if (offset === undefined || offset === null) throw httpError('No free card slots on the gate');
     cards.writeUInt16BE(num, offset);
     codeBcd.copy(cards, offset + 2);
   }
@@ -374,7 +339,7 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Names
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkName(name: unknown): void {
-  const bad = [...String(name ?? '')].find((char) => char < ' ' || char > '~');
+  const bad = [...toText(name)].find((char) => char < ' ' || char > '~');
   if (bad) throw httpError(`Names can use only plain letters, digits, spaces and punctuation ("${bad}" can't be stored on the gate)`);
 }
 
@@ -399,21 +364,22 @@ function editBuffers(buffers: BoardBuffers, edit: ResidentEdit, opts: EditOption
   const code = dirCode(names, edit.directoryCode);
   const entry = findNamesEntry(names, mode, code);
   if (entry === null) throw httpError(`No directory entry for code ${code}`, 404);
-  if ('name' in edit) names.write(String(edit.name ?? '').slice(0, 15).padEnd(15, ' '), entry, 15, 'latin1');
-  if ('vendor' in edit || 'hidden' in edit) names[entry + 15] = editedFlag(names[entry + 15], edit);
+  if ('name' in edit) names.write(toText(edit.name).slice(0, 15).padEnd(15, ' '), entry, 15, 'latin1');
+  if ('vendor' in edit || 'hidden' in edit) names[entry + 15] = editedFlag(names[entry + 15] ?? 0, edit);
   let phoneOffset = findPhoneRecord(phone, code);
-  const phoneValueGiven = PHONE_FIELDS.some((key) => key in edit && String(edit[key] ?? '') !== '');
+  const phoneValueGiven = PHONE_FIELDS.some((key) => key in edit && toText(edit[key]) !== '');
   if (phoneOffset === null && !phoneValueGiven) {
     if ('cards' in edit) applyCards(cards, code, edit.cards, named);
     return { names, phone, cards, areaCodeMode: mode };
   }
   if (phoneOffset === null) {
     phone = insertPhoneRecord(phone, code, names);
-    phoneOffset = findPhoneRecord(phone, code)!;
+    phoneOffset = findPhoneRecord(phone, code);
+    if (phoneOffset === null) throw new Error(`Inserted phone record for ${code} not found`);
   }
   if ('areaCode' in edit || 'phone' in edit) editPhoneNumber(named, phone, phoneOffset, edit, opts);
   if ('entryCode' in edit) editEntryCode(named, phone, phoneOffset, edit.entryCode);
-  if ('securityLevel' in edit || 'elevatorRef' in edit) phone[phoneOffset + 8] = editedAccessByte(phone[phoneOffset + 8], edit);
+  if ('securityLevel' in edit || 'elevatorRef' in edit) phone[phoneOffset + 8] = editedAccessByte(phone[phoneOffset + 8] ?? 0xff, edit);
   if ('floor' in edit) phone[phoneOffset + 9] = floorByteOf(edit.floor);
   if ('cards' in edit) applyCards(cards, code, edit.cards, named);
   return { names, phone, cards, areaCodeMode: mode };
@@ -476,22 +442,14 @@ function entryCodeHolder(phone: Buffer, bytes: Buffer, skipOffset: number): numb
   let found: number | null = null;
   forEachPhoneRecord(phone, (rec, offset) => {
     if (offset !== skipOffset && bytes.equals(rec.subarray(6, 8))) { found = offset; return false; }
+    return undefined;
   });
   return found;
 }
 
-const isZero = (value: unknown): boolean => value !== '' && value != null && Number(value) === 0;
+const isZero = (value: unknown): boolean => value !== '' && value !== undefined && value !== null && Number(value) === 0;
 
-/**
- * Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). 0xFF is a board without
- * MemPLUS (decoded as security level 0, elevator reference 0): kept when both are set to 0 (or the given one is 0 and
- * the byte is already 0xFF); otherwise its bits count as 0.
- *
- * @param byte - Current byte 8.
- * @param edit - `ResidentEdit` value.
- * @returns `number` result.
- * @throws HTTP 400 error on invalid input.
- */
+// Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). Keeps 0xFF when unset/0.
 function editedAccessByte(byte: number, edit: ResidentEdit): number {
   const given = (['securityLevel', 'elevatorRef'] as const).filter((key) => key in edit);
   if (given.every((key) => isZero(edit[key])) && (given.length === 2 || byte === 0xff)) return 0xff;
@@ -513,15 +471,9 @@ function elevatorRefOf(value: unknown): number {
   return ref;
 }
 
-/**
- * Floor 1-64, or 0xFF for none (blank).
- *
- * @param value - Input value.
- * @returns `number` result.
- * @throws HTTP 400 error on invalid input or conflict.
- */
+// Floor 1-64, or 0xFF for none (blank).
 function floorByteOf(value: unknown): number {
-  if (value === '' || value == null) return 0xff;
+  if (value === '' || value === undefined || value === null) return 0xff;
   const floor = Number(value);
   if (!Number.isInteger(floor) || floor < 1 || floor > 64) throw httpError('Floor must be 1-64 or blank');
   return floor;
@@ -547,9 +499,10 @@ export function applyShownRule(
   const phoneOffset = findPhoneRecord(buffers.phone, code);
   if (entry === null || phoneOffset === null) return buffers;
   const { phone } = readPhoneFields(buffers.phone.subarray(phoneOffset, phoneOffset + PHONE_RECORD_SIZE), phoneMode(names, mode));
-  const canShow = !(names[entry + 15] & 0x01) && names.toString('latin1', entry, entry + 15).trim() !== '' && phone != null;
-  const shown = preserveHidden ? (canShow && Boolean(names[entry + 15] & 0x20)) : canShow;
-  names[entry + 15] = shown ? names[entry + 15] | 0x20 : names[entry + 15] & ~0x20;
+  const flag = names[entry + 15] ?? 0;
+  const canShow = !(flag & 0x01) && names.toString('latin1', entry, entry + 15).trim() !== '' && phone !== undefined && phone !== null;
+  const shown = preserveHidden ? (canShow && Boolean(flag & 0x20)) : canShow;
+  names[entry + 15] = shown ? flag | 0x20 : flag & ~0x20;
   return withPointer(buffers.names, mode, { ...buffers, names });
 }
 
@@ -687,6 +640,7 @@ function insertPhoneRecord(buf: Buffer, code: string, names: Buffer): Buffer {
   let phoneOffset = pEnd;
   forEachPhoneRecord(phone, (rec, offset) => {
     if (Number(bcd(rec.subarray(0, 2))) > Number(code)) { phoneOffset = offset; return false; }
+    return undefined;
   });
   phone.copyWithin(phoneOffset + PHONE_RECORD_SIZE, phoneOffset, pEnd);
   Buffer.concat([encodeBcd(code, 2), Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, blankAccessByte(names), 0xff])]).copy(phone, phoneOffset);
@@ -705,17 +659,14 @@ function isEmptySlot(names: Buffer, offset: number): boolean {
   return names[offset + 15] === 0x00 && names.toString('latin1', offset, offset + 15).trim() === '';
 }
 
-/**
- * Available (vacant) directory codes that a new resident/vendor can be assigned to.
- *
- * @param names - Raw `names.bin` buffer.
- * @param mode - Its area-code mode.
- * @returns `string[]` result.
- */
+/** Available (vacant) directory codes that a new resident/vendor can be assigned to. */
 export function emptySlots(names: Buffer, mode: AreaCodeMode | null): string[] {
   const out: string[] = [];
   for (let offset = dirStart(names, mode); isEntryAt(names, offset); offset += NAMES_ENTRY_SIZE) {
-    if (isEmptySlot(names, offset)) out.push(namesEntryCode(names, offset)!);
+    if (isEmptySlot(names, offset)) {
+      const code = namesEntryCode(names, offset);
+      if (code !== null) out.push(code);
+    }
   }
   return out;
 }
@@ -723,23 +674,16 @@ export function emptySlots(names: Buffer, mode: AreaCodeMode | null): string[] {
 export interface Duplicate { kind: 'directoryCode' | 'entryCode' | 'card'; value: string; holders: string[]; text: string }
 
 /**
- * Values held by more than one entry: a directory code with more than one directory entry or phone record, an entry
- * code on more than one phone record, a card number assigned to more than one directory code. Edits refuse to
- * create these; this finds them in pulled data (another program may have written them) so the page can show them
- * and a send can refuse them.
- *
- * @param options - Options object.
- * @param options.names - Raw `names.bin` buffer.
- * @param options.phone - Gate system phone number (digits or formatted).
- * @param options.cards - Raw `cards.bin` buffer or list of card numbers.
- * @returns `Duplicate[]` result.
+ * Values held by more than one entry (duplicate directory codes, entry codes, or cards) in pulled data so the page
+ * can show them and a send can refuse them.
  */
 export function findDuplicates({ names, phone, cards, areaCodeMode }: BoardBuffers): Duplicate[] {
   const out: Duplicate[] = [];
   const named: NamesOf = { names, areaCodeMode };
   const entries = new Map<string, string[]>();
   for (let offset = dirStart(names, areaCodeMode); isEntryAt(names, offset); offset += NAMES_ENTRY_SIZE) {
-    const code = namesEntryCode(names, offset)!;
+    const code = namesEntryCode(names, offset);
+    if (code === null) continue;
     entries.set(code, [...(entries.get(code) || []), names.toString('latin1', offset, offset + 15).trim() || '(empty)']);
   }
   const records = new Map<string, number>();
@@ -786,7 +730,7 @@ export function findDuplicates({ names, phone, cards, areaCodeMode }: BoardBuffe
  */
 export function addEntry(buffers: BoardBuffers, entry: ResidentEdit, opts: EditOptions = {}): BoardBuffers {
   const code = dirCode(buffers.names, entry && entry.directoryCode);
-  if (!String(entry.name || '').trim()) throw httpError('A name is required');
+  if (!toText(entry.name).trim()) throw httpError('A name is required');
   const slot = findNamesEntry(buffers.names, buffers.areaCodeMode, code);
   if (slot !== null && !isEmptySlot(buffers.names, slot)) throw httpError(`Directory code ${code} is already in use`, 409);
   if (slot === null && findPhoneRecord(buffers.phone, code) !== null) throw httpError(`Directory code ${code} has a phone record but no directory entry`, 409);
@@ -796,7 +740,7 @@ export function addEntry(buffers: BoardBuffers, entry: ResidentEdit, opts: EditO
 function placeEntry(buffers: BoardBuffers, code: string, entry: ResidentEdit, opts: EditOptions, insert: boolean): BoardBuffers {
   const vendor = Boolean(entry.vendor);
   const hidden = Boolean(entry.hidden);
-  const name = String(entry.name ?? '').slice(0, 15).padEnd(15, ' ');
+  const name = toText(entry.name).slice(0, 15).padEnd(15, ' ');
   const start = insert ? insertDirectoryCode(buffers, code, name, vendor ? 0x01 : hidden ? 0x00 : 0x20) : buffers;
   return withPointer(buffers.names, buffers.areaCodeMode, editBuffers(start, { ...entry, directoryCode: code, vendor, hidden }, opts));
 }
@@ -846,13 +790,16 @@ export function convertAreaCodeMode(buffers: BoardBuffers, mode: number): BoardB
   old.copy(names, 0, 0, NAMES_LAYOUTS[10].directoryOffset);
   old.copy(names, to.directoryOffset, from.directoryOffset);
   names.fill(0xff, from.areaCodeOffset, Math.min(from.areaCodeOffset + from.areaCodeSlots * 2, NAMES_LAYOUTS[10].directoryOffset));
-  for (const areaCode of kept) encodeBcd(areaCode.code, 2).copy(names, to.areaCodeOffset + newIndex.get(areaCode.index)! * 2);
+  for (const areaCode of kept) {
+    const idx = newIndex.get(areaCode.index);
+    if (idx !== undefined) encodeBcd(areaCode.code, 2).copy(names, to.areaCodeOffset + idx * 2);
+  }
 
   const phone = Buffer.from(buffers.phone);
   forEachPhoneRecord(phone, (rec, phoneOffset) => {
     const fields = readPhoneFields(rec, from.areaCodeMode);
-    const i = fields.areaCodeIndex == null ? undefined : newIndex.get(fields.areaCodeIndex);
-    writePhoneFields(phone, phoneOffset, { ...fields, areaCodeIndex: i == null ? null : i }, to.areaCodeMode);
+    const i = fields.areaCodeIndex === undefined || fields.areaCodeIndex === null ? undefined : newIndex.get(fields.areaCodeIndex);
+    writePhoneFields(phone, phoneOffset, { ...fields, areaCodeIndex: i === undefined || i === null ? null : i }, to.areaCodeMode);
   });
   return { names: to.areaCodeMode === 10 ? namesToWire(names) : names, phone, cards: buffers.cards, areaCodeMode: to.areaCodeMode };
 }

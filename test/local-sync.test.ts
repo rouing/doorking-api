@@ -17,6 +17,8 @@ import path from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
+import type { TestApplication } from './helpers/gate-cache-harness.ts';
 import {
   ANSWER_ON_RINGS_OFFSET, blankData1812, EMAIL_SMTP_PORT_OFFSET, EXPANSION_RELAY_COUNT_OFFSET,
   HANG_UP_OFFSET, NUMBER_RINGS_OFFSET, RELAY_COUNT, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET,
@@ -100,8 +102,9 @@ function syntheticTxBuffer(): Buffer {
   return buf;
 }
 
-type Reply = { status: number; body: Record<string, unknown>; raw: string };
+interface Reply { status: number; body: Record<string, unknown>; raw: string }
 type Caller = (method: string, url: string, body?: Record<string, unknown> | null, extraHeaders?: Record<string, string>) => Promise<Reply>;
+const modsOf = (app: Application) => (app as unknown as TestApplication).modules;
 
 async function withServer(
   fn: (ctx: {
@@ -143,7 +146,7 @@ async function withServer(
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {}, raw }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? (JSON.parse(raw) as Record<string, unknown>) : {}, raw }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -231,7 +234,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
       ['GET', `${G}/relays`, undefined],
       ['PUT', `${G}/relays`, { 1: true }],
     ] as const) {
-      const r = await call(method, url, body as Record<string, unknown> | undefined);
+      const r = await call(method, url, body);
       assert.equal(r.status, 409);
       assert.equal(r.body.error, dk.liveRelaysUnsupportedMessage('local_serial', 'series30'));
     }
@@ -275,7 +278,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     assert.equal(codeChange.body.changed, true);
     assert.equal(codeChange.body.checking, false);
     assert.equal(codeChange.body.serialBaud, 19200);
-    assert.equal((await dk.getGate(store, phone))!.masterCode, '5678');
+    assert.equal(must(await dk.getGate(store, phone)).masterCode, '5678');
     assert.equal((await dk.listRelayTimers(store, phone)).length, 0);
     assert.deepEqual((await dk.listRelayHolds(store, phone)).map((h) => [h.relay, h.releaseAt]), [[0, null], [1, null]]);
     assert.deepEqual((codeChange.body.relayHolds as dk.RelayHold[]).map((h) => h.relay), [0, 1]);
@@ -289,7 +292,7 @@ test('local_serial gate lifecycle: POST /api/gates/local-serial, PUT /login, POS
     const synced = await dk.syncResidentPortal(store, {
       phone, code: '101', email: 'res101@example.org', enabled: true, actor: 'admin',
     });
-    const residentUser = synced.record!.username!;
+    const residentUser = must(must(synced.record).username);
     const residentToken = await dk.createSession(store, residentUser, { strong: true });
     const residentCall = callWith({ Cookie: `sid=${residentToken}` });
     const buzz = await residentCall('POST', `/api/portal/gates/${phone}/buzz`, { relay: 0 });
@@ -458,9 +461,9 @@ test('local-sync lifecycle: residents, transactions, send (match + mismatch), ab
 
 test('Web Serial relay test follows localRelays: below Rev Y and on Series 4E both begin and relay-event are 409',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
-    await dk.registerGate(store, { phoneNumber: '2145550301', masterCode: '1234', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
+    await dk.registerGate(store, { phoneNumber: '2145550301', masterCode: '1234', dksUser: '', dksPassword: '', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
     await dk.registerGate(store, {
-      phoneNumber: '2145550302', masterCode: '1234', systemFamily: 'series4e', connType: 'local_serial', serialBaud: 19200,
+      phoneNumber: '2145550302', masterCode: '1234', dksUser: '', dksPassword: '', systemFamily: 'series4e', connType: 'local_serial', serialBaud: 19200,
     }, 'admin');
     const event = { leaseId: 'abc', relay: 1, on: true, command: 'M', codes: '0'.repeat(19) };
     await dk.setGateBoardProfile(store, '2145550301', { boardModel: '1833', boardRevision: 'X', memPlus: null });
@@ -482,7 +485,7 @@ test('Web Serial relay test follows localRelays: below Rev Y and on Series 4E bo
 test('Web Serial relay events keep the hold record: a hold writes a row, a confirmed release deletes it, timed or not',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const phone = '2145550303';
-    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
+    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', dksUser: '', dksPassword: '', systemFamily: 'series30', connType: 'local_serial', serialBaud: 19200 }, 'admin');
     const relayEvent = async (relay: number, on: boolean, codes: string) => {
       const begin = await call('POST', `/api/gates/${phone}/local-sync/begin`, { what: 'relays' });
       assert.equal(begin.status, 200);
@@ -632,7 +635,7 @@ test('Round 1 review fixes: H1 sanitizeClientLine, L3 logLines, M1 relays leaseA
       masterCode: '1234', serialBaud: 19200, verifiedImageB64: tenImage().toString('base64'),
     });
     assert.equal(switch10.status, 200, JSON.stringify(switch10.body));
-    assert.equal((await dk.getGate(store, '2145550333'))!.connType, 'local_serial');
+    assert.equal(must(await dk.getGate(store, '2145550333')).connType, 'local_serial');
 
     // M3: Active local-sync lease on Gate A (dks_voip, shared_dks) blocks Gate A (409)
     //     but does NOT block Gate B on the SAME DKS account (`shared_dks`)!
@@ -801,8 +804,8 @@ test('area-code mode: the Web Serial add, complete (residents and send) and POST
     const G = `/api/gates/${phone}`;
     const modes = async () => [
       (await dk.all<{ m: number | null }>(store, "SELECT DISTINCT area_code_mode AS m FROM gate_files WHERE phone = $1 AND copy = 'base'", [phone])).map((r) => r.m),
-      (await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone]))!.m,
-      (await dk.all<{ m: number | null }>(store, 'SELECT area_code_mode AS m FROM gate_pull_archive WHERE phone = $1 ORDER BY id DESC LIMIT 1', [phone]))[0].m,
+      must(await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone])).m,
+      must((await dk.all<{ m: number | null }>(store, 'SELECT area_code_mode AS m FROM gate_pull_archive WHERE phone = $1 ORDER BY id DESC LIMIT 1', [phone]))[0]).m,
     ];
     const forget = async () => {
       await dk.run(store, 'UPDATE gate_files SET area_code_mode = NULL WHERE phone = $1', [phone]);
@@ -842,9 +845,9 @@ test('area-code mode: 10-area-code gates of 64,000 and 63,104 bytes send and ver
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const modes = async (phone: string) => [
       (await dk.all<{ m: number | null }>(store, "SELECT DISTINCT area_code_mode AS m FROM gate_files WHERE phone = $1 AND copy = 'base'", [phone])).map((r) => r.m),
-      (await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone]))!.m,
+      must(await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone])).m,
     ];
-    const baseNamesLength = async (phone: string) => (await dk.readBaseFiles(store, phone))!.files['names.bin'].length;
+    const baseNamesLength = async (phone: string) => must(must(await dk.readBaseFiles(store, phone)).files['names.bin']).length;
     const addResident = async (phone: string, directoryCode: string) => assert.equal((await call('POST', `/api/gates/${phone}/residents`, {
       directoryCode, name: 'Park, S', areaCode: '214', phone: '5550166', entryCode: '6543', securityLevel: 0, hidden: false, cards: [],
     })).status, 201);
@@ -896,7 +899,7 @@ test('area-code mode: 10-area-code gates of 64,000 and 63,104 bytes send and ver
     });
     assert.equal(switched.status, 200, JSON.stringify(switched.body));
     assert.deepEqual([await modes('2145550555'), await baseNamesLength('2145550555')], [[[10], 10], 64000]);
-    assert.ok((await dk.readBaseFiles(store, '2145550555'))!.files['names.bin'].equals(ten['names.bin']));
+    assert.ok(must(must(await dk.readBaseFiles(store, '2145550555')).files['names.bin']).equals(ten['names.bin']));
   }));
 
 test('Gate login on Local RS-232: both synchronous paths refuse a change of type while a relay hold is recorded, under the gate\'s lock',
@@ -917,7 +920,7 @@ test('Gate login on Local RS-232: both synchronous paths refuse a change of type
     assert.deepEqual([put.status, put.body.error], [409, text]);
     const post = await call('POST', `${G}/login/local-serial`, { masterCode: '5678', verifiedImageB64: updatedB64 });
     assert.deepEqual([post.status, post.body.error], [409, text]);
-    const kept = (await dk.getGate(store, phone))!;
+    const kept = must(await dk.getGate(store, phone));
     assert.deepEqual([kept.connType, kept.masterCode], ['im_server_modem', '1234']);
     assert.equal(await hasResident('102'), false);
     assert.equal((await dk.listHistory(store, phone)).filter((e) => e.action === 'login').length, 0);
@@ -940,9 +943,9 @@ test('Gate login on Local RS-232: both synchronous paths refuse a change of type
     assert.equal((await call('PUT', `${G}/login`, { serialBaud: 9600 })).status, 409);
     assert.equal(await hasResident('102'), false);
     assert.equal((await call('DELETE', `${G}/local-sync/${String(lease.body.leaseId)}`, {})).status, 200);
-    const gate = { ...(await dk.getGate(store, phone))!, role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
+    const gate = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
     let finish!: () => void;
-    const holding = app.modules.jobs.withAccount(gate, () => new Promise<void>((resolve) => { finish = resolve; }));
+    const holding = modsOf(app).jobs.withAccount(gate, () => new Promise<void>((resolve) => { finish = resolve; }));
     try {
       const relayBusy = await call('PUT', `${G}/login`, { serialBaud: 9600 });
       assert.deepEqual([relayBusy.status, relayBusy.body.error], [409, 'A live relay check is running on this gate\'s connection. Try again in a moment.']);
@@ -983,8 +986,8 @@ test('Gate login on Local RS-232: both synchronous paths refuse a change of type
     } finally {
       await dk.run(store, 'DROP TRIGGER IF EXISTS trg_fail_gate_files ON gate_files; DROP FUNCTION IF EXISTS fail_gate_files();');
     }
-    assert.equal((await dk.getGate(store, phone))!.masterCode, '1234');
-    assert.equal(app.modules.jobs.accountBusy(gate), false);
+    assert.equal(must(await dk.getGate(store, phone)).masterCode, '1234');
+    assert.equal(modsOf(app).jobs.accountBusy(gate), false);
     assert.equal((await call('PUT', `${G}/login`, { serialBaud: 9600 })).status, 200);
   }));
 
@@ -1006,7 +1009,7 @@ test('POST /login/local-serial from DKS Cloud: a request that reads the gate aft
         saved = false;
         const lease = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
         const put = await call('PUT', `${G}/login`, { serialBaud: 9600 });
-        during = { lease: [lease.status, lease.body.error], put: [put.status, put.body.error], connType: (await dk.getGate(store, phone))!.connType };
+        during = { lease: [lease.status, lease.body.error], put: [put.status, put.body.error], connType: must(await dk.getGate(store, phone)).connType };
       }
       const result = await query.call(db, sql, params);
       if (/^UPDATE managed_gates SET master_code/.test(sql) && !during.lease) saved = true;
@@ -1019,13 +1022,13 @@ test('POST /login/local-serial from DKS Cloud: a request that reads the gate aft
     assert.deepEqual(during, { lease: [409, busyText], put: [409, busyText], connType: 'local_serial' });
 
     // Nothing either request would save is saved, and the lock is free afterwards.
-    const after = (await dk.getGate(store, phone))!;
+    const after = must(await dk.getGate(store, phone));
     assert.deepEqual([after.connType, after.serialBaud], ['local_serial', 19200]);
-    assert.notEqual(app.modules.jobs.currentJob(phone).state, 'running', 'no lease was opened');
+    assert.notEqual(modsOf(app).jobs.currentJob(phone).state, 'running', 'no lease was opened');
     assert.deepEqual((await dk.listHistory(store, phone)).filter((e) => e.action === 'login').map((e) => e.summary),
       [`Changed the gate's connection type (now ${dk.CONN_TYPE_META.local_serial.label}) (Web Serial)`]);
     const gate = { ...after, role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
-    assert.equal(app.modules.jobs.accountBusy(gate), false);
+    assert.equal(modsOf(app).jobs.accountBusy(gate), false);
     assert.equal((await call('PUT', `${G}/login`, { serialBaud: 9600 })).status, 200);
   }));
 
@@ -1104,7 +1107,7 @@ test('local-sync download stamps: begin carries expectedStamps and firmwareRange
     assert.equal(done.status, 200, JSON.stringify(done.body));
     // The verified check becomes the base through the send path: no out-of-band notice.
     assert.equal((await dk.listHistory(store, phone)).some((e) => e.summary === 'This system was programmed from another PC since the last pull.'), false);
-    assert.deepEqual(dk.readDownloadStamps((await dk.readBaseFile(store, phone, 'names.bin'))!), { stamp1: 1700000500, stamp2: 1700000505 });
+    assert.deepEqual(dk.readDownloadStamps(must(await dk.readBaseFile(store, phone, 'names.bin'))), { stamp1: 1700000500, stamp2: 1700000505 });
   }));
 
 // Holds the first store query after the `loads`-th load of a gate's copies (a load ends by reading gate_settings)
@@ -1134,7 +1137,10 @@ function holdAfterLoads(store: dk.Store, loads: number) {
 async function workingDigest(store: dk.Store, phone: string) {
   const files = await dk.readCacheFiles(store, phone);
   const digest = crypto.createHash('sha256');
-  for (const name of Object.keys(files).sort()) digest.update(name).update(files[name].data).update(String(files[name].mode));
+  for (const name of Object.keys(files).sort()) {
+    const entry = must(files[name]);
+    digest.update(name).update(entry.data).update(String(entry.mode));
+  }
   return digest.digest('hex');
 }
 
@@ -1153,7 +1159,7 @@ test('local-sync download stamps: a send lease claims the gate before it is prep
     assert.equal((await call('POST', `${G}/residents`, {
       directoryCode: '102', name: 'Mine, A', areaCode: '214', phone: '5550102', entryCode: '2102', securityLevel: 0, hidden: false, cards: [],
     })).status, 201);
-    const baseBefore = Buffer.from((await dk.readBaseFile(store, phone, 'names.bin'))!);
+    const baseBefore = Buffer.from(must(await dk.readBaseFile(store, phone, 'names.bin')));
 
     // The send lease waits at the first query after it loaded the files to send; a Web Serial pull lease is refused meanwhile.
     const held = holdAfterLoads(store, 1);
@@ -1163,7 +1169,7 @@ test('local-sync download stamps: a send lease claims the gate before it is prep
       await held.atQuery;
       const pull = await call('POST', `${G}/local-sync/begin`, { what: 'residents' });
       assert.deepEqual([pull.status, pull.body.error], [409, 'A send to this gate is starting. Try again in a moment.']);
-      assert.ok((await dk.readBaseFile(store, phone, 'names.bin'))!.equals(baseBefore), 'the base is untouched');
+      assert.ok(must(await dk.readBaseFile(store, phone, 'names.bin')).equals(baseBefore), 'the base is untouched');
       // A reset is refused too, and the working copy keeps resident 102.
       const workingBefore = await workingDigest(store, phone);
       const reset = await call('DELETE', `${G}/working-copy`, null);
@@ -1185,7 +1191,7 @@ test('local-sync download stamps: a send lease claims the gate before it is prep
       sendOutcome: 'sent', firmware: 0x32, verifiedImageB64: verifiedImg.toString('base64'),
     });
     assert.equal(done.status, 200, JSON.stringify(done.body));
-    const base = (await dk.readBaseFiles(store, phone))!;
+    const base = must(await dk.readBaseFiles(store, phone));
     assert.equal(dk.residentRows(dk.toBoardBuffers(base.files, base.mode)).rows.find((row) => row.directoryCode === '102')?.entryCode, '2102');
     assert.equal((await dk.cacheStatus(store, phone)).edited, false);
   }));
@@ -1213,7 +1219,7 @@ test('local-sync begin with what: send is 409 while the working copy holds a car
     assert.equal(talk.status, 200, JSON.stringify(talk.body));
 
     const refused = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
-    assert.deepEqual([refused.status, refused.body.error], [409, `Fix these before sending: ${duplicates[0].text}`]);
+    assert.deepEqual([refused.status, refused.body.error], [409, `Fix these before sending: ${must(duplicates[0]).text}`]);
     assert.equal(refused.body.error, 'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (Lee, M)');
     assert.notEqual((await call('GET', `${G}/job`)).body.state, 'running');
     assert.equal((await dk.cacheStatus(store, phone)).edited, true);
@@ -1276,7 +1282,7 @@ test('local-sync begin with what: send refused after the gate was claimed (no ch
 test('local-sync download stamps on Series 4E: firmwareRange 0x15-0x1e on begin, and complete takes 0x15 and refuses 0x1f',
   { timeout: 60000 }, () => withServer(async ({ store, call }) => {
     const phone = '2145550311';
-    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', systemFamily: 'series4e', connType: 'local_serial', serialBaud: 19200 }, 'admin');
+    await dk.registerGate(store, { phoneNumber: phone, masterCode: '1234', dksUser: '', dksPassword: '', systemFamily: 'series4e', connType: 'local_serial', serialBaud: 19200 }, 'admin');
     await dk.applyPull(store, phone, tenFiles(), 10);
     const G = `/api/gates/${phone}`;
     assert.equal((await call('POST', `${G}/residents`, {
@@ -1312,7 +1318,7 @@ test('Web Serial add: the board profile is stored, an omitted baud rate is the h
     const added = await call('POST', '/api/gates/local-serial', { ...add, boardModel: '1838', boardRevision: 'k' });
     assert.equal(added.status, 201, JSON.stringify(added.body));
     const phone = String(added.body.phoneNumber);
-    const gate = (await dk.getGate(store, phone))!;
+    const gate = must(await dk.getGate(store, phone));
     assert.deepEqual([gate.boardModel, gate.boardRevision, gate.memPlus, gate.serialBaud], ['1838', 'K', null, 9600]);
     const login = (await call('GET', `/api/gates/${phone}/login`)).body;
     assert.deepEqual([login.serialBaud, login.firmwareRange, (login.capabilities as dk.GateCapabilities).serialBauds], [9600, [0x1f, 0x32], [9600]]);
@@ -1320,16 +1326,17 @@ test('Web Serial add: the board profile is stored, an omitted baud rate is the h
     const { caller: staff } = await createUserAndCall('staff2');
     const fast = await staff('POST', '/api/gates/local-serial', { ...add, boardModel: '1838', boardRevision: 'L' });
     assert.equal(fast.status, 201, JSON.stringify(fast.body));
-    assert.equal((await dk.getGate(store, String(fast.body.phoneNumber)))!.serialBaud, 19200);
+    assert.equal(must(await dk.getGate(store, dk.toText(fast.body.phoneNumber))).serialBaud, 19200);
     // Series 4E: MemPLUS is taken and stored.
     const fourE = await staff('POST', '/api/gates/local-serial', {
       ...add, systemFamily: 'series4e', boardModel: '1815', memPlus: 'n', gateConfig: { areaCodes: '10 Area Codes' },
       initialImageB64: dk.packFullHttpBin(tenFiles()).toString('base64'),
     });
     assert.equal(fourE.status, 201, JSON.stringify(fourE.body));
-    const fourEGate = (await dk.getGate(store, String(fourE.body.phoneNumber)))!;
+    const fourEPhone = dk.toText(fourE.body.phoneNumber);
+    const fourEGate = must(await dk.getGate(store, fourEPhone));
     assert.deepEqual([fourEGate.systemFamily, fourEGate.boardModel, fourEGate.memPlus], ['series4e', '1815', 'N']);
-    assert.deepEqual((await staff('GET', `/api/gates/${fourE.body.phoneNumber}/login`)).body.firmwareRange, [0x15, 0x1e]);
+    assert.deepEqual((await staff('GET', `/api/gates/${fourEPhone}/login`)).body.firmwareRange, [0x15, 0x1e]);
   }));
 
 test('local-sync begin with what: send is 409 while an unsent change needs what the board profile removes',
@@ -1345,7 +1352,8 @@ test('local-sync begin with what: send is 409 while an unsent change needs what 
     const refused = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
     assert.equal(refused.status, 409);
     assert.match(String(refused.body.error), /^These unsent changes need what this gate's board does not have: Resident 101 \(Smith, J\)\. The 1834 does not have cards\./);
-    assert.equal(app.modules.jobs.accountBusy((await dk.getGate(store, phone))!), false);
+    const gateRec = must(await dk.getGate(store, phone));
+    assert.equal(modsOf(app).jobs.accountBusy({ ...gateRec, role: 'admin', actor: 'admin', user: '', password: '', dir: '' }), false);
     // Clearing the card undoes the blocker.
     assert.equal((await call('PUT', `${G}/residents/101`, { cards: [] })).status, 200);
     assert.equal((await call('POST', `${G}/residents`, { directoryCode: '102', name: 'Other, A' })).status, 201);
@@ -1356,7 +1364,7 @@ test('local-sync begin with what: send is 409 while an unsent change needs what 
 
 // A Web Serial gate whose residents are 101 and 105; 101's entry code is changed to 9999 and a send lease begun. Edits
 // saved before complete land while the send runs.
-async function beginSendOfNewCode(store: dk.Store, call: Caller) {
+async function beginSendOfNewCode(_store: dk.Store, call: Caller) {
   const added = await call('POST', '/api/gates/local-serial', {
     masterCode: '1234', systemFamily: 'series30', serialBaud: 19200, gateConfig: {},
     initialImageB64: dk.packFullHttpBin(syntheticFiles([{ directoryCode: '105', name: 'Lee, M', entryCode: '7788' }])).toString('base64'),
@@ -1464,9 +1472,9 @@ test('Web Serial send: a send carrying an Area codes conversion whose check find
     assert.deepEqual(history.filter((e) => e.summary === 'Sent working copy to gate (Web Serial)').map((e) => [e.result, e.error]), [['failed', job.error]]);
     const modes = [
       (await dk.all<{ m: number | null }>(store, "SELECT DISTINCT area_code_mode AS m FROM gate_files WHERE phone = $1 AND copy = 'base'", [phone])).map((r) => r.m),
-      (await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone]))!.m,
+      must(await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone])).m,
     ];
-    assert.deepEqual([modes, (await dk.getPrefs(store, phone)).gateConfig.areaCodes], [[[255], 10], '10 Area Codes']);
+    assert.deepEqual([modes, (await dk.getPrefs(store, phone)).gateConfig?.areaCodes], [[[255], 10], '10 Area Codes']);
     assert.deepEqual(await copiesOf(store, phone), { working: { 101: '4821' }, base: { 101: '4821' } });
   }));
 
@@ -1476,7 +1484,8 @@ test('Web Serial send: a send carrying an Area codes conversion whose check find
 // is changed to 9999 and a send lease begun.
 async function beginSendLosingAreaCode(call: Caller) {
   const files = syntheticFiles([{ directoryCode: '105', name: 'Lee, M', entryCode: '7788' }]);
-  const [names, phone] = [files['names.bin'], files['phone.bin']];
+  const names = must(files['names.bin']);
+  const phone = must(files['phone.bin']);
   names.copy(names, 0xa41 + 230 * 2, 0xa41, 0xa41 + 2);
   names.fill(0xff, 0xa41, 0xa41 + 2);
   for (let at = 0; at < phone.length; at += 10) if (phone[at] !== 0xff && phone[at + 2] === 0) phone[at + 2] = 230;
@@ -1558,7 +1567,7 @@ test('Web Serial send: Reset to gate is refused from begin until complete, and w
     const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
     assert.equal(begin.status, 200, JSON.stringify(begin.body));
     assert.equal((await call('DELETE', `${G}/working-copy`, null)).status, 409);
-    app.modules.jobs.currentJob(phone).lease!.expiresAt = 0;
+    must(modsOf(app).jobs.currentJob(phone).lease).expiresAt = 0;
     const afterExpiry = await call('DELETE', `${G}/working-copy`, null);
     assert.equal(afterExpiry.status, 200, JSON.stringify(afterExpiry.body));
     assert.match(String((await call('GET', `${G}/job`)).body.error), /timed out/i);
@@ -1614,9 +1623,9 @@ test('series1812 local-sync: residents/transactions images, rcvOut header valida
     }
     baseData.writeUInt16LE(1234, 0);
     await dk.applyPull(store, phone, { 'data1812.bin': baseData }, 255);
-    const gate = { ...(await dk.getGate(store, phone))!, role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
+    const gate = { ...must(await dk.getGate(store, phone)), role: 'admin' as const, actor: 'admin', user: '', password: '', dir: '' };
     const session = { user: 'admin', tokenHash: 'test-token-hash' };
-    const jobs = app.modules.jobs;
+    const jobs = modsOf(app).jobs;
 
     // beginLocalSync returns 1812 family and 6,144-byte image size; send is refused with 409 while writes are off.
     const beginResidents = await jobs.beginLocalSync(gate, session, 'residents');

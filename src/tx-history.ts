@@ -84,7 +84,7 @@ export async function mergeTransactions(store: Store, phone: string, buf: Buffer
     const fresh = pulled.slice(kept);
     const last = await one<{ seq: number | null }>(tx, 'SELECT MAX(seq) AS seq FROM tx_history WHERE phone = $1', [phoneKey]);
     const at = new Date().toISOString();
-    const first = (last!.seq ?? 0) + 1;
+    const first = (last?.seq ?? 0) + 1;
     for (let i = 0; i < fresh.length; i += 1000) {
       const part = fresh.slice(i, i + 1000);
       await run(tx, `INSERT INTO tx_history (phone, seq, raw, year, added_at)
@@ -136,12 +136,12 @@ export async function readTransactionPage(
     `SELECT raw, year, seq FROM tx_history WHERE phone = $1 AND ($2::integer IS NULL OR seq < $2)
       AND NOT (raw LIKE ANY($4::text[])) ORDER BY seq DESC LIMIT $3`,
     [phoneKey, before ?? null, limit ? limit + 1 : null, adapter.transactions.hiddenRawPatterns]);
-  const more = Boolean(limit) && rows.length > limit!;
+  const more = limit !== undefined && limit > 0 && rows.length > limit;
   if (more) rows.pop();
   rows.reverse();
   return {
     records: rows.map((row) => adapter.transactions.parseRaw(row.raw, row.year)),
-    next: more ? rows[0].seq : null,
+    next: more ? (rows[0]?.seq ?? null) : null,
   };
 }
 

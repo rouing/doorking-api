@@ -102,7 +102,12 @@ export function createPinnedLookup(addresses: ResolvedAddress[]): net.LookupFunc
         matching.map((addr) => ({ address: addr.address, family: addr.family })),
       );
     } else {
-      callback(null, matching[0].address, matching[0].family);
+      const first = matching[0];
+      if (!first) {
+        callback(new Error('No matching resolved address'), '', 0);
+        return;
+      }
+      callback(null, first.address, first.family);
     }
   };
 }
@@ -221,14 +226,13 @@ async function normalizeFetchBody(
         const step = await reader.read();
         if (step.done) break;
         const chunk = step.value;
-        if (chunk instanceof Uint8Array) {
-          total += chunk.byteLength;
-          if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
-            throw httpError(`${label} request body exceeded maximum allowed size`, 400);
-          }
-          chunks.push(chunk);
+        if (!(chunk instanceof Uint8Array)) continue;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw httpError(`${label} request body exceeded maximum allowed size`, 400);
         }
+        chunks.push(chunk);
       }
     } finally {
       reader.releaseLock();
@@ -400,14 +404,13 @@ async function readBoundedResponse(res: Response, maxResponseBytes: number, labe
         const step = await reader.read();
         if (step.done) break;
         const chunk = step.value;
-        if (chunk instanceof Uint8Array) {
-          total += chunk.byteLength;
-          if (total > maxResponseBytes) {
-            await reader.cancel().catch(() => {});
-            throw httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE');
-          }
-          chunks.push(chunk);
+        if (!(chunk instanceof Uint8Array)) continue;
+        total += chunk.byteLength;
+        if (total > maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          throw httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE');
         }
+        chunks.push(chunk);
       }
     } finally {
       reader.releaseLock();
@@ -454,8 +457,8 @@ export function createSafeFetch({
       const { url: safeUrl, addresses } = await resolveSafeTarget(currentUrl, { allowLocal, dnsLookup, label, validateUrl });
       const timeoutSignal = AbortSignal.timeout(timeoutMs);
       const signal = currentInit.signal ? AbortSignal.any([currentInit.signal, timeoutSignal]) : timeoutSignal;
-      const res = useCustomFetch
-        ? await baseFetch!(safeUrl.href, { ...currentInit, redirect: 'manual', signal })
+      const res = useCustomFetch && baseFetch
+        ? await baseFetch(safeUrl.href, { ...currentInit, redirect: 'manual', signal })
         : await pinnedNodeFetch(safeUrl, addresses, currentInit, signal, { maxResponseBytes, label });
       if (followRedirects && res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');

@@ -7,6 +7,7 @@
  */
 import { all, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import type { RelayHold, RelayTimer } from './types.ts';
 
 const MAX_HOLD_MINUTES = 24 * 60;
@@ -59,7 +60,7 @@ export function parseHoldDuration(
     return new Date(now + minutes * 60000);
   }
   if (releaseAt !== undefined && releaseAt !== null && releaseAt !== '') {
-    const parsed = new Date(String(releaseAt));
+    const parsed = new Date(toText(releaseAt));
     const ms = parsed.getTime();
     if (Number.isNaN(ms) || ms <= now + 15000 || ms > now + MAX_HOLD_MINUTES * 60000) {
       throw httpError('releaseAt must be a valid time between 1 minute and 24 hours from now');
@@ -70,16 +71,8 @@ export function parseHoldDuration(
 }
 
 /**
- * Records that a relay is held: the only INSERT, an upsert that resets attempts and last_error. With ifAbsent an
- * existing row (and its timer) is left as it is.
- *
- * @param store - Database store handle.
- * @param phone - Gate system phone number (digits or formatted).
- * @param relay - Relay number (0–18).
- * @param releaseAt - When the server releases the relay, or null for a hold without auto-release.
- * @param setBy - Username or API key actor who made the hold, or RELAY_HOLD_SEEN_ON_BOARD.
- * @param [opts] - ifAbsent: write only when the relay has no row.
- * @returns Promise resolving to the relay's row as it stands afterwards.
+ * Records that a relay is held: upsert resetting attempts and last_error. With `ifAbsent`, leaves an existing row
+ * (and its timer) unchanged.
  */
 export async function recordRelayHold(store: Store, phone: string, relay: number, releaseAt: Date | null, setBy: string,
   opts: { ifAbsent?: boolean } = {}): Promise<RelayHold> {
@@ -94,7 +87,8 @@ export async function recordRelayHold(store: Store, phone: string, relay: number
       ON CONFLICT (phone, relay) DO UPDATE SET release_at = excluded.release_at, set_by = excluded.set_by,
       created_at = excluded.created_at, attempts = 0, last_error = NULL`, values);
   }
-  const row = (await one<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneKey, relay]))!;
+  const row = await one<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneKey, relay]);
+  if (!row) throw new Error('Failed to load recorded relay hold');
   return holdFromRow(row);
 }
 

@@ -130,11 +130,11 @@ function decodeSlotRow(buf: Buffer, slot: number): { row: ResidentRow; anomaly: 
   const offset = slotOffset1812(slot);
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   const directoryCode = slotKey1812(slot);
-  const dirCodeByte = buf[offset + RESIDENT_DIR_CODE_OFF];
-  const devType = decodeDevType1812(buf[offset + RESIDENT_DEV_TYPE_OFF]);
+  const dirCodeByte = buf[offset + RESIDENT_DIR_CODE_OFF] ?? 0;
+  const devType = decodeDevType1812(buf[offset + RESIDENT_DEV_TYPE_OFF] ?? 0xff);
   const rawDevice = devType ? readUint24LE(buf, offset + RESIDENT_DEVICE_OFF) : null;
   const deviceNumber = formatDeviceNumber1812(devType, rawDevice);
-  const { timeZones, relayMode } = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF]);
+  const { timeZones, relayMode } = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF] ?? 0xff);
   const name = readAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE);
   const phone = deviceOnly ? '' : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
 
@@ -458,9 +458,9 @@ export function applyResidentEdit1812(buf: Buffer, edit: ResidentEdit1812): Buff
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   const currentName = readAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE);
   const currentPhone = deviceOnly ? '' : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
-  const currentDevType = decodeDevType1812(buf[offset + RESIDENT_DEV_TYPE_OFF]);
+  const currentDevType = decodeDevType1812(buf[offset + RESIDENT_DEV_TYPE_OFF] ?? 0xff);
   const currentDevice = currentDevType ? readUint24LE(buf, offset + RESIDENT_DEVICE_OFF) : null;
-  const currentTz = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF]);
+  const currentTz = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF] ?? 0xff);
 
   const name = edit.name !== undefined ? validateName1812(edit.name, !deviceOnly) : currentName;
   const phone = edit.phone !== undefined ? validatePhone1812(edit.phone, slot) : currentPhone;

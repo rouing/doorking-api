@@ -225,7 +225,7 @@ export function scalarInputText1812(raw: unknown, label = 'Value'): string {
 }
 
 // Throws when `buf` is not an exact 6,144-byte `data1812.bin` buffer.
-export function assertData1812(buf: Buffer): void {
+export function assertData1812(buf: Buffer | undefined): asserts buf is Buffer {
   if (!Buffer.isBuffer(buf) || buf.length !== DATA1812_SIZE) {
     throw httpError(`data1812.bin must be ${DATA1812_SIZE} bytes (got ${buf?.length ?? 'none'}).`, 400);
   }
@@ -286,14 +286,14 @@ export function writeIpv41812(buf: Buffer, offset: number, value: string): void 
   if (octets.some((octet) => octet < 0 || octet > 255)) {
     throw httpError(`Invalid IPv4 address "${trimmed}".`, 400);
   }
-  for (let i = 0; i < 4; i++) buf[offset + i] = octets[i];
+  for (let i = 0; i < 4; i++) buf[offset + i] = octets[i] ?? 0;
 }
 
 // Reads a 2-byte `[min, hr24]` time (`FUN_0049c3b0`); returns `''` for `[0xFF, 0xFF]` or out-of-range values.
 export function readTime1812(buf: Buffer, offset: number): string {
   const minute = buf[offset];
   const hour = buf[offset + 1];
-  if (minute === 0xff || hour === 0xff) return '';
+  if (minute === undefined || hour === undefined || minute === 0xff || hour === 0xff) return '';
   if (minute > 59 || hour > 23) return '';
   return `${pad2(hour)}:${pad2(minute)}`;
 }
@@ -332,15 +332,16 @@ export function writeTimeRange1812(buf: Buffer, beginOffset: number, endOffset: 
     return;
   }
   const parts = trimmed.split('-');
-  if (parts.length !== 2) throw httpError(`Invalid time range "${trimmed}" (expected HH:MM-HH:MM).`, 400);
-  writeTime1812(buf, beginOffset, parts[0]);
-  writeTime1812(buf, endOffset, parts[1]);
+  const [begin, end] = parts;
+  if (parts.length !== 2 || begin === undefined || end === undefined) throw httpError(`Invalid time range "${trimmed}" (expected HH:MM-HH:MM).`, 400);
+  writeTime1812(buf, beginOffset, begin);
+  writeTime1812(buf, endOffset, end);
 }
 
 // Decodes a 1812 `DevType` byte (`0..3`), returning `''` for `0xFF` or unknown values.
 export function decodeDevType1812(byte: number): DevType1812 | '' {
   if (byte < 0 || byte >= BYTE_TO_DEV_TYPE.length) return '';
-  return BYTE_TO_DEV_TYPE[byte];
+  return BYTE_TO_DEV_TYPE[byte] ?? '';
 }
 
 // Encodes a 1812 `DevType` string (`''` -> `0xFF`), rejecting unknown or prototype-inherited keys.
@@ -352,7 +353,7 @@ export function encodeDevType1812(devType: DevType1812 | ''): number {
 
 // Reads an unsigned 24-bit LE integer, returning `null` for the empty sentinel `0xFFFFFF`.
 export function readUint24LE(buf: Buffer, offset: number): number | null {
-  const value = buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16);
+  const value = (buf[offset] ?? 0) | ((buf[offset + 1] ?? 0) << 8) | ((buf[offset + 2] ?? 0) << 16);
   return value === EMPTY_UINT24_1812 ? null : value;
 }
 
@@ -410,7 +411,7 @@ export function encodeDayMask1812(days: string, holiday = false): number {
   let value = holiday ? 0x01 : 0;
   for (let i = 0; i < normalized.length; i++) {
     const ch = normalized[i];
-    if (ch === '-') continue;
+    if (ch === undefined || ch === '-') continue;
     if (ch.toUpperCase() !== DAY_LETTERS[i]) {
       throw httpError(`Invalid day mask character "${ch}" at position ${i} (expected "${DAY_LETTERS[i]}" or "-").`, 400);
     }
@@ -464,6 +465,7 @@ const DEFAULT_EXPANSION_RELAYS_1812 = SERIES1812_MAX_RELAYS - SERIES1812_BUILT_I
 export function maxRelaysFromData1812(base: Buffer | null | undefined): number {
   if (!Buffer.isBuffer(base) || base.length <= EXPANSION_RELAY_COUNT_OFFSET) return SERIES1812_MAX_RELAYS;
   const raw = base[EXPANSION_RELAY_COUNT_OFFSET];
+  if (raw === undefined) return SERIES1812_MAX_RELAYS;
   const expansion = raw <= DEFAULT_EXPANSION_RELAYS_1812 ? raw : DEFAULT_EXPANSION_RELAYS_1812;
   return SERIES1812_BUILT_IN_RELAYS + expansion;
 }
@@ -588,13 +590,13 @@ export function decodeTroubleshooting1812(buf: Buffer): Troubleshooting1812 {
   const macStart = TROUBLESHOOTING_OFFSET + 15;
   const macAddress = allBytesEqual(buf, macStart, macStart + 6, DATA1812_FILL_BYTE)
     ? ''
-    : Array.from({ length: 6 }, (_, i) => buf[macStart + 5 - i].toString(16).padStart(2, '0').toUpperCase()).join(':');
+    : Array.from({ length: 6 }, (_, i) => (buf[macStart + 5 - i] ?? 0).toString(16).padStart(2, '0').toUpperCase()).join(':');
   return {
     ipAddress: readIpv41812(buf, TROUBLESHOOTING_OFFSET),
     gatewayAddress: readIpv41812(buf, TROUBLESHOOTING_OFFSET + 4),
     mask: readIpv41812(buf, TROUBLESHOOTING_OFFSET + 8),
     portNumber: portRaw === EMPTY_UINT16_1812 ? null : portRaw,
-    multipleSystem: decodeInvertedBool1812(buf[TROUBLESHOOTING_OFFSET + 14]),
+    multipleSystem: decodeInvertedBool1812(buf[TROUBLESHOOTING_OFFSET + 14] ?? 0),
     macAddress,
   };
 }

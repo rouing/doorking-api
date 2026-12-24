@@ -128,6 +128,7 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
     let at = 0;
     while (at < out.length) {
       const head = chunks[0];
+      if (!head) break;
       const used = Math.min(head.length, out.length - at);
       out.set(head.subarray(0, used), at);
       at += used;

@@ -3,14 +3,6 @@
  */
 type HttpError = Error & { status: number; code?: string; reason?: string };
 
-/**
- * Http error.
- *
- * @param message - Message text.
- * @param [status] - HTTP status code or relay status string.
- * @param [code] - Optional structured error code included in 4xx JSON responses.
- * @returns `HttpError` result.
- */
 export const httpError = (message: string, status = 400, code?: string): HttpError =>
   Object.assign(new Error(message), { status, ...(code && { code }) });
 

@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { userKey } from './users.ts';
 import { deleteUserDevice, deliverToUserDevices, listUserDevices, pruneUserDevices, toDeviceInfo, type PushPayload } from './push.ts';
 import type { PushSubscriptionInfo } from './types.ts';
@@ -106,7 +107,9 @@ export function createFcmSender(
   { fetchFn = fetch }: { fetchFn?: typeof fetch } = {},
 ): FcmSender | null {
   const trimmed = String(serviceAccountPath || '').trim();
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured Firebase service account path from server config/env
   if (!trimmed || !fs.existsSync(trimmed)) return null;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured Firebase service account path from server config/env
   const raw = JSON.parse(fs.readFileSync(trimmed, 'utf8')) as Partial<ServiceAccountJson>;
   if (!raw.project_id || !raw.client_email || !raw.private_key) {
     throw new Error(`Invalid Firebase service account JSON at ${trimmed}: missing project_id, client_email, or private_key`);
@@ -197,11 +200,11 @@ export async function saveFcmToken(
   body: { token?: unknown; label?: unknown },
   sessionHash: string | null = null,
 ): Promise<PushSubscriptionInfo> {
-  const token = String(body.token ?? '').trim();
+  const token = toText(body.token).trim();
   if (token.length < 20 || token.length > 512 || /\s/.test(token)) {
     throw httpError('FCM device token is missing or invalid');
   }
-  const label = String(body.label ?? '').trim().slice(0, 60) || 'Android';
+  const label = toText(body.label).trim().slice(0, 60) || 'Android';
   const name = userKey(username);
   const hash = sessionHash ? String(sessionHash).trim() || null : null;
   const id = crypto.randomBytes(8).toString('hex');
@@ -211,7 +214,8 @@ export async function saveFcmToken(
     ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label,
       session_hash = COALESCE(excluded.session_hash, fcm_tokens.session_hash)`,
   [id, name, token, label, now, hash]);
-  const row = (await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]))!;
+  const row = await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]);
+  if (!row) throw httpError('FCM token could not be saved', 500);
   await pruneUserDevices(store, 'fcm_tokens', name, row.id);
   return toDeviceInfo(row);
 }

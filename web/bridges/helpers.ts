@@ -40,7 +40,10 @@ export const TEXT_RATE_PER_S = 10;
 export const TEXT_BURST = 20;
 
 export const AUTH_HEADER_RE = /^DKS-Bridge ([0-9a-f]{16})$/;
+// Anchored character-class host patterns bounded by DNS/HTTP header lengths.
+// eslint-disable-next-line security/detect-unsafe-regex -- bounded literal host validation
 export const VALID_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/;
+// eslint-disable-next-line security/detect-unsafe-regex -- bounded literal IPv6 host validation
 export const VALID_IPV6_HOST_RE = /^\[[0-9a-f:]+\](?::\d{1,5})?$/;
 
 /** Normalizes a host header or `PUBLIC_HOST` to the bare lowercase hostname used by `DC-5`. */

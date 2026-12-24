@@ -13,6 +13,7 @@ import {
   isValidBridgeHost,
 } from '../src/bridge-protocol.ts';
 import { checkConfigSet } from '../src/bridge-admin.ts';
+import { must } from './helpers/assert.ts';
 import {
   createSession,
   findSession,
@@ -180,7 +181,7 @@ interface TestServerCtx {
     method: string,
     path: string,
     opts?: { cookie?: string; body?: unknown },
-  ) => Promise<{ status: number; body: Record<string, unknown> }>;
+  ) => Promise<{ status: number; body: Record<string, unknown>; cookie: string }>;
 }
 
 test('HTTP contracts: session expiresAt, watch-token, /api/me/sessions, gate-capabilities fallback, data filters', async () => {
@@ -213,7 +214,7 @@ test('HTTP contracts: session expiresAt, watch-token, /api/me/sessions, gate-cap
     const listedSessions = sessionsRes.body.sessions as Array<{ id: string; client: string }>;
     assert.ok(listedSessions.some((s) => s.id === watchRes.body.sessionId && s.client === 'wear'));
 
-    const delRes = await call('DELETE', `/api/me/sessions/${watchRes.body.sessionId}`, { cookie });
+    const delRes = await call('DELETE', `/api/me/sessions/${dk.toText(watchRes.body.sessionId)}`, { cookie });
     assert.strictEqual(delRes.status, 200);
     const remainingSessions = delRes.body.sessions as Array<{ id: string }>;
     assert.ok(!remainingSessions.some((s) => s.id === watchRes.body.sessionId));
@@ -272,22 +273,22 @@ test('GET /api/gates/:phone/data: filtered cursor pagination returns working nex
     assert.strictEqual(page1.status, 200);
     const tx1 = page1.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
     assert.strictEqual(tx1.rows.length, 1);
-    assert.strictEqual(tx1.rows[0].lookup, 'card');
-    assert.strictEqual(tx1.rows[0].number, '01234');
+    assert.strictEqual(must(tx1.rows[0]).lookup, 'card');
+    assert.strictEqual(must(tx1.rows[0]).number, '01234');
     assert.ok(typeof tx1.next === 'number', `expected numeric next cursor, got ${String(tx1.next)}`);
 
     const page2 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?cardNumber=01234&limit=1&before=${tx1.next}`, { cookie });
     assert.strictEqual(page2.status, 200);
     const tx2 = page2.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
     assert.strictEqual(tx2.rows.length, 1);
-    assert.strictEqual(tx2.rows[0].lookup, 'card');
+    assert.strictEqual(must(tx2.rows[0]).lookup, 'card');
     assert.ok(typeof tx2.next === 'number', `expected numeric next cursor on page 2, got ${String(tx2.next)}`);
 
     const page3 = await call('GET', `/api/gates/${GATE_A.phoneNumber}/data?cardNumber=01234&limit=1&before=${tx2.next}`, { cookie });
     assert.strictEqual(page3.status, 200);
     const tx3 = page3.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
     assert.strictEqual(tx3.rows.length, 1);
-    assert.strictEqual(tx3.rows[0].lookup, 'card');
+    assert.strictEqual(must(tx3.rows[0]).lookup, 'card');
     assert.strictEqual(tx3.next, null);
 
     // W2-1: query must not match entryCode numbers or skew pagination cursors.
@@ -299,7 +300,7 @@ test('GET /api/gates/:phone/data: filtered cursor pagination returns working nex
     const missTx = missCode.body.transactions as { rows: Array<{ lookup: string; number: string }>; next: number | null };
     assert.ok(matchTx.rows.every((r) => r.lookup !== 'entryCode'));
     assert.strictEqual(matchTx.rows.length, 1);
-    assert.strictEqual(matchTx.rows[0].lookup, 'card');
+    assert.strictEqual(must(matchTx.rows[0]).lookup, 'card');
     // Insert an exclusive entryCode (4321) row to verify matching vs non-matching queries yield identical rows and next cursor.
     const exclusiveEntry = Buffer.from([0x06, 0x15, 0x10 | 0x40, 0x15, 0x01, 0x43, 0x21, 0x12, 0x00, 0x00]);
     await store.db.query(

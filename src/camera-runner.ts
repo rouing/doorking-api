@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { openTunnel } from 'dahua-p2p';
 import type { AddressInfo } from 'node:net';
 import type { Writable } from 'node:stream';
+import { toText } from './text.ts';
 import { NO_RECORDING, NO_RECORDING_MSG } from './camera-log.ts';
 import { type Log, NO_VIDEO_MSG, type Recorder } from './camera-settings.ts';
 
@@ -24,7 +25,7 @@ const BIN_DIR = path.join(import.meta.dirname, '..', 'tools', 'bin');
  * @returns `string` result.
  */
 export function maskSecrets(text: unknown, secrets: string[] = []): string {
-  let out = String(text || '').replace(/(rtsp:\/\/)[^@\s/]+@/gi, '$1***@');
+  let out = toText(text).replace(/(rtsp:\/\/)[^@\s/]+@/gi, '$1***@');
   for (const secret of secrets.filter(Boolean)) {
     for (const variant of new Set([secret, encodeURIComponent(secret)])) out = out.split(variant).join('***');
   }
@@ -54,7 +55,11 @@ export const ffmpegExe = (binDir = BIN_DIR, arch: string = process.arch, platfor
  * @param [binDir] - Bin dir.
  * @returns `string` result.
  */
-export const ffmpegCommand = (binDir = BIN_DIR): string => (fs.existsSync(ffmpegExe(binDir)) ? ffmpegExe(binDir) : 'ffmpeg');
+export const ffmpegCommand = (binDir = BIN_DIR): string => {
+  const exe = ffmpegExe(binDir);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- checks configured/bundled ffmpeg binary directory
+  return fs.existsSync(exe) ? exe : 'ffmpeg';
+};
 
 /**
  * Outside Windows, adds the execute bit when it is missing (lost when the files are copied from Windows).
@@ -65,8 +70,10 @@ export const ffmpegCommand = (binDir = BIN_DIR): string => (fs.existsSync(ffmpeg
 function ensureExecutable(file: string): string {
   if (process.platform === 'win32') return file;
   try {
-    const { mode } = fs.statSync(file);
-    if ((mode & 0o111) !== 0o111) fs.chmodSync(file, mode | 0o755);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- bundled ffmpeg binary path
+  const { mode } = fs.statSync(file);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- ensures executable bit on bundled ffmpeg binary
+  if ((mode & 0o111) !== 0o111) fs.chmodSync(file, mode | 0o755);
   } catch { /* spawn reports a missing file */ }
   return file;
 }
@@ -190,6 +197,7 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
         closeTunnel();
         if (!opened) opening.then((late) => late.close('timed out'), () => {});
         ended((err as Error).message);
+        // eslint-disable-next-line preserve-caught-error -- omits raw cause to avoid leaking credentials/host details
         throw new Error(`Camera bridge: ${maskSecrets((err as Error).message, [cfg.password])}`);
       } finally { clearTimeout(timer); }
     })();
@@ -321,7 +329,8 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
         clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
         if (signal && signal.aborted) { fs.rmSync(outFile, { force: true }); return reject(new Error(STOPPED_MSG)); }
-        const saved = code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated snapshot file path
+    const saved = code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
         if (saved && (video || !DAMAGED.test(err))) return resolve();
         fs.rmSync(outFile, { force: true });
         if (saved) return reject(new Error(DAMAGED_MSG));
@@ -347,6 +356,7 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
   /** A local video file's duration in seconds (0 when unreadable). */
   async function clipSeconds(file: string): Promise<number> {
     const out = await localFfmpeg(['-i', file], 30000).catch(() => ({ code: null, err: '' }));
+    // eslint-disable-next-line security/detect-unsafe-regex -- linear match over bounded local ffmpeg stderr
     const match = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(out.err);
     return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
   }
@@ -363,16 +373,24 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
    * @throws Error when validation or the underlying operation fails.
    */
   async function finishClip(parts: string[], outFile: string, poster: string): Promise<number> {
+    const firstPart = parts[0];
+    if (!firstPart) throw new Error('Could not save the video: no recorded parts');
     const list = `${outFile}.parts.txt`;
-    const input = parts.length > 1 ? ['-f', 'concat', '-safe', '0', '-i', list] : ['-i', parts[0]];
+    const input = parts.length > 1 ? ['-f', 'concat', '-safe', '0', '-i', list] : ['-i', firstPart];
     const drop = () => { fs.rmSync(outFile, { force: true }); fs.rmSync(poster, { force: true }); };
-    if (parts.length > 1) fs.writeFileSync(list, parts.map((part) => `file '${part.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n`).join(''));
+    if (parts.length > 1) {
+      const concat = parts.map((part) => `file '${part.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n`).join('');
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated ffmpeg concat list file
+      fs.writeFileSync(list, concat);
+    }
     try {
-      const tag = /Video: hevc/.test((await localFfmpeg(['-i', parts[0]], 30000)).err) ? ['-tag:v', 'hvc1'] : [];
+      const tag = /Video: hevc/.test((await localFfmpeg(['-i', firstPart], 30000)).err) ? ['-tag:v', 'hvc1'] : [];
       const result = await localFfmpeg(['-loglevel', 'error', '-skip_frame', 'nokey', ...input,
         '-map', '0:v:0', '-c', 'copy', ...tag, '-movflags', '+faststart', '-y', outFile,
         '-map', '0:v:0', '-frames:v', '1', '-update', '1', '-q:v', '3', '-y', poster]);
-      if (result.code !== 0 || !fs.existsSync(outFile) || !fs.statSync(outFile).size) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated snapshot video path
+      const hasVideo = fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
+      if (result.code !== 0 || !hasVideo) {
         drop();
         throw new Error(`Could not save the video: ${result.err.trim().split(/\r?\n/).pop() || `ffmpeg exited (code ${result.code})`}`);
       }
@@ -478,7 +496,7 @@ export function createCameraRunner({ binDir = BIN_DIR, ffmpegPath = '', idleMs =
         localPort = await port;
       } catch (err) {
         const { message } = err as Error;
-        if (signal && signal.aborted) throw new Error(STOPPED_MSG);
+        if (signal && signal.aborted) throw new Error(STOPPED_MSG, { cause: err });
         drop(key, b);
         log(`Recorder ${cfg.serial}: bridge did not connect (try ${fails + 1} of ${connectTries}): ${message}`);
         if (++fails >= connectTries) throw Object.assign(new Error(`Could not reach the recorder after ${fails} tries (${message})`), { code: NO_CONNECTION });

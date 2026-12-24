@@ -5,7 +5,7 @@
  */
 import { httpError } from './errors.ts';
 
-const toText = (value: unknown): string => (typeof value === 'string' ? value : typeof value === 'number' && Number.isFinite(value) ? String(value) : '');
+export const toText = (value: unknown): string => (typeof value === 'string' ? value : typeof value === 'number' && Number.isFinite(value) ? String(value) : typeof value === 'boolean' || typeof value === 'bigint' ? String(value) : '');
 
 /**
  * Canonical account username / email key (trimmed, lowercased).
@@ -37,3 +37,6 @@ export function checkEmail(email: unknown): string {
  * @returns Normalized digit key string.
  */
 export const noteKey = (code: unknown): string => toText(code).replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+
+export const isValidDnsLabel = (label: string): boolean =>
+  /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith('-') && !label.endsWith('-');

@@ -14,7 +14,7 @@ Which bytes of the board files hold which setting. Offsets are hex. The source o
   stored as raw bytes (`gate_working.extra`, DB.md) and written back, so they are sent exactly as pulled.
 - **Samples:** the values in this gate's pull of 2026-11-13.
 
-Related docs: [`BITMAP-VALIDATION.md`](BITMAP-VALIDATION.md) (binary verification notes), [`BITMAP-40E.MD`](BITMAP-40E.MD) (Series 4E packer/layout details), [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD) (1803PC notes), [`COMPATABILITY.MD`](COMPATABILITY.MD) (cross-model compatibility notes), and [`BITMAP-1812.md`](BITMAP-1812.md) (DoorKing 1812 Access Plus).
+Related docs: [`BITMAP-VALIDATION.md`](BITMAP-VALIDATION.md) (binary verification notes), [`BITMAP-40E.MD`](BITMAP-40E.MD) (Series 4E packer/layout details), [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD) (1803PC notes), [`COMPATIBILITY.md`](COMPATIBILITY.md) (cross-model compatibility notes), and [`BITMAP-1812.md`](BITMAP-1812.md) (DoorKing 1812 Access Plus).
 
 ## Encodings
 
@@ -316,4 +316,4 @@ uses the names.bin bytes.
 - **Layout:** uses the Series 30 10-area-code packer (`FUN_004ac9f0`) only, so stored shapes are **S2** or **S3** and never **S1**.
 - **Capabilities:** 19 relays (3 built-in; `1818` removes Relay 0); cards, security levels, elevators, and Tracker match Series 30 when MemPLUS is On/Not set and are hidden/refused when MemPLUS is Off. No live relays (including local Web Serial relays), no 255 area codes, no TCP/IP, and no outside-line digit.
 - **Untested on physical 4E hardware:** anti-pass-back on a 4E (existing bytes are preserved; editing is hidden) and direct-link framing (`rs232` / `local_serial`).
-- Plain 40 and 50 Series are separate from this document (see [`COMPATABILITY.MD`](COMPATABILITY.MD)). Detailed 4E notes live in [`BITMAP-40E.MD`](BITMAP-40E.MD) and [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD).
+- Plain 40 and 50 Series are separate from this document (see [`COMPATIBILITY.md`](COMPATIBILITY.md)). Detailed 4E notes live in [`BITMAP-40E.MD`](BITMAP-40E.MD) and [`BITMAP-1803PC.MD`](BITMAP-1803PC.MD).

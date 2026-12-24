@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { createSafeFetch, isBlockedHost } from './net-safety.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
@@ -59,7 +60,7 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
  * identifiers, loopback/private/link-local literal IPs, and `.local`/`.localhost` hostnames.
  */
 export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Webhook URL'): string {
-  const raw = String(given ?? '').trim();
+  const raw = toText(given).trim();
   let parsed: URL;
   try { parsed = new URL(raw); } catch { throw httpError(`${label} must be a valid https:// URL`); }
   if (parsed.protocol !== 'https:' && !(allowLocal && parsed.protocol === 'http:')) {
@@ -129,7 +130,7 @@ export async function createWebhook(
   const phoneKey = phoneDigits(phone);
   const existing = await all<{ id: string }>(store, 'SELECT id FROM webhooks WHERE phone = $1', [phoneKey]);
   if (existing.length >= MAX_WEBHOOKS_PER_GATE) throw httpError(`At most ${MAX_WEBHOOKS_PER_GATE} webhooks per gate`);
-  const name = String(input.name ?? '').trim();
+  const name = toText(input.name).trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = checkWebhookUrl(input.url, allowLocal);
   const events = checkWebhookEvents(input.events);
@@ -139,7 +140,8 @@ export async function createWebhook(
   await run(store, `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
   [id, phoneKey, name, url, encrypt(store, secret), JSON.stringify(events), enabled, by, new Date().toISOString()]);
-  const row = (await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]))!;
+  const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]);
+  if (!row) throw new Error('Failed to load created webhook');
   return { webhook: fromWebhookRow(row), secret };
 }
 
@@ -154,17 +156,7 @@ export async function listWebhooks(store: Store, phone: string): Promise<Webhook
   return (await all<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 ORDER BY created_at DESC', [phoneDigits(phone)])).map(fromWebhookRow);
 }
 
-/**
- * Updates a webhook's name, URL, events, or enabled flag.
- *
- * @param store - Database store handle.
- * @param phone - Gate system phone number (digits or formatted).
- * @param id - Webhook ID.
- * @param input - Partial update fields.
- * @param [allowLocal] - Allow local test URLs.
- * @returns Promise resolving to the updated `WebhookInfo`.
- * @throws HTTP 400/404 error on bad input or unknown webhook.
- */
+/** Updates a webhook's name, URL, events, or enabled flag. Throws 400 on bad input or 404 when unknown. */
 export async function updateWebhook(
   store: Store,
   phone: string,
@@ -175,14 +167,16 @@ export async function updateWebhook(
   const phoneKey = phoneDigits(phone);
   const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [phoneKey, id]);
   if (!row) throw httpError('Webhook not found', 404);
-  const name = input.name === undefined ? row.name : String(input.name ?? '').trim();
+  const name = input.name === undefined ? row.name : toText(input.name).trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = input.url === undefined ? row.url : checkWebhookUrl(input.url, allowLocal);
   const events = input.events === undefined ? row.events : checkWebhookEvents(input.events);
   const enabled = input.enabled === undefined ? row.enabled : input.enabled === true;
   await run(store, 'UPDATE webhooks SET name = $3, url = $4, events = $5, enabled = $6 WHERE phone = $1 AND id = $2',
     [phoneKey, id, name, url, JSON.stringify(events), enabled]);
-  return fromWebhookRow((await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]))!);
+  const updated = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]);
+  if (!updated) throw new Error('Failed to load updated webhook');
+  return fromWebhookRow(updated);
 }
 
 /**

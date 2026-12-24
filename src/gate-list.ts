@@ -19,6 +19,7 @@ import {
 } from './types.ts';
 import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { checkConnType, familySupportsMemPlus, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
 import { normalizeDeviceId, registerBridgeDevice, soleGateBridge, type BridgeBoardVariant, type BridgeKeySource } from './bridge-devices.ts';
@@ -138,7 +139,7 @@ export function checkSystemFamily(value: unknown): SystemFamily {
   return value as SystemFamily;
 }
 
-const blankInput = (value: unknown): boolean => value === undefined || value === null || String(value).trim() === '';
+const blankInput = (value: unknown): boolean => value === undefined || value === null || toText(value).trim() === '';
 const REVISION_RE = /^[A-Z]$/;
 
 /**
@@ -248,7 +249,7 @@ export function checkPhone(phone: unknown): string {
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkMasterCode(code: unknown): string {
-  const trimmed = String(code ?? '').trim();
+  const trimmed = toText(code).trim();
   if (!/^\d{4}$/.test(trimmed)) throw httpError('Master code must be 4 digits');
   return trimmed;
 }
@@ -264,8 +265,8 @@ export function checkRole(role: unknown): GateRole {
   return role as GateRole;
 }
 const checkDksLogin = (user: unknown, password: unknown) => {
-  const name = String(user ?? '').trim();
-  const secret = String(password ?? '');
+  const name = toText(user).trim();
+  const secret = toText(password);
   if (!name || !secret) throw httpError('The gate\'s DKS user and password are required');
   return { u: name, pw: secret };
 };
@@ -569,7 +570,9 @@ export async function confirmGate(store: Store, phone: string, admin: string): P
     await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
       ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phoneKey, name, now]);
   });
-  return (await getGate(store, phoneKey))!;
+  const gate = await getGate(store, phoneKey);
+  if (!gate) throw httpError('Gate not found after update', 500);
+  return gate;
 }
 
 /**
@@ -629,7 +632,9 @@ export async function registerGate(store: Store, gate: GateInput, admin: string,
       [phone, userKey(admin), now]);
     await attachClaimedBridge(tx, phone, connType, link, admin, bridge);
   });
-  return (await getGate(store, phone))!;
+  const created = await getGate(store, phone);
+  if (!created) throw httpError('Gate not found after create', 500);
+  return created;
 }
 
 /** A gate login change: only the values given change (a blank password keeps the saved one). */
@@ -652,8 +657,8 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serial
   const code = !blank(change.masterCode) ? checkMasterCode(change.masterCode) : gate.masterCode;
   const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
   const link = checkGateLink({
-    dksUser: change.dksUser !== undefined ? String(change.dksUser).trim() : gate.dksUser,
-    dksPassword: change.dksPassword ? String(change.dksPassword) : gate.dksPassword,
+    dksUser: change.dksUser !== undefined ? toText(change.dksUser).trim() : gate.dksUser,
+    dksPassword: change.dksPassword ? toText(change.dksPassword) : gate.dksPassword,
     dksPhone: pick(change.dksPhone, gate.dksPhone), netHost: pick(change.netHost, gate.netHost),
     netPort: pick(change.netPort, gate.netPort), serialDevice: pick(change.serialDevice, gate.serialDevice),
     serialBaud: pick(change.serialBaud, gate.serialBaud),
@@ -718,7 +723,9 @@ export async function updateGateLogin(
     } catch (err) {
       throwBridgeConstraintError(err);
     }
-    return (await getGate(target, gate.phoneNumber))!;
+    const updated = await getGate(target, gate.phoneNumber);
+    if (!updated) throw httpError('Gate not found after update', 500);
+    return updated;
   };
   if (change.connType === 'serial_bridge' || change.bridgeDevice !== undefined) {
     return transaction(store, apply);
@@ -1046,7 +1053,7 @@ export async function isResidentOnlyUser(store: Store, username: string): Promis
 }
 
 // Deletes a gate and all dependent rows via PostgreSQL ON DELETE CASCADE / SET NULL (sessions.gate).
-export async function deleteGateData(store: Store, phoneNumber: string): Promise<{ managed_gates: number; user_identities: number }> {
+export async function deleteGateData(store: Store, phoneNumber: string): Promise<{ managedGates: number; userIdentities: number }> {
   const phoneKey = phoneDigits(phoneNumber);
   if (!phoneKey) throw httpError('Gate phone number required');
   return transaction(store, async (tx) => {
@@ -1054,6 +1061,6 @@ export async function deleteGateData(store: Store, phoneNumber: string): Promise
       'DELETE FROM user_identities WHERE provider IN (SELECT id FROM gate_sso_providers WHERE phone = $1)',
       [phoneKey]);
     const managedGates = await run(tx, 'DELETE FROM managed_gates WHERE phone = $1', [phoneKey]);
-    return { managed_gates: managedGates, user_identities: userIdentities };
+    return { managedGates, userIdentities };
   });
 }

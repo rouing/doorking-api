@@ -7,6 +7,7 @@
 import ipaddr from 'ipaddr.js';
 import { parseBridgeAuthority } from '@rouing/doorking-protocol/bridge-host';
 import type { RadioSettingsValues } from './bridge-devices.ts';
+import { toText } from './text.ts';
 import { bridgeAdminFailure } from './transports/bridge-stream.ts';
 
 export interface ConfigSetPayload {
@@ -34,6 +35,7 @@ export interface ConfigSetPayload {
 
 const HOSTNAME_RE = /^[a-z0-9-]{1,32}$/;
 const MDNS_HOSTNAME_RE = /^[a-zA-Z0-9-]{0,63}$/;
+// eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control chars and whitespace
 const NO_CTL_OR_WS_RE = /[\s\x00-\x1f\x7f]/;
 const CONFIG_SET_KEYS = new Set([
   'hostname',
@@ -303,7 +305,7 @@ export function checkRadioSettings(
     }
     values[spec.key] = raw;
     const prevVal = prev?.[spec.key];
-    if (prev == null || prevVal !== raw) {
+    if (prev === null || prev === undefined || prevVal !== raw) {
       commands.push(`AT+${spec.at}=${raw}`);
       changed.push({ key: spec.key, label: spec.label, oldVal: prevVal, newVal: raw });
     }
@@ -363,7 +365,7 @@ export function checkAtCommands(list: unknown): string[] {
   for (let i = 0; i < list.length; i++) {
     const raw: unknown = list[i];
     if (typeof raw !== 'string') {
-      rejectAt(i, String(raw ?? ''), 'command must be a string');
+      rejectAt(i, toText(raw), 'command must be a string');
     }
     if (/[\r\n]/.test(raw)) {
       rejectAt(i, raw.replace(/[\r\n]/g, ''), 'CR and LF characters are not allowed');

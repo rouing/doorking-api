@@ -37,7 +37,11 @@ const fromRow = (row: ArchiveMetaRow): PullArchiveEntry => ({
 function buffersHash(cacheFiles: readonly string[], files: BoardFiles): string {
   const hash = crypto.createHash('sha256');
   // Hash strictly in canonical adapter.cacheFiles order (preserving legacy Series-30 SHA-256 continuity).
-  for (const name of cacheFiles) hash.update(files[name]);
+  for (const name of cacheFiles) {
+    const buf = files[name];
+    if (!buf) throw new Error(`Missing required archive file: ${name}`);
+    hash.update(buf);
+  }
   return hash.digest('hex');
 }
 
@@ -76,14 +80,17 @@ export async function archivePull(
       'SELECT hash, area_code_mode FROM gate_pull_archive WHERE phone = $1 ORDER BY id DESC LIMIT 1', [phoneKey]);
     if (latest && latest.hash === hash && (latest.area_code_mode ?? null) === (mode ?? null)) return null;
     const { residentsCount, cardsCount } = adapter.directory.summaryCounts(files, mode);
-    const inserted = (await one<ArchiveMetaRow>(tx, `INSERT INTO gate_pull_archive
+    const inserted = await one<ArchiveMetaRow>(tx, `INSERT INTO gate_pull_archive
       (phone, system_family, pulled_at, actor, hash, residents_count, cards_count, area_code_mode)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING id, system_family, pulled_at, actor, residents_count, cards_count`,
-    [phoneKey, resolvedFamily, at.toISOString(), actor, hash, residentsCount, cardsCount, mode]))!;
+    [phoneKey, resolvedFamily, at.toISOString(), actor, hash, residentsCount, cardsCount, mode]);
+    if (!inserted) throw new Error('Failed to insert pull archive entry');
     for (const name of adapter.cacheFiles) {
+      const buf = files[name];
+      if (!buf) throw new Error(`Missing required archive file: ${name}`);
       await run(tx, 'INSERT INTO gate_pull_archive_files (pull_id, name, data) VALUES ($1, $2, $3)',
-        [inserted.id, name, encryptBytes(tx, files[name])]);
+        [inserted.id, name, encryptBytes(tx, buf)]);
     }
     await run(tx, `DELETE FROM gate_pull_archive WHERE phone = $1 AND id NOT IN (
       SELECT id FROM gate_pull_archive WHERE phone = $1 ORDER BY id DESC LIMIT $2

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { must } from './helpers/assert.ts';
 import * as dk from '../index.ts';
 import {
   ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812, decodeMasterCode1812,
@@ -239,15 +240,15 @@ test('series1812Adapter: round-trip, rebuild, gap preservation, and DirCode anom
 test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-sync, changeDetails, entry codes', () => {
   const adapter = dk.getFamilyAdapter('series1812');
   const base = makeValid1812Image();
-  const modified = applySettings1812({ [DATA1812_FILE]: base }, {
+  const modified = must(applySettings1812({ [DATA1812_FILE]: base }, {
     password: 'newpw',
     dslPassword: 'other',
     relay0Name: 'Front Gate',
-  }).files[DATA1812_FILE];
+  }).files[DATA1812_FILE]);
 
-  const secrets = adapter.directory.extractWorkingSecrets!({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: modified });
+  const secrets = adapter.directory.extractWorkingSecrets?.({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: modified });
   assert.deepEqual(secrets, { password: 'newpw', dslPassword: 'other' });
-  assert.equal(adapter.directory.extractWorkingSecrets!({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: base }), null);
+  assert.equal(adapter.directory.extractWorkingSecrets?.({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: base }), null);
 
   assert.deepEqual(adapter.directory.summaryCounts({ [DATA1812_FILE]: base }, null), {
     residentsCount: 2,
@@ -263,7 +264,7 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   const packed = adapter.directory.packLocalSyncImage({ [DATA1812_FILE]: base });
   assert.equal(packed.length, DATA1812_SIZE);
   const unpacked = adapter.directory.unpackLocalSyncImage(packed);
-  assert.equal(unpacked[DATA1812_FILE].equals(base), true);
+  assert.equal(must(unpacked[DATA1812_FILE]).equals(base), true);
 
   const details = adapter.directory.changeDetails({ [DATA1812_FILE]: base }, null, { [DATA1812_FILE]: modified }, null);
   const passwordChange = details.find((c) => c.key === 'password');
@@ -273,10 +274,10 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   assert.ok(details.find((c) => c.key === 'relay0Name'));
 
   // G-8: Same-length password and dslPassword edits must still be reported (masked).
-  const sameLen = applySettings1812({ [DATA1812_FILE]: base }, {
+  const sameLen = must(applySettings1812({ [DATA1812_FILE]: base }, {
     password: 'abc123',
     dslPassword: '12345678',
-  }).files[DATA1812_FILE];
+  }).files[DATA1812_FILE]);
   const sameLenDetails = adapter.directory.changeDetails({ [DATA1812_FILE]: base }, null, { [DATA1812_FILE]: sameLen }, null);
   const pwSame = sameLenDetails.find((c) => c.key === 'password');
   const dslSame = sameLenDetails.find((c) => c.key === 'dslPassword');
@@ -316,12 +317,13 @@ test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles 
 
   const ordered = adapter.transactions.orderPull(buf, new Date(2026, 5, 11));
   assert.equal(ordered.length, 3);
-  assert.equal(adapter.transactions.dedupKey(ordered[0].raw).length, 22);
+  const ord0 = must(ordered[0]);
+  assert.equal(adapter.transactions.dedupKey(ord0.raw).length, 22);
   assert.equal(adapter.transactions.minuteRawPrefix({ month: 6, day: 10, hour: 14, minute: 1 }), '060a01');
-  assert.deepEqual(adapter.transactions.decodeRelayNumbers(ordered[2]), [0]);
+  assert.deepEqual(adapter.transactions.decodeRelayNumbers(must(ordered[2])), [0]);
   assert.equal(adapter.transactions.buildTxMarker(buf), '500');
 
-  const decoded = adapter.transactions.decodeEvent(ordered[0]);
+  const decoded = adapter.transactions.decodeEvent(ord0);
   assert.equal(decoded.eventType, 'Access Code');
   assert.equal(decoded.access, 'Deny');
 
@@ -373,18 +375,18 @@ test('series1812Adapter: G-9 rebasePlan, describeConflict, and withItem for 1812
   const base = adapter.directory.decodeWorking({ [DATA1812_FILE]: baseBuf }, null);
 
   // Non-conflicting setting edit + conflicting setting edit + resident timeZones/relayMode edit.
-  const mineBuf = applySettings1812({ [DATA1812_FILE]: baseBuf }, {
+  const mineBuf = must(applySettings1812({ [DATA1812_FILE]: baseBuf }, {
     relay0Name: 'Mine Main',
     relay1Name: 'Mine Side',
-  }).files[DATA1812_FILE];
+  }).files[DATA1812_FILE]);
   const mine = adapter.directory.decodeWorking({ [DATA1812_FILE]: mineBuf }, null);
   mine.residents = mine.residents.map((r) => (r.directoryCode === '01'
     ? { ...r, timeZones: [1], relayMode: 'hold' }
     : r));
 
-  const gateBuf = applySettings1812({ [DATA1812_FILE]: baseBuf }, {
+  const gateBuf = must(applySettings1812({ [DATA1812_FILE]: baseBuf }, {
     relay1Name: 'Gate Side',
-  }).files[DATA1812_FILE];
+  }).files[DATA1812_FILE]);
   const gate = adapter.directory.decodeWorking({ [DATA1812_FILE]: gateBuf }, null);
   gate.residents = gate.residents.map((r) => (r.directoryCode === '01'
     ? { ...r, timeZones: [2], relayMode: 'momentary' }
@@ -429,8 +431,8 @@ test('series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT 
   const base = makeValid1812Image();
   await dk.applyPull(store, '5550183', { [DATA1812_FILE]: base }, null, new Date());
 
-  const gate: Gate = { ...gateRecord, role: 'admin', masterCode: '1234' };
-  const session: Session = { user: 'admin', via: 'web' } as Session;
+  const gate: Gate = { ...gateRecord, role: 'admin', actor: 'admin', user: '', password: '', dir: '', masterCode: '1234' };
+  const session = { user: 'admin', via: 'web' } as unknown as Session;
   const serial = <T,>(_phone: string, fn: () => Promise<T>) => fn();
   const context = {
     store,
@@ -449,7 +451,7 @@ test('series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT 
 
   // G-10: Save a relay name change (creates history entry), then a password edit (secrets1812.json), then revert the relay name.
   const relayEdit = await editing.withHistory(session, gate, { summary: 'Rename relay 0' }, async (ctx) => {
-    const edited = applySettings1812({ [DATA1812_FILE]: ctx.beforeFiles![DATA1812_FILE] }, { relay0Name: 'South Gate' }).files[DATA1812_FILE];
+    const edited = must(applySettings1812({ [DATA1812_FILE]: must(must(ctx.beforeFiles)[DATA1812_FILE]) }, { relay0Name: 'South Gate' }).files[DATA1812_FILE]);
     ctx.afterFiles = { [DATA1812_FILE]: edited };
     ctx.afterMode = null;
     await dk.saveCacheFiles(ctx.tx, gate.phoneNumber, { [DATA1812_FILE]: edited }, null);
@@ -461,13 +463,13 @@ test('series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT 
   assert.ok(renameEvent);
 
   const cur = await dk.readCacheFiles(store, gate.phoneNumber);
-  const withPw = applySettings1812({ [DATA1812_FILE]: cur[DATA1812_FILE].data }, { password: 'newpw' }).files[DATA1812_FILE];
+  const withPw = must(applySettings1812({ [DATA1812_FILE]: must(cur[DATA1812_FILE]).data }, { password: 'newpw' }).files[DATA1812_FILE]);
   await dk.saveCacheFiles(store, gate.phoneNumber, { [DATA1812_FILE]: withPw }, null);
 
   const reverted = await editing.revertEvent(session, gate, String(renameEvent.id));
   assert.equal(reverted[0], 200);
   const afterRevert = await dk.readCacheFiles(store, gate.phoneNumber);
-  const pwAfter = afterRevert[DATA1812_FILE].data.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE).toString('latin1').replace(/\0+$/, '');
+  const pwAfter = must(afterRevert[DATA1812_FILE]).data.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE).toString('latin1').replace(/\0+$/, '');
   assert.equal(pwAfter, 'newpw');
 
   // G-12 / F-2 B + N-5: Edit a 1812 resident through PUT /residents/:code and verify notifyResidentCodeChanged.
@@ -492,10 +494,11 @@ test('series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT 
     reply: {} as never,
     query: {},
   } as never);
+  assert.ok(putRes);
   assert.equal(putRes[0], 200);
   assert.deepEqual(notified, ['24']);
   const updatedFiles = await dk.readCacheFiles(store, gate.phoneNumber);
-  const rows = dk.getFamilyAdapter('series1812').directory.parseDirectory({ [DATA1812_FILE]: updatedFiles[DATA1812_FILE].data }, null).rows;
+  const rows = dk.getFamilyAdapter('series1812').directory.parseDirectory({ [DATA1812_FILE]: must(updatedFiles[DATA1812_FILE]).data }, null).rows;
   const row24 = rows.find((r) => r.directoryCode === '24');
   assert.ok(row24);
   assert.equal(row24.name, 'Updated Two');
@@ -551,15 +554,15 @@ test('series1812Adapter: N-1 Postgres applyPull rebase & unmodified zero-change 
   const loadedUnmodified = await dk.loadWorkingState(store, '5550184');
   assert.equal(loadedUnmodified?.state.systemFamily, 'series1812');
   const baseDecoded = adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null);
-  const unmodifiedPlan = dk.rebasePlan(baseDecoded, loadedUnmodified!.state, baseDecoded, 'series1812');
+  const unmodifiedPlan = dk.rebasePlan(baseDecoded, must(loadedUnmodified).state, baseDecoded, 'series1812');
   assert.equal(unmodifiedPlan.changes.length, 0, JSON.stringify(unmodifiedPlan.changes));
   assert.equal(unmodifiedPlan.conflicts.length, 0);
 
   // Save a local setting edit, then pull a new board image changing a different setting.
-  const localEdit = applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'Local Main' }).files[DATA1812_FILE];
+  const localEdit = must(applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'Local Main' }).files[DATA1812_FILE]);
   await dk.saveCacheFiles(store, '5550184', { [DATA1812_FILE]: localEdit }, null);
 
-  const nextBoard = applySettings1812({ [DATA1812_FILE]: base }, { relay1Name: 'Board Side' }).files[DATA1812_FILE];
+  const nextBoard = must(applySettings1812({ [DATA1812_FILE]: base }, { relay1Name: 'Board Side' }).files[DATA1812_FILE]);
   const pullResult = await dk.applyPull(store, '5550184', { [DATA1812_FILE]: nextBoard }, null, new Date('2026-12-01T11:00:00Z'));
   assert.equal(pullResult.outcome, 'rebased');
   assert.equal(pullResult.notKept.length, 0);
@@ -594,12 +597,12 @@ async function seedSecretGates(store: dk.Store, phones: string[]): Promise<Buffe
 }
 
 const withSettings = (image: Buffer, values: Record<string, string>): Buffer =>
-  applySettings1812({ [DATA1812_FILE]: image }, values).files[DATA1812_FILE];
+  must(applySettings1812({ [DATA1812_FILE]: image }, values).files[DATA1812_FILE]);
 
 // Saves `image` as the working copy and returns the bytes the working copy now holds (what a send would upload).
 async function saveWorkingImage(store: dk.Store, phone: string, image: Buffer): Promise<Buffer> {
   await dk.saveCacheFiles(store, phone, { [DATA1812_FILE]: image }, null);
-  return (await dk.readCacheFiles(store, phone))[DATA1812_FILE].data;
+  return must((await dk.readCacheFiles(store, phone))[DATA1812_FILE]).data;
 }
 
 // The check pull of a send of `sentImage` (or a plain pull when `sentImage` is null).
@@ -610,9 +613,10 @@ function pullBoard(store: dk.Store, phone: string, board: Buffer, sentImage: Buf
 
 // The secrets the working copy holds on top of its base.
 async function pendingSecrets(store: dk.Store, phone: string): Promise<Record<string, string> | null> {
-  const base = (await dk.readBaseFiles(store, phone)).files[DATA1812_FILE];
-  const work = (await dk.readCacheFiles(store, phone))[DATA1812_FILE].data;
-  return dk.getFamilyAdapter('series1812').directory.extractWorkingSecrets!({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: work });
+  const base = must(must(await dk.readBaseFiles(store, phone)).files[DATA1812_FILE]);
+  const work = must((await dk.readCacheFiles(store, phone))[DATA1812_FILE]).data;
+  const dir = dk.getFamilyAdapter('series1812').directory;
+  return dir.extractWorkingSecrets ? dir.extractWorkingSecrets({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: work }) : assert.fail('extractWorkingSecrets missing');
 }
 
 test('series1812Adapter: a verified send clears its secret, and a secret edited during the send stays on the new base', withStore(async (store) => {
@@ -782,7 +786,7 @@ test('series1812Adapter: working copy save, diff, secrets isolation, and revert 
   const ws0 = await dk.loadWorkingState(store, '5550182');
   assert.equal(ws0?.baseOk, true);
 
-  const edited = applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'North Gate', password: 'newpw' }).files[DATA1812_FILE];
+  const edited = must(applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'North Gate', password: 'newpw' }).files[DATA1812_FILE]);
   await dk.saveCacheFiles(store, '5550182', { [DATA1812_FILE]: edited }, null);
   const ws = await dk.loadWorkingState(store, '5550182');
   assert.equal(ws?.state.settings.relay0Name, 'North Gate');
@@ -798,7 +802,7 @@ test('series1812Adapter: working copy save, diff, secrets isolation, and revert 
     adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null),
     adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null),
   );
-  const undone = dk.undoValues(adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null), diff!);
+  const undone = dk.undoValues(adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null), must(diff));
   assert.ok(undone);
   assert.equal(undone.settings.relay0Name, 'Main Gate');
 }));
@@ -814,7 +818,7 @@ test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and Di
   assert.equal(rb.ok, true, JSON.stringify(rb.problems));
   const state = adapter.directory.decodeWorking({ [DATA1812_FILE]: dupBuf }, null);
   const built = adapter.directory.buildFiles({ [DATA1812_FILE]: dupBuf }, null, state);
-  assert.equal(built[DATA1812_FILE].equals(dupBuf), true);
+  assert.equal(must(built[DATA1812_FILE]).equals(dupBuf), true);
 
   // User edit path remains strict against creating a duplicate device.
   assert.throws(
@@ -828,5 +832,5 @@ test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and Di
   assert.equal(adapter.directory.checkRoundTrip({ [DATA1812_FILE]: badDir }, null).ok, false);
   const badState = adapter.directory.decodeWorking({ [DATA1812_FILE]: badDir }, null);
   const rebuiltBad = adapter.directory.buildFiles({ [DATA1812_FILE]: badDir }, null, badState);
-  assert.equal(rebuiltBad[DATA1812_FILE][slotOffset1812(23) + RESIDENT_DIR_CODE_OFF], 1);
+  assert.equal(must(rebuiltBad[DATA1812_FILE])[slotOffset1812(23) + RESIDENT_DIR_CODE_OFF], 1);
 });

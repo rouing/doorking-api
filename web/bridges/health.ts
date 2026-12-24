@@ -69,11 +69,12 @@ export function createBridgeHealth(deps: BridgesDeps, state: BridgeState) {
     const now = Date.now();
     for (const row of rows) {
       if (bridgeLinks.isOnline(row.id)) continue;
-      if (!offlineSince.has(row.id)) {
-        offlineSince.set(row.id, startedAt);
+      let since = offlineSince.get(row.id);
+      if (since === undefined) {
+        since = startedAt;
+        offlineSince.set(row.id, since);
       }
       if (isInStartupGrace()) continue;
-      const since = offlineSince.get(row.id)!;
       if (now - since >= OFFLINE_ALERT_MS && !offlineAlertSent.has(row.id)) {
         offlineAlertSent.add(row.id);
         const timeText = row.last_seen_at

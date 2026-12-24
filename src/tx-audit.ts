@@ -87,7 +87,7 @@ function resolveRecordDirCode(event: RcvEvent, index: WorkingIndex): string {
 
 function recordTrafficEvent(stats: CollectedStats, event: RcvEvent, hour24: number, dateKey: string, inTrafficWindow: boolean): void {
   stats.totalEvents++;
-  stats.byHour[hour24]++;
+  if (hour24 >= 0 && hour24 < stats.byHour.length) stats.byHour[hour24] = (stats.byHour[hour24] ?? 0) + 1;
   const isAdmit = event.access === 'Admit' || event.access === 'Open';
   const isDeny = event.access === 'Deny';
   if (isAdmit) { stats.admits++; stats.openCycles++; }
@@ -340,10 +340,11 @@ export function detectRepeatedDeniedCodes(
   let left = 0;
   let latest: { count: number; firstTs: number; lastTs: number } | null = null;
   for (let right = 0; right < timestamps.length; right++) {
-    while (timestamps[right] - timestamps[left] > windowMs) left++;
+    const rightTs = timestamps[right] ?? 0;
+    while ((timestamps[left] ?? 0) < rightTs - windowMs) left++;
     const count = right - left + 1;
     if (count >= threshold) {
-      latest = { count, firstTs: timestamps[left], lastTs: timestamps[right] };
+      latest = { count, firstTs: timestamps[left] ?? 0, lastTs: rightTs };
     }
   }
   return latest;

@@ -12,7 +12,8 @@ import * as dk from '../index.ts';
 import { closeStore, connectionSettings, createCameraRunner, loadConfig, openStore, type Store } from '../index.ts';
 import { Application } from '../web/app.ts';
 import { createBridges } from '../web/bridges.ts';
-import type { ContextModule } from '../web/context.ts';
+import type { BridgesDeps } from '../web/bridges/helpers.ts';
+import { must } from './helpers/assert.ts';
 import {
   BRIDGE_OTA_MAX_BYTES,
   BridgeOtaTokenRegistry,
@@ -88,13 +89,13 @@ test('DB-10: parseBoardVariant validates strictly p4-eth | p4-wifi6 | p4-nano', 
       (err: BridgeOtaValidationError) =>
         err instanceof BridgeOtaValidationError &&
         err.status === 400 &&
-        err.code === 'bridge_ota_invalid_variant' &&
+        err.code === 'BRIDGE_OTA_INVALID_VARIANT' &&
         err.field === 'boardVariant',
     );
   }
 });
 
-test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 409 bridge_ota_variant_mismatch', () => {
+test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 409 BRIDGE_OTA_VARIANT_MISMATCH', () => {
   assert.doesNotThrow(() => assertOtaVariantMatch('p4-eth', 'p4-eth'));
   assert.doesNotThrow(() => assertOtaVariantMatch('p4-wifi6', 'p4-wifi6'));
   assert.doesNotThrow(() => assertOtaVariantMatch('p4-nano', 'p4-nano'));
@@ -104,7 +105,7 @@ test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 4
     (err: BridgeOtaVariantMismatchError) =>
       err instanceof BridgeOtaVariantMismatchError &&
       err.status === 409 &&
-      err.code === 'bridge_ota_variant_mismatch' &&
+      err.code === 'BRIDGE_OTA_VARIANT_MISMATCH' &&
       err.deviceVariant === 'p4-nano' &&
       err.releaseVariant === 'p4-wifi6',
   );
@@ -114,7 +115,7 @@ test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 4
     (err: BridgeOtaVariantMismatchError) =>
       err instanceof BridgeOtaVariantMismatchError &&
       err.status === 409 &&
-      err.code === 'bridge_ota_variant_mismatch' &&
+      err.code === 'BRIDGE_OTA_VARIANT_MISMATCH' &&
       err.deviceVariant === 'p4-eth' &&
       err.releaseVariant === 'p4-wifi6',
   );
@@ -124,7 +125,7 @@ test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 4
     (err: BridgeOtaVariantMismatchError) =>
       err instanceof BridgeOtaVariantMismatchError &&
       err.status === 409 &&
-      err.code === 'bridge_ota_variant_mismatch' &&
+      err.code === 'BRIDGE_OTA_VARIANT_MISMATCH' &&
       err.deviceVariant === 'p4-wifi6' &&
       err.releaseVariant === 'p4-eth',
   );
@@ -135,7 +136,7 @@ test('SB-34: assertOtaVariantMatch refuses cross-variant and null/missing with 4
       (err: BridgeOtaVariantMismatchError) =>
         err instanceof BridgeOtaVariantMismatchError &&
         err.status === 409 &&
-        err.code === 'bridge_ota_variant_mismatch',
+        err.code === 'BRIDGE_OTA_VARIANT_MISMATCH',
     );
   }
 });
@@ -230,7 +231,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
   for (const badId of ['../evil', 'a/b', 'a\\b', '', 'x'.repeat(65), 'rel with space']) {
     assert.throws(
       () => otaArtifactPathFor('/tmp/media', badId),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_release_id',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_RELEASE_ID',
     );
   }
   const safePath = otaArtifactPathFor('/tmp/media', 'rel_1-8_0');
@@ -252,7 +253,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_size',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
     );
     await assert.rejects(
       createOtaRelease(store, {
@@ -262,7 +263,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_size',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
     );
 
     // Reject missing/invalid version and SHA-256 mismatch.
@@ -274,7 +275,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_version',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VERSION',
     );
     await assert.rejects(
       createOtaRelease(store, {
@@ -285,7 +286,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_sha256_mismatch',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
     );
 
     // Reject invalid variant on create.
@@ -297,7 +298,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_variant',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
     );
 
     // Create p4-eth and p4-wifi6 releases.
@@ -361,7 +362,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
 
     await assert.rejects(
       listOtaReleases(store, { boardVariant: 'bad-variant' }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_variant',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
     );
 
     // Delete release removes row and artifact.
@@ -468,7 +469,7 @@ test('G-12: validatePqSig enforces printable ASCII bounds and strict base64 leng
   ]) {
     assert.throws(
       () => validatePqSig(bad),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'bridge_ota_invalid_pq_sig',
+      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_PQ_SIG',
     );
   }
 });
@@ -594,7 +595,7 @@ function makeMockGithubFetch(opts: {
   assets: Record<string, Buffer | string>;
   onCall?: (url: string) => void;
 }): typeof fetch {
-  return (async (input: string | URL | Request) => {
+  return async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     opts.onCall?.(url);
     if (url.includes('/releases/latest') || url.includes('/releases/tags/')) {
@@ -613,7 +614,7 @@ function makeMockGithubFetch(opts: {
       }
     }
     return new Response('Not Found', { status: 404 });
-  }) as typeof fetch;
+  };
 }
 
 test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refreshes, and marks alreadyImported', async () => {
@@ -751,8 +752,9 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
     assert.equal(ethOnlyRes.tag, 'v3.0.0');
     assert.equal(ethOnlyRes.version, '3.0.0');
     assert.equal(ethOnlyRes.imported.length, 1);
-    assert.equal(ethOnlyRes.imported[0]!.boardVariant, 'p4-eth');
-    assert.equal(ethOnlyRes.imported[0]!.sha256, ethSha);
+    const ethImported = must(ethOnlyRes.imported[0]);
+    assert.equal(ethImported.boardVariant, 'p4-eth');
+    assert.equal(ethImported.sha256, ethSha);
     assert.equal(ethOnlyRes.skipped.length, 0);
 
     // Import all variants: p4-eth is deduplicated into skipped, p4-wifi6 is imported.
@@ -761,10 +763,11 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
       mediaDir,
     });
     assert.equal(allRes.imported.length, 1);
-    assert.equal(allRes.imported[0]!.boardVariant, 'p4-wifi6');
+    assert.equal(must(allRes.imported[0]).boardVariant, 'p4-wifi6');
     assert.equal(allRes.skipped.length, 1);
-    assert.equal(allRes.skipped[0]!.boardVariant, 'p4-eth');
-    assert.equal(allRes.skipped[0]!.id, ethOnlyRes.imported[0]!.id);
+    const skipped0 = must(allRes.skipped[0]);
+    assert.equal(skipped0.boardVariant, 'p4-eth');
+    assert.equal(skipped0.id, ethImported.id);
 
     // Tampered binary SHA-256 is rejected.
     const tamperedFetch = makeMockGithubFetch({
@@ -785,7 +788,7 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
     });
     await assert.rejects(
       importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: tamperedFetch, mediaDir }),
-      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_sha256_mismatch',
+      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
     );
 
     // Non-GitHub asset URL is rejected (SSRF protection).
@@ -808,7 +811,7 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
     });
     await assert.rejects(
       importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: ssrfFetch, mediaDir }),
-      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
     );
   });
 });
@@ -864,7 +867,7 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: mismatchFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_mismatch',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
   );
 
   // 3. Missing checksum entry in SHA256SUMS rejected
@@ -883,7 +886,7 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: missingSumEntryFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_missing',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISSING',
   );
 
   // 4. Missing asset rejected
@@ -900,13 +903,13 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-nano', fetchImpl: missingAssetFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_missing_asset',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_MISSING_ASSET',
   );
 
   // 5. Invalid variant rejected
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'esp32-s3' as never, fetchImpl: goodFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
   );
 });
 
@@ -963,13 +966,13 @@ test('GitHub OTA: fetchGithubAppBridgeBinary verifies SHA256SUMS and rejects mis
   });
   await assert.rejects(
     fetchGithubAppBridgeBinary('p4-eth', undefined, { fetchImpl: mismatchFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_checksum_mismatch',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
   );
 
   // 3. Invalid variant rejected
   await assert.rejects(
     fetchGithubAppBridgeBinary('esp32-s3' as never, undefined, { fetchImpl: goodFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_invalid_variant',
+    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
   );
 });
 
@@ -1099,9 +1102,9 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       PUBLIC_HOST: 'hub.example.com',
       ROOT: mediaDir,
       store,
-      isPublicHost: (host) => host === 'hub.example.com',
+      isPublicHost: (host: string) => host === 'hub.example.com',
       otaFetch: githubFetch,
-    } as unknown as ContextModule & { gateAlert: () => Promise<void>; isPublicHost: (h: string) => boolean; otaFetch: typeof fetch });
+    } as unknown as BridgesDeps);
 
     const server = http.createServer();
     server.on('upgrade', (req, socket, head) => {
@@ -1151,7 +1154,8 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       const waiters: Array<(msg: Record<string, unknown>) => void> = [];
       ws.on('message', (data, isBinary) => {
         if (isBinary) return;
-        const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
         const waiter = waiters.shift();
         if (waiter) waiter(msg);
         else queue.push(msg);
@@ -1247,9 +1251,10 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
         await new Promise((r) => setTimeout(r, 15));
       }
       assert.equal(auditEntries.length, 1);
-      assert.equal(auditEntries[0]!.action, 'ota_start');
-      assert.equal(auditEntries[0]!.actor, 'bridge_console');
-      assert.equal(auditEntries[0]!.detail?.version, '1.16.0');
+      const audit0 = must(auditEntries[0]);
+      assert.equal(audit0.action, 'ota_start');
+      assert.equal(audit0.actor, 'bridge_console');
+      assert.equal(audit0.detail?.version, '1.16.0');
 
       // Immediate second request hits per-device 10s rate limit
       connA.ws.send(JSON.stringify({ type: 'ota_request', version: 'latest' }));
@@ -1338,7 +1343,7 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
         ],
       };
 
-      const calls: Array<{ url: string; headers: Headers; redirect: RequestRedirect | undefined }> = [];
+      const calls: Array<{ url: string; headers: Headers; redirect: RequestInit['redirect'] }> = [];
       const privateFetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const headers = new Headers(init?.headers);
@@ -1391,7 +1396,7 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
       assert.equal(latest.tag, 'v4.0.0');
       assert.equal(latest.version, '4.0.0');
       assert.equal(latest.variants.length, 1);
-      assert.equal(latest.variants[0]!.sha256, ethSha);
+      assert.equal(must(latest.variants[0]).sha256, ethSha);
 
       const imported = await importGithubBridgeRelease(store, 'admin@example.test', {
         fetchImpl: privateFetch,
@@ -1399,8 +1404,9 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
       });
       assert.equal(imported.version, '4.0.0');
       assert.equal(imported.imported.length, 1);
-      assert.equal(imported.imported[0]!.boardVariant, 'p4-eth');
-      assert.equal(imported.imported[0]!.sha256, ethSha);
+      const imp0 = must(imported.imported[0]);
+      assert.equal(imp0.boardVariant, 'p4-eth');
+      assert.equal(imp0.sha256, ethSha);
 
       // Verify 302 Location pointing to a disallowed host is rejected.
       const disallowedRedirectFetch = (async (input: string | URL | Request) => {
@@ -1423,7 +1429,7 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
       await assert.rejects(
         fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: disallowedRedirectFetch }),
         (err: BridgeOtaValidationError) =>
-          err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+          err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
       );
       await assert.rejects(
         importGithubBridgeRelease(store, 'admin@example.test', {
@@ -1431,7 +1437,7 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
           mediaDir,
         }),
         (err: BridgeOtaValidationError) =>
-          err instanceof BridgeOtaValidationError && err.code === 'bridge_ota_disallowed_url',
+          err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
       );
     });
   } finally {

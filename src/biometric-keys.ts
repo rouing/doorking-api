@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { all, one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { TtlMap } from './shared.ts';
+import { toText } from './text.ts';
 import { userKey } from './users.ts';
 
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
@@ -34,7 +35,7 @@ interface BiometricKeyRow {
 
 /** Validates a base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key and returns a `crypto.KeyObject`. */
 export function parseP256SpkiKey(publicKeySpkiBase64: unknown, what = 'Biometric'): { spkiBase64: string; keyObject: crypto.KeyObject } {
-  const raw = String(publicKeySpkiBase64 ?? '').trim();
+  const raw = toText(publicKeySpkiBase64).trim();
   if (!raw || raw.length > 512) throw httpError(`Invalid ${what.toLowerCase()} public key`);
   let der: Buffer;
   try {
@@ -63,7 +64,7 @@ export class BiometricChallenges {
   }
 
   consume(challenge: unknown, username: string, keyId: string, now = Date.now()): boolean {
-    const c = String(challenge ?? '').trim();
+    const c = toText(challenge).trim();
     const entry = c ? this.items.take(c, now) : undefined;
     return Boolean(entry && entry.username === userKey(username) && entry.keyId === keyId);
   }
@@ -76,9 +77,9 @@ export async function registerBiometricKey(
 ): Promise<BiometricKeyInfo> {
   const user = userKey(username);
   const { spkiBase64 } = parseP256SpkiKey(params.publicKeySpki);
-  const keyId = String(params.keyId ?? '').trim() || crypto.randomUUID();
+  const keyId = toText(params.keyId).trim() || crypto.randomUUID();
   if (!/^[A-Za-z0-9._-]{8,128}$/.test(keyId)) throw httpError('Invalid biometric key ID');
-  const label = String(params.label ?? 'Android').trim().slice(0, 80) || 'Android';
+  const label = toText(params.label ?? 'Android').trim().slice(0, 80) || 'Android';
   const hash = params.sessionHash ? String(params.sessionHash).trim() || null : null;
   const existing = await one<BiometricKeyRow>(store, 'SELECT * FROM biometric_keys WHERE id = $1', [keyId]);
   if (existing && existing.username !== user) throw httpError('Biometric key ID conflict', 409);
@@ -128,7 +129,7 @@ export async function issueBiometricChallenge(
   username: string,
   keyId: unknown,
 ): Promise<{ challenge: string; keyId: string }> {
-  const id = String(keyId ?? '').trim();
+  const id = toText(keyId).trim();
   if (!id) throw httpError('Biometric key ID is required');
   const row = await one<BiometricKeyRow>(
     store,
@@ -148,9 +149,9 @@ export async function verifyBiometricSignature(
   username: string,
   params: { keyId?: unknown; challenge?: unknown; signature?: unknown },
 ): Promise<void> {
-  const id = String(params.keyId ?? '').trim();
-  const challenge = String(params.challenge ?? '').trim();
-  const sigB64 = String(params.signature ?? '').trim();
+  const id = toText(params.keyId).trim();
+  const challenge = toText(params.challenge).trim();
+  const sigB64 = toText(params.signature).trim();
   if (!id || !challenge || !sigB64) throw httpError('Missing biometric signature fields');
   const row = await one<BiometricKeyRow>(
     store,
@@ -171,9 +172,9 @@ export async function verifyBiometricStepUp(
   username: string,
   params: { keyId?: unknown; challenge?: unknown; signature?: unknown },
 ): Promise<void> {
-  const id = String(params.keyId ?? '').trim();
-  const challenge = String(params.challenge ?? '').trim();
-  const sigB64 = String(params.signature ?? '').trim();
+  const id = toText(params.keyId).trim();
+  const challenge = toText(params.challenge).trim();
+  const sigB64 = toText(params.signature).trim();
   if (!id || !challenge || !sigB64) throw httpError('Missing biometric signature fields');
   if (!challenges.consume(challenge, username, id)) {
     throw httpError('Biometric challenge expired or invalid. Try again.', 403);

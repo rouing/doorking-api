@@ -9,6 +9,7 @@ import { one, phoneDigits, transaction, type Store } from './db.ts';
 import type { AlertCategory, AlertExtraRecipient, DeviceRange, GateAlertSettings, GatePrefs, RepeatedDeniedRule } from './types.ts';
 import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { MAX_CARD_NUMBER, MIN_CARD_NUMBER } from './board-files.ts';
 
 export type { AlertExtraRecipient, GateAlertSettings, RepeatedDeniedRule };
@@ -53,21 +54,20 @@ export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
       const rec = item as Record<string, unknown>;
       const email = checkEmail(rec.email);
       if (!email) throw httpError(`Recipient ${rowNum}: enter a valid email address`);
-      const label = rec.label !== undefined && rec.label !== null
-        ? String(rec.label).trim().slice(0, EXTRA_LABEL_MAX)
-        : '';
+      const label = toText(rec.label).trim().slice(0, EXTRA_LABEL_MAX);
       if (!Array.isArray(rec.categories) || rec.categories.length === 0) {
         throw httpError(`Recipient ${email}: select at least one alert category`);
       }
       const categories: AlertCategory[] = [];
       for (const c of rec.categories) {
-        const cat = String(c ?? '').trim();
+        const cat = toText(c).trim();
         if (!ALERT_CATEGORY_SET.has(cat)) throw httpError(`Unknown alert category "${cat}"`);
         if (!categories.includes(cat as AlertCategory)) categories.push(cat as AlertCategory);
       }
       const existing = byEmail.get(email);
       if (existing) {
-        for (const cat of categories) if (!existing.categories.includes(cat)) existing.categories.push(cat);
+        const missing = categories.filter((cat) => !existing.categories.includes(cat));
+        existing.categories.push(...missing);
         if (!existing.label && label) existing.label = label;
       } else {
         const normalized: AlertExtraRecipient = { email, ...(label ? { label } : {}), categories };
@@ -122,7 +122,7 @@ export async function getPrefs(store: Store, phone: string): Promise<GatePrefs> 
 export async function setPrefs(store: Store, phone: string, prefs: Record<string, unknown>): Promise<GatePrefs> {
   return transaction(store, async (tx) => {
     const old = await one<{ data: GatePrefs }>(tx, 'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE', [phoneDigits(phone)]);
-    const merged: GatePrefs = JSON.parse(JSON.stringify({ ...(old ? old.data : {}), ...prefs }));
+    const merged = JSON.parse(JSON.stringify({ ...(old ? old.data : {}), ...prefs })) as GatePrefs;
     await one(tx, 'INSERT INTO prefs (phone, data) VALUES ($1, $2) ON CONFLICT (phone) DO UPDATE SET data = excluded.data',
       [phoneDigits(phone), JSON.stringify(merged)]);
     return merged;
@@ -149,9 +149,9 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
   const rows: (DeviceRange & { rowNumber: number })[] = [];
   for (const [index, item] of list.entries()) {
     const range = item && typeof item === 'object' ? (item as Partial<Record<keyof DeviceRange, unknown>>) : null;
-    const name = String(range?.name ?? '').trim();
-    const from = String(range?.from ?? '').trim();
-    const to = String(range?.to ?? '').trim();
+    const name = toText(range?.name).trim();
+    const from = toText(range?.from).trim();
+    const to = toText(range?.to).trim();
     if (!name && !from && !to) continue;
     const rowNumber = index + 1;
     if (!name) throw httpError(`Row ${rowNumber}: enter a device name`);
@@ -165,8 +165,10 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
   }
   const sorted = [...rows].sort((first, second) => Number(first.from) - Number(second.from));
   for (let index = 1; index < sorted.length; index++) {
-    if (Number(sorted[index].from) <= Number(sorted[index - 1].to)) {
-      throw httpError(`Rows ${sorted[index - 1].rowNumber} and ${sorted[index].rowNumber} overlap`);
+    const prev = sorted[index - 1];
+    const curr = sorted[index];
+    if (prev && curr && Number(curr.from) <= Number(prev.to)) {
+      throw httpError(`Rows ${prev.rowNumber} and ${curr.rowNumber} overlap`);
     }
   }
   return rows.map(({ name, from, to }) => ({ name, from, to }));

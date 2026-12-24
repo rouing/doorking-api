@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import { Application } from '../web/app.ts';
 
 const PW = 'correct horse battery staple';
@@ -100,7 +101,7 @@ function freePort(): Promise<number> {
   });
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 
 // The real application on a test schema, with the fake DKS Cloud, and a signed-in admin.
 async function withServer(fn: (ctx: {
@@ -135,7 +136,7 @@ async function withServer(fn: (ctx: {
       const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
         let raw = '';
         res.on('data', (chunk) => { raw += chunk; });
-        res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+        res.on('end', () => resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown> }));
       });
       req.on('error', reject);
       if (payload !== null) req.write(payload);
@@ -168,7 +169,7 @@ test('the series4e adapter is built from the Series 30 codecs, with its own mode
   assert.equal(s4e, dk.series4eAdapter);
   assert.equal(s4e.family, 'series4e');
   for (const part of ['cacheFiles', 'blockSize', 'imageSizeBytes', 'sizeOk', 'settings', 'directory', 'transactions', 'relays'] as const) {
-    assert.equal(s4e[part], s30[part], part);
+    assert.equal(Reflect.get(s4e, part), Reflect.get(s30, part), part);
   }
   assert.notEqual(s4e.transports, s30.transports);
   assert.deepEqual(s4e.models.map((m) => m.model), ['1803PC', '1815', '1817', '1818']);
@@ -251,8 +252,8 @@ test('StartSessionSeries4e: ten elements in order with the MemPLUS flag; the Ser
     const options = { user: 'u', ['pass' + 'word']: 'p', phoneNumber: GATE.phoneNumber, masterCode: '1234', connType: 'im_server_modem' as const };
     const off = dk.buildSessionRequest('residents', { ...options, memPlus: dk.soapMemPlus('N') });
     const { files } = await dk.series4eAdapter.transports.createTransport(gate, deps).pull('residents', off);
-    assert.equal(files['names.bin'].length, dk.NAMES_10_LENGTH);
-    const start = soap.find((s) => s.op === 'StartSessionSeries4e')!.body;
+    assert.equal(must(files['names.bin']).length, dk.NAMES_10_LENGTH);
+    const start = must(soap.find((s) => s.op === 'StartSessionSeries4e')).body;
     assert.deepEqual(soapElements(start, 'StartSessionSeries4e'), SESSION_4E_ELEMENTS);
     assert.deepEqual([field(start, 'MemPlus'), field(start, 'Relay012Hold'), field(start, 'MemorySize'), field(start, 'DialDelay')],
       ['N', 'NNN', '3000', '20']);
@@ -260,12 +261,12 @@ test('StartSessionSeries4e: ten elements in order with the MemPLUS flag; the Ser
     // A request without the flag (MemPLUS Not set) sends 'Y'.
     soap.length = 0;
     await dk.series4eAdapter.transports.createTransport(gate, deps).pull('residents', dk.buildSessionRequest('residents', options));
-    assert.equal(field(soap.find((s) => s.op === 'StartSessionSeries4e')!.body, 'MemPlus'), 'Y');
+    assert.equal(field(must(soap.find((s) => s.op === 'StartSessionSeries4e')).body, 'MemPlus'), 'Y');
 
     soap.length = 0;
     await dk.series30Adapter.transports.createTransport({ ...gate, systemFamily: 'series30' }, deps).pull('residents', off);
     assert.deepEqual(soap.filter((s) => s.op.startsWith('StartSession')).map((s) => s.op), ['StartSessionSeries30']);
-    assert.ok(!soapElements(soap[0].body, 'StartSessionSeries30').includes('MemPlus'));
+    assert.ok(!soapElements(must(soap[0]).body, 'StartSessionSeries30').includes('MemPlus'));
   });
 });
 
@@ -278,7 +279,7 @@ test('a refused StartSessionSeries4e is reported under that name on a pull and o
     const named = (err: unknown) => /^StartSessionSeries4e: Invalid login/.test((err as Error).message);
     await assert.rejects(transport.pull('residents', dk.buildSessionRequest('residents', options)), named);
     await assert.rejects(transport.push(dk.buildSessionRequest('send', { ...options, residentCounts: [1, 0] }), {
-      files: { 'names.bin': files['names.bin'], 'phone.bin': files['phone.bin'], 'cards.bin': files['cards.bin'] },
+      files: { 'names.bin': must(files['names.bin']), 'phone.bin': must(files['phone.bin']), 'cards.bin': must(files['cards.bin']) },
     }), named);
     assert.deepEqual(soap.map((s) => s.op), ['StartSessionSeries4e', 'StartSessionSeries4e']);
   }, 'Invalid login or password');
@@ -294,7 +295,7 @@ test('a Series 4E gate: MemPLUS comes from the gate record, never from gateConfi
     const gateConfig = (await dk.getPrefs(store, GATE.phoneNumber)).gateConfig as Record<string, unknown>;
     assert.equal(gateConfig.areaCodes, '10 Area Codes');
     assert.equal('memPlus' in gateConfig, false);
-    const first = soap.find((s) => s.op === 'StartSessionSeries4e')!.body;
+    const first = must(soap.find((s) => s.op === 'StartSessionSeries4e')).body;
     assert.deepEqual(soapElements(first, 'StartSessionSeries4e'), SESSION_4E_ELEMENTS);
     assert.equal(field(first, 'MemPlus'), 'Y', 'MemPLUS Not set sends Y');
 
@@ -336,7 +337,7 @@ test('a Series 4E gate holds 10 area codes only: 255 is refused on both Add Gate
     await dk.setPrefs(store, GATE.phoneNumber, { gateConfig: { siteName: 'North gate', areaCodes: '' } });
     assert.equal((await prefs({ siteName: 'South gate' })).status, 200);
     const work = await dk.readCacheFiles(store, GATE.phoneNumber);
-    assert.equal(work['names.bin'].mode, 10);
+    assert.equal(must(work['names.bin']).mode, 10);
   }));
 
 // A Series 4E gate on DKS Cloud, verified with the residents of `boardFiles`, then set to MemPLUS Off.

@@ -7,29 +7,107 @@ import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../../index.ts';
 import { Application } from '../../web/app.ts';
+import type { Modules } from '../../web/modules.ts';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
+import { must } from './assert.ts';
+
+export interface CallOptions {
+  body?: unknown;
+  cookie?: string;
+  key?: string;
+  host?: string;
+  headers?: Record<string, string>;
+}
+
+export interface CallResponse {
+  status: number;
+  body: Record<string, unknown>;
+  cookie: string;
+}
+
+export type TestCall = (method: string, route: string, opts?: CallOptions) => Promise<CallResponse>;
+
+export interface FakeDks {
+  hold: (ms: number) => void;
+  relays: () => string;
+  setRelayState: (state: string) => void;
+  failRelays: (on: boolean) => void;
+  relayCalls: () => number;
+  setRelaysCalls: string[];
+  setResidentFiles: (files: Record<string, Buffer> | null) => void;
+  onCheckLogin: (fn: (() => unknown) | null) => void;
+  onUpload: (fn: (() => unknown) | null) => void;
+  onStartSession: (fn: (() => unknown) | null) => void;
+}
+
+export interface TestApplication {
+  db(): dk.Store;
+  port(): number;
+  start(): Promise<void>;
+  stop(reason?: string): Promise<void>;
+  modules: Modules;
+}
+
+export interface ServerContext {
+  app: TestApplication;
+  config: dk.ServerConfig;
+  store: dk.Store;
+  call: TestCall;
+  media: string;
+  dks: FakeDks;
+}
+
+export interface WithServerOptions {
+  mailer?: dk.Mailer | null;
+  webhookFetch?: typeof fetch;
+}
+
+export interface HeldWebhookContext {
+  store: dk.Store;
+  webhooks: Modules['webhooks'];
+  received: number[];
+  held: Promise<void>;
+  release: () => void;
+  within: (p: Promise<unknown>, ms: number) => Promise<boolean>;
+}
+
+export interface GateFilesInput {
+  names: Buffer;
+  phone: Buffer;
+  cards: Buffer;
+  areaCodeMode?: dk.AreaCodeMode | null;
+}
+
+const headerText = (value: string | string[] | undefined): string =>
+  (Array.isArray(value) ? value[0] : value) ?? '';
+
+const serverPort = (server: http.Server): number => {
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Test server not listening');
+  return addr.port;
+};
 
 // What the tests read back from the database.
 export async function getGateState(store: dk.Store, phone: string) {
-  const row = await dk.one<{ pulled_at: string; round_trip_ok: boolean; problems: dk.RoundTripProblem[]; rebuild_ok: boolean | null;
+  const row = must(await dk.one<{ pulled_at: string; round_trip_ok: boolean; problems: dk.RoundTripProblem[]; rebuild_ok: boolean | null;
     rebuild_problems: dk.RoundTripProblem[] | null }>(store,
-    'SELECT pulled_at, round_trip_ok, problems, rebuild_ok, rebuild_problems FROM gate_state WHERE phone = $1', [dk.phoneDigits(phone)]);
-  return { pulledAt: row!.pulled_at, roundTripOk: row!.round_trip_ok, problems: row!.problems, rebuildOk: row!.rebuild_ok, rebuildProblems: row!.rebuild_problems! };
+    'SELECT pulled_at, round_trip_ok, problems, rebuild_ok, rebuild_problems FROM gate_state WHERE phone = $1', [dk.phoneDigits(phone)]));
+  return { pulledAt: row.pulled_at, roundTripOk: row.round_trip_ok, problems: row.problems, rebuildOk: row.rebuild_ok, rebuildProblems: must(row.rebuild_problems) };
 }
 export async function gateStateCounts(store: dk.Store, phone: string): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const table of ['gate_residents', 'gate_cards', 'gate_settings']) {
-    out[table] = (await dk.one<{ n: number }>(store, `SELECT COUNT(*) AS n FROM ${table} WHERE phone = $1`, [dk.phoneDigits(phone)]))!.n;
+    out[table] = must(await dk.one<{ n: number }>(store, `SELECT COUNT(*) AS n FROM ${table} WHERE phone = $1`, [dk.phoneDigits(phone)])).n;
   }
   return out;
 }
 export const txHistoryCount = async (store: dk.Store, phone: string): Promise<number> =>
-  (await dk.one<{ n: number }>(store, 'SELECT COUNT(*) AS n FROM tx_history WHERE phone = $1', [dk.phoneDigits(phone)]))!.n;
+  must(await dk.one<{ n: number }>(store, 'SELECT COUNT(*) AS n FROM tx_history WHERE phone = $1', [dk.phoneDigits(phone)])).n;
 
 export const SIZE = 1024;
 
 
-export function pulledDir() {
+export function pulledDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cache-'));
   for (const [i, name] of ['names.bin', 'phone.bin', 'cards.bin'].entries()) {
     fs.writeFileSync(path.join(dir, name), Buffer.alloc(SIZE, i + 1));
@@ -37,7 +115,7 @@ export function pulledDir() {
   return dir;
 }
 
-export function withDir(fn) {
+export function withDir(fn: (dir: string) => Promise<void> | void): () => Promise<void> {
   return async () => {
     const dir = pulledDir();
     try { await fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -65,15 +143,15 @@ export function testConnection() {
   }
 }
 export const TEST_DB = testConnection();
-export const testStore = (dir) => dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'key'),
+export const testStore = (dir: string): Promise<dk.Store> => dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'key'),
   schema: `t_${crypto.randomBytes(6).toString('hex')}` });
-export async function dropStore(store) {
+export async function dropStore(store: dk.Store): Promise<void> {
   await store.pool.query(`DROP SCHEMA ${store.schema} CASCADE`);
   await dk.closeStore(store);
 }
 
 // Runs fn(store, dir) with an empty database schema and a fresh temp folder.
-export function withStore(fn) {
+export function withStore(fn: (store: dk.Store, dir: string) => Promise<void> | void): () => Promise<void> {
   return withDir(async (dir) => {
     const store = await testStore(path.join(dir, 'store'));
     try { await fn(store, dir); } finally { await dropStore(store); }
@@ -87,15 +165,21 @@ export const T2 = '2026-01-02T08:00:00.000Z';
 
 // A small but realistic set of board files: settings blank as on a real gate (display text spaces, security relay
 // and floor masks 00, the rest FF), three directory entries with phone records, and two cards.
-export function syntheticGate() {
+export function syntheticGate(): { names: Buffer; phone: Buffer; cards: Buffer; areaCodeMode: dk.AreaCodeMode } {
   const names = Buffer.alloc(64000, 0xff);
   for (const f of dk.GATE_SETTING_FIELDS) {
     if (f.type.maxLength) names.fill(0x20, f.offset, f.offset + f.type.size);
     if (/^sec\d+tz\d(Relays|Floors)$/.test(f.key)) names.fill(0, f.offset, f.offset + f.type.size);
   }
-  for (const [from, to] of [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]]) names.fill(0x20, from, to); // blank display text
+  const blankRanges: [number, number][] = [[0x100, 0x114], [0x144, 0x145], [0x179, 0x18d]];
+  for (const [from, to] of blankRanges) names.fill(0x20, from, to); // blank display text
   names[0x40] = 3; // directory code digits
-  for (const [o, n, code, flag] of [[0xf80, 'Smith, J', ' 101', 0x20], [0xf94, 'ACME Deliveries', ' 102', 0x01], [0xfa8, '', ' 103', 0x00]]) {
+  const entries: [number, string, string, number][] = [
+    [0xf80, 'Smith, J', ' 101', 0x20],
+    [0xf94, 'ACME Deliveries', ' 102', 0x01],
+    [0xfa8, '', ' 103', 0x00],
+  ];
+  for (const [o, n, code, flag] of entries) {
     names.write(n.padEnd(15, ' '), o, 15, 'latin1');
     names[o + 15] = flag;
     names.write(code, o + 16, 4, 'latin1');
@@ -111,25 +195,28 @@ export function syntheticGate() {
 
 // The working copy of PHONE: pulled files are the synthetic gate; edits go through the app's edit functions.
 export const PHONE = '5550100';
-export async function seedGate(store, phone = PHONE) {
+export async function seedGate(store: dk.Store, phone = PHONE): Promise<void> {
   await dk.run(store, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, system_family)
     VALUES ($1, $2, 'dksuser', $3, 'test', $4, true, 'series30') ON CONFLICT (phone) DO NOTHING`,
   [dk.phoneDigits(phone), dk.encrypt(store, ''), dk.encrypt(store, 'dks-secret'), T1]);
 }
-export const pullInto = async (store, files = syntheticGate()) => {
+export const pullInto = async (store: dk.Store, files: GateFilesInput = syntheticGate()) => {
   await seedGate(store, PHONE);
   return dk.applyPull(store, PHONE,
     { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards }, files.areaCodeMode ?? 255);
 };
-export function withPull(fn) {
+export function withPull(fn: (store: dk.Store, dir: string) => Promise<void> | void): () => Promise<void> {
   return withStore(async (store, dir) => { await pullInto(store); await fn(store, dir); });
 }
-export const working = async (store) => {
+export const working = async (store: dk.Store): Promise<{ names: Buffer; phone: Buffer; cards: Buffer; areaCodeMode: dk.AreaCodeMode | null }> => {
   const f = await dk.readCacheFiles(store, PHONE);
-  return { names: f['names.bin'].data, phone: f['phone.bin'].data, cards: f['cards.bin'].data, areaCodeMode: f['names.bin'].mode };
+  const names = must(f['names.bin']);
+  const phone = must(f['phone.bin']);
+  const cards = must(f['cards.bin']);
+  return { names: names.data, phone: phone.data, cards: cards.data, areaCodeMode: names.mode };
 };
-export const saveWorking = (store, b) => dk.writeCacheFiles(store, PHONE, { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards }, b.areaCodeMode);
-export const setTalkTime = async (store, value) => dk.writeCacheFile(store, PHONE, 'names.bin',
+export const saveWorking = (store: dk.Store, b: dk.BoardBuffers) => dk.writeCacheFiles(store, PHONE, { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards }, b.areaCodeMode);
+export const setTalkTime = async (store: dk.Store, value: unknown) => dk.writeCacheFile(store, PHONE, 'names.bin',
   dk.applyGateSettings((await working(store)).names, { talkTime: value }).buffer, 255);
 export const MAP_SIZE = 64000 / 128;
 
@@ -148,26 +235,38 @@ export function fullGate() {
 export function softAuthenticator() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = publicKey.export({ format: 'jwk' });
+  const jwkX = must(jwk.x);
+  const jwkY = must(jwk.y);
   const credId = crypto.randomBytes(16);
-  const b64 = (b) => Buffer.from(b).toString('base64url');
-  const sha = (b) => crypto.createHash('sha256').update(b).digest();
-  const cose = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1], [-2, new Uint8Array(Buffer.from(jwk.x, 'base64url'))], [-3, new Uint8Array(Buffer.from(jwk.y, 'base64url'))]]));
-  const counter = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
-  const client = (type, challenge, origin) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64url');
+  const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest();
+  const cose = isoCBOR.encode(new Map<number, number | Uint8Array<ArrayBuffer>>([
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, new Uint8Array(Buffer.from(jwkX, 'base64url'))],
+    [-3, new Uint8Array(Buffer.from(jwkY, 'base64url'))],
+  ]));
+  const counter = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const client = (type: string, challenge: string, origin: string) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
   return {
     id: b64(credId),
     // uv: false for a passkey saved without checking the user (flags user present + attested data only).
-    register(options, origin = 'https://gate.example.com', { uv = true } = {}) {
-      const authData = Buffer.concat([sha(options.rp.id), Buffer.from([uv ? 0x45 : 0x41]), counter(0), Buffer.alloc(16), Buffer.from([0, credId.length]), credId, Buffer.from(cose)]);
-      const attestationObject = isoCBOR.encode(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', new Uint8Array(authData)]]));
-      return { id: b64(credId), rawId: b64(credId), type: 'public-key', clientExtensionResults: {},
-        response: { clientDataJSON: b64(client('webauthn.create', options.challenge, origin)), attestationObject: b64(attestationObject), transports: ['internal'] } };
+    register(options: { rp: { id?: string }; challenge: string }, origin = 'https://gate.example.com', { uv = true } = {}) {
+      const authData = Buffer.concat([sha(options.rp.id ?? ''), Buffer.from([uv ? 0x45 : 0x41]), counter(0), Buffer.alloc(16), Buffer.from([0, credId.length]), credId, Buffer.from(cose)]);
+      const attestationObject = isoCBOR.encode(new Map<string, string | Map<string, never> | Uint8Array<ArrayBuffer>>([
+        ['fmt', 'none'],
+        ['attStmt', new Map<string, never>()],
+        ['authData', new Uint8Array(authData)],
+      ]));
+      return { id: b64(credId), rawId: b64(credId), type: 'public-key' as const, clientExtensionResults: {},
+        response: { clientDataJSON: b64(client('webauthn.create', options.challenge, origin)), attestationObject: b64(attestationObject), transports: ['internal' as const] } };
     },
-    signIn(options, n, origin = 'https://gate.example.com') {
-      const authData = Buffer.concat([sha(options.rpId), Buffer.from([0x05]), counter(n)]);
+    signIn(options: { rpId?: string; challenge: string }, n: number, origin = 'https://gate.example.com') {
+      const authData = Buffer.concat([sha(options.rpId ?? ''), Buffer.from([0x05]), counter(n)]);
       const cd = client('webauthn.get', options.challenge, origin);
       const signature = crypto.sign('sha256', Buffer.concat([authData, sha(cd)]), privateKey);
-      return { id: b64(credId), rawId: b64(credId), type: 'public-key', clientExtensionResults: {},
+      return { id: b64(credId), rawId: b64(credId), type: 'public-key' as const, clientExtensionResults: {},
         response: { clientDataJSON: b64(cd), authenticatorData: b64(authData), signature: b64(signature) } };
     },
   };
@@ -179,71 +278,89 @@ export function softAuthenticator() {
 // dks.failRelays(true): GetRelays and SetRelays answer 500;
 // dks.relayCalls() counts both; dks.setRelayState(codes) sets what GetRelays reports. call(method, path, { body, cookie, key, host }) -> { status, body, cookie };
 // host: the Host header (localhost:<port> is the name passkeys work on), else 127.0.0.1:<port>.
-export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch = undefined } = {}) {
+export function withServer(
+  fn: (ctx: ServerContext) => Promise<void> | void,
+  configExtra: Record<string, unknown> = {},
+  { mailer = null, webhookFetch }: WithServerOptions = {},
+): () => Promise<void> {
   return withDir(async (dir) => {
-    const dks = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null, failRelays: false, relayCalls: 0, onCheckLogin: null,
+    const dks: {
+      holdMs: number;
+      relays: string;
+      setRelaysCalls: string[];
+      residentFiles: Record<string, Buffer> | null;
+      failRelays: boolean;
+      relayCalls: number;
+      onCheckLogin: (() => unknown) | null;
+      onUpload: (() => unknown) | null;
+      onStartSession: (() => unknown) | null;
+    } = { holdMs: 0, relays: '0000000000000000000', setRelaysCalls: [], residentFiles: null, failRelays: false, relayCalls: 0, onCheckLogin: null,
       onUpload: null, onStartSession: null };
     const fake = http.createServer((req, res) => {
-      const action = req.headers.soapaction || '';
+      const action = headerText(req.headers.soapaction);
       if (/\/CheckLogin"$/.test(action)) {
-        Promise.resolve(dks.onCheckLogin?.()).then(() => res.end('<CheckLoginResult>OK</CheckLoginResult>'));
+        void Promise.resolve(dks.onCheckLogin?.()).then(() => res.end('<CheckLoginResult>OK</CheckLoginResult>'));
         return;
       }
       if (/\/(GetRelays|SetRelays)"$/.test(action)) {
         dks.relayCalls += 1;
-        if (dks.failRelays) { res.statusCode = 500; return res.end('fake DKS Cloud: relay call failed'); }
+        if (dks.failRelays) { res.statusCode = 500; res.end('fake DKS Cloud: relay call failed'); return; }
       }
-      if (/\/GetRelays"$/.test(action)) return res.end(`<GetRelaysResult>${dks.relays}</GetRelaysResult>`);
+      if (/\/GetRelays"$/.test(action)) { res.end(`<GetRelaysResult>${dks.relays}</GetRelaysResult>`); return; }
       if (/\/SetRelays"$/.test(action)) {
         let body = '';
-        req.on('data', (chunk) => { body += chunk; });
+        req.on('data', (chunk: Buffer) => { body += chunk.toString('utf8'); });
         req.on('end', () => {
           const match = /<Settings>([^<]+)<\/Settings>/.exec(body);
-          if (match) { dks.setRelaysCalls.push(match[1]); dks.relays = match[1].slice(1); }
+          const setting = match?.[1];
+          if (setting) { dks.setRelaysCalls.push(setting); dks.relays = setting.slice(1); }
           res.end('<SetRelaysResult>OK</SetRelaysResult>');
         });
         return;
       }
       if (dks.residentFiles) {
+        const residentFiles = dks.residentFiles;
         if (/\/StartSessionSeries30"$/.test(action)) {
-          setTimeout(() => Promise.resolve(dks.onStartSession?.())
+          setTimeout(() => void Promise.resolve(dks.onStartSession?.())
             .then(() => res.end('<StartSessionSeries30Result>sess-1</StartSessionSeries30Result>')), dks.holdMs);
           return;
         }
         if (/\/SendResidentData"$/.test(action)) {
           let body = '';
-          req.on('data', (chunk) => { body += chunk; });
+          req.on('data', (chunk: Buffer) => { body += chunk.toString('utf8'); });
           req.on('end', () => {
             for (const f of ['names', 'phone', 'cards']) {
               const m = new RegExp(`<${f}_bin>([^<]+)</${f}_bin>`).exec(body);
-              if (m) dks.residentFiles[`${f}.bin`] = dk.decodeFileText(m[1]);
+              const content = m?.[1];
+              if (content) residentFiles[`${f}.bin`] = dk.decodeFileText(content);
             }
-            Promise.resolve(dks.onUpload?.()).then(() => res.end('<SendResidentDataResult>OK</SendResidentDataResult>'));
+            void Promise.resolve(dks.onUpload?.()).then(() => res.end('<SendResidentDataResult>OK</SendResidentDataResult>'));
           });
           return;
         }
-        if (/\/ReceiveResidentData"$/.test(action)) return res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>');
-        if (/\/GetSessionStatus"$/.test(action)) return res.end('<GetSessionStatusResult>Session Complete: Success</GetSessionStatusResult>');
+        if (/\/ReceiveResidentData"$/.test(action)) { res.end('<ReceiveResidentDataResult>OK</ReceiveResidentDataResult>'); return; }
+        if (/\/GetSessionStatus"$/.test(action)) { res.end('<GetSessionStatusResult>Session Complete: Success</GetSessionStatusResult>'); return; }
         if (/\/GetDataFile"$/.test(action)) {
           let body = '';
-          req.on('data', (chunk) => { body += chunk; });
+          req.on('data', (chunk: Buffer) => { body += chunk.toString('utf8'); });
           req.on('end', () => {
             const match = /<fileType>([^<]+)<\/fileType>/.exec(body);
-            const buf = match && dks.residentFiles[match[1]];
+            const fileType = match?.[1];
+            const buf = fileType ? residentFiles[fileType] : undefined;
             if (!buf) { res.statusCode = 404; res.end('missing'); return; }
             res.end(`<GetDataFileResult>${dk.encodeFileText(buf)}</GetDataFileResult>`);
           });
           return;
         }
-        if (/\/EndSession"$/.test(action)) return res.end('<EndSessionResult>OK</EndSessionResult>');
+        if (/\/EndSession"$/.test(action)) { res.end('<EndSessionResult>OK</EndSessionResult>'); return; }
       }
       setTimeout(() => { res.statusCode = 500; res.end('fake DKS Cloud: no'); }, dks.holdMs);
     });
-    await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => { fake.listen(0, '127.0.0.1', () => r()); });
     try {
       const file = path.join(dir, 'config.json');
       fs.writeFileSync(file, JSON.stringify({ paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-        dks: { url: `http://127.0.0.1:${fake.address().port}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
+        dks: { url: `http://127.0.0.1:${serverPort(fake)}/DkWebService.asmx` }, ...configExtra }), { mode: 0o600 });
       const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
       const storeOptions = { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema: `t_${crypto.randomBytes(6).toString('hex')}` };
       const app = new Application({ config, cameras: dk.createCameraRunner({}), mailer, webhookFetch, storeOptions });
@@ -253,21 +370,24 @@ export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch =
         try { await app.start(); } finally { console.log = logLines; }
         const store = app.db();
         const port = app.port();
-        const call = (method, route, { body, cookie, key, host, headers: extra } = {}) => new Promise((resolve, reject) => {
+        const call: TestCall = (method, route, { body, cookie, key, host, headers: extra } = {}) => new Promise((resolve, reject) => {
           const payload = body === undefined ? undefined : JSON.stringify(body);
-          const headers = { ...(payload !== undefined && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }),
+          const headers: Record<string, string | number> = { ...(payload !== undefined && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }),
             ...(cookie && { Cookie: cookie }), ...(key && { Authorization: `Bearer ${key}` }), ...(host && { Host: host }), ...extra };
           const req = http.request({ host: '127.0.0.1', port, path: route, method, headers }, (res) => {
             let text = '';
             res.setEncoding('utf8');
-            res.on('data', (chunk) => { text += chunk; });
-            res.on('end', () => resolve({ status: res.statusCode, body: (text.startsWith('{') || text.startsWith('[')) ? JSON.parse(text) : text,
-              cookie: String((res.headers['set-cookie'] || [''])[0]).split(';')[0] }));
+            res.on('data', (chunk: string) => { text += chunk; });
+            res.on('end', () => {
+              const parsed = (text.startsWith('{') || text.startsWith('[')) ? JSON.parse(text) as Record<string, unknown> : text as unknown as Record<string, unknown>;
+              resolve({ status: res.statusCode ?? 0, body: parsed,
+                cookie: String((res.headers['set-cookie'] ?? [''])[0]).split(';')[0] ?? '' });
+            });
           });
           req.on('error', reject);
           req.end(payload);
         });
-        await fn({ app, config, store, call, media: path.join(dir, 'media'), dks: {
+        await fn({ app: app as unknown as TestApplication, config, store, call, media: path.join(dir, 'media'), dks: {
           hold: (ms) => { dks.holdMs = ms; },
           relays: () => dks.relays,
           setRelayState: (state) => { dks.relays = state; },
@@ -275,21 +395,21 @@ export function withServer(fn, configExtra = {}, { mailer = null, webhookFetch =
           relayCalls: () => dks.relayCalls,
           setRelaysCalls: dks.setRelaysCalls,
           setResidentFiles: (files) => { dks.residentFiles = files; },
-          onCheckLogin: (fn) => { dks.onCheckLogin = fn; },
-          onUpload: (fn) => { dks.onUpload = fn; },
-          onStartSession: (fn) => { dks.onStartSession = fn; },
+          onCheckLogin: (handler) => { dks.onCheckLogin = handler; },
+          onUpload: (handler) => { dks.onUpload = handler; },
+          onStartSession: (handler) => { dks.onStartSession = handler; },
         } });
       } finally {
         await app.stop('test');
         await dropStore(await dk.openStore(storeOptions));
       }
     } finally {
-      await new Promise((r) => fake.close(r));
+      await new Promise<void>((r, reject) => { fake.close((err) => (err ? reject(err) : r())); });
     }
   });
 }
 
-export async function signIn(call, username, password) {
+export async function signIn(call: TestCall, username: string, password: string): Promise<string> {
   const r = await call('POST', '/api/session', { body: { user: username, password } });
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   return r.cookie;
@@ -297,21 +417,21 @@ export async function signIn(call, username, password) {
 
 
 // Holds the first store query matching re until release() is called; atQuery resolves once that query is waiting.
-export function holdQuery(store, re) {
-  const query = store.db.query;
-  let release;
-  let reached;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const atQuery = new Promise((resolve) => { reached = resolve; });
+export function holdQuery(store: dk.Store, re: RegExp) {
+  const query = store.db.query.bind(store.db);
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const atQuery = new Promise<void>((resolve) => { reached = resolve; });
   let held = false;
-  store.db.query = async (sql, params) => {
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (!held && re.test(sql)) {
       held = true;
       reached();
       await gate;
     }
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   return { atQuery, release, restore: () => { store.db.query = query; } };
 }
 
@@ -320,42 +440,48 @@ export const RELAY_BUSY_TEXT = 'A live relay check is running on this gate\'s DK
 
 
 // Gate login as a gate admin with a fresh step-up; returns the PUT /login caller and helpers that read what it saved.
-export async function gateLoginAs(store, call, phone) {
+export async function gateLoginAs(store: dk.Store, call: TestCall, phone: string) {
   await dk.createUser(store, { username: 'alice', ['pass' + 'word']: PW, createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, { ...GATE_A, phoneNumber: phone }, 'alice');
   const cookie = await signIn(call, 'alice', PW);
   assert.strictEqual((await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status, 200);
   return {
     cookie,
-    login: (body) => call('PUT', `/api/gates/${phone}/login`, { cookie, body }),
-    profile: async () => { const g = await dk.getGate(store, phone); return [g.boardModel, g.boardRevision, g.memPlus]; },
+    login: (body: unknown) => call('PUT', `/api/gates/${phone}/login`, { cookie, body }),
+    profile: async () => { const g = must(await dk.getGate(store, phone)); return [g.boardModel, g.boardRevision, g.memPlus]; },
     loginEvents: async () => (await dk.listHistory(store, phone)).filter((e) => e.action === 'login').map((e) => e.summary),
   };
 }
 
 // Runs fn against the server's webhook module with a receiver that holds its first request until the test releases it.
-export function withHeldWebhook(fn) {
+export function withHeldWebhook(fn: (ctx: HeldWebhookContext) => Promise<void> | void): () => Promise<void> {
   let targetUrl = '';
   const hookUrl = 'https://8.8.8.8/doorking-test-hook';
-  const webhookFetch = (input, init) => fetch(String(input) === hookUrl ? targetUrl : input, init);
+  const webhookFetch: typeof fetch = (input, init) => fetch(input === hookUrl ? targetUrl : input, init);
   return withServer(async ({ app, store }) => {
-    const within = (p, ms) => Promise.race([p.then(() => true), new Promise((resolve) => { setTimeout(() => resolve(false), ms).unref(); })]);
-    const received = [];
-    let signalHeld;
-    let release;
-    const held = new Promise((resolve) => { signalHeld = resolve; });
-    const released = new Promise((resolve) => { release = resolve; });
+    const within = (p: Promise<unknown>, ms: number) => Promise.race([
+      p.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), ms).unref(); }),
+    ]);
+    const received: number[] = [];
+    let signalHeld!: () => void;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { signalHeld = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
     const receiver = http.createServer((req, res) => {
       let body = '';
-      req.on('data', (c) => { body += c; });
-      req.on('end', async () => {
-        if (!received.length) { signalHeld(); await released; }
-        received.push(JSON.parse(body).data.n);
-        res.end('ok');
+      req.on('data', (c: Buffer) => { body += c.toString('utf8'); });
+      req.on('end', () => {
+        void (async () => {
+          if (!received.length) { signalHeld(); await released; }
+          const parsed = JSON.parse(body) as { data: { n: number } };
+          received.push(parsed.data.n);
+          res.end('ok');
+        })();
       });
     });
-    await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
-    targetUrl = `http://127.0.0.1:${receiver.address().port}/hook`;
+    await new Promise<void>((r) => { receiver.listen(0, '127.0.0.1', () => r()); });
+    targetUrl = `http://127.0.0.1:${serverPort(receiver)}/hook`;
     try {
       await dk.createUser(store, { username: 'alice', password: PW, createdBy: 't' });
       await dk.registerGate(store, GATE_A, 'alice');
@@ -364,70 +490,81 @@ export function withHeldWebhook(fn) {
       await fn({ store, webhooks: app.modules.webhooks, received, held, release, within });
     } finally {
       release();
-      await new Promise((r) => receiver.close(r));
+      await new Promise<void>((r, reject) => { receiver.close((err) => (err ? reject(err) : r())); });
     }
   }, {}, { webhookFetch });
 }
 
 // --- Single sign-on (OpenID Connect) ---
 
+interface OidcCodeRecord {
+  claims: Record<string, unknown>;
+  nonce: string | null;
+  challenge: string | null;
+  redirectUri: string | null;
+}
+
 // A minimal OpenID provider on localhost: discovery, signing key, and a token endpoint that checks PKCE and the client
 // secret and signs the ID token (RS256) with the flow's nonce. authorize(url, claims) answers an authorization request
 // like a signed-in user would; the result is the callback's query.
 export async function mockProvider(issuerPath = '/oidc') {
-  const http = await import('node:http');
   const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
-  const codes = new Map();
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const sign = (claims) => {
+  const codes = new Map<string, OidcCodeRecord>();
+  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const sign = (claims: Record<string, unknown>) => {
     const head = `${b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${b64(claims)}`;
     return `${head}.${crypto.sign('sha256', Buffer.from(head), privateKey).toString('base64url')}`;
   };
   let issuer = '';
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const json = (o, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    const url = new URL(req.url ?? '/', 'http://x');
+    const json = (o: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (url.pathname.endsWith('/.well-known/openid-configuration')) {
-      return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+      json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
         response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'],
         token_endpoint_auth_methods_supported: ['client_secret_post'], code_challenge_methods_supported: ['S256'] });
+      return;
     }
-    if (url.pathname.endsWith('/jwks')) return json({ keys: [jwk] });
+    if (url.pathname.endsWith('/jwks')) { json({ keys: [jwk] }); return; }
     if (url.pathname.endsWith('/token')) {
       let body = '';
-      req.on('data', (c) => { body += c; });
+      req.on('data', (c: Buffer) => { body += c.toString('utf8'); });
       req.on('end', () => {
         const f = new URLSearchParams(body);
-        const c = codes.get(f.get('code'));
-        codes.delete(f.get('code'));
+        const code = f.get('code') ?? '';
+        const c = codes.get(code);
+        codes.delete(code);
         if (!c || f.get('client_secret') !== 'shh' || f.get('redirect_uri') !== c.redirectUri
-          || crypto.createHash('sha256').update(f.get('code_verifier') || '').digest('base64url') !== c.challenge) return json({ error: 'invalid_grant' }, 400);
+          || crypto.createHash('sha256').update(f.get('code_verifier') || '').digest('base64url') !== c.challenge) {
+          json({ error: 'invalid_grant' }, 400);
+          return;
+        }
         const now = Math.floor(Date.now() / 1000);
         json({ access_token: 'at', token_type: 'Bearer', expires_in: 300,
           id_token: sign({ iss: issuer, aud: 'app-id', iat: now, exp: now + 300, nonce: c.nonce, ...c.claims }) });
       });
-      return undefined;
+      return;
     }
-    return json({ error: 'not found' }, 404);
+    json({ error: 'not found' }, 404);
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  issuer = `http://127.0.0.1:${server.address().port}${issuerPath}`;
-  const authorize = (url, claims, { nonce } = {}) => {
+  await new Promise<void>((r) => { server.listen(0, '127.0.0.1', () => r()); });
+  issuer = `http://127.0.0.1:${serverPort(server)}${issuerPath}`;
+  const authorize = (url: string, claims: Record<string, unknown>, { nonce }: { nonce?: string | null } = {}) => {
     const q = new URL(url).searchParams;
     const code = crypto.randomBytes(8).toString('hex');
     codes.set(code, { claims, nonce: nonce ?? q.get('nonce'), challenge: q.get('code_challenge'), redirectUri: q.get('redirect_uri') });
-    return new URLSearchParams({ code, state: q.get('state') });
+    return new URLSearchParams({ code, state: q.get('state') ?? '' });
   };
   return { issuer, authorize, close: () => server.close() };
 }
-export const provider = (over = {}) => ({ id: 'g-00000001', name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id',
+export const provider = (over: Record<string, unknown> = {}) => ({ id: 'g-00000001', name: 'Work', issuer: 'https://login.example.com/tenant/v2.0', clientId: 'app-id',
   clientSecret: 'shh', allowedDomains: ['example.com'], autoCreate: false, passwords: true, maxAgeHours: 0, scopePhone: PHONE, ...over });
-export const ssoResult = (claims, over = {}) => ({ mode: 'signin', identity: dk.claimsOf({ email_verified: true, ...claims }), ...over });
+export const ssoResult = (claims: Record<string, unknown>, over: Record<string, unknown> = {}) => ({ mode: 'signin', identity: dk.claimsOf({ email_verified: true, ...claims }), ...over });
 
 
 // Tracker: the server owns each command relay's remembered strike time.
-export async function trackerGate(store, call, { pull = true } = {}) {
+export async function trackerGate(store: dk.Store, call: TestCall, { pull = true } = {}) {
   await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.com', createdBy: 'test', mustChangePassword: false });
   await dk.registerGate(store, GATE_A, 'admin');
   if (pull) {
@@ -437,13 +574,13 @@ export async function trackerGate(store, call, { pull = true } = {}) {
   const cookie = await signIn(call, 'admin', PW);
   const G = `/api/gates/${GATE_A.phoneNumber}`;
   const relayTimes = async () => {
-    const fields = (await call('GET', `${G}/settings`, { cookie })).body.fields;
-    return ['relay1Time', 'relay2Time'].map((key) => fields.find((field) => field.key === key).value);
+    const fields = (await call('GET', `${G}/settings`, { cookie })).body.fields as { key: string; value: unknown }[];
+    return ['relay1Time', 'relay2Time'].map((key) => fields.find((field) => field.key === key)?.value);
   };
   return {
     cookie, G, relayTimes,
-    put: (tracker) => call('PUT', `${G}/prefs`, { cookie, body: { tracker } }),
-    settings: (body) => call('PUT', `${G}/settings`, { cookie, body }),
+    put: (tracker: unknown) => call('PUT', `${G}/prefs`, { cookie, body: { tracker } }),
+    settings: (body: unknown) => call('PUT', `${G}/settings`, { cookie, body }),
     stored: async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).tracker,
     events: () => dk.listHistory(store, GATE_A.phoneNumber),
   };
@@ -465,15 +602,15 @@ export function shortTenGate() {
   const ten = dk.convertAreaCodeMode(dk.applyResidentEdit(syntheticGate(), { directoryCode: '101', areaCode: '214', phone: '5550101' }), 10);
   return { ...ten, names: dk.namesFromWire(ten.names, dk.NAMES_10_LENGTH) };
 }
-export const filesOf = (b) => ({ 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards });
-export const baseModes = async (store, phone = PHONE) => (await dk.all(store,
+export const filesOf = (b: { names: Buffer; phone: Buffer; cards: Buffer }): dk.BoardFiles => ({ 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards });
+export const baseModes = async (store: dk.Store, phone = PHONE): Promise<(dk.AreaCodeMode | null)[]> => (await dk.all<{ area_code_mode: dk.AreaCodeMode | null }>(store,
   "SELECT DISTINCT area_code_mode FROM gate_files WHERE phone = $1 AND copy = 'base'", [dk.phoneDigits(phone)])).map((r) => r.area_code_mode);
-export const workingMode = async (store, phone = PHONE) => (await dk.one(store,
+export const workingMode = async (store: dk.Store, phone = PHONE): Promise<dk.AreaCodeMode | null | undefined> => (await dk.one<{ area_code_mode: dk.AreaCodeMode | null }>(store,
   'SELECT area_code_mode FROM gate_working WHERE phone = $1', [dk.phoneDigits(phone)]))?.area_code_mode;
-export const phoneOf101 = async (store) => dk.residentRows(await working(store)).rows.find((r) => r.directoryCode === '101').phone;
+export const phoneOf101 = async (store: dk.Store): Promise<string | undefined> => dk.residentRows(await working(store)).rows.find((r) => r.directoryCode === '101')?.phone;
 
-export async function endedJob(call, cookie, G) {
-  let job = null;
+export async function endedJob(call: TestCall, cookie: string, G: string): Promise<Record<string, unknown>> {
+  let job: Record<string, unknown> = {};
   for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
     job = (await call('GET', `${G}/job`, { cookie })).body;
     if (job.state !== 'running') break;
@@ -482,32 +619,37 @@ export async function endedJob(call, cookie, G) {
   return job;
 }
 
-export function holdAfterLoads(store, loads) {
-  const query = store.db.query;
-  let release;
-  let reached;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const atQuery = new Promise((resolve) => { reached = resolve; });
+export function holdAfterLoads(store: dk.Store, loads: number) {
+  const query = store.db.query.bind(store.db);
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const atQuery = new Promise<void>((resolve) => { reached = resolve; });
   let seen = 0;
   let held = false;
-  store.db.query = async (sql, params) => {
+  store.db.query = (async (sql: string, params?: unknown[]) => {
     if (!held && seen === loads) {
       held = true;
       reached();
       await gate;
     } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
-    return query.call(store.db, sql, params);
-  };
+    return query(sql, params);
+  }) as typeof store.db.query;
   return { atQuery, release, restore: () => { store.db.query = query; } };
 }
 
-export const boardBuffers = (board, areaCodeMode = 255) => ({ names: board['names.bin'], phone: board['phone.bin'], cards: board['cards.bin'], areaCodeMode });
-export const residentOn = (bufs, code) => dk.residentRows(bufs).rows.find((r) => r.directoryCode === code);
-export const pullLine = (job) => job.log.map((line) => line.replace(/^\S+ [AP]M {2}/, '')).find((line) => line.startsWith('Working copy updated from this pull'));
-export const baseBoard = async (store) => {
-  const { files, mode } = await dk.readBaseFiles(store, PHONE);
-  return { names: files['names.bin'], phone: files['phone.bin'], cards: files['cards.bin'], areaCodeMode: mode };
+export const boardBuffers = (board: dk.BoardFiles, areaCodeMode: dk.AreaCodeMode | null = 255): dk.BoardBuffers => ({
+  names: must(board['names.bin']),
+  phone: must(board['phone.bin']),
+  cards: must(board['cards.bin']),
+  areaCodeMode,
+});
+export const residentOn = (bufs: dk.BoardBuffers, code: string) => dk.residentRows(bufs).rows.find((r) => r.directoryCode === code);
+export const pullLine = (job: { log: string[] }) => job.log.map((line) => line.replace(/^\S+ [AP]M {2}/, '')).find((line) => line.startsWith('Working copy updated from this pull'));
+export const baseBoard = async (store: dk.Store): Promise<dk.BoardBuffers> => {
+  const { files, mode } = must(await dk.readBaseFiles(store, PHONE));
+  return { names: must(files['names.bin']), phone: must(files['phone.bin']), cards: must(files['cards.bin']), areaCodeMode: mode };
 };
 // rcv_out.bin records (no trailer, so in file order) on Oct 20 at 9:mm AM, one per minute.
-export const rcv = (...minutes) => Buffer.concat(minutes.map((m) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${m}`), 0x02, 0x30, 0x39, 0, 0xff, 0xff])));
+export const rcv = (...minutes: number[]) => Buffer.concat(minutes.map((m) => Buffer.from([0x10, 0x20, 0x09, Number(`0x${m}`), 0x02, 0x30, 0x39, 0, 0xff, 0xff])));
 

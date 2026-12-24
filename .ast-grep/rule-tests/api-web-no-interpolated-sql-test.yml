@@ -1,0 +1,15 @@
+id: api-web-no-interpolated-sql
+valid:
+  - |
+    await all(store, 'SELECT * FROM gates WHERE phone = $1', [`prefix:${phone}`]);
+  - |
+    await one(store, `SELECT id FROM users WHERE username = $1`, [user]);
+  - |
+    await run(store, 'DELETE FROM sessions WHERE id = $1', [id]);
+invalid:
+  - |
+    await all(store, `SELECT * FROM gates WHERE phone = '${phone}'`);
+  - |
+    await one(store, `SELECT * FROM users WHERE ${col} = $1`, [val]);
+  - |
+    await run(store, `DELETE FROM ${table} WHERE id = $1`, [id]);

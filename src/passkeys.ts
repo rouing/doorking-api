@@ -12,6 +12,7 @@ import {
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { all, one, run, type Store } from './db.ts';
+import { toText } from './text.ts';
 import { userKey } from './users.ts';
 import type { PasskeyInfo } from './types.ts';
 import { httpError, UnknownPasskeyError } from './errors.ts';
@@ -144,7 +145,7 @@ export const autoRegistrationOptions = (store: Store, username: string, relyingP
 async function savePasskey(store: Store, username: string, response: unknown, label: unknown, relyingParty: RelyingParty,
   registration: Registration): Promise<PasskeyInfo> {
   const name = userKey(username);
-  const title = String(label ?? '').trim() || 'Passkey';
+  const title = toText(label).trim() || 'Passkey';
   if (title.length > NAME_MAX) throw httpError(`The passkey name must be at most ${NAME_MAX} characters`);
   let verification;
   try {
@@ -160,7 +161,9 @@ async function savePasskey(store: Store, username: string, response: unknown, la
   [cred.id, name, relyingParty.rpID, Buffer.from(cred.publicKey), cred.counter, JSON.stringify(cred.transports || []), title, credentialDeviceType,
     credentialBackedUp, new Date().toISOString()]);
   if (!added) throw httpError('This passkey is already registered', 409);
-  return fromRow((await one<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE id = $1', [cred.id]))!);
+  const row = await one<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE id = $1', [cred.id]);
+  if (!row) throw httpError('Passkey could not be saved', 500);
+  return fromRow(row);
 }
 
 /**
@@ -294,7 +297,7 @@ export async function confirmWithPasskey(store: Store, username: string, respons
  * @throws HTTP 400/404 error on invalid input or conflict.
  */
 export async function renamePasskey(store: Store, username: string, id: string, label: unknown): Promise<void> {
-  const title = String(label ?? '').trim();
+  const title = toText(label).trim();
   if (!title || title.length > NAME_MAX) throw httpError(`Give the passkey a name of 1-${NAME_MAX} characters`);
   if (!await run(store, 'UPDATE passkeys SET name = $3 WHERE username = $1 AND id = $2', [userKey(username), String(id), title])) {
     throw httpError('Passkey not found', 404);

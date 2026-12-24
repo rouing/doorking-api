@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { RawData, WebSocket } from 'ws';
 import * as dk from '../../index.ts';
 import { logger } from '../../src/logging.ts';
 import {
@@ -29,10 +30,14 @@ import {
   type BridgesDeps,
   type PendingBridgeDevice,
 } from './helpers.ts';
+
 import type { ConfigTrials } from './config-trial.ts';
 import type { ConsoleAuth } from './console-auth.ts';
 import type { BridgeHealth } from './health.ts';
 import type { BridgeState } from './state.ts';
+
+const rawDataToBuffer = (data: RawData): Buffer =>
+  Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
 
 export function createWsUpgrade(
   deps: BridgesDeps,
@@ -104,11 +109,12 @@ export function createWsUpgrade(
 
       const authHeader = req.headers.authorization;
       const match = typeof authHeader === 'string' ? AUTH_HEADER_RE.exec(authHeader) : null;
-      if (!match) {
+      const rawDeviceId = match?.[1];
+      if (!rawDeviceId) {
         abortHandshake(socket, 400, 'Malformed Authorization header');
         return;
       }
-      const headerDeviceId = match[1];
+      const headerDeviceId: string = rawDeviceId;
 
       state.incUnauthTotal();
       unauthByAddr.set(addrKey, (unauthByAddr.get(addrKey) ?? 0) + 1);
@@ -163,12 +169,14 @@ export function createWsUpgrade(
         let binaryWindowStart = Date.now();
         let binaryBytesInWindow = 0;
 
-        const resetInactivity = () => {
-          if (inactivityTimer) clearTimeout(inactivityTimer);
-          inactivityTimer = setTimeout(() => {
+        const resetInactivity = (): ReturnType<typeof setTimeout> => {
+          clearTimeout(inactivityTimer ?? undefined);
+          const timer = setTimeout(() => {
             ws.terminate();
           }, INACTIVITY_TIMEOUT_MS);
-          if (typeof inactivityTimer.unref === 'function') inactivityTimer.unref();
+          if (typeof timer.unref === 'function') timer.unref();
+          inactivityTimer = timer;
+          return timer;
         };
 
         const authTimer = setTimeout(() => {
@@ -223,7 +231,7 @@ export function createWsUpgrade(
               ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
               return;
             }
-            const raw = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+            const raw = rawDataToBuffer(data).toString('utf8');
             if (Buffer.byteLength(raw, 'utf8') > dk.BRIDGE_MAX_TEXT_BYTES) {
               ws.close(dk.BRIDGE_CLOSE_CODES.MESSAGE_TOO_BIG);
               return;
@@ -242,7 +250,7 @@ export function createWsUpgrade(
           resetInactivity();
 
           if (isBinary) {
-            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+            const buf = rawDataToBuffer(data);
             if (liveSockets.get(headerDeviceId) === ws && bridgeLinks.handleBinary(headerDeviceId, buf, connHandle ?? undefined)) {
               return;
             }
@@ -271,7 +279,7 @@ export function createWsUpgrade(
           }
           textTokens -= 1;
 
-          const raw = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+          const raw = rawDataToBuffer(data).toString('utf8');
           if (Buffer.byteLength(raw, 'utf8') > dk.BRIDGE_MAX_TEXT_BYTES) {
             ws.close(dk.BRIDGE_CLOSE_CODES.MESSAGE_TOO_BIG);
             return;
@@ -353,47 +361,9 @@ export function createWsUpgrade(
 
               const existingLive = liveSockets.get(verified.deviceId);
               if (existingLive && existingLive !== ws) {
-                await maybeRecordDupHistory(verified.deviceId, row.gate_phone);
-                const oldAlive = await pingForDuplicate(existingLive);
-                if (ws.readyState !== ws.OPEN || state.isStopping()) {
-                  if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
-                  return;
-                }
-                const currentLive = liveSockets.get(verified.deviceId);
-                if (currentLive !== undefined && currentLive !== existingLive) {
-                  ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED, 'REPLACED');
-                  return;
-                }
-                if (oldAlive && currentLive === existingLive) {
-                  ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
-                  return;
-                }
-                if (currentLive === existingLive) {
-                  const oldHandle = bridgeLinks.connectionOf(verified.deviceId);
-                  if (oldHandle) bridgeLinks.detach(verified.deviceId, oldHandle);
-                  liveSockets.delete(verified.deviceId);
-                  try {
-                    existingLive.close(dk.BRIDGE_CLOSE_CODES.REPLACED);
-                  } catch {
-                    existingLive.terminate();
-                  }
-                }
-                try {
-                  const freshRow = await dk.getBridgeDevice(store, verified.deviceId);
-                  if (ws.readyState !== ws.OPEN || state.isStopping()) {
-                    if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
-                    return;
-                  }
-                  if (!freshRow || freshRow.revoked_at !== null) {
-                    ws.close(dk.BRIDGE_CLOSE_CODES.REVOKED);
-                    return;
-                  }
-                  row = freshRow;
-                } catch (err) {
-                  logger('bridge').warn`Bridge ${verified.deviceId} DB re-check failed: ${(err as Error).message}`;
-                  if (ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
-                  return;
-                }
+                const freshRow = await replaceExistingLive(verified.deviceId, row.gate_phone, existingLive);
+                if (!freshRow) return;
+                row = freshRow;
               }
 
               if (bridgeLinks.onlineCount() >= MAX_LIVE_TOTAL) {
@@ -493,7 +463,7 @@ export function createWsUpgrade(
             }
 
             const now = Date.now();
-            startHeartbeat();
+            const timers = startHeartbeat();
             const pendingEntry: PendingBridgeDevice = {
               deviceId: verified.deviceId,
               spkiBase64: verified.spkiBase64,
@@ -510,8 +480,8 @@ export function createWsUpgrade(
               claimCodeHash: null,
               lastButtonAt: null,
               hasActiveConsoleAuth: false,
-              pingTimer: pingTimer!,
-              inactivityTimer: inactivityTimer!,
+              pingTimer: timers.pingTimer,
+              inactivityTimer: timers.inactivityTimer,
               expiryTimer: undefined,
               onPromoted: (handle) => { connHandle = handle; },
             };
@@ -533,14 +503,64 @@ export function createWsUpgrade(
           }
         }
 
-        function startHeartbeat(): void {
-          pingTimer = setInterval(() => {
+        async function replaceExistingLive(
+          deviceId: string,
+          gatePhone: string,
+          existingLive: WebSocket,
+        ): Promise<dk.BridgeDeviceRow | null> {
+          await maybeRecordDupHistory(deviceId, gatePhone);
+          const oldAlive = await pingForDuplicate(existingLive);
+          if (ws.readyState !== ws.OPEN || state.isStopping()) {
+            if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+            return null;
+          }
+          const currentLive = liveSockets.get(deviceId);
+          if (currentLive !== undefined && currentLive !== existingLive) {
+            ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED, 'REPLACED');
+            return null;
+          }
+          if (oldAlive && currentLive === existingLive) {
+            ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
+            return null;
+          }
+          if (currentLive === existingLive) {
+            const oldHandle = bridgeLinks.connectionOf(deviceId);
+            if (oldHandle) bridgeLinks.detach(deviceId, oldHandle);
+            liveSockets.delete(deviceId);
+            try {
+              existingLive.close(dk.BRIDGE_CLOSE_CODES.REPLACED);
+            } catch {
+              existingLive.terminate();
+            }
+          }
+          try {
+            const freshRow = await dk.getBridgeDevice(store, deviceId);
+            if (ws.readyState !== ws.OPEN || state.isStopping()) {
+              if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+              return null;
+            }
+            if (!freshRow || freshRow.revoked_at !== null) {
+              ws.close(dk.BRIDGE_CLOSE_CODES.REVOKED);
+              return null;
+            }
+            return freshRow;
+          } catch (err) {
+            logger('bridge').warn`Bridge ${deviceId} DB re-check failed: ${(err as Error).message}`;
+            if (ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
+            return null;
+          }
+        }
+
+        function startHeartbeat(): { pingTimer: ReturnType<typeof setInterval>; inactivityTimer: ReturnType<typeof setTimeout> } {
+          const ping = setInterval(() => {
             if (ws.readyState === ws.OPEN) {
               ws.ping();
             }
           }, PING_INTERVAL_MS);
-          if (typeof pingTimer.unref === 'function') pingTimer.unref();
-          resetInactivity();
+          if (typeof ping.unref === 'function') ping.unref();
+          pingTimer = ping;
+          const inactivity = resetInactivity();
+          return { pingTimer: ping, inactivityTimer: inactivity };
         }
 
         function handleRegisteredMessage(deviceId: string, parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>): void {

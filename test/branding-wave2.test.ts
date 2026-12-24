@@ -11,6 +11,7 @@ import zlib from 'node:zlib';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
+import { must } from './helpers/assert.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -50,7 +51,7 @@ const VALID_WEBP_VP8L_1X1 = Buffer.from(
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
+    c ^= must(buf[i]);
     for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
   }
   return (c ^ 0xffffffff) >>> 0;
@@ -389,8 +390,8 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     const gatesRes = await call('GET', '/api/gates', { cookie: strongAdminCookie });
     assert.strictEqual(gatesRes.status, 200);
     const gates = gatesRes.body.gates as Array<Record<string, unknown>>;
-    const gateAInfo = gates.find((g) => g.phoneNumber === GATE_A.phoneNumber)!;
-    const gateBInfo = gates.find((g) => g.phoneNumber === GATE_B.phoneNumber)!;
+    const gateAInfo = must(gates.find((g) => g.phoneNumber === GATE_A.phoneNumber));
+    const gateBInfo = must(gates.find((g) => g.phoneNumber === GATE_B.phoneNumber));
     assert.strictEqual(gateAInfo.logoUrl, url1);
     assert.strictEqual(gateAInfo.logoMode, 'with_name');
     assert.strictEqual(gateAInfo.logoSlug, 'oakridge');
@@ -457,11 +458,11 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     });
     const working: dk.WorkingState = {
       dirDigits: 3,
-      areaCodeMode: 0,
+      areaCodeMode: 10,
       areaCodes: ['555'],
-      middlePointer: 0,
+      middlePointer: '000000',
       residents: [{
-        directoryCode: '101', type: 'resident', name: 'Alice Resident', areaCode: '555', phone: '1234567',
+        directoryCode: '101', type: 'Resident', name: 'Alice Resident', areaCode: '555', phone: '1234567',
         entryCode: '4321', hidden: false, securityLevel: 0, floor: '', elevatorRef: '',
       }],
       cards: [],
@@ -627,13 +628,15 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     const r1 = await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.deepStrictEqual(r1, { sent: 1, failed: 0 });
     assert.strictEqual(sent.length, 1);
-    assert.ok(sent[0].html?.includes('src="cid:gate-logo"'));
-    assert.ok(sent[0].html?.includes('Oakridge Condos'));
-    assert.strictEqual(sent[0].attachments?.length, 1);
-    assert.strictEqual(sent[0].attachments![0].cid, 'gate-logo');
-    assert.strictEqual(sent[0].attachments![0].contentType, 'image/png');
-    assert.strictEqual(sent[0].attachments![0].contentDisposition, 'inline');
-    assert.deepStrictEqual(sent[0].attachments![0].content, VALID_PNG_1X1);
+    const firstMsg = must(sent[0]);
+    assert.ok(firstMsg.html?.includes('src="cid:gate-logo"'));
+    assert.ok(firstMsg.html?.includes('Oakridge Condos'));
+    const firstAtt = must(firstMsg.attachments?.[0]);
+    assert.strictEqual(firstMsg.attachments?.length, 1);
+    assert.strictEqual(firstAtt.cid, 'gate-logo');
+    assert.strictEqual(firstAtt.contentType, 'image/png');
+    assert.strictEqual(firstAtt.contentDisposition, 'inline');
+    assert.deepStrictEqual(firstAtt.content, VALID_PNG_1X1);
 
     // Queue a second email, then delete the logo BEFORE sendQueued runs -> no broken cid:, no attachments.
     const msg2 = dk.messages.invite('https://gate.example.com', 'bob', 'admin', 'Oakridge Condos', 'tok2');
@@ -647,8 +650,9 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
     const r2 = await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.deepStrictEqual(r2, { sent: 1, failed: 0 });
     assert.strictEqual(sent.length, 2);
-    assert.ok(!sent[1].html?.includes('cid:gate-logo'));
-    assert.strictEqual(sent[1].attachments, undefined);
+    const secondMsg = must(sent[1]);
+    assert.ok(!secondMsg.html?.includes('cid:gate-logo'));
+    assert.strictEqual(secondMsg.attachments, undefined);
   }));
 });
 
@@ -827,7 +831,7 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     assert.strictEqual(rBannerDark2.body.logoDarkUrl, urls[1]);
     assert.strictEqual(rBannerDark2.body.bannerUrl, urls[2]);
     assert.notStrictEqual(rBannerDark2.body.bannerDarkUrl, urls[3]);
-    assert.strictEqual((await call('GET', urls[3])).status, 404);
+    assert.strictEqual((await call('GET', must(urls[3]))).status, 404);
     assert.strictEqual((await call('GET', String(rBannerDark2.body.bannerDarkUrl))).status, 200);
 
     // PUT /logo/settings returns all 4 URLs intact.
@@ -894,8 +898,8 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     assert.strictEqual(delOne.body.logoDarkUrl, null);
     assert.strictEqual(delOne.body.bannerUrl, urls[2]);
     assert.strictEqual(delOne.body.bannerDarkUrl, rBannerDark2.body.bannerDarkUrl);
-    assert.strictEqual((await call('GET', urls[1])).status, 404);
-    assert.strictEqual((await call('GET', urls[0])).status, 200);
+    assert.strictEqual((await call('GET', must(urls[1]))).status, 404);
+    assert.strictEqual((await call('GET', must(urls[0]))).status, 200);
 
     // Deleting the last remaining slot on Gate B deletes the entire row and returns all nulls + default logoMode.
     const delLast = await call('DELETE', `/api/gates/${GATE_B.phoneNumber}/logo?slot=banner`, {
@@ -928,16 +932,15 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
       logoMode: 'with_name',
       logoSlug: null,
     });
-    assert.strictEqual((await call('GET', urls[0])).status, 404);
-    assert.strictEqual((await call('GET', urls[2])).status, 404);
+    assert.strictEqual((await call('GET', must(urls[0]))).status, 404);
+    assert.strictEqual((await call('GET', must(urls[2]))).status, 404);
     assert.strictEqual((await call('GET', String(rBannerDark2.body.bannerDarkUrl))).status, 404);
   }));
 
   test('renderHtmlEmail banner header omits duplicate brand name in both logoMode values while icon mode respects logoMode', () => {
     const extractHeader = (html: string): string => {
       const match = /<!--DK_BRAND_HEADER-->([\s\S]*?)<!--\/DK_BRAND_HEADER-->/.exec(html);
-      assert.ok(match, 'expected DK_BRAND_HEADER block');
-      return match[1];
+      return must(match?.[1], 'expected DK_BRAND_HEADER block');
     };
 
     for (const logoMode of ['with_name', 'replace_name'] as const) {
@@ -998,8 +1001,7 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     };
     const extractHeader = (html?: string): string => {
       const match = /<!--DK_BRAND_HEADER-->([\s\S]*?)<!--\/DK_BRAND_HEADER-->/.exec(html || '');
-      assert.ok(match, 'expected DK_BRAND_HEADER block');
-      return match[1];
+      return must(match?.[1], 'expected DK_BRAND_HEADER block');
     };
 
     // 1. Dark-only slot -> getGateLogoByPhone returns null; email renders standard blue header without CID attachment.
@@ -1013,8 +1015,9 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 1);
-    assert.ok(!sent[0].html?.includes('cid:gate-logo'));
-    assert.strictEqual(sent[0].attachments, undefined);
+    const darkMsg = must(sent[0]);
+    assert.ok(!darkMsg.html?.includes('cid:gate-logo'));
+    assert.strictEqual(darkMsg.attachments, undefined);
 
     // 2. Add Light Icon (with_name default) -> email embeds Light Icon with height="32", max-width:160px, and visible brand label.
     await dk.upsertGateLogo(store, GATE_A.phoneNumber, { slot: 'icon', mime: 'image/png', bytes: iconBytes, logoMode: 'with_name' });
@@ -1029,11 +1032,12 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 2);
-    const iconWithNameHeader = extractHeader(sent[1].html);
+    const iconWithNameMsg = must(sent[1]);
+    const iconWithNameHeader = extractHeader(iconWithNameMsg.html);
     assert.ok(iconWithNameHeader.includes('height="32"'));
     assert.ok(iconWithNameHeader.includes('max-width:160px'));
     assert.ok(iconWithNameHeader.includes('>Oakridge Condos</span>'));
-    assert.deepStrictEqual(sent[1].attachments?.[0].content, iconBytes);
+    assert.deepStrictEqual(iconWithNameMsg.attachments?.[0]?.content, iconBytes);
 
     // 2b. Light Icon with replace_name -> omits brand label next to icon.
     await dk.updateGateLogoSettings(store, GATE_A.phoneNumber, { logoMode: 'replace_name' });
@@ -1045,7 +1049,7 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 3);
-    const iconReplaceHeader = extractHeader(sent[2].html);
+    const iconReplaceHeader = extractHeader(must(sent[2]).html);
     assert.ok(iconReplaceHeader.includes('height="32"'));
     assert.ok(iconReplaceHeader.includes('alt="Oakridge Condos"'));
     assert.ok(!iconReplaceHeader.includes('>Oakridge Condos<'));
@@ -1063,13 +1067,14 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 4);
-    const bannerWithHeader = extractHeader(sent[3].html);
+    const bannerWithMsg = must(sent[3]);
+    const bannerWithHeader = extractHeader(bannerWithMsg.html);
     assert.ok(bannerWithHeader.includes('background-color:#FFFFFF'));
     assert.ok(bannerWithHeader.includes('height="48"'));
     assert.ok(bannerWithHeader.includes('max-height:48px;max-width:320px;width:auto;height:auto;display:block;border:0;'));
     assert.ok(bannerWithHeader.includes('alt="Oakridge Condos"'));
     assert.ok(!bannerWithHeader.includes('>Oakridge Condos<'));
-    assert.deepStrictEqual(sent[3].attachments?.[0].content, bannerBytes);
+    assert.deepStrictEqual(bannerWithMsg.attachments?.[0]?.content, bannerBytes);
 
     // 3b. Light Banner with replace_name -> also omits duplicate brand text while keeping alt.
     await dk.updateGateLogoSettings(store, GATE_A.phoneNumber, { logoMode: 'replace_name' });
@@ -1081,7 +1086,7 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     await dk.sendQueued(store, fakeMailer, 'noreply@example.com');
     assert.strictEqual(sent.length, 5);
-    const bannerReplaceHeader = extractHeader(sent[4].html);
+    const bannerReplaceHeader = extractHeader(must(sent[4]).html);
     assert.ok(bannerReplaceHeader.includes('height="48"'));
     assert.ok(bannerReplaceHeader.includes('alt="Oakridge Condos"'));
     assert.ok(!bannerReplaceHeader.includes('>Oakridge Condos<'));
@@ -1095,7 +1100,7 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
     });
     assert.strictEqual(testRes.ok, true);
     assert.strictEqual(sent.length, 6);
-    const testHeader = extractHeader(sent[5].html);
+    const testHeader = extractHeader(must(sent[5]).html);
     assert.ok(testHeader.includes('height="48"'));
     assert.ok(testHeader.includes('max-width:320px'));
     assert.ok(testHeader.includes('alt="Oakridge Condos"'));
@@ -1150,11 +1155,11 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
       assert.strictEqual(domPut.status, 200);
       assert.strictEqual(domPut.body.hubOrigin, 'https://gate.example.com');
       assert.strictEqual(domPut.body.verifiedGateCount, 2);
-      expectedTxt = String((domPut.body.expected as Record<string, unknown>).txtValue || '');
+      expectedTxt = dk.toText((domPut.body.expected as Record<string, unknown>).txtValue);
 
       // Pending domain is NOT returned as customDomain on GET /api/gates.
       const gatesPending = await call('GET', '/api/gates', { cookie });
-      const pendingGateA = (gatesPending.body.gates as Array<Record<string, unknown>>).find((g) => g.phoneNumber === GATE_A.phoneNumber)!;
+      const pendingGateA = must((gatesPending.body.gates as Array<Record<string, unknown>>).find((g) => g.phoneNumber === GATE_A.phoneNumber));
       assert.strictEqual(pendingGateA.customDomain, null);
 
       // Verify DNS -> verified domain appears in GET /api/gates and GET /api/session.gate.customDomain.
@@ -1166,8 +1171,8 @@ describe('Gate Branding v2: 4 slots, banner scaling, per-slot CRUD, email banner
 
       const gatesVerified = await call('GET', '/api/gates', { cookie });
       const gList = gatesVerified.body.gates as Array<Record<string, unknown>>;
-      const gA = gList.find((g) => g.phoneNumber === GATE_A.phoneNumber)!;
-      const gB = gList.find((g) => g.phoneNumber === GATE_B.phoneNumber)!;
+      const gA = must(gList.find((g) => g.phoneNumber === GATE_A.phoneNumber));
+      const gB = must(gList.find((g) => g.phoneNumber === GATE_B.phoneNumber));
       assert.strictEqual(gA.customDomain, 'oakridge.hoa.org');
       assert.strictEqual(gB.customDomain, null);
 

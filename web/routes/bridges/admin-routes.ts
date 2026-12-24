@@ -470,7 +470,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       const owned = await requireActiveOwnedBridge(gate.phoneNumber, params.id);
       await bridges.consumeAdminWrite(session.user, owned.id);
       if (bridgeLinks.isOnline(owned.id)) {
-        return [409, { code: 'bridge_online', error: 'The bridge is online. Use a one-time local sign-in grant instead.' }];
+        return [409, { code: 'BRIDGE_ONLINE', error: 'The bridge is online. Use a one-time local sign-in grant instead.' }];
       }
       const revealed = await dk.revealBreakGlassUser(store, owned.id, session.user, gate.phoneNumber);
       await dk.addEvent(store, gate.phoneNumber, {
@@ -496,7 +496,7 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
       const entries = await dk.listBridgeAudit(store, owned.id, limit, beforeId);
       return [200, {
         entries,
-        nextBefore: entries.length === limit ? entries[entries.length - 1].id : null,
+        nextBefore: entries.length === limit ? entries[entries.length - 1]?.id ?? null : null,
       }];
     })),
   ];

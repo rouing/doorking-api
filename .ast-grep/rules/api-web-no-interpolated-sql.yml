@@ -1,0 +1,21 @@
+id: api-web-no-interpolated-sql
+language: typescript
+severity: error
+message: Avoid template-string interpolation in SQL passed to all()/one()/run() inside api/web/ routes; use bound $1/$2 parameters.
+note: Keep route SQL static and pass user/request values through the parameter array (`all(store, 'SELECT ... WHERE id = $1', [id])`).
+files:
+  - "web/**/*.ts"
+rule:
+  any:
+    - pattern: all($S, $SQL)
+    - pattern: all($S, $SQL, $PARAMS)
+    - pattern: one($S, $SQL)
+    - pattern: one($S, $SQL, $PARAMS)
+    - pattern: run($S, $SQL)
+    - pattern: run($S, $SQL, $PARAMS)
+constraints:
+  SQL:
+    kind: template_string
+    has:
+      kind: template_substitution
+      stopBy: end

@@ -3,6 +3,7 @@
 // primitives, gap preservation, TalkTime, inverted flags, CellPass, Master Code, and round-trip/rebuild helpers.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import {
   ACCOUNT_NAME_OFFSET,
   ACCOUNT_NAME_SIZE,
@@ -210,8 +211,8 @@ test('TalkTime edges (0:10, 0:49, 0:50, 0:59, 1:00, 4:15) encode true wire secon
 
 test('inverted flags and standard booleans', () => {
   const buf = handBuiltVector();
-  assert.equal(decodeInvertedBool1812(buf[INTERCOM_MODE_OFFSET]), true);
-  assert.equal(decodeInvertedBool1812(buf[SLAVE_MODE_OFFSET]), false);
+  assert.equal(decodeInvertedBool1812(must(buf[INTERCOM_MODE_OFFSET])), true);
+  assert.equal(decodeInvertedBool1812(must(buf[SLAVE_MODE_OFFSET])), false);
   assert.equal(encodeInvertedBool1812(true), 0);
   assert.equal(encodeInvertedBool1812(false), 1);
   assert.equal(decodeBool1812(0), false);
@@ -354,7 +355,7 @@ test('coveredOffsets1812 and extraBytes1812 preserve every unmapped gap and slot
   const rt = checkRoundTrip1812(buf, (scrambled) => {
     const out = Buffer.from(scrambled);
     for (let i = 0; i < DATA1812_SIZE; i++) {
-      if (covered[i] !== 0) out[i] = buf[i];
+      if (covered[i] !== 0) out[i] = must(buf[i]);
     }
     return out;
   });
@@ -364,7 +365,7 @@ test('coveredOffsets1812 and extraBytes1812 preserve every unmapped gap and slot
     const out = Buffer.from(blank);
     applyExtraBytes1812(out, extra);
     for (let i = 0; i < DATA1812_SIZE; i++) {
-      if (covered[i] !== 0) out[i] = buf[i];
+      if (covered[i] !== 0) out[i] = must(buf[i]);
     }
     return out;
   });

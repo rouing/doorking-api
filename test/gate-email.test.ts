@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
+import { must } from './helpers/assert.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -282,6 +283,23 @@ describe('gate-email SSRF & DNS-rebinding defenses', () => {
         `expected host "${host}" to be rejected`,
       );
     }
+
+    await assert.rejects(
+      () => dk.resolveSafeSmtpHost(`${'a'.repeat(64)}.example.com`, { dnsLookup }),
+      (err: Error & { status?: number }) => err.status === 400,
+      'expected 64-character label to be rejected',
+    );
+  });
+
+  test('accepts consecutive-hyphen and xn-- DNS labels for SMTP hosts', async () => {
+    const dnsLookup = makeDnsLookup({
+      'a--b.example.com': [{ address: '93.184.216.34', family: 4 }],
+      'xn--bcher-kva.example.com': [{ address: '93.184.216.34', family: 4 }],
+    });
+    const doubleHyphen = await dk.resolveSafeSmtpHost('a--b.example.com', { dnsLookup });
+    assert.strictEqual(doubleHyphen.originalHost, 'a--b.example.com');
+    const puny = await dk.resolveSafeSmtpHost('xn--bcher-kva.example.com', { dnsLookup });
+    assert.strictEqual(puny.originalHost, 'xn--bcher-kva.example.com');
   });
 
   test('blocks split-horizon DNS when ANY record is non-unicast and prefers IPv4 over IPv6 when pinning', async () => {
@@ -381,12 +399,13 @@ describe('gate-email SSRF & DNS-rebinding defenses', () => {
 
     await dk.sendViaGateSmtp(smtp, msg, { dnsLookup, createTransport: fakeCreateTransport });
     assert.strictEqual(transportOptsSeen.length, 1);
-    assert.strictEqual(transportOptsSeen[0].host, '93.184.216.34');
-    assert.strictEqual(transportOptsSeen[0].port, 587);
-    assert.strictEqual(transportOptsSeen[0].secure, false);
-    assert.strictEqual(transportOptsSeen[0].requireTLS, true);
-    assert.strictEqual(transportOptsSeen[0].servername, 'rebind.example.com');
-    assert.deepStrictEqual(transportOptsSeen[0].tls, { servername: 'rebind.example.com', minVersion: 'TLSv1.2' });
+    const seen0 = must(transportOptsSeen[0]);
+    assert.strictEqual(seen0.host, '93.184.216.34');
+    assert.strictEqual(seen0.port, 587);
+    assert.strictEqual(seen0.secure, false);
+    assert.strictEqual(seen0.requireTLS, true);
+    assert.strictEqual(seen0.servername, 'rebind.example.com');
+    assert.deepStrictEqual(seen0.tls, { servername: 'rebind.example.com', minVersion: 'TLSv1.2' });
     assert.strictEqual(closedCount, 1);
 
     // On send failure, transport still closes and error is sanitized (never leaks raw password).
@@ -937,19 +956,22 @@ describe('sendQueued outbox routing, inline logo, and per-row failure isolation'
     assert.deepStrictEqual(res, { sent: 3, failed: 0 });
 
     assert.strictEqual(platformSent.length, 2);
-    assert.strictEqual(platformSent[0].from, '"Oakridge Estates" <noreply@platform.example.com>');
-    assert.strictEqual(platformSent[0].replyTo, 'hoa@oakridge.org');
-    assert.strictEqual(platformSent[1].from, 'DoorKing <noreply@platform.example.com>');
-    assert.strictEqual(platformSent[1].replyTo, undefined);
+    const p0 = must(platformSent[0]);
+    const p1 = must(platformSent[1]);
+    assert.strictEqual(p0.from, '"Oakridge Estates" <noreply@platform.example.com>');
+    assert.strictEqual(p0.replyTo, 'hoa@oakridge.org');
+    assert.strictEqual(p1.from, 'DoorKing <noreply@platform.example.com>');
+    assert.strictEqual(p1.replyTo, undefined);
 
     assert.strictEqual(gateSmtpSent.length, 1);
-    assert.strictEqual(gateSmtpSent[0].smtp.host, 'smtp.gateb.org');
-    assert.strictEqual(gateSmtpSent[0].smtp.password, 'pine-secret');
-    assert.strictEqual(gateSmtpSent[0].msg.from, '"Pinecrest Gate Team" <gate@pinecrest.org>');
-    assert.strictEqual(gateSmtpSent[0].msg.replyTo, 'support@pinecrest.org');
-    assert.strictEqual(gateSmtpSent[0].msg.attachments?.length, 1);
-    assert.strictEqual(gateSmtpSent[0].msg.attachments?.[0].cid, 'gate-logo');
-    assert.ok(gateSmtpSent[0].msg.html?.includes('cid:gate-logo'));
+    const g0 = must(gateSmtpSent[0]);
+    assert.strictEqual(g0.smtp.host, 'smtp.gateb.org');
+    assert.strictEqual(g0.smtp.password, 'pine-secret');
+    assert.strictEqual(g0.msg.from, '"Pinecrest Gate Team" <gate@pinecrest.org>');
+    assert.strictEqual(g0.msg.replyTo, 'support@pinecrest.org');
+    assert.strictEqual(g0.msg.attachments?.length, 1);
+    assert.strictEqual(must(g0.msg.attachments?.[0]).cid, 'gate-logo');
+    assert.ok(g0.msg.html?.includes('cid:gate-logo'));
 
     // Also verify fromName override in default mode takes precedence over siteName.
     await dk.upsertGateEmailSettings(
@@ -971,8 +993,9 @@ describe('sendQueued outbox routing, inline logo, and per-row failure isolation'
       { async sendMail(m) { platformSent.push(m); } },
       'DoorKing <noreply@platform.example.com>',
     );
-    assert.strictEqual(platformSent[2].from, '"Oakridge Management" <noreply@platform.example.com>');
-    assert.strictEqual(platformSent[2].replyTo, undefined);
+    const p2 = must(platformSent[2]);
+    assert.strictEqual(p2.from, '"Oakridge Management" <noreply@platform.example.com>');
+    assert.strictEqual(p2.replyTo, undefined);
 
     // When platform mailer is NULL, Gate B SMTP still delivers cleanly!
     await dk.queueEmail(store, {
@@ -1092,10 +1115,11 @@ describe('sendQueued outbox routing, inline logo, and per-row failure isolation'
     assert.strictEqual(defaultRes.ok, true);
     assert.strictEqual(defaultRes.mode, 'default');
     assert.strictEqual(platformSent.length, 1);
-    assert.ok(platformSent[0].html?.includes('cid:gate-logo'));
-    assert.ok(!platformSent[0].html?.includes('>Oakridge Estates</span>'), 'replace_name hides text label next to inline logo');
-    assert.strictEqual(platformSent[0].attachments?.length, 1);
-    assert.deepStrictEqual(platformSent[0].attachments?.[0], {
+    const logoP0 = must(platformSent[0]);
+    assert.ok(logoP0.html?.includes('cid:gate-logo'));
+    assert.ok(!logoP0.html?.includes('>Oakridge Estates</span>'), 'replace_name hides text label next to inline logo');
+    assert.strictEqual(logoP0.attachments?.length, 1);
+    assert.deepStrictEqual(logoP0.attachments?.[0], {
       filename: 'gate-logo.png',
       content: VALID_PNG_1X1,
       contentType: 'image/png',
@@ -1138,10 +1162,11 @@ describe('sendQueued outbox routing, inline logo, and per-row failure isolation'
     assert.strictEqual(smtpRes.ok, true);
     assert.strictEqual(smtpRes.mode, 'smtp');
     assert.strictEqual(smtpSent.length, 1);
-    assert.ok(smtpSent[0].html?.includes('cid:gate-logo'));
-    assert.ok(smtpSent[0].html?.includes('>Pinecrest Villas</span>'), 'with_name renders brand label next to inline logo');
-    assert.strictEqual(smtpSent[0].attachments?.length, 1);
-    assert.deepStrictEqual(smtpSent[0].attachments?.[0], {
+    const logoS0 = must(smtpSent[0]);
+    assert.ok(logoS0.html?.includes('cid:gate-logo'));
+    assert.ok(logoS0.html?.includes('>Pinecrest Villas</span>'), 'with_name renders brand label next to inline logo');
+    assert.strictEqual(logoS0.attachments?.length, 1);
+    assert.deepStrictEqual(logoS0.attachments?.[0], {
       filename: 'gate-logo.jpg',
       content: jpegBytes,
       contentType: 'image/jpeg',
@@ -1262,8 +1287,9 @@ describe('HTTP routes: GET/PUT/DELETE /api/gates/:phone/email and POST /api/gate
         assert.strictEqual(testOk.body.sentTo, 'admina@oakridge.org');
         assert.ok(typeof testOk.body.testedAt === 'string');
         assert.strictEqual(gateSent.length, 1);
-        assert.strictEqual(gateSent[0].msg.to, 'admina@oakridge.org');
-        assert.strictEqual(gateSent[0].msg.replyTo, 'office@oakridge.org');
+        const testMsg0 = must(gateSent[0]);
+        assert.strictEqual(testMsg0.msg.to, 'admina@oakridge.org');
+        assert.strictEqual(testMsg0.msg.replyTo, 'office@oakridge.org');
 
         const getAfterTest = await call('GET', `/api/gates/${GATE_A.phoneNumber}/email`, { cookie: adminWeak });
         assert.strictEqual(getAfterTest.body.testedAt, testOk.body.testedAt);
@@ -1376,10 +1402,10 @@ describe('HTTP routes: GET/PUT/DELETE /api/gates/:phone/email and POST /api/gate
 });
 
 describe('sendEmails outbox runner', () => {
-  type MailModule = {
+  interface MailModule {
     mailTo: (to: string, msg: { subject: string; text: string }, kind: string) => Promise<boolean>;
     mailIdle: () => Promise<unknown>;
-  };
+  }
   const mailOf = (app: Application) => (app as unknown as { modules: { mail: MailModule } }).modules.mail;
   const within = (p: Promise<unknown>, ms: number): Promise<boolean> =>
     Promise.race([p.then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), ms).unref(); })]);

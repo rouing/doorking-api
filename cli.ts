@@ -7,7 +7,7 @@ import promptPassword from '@inquirer/password';
 import * as dk from './index.ts';
 
 const csvCell = (value: unknown): string => {
-  const text = value == null ? '' : String(value);
+  const text = value === null || value === undefined ? '' : dk.toText(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 const toCsv = (columns: [string, string][], rows: object[]): string => [columns.map((column) => column[0]),
@@ -22,8 +22,10 @@ const toCsv = (columns: [string, string][], rows: object[]): string => [columns.
  */
 function phoneModeFor(file: string) {
   const dir = path.dirname(file);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified directory
   const names = fs.readdirSync(dir).find((name) => name.toLowerCase() === 'names.bin');
   // Files read from a folder have no recorded area-code mode: null detects it from names.bin.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified directory
   return names ? dk.namesLayout(fs.readFileSync(path.join(dir, names)), null).areaCodeMode : 255;
 }
 
@@ -32,6 +34,7 @@ function output(text: string, outFile?: string) {
     process.stdout.write(text);
     return;
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI writes user-specified --out file
   fs.writeFileSync(outFile, text);
   console.error(`Wrote ${outFile}`);
 }
@@ -59,14 +62,14 @@ async function askHidden(message: string): Promise<string> {
       let data = '';
       process.stdin.setEncoding('utf8');
       process.stdin.on('data', (chunk: string | Buffer) => { data += chunk.toString(); });
-      process.stdin.on('end', () => resolve(data.split(/\r?\n/)[0]));
+      process.stdin.on('end', () => resolve(data.split(/\r?\n/)[0] ?? ''));
       process.stdin.on('error', reject);
     });
   }
   try {
     return await promptPassword({ message, mask: '*' }, { output: process.stderr });
   } catch (err) {
-    if ((err as Error).name === 'ExitPromptError') throw new Error('Cancelled');
+    if ((err as Error).name === 'ExitPromptError') throw new Error('Cancelled', { cause: err });
     throw err;
   }
 }
@@ -119,10 +122,11 @@ program.command('db-setup')
     if (!admin.trim()) throw new Error('No admin connection URL');
     const databases = [login.name, ...(opts.testDb ? [cfg.database.testName] : [])];
     for (const step of await dk.setupDatabase({ connectionString: admin.trim() }, { ...login, databases })) console.error(step);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured server keyFile path
     const hadKey = fs.existsSync(cfg.paths.keyFile);
     await withDatabase(async (store) => {
       const tables = await dk.all<{ n: number }>(store, "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public'");
-      console.error(`Schema: ${path.relative(process.cwd(), dk.SCHEMA_FILE)} loaded into ${login.name} as ${login.user} (${tables[0].n} tables)`);
+      console.error(`Schema: ${path.relative(process.cwd(), dk.SCHEMA_FILE)} loaded into ${login.name} as ${login.user} (${tables[0]?.n ?? 0} tables)`);
     });
     console.error(`Encryption key: ${cfg.paths.keyFile} (${hadKey ? 'already there' : 'created; back it up with the database'})`);
   });
@@ -219,41 +223,66 @@ program.command('transactions <file>')
 
 program.command('phones <file>')
   .description('Export phone.bin as CSV')
-  .action((file: string) => output(toCsv([
-    ['Directory Code', 'directoryCode'], ['Area Code Index', 'areaCodeIndex'], ['Phone', 'phone'],
-    ['Entry Code', 'entryCode'], ['Security Level', 'securityLevel'],
-  ], dk.parsePhoneBin(fs.readFileSync(file), phoneModeFor(file))), outOpt()));
+  .action((file: string) => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
+    const data = fs.readFileSync(file);
+    output(toCsv([
+      ['Directory Code', 'directoryCode'], ['Area Code Index', 'areaCodeIndex'], ['Phone', 'phone'],
+      ['Entry Code', 'entryCode'], ['Security Level', 'securityLevel'],
+    ], dk.parsePhoneBin(data, phoneModeFor(file))), outOpt());
+  });
 
 program.command('cards <file>')
   .description('Export cards.bin as CSV')
-  .action((file: string) => output(toCsv([
-    ['Card', 'cardNumber'], ['Directory Code', 'directoryCode'],
-  ], dk.parseCardsBin(fs.readFileSync(file))), outOpt()));
+  .action((file: string) => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
+    const data = fs.readFileSync(file);
+    output(toCsv([
+      ['Card', 'cardNumber'], ['Directory Code', 'directoryCode'],
+    ], dk.parseCardsBin(data)), outOpt());
+  });
 
 program.command('directory <file>')
   .description('Export names.bin directory as CSV')
-  .action((file: string) => output(toCsv([
-    ['Directory Code', 'directoryCode'], ['Name', 'name'], ['Flag', 'flag'],
-  ], dk.parseNamesBin(fs.readFileSync(file), null).directory), outOpt()));
+  .action((file: string) => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
+    const data = fs.readFileSync(file);
+    output(toCsv([
+      ['Directory Code', 'directoryCode'], ['Name', 'name'], ['Flag', 'flag'],
+    ], dk.parseNamesBin(data, null).directory), outOpt());
+  });
 
 program.command('rcvout <file>')
   .description('Export raw RCV_OUT.BIN transactions as CSV')
-  .action((file: string) => output(toCsv([
-    ['Month', 'month'], ['Day', 'day'], ['Hour', 'hour'], ['Minute', 'minute'], ['PM', 'pm'],
-    ['Event Flags', 'eventFlags'], ['Code Type', 'codeType'], ['Code', 'code'], ['Raw', 'raw'],
-  ], dk.parseRcvOut(fs.readFileSync(file))), outOpt()));
+  .action((file: string) => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
+    const data = fs.readFileSync(file);
+    output(toCsv([
+      ['Month', 'month'], ['Day', 'day'], ['Hour', 'hour'], ['Minute', 'minute'], ['PM', 'pm'],
+      ['Event Flags', 'eventFlags'], ['Code Type', 'codeType'], ['Code', 'code'], ['Raw', 'raw'],
+    ], dk.parseRcvOut(data)), outOpt());
+  });
 
 program.command('board [dir]')
   .description('Summary of names/phone/cards .bin and RCV_OUT.BIN in a folder')
   .action((dir: string = '.') => {
-    const find = (name: string) => fs.readdirSync(dir).find((file) => file.toLowerCase() === name);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified directory
+    const entries = fs.readdirSync(dir);
+    const find = (name: string) => entries.find((file) => file.toLowerCase() === name);
     const lines: string[] = [];
     const report = (name: string, fn: (b: Buffer) => string) => {
       const file = find(name);
-      lines.push(file ? `${name.padEnd(12)} ${fn(fs.readFileSync(path.join(dir, file)))}` : `${name.padEnd(12)} (not found)`);
+      if (!file) {
+        lines.push(`${name.padEnd(12)} (not found)`);
+        return;
+      }
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified directory
+      const data = fs.readFileSync(path.join(dir, file));
+      lines.push(`${name.padEnd(12)} ${fn(data)}`);
     };
     report('names.bin', (buffer) => `${dk.parseNamesBin(buffer, null).directory.length} directory entries`);
-    report('phone.bin', (buffer) => `${dk.parsePhoneBin(buffer, phoneModeFor(path.join(dir, find('phone.bin')!))).filter((entry) => entry.phone).length} phone numbers`);
+    const phoneFile = find('phone.bin');
+    report('phone.bin', (buffer) => `${dk.parsePhoneBin(buffer, phoneFile ? phoneModeFor(path.join(dir, phoneFile)) : 255).filter((entry) => entry.phone).length} phone numbers`);
     report('cards.bin', (buffer) => `${dk.parseCardsBin(buffer).length} cards`);
     report('rcv_out.bin', (buffer) => `${dk.parseRcvOut(buffer).length} raw transactions`);
     for (const mapName of ['names.map', 'phone.map', 'cards.map']) {
@@ -276,6 +305,7 @@ program.command('cloud-download <sessionId> <fileType>')
   .action(async (id: string, fileType: string) => {
     const data = await cloudClient().getDataFile(id, fileType);
     const out = outOpt() || fileType;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI writes user-specified output file
     fs.writeFileSync(out, data);
     console.error(`Wrote ${out} (${data.length} bytes)`);
   });
@@ -341,8 +371,10 @@ program.command('cloud-pull <what>')
       connType,
       marker, onStatus: (message) => console.error(message),
     });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI writes into user-specified --dir
     fs.mkdirSync(dir, { recursive: true });
     for (const [name, data] of Object.entries(files)) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI writes downloaded board file into user-specified --dir
       fs.writeFileSync(path.join(dir, name), data);
       console.error(`Wrote ${path.join(dir, name)} (${data.length} bytes)`);
     }

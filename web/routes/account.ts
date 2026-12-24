@@ -71,9 +71,9 @@ export function accountRoutes(modules: Modules): Route[] {
   };
 
   function deviceLabelFrom(given: unknown, userAgent: unknown): string {
-    const custom = String(given ?? '').trim().slice(0, 80);
+    const custom = dk.toText(given).trim().slice(0, 80);
     if (custom) return custom;
-    const ua = String(userAgent ?? '');
+    const ua = dk.toText(userAgent);
     if (!ua) return 'Another device';
     const browser = /Edg\//i.test(ua) ? 'Edge'
       : /Firefox\//i.test(ua) ? 'Firefox'
@@ -147,7 +147,7 @@ export function accountRoutes(modules: Modules): Route[] {
             (ctx) => editResidentInCache(gate.phoneNumber, unit.directoryCode, nextFields, opts, ctx),
           );
           if (editReply[0] >= 300) {
-            const msg = String((editReply[1] as { error?: unknown })?.error || 'Could not update gate directory');
+            const msg = dk.toText((editReply[1] as { error?: unknown })?.error) || 'Could not update gate directory';
             warnings.push(`Unit ${unit.directoryCode}: ${msg}`);
             continue;
           }
@@ -228,7 +228,7 @@ export function accountRoutes(modules: Modules): Route[] {
       if (!was) return [401, { error: 'Not logged in' }];
       const isSocialSession = session.authClass === 'social_resident';
       if (isSocialSession) {
-        if (body.email !== undefined && String(body.email).trim().toLowerCase() !== (was.email || '').toLowerCase()) {
+        if (body.email !== undefined && dk.toText(body.email).trim().toLowerCase() !== (was.email || '').toLowerCase()) {
           return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
         }
         const pureResident = await dk.isResidentOnlyUser(store, session.user);
@@ -236,7 +236,7 @@ export function accountRoutes(modules: Modules): Route[] {
           return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
         }
       }
-      if (!isSocialSession && body.email !== undefined && ![was.email, was.pendingEmail].includes(String(body.email).trim().toLowerCase())) {
+      if (!isSocialSession && body.email !== undefined && ![was.email, was.pendingEmail].includes(dk.toText(body.email).trim().toLowerCase())) {
         const refused = await reauthRefusal(session, 'email', body.password); // a changed email could take over the account by password reset
         if (refused) return refused;
       }
@@ -383,7 +383,7 @@ export function accountRoutes(modules: Modules): Route[] {
       return [200, result];
     }),
     route('POST', '/api/me/passkey-approval-requests/:id/respond', 'user', async ({ session, params, body }) => {
-      const decision = String(body.decision ?? '').trim().toLowerCase();
+      const decision = dk.toText(body.decision).trim().toLowerCase();
       if (decision !== 'approve' && decision !== 'deny') {
         return [400, { error: 'Decision must be "approve" or "deny"' }];
       }
@@ -578,7 +578,7 @@ export function accountRoutes(modules: Modules): Route[] {
       return [200, await fcmReply(session.user)];
     }, { socialAllowed: 'pure-resident' }),
     route('POST', '/api/me/fcm/unregister', 'user', async ({ session, body }) => {
-      await dk.deleteFcmToken(store, session.user, String(body.token ?? body.id ?? ''));
+      await dk.deleteFcmToken(store, session.user, dk.toText(body.token ?? body.id));
       return [200, await fcmReply(session.user)];
     }, { socialAllowed: 'pure-resident' }),
     route('DELETE', '/api/me/fcm/:id', 'user', async ({ session, params }) => {

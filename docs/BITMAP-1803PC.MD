@@ -328,7 +328,7 @@ verified in-binary, `names.bin` 64000 = dir at `0xF80` (3000 × 20 B + 32-byte F
 tail; 63,104 B / dir `0xC00` in 6.x non-IP), `phone.bin` 30080 = 3008 × 10-byte **10-AC BCD** records, `cards.bin` 32000,
 `.MAP` = 1 byte per 128-byte block. Enhanced-40 (4E) is strictly **10-AC** — decode
 with `board-files.ts` using 10-AC mode (`modeHint: 10` for 64,000 B wire/IP images, never 255-AC `phone.bin` decoding).
-The lost families (Plain 40 & 50-Series) are completely mapped in **§8** below; the mapping playbook is `COMPATABILITY.MD` §7.
+The lost families (Plain 40 & 50-Series) are completely mapped in **§8** below; the mapping playbook is `COMPATIBILITY.md` §7.
 
 ## 7. BREAKTHROUGH (2026-12-06 late): legacy-40 board files CAPTURED and partially decoded
 

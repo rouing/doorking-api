@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { must } from './helpers/assert.ts';
 
 const API_ROOT = path.resolve(import.meta.dirname, '..');
 const SCAN_DIRS = [path.join(API_ROOT, 'src'), path.join(API_ROOT, 'web')];
@@ -29,8 +30,9 @@ test('no literal series1812 comparisons exist outside src/families/ and test/', 
       if (file.startsWith(FAMILIES_DIR)) continue;
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       for (let i = 0; i < lines.length; i++) {
-        if (FAMILY_LITERAL_RE.test(lines[i])) {
-          violations.push(`${path.relative(API_ROOT, file)}:${i + 1}: ${lines[i].trim()}`);
+        const line = must(lines[i]);
+        if (FAMILY_LITERAL_RE.test(line)) {
+          violations.push(`${path.relative(API_ROOT, file)}:${i + 1}: ${line.trim()}`);
         }
         FAMILY_LITERAL_RE.lastIndex = 0;
       }

@@ -106,14 +106,14 @@ export function camerasRoutes(modules: Modules): Route[] {
     // { minute } (optional, YYYYMMDD-HHMM): snapshot only that transaction's minute.
     route('POST', `${G}/snapshots/run`, 'gate', async ({ gate, body }) => {
       if (!await dk.getCameraSettings(store, gate.phoneNumber)) return [404, { error: 'Save the camera settings first' }];
-      const minute = body && body.minute ? String(body.minute) : undefined;
+      const minute = body && body.minute ? dk.toText(body.minute) : undefined;
       if (minute) {
         if (dk.minuteStart(minute) === null) return [400, { error: 'Not a transaction minute' }];
         if (dk.noFootageMinute(await cameraTransactions(gate.phoneNumber), minute)) return [400, { error: dk.NO_FOOTAGE_MSG }];
         const cur = snapRunOf(gate.phoneNumber);
         if (cur && cur.state === 'running') return [409, { error: 'Wait for the snapshot run to finish, or stop it' }];
       }
-      queueSnapshots(gate.phoneNumber, gate.dir, minute);
+      void queueSnapshots(gate.phoneNumber, gate.dir, minute);
       return [202, { ok: true }];
     }),
     route('POST', `${G}/snapshots/stop`, 'gate', ({ session, gate }) => {

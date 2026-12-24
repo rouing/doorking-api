@@ -113,11 +113,11 @@ export function residentsRoutes(modules: Modules): Route[] {
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const maxCodeLen = adapter.directory.maxEntryCodeLength;
       const prefs = await prefsOf(gate.phoneNumber);
-      const adminPhone = body.adminPhone !== undefined ? String(body.adminPhone ?? '').trim().slice(0, 30) : (prefs.adminPhone || '');
+      const adminPhone = body.adminPhone !== undefined ? dk.toText(body.adminPhone).trim().slice(0, 30) : (prefs.adminPhone || '');
       if (body.saveAdminPhone === true && gate.role !== 'readonly' && adminPhone !== (prefs.adminPhone || '')) {
         await dk.setPrefs(store, gate.phoneNumber, { adminPhone });
       }
-      let grantAccessDigit = String(body.grantAccessDigit ?? '').trim().slice(0, 4);
+      let grantAccessDigit = dk.toText(body.grantAccessDigit).trim().slice(0, 4);
       if (!grantAccessDigit) {
         try {
           const cache = await dk.readCacheFiles(store, gate.phoneNumber);
@@ -126,10 +126,10 @@ export function residentsRoutes(modules: Modules): Route[] {
           grantAccessDigit = adapter.directory.grantAccessDigit();
         }
       }
-      const rawCode = String(body.directoryCode ?? '').trim().slice(0, 8);
-      let residentName = String(body.residentName ?? '').trim().slice(0, 30);
+      const rawCode = dk.toText(body.directoryCode).trim().slice(0, 8);
+      let residentName = dk.toText(body.residentName).trim().slice(0, 30);
       let directoryCode = rawCode;
-      let entryCode = String(body.entryCode ?? '').replace(/\D/g, '').slice(0, maxCodeLen);
+      let entryCode = dk.toText(body.entryCode).replace(/\D/g, '').slice(0, maxCodeLen);
       if (rawCode && (!residentName || body.entryCode === undefined)) {
         try {
           const [, list] = await editorResidents(gate);

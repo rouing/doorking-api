@@ -12,6 +12,7 @@ import ipaddr from 'ipaddr.js';
 import type { CustomDomainsConfig } from './config.ts';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { isValidDnsLabel } from './text.ts';
 
 export interface DomainDnsResolver {
   resolveCname(hostname: string): Promise<string[]>;
@@ -67,7 +68,6 @@ interface GateDomainRow {
   updated_at: string | Date;
 }
 
-const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const RESERVED_SUFFIXES = ['localhost', 'local', 'internal', 'arpa', 'home.arpa', 'example', 'invalid', 'test'];
 const NO_DATA_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ERR_DNS_NO_DATA', 'NODATA', 'NOTFOUND']);
 const MAX_CNAME_DEPTH = 5;
@@ -135,14 +135,14 @@ export function normalizeCustomDomain(raw: unknown, reservedHosts: readonly stri
     throw httpError('Domain must include a top-level domain (e.g. gate.example.com)', 400);
   }
   for (const label of labels) {
-    if (label.length < 1 || label.length > 63 || !LABEL_RE.test(label)) {
+    if (!isValidDnsLabel(label)) {
       throw httpError('Each domain label must be 1-63 ASCII letters, digits, or internal hyphens', 400);
     }
     if (label.startsWith('xn--')) {
       throw httpError('Punycode (xn--) internationalized domains are not allowed', 400);
     }
   }
-  if (/^\d+$/.test(labels[labels.length - 1])) {
+  if (/^\d+$/.test(labels[labels.length - 1] ?? '')) {
     throw httpError('Domain top-level label cannot be all numeric', 400);
   }
   for (const suffix of RESERVED_SUFFIXES) {
@@ -247,7 +247,7 @@ export async function setGateDomain(
     if (taken) throw httpError('That domain is already verified on another gate', 409);
 
     const keepToken = Boolean(existing && existing.domain.toLowerCase() === domain && existing.status === 'pending');
-    const verifyToken = keepToken ? existing!.verify_token : crypto.randomBytes(16).toString('hex');
+    const verifyToken = keepToken && existing ? existing.verify_token : crypto.randomBytes(16).toString('hex');
     const now = new Date().toISOString();
 
     const saved = await one<GateDomainRow>(
@@ -273,7 +273,8 @@ export async function setGateDomain(
        RETURNING *`,
       [phoneKey, domain, verifyToken, now],
     );
-    return toDomainReply(saved!, cfg);
+    if (!saved) throw httpError('Domain record could not be saved', 500);
+    return toDomainReply(saved, cfg);
   });
 }
 
@@ -296,8 +297,9 @@ async function checkCnameTarget(
       if (isNoDataDnsError(err)) return { matched: false, error: null };
       return { matched: false, error: `CNAME lookup failed for ${current}: ${(err as Error).message}` };
     }
-    if (!records.length) return { matched: false, error: null };
-    const next = records[0].trim().toLowerCase().replace(/\.+$/, '');
+    const first = records[0];
+    if (!first) return { matched: false, error: null };
+    const next = first.trim().toLowerCase().replace(/\.+$/, '');
     if (next === expected) return { matched: true, error: null };
     if (!next || visited.has(next)) return { matched: false, error: null };
     visited.add(next);
@@ -371,7 +373,7 @@ async function checkTxtOwnership(
 ): Promise<{ matched: boolean; error: string | null }> {
   const txtHost = `${TXT_PREFIX}${domain}`;
   const expectedValue = `${TXT_VALUE_PREFIX}${verifyToken}`;
-  let records: string[][] = [];
+  let records: string[][];
   try {
     records = await resolver.resolveTxt(txtHost);
   } catch (err) {
@@ -500,7 +502,8 @@ export async function verifyGateDomain(
       "DELETE FROM gate_domains WHERE LOWER(domain) = LOWER($1) AND phone <> $2 AND status <> 'verified'",
       [domain, phoneKey],
     );
-    return updated!;
+    if (!updated) throw httpError('Domain verification failed to update', 500);
+    return updated;
   });
 
   return { ok: true, ...toDomainReply(promoted, cfg) };

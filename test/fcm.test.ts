@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildFcmMessage, createFcmSender } from '../src/fcm.ts';
 import { buildGateSyncPayload } from '../web/push.ts';
+import { must } from './helpers/assert.ts';
 
 test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success + UNREGISTERED', async () => {
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -24,14 +25,14 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
   let nextFcmBody = '{"name":"projects/demo-doorking/messages/1"}';
 
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === 'https://oauth2.googleapis.com/token') {
       tokenCalls++;
       return new Response(JSON.stringify({ access_token: 'mock-access-token', expires_in: 3600 }), { status: 200 });
     }
     assert.equal(url, 'https://fcm.googleapis.com/v1/projects/demo-doorking/messages:send');
     assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer mock-access-token');
-    fcmBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    fcmBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>);
     return new Response(nextFcmBody, { status: nextFcmStatus });
   }) as typeof fetch;
 
@@ -69,9 +70,10 @@ test('buildFcmMessage omits notification and sets NORMAL priority + collapse_key
   const payload = buildGateSyncPayload('5550100', 'job_done');
   const after = Date.now();
 
-  assert.ok(payload.data);
-  assert.match(payload.data.sentAt, /^\d+$/);
-  const sentAtMs = Number(payload.data.sentAt);
+  const data = must(payload.data);
+  const sentAt = must(data.sentAt);
+  assert.match(sentAt, /^\d+$/);
+  const sentAtMs = Number(sentAt);
   assert.ok(sentAtMs >= before && sentAtMs <= after);
 
   const msg = buildFcmMessage(
@@ -86,7 +88,7 @@ test('buildFcmMessage omits notification and sets NORMAL priority + collapse_key
     type: 'gate_sync',
     gatePhone: '5550100',
     reason: 'job_done',
-    sentAt: payload.data.sentAt,
+    sentAt,
   });
   assert.deepEqual(msg.android, {
     priority: 'NORMAL',
@@ -108,10 +110,10 @@ test('createFcmSender sends silent data-only message without notification block 
 
   const sentBodies: Array<{ message: Record<string, unknown> }> = [];
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    if (String(input) === 'https://oauth2.googleapis.com/token') {
+    if ((typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url) === 'https://oauth2.googleapis.com/token') {
       return new Response(JSON.stringify({ access_token: 'tok-silent-test', expires_in: 3600 }), { status: 200 });
     }
-    sentBodies.push(JSON.parse(String(init?.body)) as { message: Record<string, unknown> });
+    sentBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as { message: Record<string, unknown> });
     return new Response('{"name":"projects/demo-doorking/messages/2"}', { status: 200 });
   }) as typeof fetch;
 
@@ -125,11 +127,12 @@ test('createFcmSender sends silent data-only message without notification block 
     });
     assert.deepEqual(res, { ok: true });
     assert.equal(sentBodies.length, 1);
-    const { message } = sentBodies[0];
+    const { message } = must(sentBodies[0]);
     assert.equal('notification' in message, false);
-    assert.deepEqual(message.data, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done', sentAt });
-    assert.equal(typeof (message.data as Record<string, unknown>).sentAt, 'string');
-    assert.match((message.data as Record<string, string>).sentAt, /^\d+$/);
+    const msgData = message.data as Record<string, string>;
+    assert.deepEqual(msgData, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done', sentAt });
+    assert.equal(typeof msgData.sentAt, 'string');
+    assert.match(must(msgData.sentAt), /^\d+$/);
     assert.deepEqual(message.android, {
       priority: 'NORMAL',
       collapse_key: 'gate-sync-5550100',

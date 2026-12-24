@@ -135,7 +135,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
       const releaseId = dk.validateReleaseId(params.releaseId);
       const auth = req.headers.authorization;
       const bearer = typeof auth === 'string' ? /^Bearer\s+(\S+)$/i.exec(auth) : null;
-      const token = bearer ? bearer[1] : '';
+      const token = bearer?.[1] ?? '';
 
       const consumed = dk.consumeOtaToken(token, releaseId);
       if (!consumed) {
@@ -147,6 +147,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         return [404, { error: 'OTA release not found.' }];
       }
 
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
       const stat = await fs.promises.stat(release.filePath).catch(() => null);
       if (!stat || !stat.isFile()) {
         return [404, { error: 'OTA release artifact not found.' }];
@@ -158,6 +159,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         .header('Content-Length', String(stat.size))
         .header('Cache-Control', 'no-store')
         .header('X-DKS-OTA-SHA256', release.sha256);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
       return reply.send(fs.createReadStream(release.filePath));
     }),
 
@@ -247,6 +249,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
       if (!release) {
         return [404, { error: 'OTA release not found.' }];
       }
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
       const stat = await fs.promises.stat(release.filePath).catch(() => null);
       if (!stat || !stat.isFile()) {
         return [404, { error: 'OTA release artifact not found.' }];
@@ -262,6 +265,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         .header('X-Bridge-Sha256', release.sha256)
         .header('Cache-Control', 'no-store')
         .header('Access-Control-Expose-Headers', 'X-Bridge-Version, X-Bridge-Variant, X-Bridge-Sha256, Content-Disposition');
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
       return reply.send(fs.createReadStream(release.filePath));
     })),
 
@@ -302,12 +306,12 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
           try {
             pqSig = JSON.parse(req.headers['x-dks-ota-pq-sig']);
           } catch {
-            throw new dk.BridgeOtaValidationError('x-dks-ota-pq-sig must be valid JSON.', 'bridge_ota_invalid_pq_sig', 'pqSig');
+            throw new dk.BridgeOtaValidationError('x-dks-ota-pq-sig must be valid JSON.', 'BRIDGE_OTA_INVALID_PQ_SIG', 'pqSig');
           }
         }
       } else {
         if (typeof body.binaryBase64 !== 'string' || !body.binaryBase64.trim()) {
-          throw new dk.BridgeOtaValidationError('binaryBase64 must be a non-empty base64 string.', 'bridge_ota_invalid_binary', 'binaryBase64');
+          throw new dk.BridgeOtaValidationError('binaryBase64 must be a non-empty base64 string.', 'BRIDGE_OTA_INVALID_BINARY', 'binaryBase64');
         }
         binary = Buffer.from(body.binaryBase64.trim(), 'base64');
         version = body.version;

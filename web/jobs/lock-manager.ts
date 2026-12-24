@@ -118,8 +118,9 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
   function pruneExpiredLease(phone: string, now = Date.now()): void {
     const job = jobs.get(phone);
     if (!job || !isLeaseExpired(job, now)) return;
+    if (!job.lease) return;
     clearLeaseTimer(phone);
-    const expiredLease = job.lease!;
+    const expiredLease = job.lease;
     const error = 'Local RS-232 browser sync timed out (disconnected before completing).';
     const failed: JobState = {
       ...job,

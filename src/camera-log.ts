@@ -115,7 +115,12 @@ export async function listSnapshots(store: Store, phone: string): Promise<Record
  * @returns `Shifts` result.
  */
 export const shiftsOf = (files: string[] | undefined, shifts: Shifts = {}): Shifts =>
-  Object.fromEntries((files || []).filter((file) => shifts[file]).map((file) => [file, shifts[file]]));
+  Object.fromEntries(
+    (files || []).flatMap((file): [string, number][] => {
+      const value = shifts[file];
+      return value ? [[file, value]] : [];
+    }),
+  );
 
 interface SnapshotRecord { status: string; files?: string[]; error?: string | null; shifts?: Shifts; short?: Shifts; video?: boolean }
 
@@ -151,10 +156,12 @@ export async function recordSnapshot(store: Store, phone: string, minute: string
  * @returns `{ files: number; bytes: number }` result.
  */
 function mediaIn(folder: string): { files: number; bytes: number } {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed snapshot minute directory
   const names = fs.readdirSync(folder);
   let files = 0;
   let bytes = 0;
   for (const name of names) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- entry enumerated from server-managed snapshot directory
     bytes += fs.statSync(path.join(folder, name)).size;
     if (name.endsWith('.mp4') || (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4')))) files++;
   }
@@ -182,17 +189,22 @@ export async function tidySnapshots(store: Store, phone: string, dir: string, ke
   const cutoff = keepDays ? now - keepDays * DAY_MS : null;
   const old = (minute: string) => { const start = minuteStart(minute); return cutoff !== null && start !== null && start < cutoff; };
   const folder = path.join(dir, 'snapshots');
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
   if (fs.existsSync(folder)) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const sub = path.join(folder, entry.name);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- subdirectory enumerated under gate snapshots directory
       for (const file of fs.readdirSync(sub)) {
         if (!LEFTOVER.test(file)) continue;
         out.leftovers++;
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- leftover temp file under gate snapshots directory
         out.leftoverBytes += fs.statSync(path.join(sub, file)).size;
         fs.rmSync(path.join(sub, file), { force: true });
       }
       if (entry.name === 'live' || !old(entry.name)) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- removes empty directory under gate snapshots directory
         if (!fs.readdirSync(sub).length) fs.rmdirSync(sub);
         continue;
       }
@@ -206,7 +218,12 @@ export async function tidySnapshots(store: Store, phone: string, dir: string, ke
   const phoneKey = phoneDigits(phone);
   for (const row of await all<SnapshotRow>(store, "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'", [phoneKey])) {
     if (!row.files.length) continue;
-    const left = old(row.minute) ? [] : row.files.filter((file) => fs.existsSync(path.join(folder, row.minute, file)));
+    const left = old(row.minute)
+      ? []
+      : row.files.filter((file) => {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- DB-recorded snapshot paths under gate snapshots directory
+          return fs.existsSync(path.join(folder, row.minute, file));
+        });
     if (left.length === row.files.length) continue;
     if (left.length) {
       await run(store, 'UPDATE snapshots SET files = $3, shifts = $4, short = $5 WHERE phone = $1 AND minute = $2',
@@ -239,6 +256,7 @@ export async function removeNoFootageSnapshots(store: Store, phone: string, dir:
   for (const row of await all<SnapshotRow>(store, "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'", [phoneKey])) {
     if (!noFootage.has(row.minute)) continue;
     const sub = path.join(dir, 'snapshots', row.minute);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- DB-recorded minute folder under gate snapshots directory
     if (fs.existsSync(sub)) {
       const media = mediaIn(sub);
       out.files += media.files;
@@ -265,9 +283,12 @@ export async function deleteSnapshots(store: Store, phone: string, dir: string):
   const minutes = await run(store, 'DELETE FROM snapshots WHERE phone = $1', [phoneDigits(phone)]);
   const folder = path.join(dir, 'snapshots');
   let files = 0;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
   if (fs.existsSync(folder)) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- subdirectory enumerated under gate snapshots directory
       const names = fs.readdirSync(path.join(folder, entry.name));
       files += names.filter((name) => name.endsWith('.mp4') || (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4')))).length;
     }
@@ -383,16 +404,10 @@ export function minuteStart(minute: unknown): number | null {
   return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5])).getTime() : null;
 }
 
-/**
- * Saved snapshot or video path, or null when the names are not snapshot names or the file is missing.
- *
- * @param dir - Per-gate media directory on disk.
- * @param minute - Transaction minute key (`YYYYMMDD-HHMM`).
- * @param file - File path or filename.
- * @returns `string | null` result.
- */
+/** Saved snapshot or video path, or null when the names are not snapshot names or the file is missing. */
 export function snapshotFile(dir: string, minute: string, file: string): string | null {
-  if (!/^(\d{8}-\d{4}|live)$/.test(minute) || !/^ch\d{1,2}((-a?\d{2})?\.jpg|\.mp4)$/.test(file)) return null;
+  if (!/^(\d{8}-\d{4}|live)$/.test(minute) || !/^ch\d{1,2}(?:\.jpg|-a?\d{2}\.jpg|\.mp4)$/.test(file)) return null;
   const full = path.join(dir, 'snapshots', minute, file);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- minute and file validated by strict allowlist regexes above
   return fs.existsSync(full) ? full : null;
 }

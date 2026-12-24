@@ -100,7 +100,7 @@ export function parse1812DirectStatusFrame(
   if (reply.length !== 7) return null;
   if (reply[0] !== 0x10 || reply[1] !== 0x10 || reply[2] !== 0x07) return null;
   if (reply[3] !== reply[5] || reply[4] !== reply[6]) return null;
-  return decode1812RelayBytes(reply[3], reply[4], maxRelays).map(({ relay, code, state }) => ({ relay, code, state }));
+  return decode1812RelayBytes(reply[3] ?? 0, reply[4] ?? 0, maxRelays).map(({ relay, code, state }) => ({ relay, code, state }));
 }
 
 // Resolves total relay count (`2..8`) from base `data1812.bin[0x17C2]`; defaults to `8` (`6` expansion) when missing or invalid.
@@ -317,7 +317,7 @@ async function authenticate(conn: RelayConnection, masterCode: number, budget: R
       }
       throw err;
     }
-    const boardCode = (reply[8] << 8) | reply[9];
+    const boardCode = ((reply[8] ?? 0) << 8) | (reply[9] ?? 0);
     if (boardCode !== masterCode) {
       throw linkError('Master code mismatch: the gate refused the relay connection', 403);
     }

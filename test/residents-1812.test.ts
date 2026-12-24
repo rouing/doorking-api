@@ -2,6 +2,7 @@
 // Hand-built byte vectors at BITMAP-1812.md offsets verifying the 100-slot 1812 resident/device codec.
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import {
   RESIDENTS_OFFSET,
   RESIDENT_DEV_TYPE_OFF,
@@ -98,7 +99,9 @@ test('decodes hand-built access_code 0x00007B -> "00123", 6-digit value, and dev
   assert.equal(decoded.anomalies.length, 0);
   assert.equal(decoded.rows.length, 3);
 
-  const [alice, bob, fob] = decoded.rows;
+  const alice = must(decoded.rows[0]);
+  const bob = must(decoded.rows[1]);
+  const fob = must(decoded.rows[2]);
   assert.equal(alice.directoryCode, '01');
   assert.equal(alice.type, 'Resident');
   assert.equal(alice.deviceOnly, false);
@@ -141,7 +144,7 @@ test('decodes hand-built access_code 0x00007B -> "00123", 6-digit value, and dev
   const working = workingResidents1812(buf);
   assert.equal(working.baseOk, true);
   assert.equal(working.residents.length, 3);
-  assert.equal(working.residents[0].deviceNumber, '00123');
+  assert.equal(must(working.residents[0]).deviceNumber, '00123');
 });
 
 test('empty slot with DevType 0xFF and DirCode 0x00 stays empty with stale bytes preserved', () => {
@@ -182,11 +185,12 @@ test('populated slot 0..49 with dirCodeByte !== slot + 1 is decoded and fails ba
   const decoded = residentRows1812(buf);
   assert.equal(decoded.baseOk, false);
   assert.equal(decoded.anomalies.length, 1);
-  assert.equal(decoded.anomalies[0].slotIndex, 2);
-  assert.equal(decoded.anomalies[0].directoryCode, '03');
-  assert.equal(decoded.anomalies[0].expectedDirCode, 3);
-  assert.equal(decoded.anomalies[0].actualDirCode, 7);
-  assert.equal(decoded.rows[0].dirCodeByte, 7);
+  const anom0 = must(decoded.anomalies[0]);
+  assert.equal(anom0.slotIndex, 2);
+  assert.equal(anom0.directoryCode, '03');
+  assert.equal(anom0.expectedDirCode, 3);
+  assert.equal(anom0.actualDirCode, 7);
+  assert.equal(must(decoded.rows[0]).dirCodeByte, 7);
 
   assert.equal(workingResidents1812(buf).baseOk, false);
 });
@@ -215,10 +219,10 @@ test('phone allowed only on DirCode 24..50 and validated for length/characters',
   );
 
   const ok = addEntry1812(buf, { directoryCode: '24', name: 'OK PHONE', phone: '1(555)010-2345*#,' });
-  const row24 = residentRows1812(ok).rows[0];
+  const row24 = must(residentRows1812(ok).rows[0]);
   assert.equal(row24.phone, '1(555)010-2345*#,');
   const ok50 = addEntry1812(ok, { directoryCode: '50', name: 'LAST DIR', phone: '555-0199' });
-  assert.equal(residentRows1812(ok50).rows[1].phone, '555-0199');
+  assert.equal(must(residentRows1812(ok50).rows[1]).phone, '555-0199');
 });
 
 test('device bounds and T0..T6 mutual exclusion are enforced', () => {
@@ -252,7 +256,7 @@ test('device bounds and T0..T6 mutual exclusion are enforced', () => {
     timeZones: [3, 6],
     relayMode: 'hold',
   });
-  const row = residentRows1812(ok).rows[0];
+  const row = must(residentRows1812(ok).rows[0]);
   assert.equal(row.devType, 'other');
   assert.equal(row.deviceNumber, '16777214');
   assert.deepEqual(row.timeZones, [3, 6]);
@@ -268,11 +272,13 @@ test('duplicate detection catches (devType, deviceNumber) and duplicate dirCodeB
 
   const dups = findDuplicates1812(buf);
   assert.equal(dups.length, 2);
-  assert.equal(dups[0].kind, 'directoryCode');
-  assert.equal(dups[0].value, '01');
-  assert.equal(dups[1].kind, 'device');
-  assert.equal(dups[1].devType, 'access_code');
-  assert.equal(dups[1].value, '00123');
+  const dup0 = must(dups[0]);
+  const dup1 = must(dups[1]);
+  assert.equal(dup0.kind, 'directoryCode');
+  assert.equal(dup0.value, '01');
+  assert.equal(dup1.kind, 'device');
+  assert.equal(dup1.devType, 'access_code');
+  assert.equal(dup1.value, '00123');
 
   // Edits refuse creating duplicate devices.
   assert.throws(
@@ -296,8 +302,9 @@ test('add/edit/delete/remove round-trip byte-exact against base and preserve pad
   });
   assert.equal(added[offset0 + RESIDENT_PAD_OFF], 0xde);
   assert.equal(added[offset0 + RESIDENT_PAD_OFF + 1], 0xad);
-  assert.equal(residentRows1812(added).rows[0].directoryCode, '01');
-  assert.equal(residentRows1812(added).rows[0].deviceNumber, '00123');
+  const addedRow0 = must(residentRows1812(added).rows[0]);
+  assert.equal(addedRow0.directoryCode, '01');
+  assert.equal(addedRow0.deviceNumber, '00123');
 
   const edited = applyResidentEdit1812(added, {
     directoryCode: '01',
@@ -305,7 +312,7 @@ test('add/edit/delete/remove round-trip byte-exact against base and preserve pad
     relayMode: 'hold',
     timeZones: [4, 5],
   });
-  const updatedRow = residentRows1812(edited).rows[0];
+  const updatedRow = must(residentRows1812(edited).rows[0]);
   assert.equal(updatedRow.name, 'EVE UPDATED');
   assert.equal(updatedRow.deviceNumber, '00123');
   assert.deepEqual(updatedRow.timeZones, [4, 5]);
@@ -349,7 +356,7 @@ test('non-scalar inputs and invalid timeZones entries are rejected with HTTP 400
 function stubRandomValues(values: number[]): void {
   let next = 0;
   const stub = (array: Uint32Array): Uint32Array => {
-    array[0] = values[Math.min(next, values.length - 1)];
+    array[0] = must(values[Math.min(next, values.length - 1)]);
     next++;
     return array;
   };

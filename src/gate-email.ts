@@ -15,6 +15,7 @@ import { renderHtmlEmail, type EmailAttachment, type Mailer } from './email.ts';
 import { httpError } from './errors.ts';
 import { isBlockedIp } from './net-safety.ts';
 import { checkEmail } from './users.ts';
+import { isValidDnsLabel } from './text.ts';
 import type {
   GateEmailMode,
   GateEmailSettingsInfo,
@@ -35,12 +36,12 @@ export type {
 export const ALLOWED_SMTP_PORTS: ReadonlySet<number> = new Set([25, 465, 587, 2525] as const);
 
 const SMTP_SECURITIES = new Set<GateSmtpSecurity>(['smtps', 'starttls', 'auto']);
+// eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control chars in SMTP settings
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const HEADER_INJECTION_RE = /[\r\n\0]/;
 const STRICT_EMAIL_RE = /^[^\s<>@,"';]+@[^\s<>@,"';]+\.[^\s<>@,"';]+$/;
 const ANGLE_EMAIL_RE = /<\s*([^\s<>@,"';]+@[^\s<>@,"';]+\.[^\s<>@,"';]+)\s*>\s*$/;
 const BLOCKED_SMTP_HOST_RE = /^(localhost|.*\.(localhost|local|internal|arpa))$/i;
-const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DNS_TIMEOUT_MS = 10_000;
 const MAX_HOST_LEN = 253;
 const MAX_FROM_NAME_LEN = 100;
@@ -184,7 +185,7 @@ export function extractEmailAddress(from: string): string {
   if (trimmed.includes('<') || trimmed.includes('>')) {
     const match = ANGLE_EMAIL_RE.exec(trimmed);
     if (!match) return '';
-    const candidate = match[1].trim();
+    const candidate = (match[1] ?? '').trim();
     return candidate.length <= 254 && STRICT_EMAIL_RE.test(candidate) ? candidate : '';
   }
   return trimmed.length <= 254 && STRICT_EMAIL_RE.test(trimmed) ? trimmed : '';
@@ -275,7 +276,7 @@ export async function resolveSafeSmtpHost(
   }
 
   const labels = candidate.split('.');
-  if (labels.some((label) => !label || !DNS_LABEL_RE.test(label))) {
+  if (labels.some((label) => !isValidDnsLabel(label))) {
     throw httpError('SMTP host is not a valid hostname', 400);
   }
 
@@ -318,6 +319,7 @@ export async function resolveSafeSmtpHost(
   }
 
   const chosen = records.find((rec) => rec.family === 4 || net.isIP(rec.address) === 4) ?? records[0];
+  if (!chosen) throw httpError('SMTP host did not resolve to an IP address.', 400);
   const family: 4 | 6 = (chosen.family === 6 || net.isIP(chosen.address) === 6) ? 6 : 4;
   return {
     originalHost: candidate,
@@ -338,7 +340,7 @@ export function sanitizeSmtpError(err: unknown): string {
   const rec = (err && typeof err === 'object') ? err as Record<string, unknown> : null;
   const code = typeof rec?.code === 'string' ? rec.code.toUpperCase() : '';
   const responseCode = typeof rec?.responseCode === 'number' ? rec.responseCode : 0;
-  const message = typeof rec?.message === 'string' ? rec.message : String(err ?? '');
+  const message = typeof rec?.message === 'string' ? rec.message : typeof err === 'string' ? err : '';
 
   if (code === 'EAUTH' || responseCode === 535 || responseCode === 534
     || /\b535\b|authentication failed|invalid login|username and password not accepted|auth/i.test(message)) {
@@ -411,6 +413,7 @@ export async function sendViaGateSmtp(
   try {
     await transport.sendMail(message);
   } catch (err) {
+    // eslint-disable-next-line preserve-caught-error -- omits raw cause to avoid leaking credentials/host details
     throw new Error(sanitizeSmtpError(err));
   } finally {
     transport.close();
@@ -694,7 +697,8 @@ export async function upsertGateEmailSettings(
       if (!canPreserve) {
         throw httpError('Enter the SMTP password when setting up or changing the SMTP host, port, security mode, or username.', 400);
       }
-      smtpPassword = existing!.smtp_password;
+      if (!existing) throw httpError('Existing SMTP settings not found.', 409);
+      smtpPassword = existing.smtp_password;
       passwordChanged = false;
     }
 

@@ -17,12 +17,20 @@ import type { Body, Gate, Reply, Session } from './context.ts';
  */
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 type Scope = 'public' | 'user' | 'gate-resident' | 'gate' | 'gate-editor' | 'gate-admin';
-interface Ctx<S extends Scope> {
+type ParamNames<P extends string> = P extends `${string}:${infer Param}/${infer Rest}`
+  ? Param | ParamNames<`/${Rest}`>
+  : P extends `${string}:${infer Param}`
+    ? Param
+    : never;
+type PathParams<P extends string> = string extends P
+  ? Record<string, string>
+  : { [K in ParamNames<P>]: string };
+interface Ctx<S extends Scope, P extends string = string> {
   session: S extends 'public' ? Session | null : Session;
   gate: S extends `gate${string}` ? Gate : null;
-  params: Record<string, string>; body: Body; req: FastifyRequest; reply: FastifyReply;
+  params: PathParams<P>; body: Body; req: FastifyRequest; reply: FastifyReply;
 }
-type Handler<S extends Scope> = (ctx: Ctx<S>) => Reply | FastifyReply | undefined | void | Promise<Reply | FastifyReply | undefined | void>;
+type Handler<S extends Scope, P extends string = string> = (ctx: Ctx<S, P>) => Reply | FastifyReply | undefined | void | Promise<Reply | FastifyReply | undefined | void>;
 /**
  * webOnly: refused for API keys (gate login, users, API keys, deleting the gate's data, leaving).
  * stepUp: set from STEP_UP (sessions need a recent passkey confirmation).
@@ -48,11 +56,11 @@ export const webOnly = (route: Route): Route => ({ ...route, webOnly: true });
  * @param handler - `Handler<S>` value.
  * @returns `Route` result.
  */
-export function route<S extends Scope>(
+export function route<S extends Scope, P extends string>(
   method: HttpMethod,
-  pattern: string,
+  pattern: P,
   scope: S,
-  handler: Handler<S>,
+  handler: Handler<S, P>,
   opts?: { bodyLimit?: number; socialAllowed?: SocialAllowed; leaseAuth?: boolean },
 ): Route {
   // The request handler checks the scope first (web/requests.ts), so the context has what scope S promises.
@@ -60,7 +68,7 @@ export function route<S extends Scope>(
     method,
     pattern,
     scope,
-    handler: (ctx) => handler(ctx as Ctx<S>),
+    handler: (ctx) => handler(ctx as Ctx<S, P>),
     ...(opts?.bodyLimit && { bodyLimit: opts.bodyLimit }),
     ...(opts?.socialAllowed && { socialAllowed: opts.socialAllowed }),
     ...(opts?.leaseAuth && { leaseAuth: true }),

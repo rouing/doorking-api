@@ -53,9 +53,10 @@ const fieldType = (type: FieldType): FieldType => type;
  */
 function rawValue(v: string, size: number): Buffer | null {
   const match = /^\? \((0x)?([0-9a-f]+)\)$/i.exec(v);
-  if (!match) return null;
-  if (match[1]) return size === 1 && match[2].length <= 2 ? Buffer.from([parseInt(match[2], 16)]) : null;
-  return match[2].length === size * 2 ? Buffer.from(match[2], 'hex') : null;
+  const digits = match?.[2];
+  if (!match || !digits) return null;
+  if (match[1]) return size === 1 && digits.length <= 2 ? Buffer.from([parseInt(digits, 16)]) : null;
+  return digits.length === size * 2 ? Buffer.from(digits, 'hex') : null;
 }
 
 /** Field types: size in bytes, decode(bytes) -> string, encode(string) -> Buffer (throws when invalid). */
@@ -76,7 +77,10 @@ const TYPES = {
     kind: 'number',
     min: 1,
     max: 9,
-    decode: (buffer) => (buffer[0] === 0xff ? '' : buffer[0] >= 1 && buffer[0] <= 9 ? String(buffer[0]) : `? (0x${buffer[0].toString(16)})`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? '' : b0 >= 1 && b0 <= 9 ? String(b0) : `? (0x${b0.toString(16)})`;
+    },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
       if (!/^[1-9]$/.test(value)) throw new Error('a digit 1-9, or blank for none');
@@ -88,7 +92,10 @@ const TYPES = {
     kind: 'number',
     min: 0,
     max: 9,
-    decode: (buffer) => (buffer[0] === 0xff ? '' : buffer[0] <= 9 ? String(buffer[0]) : `? (0x${buffer[0].toString(16)})`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? '' : b0 <= 9 ? String(b0) : `? (0x${b0.toString(16)})`;
+    },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
       if (!/^[0-9]$/.test(value)) throw new Error('a digit 0-9, or blank for none');
@@ -117,8 +124,10 @@ const TYPES = {
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       const match = /^(\d{1,2})\/(\d{1,2})$/.exec(value);
-      if (!match || +match[1] < 1 || +match[1] > 12 || +match[2] < 1 || +match[2] > 31) throw new Error('month/day such as 12/25, or blank');
-      return Buffer.from([toBcd(+match[1]), toBcd(+match[2])]);
+      const m = match?.[1];
+      const d = match?.[2];
+      if (!m || !d || +m < 1 || +m > 12 || +d < 1 || +d > 31) throw new Error('month/day such as 12/25, or blank');
+      return Buffer.from([toBcd(+m), toBcd(+d)]);
     },
   }),
   digits: (size: number): FieldType => ({ size, kind: 'text', decode: (buffer) => [...buffer].map((byte) => (byte <= 9 ? String(byte) : byte === 0x0a ? '0' : '')).join('') }),
@@ -126,9 +135,13 @@ const TYPES = {
   seconds: fieldType({
     size: 1,
     kind: 'text',
-    decode: (buffer) => (buffer[0] === 0xff ? '' : `${Math.floor(buffer[0] / 60)}:${String(buffer[0] % 60).padStart(2, '0')}`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? '' : `${Math.floor(b0 / 60)}:${String(b0 % 60).padStart(2, '0')}`;
+    },
     encode: (value) => {
       if (value.trim() === '') return Buffer.from([0xff]);
+      // eslint-disable-next-line security/detect-unsafe-regex -- bounded m:ss duration regex
       const match = /^(?:(\d{1,2}):)?(\d{1,3})$/.exec(value.trim());
       const secs = match ? Number(match[1] || 0) * 60 + Number(match[2]) : NaN;
       if (!match || (match[1] !== undefined && Number(match[2]) > 59) || !(secs >= 0 && secs <= 254)) {
@@ -158,7 +171,7 @@ const TYPES = {
     kind: 'number',
     min: 0,
     max: 65535,
-    decode: (buffer) => (allFF(buffer) ? '' : String((buffer[0] << 8) | buffer[1])),
+    decode: (buffer) => (allFF(buffer) ? '' : String(((buffer[0] ?? 0) << 8) | (buffer[1] ?? 0))),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       if (!/^\d{1,5}$/.test(value) || Number(value) > 65535) throw new Error('a number 0-65535, or blank');
@@ -171,7 +184,7 @@ const TYPES = {
     kind: 'number',
     min: 0,
     max: 255,
-    decode: (buffer) => (allFF(buffer) ? '' : String((buffer[0] << 8) | buffer[1])),
+    decode: (buffer) => (allFF(buffer) ? '' : String(((buffer[0] ?? 0) << 8) | (buffer[1] ?? 0))),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       if (!/^\d{1,3}$/.test(value) || Number(value) > 255) throw new Error('a facility code 0-255, or blank');
@@ -190,20 +203,23 @@ const TYPES = {
     size: 2,
     kind: 'time',
     decode: (buffer) => {
-      if (buffer[0] === 0xff) return '';
-      const h12 = bcd(Buffer.from([buffer[0] & 0x1f]));
+      const b0 = buffer[0] ?? 0xff;
+      if (b0 === 0xff) return '';
+      const h12 = bcd(Buffer.from([b0 & 0x1f]));
       const min = bcd(buffer.subarray(1, 2));
       if (h12 === null || min === null) return '';
-      const h24 = (Number(h12) % 12) + ((buffer[0] & 0x20) ? 12 : 0);
+      const h24 = (Number(h12) % 12) + ((b0 & 0x20) ? 12 : 0);
       return `${String(h24).padStart(2, '0')}:${min.padStart(2, '0')}`;
     },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       const match = /^(\d{1,2}):(\d{2})$/.exec(value);
-      if (!match || +match[1] > 23 || +match[2] > 59) throw new Error('time as HH:MM (24-hour), or blank');
-      const h24 = +match[1];
+      const hh = match?.[1];
+      const mm = match?.[2];
+      if (!hh || !mm || +hh > 23 || +mm > 59) throw new Error('time as HH:MM (24-hour), or blank');
+      const h24 = +hh;
       const h12 = (h24 % 12) || 12;
-      return Buffer.from([0x80 | (h24 >= 12 ? 0x20 : 0) | toBcd(h12), toBcd(+match[2])]);
+      return Buffer.from([0x80 | (h24 >= 12 ? 0x20 : 0) | toBcd(h12), toBcd(+mm)]);
     },
   }),
   /**
@@ -212,8 +228,10 @@ const TYPES = {
   dayMask: fieldType({
     size: 1,
     kind: 'bitMask',
-    decode: (buffer) => (buffer[0] === 0xff ? ''
-      : Array.from({ length: 7 }, (_, day) => ((buffer[0] & (1 << (7 - day))) ? '1' : '0')).join('')),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? '' : Array.from({ length: 7 }, (_, day) => ((b0 & (1 << (7 - day))) ? '1' : '0')).join('');
+    },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
       let byte = 0;
@@ -228,7 +246,10 @@ const TYPES = {
   elevatorMask: fieldType({
     size: 1,
     kind: 'bitMask',
-    decode: (buffer) => Array.from({ length: 8 }, (_, elevator) => ((buffer[0] & (1 << elevator)) ? '1' : '0')).join(''),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0;
+      return Array.from({ length: 8 }, (_, elevator) => ((b0 & (1 << elevator)) ? '1' : '0')).join('');
+    },
     encode: (value) => {
       let byte = 0;
       for (let e = 0; e < 8; e++) if (value[e] === '1') byte |= 1 << e;
@@ -260,7 +281,7 @@ const TYPES = {
     kind: 'bitMask',
     decode: (buffer) => {
       if (buffer[0] === 0xff && buffer[1] === 0xff && buffer[2] === 0xff) return '0'.repeat(19);
-      const v = (buffer[0] << 16) | (buffer[1] << 8) | buffer[2];
+      const v = ((buffer[0] ?? 0) << 16) | ((buffer[1] ?? 0) << 8) | (buffer[2] ?? 0);
       return Array.from({ length: 19 }, (_, relay) => ((v & (1 << (relay + 5))) ? '1' : '0')).join('');
     },
     encode: (value) => {
@@ -282,7 +303,7 @@ const TYPES = {
     decode: (buffer) => {
       if (buffer.every((byte) => byte === 0xff)) return '';
       const floors: number[] = [];
-      for (let f = 1; f <= 64; f++) if (buffer[7 - ((f - 1) >> 3)] & (1 << ((f - 1) & 7))) floors.push(f);
+      for (let f = 1; f <= 64; f++) if ((buffer[7 - ((f - 1) >> 3)] ?? 0) & (1 << ((f - 1) & 7))) floors.push(f);
       return floors.join(',');
     },
     encode: (value) => {
@@ -290,7 +311,8 @@ const TYPES = {
       for (const part of value.split(',').map((piece) => piece.trim()).filter(Boolean)) {
         const floor = Number(part);
         if (!Number.isInteger(floor) || floor < 1 || floor > 64) throw new Error('floors 1-64, comma-separated');
-        buf[7 - ((floor - 1) >> 3)] |= 1 << ((floor - 1) & 7);
+        const idx = 7 - ((floor - 1) >> 3);
+        buf[idx] = (buf[idx] ?? 0) | (1 << ((floor - 1) & 7));
       }
       return buf;
     },
@@ -300,7 +322,10 @@ const TYPES = {
     size: 1,
     kind: 'enum',
     options: names.map((v) => ({ value: v, label: v })),
-    decode: (buffer) => (buffer[0] === 0xff ? names[0] : names[buffer[0]] ?? `? (0x${buffer[0].toString(16)})`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? (names[0] ?? '') : (names[b0] ?? `? (0x${b0.toString(16)})`);
+    },
     encode: (value) => {
       const i = names.indexOf(value);
       if (i < 0) throw new Error(`one of ${names.join(', ')}`);
@@ -315,7 +340,10 @@ const TYPES = {
   digitFlag: (on: string, off: string): FieldType => ({
     size: 1,
     kind: 'text',
-    decode: (buffer) => (buffer[0] === 0x01 ? on : buffer[0] === 0x0a ? off : buffer[0] === 0xff ? '' : `? (0x${buffer[0].toString(16)})`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0x01 ? on : b0 === 0x0a ? off : b0 === 0xff ? '' : `? (0x${b0.toString(16)})`;
+    },
     encode: (value) => {
       const b = value === on ? Buffer.from([0x01]) : value === off ? Buffer.from([0x0a]) : value === '' ? Buffer.from([0xff]) : rawValue(value, 1);
       if (!b) throw new Error(`${on}, ${off} or blank`);
@@ -326,7 +354,10 @@ const TYPES = {
   named: (names: Record<number, string>): FieldType => ({
     size: 1,
     kind: 'text',
-    decode: (buffer) => (buffer[0] === 0xff ? '' : names[buffer[0]] ?? `? (0x${buffer[0].toString(16)})`),
+    decode: (buffer) => {
+      const b0 = buffer[0] ?? 0xff;
+      return b0 === 0xff ? '' : (names[b0] ?? `? (0x${b0.toString(16)})`);
+    },
     encode: (value) => {
       const i = Object.entries(names).find(([, label]) => label === value)?.[0];
       const b = i !== undefined ? Buffer.from([Number(i)]) : value === '' ? Buffer.from([0xff]) : rawValue(value, 1);
@@ -407,7 +438,7 @@ const TYPES = {
     size: 11,
     kind: 'text',
     decode: (buffer) => (buffer[0] === 0xff ? '' : Array.from({ length: 5 }, (_, i) => {
-      const number = (buffer[1 + i * 2] << 8) | buffer[2 + i * 2];
+      const number = ((buffer[1 + i * 2] ?? 0) << 8) | (buffer[2 + i * 2] ?? 0);
       return number && number !== 0xffff ? String(number) : '';
     }).join(',')),
     encode: (value) => {
@@ -477,11 +508,11 @@ const FIELDS: GateSettingField[] = [
   { key: 'downloadStamp2', group: 'System', name: 'Last download stamp 2', offset: 0x19, type: TYPES.unixTime },
   // Relay strike times (seconds). Confirmed by setting distinct values: relay 0 lives at 0x11 (after talk
   // time 0x10), relays 1 and 2 at 0x04/0x05.
-  ...[[0, 0x11], [1, 0x04], [2, 0x05]].map(([relay, offset]) => ({
+  ...([[0, 0x11], [1, 0x04], [2, 0x05]] as const).map(([relay, offset]) => ({
     key: `relay${relay}Time`, group: 'Relays', name: `Relay ${relay} strike time (seconds)`, offset, type: TYPES.byte, editable: true,
   })),
   ...[0, 1, 2].flatMap((relay) => TONES.map(([name, suffix], i) => ({
-    key: `relay${relay}${suffix}`, group: 'Relays', name: `Relay ${relay} tone open: ${name}`, offset: TONE_OFFSETS[relay] + i,
+    key: `relay${relay}${suffix}`, group: 'Relays', name: `Relay ${relay} tone open: ${name}`, offset: (TONE_OFFSETS[relay] ?? 0) + i,
     type: TYPES.tone, editable: true,
   }))),
   // Postal switch and rotary dial 9: which relays they activate, a bitmask byte each (bit r = relay r), confirmed
@@ -490,7 +521,7 @@ const FIELDS: GateSettingField[] = [
   { key: 'relayRotaryDial9', group: 'Relays', name: 'Rotary dial 9 activates relays', offset: 0x42, type: TYPES.elevatorMask, editable: true },
   // Entry code ranges, one per relay, 4 bytes apart: relay 0 at 0xac, relay 1 at 0xb0, relay 2 at 0xb4 (From, then
   // To, 2-byte BCD each; confirmed by one-change diffs, BAK\ACCT0001_tracker7/8).
-  ...[[0, 0xac], [1, 0xb0], [2, 0xb4]].flatMap(([relay, base]) => ['From', 'To'].map((end, i) => ({
+  ...([[0, 0xac], [1, 0xb0], [2, 0xb4]] as const).flatMap(([relay, base]) => ['From', 'To'].map((end, i) => ({
     key: `relay${relay}EntryCodeRange${end}`, group: 'Relays', name: `Relay ${relay} entry code range: ${end.toLowerCase()}`,
     offset: base + i * 2, type: TYPES.code4, editable: true,
   }))),
@@ -614,9 +645,9 @@ export { RELAY1_RANGE_TO_MIRROR };
 function checkEntryCodeRanges(buf: Buffer, changedKeys: Set<string>): void {
   const isCode = (value: string) => /^\d{4}$/.test(value);
   const ranges = [0, 1, 2].map((relay) => {
-    const [from, to] = ['From', 'To'].map((end) => {
-      const field = BY_KEY.get(`relay${relay}EntryCodeRange${end}`)!;
-      return field.type.decode(buf.subarray(field.offset, field.offset + field.type.size));
+    const [from = '', to = ''] = ['From', 'To'].map((end) => {
+      const field = BY_KEY.get(`relay${relay}EntryCodeRange${end}`);
+      return field ? field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)) : '';
     });
     return { relay, from, to, valid: isCode(from) && isCode(to) && Number(from) <= Number(to) };
   });
@@ -660,12 +691,14 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
     const value = String(raw ?? '');
     const stored = buf.subarray(field.offset, field.offset + field.type.size);
     let bytes: Buffer;
+    const encode = field.type.encode;
+    if (!encode) throw httpError(`${field.name} is read-only`);
     try {
       let encoded: Buffer | null = null;
-      try { encoded = field.type.encode!(value); } catch { /* reported below, after the edit rule */ }
+      try { encoded = encode(value); } catch { /* reported below, after the edit rule */ }
       // A value sent back as stored is not an edit, so a byte above an edit limit survives a save of other fields.
       if (!restore && !encoded?.equals(stored)) field.type.checkEdit?.(value);
-      bytes = encoded ?? field.type.encode!(value);
+      bytes = encoded ?? encode(value);
     } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
     const from = field.type.decode(stored);
     bytes.copy(out, field.offset);
@@ -675,7 +708,7 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
   }
   if (!restore) checkEntryCodeRanges(out, new Set(changed.map((change) => change.key)));
   const bytes: { offset: number; from: number; to: number }[] = [];
-  for (let i = 0; i < out.length; i++) if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i], to: out[i] });
+  for (let i = 0; i < out.length; i++) if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i] ?? 0, to: out[i] ?? 0 });
   const map = Buffer.alloc(Math.ceil(out.length / BLOCK_SIZE));
   for (const b of bytes) map[Math.floor(b.offset / BLOCK_SIZE)] = 1;
   return { buffer: out, changed, bytes, map };

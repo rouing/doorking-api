@@ -10,6 +10,7 @@ import https from 'node:https';
 import * as webpush from 'web-push';
 import { all, decrypt, encrypt, getMeta, one, run, setMeta, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { createPinnedLookup, resolveSafeTarget } from './net-safety.ts';
 import { userKey } from './users.ts';
 import { checkWebhookUrl } from './webhooks.ts';
@@ -148,12 +149,12 @@ export async function savePushSubscription(
 ): Promise<PushSubscriptionInfo> {
   const endpoint = checkWebhookUrl(body.endpoint, false, 'Push subscription endpoint');
   const keys = (body.keys && typeof body.keys === 'object' ? body.keys : {}) as { p256dh?: unknown; auth?: unknown };
-  const p256dh = String(keys.p256dh ?? '').trim();
-  const auth = String(keys.auth ?? '').trim();
+  const p256dh = toText(keys.p256dh).trim();
+  const auth = toText(keys.auth).trim();
   if (!/^[A-Za-z0-9_-]{20,200}$/.test(p256dh) || !/^[A-Za-z0-9_-]{10,100}$/.test(auth)) {
     throw httpError('Push subscription keys (p256dh, auth) are missing or invalid');
   }
-  const label = String(body.label ?? '').trim().slice(0, 60) || 'Browser';
+  const label = toText(body.label).trim().slice(0, 60) || 'Browser';
   const name = userKey(username);
   const id = crypto.randomBytes(8).toString('hex');
   const now = new Date().toISOString();
@@ -162,7 +163,8 @@ export async function savePushSubscription(
     ON CONFLICT (endpoint) DO UPDATE SET username = excluded.username, p256dh = excluded.p256dh,
     auth = excluded.auth, label = excluded.label`,
   [id, name, endpoint, p256dh, auth, label, now]);
-  const row = (await one<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE endpoint = $1', [endpoint]))!;
+  const row = await one<PushSubRow>(store, 'SELECT * FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
+  if (!row) throw new Error('Failed to load saved push subscription');
   await pruneUserDevices(store, 'push_subscriptions', name, row.id);
   return toDeviceInfo(row);
 }

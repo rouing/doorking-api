@@ -11,6 +11,7 @@
  */
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { getGate } from './gate-list.ts';
 import { capabilitiesFor, maxRelaysForFamily } from './gate-pull.ts';
@@ -459,10 +460,11 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
 /** Records a synthetic "Portal Open" transaction in `portal_events` without disturbing hardware `tx_history`. */
 export async function recordPortalEvent(store: Store, entry: RecordPortalEventParams): Promise<PortalEvent> {
   const ts = (entry.ts || new Date()).toISOString();
-  const row = (await one<PortalEventRow>(store, `INSERT INTO portal_events (phone, directory_code, username, relay, event_type, access, ts, result, error)
+  const row = await one<PortalEventRow>(store, `INSERT INTO portal_events (phone, directory_code, username, relay, event_type, access, ts, result, error)
     VALUES ($1, $2, $3, $4, 'Portal Open', $5, $6, $7, $8) RETURNING *`,
   [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), entry.relay,
-    entry.result === 'done' ? 'Admit' : 'Denied', ts, entry.result, entry.error || null]))!;
+    entry.result === 'done' ? 'Admit' : 'Denied', ts, entry.result, entry.error || null]);
+  if (!row) throw new Error('Failed to insert portal event');
   return fromPortalEventRow(row);
 }
 
@@ -586,7 +588,7 @@ function canonicalRelayKey(label: string, relayLabelMap: Map<string, string>): s
   if (norm === 'relay 0') return '0';
   if (norm === 'entry' || norm === 'relay 1') return '1';
   if (norm === 'exit' || norm === 'relay 2') return '2';
-  const relayMatch = /^relay(?:\s+code)?\s+(\d{1,2})$/i.exec(norm);
+  const relayMatch = /^relay(?: code)? (\d{1,2})$/i.exec(norm.replace(/\s+/g, ' '));
   if (relayMatch) return String(Number(relayMatch[1]));
   if (/^\d{1,2}$/.test(norm)) return String(Number(norm));
   return norm;
@@ -643,6 +645,7 @@ export function hidePortalHoldNoise(
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
+    if (!row) continue;
     if (isPortalOpenRow(row)) {
       portalAnchors.push(row);
       if (row.txKey) seenPortalKeys.add(row.txKey);
@@ -652,8 +655,7 @@ export function hidePortalHoldNoise(
     if (isHoldEndRow(row)) indexHoldRow(ends, row, i);
   }
   if (extraPortalRows) {
-    for (let i = 0; i < extraPortalRows.length; i++) {
-      const row = extraPortalRows[i];
+    for (const row of extraPortalRows) {
       if (!isPortalOpenRow(row)) continue;
       if (row.txKey && seenPortalKeys.has(row.txKey)) continue;
       portalAnchors.push(row);
@@ -675,10 +677,10 @@ export function hidePortalHoldNoise(
     const seen = new Set<number>();
     const scanList = (list: number[] | undefined) => {
       if (!list) return;
-      for (let k = 0; k < list.length; k++) {
-        const idx = list[k];
-        if (hidden[idx] || seen.has(idx)) continue;
-        if (withinPortalWindow(portal, rows[idx], relayLabelMap) && extraPredicate(idx)) {
+      for (const idx of list) {
+        const candidate = rows[idx];
+        if (!candidate || hidden[idx] || seen.has(idx)) continue;
+        if (withinPortalWindow(portal, candidate, relayLabelMap) && extraPredicate(idx)) {
           seen.add(idx);
           matched.push(idx);
         }
@@ -695,8 +697,10 @@ export function hidePortalHoldNoise(
     }
     if (matched.length > 1) {
       matched.sort((a, b) => {
-        const da = portal.ts > 0 && rows[a].ts > 0 ? Math.abs(rows[a].ts - portal.ts) : Number.MAX_SAFE_INTEGER;
-        const db = portal.ts > 0 && rows[b].ts > 0 ? Math.abs(rows[b].ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        const ra = rows[a];
+        const rb = rows[b];
+        const da = portal.ts > 0 && ra && ra.ts > 0 ? Math.abs(ra.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        const db = portal.ts > 0 && rb && rb.ts > 0 ? Math.abs(rb.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
         return da !== db ? da - db : a - b;
       });
     }
@@ -708,16 +712,21 @@ export function hidePortalHoldNoise(
     if (!beginCandidates.length) continue;
     for (const beginIdx of beginCandidates) {
       const beginRow = rows[beginIdx];
+      if (!beginRow) continue;
       const beginTs = beginRow.ts;
       const endCandidates = collectMatches(
         portal,
         ends,
-        (idx) => relaysCompatible(beginRow.relay, rows[idx].relay, relayLabelMap)
-          && (beginTs <= 0 || rows[idx].ts <= 0 || Math.abs(rows[idx].ts - beginTs) <= PORTAL_HOLD_MAX_DURATION_MS),
+        (idx) => {
+          const endRow = rows[idx];
+          return endRow !== undefined && relaysCompatible(beginRow.relay, endRow.relay, relayLabelMap)
+            && (beginTs <= 0 || endRow.ts <= 0 || Math.abs(endRow.ts - beginTs) <= PORTAL_HOLD_MAX_DURATION_MS);
+        },
       );
-      if (!endCandidates.length) continue;
+      const endIdx = endCandidates[0];
+      if (endIdx === undefined) continue;
       hidden[beginIdx] = 1;
-      hidden[endCandidates[0]] = 1;
+      hidden[endIdx] = 1;
       hiddenCount += 2;
       break;
     }
@@ -775,24 +784,25 @@ export async function nextScheduledSend(
   }
   const schedules = await listSchedules(store, phone);
   const times = schedules
-    .filter((schedule) => schedule.enabled && schedule.actions.includes('send') && schedule.nextRun)
-    .map((schedule) => schedule.nextRun!)
+    .filter((schedule): schedule is typeof schedule & { nextRun: string } => schedule.enabled && schedule.actions.includes('send') && typeof schedule.nextRun === 'string' && schedule.nextRun.length > 0)
+    .map((schedule) => schedule.nextRun)
     .sort();
   return times[0] || null;
 }
 
 /** Creates a self-service resident change request. */
 export async function createResidentRequest(store: Store, entry: CreateResidentRequestParams): Promise<ResidentRequest> {
-  const kind = String(entry.kind || '');
+  const kind = toText(entry.kind);
   if (!['phone', 'hidden', 'cardIssue', 'other'].includes(kind)) {
     throw httpError('Request kind must be phone, hidden, cardIssue, or other');
   }
   const payload = entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
     ? entry.payload as Record<string, unknown> : {};
-  const note = String(entry.note ?? '').trim().slice(0, 500);
-  const row = (await one<ResidentRequestRow>(store, `INSERT INTO resident_requests (phone, directory_code, username, kind, payload, note, status, created_at)
+  const note = toText(entry.note).trim().slice(0, 500);
+  const row = await one<ResidentRequestRow>(store, `INSERT INTO resident_requests (phone, directory_code, username, kind, payload, note, status, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7) RETURNING *`,
-  [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), kind, JSON.stringify(payload), note, new Date().toISOString()]))!;
+  [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), kind, JSON.stringify(payload), note, new Date().toISOString()]);
+  if (!row) throw new Error('Failed to insert resident request');
   return fromRequestRow(row);
 }
 
@@ -867,9 +877,10 @@ export async function reportSuspiciousActivity(
     ON CONFLICT (phone, directory_code, tx_source, tx_key) DO NOTHING RETURNING *`,
   [phoneKey, code, userKey(entry.username), txSource, txKey, ts.toISOString(), summary, note, new Date().toISOString()]);
   if (inserted) return { report: fromReportRow(inserted), created: true };
-  const existing = (await one<SuspiciousReportRow>(store,
+  const existing = await one<SuspiciousReportRow>(store,
     'SELECT * FROM suspicious_reports WHERE phone = $1 AND directory_code = $2 AND tx_source = $3 AND tx_key = $4',
-    [phoneKey, code, txSource, txKey]))!;
+    [phoneKey, code, txSource, txKey]);
+  if (!existing) throw new Error('Failed to load existing suspicious report');
   return { report: fromReportRow(existing), created: false };
 }
 

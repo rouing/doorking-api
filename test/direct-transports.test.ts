@@ -16,6 +16,7 @@ import { openSerialStream, validateSerialTarget } from '../src/transports/serial
 import { pullResidentsImage } from '@rouing/doorking-protocol/series30';
 import { byteStreamOf, linkError, MAX_BUFFER_BYTES, type DuplexLike } from '../src/transports/node-stream.ts';
 import { EventEmitter } from 'node:events';
+import { must } from './helpers/assert.ts';
 
 type NetCfg = dk.TransportsConfig['network'];
 const NET: NetCfg = { enabled: true, allowPrivateIps: false, allowedCidrs: [], allowedPorts: [1040] };
@@ -73,7 +74,7 @@ test('validateNetworkTarget: hostnames resolve once, every address is vetted, an
 
 test('validateSerialTarget: tty/COM names only, symlinks resolved and re-checked, allowedDevices, 9600/19200 baud', async () => {
   const links: Record<string, string> = { '/dev/ttyUSB0': '/dev/ttyUSB0', '/dev/ttyS9': '/etc/shadow', '/dev/ttyACM1': '/dev/ttyUSB0' };
-  const realpath: dk.TransportHooks['realpath'] = async (p) => { if (!(p in links)) throw new Error('ENOENT'); return links[p]; };
+  const realpath: dk.TransportHooks['realpath'] = async (p) => { const target = links[p]; if (target === undefined) throw new Error('ENOENT'); return target; };
   const validate = (d: string, b: number | undefined, c: dk.TransportsConfig['serial'], r: dk.TransportHooks['realpath']) =>
     validateSerialTarget(d, b, c, r, (/^COM/.test(d) ? 'win32' : 'linux'));
   assert.deepEqual(await validate('/dev/ttyUSB0', undefined, SERIAL, realpath), { device: '/dev/ttyUSB0', baud: 19200 });
@@ -139,12 +140,12 @@ test('openSerialStream: an open that never completes times out (port closed) and
 
   let remainingListeners: number | undefined;
   class ErrorPort extends HangingPort {
-    open(_cb: (err?: Error | null) => void) {
+    override open(_cb: (err?: Error | null) => void) {
       this.emit('error', new Error('EACCES /dev/ttyUSB0'));
       remainingListeners = this.listenerCount('error');
     }
   }
-  await assert.rejects(openSerialStream({ device: '/dev/ttyUSB0', baud: 19200 }, (async () => ErrorPort) as unknown as Parameters<typeof openSerialStream>[1], 1000),
+  await assert.rejects(openSerialStream({ device: '/dev/ttyUSB0', baud: 19200 }, async () => ErrorPort, 1000),
     (err: Error & { status?: number; detail?: string }) => err.status === 502 && !/ttyUSB0/.test(err.message) && /EACCES/.test(err.detail ?? ''));
   assert.equal(remainingListeners, 0, 'the temporary error listener is removed');
 });
@@ -246,10 +247,13 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
     assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: path.join(dir, 'by-id') }, 'linux'), `serial:${fs.realpathSync(path.join(dir, 'ttyUSB0'))}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   // checkGateLink stores the canonical host, so the saved target and the lock key agree.
-  assert.equal(dk.checkGateLink({ netHost: '[::FFFF:192.168.1.50]' }, 'network_tcp', 'series30').netHost, '192.168.1.50');
-  assert.throws(() => dk.checkGateLink({ netHost: 'a[b]c' }, 'network_tcp', 'series30'), status(400));
+  assert.equal(dk.checkGateLink({ netHost: '[::FFFF:192.168.1.50]', dksUser: '', dksPassword: '' }, 'network_tcp', 'series30').netHost, '192.168.1.50');
+  assert.throws(() => dk.checkGateLink({ netHost: 'a[b]c', dksUser: '', dksPassword: '' }, 'network_tcp', 'series30'), status(400));
   // A System Phone equal to the gate's own key is redundant and cleared.
-  const saved: dk.GateRecord = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'u', dksPassword: 'p', addedBy: 'a', addedAt: '', systemFamily: 'series30', boardInfo: null, connType: 'dks_voip' };
+  const saved: dk.GateRecord = {
+    phoneNumber: '5550100', masterCode: '1234', dksUser: 'u', dksPassword: 'p', addedBy: 'a', addedAt: '',
+    systemFamily: 'series30', boardInfo: null, boardModel: null, boardRevision: null, memPlus: null, connType: 'dks_voip',
+  };
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550100' }).link.dksPhone, null);
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550199' }).link.dksPhone, '5550199');
   assert.equal(dk.lockKeyOf({ connType: 'rs232', serialDevice: '/dev/ttyUSB0' }), 'serial:/dev/ttyUSB0');
@@ -261,7 +265,7 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
   assert.equal(dk.isClientConnType('local_serial'), true);
   assert.equal(dk.isClientConnType('rs232'), false);
   assert.throws(
-    () => dk.createGateTransport({ phoneNumber: '9001234567', masterCode: '1234', systemFamily: 'series30', connType: 'local_serial' }, {}),
+    () => dk.createGateTransport({ phoneNumber: '9001234567', masterCode: '1234', systemFamily: 'series30', connType: 'local_serial' }, { client: () => { throw new Error('no DKS Cloud'); } }),
     (err: Error & { status?: number }) => err.status === 409 && err.message === dk.LOCAL_SERIAL_ONLY,
   );
 });
@@ -325,7 +329,7 @@ class Board {
       else if (b === dk.S30.C) push(Buffer.alloc(dk.S30_TRANSACTIONS_SIZE, 0xff));
       else if (b === dk.S30.D) { recvBuf = Buffer.alloc(dk.S30_IMAGE_SIZE); recvAt = 0; }
       else if (b === dk.S30.K) push(dk.packRelays(this.relays));
-      else if ([dk.S30.M, dk.S30.P, dk.S30.R, dk.S30.T].includes(b)) collect = { cmd: b, need: 3, got: [] };
+      else if ([dk.S30.M, dk.S30.P, dk.S30.R, dk.S30.T].some((cmd) => cmd === b)) collect = { cmd: b, need: 3, got: [] };
     };
     return {
       async read(count) { const out = inbox.slice(0, count); inbox = inbox.slice(out.length); await Promise.resolve(); return Uint8Array.from(out); },
@@ -382,7 +386,7 @@ function syntheticFiles(mode: 10 | 255 = 255, areaCode = '214'): { 'names.bin': 
   return { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards };
 }
 
-type Reply = { status: number; body: Record<string, unknown>; raw: string };
+interface Reply { status: number; body: Record<string, unknown>; raw: string }
 type Caller = (method: string, url: string, body?: Record<string, unknown>) => Promise<Reply>;
 
 async function withServer(fn: (ctx: {
@@ -444,7 +448,7 @@ async function withServer(fn: (ctx: {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {}, raw }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) as Record<string, unknown> : {}, raw }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -505,7 +509,7 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     assert.match(tcpPhone, /^900\d{7}$/);
     await verified(store, tcpPhone);
     assert.deepEqual(board.opened, ['tcp:192.168.1.50:1040']);
-    const record = (await dk.getGate(store, tcpPhone))!;
+    const record = must(await dk.getGate(store, tcpPhone));
     assert.deepEqual([record.connType, record.netHost, record.netPort, record.dksUser, record.dksPassword], ['network_tcp', '192.168.1.50', 1040, '', '']);
 
     const ser = await call('POST', '/api/gates', { ...add, connType: 'rs232', serialDevice: '/dev/ttyUSB0', serialBaud: 9600, dksUser: 'ignored', dksPassword: 'ignored' });
@@ -513,7 +517,7 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     const serPhone = String(ser.body.phoneNumber);
     assert.notEqual(serPhone, tcpPhone);
     await verified(store, serPhone);
-    assert.equal((await dk.getGate(store, serPhone))!.dksUser, '');
+    assert.equal(must(await dk.getGate(store, serPhone)).dksUser, '');
 
     // The target is shown to gate admins only.
     assert.deepEqual((await call('GET', `/api/gates/${tcpPhone}/login`)).body, {
@@ -555,22 +559,22 @@ test('routes: network_tcp and rs232 gates are added with synthetic keys, never l
     assert.equal((await call('PUT', `/api/gates/${tcpPhone}/login`, { netPort: 2000 })).status, 403);
     const move = await call('PUT', `/api/gates/${tcpPhone}/login`, { netHost: '192.168.1.51' });
     assert.deepEqual([move.status, move.body], [202, { checking: true }]);
-    await waitFor(async () => (await dk.getGate(store, tcpPhone))!.netHost === '192.168.1.51'
+    await waitFor(async () => must(await dk.getGate(store, tcpPhone)).netHost === '192.168.1.51'
       && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
     // network_tcp -> rs232 keeps live relays on Series 30: accepted with a timed hold, which keeps its timer.
     const releaseAt = new Date(Date.now() + 3_600_000);
     await dk.recordRelayHold(store, tcpPhone, 1, releaseAt, 'admin');
     const toSerial = await call('PUT', `/api/gates/${tcpPhone}/login`, { connType: 'rs232', serialDevice: '/dev/ttyUSB1' });
     assert.equal(toSerial.status, 202);
-    await waitFor(async () => (await dk.getGate(store, tcpPhone))!.connType === 'rs232'
+    await waitFor(async () => must(await dk.getGate(store, tcpPhone)).connType === 'rs232'
       && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
-    const moved = (await dk.getGate(store, tcpPhone))!;
+    const moved = must(await dk.getGate(store, tcpPhone));
     assert.deepEqual([moved.serialDevice, moved.netHost], ['/dev/ttyUSB1', undefined]);
     assert.deepEqual((await dk.listRelayTimers(store, tcpPhone)).map((t) => [t.relay, t.releaseAt]), [[1, releaseAt.toISOString()]]);
     // Below Rev Y a login check cancels no timer: the connection type still has live relays without the profile.
     await dk.setGateBoardProfile(store, tcpPhone, { boardModel: '1833', boardRevision: 'X', memPlus: null });
     assert.equal((await call('PUT', `/api/gates/${tcpPhone}/login`, { serialDevice: '/dev/ttyUSB0' })).status, 202);
-    await waitFor(async () => (await dk.getGate(store, tcpPhone))!.serialDevice === '/dev/ttyUSB0'
+    await waitFor(async () => must(await dk.getGate(store, tcpPhone)).serialDevice === '/dev/ttyUSB0'
       && (await call('GET', `/api/gates/${tcpPhone}/job`)).body.state !== 'running');
     assert.deepEqual((await dk.listRelayTimers(store, tcpPhone)).map((t) => [t.relay, t.releaseAt]), [[1, releaseAt.toISOString()]]);
   }));
@@ -607,7 +611,7 @@ test('routes: Add Gate takes the board profile on rs232, refuses the combination
     assert.equal(res.status, 202, JSON.stringify(res.body));
     const phone = String(res.body.phoneNumber);
     await verified(store, phone);
-    const gate = (await dk.getGate(store, phone))!;
+    const gate = must(await dk.getGate(store, phone));
     assert.deepEqual([gate.boardModel, gate.boardRevision, gate.memPlus, gate.serialBaud], ['1833', 'K', null, 9600]);
     const login = (await call('GET', `/api/gates/${phone}/login`)).body;
     assert.deepEqual([login.boardModel, login.boardRevision, login.memPlus, login.serialBaud, login.firmwareRange],
@@ -621,7 +625,7 @@ test('routes: Add Gate takes the board profile on rs232, refuses the combination
     assert.equal((await call('PUT', `/api/gates/${phone}/login`, { boardModel: '1815' })).status, 400);
     const slow = await call('PUT', `/api/gates/${phone}/login`, { serialBaud: 19200 });
     assert.deepEqual([slow.status, slow.body.error], [409, removed('K')]);
-    const kept = (await dk.getGate(store, phone))!;
+    const kept = must(await dk.getGate(store, phone));
     assert.deepEqual([kept.boardModel, kept.boardRevision, kept.serialBaud], ['1833', 'K', 9600]);
   }));
 
@@ -702,8 +706,8 @@ test('routes: a second panel sharing a DKS System Phone gets a synthetic key and
     const key = String(second.body.phoneNumber);
     assert.match(key, /^900\d{7}$/);
     await verified(store, key);
-    assert.equal((await dk.getGate(store, key))!.dksPhone, '5550100');
-    const start = soap.find((s) => s.op === 'StartSessionSeries30')!.body;
+    assert.equal(must(await dk.getGate(store, key)).dksPhone, '5550100');
+    const start = must(soap.find((s) => s.op === 'StartSessionSeries30')).body;
     assert.match(start, /<PhoneNumber>5550100<\/PhoneNumber>/);
     assert.doesNotMatch(start, new RegExp(key));
     assert.equal((await call('GET', `/api/gates/${key}/login`)).body.dksPhone, '5550100');
@@ -723,7 +727,7 @@ test('routes: a second panel sharing a DKS System Phone gets a synthetic key and
     soap.length = 0;
     await verified(store, String(third.body.phoneNumber));
     assert.equal((await call('GET', `/api/gates/${key}/relays`)).status, 200);
-    assert.match(soap.find((s) => s.op === 'GetRelays')!.body, /<PhoneNumber>5550100<\/PhoneNumber>/);
+    assert.match(must(soap.find((s) => s.op === 'GetRelays')).body, /<PhoneNumber>5550100<\/PhoneNumber>/);
   }));
 
 test('C1 regression: direct Series-30 send + verbatim check-pull passes verifySend with series30VerifyIgnore',
@@ -801,10 +805,10 @@ test('area-code mode on rs232: a first pull of a 10-area-code board with both ta
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
       await verified(store, phone);
-      const base = (await dk.readBaseFiles(store, phone))!;
+      const base = must(await dk.readBaseFiles(store, phone));
       const working = await dk.one<{ m: number }>(store, 'SELECT area_code_mode AS m FROM gate_working WHERE phone = $1', [phone]);
       const row = (await call('GET', `/api/gates/${phone}/residents/101`)).body;
-      return { mode: base.mode, length: base.files['names.bin'].length, working: working!.m, phone: row.phone };
+      return { mode: base.mode, length: must(base.files['names.bin']).length, working: must(working).m, phone: row.phone };
     };
     assert.deepEqual(await add('/dev/ttyUSB0', '10 Area Codes'), { mode: 10, length: 64000, working: 10, phone: '555-0101' });
     const as255 = await add('/dev/ttyUSB1', '255 Area Codes');
@@ -827,8 +831,9 @@ test('area-code mode on rs232: 10-area-code gates of 64,000 and 63,104 bytes sen
       });
     };
     const stored = async (phone: string) => {
-      const base = (await dk.readBaseFiles(store, phone))!;
-      return { mode: base.mode, length: base.files['names.bin'].length, edited: (await dk.cacheStatus(store, phone)).edited, names: base.files['names.bin'] };
+      const base = must(await dk.readBaseFiles(store, phone));
+      const names = must(base.files['names.bin']);
+      return { mode: base.mode, length: names.length, edited: (await dk.cacheStatus(store, phone)).edited, names };
     };
     const sendNewResident = async (phone: string, directoryCode: string) => {
       assert.equal((await call('POST', `/api/gates/${phone}/residents`, {
@@ -858,13 +863,13 @@ test('area-code mode on rs232: 10-area-code gates of 64,000 and 63,104 bytes sen
     assert.equal((await runJob(phone, 'pull', { what: 'residents' })).state, 'done');
     const pulled10 = await stored(phone);
     assert.deepEqual([pulled10.mode, pulled10.length], [10, 64000]);
-    assert.ok(pulled10.names.equals(dk.unpackFullHttpBin(board.image)['names.bin']));
+    assert.ok(must(pulled10.names).equals(dk.unpackFullHttpBin(board.image)['names.bin']));
     await dk.replaceBase(store, phone, short, 10);
     board.image = dk.packFullHttpBin(syntheticFiles());
     assert.equal((await runJob(phone, 'pull', { what: 'residents' })).state, 'done');
     const pulled255 = await stored(phone);
     assert.deepEqual([pulled255.mode, pulled255.length], [255, 64000]);
-    assert.ok(pulled255.names.equals(syntheticFiles()['names.bin']));
+    assert.ok(must(pulled255.names).equals(syntheticFiles()['names.bin']));
   }));
 
 // Download stamps on direct sends: the board's 'G' reply reports the stamps of its image.
@@ -896,7 +901,7 @@ test('routes: a direct send expects the base\'s stamps; a mismatch fails the job
       directoryCode, name: `Stamp, ${directoryCode}`, areaCode: '214', phone: '5550102', entryCode: `2${directoryCode}`, securityLevel: 0, hidden: false, cards: [],
     })).status, 201);
     const boardStamps = () => dk.readDownloadStamps(dk.unpackFullHttpBin(board.image)['names.bin']);
-    const baseStamps = async () => dk.readDownloadStamps((await dk.readBaseFile(store, phone, 'names.bin'))!);
+    const baseStamps = async () => dk.readDownloadStamps(must(await dk.readBaseFile(store, phone, 'names.bin')));
 
     // The stamps match: the send completes, and its check pull makes the stamps it wrote the base.
     await addResident('102');
@@ -970,7 +975,7 @@ test('routes: a direct send claims the gate before it is prepared, so a resident
     assert.equal((await call('POST', `${G}/residents`, {
       directoryCode: '102', name: 'Mine, A', areaCode: '214', phone: '5550102', entryCode: '2102', securityLevel: 0, hidden: false, cards: [],
     })).status, 201);
-    const baseBefore = Buffer.from((await dk.readBaseFile(store, phone, 'names.bin'))!);
+    const baseBefore = Buffer.from(must(await dk.readBaseFile(store, phone, 'names.bin')));
 
     // The send waits at the first query after it loaded the files to send; a residents pull is refused meanwhile.
     const held = holdAfterLoads(store, 1);
@@ -980,7 +985,7 @@ test('routes: a direct send claims the gate before it is prepared, so a resident
       await held.atQuery;
       const pull = await call('POST', `${G}/pull`, { what: 'residents' });
       assert.deepEqual([pull.status, pull.body.error], [409, 'A send to this gate is starting. Try again in a moment.']);
-      assert.ok((await dk.readBaseFile(store, phone, 'names.bin'))!.equals(baseBefore), 'the base is untouched');
+      assert.ok(must(await dk.readBaseFile(store, phone, 'names.bin')).equals(baseBefore), 'the base is untouched');
       held.release();
       send = await sending;
     } finally {
@@ -1037,7 +1042,7 @@ test('routes: a second direct send is refused as busy while the first is prepare
 
     // The next send waits at the board's link while its job runs; another send is refused meanwhile.
     assert.equal((await call('PUT', `${G}/residents/101`, { name: 'Smith, Joan' })).status, 200);
-    const key = dk.lockKeyOf((await dk.getGate(store, phone))!);
+    const key = dk.lockKeyOf(must(await dk.getGate(store, phone)));
     let release!: () => void;
     board.holds.set(key, new Promise<void>((r) => { release = r; }));
     board.opened.length = 0;
@@ -1214,9 +1219,10 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     const openPromise = links.open(deviceId);
     // Wait a tick for first session_open.
     await new Promise((r) => setTimeout(r, 5));
-    const firstId = conn.sentText[0].id as number;
-    assert.equal(conn.sentText[0].type, 'session');
-    assert.equal(conn.sentText[0].state, 'open');
+    const firstMsg = must(conn.sentText[0]);
+    const firstId = firstMsg.id as number;
+    assert.equal(firstMsg.type, 'session');
+    assert.equal(firstMsg.state, 'open');
 
     // Pre-ack binary frame should be dropped (returns true, not emitted after open).
     assert.equal(links.handleBinary(deviceId, Buffer.from([0x99])), true);
@@ -1224,7 +1230,7 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     // Reply busy once, then open on retry.
     links.handleSessionAck(deviceId, { type: 'session_ack', id: firstId, state: 'busy', reason: 'radio_command' });
     await new Promise((r) => setTimeout(r, 25));
-    const secondId = conn.sentText[1].id as number;
+    const secondId = must(conn.sentText[1]).id as number;
     assert.notEqual(secondId, firstId);
     links.handleSessionAck(deviceId, { type: 'session_ack', id: secondId, state: 'open' });
 
@@ -1243,8 +1249,8 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     await new Promise((r) => setTimeout(r, 5));
     assert.equal(writeDone, false);
     assert.equal(conn.sentBinary.length, 2);
-    assert.equal(conn.sentBinary[0].length, 1024);
-    assert.equal(conn.sentBinary[1].length, 476);
+    assert.equal(must(conn.sentBinary[0]).length, 1024);
+    assert.equal(must(conn.sentBinary[1]).length, 476);
 
     links.handleCredit(deviceId, { type: 'credit', id: secondId, written: 500 });
     await writePromise;
@@ -1253,7 +1259,7 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     // Close sends session closed and waits for session_ack closed.
     const closePromise = stream.close();
     await new Promise((r) => setTimeout(r, 5));
-    const closeMsg = conn.sentText.at(-1)!;
+    const closeMsg = must(conn.sentText.at(-1));
     assert.equal(closeMsg.state, 'closed');
     links.handleSessionAck(deviceId, { type: 'session_ack', id: secondId, state: 'closed' });
     await closePromise;
@@ -1288,12 +1294,12 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
 
     const p2 = links.open(deviceId);
     await new Promise((r) => setTimeout(r, 5));
-    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText.at(-1)!.id as number, state: 'busy', reason: 'radio_update_mode' });
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: must(conn.sentText.at(-1)).id as number, state: 'busy', reason: 'radio_update_mode' });
     await assert.rejects(p2, (err: Error & { status?: number }) => err.status === 409 && err.message === dk.BRIDGE_RADIO_UPDATE_MODE);
 
     const p3 = links.open(deviceId);
     await new Promise((r) => setTimeout(r, 5));
-    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText.at(-1)!.id as number, state: 'busy', reason: 'stick_update' });
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: must(conn.sentText.at(-1)).id as number, state: 'busy', reason: 'stick_update' });
     await assert.rejects(p3, (err: Error & { status?: number }) => err.status === 409 && err.message === dk.BRIDGE_IN_USE);
   }
 
@@ -1304,7 +1310,7 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     links.attach(deviceId, conn.handle, { serialReady: true, radio: 'ok' });
     const p = links.open(deviceId);
     await new Promise((r) => setTimeout(r, 5));
-    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText[0].id as number, state: 'open' });
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: must(conn.sentText[0]).id as number, state: 'open' });
     const stream = await p;
 
     links.handleError(deviceId, 'radio_command_mode');
@@ -1319,7 +1325,7 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     links.attach(deviceId, conn.handle, { serialReady: true });
     const p = links.open(deviceId);
     await new Promise((r) => setTimeout(r, 5));
-    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn.sentText[0].id as number, state: 'open' });
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: must(conn.sentText[0]).id as number, state: 'open' });
     const stream = await p;
     links.detach(deviceId, conn.handle);
     await stream.close();
@@ -1330,7 +1336,7 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     links.attach(deviceId, conn2.handle, { serialReady: true });
     const p2 = links.open(deviceId);
     await new Promise((r) => setTimeout(r, 5));
-    links.handleSessionAck(deviceId, { type: 'session_ack', id: conn2.sentText[0].id as number, state: 'open' });
+    links.handleSessionAck(deviceId, { type: 'session_ack', id: must(conn2.sentText[0]).id as number, state: 'open' });
     const stream2 = await p2;
     await stream2.close();
     assert.equal(conn2.terminated, true);
@@ -1399,7 +1405,7 @@ test('SB-3, UD-B9, residentGateFailure: bridge transport lockKey, push remapping
     hooks: {
       timing: FAST,
       openStream: async () => {
-        const inner = await board.open();
+        const inner = await board.open(bridgeGate);
         return {
           read: (c, t) => inner.read(c, t),
           write: async (d) => {

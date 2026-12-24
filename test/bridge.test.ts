@@ -16,6 +16,20 @@ import { addressKeyOf, bridgeHostOf } from '../web/bridges.ts';
 import { configureLogging } from '../src/logging.ts';
 import { SimDevice } from './fixtures/bridge/sim-device.mjs';
 import { generateDeviceKeyPair, parseWssUrl, signAuthPayload } from './fixtures/bridge/protocol.mjs';
+import { must } from './helpers/assert.ts';
+
+interface SimDeviceHandle {
+  deviceId: string;
+  claimCode: string | null;
+  serverState: string | null;
+  keys: { publicKeySpkiBase64: string; privateKey: crypto.KeyObject };
+  ws: WebSocket | null;
+  connect(): Promise<void>;
+  waitFor(event: string, timeoutMs?: number): Promise<unknown>;
+  getClaimCodeHash(): string | null;
+  close(): Promise<void>;
+}
+const TypedSimDevice = SimDevice as unknown as new (opts: Record<string, unknown>) => SimDeviceHandle;
 
 const VECTORS_DIR = path.join(import.meta.dirname, 'fixtures', 'bridge', 'vectors');
 const CLAIM_VECTORS = JSON.parse(fs.readFileSync(path.join(VECTORS_DIR, 'claim_code.json'), 'utf8')) as {
@@ -102,7 +116,7 @@ async function createTlsProxy(targetPort: number, defaultHost = 'bridge.example.
     tlsSocket.on('close', () => tlsSockets.delete(tlsSocket));
     const upstream = net.connect(targetPort, '127.0.0.1');
     let rewritten = false;
-    tlsSocket.on('data', (chunk) => {
+    tlsSocket.on('data', (chunk: Buffer) => {
       if (!rewritten) {
         rewritten = true;
         const text = chunk.toString('latin1');
@@ -154,7 +168,7 @@ function httpRequest(
       res.on('data', (c) => { raw += c; });
       res.on('end', () => {
         let parsed: Record<string, unknown>;
-        try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
+        try { parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { parsed = { raw }; }
         resolve({ status: res.statusCode || 0, headers: res.headers, body: parsed, cookies: res.headers['set-cookie'] || [] });
       });
     });
@@ -222,7 +236,7 @@ async function signInUser(
   opts: { role?: 'admin' | 'editor' | 'readonly' | 'none'; host?: string; stepUp?: boolean } = {},
 ): Promise<{ cookie: string }> {
   const host = opts.host || 'bridge.example.test';
-  await dk.createUser(store, { username, password: 'correct horse battery staple', email: `${username}@example.test`, mustChangePassword: false });
+  await dk.createUser(store, { username, password: 'correct horse battery staple', email: `${username}@example.test`, createdBy: 'setup', mustChangePassword: false });
   if (opts.role && opts.role !== 'none') {
     await dk.grantAccess(store, '5551234567', username, opts.role, 'adminuser');
   }
@@ -260,7 +274,9 @@ function connectRawWs(
     const q: string[] = [];
     wsQueues.set(ws, q);
     ws.on('message', (data, isBinary) => {
-      if (!isBinary) q.push(data.toString('utf8'));
+      if (isBinary) return;
+      const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+      q.push(buf.toString('utf8'));
     });
     ws.once('open', () => resolve({ ws }));
     ws.once('unexpected-response', (_req, res) => {
@@ -287,7 +303,7 @@ function waitForClose(ws: WebSocket, timeoutMs = 5000): Promise<number> {
 function nextTextJson(ws: WebSocket, timeoutMs = 5000): Promise<Record<string, unknown>> {
   const q = wsQueues.get(ws);
   if (q && q.length > 0) {
-    return Promise.resolve(JSON.parse(q.shift()!) as Record<string, unknown>);
+    return Promise.resolve(JSON.parse(must(q.shift())) as Record<string, unknown>);
   }
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => {
@@ -398,7 +414,7 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
     assert.equal(wsRes.httpStatus, 503);
 
     const { cookie } = await signInUser(port, store, 'alice');
-    await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' }, 'alice');
+    await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234', dksUser: '', dksPassword: '' }, 'alice');
     const meRes = await httpRequest(port, 'GET', '/api/gates/5551234567/bridges', { host: 'bridge.example.test', cookie });
     assert.equal(meRes.status, 403);
     assert.equal(meRes.body.error, dk.BRIDGES_OFF);
@@ -536,12 +552,12 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
 test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC-2..AC-10, RBAC, and shutdown 1012', async () => {
   await withBridgeApp({ publicHost: 'bridge.example.test', withLogFile: true }, async ({ app, port, store, logFile }) => {
     const tlsProxy = await createTlsProxy(port, 'bridge.example.test');
-    const sims: SimDevice[] = [];
+    const sims: SimDeviceHandle[] = [];
     try {
       const admin = await signInUser(port, store, 'adminuser', { role: 'none' });
       await dk.registerGate(
         store,
-        { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' },
+        { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234', dksUser: '', dksPassword: '' },
         'adminuser',
       );
       const otherAdmin = await signInUser(port, store, 'otheradmin', { role: 'admin' });
@@ -553,7 +569,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       );
 
       // SimDevice p4-eth connects as pending
-      const sim = new SimDevice({
+      const sim = new TypedSimDevice({
         connectHost: '127.0.0.1',
         connectPort: tlsProxy.port,
         rejectUnauthorized: false,
@@ -607,7 +623,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       assert.equal(await sim.waitFor('close', 3100), 4004);
 
       // Connect a second SimDevice (p4-wifi6 with identify_led) and claim with valid claimCode
-      const sim2 = new SimDevice({
+      const sim2 = new TypedSimDevice({
         connectHost: '127.0.0.1',
         connectPort: tlsProxy.port,
         rejectUnauthorized: false,
@@ -674,7 +690,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       assert.equal(edGateBridge.status, 403, JSON.stringify(edGateBridge.body));
 
       // Admin lists gate bridges (with serialBaud mismatch warning if baud not supported by board)
-      sim2.ws!.send(JSON.stringify({
+      must(sim2.ws).send(JSON.stringify({
         type: 'status',
         uptimeS: 10,
         link: 'wifi',
@@ -694,7 +710,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
         cookie: admin.cookie,
       });
       assert.equal(gateBridge.status, 200);
-      assert.match(String(gateBridge.body.serialBaudWarning || ''), /115200 baud/);
+      assert.match(dk.toText(gateBridge.body.serialBaudWarning), /115200 baud/);
 
       // API key refused on user/gate bridge routes
       const { key: apiKey } = await dk.createApiKey(store, '5551234567', { name: 'test-key', role: 'admin' }, 'adminuser');
@@ -710,30 +726,32 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
         Host: 'bridge.example.test',
         Authorization: `DKS-Bridge ${sim2.deviceId}`,
       });
-      const chWrong = await nextTextJson(wrongKeyConn.ws!);
-      wrongKeyConn.ws!.send(JSON.stringify({
+      const wrongWs = must(wrongKeyConn.ws);
+      const chWrong = await nextTextJson(wrongWs);
+      wrongWs.send(JSON.stringify({
         type: 'auth',
         v: 1,
         deviceId: sim2.deviceId,
         publicKey: wrongKeys.publicKeySpkiBase64,
         signature: signAuthPayload({ privateKey: wrongKeys.privateKey, host: 'bridge.example.test', deviceId: sim2.deviceId, nonce: String(chWrong.nonce) }),
       }));
-      assert.equal(await waitForClose(wrongKeyConn.ws!), 4001);
+      assert.equal(await waitForClose(wrongWs), 4001);
 
       // DC-8: duplicate live connection -> new closed with 4009
       const dupConn = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
         Host: 'bridge.example.test',
         Authorization: `DKS-Bridge ${sim2.deviceId}`,
       });
-      const chDup = await nextTextJson(dupConn.ws!);
-      dupConn.ws!.send(JSON.stringify({
+      const dupWs = must(dupConn.ws);
+      const chDup = await nextTextJson(dupWs);
+      dupWs.send(JSON.stringify({
         type: 'auth',
         v: 1,
         deviceId: sim2.deviceId,
         publicKey: sim2.keys.publicKeySpkiBase64,
         signature: signAuthPayload({ privateKey: sim2.keys.privateKey, host: 'bridge.example.test', deviceId: sim2.deviceId, nonce: String(chDup.nonce) }),
       }));
-      assert.equal(await waitForClose(dupConn.ws!), 4009);
+      assert.equal(await waitForClose(dupWs), 4009);
 
       // Revoke gate bridge -> closes live socket with 4003, reconnect refused with 4003
       const revokeRes = await httpRequest(port, 'POST', `/api/gates/5551234567/bridges/${sim2.deviceId}/revoke`, {
@@ -748,18 +766,19 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
         Host: 'bridge.example.test',
         Authorization: `DKS-Bridge ${sim2.deviceId}`,
       });
-      const chRev = await nextTextJson(reconnectRevoked.ws!);
-      reconnectRevoked.ws!.send(JSON.stringify({
+      const revWs = must(reconnectRevoked.ws);
+      const chRev = await nextTextJson(revWs);
+      revWs.send(JSON.stringify({
         type: 'auth',
         v: 1,
         deviceId: sim2.deviceId,
         publicKey: sim2.keys.publicKeySpkiBase64,
         signature: signAuthPayload({ privateKey: sim2.keys.privateKey, host: 'bridge.example.test', deviceId: sim2.deviceId, nonce: String(chRev.nonce) }),
       }));
-      assert.equal(await waitForClose(reconnectRevoked.ws!), 4003);
+      assert.equal(await waitForClose(revWs), 4003);
 
       // Boot button registration (no claimCode needed when boot_button is active)
-      const simBtn = new SimDevice({
+      const simBtn = new TypedSimDevice({
         connectHost: '127.0.0.1',
         connectPort: tlsProxy.port,
         rejectUnauthorized: false,
@@ -768,7 +787,7 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       sims.push(simBtn);
       await simBtn.connect();
       await simBtn.waitFor('welcome');
-      simBtn.ws!.send(JSON.stringify({ type: 'button', press: 'short' }));
+      must(simBtn.ws).send(JSON.stringify({ type: 'button', press: 'short' }));
       await new Promise((r) => setTimeout(r, 50));
       const btnClaim = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
@@ -780,9 +799,9 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
       // Logs must contain zero claimCode or claimCodeHash
       if (logFile && fs.existsSync(logFile)) {
         const logText = fs.readFileSync(logFile, 'utf8');
-        assert.equal(logText.includes(sim.claimCode!), false);
-        assert.equal(logText.includes(sim2.claimCode!), false);
-        assert.equal(logText.includes(sim.getClaimCodeHash()!), false);
+        assert.equal(logText.includes(must(sim.claimCode)), false);
+        assert.equal(logText.includes(must(sim2.claimCode)), false);
+        assert.equal(logText.includes(must(sim.getClaimCodeHash())), false);
       }
 
       // Shutdown closes live sockets with 1012
@@ -921,7 +940,7 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/gates/:phon
     // (b) DELETE /api/gates/:phone/bridges/:id closes the live socket immediately
     const admin = await signInUser(port, store, 'forgetadmin', { role: 'none' });
     const tlsProxy = await createTlsProxy(port, 'bridge.example.test');
-    const sim = new SimDevice({
+    const sim = new TypedSimDevice({
       connectHost: '127.0.0.1',
       connectPort: tlsProxy.port,
       rejectUnauthorized: false,
@@ -932,7 +951,7 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/gates/:phon
       await sim.connect();
       await sim.waitFor('welcome');
 
-      await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' }, 'forgetadmin');
+      await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234', dksUser: '', dksPassword: '' }, 'forgetadmin');
       const claimRes = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
         host: 'bridge.example.test',
         cookie: admin.cookie,

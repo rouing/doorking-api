@@ -1,0 +1,13 @@
+id: ts-api-no-console
+language: typescript
+severity: warning
+message: Use LogTape logger('area').info/warn/error with tagged templates instead of raw console.* in api/src/ and api/web/ so secrets and tokens stay redacted.
+note: "Replace console.* with logger('area').info`...` (or annotate intentional startup stdout banners with `// ast-grep-ignore: ts-api-no-console`)."
+files:
+  - "src/**/*.ts"
+  - "web/**/*.ts"
+ignores:
+  - "src/logging.ts"
+  - "web/server.ts"
+rule:
+  pattern: console.$METHOD($$$)

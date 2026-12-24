@@ -55,7 +55,7 @@ function findTag(node: unknown, tag: string): string | undefined {
   const obj = node as Record<string, unknown>;
   if (tag in obj) {
     const val = obj[tag];
-    return typeof val === 'string' ? val : val == null ? '' : undefined;
+    return typeof val === 'string' ? val : val === null || val === undefined ? '' : undefined;
   }
   for (const child of Object.values(obj)) {
     const found = findTag(child, tag);

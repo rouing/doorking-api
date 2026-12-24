@@ -17,9 +17,10 @@ import { createLockManager, DELETING_GATE_TEXT } from '../web/jobs/lock-manager.
 import { createScheduler } from '../web/jobs/scheduler.ts';
 import type { Transfers } from '../web/jobs/transfers.ts';
 import { GATE_A, PW, signIn, syntheticGate, withServer } from './helpers/gate-cache-harness.ts';
+import { must } from './helpers/assert.ts';
 
 type CallFn = (method: string, route: string, opts?: { body?: unknown; cookie?: string }) => Promise<{ status: number; body: Record<string, unknown>; cookie: string }>;
-type ServerCtx = { app: { modules: Modules }; store: dk.Store; call: CallFn };
+interface ServerCtx { app: { modules: Modules }; store: dk.Store; call: CallFn }
 
 function makeTestGate(phoneNumber = '5550100'): Gate {
   return {
@@ -317,21 +318,21 @@ test('PUT /prefs nested key-by-key merge, explicit clear, and atomic rollback on
   const namesBefore = await dk.readCacheFile(store, GATE_A.phoneNumber, 'names.bin');
   const origConnect = store.pool.connect.bind(store.pool);
   let injected = false;
-  let patchedClient: { query: typeof store.pool.query; restore: () => void } | null = null;
+  let patchedClient: { restore: () => void } | null = null;
   store.pool.connect = ((cb?: unknown) => {
     if (typeof cb === 'function') {
       return (origConnect as (callback: unknown) => unknown)(cb);
     }
     return origConnect().then((client) => {
-      const origQuery = client.query;
-      patchedClient = { query: origQuery as typeof store.pool.query, restore: () => { client.query = origQuery; } };
+      const origQuery = client.query.bind(client);
+      patchedClient = { restore: () => { client.query = origQuery; } };
       client.query = ((...args: unknown[]) => {
         const sql = args[0];
         if (!injected && typeof sql === 'string' && /INSERT INTO history/i.test(sql)) {
           injected = true;
           return Promise.reject(new Error('simulated history write failure'));
         }
-        return Reflect.apply(origQuery, client, args);
+        return Reflect.apply(origQuery, client, args) as unknown;
       }) as typeof client.query;
       return client;
     });
@@ -429,9 +430,14 @@ test('prefsReply omits legacy gateConfig.modelNumber without altering stored row
 
   const history = await dk.listHistory(store, GATE_A.phoneNumber);
   assert.equal(history.length, 1);
-  assert.doesNotMatch(history[0].summary, /gate config/i);
-  assert.equal(history[0].prefs?.before?.gateConfig, undefined);
-  assert.equal(history[0].prefs?.after?.gateConfig, undefined);
+  assert.doesNotMatch(must(history[0]).summary, /gate config/i);
+  const rawHistory = await dk.one<{ prefs: { before?: { gateConfig?: unknown }; after?: { gateConfig?: unknown } } | null }>(
+    store,
+    "SELECT data->'prefs' AS prefs FROM history WHERE phone = $1 ORDER BY seq DESC LIMIT 1",
+    [dk.phoneDigits(GATE_A.phoneNumber)],
+  );
+  assert.equal(rawHistory?.prefs?.before?.gateConfig, undefined);
+  assert.equal(rawHistory?.prefs?.after?.gateConfig, undefined);
 
   const stored = await dk.getPrefs(store, GATE_A.phoneNumber);
   assert.equal((stored.gateConfig as Record<string, unknown>).modelNumber, '1833/1835/1837/1838');
@@ -442,7 +448,7 @@ test('POST /delete-data rejects 409 while gate lock is held and succeeds after r
   await dk.registerGate(store, GATE_A, 'alice');
   const cookie = await signIn(call, 'alice', PW);
   assert.equal((await call('POST', '/api/me/step-up', { cookie, body: { password: PW } })).status, 200);
-  const gate = { ...(await dk.getGate(store, GATE_A.phoneNumber))!, role: 'admin' as const, actor: 'alice', user: 'alice', password: '', dir: '/tmp/dk-del' };
+  const gate = { ...must(await dk.getGate(store, GATE_A.phoneNumber)), role: 'admin' as const, actor: 'alice', user: 'alice', password: '', dir: '/tmp/dk-del' };
 
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

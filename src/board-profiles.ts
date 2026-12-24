@@ -339,7 +339,7 @@ const CHIP_CHECKS: Partial<Record<SystemFamily, { input: 'boardModel' | 'memPlus
   series4e: { input: 'memPlus', agrees: (chip, { memPlus }) => (memPlus === null ? undefined : (memPlus === 'Y') === (chip !== 0x00)) },
 };
 
-type ProfileCheckGate = { systemFamily: SystemFamily; boardModel?: BoardModel | null; memPlus?: MemPlus | null };
+interface ProfileCheckGate { systemFamily: SystemFamily; boardModel?: BoardModel | null; memPlus?: MemPlus | null }
 
 /**
  * Compares the gate's board model (Series 30) or MemPLUS input (Series 4E) with the Memory chips byte of the last
@@ -352,7 +352,7 @@ type ProfileCheckGate = { systemFamily: SystemFamily; boardModel?: BoardModel | 
  */
 export function profileCheck(gate: ProfileCheckGate, baseNames: Uint8Array | null | undefined): ProfileCheck {
   const check = CHIP_CHECKS[gate.systemFamily];
-  const chip = check && baseNames && baseNames.length > MEMORY_CHIPS_OFFSET ? baseNames[MEMORY_CHIPS_OFFSET] : null;
+  const chip = check && baseNames && baseNames.length > MEMORY_CHIPS_OFFSET ? (baseNames[MEMORY_CHIPS_OFFSET] ?? null) : null;
   if (!check || chip === null) return { state: 'unknown', chip };
   const agrees = check.agrees(chip, { boardModel: gate.boardModel ?? null, boardRevision: null, memPlus: gate.memPlus ?? null });
   return { state: agrees === undefined ? 'unknown' : agrees ? 'ok' : 'mismatch', chip };

@@ -47,7 +47,7 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    * @param phone - Gate system phone number (digits or formatted).
    */
   function dropQueuedSchedules(phone: string): void {
-    for (let i = scheduleQueue.length - 1; i >= 0; i--) if (scheduleQueue[i].schedule.phoneNumber === phone) scheduleQueue.splice(i, 1);
+    for (let i = scheduleQueue.length - 1; i >= 0; i--) if (scheduleQueue[i]?.schedule.phoneNumber === phone) scheduleQueue.splice(i, 1);
   }
   const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
   /**
@@ -237,7 +237,9 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
       void checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
       for (const sch of await dk.listSchedules(store)) {
         if (!dk.scheduleIsDue(sch, now)) continue;
-        await dk.updateScheduleRun(store, sch.id, { lastDue: dk.lastDue(sch, now)!.toISOString() });
+        const dueAt = dk.lastDue(sch, now);
+        if (!dueAt) continue;
+        await dk.updateScheduleRun(store, sch.id, { lastDue: dueAt.toISOString() });
         await queueSchedule(sch);
       }
     } catch (err) { logger('schedule').error`Schedule check failed: ${(err as Error).message}`; }
@@ -252,7 +254,9 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     if (runningSchedules.has(account)) return;
     for (let i = scheduleQueue.findIndex((queued) => queued.account === account); i >= 0 && !isStopping();
       i = scheduleQueue.findIndex((queued) => queued.account === account)) {
-      const [{ schedule: queued, now }] = scheduleQueue.splice(i, 1);
+      const [entry] = scheduleQueue.splice(i, 1);
+      if (!entry) continue;
+      const { schedule: queued, now } = entry;
       runningSchedules.set(account, queued); // the login is busy from here, also while the schedule is reread
       try {
         if (isDeleting(queued.phoneNumber)) {

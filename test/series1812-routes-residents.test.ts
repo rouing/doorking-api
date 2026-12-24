@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import {
   ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812,
   CALL_WAITING_OFFSET, CALLER_ID_ENABLED_OFFSET, DATA1812_FILE, DATA1812_SIZE, DIAL_AFTER_OFFSET,
@@ -192,10 +193,14 @@ async function setupHarness(store: dk.Store, opts: {
   const gate: Gate = {
     ...gateRecord,
     role: 'admin',
+    actor: 'admin',
+    user: gateRecord.dksUser,
+    password: gateRecord.dksPassword,
+    dir: '',
     masterCode: '1234',
     boardInfo: opts.boardInfo ?? null,
   };
-  const session: Session = { user: 'admin', via: 'web' } as Session;
+  const session = { user: 'admin', via: 'web' } as unknown as Session;
   const serial = <T,>(_p: string, fn: () => Promise<T>) => fn();
   const effectiveRelayLabels = async (target: Gate | string, extra?: { prefs?: GatePrefs }) => {
     const targetPhone = typeof target === 'string' ? target : target.phoneNumber;
@@ -342,7 +347,7 @@ test('residents routes on 1812: GET, POST, note, history, bulk, import (dry-run 
   assert.equal(dryBody.errors.length, 0);
   assert.ok(dryBody.changes.length >= 2);
   const beforeApply = await dk.readCacheFiles(store, gate.phoneNumber);
-  assert.equal(isSlotEmpty1812(beforeApply[DATA1812_FILE].data, 24), true);
+  assert.equal(isSlotEmpty1812(must(beforeApply[DATA1812_FILE]).data, 24), true);
 
   // POST /residents/import apply rejects rows with errors (400, no partial write)
   const badImport = await call('POST', '/residents/import', {
@@ -383,7 +388,7 @@ test('residents routes on 1812: GET, POST, note, history, bulk, import (dry-run 
   assert.equal(bulkDel[0], 200);
   assert.equal((bulkDel[1] as { count: number }).count, 2);
   const afterBulk = await dk.readCacheFiles(store, gate.phoneNumber);
-  assert.equal(residentRows1812(afterBulk[DATA1812_FILE].data).rows.length, 1);
+  assert.equal(residentRows1812(must(afterBulk[DATA1812_FILE]).data).rows.length, 1);
 
   // PUT /dir-digits -> 409 on 1812
   const dirDigitsRes = await call('PUT', '/dir-digits', { body: { digits: 3, confirm: true } });
@@ -455,9 +460,9 @@ test('relays routes on 1812: effective labels, Unknown state, rs232 409, expansi
   const getRes = await call('GET', '/relays');
   assert.equal(getRes[0], 200);
   const relays = (getRes[1] as { relays: { relay: number; code: string; state: string; name: string }[] }).relays;
-  assert.equal(relays[0].name, 'Main Gate');
-  assert.equal(relays[1].code, '2');
-  assert.equal(relays[1].state, 'Unknown');
+  assert.equal(must(relays[0]).name, 'Main Gate');
+  assert.equal(must(relays[1]).code, '2');
+  assert.equal(must(relays[1]).state, 'Unknown');
 
   // PUT /relays allows 0..7 when base expansion count is 6, rejects 8, enforces mcpGrant
   const okPut = await call('PUT', '/relays', { body: { '7': true } });
@@ -537,7 +542,7 @@ test('working-copy routes on 1812: settings/boardInfo, secrets isolation + non-r
 
   // applyPull drops secret edit cleanly when board now matches
   const base = make1812Image();
-  const updatedBoard = applySettings1812({ [DATA1812_FILE]: base }, { password: 'newpw1' }).files[DATA1812_FILE];
+  const updatedBoard = must(applySettings1812({ [DATA1812_FILE]: base }, { password: 'newpw1' }).files[DATA1812_FILE]);
   const pullRes = await dk.applyPull(store, gate.phoneNumber, { [DATA1812_FILE]: updatedBoard }, null, new Date('2026-12-02T10:00:00Z'));
   assert.equal(pullRes.outcome, 'rebased');
   assert.equal((await dk.cacheStatus(store, gate.phoneNumber)).edited, false);
@@ -596,7 +601,7 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
     body: { slotIndex: 23, directoryCode: '24', name: 'Alice Renamed' },
   });
   assert.equal(hijackRes[0], 200);
-  const afterHijack = residentRows1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data).rows;
+  const afterHijack = residentRows1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data).rows;
   assert.equal(afterHijack.find((r) => r.directoryCode === '01')?.name, 'Alice Renamed');
   assert.equal(afterHijack.find((r) => r.directoryCode === '24')?.name, 'Bob Two');
 
@@ -612,7 +617,7 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
     assert.equal(res[0], 200);
     return res;
   });
-  const afterDirect = residentRows1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data).rows;
+  const afterDirect = residentRows1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data).rows;
   assert.equal(afterDirect.find((r) => r.directoryCode === '01')?.name, 'Alice Direct');
   assert.equal(afterDirect.find((r) => r.directoryCode === '24')?.name, 'Bob Two');
 
@@ -622,7 +627,7 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
     body: { name: '' },
   });
   assert.equal(clearNameRes[0], 200);
-  const afterClear = residentRows1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data).rows;
+  const afterClear = residentRows1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data).rows;
   assert.equal(afterClear.find((r) => r.directoryCode === 'dev-51')?.name, '');
 
   // G3-8 (1, 2, 3): import rejects non-object rows and object slot selectors cleanly, and allocates deviceOnly: true into 50..99.
@@ -641,10 +646,10 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
   const importErrBody = importErrRes[1] as { added: number; errors: { row: number; directoryCode: string; error: string }[] };
   assert.equal(importErrBody.added, 1);
   assert.equal(importErrBody.errors.length, 3);
-  assert.match(importErrBody.errors[0].error, /must be an object/i);
-  assert.match(importErrBody.errors[1].error, /must be an object/i);
-  assert.equal(importErrBody.errors[2].directoryCode, '');
-  assert.doesNotMatch(importErrBody.errors[2].error, /\[object Object\]/);
+  assert.match(must(importErrBody.errors[0]).error, /must be an object/i);
+  assert.match(must(importErrBody.errors[1]).error, /must be an object/i);
+  assert.equal(must(importErrBody.errors[2]).directoryCode, '');
+  assert.doesNotMatch(must(importErrBody.errors[2]).error, /\[object Object\]/);
 
   const importDevApply = await call('POST', '/residents/import', {
     body: {
@@ -652,7 +657,7 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
     },
   });
   assert.equal(importDevApply[0], 200);
-  const afterDevImport = residentRows1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data).rows;
+  const afterDevImport = residentRows1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data).rows;
   const allocatedDev = afterDevImport.find((r) => r.deviceNumber === '9002');
   assert.ok(allocatedDev && allocatedDev.directoryCode === 'dev-52' && allocatedDev.deviceOnly === true);
 
@@ -662,13 +667,13 @@ test('G3-5 / G3-8 / G3-9: PUT slot hijack blocked, device-only name clear, impor
   });
   assert.equal(devPortalRes[0], 400);
   assert.match(String((devPortalRes[1] as { error: string }).error), /Device-only slots cannot be linked/i);
-  assert.equal(isSlotEmpty1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data, 55), true);
+  assert.equal(isSlotEmpty1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data, 55), true);
 
   const autoDevPortalRes = await call('POST', '/residents', {
     body: { deviceOnly: true, name: 'Auto Dev', devType: 'transmitter', deviceNumber: '9056', portalEnabled: true },
   });
   assert.equal(autoDevPortalRes[0], 400);
-  assert.equal(isSlotEmpty1812((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE].data, 52), true);
+  assert.equal(isSlotEmpty1812(must((await dk.readCacheFiles(store, gate.phoneNumber))[DATA1812_FILE]).data, 52), true);
 
   // G3-9: POST /residents/:code/resend-invite passes canonical padded key ('01'), not raw '1'.
   const portalBind = await call('PUT', '/residents/:code', {
@@ -733,8 +738,9 @@ test('PUT /settings on 1812: the admin audit alert lists setting names only, nev
   } as never) as Reply;
   assert.equal(reply[0], 200);
   assert.equal(alerts.length, 1);
-  assert.equal(alerts[0].category, 'adminAudit');
-  assert.match(alerts[0].detail, /\(.*Talk time.*\)/);
-  assert.match(alerts[0].detail, /\(.*Board password.*\)/);
-  assert.doesNotMatch(alerts[0].detail, /\[object Object\]|1:30|zq9pw7|oldpw1/);
+  const alert0 = must(alerts[0]);
+  assert.equal(alert0.category, 'adminAudit');
+  assert.match(alert0.detail, /\(.*Talk time.*\)/);
+  assert.match(alert0.detail, /\(.*Board password.*\)/);
+  assert.doesNotMatch(alert0.detail, /\[object Object\]|1:30|zq9pw7|oldpw1/);
 }));

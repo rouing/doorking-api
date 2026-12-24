@@ -105,7 +105,7 @@ Primary key (`provider`, `subject`): an identity belongs to one account; an acco
 |---|---|---|
 | `provider` | TEXT | the configured social provider's `id` (`config.socialLogin.providers[].id`, e.g. `google`, `microsoft`, `apple`, `facebook`, `linkedin`) |
 | `subject` | TEXT | the provider's permanent subject identifier (`sub` or Graph user `id`) |
-| `username` | TEXT | references `users(username)` (`ON DELETE CASCADE`); indexed by `user_social_identities_username` |
+| `username` | TEXT | references `users(username)` (`ON DELETE CASCADE`); indexed by `user_social_identities_username_idx` |
 | `email` | TEXT, default `''` | the email address asserted by the provider at link or last sign-in (for display; authentication matches on `(provider, subject)`) |
 | `linked_at`, `last_used_at` | TIMESTAMPTZ (null) | when the social identity was linked and last used to sign in |
 
@@ -221,7 +221,7 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 |---|---|---|
 | `id` | BIGINT, identity | |
 | `to_addr`, `subject`, `kind` | TEXT | `kind`: `verify`, `reset`, `invite`, `access`, `security` or `alert` |
-| `gate_phone` | TEXT, null | references `managed_gates(phone)` (`ON DELETE SET NULL`); partial index `emails_gate_phone_id` on `(gate_phone, id DESC)` (`WHERE gate_phone IS NOT NULL`) |
+| `gate_phone` | TEXT, null | references `managed_gates(phone)` (`ON DELETE SET NULL`); partial index `emails_gate_phone_id_idx` on `(gate_phone, id DESC)` (`WHERE gate_phone IS NOT NULL`) |
 | `category` | TEXT, null | alert category when `kind = 'alert'` (`gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, or `adminAudit`) |
 | `body` | TEXT, null | the plain-text body, **encrypted**; set to null once sent or given up |
 | `body_html` | TEXT, null | the HTML body, **encrypted** and stored separately from `body` (split from legacy `{__dk_mime:1}` envelopes by migration `0002_emails_body_html`); set to null once sent or given up |
@@ -252,7 +252,7 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `public_key_spki` | TEXT, unique | base64-encoded SPKI DER ECDSA P-256 (`prime256v1`) public key generated inside Android Keystore / StrongBox |
 | `label` | TEXT | device label (default `'Android'`) |
 | `created_at`, `last_used_at` | TIMESTAMPTZ (null) | when registered and last used to sign a step-up or push passkey approval challenge |
-| `session_hash` | TEXT, null | references `sessions(token_hash)` (`ON DELETE CASCADE`); partial index `biometric_keys_session_hash` (`WHERE session_hash IS NOT NULL`) |
+| `session_hash` | TEXT, null | references `sessions(token_hash)` (`ON DELETE CASCADE`); partial index `biometric_keys_session_hash_idx` (`WHERE session_hash IS NOT NULL`) |
 
 ### `bridge_devices`: registered ESP32-P4 Serial Bridge hardware devices (`src/bridge-devices.ts`, `DB-1`–`DB-4`, `DB-10`)
 
@@ -263,7 +263,7 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `id` | TEXT, primary key | 16-character lowercase hex device ID (`CHECK (id ~ '^[0-9a-f]{16}$')`), derived from the first 8 bytes of `SHA-256` over the device's 91-byte P-256 SPKI DER public key (`DC-3`) |
 | `public_key_spki` | TEXT, NOT NULL | base64-encoded canonical 91-byte SPKI DER ECDSA P-256 public key presented during `auth` (`DC-5`; not marked `UNIQUE` because `id` is deterministically derived from this key) |
 | `name` | TEXT, NOT NULL | human-readable bridge label chosen at registration (`POST /api/gates/{phone}/bridges` or `POST /api/gates` with `bridgeName`) or updated via `PUT /api/gates/{phone}/bridges/{id}` (`AC-4`) |
-| `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner` (`WHERE owner IS NOT NULL`); records the staff user who registered the bridge |
+| `owner` | TEXT, null | references `users(username)` (`ON DELETE SET NULL`), partial index `bridge_devices_owner_idx` (`WHERE owner IS NOT NULL`); records the staff user who registered the bridge |
 | `gate_phone` | TEXT, NOT NULL | references `managed_gates(phone)` (`ON DELETE CASCADE ON UPDATE CASCADE`), index `bridge_devices_gate_phone_idx` on `(gate_phone)`. Bridges are owned by a gate (managed by any admin of that gate) and stay attached to that gate even when switching the gate's active `conn_type` away from `serial_bridge` |
 | `registered_by`, `registered_at` | TEXT, TIMESTAMPTZ | the staff username that claimed the bridge and when it was registered |
 | `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT (null) | set when a gate admin revokes the device (`POST /api/gates/{phone}/bridges/{id}/revoke`, `AC-10`) |
@@ -292,7 +292,7 @@ Declared in `sql/schema.sql` after `users` and before `managed_gates` because `m
 | `request_id` | INTEGER, null | numeric request ID correlated with the bridge challenge (added in migration `0004_step_up_and_console_auth`) |
 | `created_at`, `expires_at` | TIMESTAMPTZ | challenge creation and expiration timestamps |
 
-Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and partial unique index `bridge_console_auth_pending_device_idx` on `(device_id) WHERE status = 'pending'` (at most one active pending challenge per device).
+Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and partial unique index `bridge_console_auth_pending_device_uniq` on `(device_id) WHERE status = 'pending'` (at most one active pending challenge per device).
 
 ### `schema_migrations`: applied schema migrations (`src/migrations.ts`)
 
@@ -307,7 +307,7 @@ Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and p
 | Table | Columns |
 |---|---|
 | `push_subscriptions` | `id` (primary key), `username` (references `users` `ON DELETE CASCADE`), `endpoint` (unique), `p256dh`, `auth`, `label`, `created_at`, `last_used_at` |
-| `fcm_tokens` | `id` (primary key), `username` (references `users` `ON DELETE CASCADE`), `token` (unique Firebase Cloud Messaging registration token), `label`, `created_at`, `last_used_at`, `session_hash` (nullable `TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE`, partial index `fcm_tokens_session_hash` `WHERE session_hash IS NOT NULL`) |
+| `fcm_tokens` | `id` (primary key), `username` (references `users` `ON DELETE CASCADE`), `token` (unique Firebase Cloud Messaging registration token), `label`, `created_at`, `last_used_at`, `session_hash` (nullable `TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE`, partial index `fcm_tokens_session_hash_idx` `WHERE session_hash IS NOT NULL`) |
 
 **Automatic native uninstall and expiry cleanup:**
 - Linking `fcm_tokens.session_hash` and `biometric_keys.session_hash` to `sessions(token_hash) ON DELETE CASCADE` ties each Android device's push registration and hardware biometric key to its native session.
@@ -387,7 +387,7 @@ Revoking deletes the row.
 | `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`) |
 | `data` | JSONB | the event (below) |
 
-Index `history_phone` on (`phone`, `seq`). Rows are only added, never changed or deleted.
+Index `history_phone_idx` on (`phone`, `seq`). Rows are only added, never changed or deleted.
 The event JSON: `{ id, time, user, action, summary, result?, error?, what?, scheduled?, details?, values?, files?, prefs?,
 revertOf? }`.
 - `action`: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access` (gate users), `login` (gate login),
@@ -411,7 +411,7 @@ revertOf? }`.
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | TEXT, primary key | random 16-hex-digit id |
-| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `schedules_phone` |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `schedules_phone_idx` |
 | `username` | TEXT | who last saved it ("Saved by"); entries run with the gate's DKS login |
 | `data` | JSONB | `{ days: [0-6, Sun = 0], time: "HH:MM", actions: ["send"\|"residents"\|"transactions"\|"snapshots"], enabled }` |
 | `created_at` | TIMESTAMPTZ | when it was created |
@@ -469,7 +469,7 @@ Primary key (`phone`, `code`). Never sent to the gate. Clearing a note deletes i
 | `year` | INTEGER | year worked out when the record was first saved (neither `series30` nor `series1812` stores a year on the board) |
 | `added_at` | TIMESTAMPTZ | when the pull that added it ran |
 
-Primary key (`phone`, `seq`); index `tx_history_phone_year` on (`phone`, `year`, `raw text_pattern_ops`). Each transactions pull adds only the records after the part already saved, in one
+Primary key (`phone`, `seq`); index `tx_history_phone_year_idx` on (`phone`, `year`, `raw text_pattern_ops`). Each transactions pull adds only the records after the part already saved, in one
 transaction that holds a per-gate lock (`pg_advisory_xact_lock`), so two merges for a gate can't interleave. The
 pulled `rcv_out.bin` itself isn't kept.
 
@@ -523,7 +523,7 @@ round-trip check, the pull's values are taken and the unsent changes dropped.
 
 | Table | Columns |
 |---|---|
-| `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`/`Device`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`), `slot_meta` (nullable `JSONB`: 1812 per-slot metadata such as `slotIndex`, `dirCodeByte`, `deviceOnly`, `devType`, `deviceNumber`, `timeZones`, `relayMode`). Primary key (`phone`, `seq`); index `gate_residents_phone_code` on (`phone`, `directory_code`) |
+| `gate_residents` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `seq` (order), `directory_code`, `type` (`Resident`/`Vendor`/`Device`), `name`, `hidden`, `area_code`, `phone_number` (`555-0142`), `entry_code`, `security_level`, `floor`, `elevator_ref`, `entry_offset` / `record_offset` (where the entry is in `names.bin` / `phone.bin`), `slot_meta` (nullable `JSONB`: 1812 per-slot metadata such as `slotIndex`, `dirCodeByte`, `deviceOnly`, `devType`, `deviceNumber`, `timeZones`, `relayMode`). Primary key (`phone`, `seq`); index `gate_residents_phone_code_idx` on (`phone`, `directory_code`) |
 | `gate_cards` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `slot` (record number in `cards.bin`), `card_number` (5 digits), `directory_code` (`''` = not assigned, null = not a directory code), `raw_code` (bytes 2-3 as hex when not a directory code, e.g. a mass-enabled `AB` record). Primary key (`phone`, `slot`); index on (`phone`, `directory_code`, `slot`) |
 | `gate_settings` | `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `key` (as in `src/gate-settings.ts` for `series30` / `series4e` or `src/settings-1812.ts` for `series1812`), `grp` (page), `name`, `value` (e.g. `1:00`, `Off`, `0000001` = days Sun…Sat, `''` = not set). Read-only settings (dial type, multiple systems, system memory, memory chips, download stamps, and 1812 troubleshooting/configuration bytes) are stored and written back too; users can't change them. Secret fields are left out: master code (in `managed_gates`), plus 1812 `password` and `dslPassword` (pending edits stored encrypted in `gate_working_secrets`). Primary key (`phone`, `key`) |
 | `gate_working` | `phone` (primary key, references `managed_gates(phone)` `ON DELETE CASCADE`), `dir_digits` (1-4), `area_code_mode` (`NOT NULL`; `255` or `10`: recorded mode of the working copy; writers set it and no reader derives it from the bytes; `series1812` stores `255` as an unused placeholder), `area_codes` (JSONB: the area-code table, one entry per slot, null = free), `middle_pointer` (`names.bin` `0xF8`-`0xFA` as hex), `base_ok` (the base passed the round-trip check; false locks editing), `saved_at` (last edit), `conflicts` (JSONB, the conflicts to decide, above), `extra` (JSONB: the `names.bin` bytes before the directory that nothing decodes and that aren't blank, i.e. not `FF` or, at `100`-`113`, `144`, `179`-`18C`, a space; as `{ "037": "01" }`, hex offset to hex bytes), `sizes` (JSONB: `{ names, phone, cards }` or `{ "data1812.bin": 6144 }` file lengths) |
@@ -566,14 +566,14 @@ length isn't 64000/63104 with an empty directory (the layout is told from the le
 | `set_by`, `created_at` | TEXT, TIMESTAMPTZ | user who started the timer, when |
 | `attempts`, `last_error` | INTEGER, TEXT null | release attempts and the latest error |
 
-Primary key (`phone`, `relay`); index `relay_timers_due` on `release_at`. Every recorded relay hold has a row here: non-null `release_at` means a timed auto-release is scheduled, while `NULL` means the relay is recorded as held open with no timer (cleared by releasing the relay or by `DELETE /api/gates/{phone}/relays/{relay}/hold-record`).
+Primary key (`phone`, `relay`); index `relay_timers_due_idx` on `release_at`. Every recorded relay hold has a row here: non-null `release_at` means a timed auto-release is scheduled, while `NULL` means the relay is recorded as held open with no timer (cleared by releasing the relay or by `DELETE /api/gates/{phone}/relays/{relay}/hold-record`).
 
 ### `gate_pull_archive` and `gate_pull_archive_files`: point-in-time pull snapshots (`src/pull-archive.ts`)
 
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | BIGINT, primary key, identity | archive entry id |
-| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `gate_pull_archive_phone` on `(phone, id DESC)` |
+| `phone` | TEXT | references `managed_gates(phone)` (`ON DELETE CASCADE`); indexed by `gate_pull_archive_phone_idx` on `(phone, id DESC)` |
 | `pulled_at`, `actor`, `hash` | TIMESTAMPTZ, TEXT, TEXT | pull timestamp, user/schedule actor, content hash |
 | `residents_count`, `cards_count` | INTEGER | summary counts at pull time |
 | `system_family` | TEXT, NOT NULL | hardware family at pull time (`CHECK (system_family IN ('series30', 'series4e', 'series1812'))`) |
@@ -628,13 +628,14 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
 ## Schema changes & migrations (updated 2026-12-22)
 
 `sql/schema.sql` is the canonical declarative schema (**50 tables**—48 application tables plus `meta` and `schema_migrations`—indexes, and **51 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
-- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`5` in `schema_migrations`.
+- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`6` in `schema_migrations`.
 - **Existing databases** run each pending numbered migration in its own advisory-locked transaction (re-checking `schema_migrations` after acquiring the lock), then apply idempotent `sql/schema.sql` DDL (`IF NOT EXISTS`):
   - `0001_backfill_pull_archive_files` (`sql/migrations/0001_backfill_pull_archive_files.sql`): backfills inline `gate_pull_archive` `names_bin`/`phone_bin`/`cards_bin` columns into `gate_pull_archive_files`, verifies row parity, and drops the inline columns.
   - `0002_emails_body_html` (`src/migrations.ts`): adds `emails.body_html` and splits queued legacy encrypted `{__dk_mime:1}` JSON envelopes into separate encrypted `body` and `body_html` columns.
   - `0003_history_prefs_board_model_and_secrets` (`src/migrations.ts`): runs legacy DDL catch-up, creates `gate_working_secrets`, backfills `history.what`, normalizes `prefs.gateConfig.antiPassBack`, backfills `managed_gates.board_model` and `gate_pull_archive.area_code_mode`, and migrates `secrets1812.json` out of `gate_files` into `gate_working_secrets`.
   - `0004_step_up_and_console_auth` (`sql/migrations/0004_step_up_and_console_auth.sql`): adds `sessions.password_step_up_until`, `bridge_console_auth.request_id`, `bridge_console_auth_device_status_idx`, expires duplicate pending console challenges per device, and creates `bridge_console_auth_pending_device_idx`.
   - `0005_backfill_history_field_keys` (`src/migrations.ts`): backfills explicit `fieldKey` and `secret` metadata onto pre-Wave-2 `history.data->'details'` rows so clients never rely on English display labels to mask PII.
+  - `0006_normalize_sql_naming_and_identity` (`src/migrations.ts`): idempotently converts the 6 legacy `BIGSERIAL` PKs (`bridge_audit_log`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `login_audit`) to `BIGINT GENERATED ALWAYS AS IDENTITY` preserving exact sequence `(last_value, is_called)` state, and normalizes all 38 legacy index names to end in `_idx` (non-unique) or `_uniq` (unique, including `bridge_console_auth_pending_device_uniq`). If an older build runs against a migrated DB, its `schema.sql` recreates the 38 old index names, and rolling forward skips `0006` unless you stop the server and run `DELETE FROM schema_migrations WHERE version = 6;` before starting the newer build again.
 
 All 51 foreign keys declared in `sql/schema.sql`:
 - **30 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `bridge_devices` (also `ON UPDATE CASCADE`), `prefs`, `history`, `schedules`,
@@ -654,10 +655,10 @@ All 51 foreign keys declared in `sql/schema.sql`:
   `biometric_keys(session_hash)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `bridge_console_auth_device_status_idx` and partial unique `bridge_console_auth_pending_device_idx` (`WHERE status = 'pending'`), `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `user_social_identities_username` on `user_social_identities(username)`, `sessions(gate)`,
-`emails_gate_phone_id` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash` on `biometric_keys(session_hash)`
-(partial indexes where non-null), `tx_history_phone_year` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
-`snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code` on `gate_residents(phone, directory_code)`, and `gate_cards(phone, directory_code, slot)`.
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `bridge_console_auth_device_status_idx` and partial unique `bridge_console_auth_pending_device_uniq` (`WHERE status = 'pending'`), `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `user_social_identities_username_idx` on `user_social_identities(username)`, `sessions(gate)`,
+`emails_gate_phone_id_idx` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash_idx` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash_idx` on `biometric_keys(session_hash)`
+(partial indexes where non-null), `tx_history_phone_year_idx` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
+`snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code_idx` on `gate_residents(phone, directory_code)`, and `gate_cards_phone_code_idx` on `gate_cards(phone, directory_code, slot)`.
 A test checks that the tables and 51 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside

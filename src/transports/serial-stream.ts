@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import { httpError } from '../errors.ts';
+import { toText } from '../text.ts';
 import type { TransportsConfig } from '../config.ts';
 import { byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
 import type { ByteStream } from '@rouing/doorking-protocol/series30';
@@ -44,19 +45,21 @@ const defaultLoader: SerialPortLoader = async () => {
   return mod.SerialPort;
 };
 
-/**
- * The canonical form of a serial device, as the lock key uses it: symlinks resolved (POSIX), COM ports upper case.
- *
- * @param device - e.g. /dev/serial/by-id/... or com3.
- * @param [platform] - process.platform (tests pass another).
- * @returns The canonical device ('' when blank).
- */
+/** Canonical form of a serial device for lock keys: symlinks resolved (POSIX), COM ports upper case. */
 export function canonicalSerialDevice(device: unknown, platform: NodeJS.Platform = process.platform): string {
-  const name = String(device ?? '').trim();
+  const name = toText(device).trim();
   if (!name) return '';
   if (platform === 'win32') return COM_PORT_RE.test(name.toUpperCase()) ? name.toUpperCase() : name;
-  try { return fs.realpathSync(name); } catch { return name; }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes caller-supplied serial device path for lock keying only
+    return fs.realpathSync(name);
+  } catch {
+    return name;
+  }
 }
+
+// eslint-disable-next-line security/detect-non-literal-fs-filename -- path is validated against SERIAL_DEVICE_RE and allowedDevices allowlist
+const defaultRealpath: RealpathFn = (target) => fs.promises.realpath(target);
 
 /**
  * Validates a serial gate target: serial links enabled, baud 9600 or 19200, a tty device (POSIX) or COM port
@@ -72,7 +75,7 @@ export function canonicalSerialDevice(device: unknown, platform: NodeJS.Platform
  * @throws 403 when serial links are off or the device is not allowed; 400 for a bad device or baud.
  */
 export async function validateSerialTarget(device: string, baud: number | undefined, cfg: TransportsConfig['serial'],
-  realpathFn: RealpathFn = (path) => fs.promises.realpath(path), platform: NodeJS.Platform = process.platform): Promise<SerialTarget> {
+  realpathFn: RealpathFn = defaultRealpath, platform: NodeJS.Platform = process.platform): Promise<SerialTarget> {
   if (!cfg.enabled) throw httpError('Serial gate connections are turned off on this server', 403);
   const rate = checkSerialBaud(baud);
   const name = checkSerialDevice(device);

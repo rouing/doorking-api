@@ -1,0 +1,27 @@
+id: api-no-family-literal
+valid:
+  - |
+    const adapter = getFamilyAdapter(gate.systemFamily);
+    if (adapter.layout === '1812-flat') handle1812();
+  - |
+    const caps = capabilitiesFor(gate);
+    if (!caps.supportsSecurityLevels) return [409, { error: 'unsupported' }];
+invalid:
+  - |
+    if (gate.systemFamily === 'series1812') handle1812();
+  - |
+    if (gate?.systemFamily !== 'series1812') return;
+  - |
+    const is4e = family === 'series4e';
+  - |
+    if (family === "series30") run();
+  - |
+    if ('series1812' === gate.systemFamily) handle1812();
+  - |
+    if (family == 'series30') run();
+  - |
+    if ("series4e" != family) skip();
+  - |
+    switch (gate.systemFamily) {
+      case 'series1812': handle1812(); break;
+    }

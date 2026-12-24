@@ -167,6 +167,11 @@ const CustomDomainsSchema = z.strictObject({
   requireTxt: z.boolean({ error: 'must be true or false' }).default(true),
 }, objError).prefault({});
 
+// eslint-disable-next-line security/detect-unsafe-regex -- linear-time disjoint dot-separated package identifier segments
+const ANDROID_PACKAGE_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+// eslint-disable-next-line security/detect-unsafe-regex -- fixed-length SHA-256 hex fingerprint (exact repetition)
+const SHA256_CERT_FINGERPRINT_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i;
+
 const ConfigSchema = z.strictObject({
   server: z.strictObject({
     host: textField('127.0.0.1'),
@@ -228,11 +233,11 @@ const ConfigSchema = z.strictObject({
     fcmServiceAccountPath: textField(''),
   }, objError).prefault({}),
   android: z.strictObject({
-    packageName: textField('').refine((value) => !value || /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(value), {
+    packageName: textField('').refine((value) => !value || ANDROID_PACKAGE_RE.test(value), {
       error: 'must be a valid Android applicationId such as "com.doorking.gate"',
     }),
     sha256CertFingerprints: z.array(
-      z.string().trim().regex(/^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i, {
+      z.string().trim().regex(SHA256_CERT_FINGERPRINT_RE, {
         error: 'must be colon-separated SHA-256 hex (32 bytes, e.g. "AA:BB:...")',
       }).transform((value) => value.toUpperCase()),
       { error: 'must be a list of SHA-256 certificate fingerprints' },
@@ -300,6 +305,7 @@ function formatPath(parts: PropertyKey[]): string {
 
 function formatConfigError(error: z.ZodError, where: string): string {
   const issue = error.issues[0];
+  if (!issue) return `${where}: invalid configuration`;
   const at = formatPath(issue.path);
   if (issue.code === 'unrecognized_keys') {
     const key = issue.keys[0];
@@ -314,7 +320,9 @@ function formatConfigError(error: z.ZodError, where: string): string {
  * @param file - File path or filename.
  */
 export function checkPrivate(file: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server config/key path permission check
   if (process.platform === 'win32' || !fs.existsSync(file)) return;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server config/key path permission check
   if (fs.statSync(file).mode & 0o077) fail(`${file} can be read by other users. Run: chmod 600 ${file}`);
 }
 
@@ -336,12 +344,17 @@ const parseBool = (value: string, key: string): boolean => {
 };
 
 function readRawConfigFile(configFile: string, explicit: boolean): { raw: unknown; exists: boolean } {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit config file path from CLI/env
   if (!fs.existsSync(configFile)) {
     if (explicit) fail(`Config file ${configFile} not found`);
     return { raw: {}, exists: false };
   }
   let raw: unknown;
-  try { raw = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (err) { fail(`${configFile} is not valid JSON: ${(err as Error).message}`); }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit config file path from CLI/env
+    const text = fs.readFileSync(configFile, 'utf8');
+    raw = JSON.parse(text);
+  } catch (err) { fail(`${configFile} is not valid JSON: ${(err as Error).message}`); }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${configFile} must hold a JSON object`);
   checkPrivate(configFile);
   return { raw, exists: true };
@@ -393,11 +406,11 @@ function applyOverrides(sections: ParsedSections, env: NodeJS.ProcessEnv, args: 
   const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   for (const [envKey, , apply, allowEmpty] of OVERRIDES) {
     const val = envKey ? env[envKey] : undefined;
-    if (val !== undefined && (allowEmpty || val)) apply(sections, val, envKey!);
+    if (envKey && val !== undefined && (allowEmpty || val)) apply(sections, val, envKey);
   }
   for (const [, flagKey, apply, allowEmpty] of OVERRIDES) {
     const val = flagKey ? flag(flagKey) : undefined;
-    if (val !== undefined && (allowEmpty || val)) apply(sections, val, flagKey!);
+    if (flagKey && val !== undefined && (allowEmpty || val)) apply(sections, val, flagKey);
   }
 }
 
@@ -468,6 +481,7 @@ function finalizeSocialLogin(
   const normalized: SocialProviderConfig[] = [];
   for (let i = 0; i < socialLogin.providers.length; i++) {
     const raw = socialLogin.providers[i];
+    if (!raw) continue;
     const at = `socialLogin.providers[${i}]`;
     if (seenIds.has(raw.id)) {
       fail(`${configFile}: "${at}.id" duplicates social provider id "${raw.id}"`);
@@ -501,9 +515,11 @@ function finalizeSocialLogin(
       if (raw.privateKeyPath?.trim()) {
         resolvedPrivateKeyPath = path.resolve(dir, raw.privateKeyPath.trim());
         checkPrivate(resolvedPrivateKeyPath);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured Apple private key path from config.json
         if (!fs.existsSync(resolvedPrivateKeyPath)) {
           fail(`${configFile}: "${at}.privateKeyPath" file not found: ${resolvedPrivateKeyPath}`);
         }
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured Apple private key path from config.json
         pem = fs.readFileSync(resolvedPrivateKeyPath, 'utf8').trim();
       }
       if (!pem) {
@@ -536,7 +552,7 @@ function finalizeSocialLogin(
       clientId,
       clientSecret,
       ...(tenant ? { tenant } : {}),
-      ...(kind === 'apple' ? { teamId: raw.teamId!.trim(), keyId: raw.keyId!.trim(), privateKey: resolvedPrivateKey } : {}),
+      ...(kind === 'apple' ? { teamId: (raw.teamId ?? '').trim(), keyId: (raw.keyId ?? '').trim(), privateKey: resolvedPrivateKey } : {}),
       ...(resolvedPrivateKeyPath ? { privateKeyPath: resolvedPrivateKeyPath } : {}),
       ...(graphVersion ? { graphVersion } : {}),
       pkce,

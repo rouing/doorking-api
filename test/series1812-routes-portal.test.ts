@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import {
   ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812,
   CALL_WAITING_OFFSET, CALLER_ID_ENABLED_OFFSET, DATA1812_FILE, DIAL_AFTER_OFFSET, DOUBLE_RING_OFFSET,
@@ -159,7 +160,7 @@ function make1812Image({ expansionRelays = 2 }: { expansionRelays?: number } = {
   return buf;
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 
 interface SoapCall {
   action: string;
@@ -246,7 +247,7 @@ async function withServer(
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown> }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -332,9 +333,9 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       const u01 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '01', email: 'alice@example.test', enabled: true, actor: 'admin' });
       const u24 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '24', email: 'bob@example.test', enabled: true, actor: 'admin' });
       const u25 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '25', email: 'carol@example.test', enabled: true, actor: 'admin' });
-      const cookie01 = `sid=${await dk.createSession(store, u01.record!.username!, { strong: true })}`;
-      const cookie24 = `sid=${await dk.createSession(store, u24.record!.username!, { strong: true })}`;
-      const cookie25 = `sid=${await dk.createSession(store, u25.record!.username!, { strong: true })}`;
+      const cookie01 = `sid=${await dk.createSession(store, must(must(u01.record).username), { strong: true })}`;
+      const cookie24 = `sid=${await dk.createSession(store, must(must(u24.record).username), { strong: true })}`;
+      const cookie25 = `sid=${await dk.createSession(store, must(must(u25.record).username), { strong: true })}`;
 
       // 1. GET /portal/me exposes systemFamily, boardInfo, capabilities, bounded buzzRelays, raw phone, card, null nextScheduledSend.
       const me24 = await call('GET', `/api/portal/gates/${GATE_PHONE}/me`, { cookie: cookie24 });
@@ -362,7 +363,7 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       // 2. POST /portal/visibility -> 409 plain English on 1812.
       const vis = await call('POST', `/api/portal/gates/${GATE_PHONE}/visibility`, { cookie: cookie25, body: { hidden: true } });
       assert.equal(vis.status, 409);
-      assert.match(String(vis.body.error || ''), /1812/i);
+      assert.match(dk.toText(vis.body.error || ''), /1812/i);
 
       // 3. POST /portal/buzz -> 409 on rs232, 403 outside expansion relays, 200 on valid 1812 cellular relay.
       const buzzRs232 = await call('POST', `/api/portal/gates/${GATE_RS232}/buzz`, { cookie: adminCookie, body: { relay: 0 } });
@@ -380,11 +381,11 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       // 4. POST /portal/reroll-code -> 409 for card slot, 200 with 5-digit code (no auto-send) for access_code slot.
       const rerollCard = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, { cookie: cookie24, body: {} });
       assert.equal(rerollCard.status, 409);
-      assert.match(String(rerollCard.body.error || ''), /card/i);
+      assert.match(dk.toText(rerollCard.body.error || ''), /card/i);
 
       const rerollOk = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, { cookie: cookie25, body: {} });
       assert.equal(rerollOk.status, 200);
-      assert.match(String(rerollOk.body.entryCode || ''), /^\d{5}$/);
+      assert.match(dk.toText(rerollOk.body.entryCode || ''), /^\d{5}$/);
       assert.equal(rerollOk.body.syncedToGate, false);
       assert.equal(rerollOk.body.nextScheduledSend, null);
 
@@ -394,7 +395,7 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
         body: { kind: 'phone', payload: { phone: '555-0101' } },
       });
       assert.equal(reqDir1.status, 400);
-      assert.match(String(reqDir1.body.error || ''), /24\.\.50/);
+      assert.match(dk.toText(reqDir1.body.error || ''), /24\.\.50/);
 
       const reqTooLong = await call('POST', `/api/portal/gates/${GATE_PHONE}/requests`, {
         cookie: cookie25,

@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { all, run, type Store, phoneDigits } from './db.ts';
+import { toText } from './text.ts';
 import type { EntryChange, HistoryEvent } from './types.ts';
 
 export type Patch =
@@ -54,7 +55,7 @@ export function diffBuffers(before: Buffer, after: Buffer): Patch {
   return { runs };
 }
 
-const shown = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value));
+export const shown = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : toText(value));
 
 /**
  * Field changes between two record lists keyed by `key`:
@@ -145,8 +146,8 @@ export async function entryHistory(store: Store, phone: string, code: string): P
     const change = (Array.isArray(event.details) ? event.details as RecordChange[] : []).find((item) => item.key === key);
     if (!change) continue;
     const by = revertsOf.get(event.id);
-    out.push({ id: event.id, time: event.time, user: String(event.user ?? ''), action: String(event.action ?? ''), summary: String(event.summary ?? ''),
-      change: change.change, fields: change.fields, revertedBy: by ? { id: by.id, user: String(by.user ?? ''), time: by.time } : null });
+    out.push({ id: event.id, time: event.time, user: toText(event.user), action: toText(event.action), summary: toText(event.summary),
+      change: change.change, fields: change.fields, revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null });
   }
   return out;
 }
@@ -169,11 +170,11 @@ export async function listHistory(store: Store, phone: string, limit = MAX_LIST)
     const { user, action, summary, result, error, details, ...rest } = event;
     return {
       ...rest,
-      user: String(user ?? ''), action: String(action ?? ''), summary: String(summary ?? ''),
-      ...(result !== undefined && { result: String(result) }), ...(error !== undefined && { error: String(error) }),
+      user: toText(user), action: toText(action), summary: toText(summary),
+      ...(result !== undefined && { result: toText(result) }), ...(error !== undefined && { error: toText(error) }),
       ...(details !== undefined && { details: details as HistoryEvent['details'] }),
       revertible: patched && !by,
-      revertedBy: by ? { id: by.id, user: String(by.user ?? ''), time: by.time } : null,
+      revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null,
     };
   });
 }

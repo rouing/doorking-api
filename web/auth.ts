@@ -31,7 +31,7 @@ interface OpenSseOptions {
  * preserves explicit non-default ports and bracketed IPv6 literals. Never reads `X-Forwarded-Host`.
  */
 export function normalizeHostHeader(raw: unknown): string {
-  const trimmed = String(raw || '').trim().toLowerCase();
+  const trimmed = dk.toText(raw).trim().toLowerCase();
   if (!trimmed) return '';
   if (trimmed.startsWith('[')) {
     const end = trimmed.indexOf(']');
@@ -149,7 +149,10 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     let entries = userIpKeys.get(user);
     if (!entries) {
       if (userIpKeys.size >= MAX_TRACKED_USERS) pruneUserIpKeys();
-      if (userIpKeys.size >= MAX_TRACKED_USERS) userIpKeys.delete(userIpKeys.keys().next().value!);
+      if (userIpKeys.size >= MAX_TRACKED_USERS) {
+        const oldest = userIpKeys.keys().next().value;
+        if (oldest !== undefined) userIpKeys.delete(oldest);
+      }
       entries = new Map();
       userIpKeys.set(user, entries);
     }
@@ -188,7 +191,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     return setup.code;
   }
   const setupCodeMatches = (given: unknown): boolean => {
-    const code = Buffer.from(String(given || '').trim().toLowerCase());
+    const code = Buffer.from(dk.toText(given).trim().toLowerCase());
     return Boolean(setup.code) && code.length === Buffer.byteLength(setup.code) && crypto.timingSafeEqual(code, Buffer.from(setup.code));
   };
   const endSetup = () => { setup.code = ''; };
@@ -486,7 +489,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
   }
   /** Redirect URI displayed in Gate SSO admin DTOs. */
   const gateSsoRedirectUri = (req: FastifyRequest, providerId: string, gatePhone?: string): string =>
-    (gatePhone ? gateSsoRedirectUris(req, gatePhone, providerId)[0] : `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`);
+    (gatePhone ? gateSsoRedirectUris(req, gatePhone, providerId)[0] ?? `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback` : `${gateSsoCallbackBaseUrl(req)}/${providerId}/callback`);
   const isPublic = (req: FastifyRequest) => isPublicHost(requestHost(req));
   /**
    * Cookie options for @fastify/cookie: session cookie is SameSite=Strict; SSO binding cookie is SameSite=Lax (cross-site callback).
@@ -555,13 +558,14 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       const authHeader = req.headers.authorization;
       if (authHeader !== undefined) {
         const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader);
-        if (!bearer) return false;
-        if (!bearer[1].startsWith(NATIVE_SESSION_PREFIX)) {
-          const apiKey = await dk.findApiKey(store, bearer[1]);
+        const token = bearer?.[1];
+        if (!token) return false;
+        if (!token.startsWith(NATIVE_SESSION_PREFIX)) {
+          const apiKey = await dk.findApiKey(store, token);
           if (!apiKey || apiKey.phone !== gate.phoneNumber) return false;
           return !requireStaff || apiKey.role !== 'resident';
         }
-        const nativeSession = await sessionFromToken(bearer[1].slice(NATIVE_SESSION_PREFIX.length));
+        const nativeSession = await sessionFromToken(token.slice(NATIVE_SESSION_PREFIX.length));
         if (!nativeSession) return false;
         const role = await dk.accessOf(store, gate.phoneNumber, nativeSession.user);
         if (!role || (requireStaff && role === 'resident')) return false;

@@ -12,6 +12,7 @@ import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { createJobs } from '../web/jobs.ts';
 import { generateDeviceKeyPair, signAuthPayload } from './fixtures/bridge/protocol.mjs';
+import { must } from './helpers/assert.ts';
 
 function makeConn() {
   const sentText: Array<Record<string, unknown>> = [];
@@ -142,7 +143,7 @@ test('Task 10.1: adminCall enforces one-in-flight, drops mismatched id, handles 
     (err: dk.BridgeAdminError) => err.status === 409 && err.code === 'BRIDGE_ADMIN_BUSY',
   );
 
-  const sent = conn.sentText[0];
+  const sent = must(conn.sentText[0]);
   assert.equal(sent.type, 'admin');
   assert.equal(sent.op, 'status_get');
   const id = sent.id as number;
@@ -166,7 +167,7 @@ test('Task 10.1: adminCall enforces one-in-flight, drops mismatched id, handles 
   const connWifi = makeConn();
   links.attach('fedcba9876543210', connWifi.handle, { serialReady: true, features: ['admin', 'wifi'] });
   const wifiCall = links.adminCall('fedcba9876543210', 'status_get');
-  const wifiId = connWifi.sentText[0].id as number;
+  const wifiId = must(connWifi.sentText[0]).id as number;
   links.handleAdminResult('fedcba9876543210', makeStatusReply(wifiId, 'p4-wifi6', ['admin', 'wifi']), connWifi.handle);
   const wifiRes = await wifiCall;
   assert.equal(wifiRes.boardVariant, 'p4-wifi6');
@@ -202,7 +203,7 @@ test('Task 10.1: adminCall timeout and socket drop (INV-23 no retry)', async () 
   const conn2 = makeConn();
   links.attach(deviceId, conn2.handle, { serialReady: true, radio: 'ok' });
   const failRadioP = links.adminCall(deviceId, 'radio_at', { commands: ['AT+SF=9'] });
-  const rid = conn2.sentText[0].id as number;
+  const rid = must(conn2.sentText[0]).id as number;
   const radioRes = links.handleAdminResult(deviceId, {
     type: 'admin_result',
     id: rid,
@@ -423,13 +424,15 @@ test('Task 10.5: saveRadioSettings and clearRadioSettings are exported and issue
 
   await dk.saveRadioSettings(fakeStore, '0123456789abcdef', { sf: 9, pwr: 22 }, 'set');
   assert.equal(queries.length, 1);
-  assert.match(queries[0].text, /UPDATE bridge_devices/);
-  assert.deepEqual(queries[0].params, ['0123456789abcdef', '{"sf":9,"pwr":22}', 'set']);
+  const q0 = must(queries[0]);
+  assert.match(q0.text, /UPDATE bridge_devices/);
+  assert.deepEqual(q0.params, ['0123456789abcdef', '{"sf":9,"pwr":22}', 'set']);
 
   await dk.clearRadioSettings(fakeStore, '0123456789abcdef');
   assert.equal(queries.length, 2);
-  assert.match(queries[1].text, /SET radio_settings = NULL/);
-  assert.deepEqual(queries[1].params, ['0123456789abcdef']);
+  const q1 = must(queries[1]);
+  assert.match(q1.text, /SET radio_settings = NULL/);
+  assert.deepEqual(q1.params, ['0123456789abcdef']);
 });
 
 // --- End-to-end HTTP + WS tests for Server Wave 10 Track B (Task 10.4) ---
@@ -474,11 +477,11 @@ async function httpJson(
     }
     const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, headers }, (res) => {
       const chunks: Buffer[] = [];
-      res.on('data', (c) => chunks.push(c));
+      res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         let parsed: Record<string, unknown>;
-        try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
+        try { parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { parsed = { raw }; }
         const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [];
         resolve({ status: res.statusCode || 0, body: parsed, cookies });
       });
@@ -552,9 +555,12 @@ async function withAdminApp(
       username: 'adminuser',
       password: '[redacted]] horse battery staple',
       email: 'adminuser@example.test',
+      createdBy: 'setup',
       mustChangePassword: false,
     });
-    await dk.registerGate(store, { phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234' }, 'adminuser');
+    await dk.registerGate(store, {
+      phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234', dksUser: '', dksPassword: '',
+    }, 'adminuser');
 
     const signIn = async (username: string, role: 'admin' | 'editor' | null, stepUp: boolean) => {
       if (role !== null) {
@@ -562,6 +568,7 @@ async function withAdminApp(
           username,
           password: '[redacted]] horse battery staple',
           email: `${username}@example.test`,
+          createdBy: 'setup',
           mustChangePassword: false,
         });
         await dk.grantAccess(store, '5551234567', username, role, 'adminuser');
@@ -625,9 +632,10 @@ async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; c
   await new Promise<void>((resolve, reject) => {
     ws.once('error', reject);
     ws.once('close', (code) => reject(new Error(`SimBridge closed early (${code})`)));
-    ws.on('message', async (data, isBinary) => {
+    ws.on('message', (data, isBinary) => {
       if (isBinary) return;
-      const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+      const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+      const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
       if (msg.type === 'challenge') {
         const signature = signAuthPayload({ privateKey, host: opts.host, deviceId, nonce: String(msg.nonce) });
         ws.send(JSON.stringify({
@@ -658,7 +666,7 @@ async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; c
         return;
       }
       if (msg.type === 'admin') {
-        await opts.onAdmin(msg as { id: number; op: string }, ws);
+        void Promise.resolve(opts.onAdmin(msg as { id: number; op: string }, ws)).catch(reject);
       }
     });
   });
@@ -1234,7 +1242,8 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
       ws.once('close', (code) => reject(new Error(`Pending bridge closed early (${code})`)));
       ws.on('message', (data, isBinary) => {
         if (isBinary) return;
-        const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
         if (msg.type === 'challenge') {
           const signature = signAuthPayload({
             privateKey: kpPending.privateKey,
@@ -1775,7 +1784,7 @@ test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure
       { fwError: 'timeout', status: 504, code: 'BRIDGE_ADMIN_TIMEOUT' },
       { fwError: 'lost', status: 502, code: 'BRIDGE_ADMIN_LOST' },
     ];
-    let currentError = cases[0].fwError;
+    let currentError = must(cases[0]).fwError;
 
     const sim = await connectSimBridge({
       port,

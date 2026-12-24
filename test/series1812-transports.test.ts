@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { must } from './helpers/assert.ts';
 import net from 'node:net';
 import test from 'node:test';
 import {
@@ -66,8 +67,8 @@ function createMock1812Stream(options: { masterCode?: number; boardId?: number; 
 
   const handleFrame = (bytes: Uint8Array) => {
     if (bytes.length === 3 && bytes[0] === 0x0f && bytes[1] === 0x0f && bytes[2] === 0x0f) return;
-    const seq = bytes[0];
-    const op = bytes[1];
+    const seq = must(bytes[0]);
+    const op = must(bytes[1]);
     const payload = bytes.subarray(3);
     sentOpcodes.push(op);
 
@@ -88,7 +89,7 @@ function createMock1812Stream(options: { masterCode?: number; boardId?: number; 
       return;
     }
     if (op === S1812.SET_ADDR) {
-      addr = (payload[0] << 8) | payload[1];
+      addr = (must(payload[0]) << 8) | must(payload[1]);
       pushReply(seq, op);
       return;
     }
@@ -223,17 +224,17 @@ test('Series1812SoapTransport.push rejects 409 before any SOAP call when enable1
   const { client, calls } = makeFakeSoap1812Client();
   const transport = series1812Adapter.transports.createTransport(
     { phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular', masterCode: '1234', user: 'acct1', password: 'pw1' },
-    { client: () => client as never, enable1812Writes: false },
+    { client: () => client, enable1812Writes: false },
   );
 
   await assert.rejects(
     transport.push({} as never, { files: { [DATA1812_FILE]: Buffer.alloc(SERIES1812_IMAGE_SIZE, 0x11) } }),
     isHttpStatus(409),
   );
-  assert.deepEqual(calls, [], 'no SOAP calls may occur when writes are disabled');
+  assert.equal(calls.length, 0, 'no SOAP calls may occur when writes are disabled');
 
   const pulled = await transport.pull('residents', {} as never);
-  assert.equal(pulled.files[DATA1812_FILE].length, SERIES1812_IMAGE_SIZE);
+  assert.equal(must(pulled.files[DATA1812_FILE]).length, SERIES1812_IMAGE_SIZE);
   assert.ok(calls.includes('startSessionSystem1812Cell'));
   assert.ok(calls.includes('getDataFile:data1812.BIN'));
 });
@@ -248,7 +249,7 @@ test('Series1812SoapTransport ignores Series-30 ,Client suffix in request and bu
   });
   const transport = series1812Adapter.transports.createTransport(
     { phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular', masterCode: '0123', user: 'rawuser', password: 'pw1' },
-    { client: () => client as never, enable1812Writes: false },
+    { client: () => client, enable1812Writes: false },
   );
   await transport.pull('residents', { userId: 'rawuser,Client' } as never);
   assert.equal(seenUserId, 'rawuser');
@@ -282,7 +283,7 @@ test('Series1812DirectTransport.push rejects 409 before opening socket or writin
   assert.equal(bytesWritten, 0, 'must write zero bytes when writes are disabled');
 
   const pulled = await transport.pull('residents', {} as never);
-  assert.equal(pulled.files[DATA1812_FILE].length, SERIES1812_IMAGE_SIZE);
+  assert.equal(must(pulled.files[DATA1812_FILE]).length, SERIES1812_IMAGE_SIZE);
   assert.equal(pulled.boardInfo?.boardId, 1971);
   assert.equal(opened, 1);
   assert.ok(bytesWritten > 0);
@@ -292,9 +293,9 @@ test('Series1812DirectTransport.push rejects 409 before opening socket or writin
 // Serial flow control (rtscts: false for 1812)
 
 test('Series1812DirectTransport opens RS-232 serial port with rtscts: false', async () => {
-  let seenOptions: Record<string, unknown> | null = null;
+  const captured: { opts?: Record<string, unknown> } = {};
   class FakeSerialPort {
-    constructor(options: Record<string, unknown>) { seenOptions = options; }
+    constructor(options: Record<string, unknown>) { captured.opts = options; }
     open(cb: (err?: Error | null) => void) { cb(new Error('port busy')); }
     on() { return this; }
     once() { return this; }
@@ -309,12 +310,12 @@ test('Series1812DirectTransport opens RS-232 serial port with rtscts: false', as
       transports: NETWORK_OPEN,
       hooks: {
         realpath: async (p) => p,
-        serialLoader: (async () => FakeSerialPort) as never,
+        serialLoader: async () => FakeSerialPort,
       },
     },
   );
   await assert.rejects(transport.pull('residents', {} as never), isHttpStatus(502));
-  assert.equal(seenOptions?.rtscts, false, '1812 direct RS-232 must disable RTS/CTS flow control');
+  assert.equal(captured.opts?.rtscts, false, '1812 direct RS-232 must disable RTS/CTS flow control');
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -327,7 +328,7 @@ test('Series1812SoapTransport relay check/control and unsupported connType refus
   const cell = series1812Adapter.transports.createTransport(
     { phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular', masterCode: '1234', user: 'acct1', password: 'pw1' },
     {
-      client: () => client as never,
+      client: () => client,
       readBaseFile: async () => base,
     },
   );
@@ -339,7 +340,7 @@ test('Series1812SoapTransport relay check/control and unsupported connType refus
 
   const modem = series1812Adapter.transports.createTransport(
     { phoneNumber: '5550181', systemFamily: 'series1812', connType: 'im_server_modem', masterCode: '1234', user: 'acct1', password: 'pw1' },
-    { client: () => client as never },
+    { client: () => client },
   );
   await assert.rejects(modem.checkRelays(), isHttpStatus(409));
   await assert.rejects(modem.controlRelays({ 0: true }), isHttpStatus(409));
@@ -364,7 +365,7 @@ test('Series1812DirectTransport live relays over TCP and scrubbed errors for non
   const { port } = server.address() as net.AddressInfo;
   const origCreateConnection = net.createConnection;
   net.createConnection = ((options: net.NetConnectOpts) =>
-    origCreateConnection.call(net, { ...(typeof options === 'object' ? options : {}), host: '127.0.0.1', port })) as typeof net.createConnection;
+    origCreateConnection({ ...(typeof options === 'object' ? options : {}), host: '127.0.0.1', port })) as typeof net.createConnection;
 
   try {
     const transport = series1812Adapter.transports.createTransport(

@@ -176,10 +176,10 @@ export function liveRelaysUnsupportedMessage(connType: ConnType | null | undefin
 }
 
 /** A gate as the relay refusal texts read it: its connection, family and board profile (an omitted input is Not set). */
-type ProfiledGate = {
+interface ProfiledGate {
   connType?: ConnType | null; systemFamily: SystemFamily;
   boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
-};
+}
 
 /**
  * The 409 text for a gate without live relays: the board revision it needs when the profile took them away, otherwise
@@ -457,7 +457,7 @@ export function buildSessionRequest(what: string, options: SessionOptions & { co
     if (!options[k]) throw new Error(`Missing ${k}`);
   }
   const meta = metaOf(options.connType);
-  const given = Object.fromEntries(Object.entries(options).filter(([k, v]) => k !== 'connType' && v != null && v !== '')
+  const given = Object.fromEntries(Object.entries(options).filter(([k, v]) => k !== 'connType' && v !== null && v !== undefined && v !== '')
     .map(([k, v]) => [k, String(v)]));
   const gate: Record<string, string> = { ...GATE_DEFAULTS, dialDelay: meta.defaultDialDelay, ...given };
   if (!MEMORY_SIZES.includes(String(gate.memorySize))) {
@@ -702,7 +702,10 @@ function relayUserId({ user, password, phoneNumber, masterCode, comType, connTyp
   if (!systemFamily) throw new Error('relayUserId requires systemFamily');
   const meta = metaOf(connType);
   if (!meta.supportsLiveRelays) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
-  comType ??= meta.relayComType!;
+  if (!comType) {
+    if (!meta.relayComType) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
+    comType = meta.relayComType;
+  }
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);
   }

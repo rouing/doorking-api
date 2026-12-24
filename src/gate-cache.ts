@@ -99,7 +99,10 @@ function modeReadAs(adapter: GateFamilyAdapter, files: BoardFiles, recorded: Are
 }
 
 const boardFilesOf = (adapter: GateFamilyAdapter, files: Map<string, StoredFile>): BoardFiles =>
-  Object.fromEntries(adapter.cacheFiles.map((name) => [name, files.get(name)!.data]));
+  Object.fromEntries(adapter.cacheFiles.flatMap((name): [string, Buffer][] => {
+    const entry = files.get(name);
+    return entry ? [[name, entry.data]] : [];
+  }));
 
 const hasAll = (adapter: GateFamilyAdapter, files: Map<string, StoredFile>): boolean =>
   adapter.cacheFiles.every((file) => files.has(file));
@@ -510,7 +513,7 @@ function buildRebase(
     const final = build(working, activeSecrets);
     return { ...final, notKept };
   } catch (err) {
-    throw new Error(`The pull can't be built into a working copy: ${(err as Error).message}`);
+    throw new Error(`The pull can't be built into a working copy: ${(err as Error).message}`, { cause: err });
   }
 }
 
@@ -616,9 +619,15 @@ export async function applyPull(
       return { outcome: 'new', ...none };
     }
     const oldBaseFiles = boardFilesOf(adapter, copies.base);
-    if (adapter.cacheFiles.every((file) => pulled.get(file)!.data.equals(copies.base.get(file)!.data))
-      && mode === modeReadAs(adapter, oldBaseFiles, copies.baseMode)) {
-      for (const file of adapter.cacheFiles) await putFile(tx, phone, 'base', file, pulled.get(file)!.data, mode, at);
+    if (adapter.cacheFiles.every((file) => {
+      const p = pulled.get(file);
+      const b = copies.base.get(file);
+      return Boolean(p && b && p.data.equals(b.data));
+    }) && mode === modeReadAs(adapter, oldBaseFiles, copies.baseMode)) {
+      for (const file of adapter.cacheFiles) {
+        const entry = pulled.get(file);
+        if (entry) await putFile(tx, phone, 'base', file, entry.data, mode, at);
+      }
       return { outcome: 'unchanged', ...none };
     }
     // After a send, a working copy back at the base's values still undoes what the board now holds.
@@ -627,10 +636,11 @@ export async function applyPull(
       return { outcome: 'refreshed', ...none };
     }
     const board = boardFilesOf(adapter, pulled);
-    const mine = (await loadWorkingState(tx, phone))!;
+    const mine = await loadWorkingState(tx, phone);
+    if (!mine) throw new Error('Working copy state missing during pull rebase');
     const oldBase = adapter.directory.decodeWorking(oldBaseFiles, copies.baseMode);
     const gateState = adapter.directory.decodeWorking(board, mode);
-    const sentState = sent && adapter.directory.decodeWorking(sent.files, sent.mode);
+    const sentState = sent ? adapter.directory.decodeWorking(sent.files, sent.mode) : undefined;
     const secretChannel: SecretRebaseChannel | undefined = adapter.directory.extractWorkingSecrets
       ? {
           mine: copies.workingSecrets,
@@ -639,12 +649,12 @@ export async function applyPull(
           oldSent: sent ? normalizeSecrets(adapter.directory.extractWorkingSecrets(sent.files, oldBaseFiles)) : null,
         }
       : undefined;
-    const plan = sent
-      ? sentRebasePlan(oldBase, sentState!, mine.state, gateState, adapter.family, sent.verified, mine.conflicts, secretChannel)
+    const plan = sent && sentState
+      ? sentRebasePlan(oldBase, sentState, mine.state, gateState, adapter.family, sent.verified, mine.conflicts, secretChannel)
       : rebasePlan(oldBase, mine.state, gateState, adapter.family, mine.conflicts, { secrets: secretChannel });
     const locked = !adapter.directory.checkRoundTrip(board, mode).ok;
     if (plan.layoutChanged || locked) {
-      const count = lostChanges(sent?.verified ? sentState! : oldBase, mine.state, gateState, adapter.family)
+      const count = lostChanges(sent?.verified && sentState ? sentState : oldBase, mine.state, gateState, adapter.family)
         + Object.keys(plan.carriedSecrets ?? {}).length + plan.secretNotKept.length;
       await setBase(tx, phone, adapter, pulled, mode);
       return {
@@ -659,7 +669,10 @@ export async function applyPull(
       };
     }
     const built = buildRebase(adapter, board, mode, plan, copies.masterCode, plan.carriedSecrets);
-    for (const name of adapter.cacheFiles) await putFile(tx, phone, 'base', name, pulled.get(name)!.data, mode, at);
+    for (const name of adapter.cacheFiles) {
+      const entry = pulled.get(name);
+      if (entry) await putFile(tx, phone, 'base', name, entry.data, mode, at);
+    }
     await saveWorkingState(tx, phone, built.state, {
       baseOk: true,
       savedAt: mine.savedAt,
@@ -842,7 +855,9 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
   }
   const merged = new Map(copies.working);
   for (const [name, data] of Object.entries(files)) {
-    const base = copies.base.get(name)!.data;
+    const baseEntry = copies.base.get(name);
+    if (!baseEntry) throw new Error(`Missing base file ${name}`);
+    const base = baseEntry.data;
     if (!adapter.sizeOk(name, base, data)) throw new Error(`${name} must stay ${base.length} bytes`);
     merged.set(name, { data, savedAt: new Date() });
   }
@@ -876,10 +891,11 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
     }
   });
   return {
-    blocks: Object.fromEntries(adapter.cacheFiles.map((file) => [
-      file,
-      changed(blockMap(copies.base.get(file)!.data, merged.get(file)!.data, adapter.blockSize)),
-    ])),
+    blocks: Object.fromEntries(adapter.cacheFiles.flatMap((file): [string, number[]][] => {
+      const b = copies.base.get(file);
+      const m = merged.get(file);
+      return b && m ? [[file, changed(blockMap(b.data, m.data, adapter.blockSize))]] : [];
+    })),
     status: statusOf({ ...copies, working: merged, workingMode: state.areaCodeMode, workingSecrets: secrets }),
   };
 }
@@ -895,7 +911,7 @@ export async function saveCacheFiles(store: Store, phone: string, files: BoardFi
  * @returns Promise resolving to `{ changedBlocks: number[] }`.
  */
 export async function writeCacheFile(store: Store, phone: string, name: string, data: Buffer, mode: AreaCodeMode | null): Promise<{ changedBlocks: number[] }> {
-  return { changedBlocks: (await writeCacheFiles(store, phone, { [name]: data }, mode))[name] };
+  return { changedBlocks: (await writeCacheFiles(store, phone, { [name]: data }, mode))[name] ?? [] };
 }
 
 /**
@@ -952,8 +968,11 @@ export async function prepareSend(
   const maps: BoardFiles = {};
   const changedBlocks: Record<string, number[]> = {};
   for (const name of adapter.cacheFiles) {
-    const stored = copies.working.get(name)!.data;
-    const storedBase = copies.base.get(name)!.data;
+    const storedEntry = copies.working.get(name);
+    const storedBaseEntry = copies.base.get(name);
+    if (!storedEntry || !storedBaseEntry) throw new Error(`Missing working copy file ${name}`);
+    const stored = storedEntry.data;
+    const storedBase = storedBaseEntry.data;
     const data = toSend ? toSend(name, stored, 'working', copies.workingMode) : stored;
     const base = toSend ? toSend(name, storedBase, 'base', copies.baseMode) : storedBase;
     if (!adapter.sizeOk(name, base, data)) fail(`${name} must stay ${base.length} bytes`);
@@ -989,7 +1008,7 @@ export async function verifySend(
   const work = sent ? null : await readCacheFiles(store, phone);
   const differentBlocks: Record<string, number[] | 'size differs'> = {};
   for (const name of adapter.cacheFiles) {
-    const data = sent ? sent[name] : work![name].data;
+    const data = sent ? sent[name] : work?.[name]?.data;
     const got = pulled[name];
     if (!data || !got || got.length !== data.length) { differentBlocks[name] = 'size differs'; continue; }
     const blocks = changed(blockMap(data, got, adapter.blockSize, opts?.ignore?.[name]));
@@ -1053,7 +1072,8 @@ export async function pulledAreaCodeMode(
   const { sent } = from;
   if (sent && baseMode !== null && sent.mode !== null) {
     const pulledPhone = files['phone.bin'];
-    const phoneSent = Boolean(sent.phone && pulledPhone?.equals(sent.phone) && !pulledPhone.equals(base!['phone.bin']));
+    const basePhone = base?.['phone.bin'];
+    const phoneSent = Boolean(sent.phone && pulledPhone?.equals(sent.phone) && basePhone && !pulledPhone.equals(basePhone));
     if (sent.verified || phoneSent) return sent.mode;
   }
   return baseMode ?? from.configured;

@@ -49,7 +49,9 @@ async function settleAll<T>(fns: (() => Promise<T>)[], limit: number): Promise<S
   const worker = async () => {
     while (next < fns.length) {
       const i = next++;
-      try { out[i] = { value: await fns[i]() }; } catch (err) { out[i] = { error: err as CodedError }; }
+      const fn = fns[i];
+      if (!fn) continue;
+      try { out[i] = { value: await fn() }; } catch (err) { out[i] = { error: err as CodedError }; }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, fns.length) }, worker));
@@ -76,6 +78,7 @@ function missingFrames(
   channels: CameraChannel[] = cfg.channels,
 ): { kept: string[]; jobs: FrameJob[] } {
   const folder = path.join(dir, 'snapshots', minute);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed snapshot folder and validated filenames
   const kept = have.filter((name) => fs.existsSync(path.join(folder, name)));
   const jobs = frameJobs(cfg, channels).filter(({ file }) => !kept.includes(file) || short[file]);
   return { kept, jobs };
@@ -101,7 +104,9 @@ const noteShort = (short: Shifts, file: string, secs: number): void => {
   short[file] = Math.round(secs);
 };
 const moveClip = (from: string, to: string): void => {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic rename within server-managed snapshot folder
   fs.renameSync(from, to);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic poster rename within server-managed snapshot folder
   if (fs.existsSync(posterFile(from))) fs.renameSync(posterFile(from), posterFile(to));
 };
 const dropClip = (file: string): void => { fs.rmSync(file, { force: true }); fs.rmSync(posterFile(file), { force: true }); };
@@ -202,7 +207,8 @@ async function saveClip(runner: CameraRunner, cfg: RecorderConfig, channel: numb
  * @returns `number` result.
  */
 const clipHave = (folder: string, file: string, logged: boolean, short: Shifts = {}): number =>
-  (logged && fs.existsSync(path.join(folder, file)) ? short[file] || VIDEO_SECS : 0);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filename inside gate snapshot folder
+    (logged && fs.existsSync(path.join(folder, file)) ? short[file] || VIDEO_SECS : 0);
 
 /**
  * One try of grabClip; returns the saved video's seconds plus the seconds the recorder has no recording of.
@@ -332,6 +338,7 @@ async function grabNearby(runner: CameraRunner, cfg: Recorder, channel: number, 
 async function snapshotMinute(runner: CameraRunner, cfg: RecorderConfig, dir: string, { minute, ts, channels }: PendingMinute, have: string[] = [],
   { signal, onFrame = () => {}, log = () => {}, short: given = {} }: { signal?: AbortSignal; onFrame?: () => void; log?: Log; short?: Shifts } = {}) {
   const folder = path.join(dir, 'snapshots', minute);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
   const { kept, jobs } = missingFrames(cfg, dir, minute, have, given, channels);
   let unreachable = null as CodedError | null;
@@ -444,6 +451,7 @@ async function refreshTarget(store: Store, ref: SnapshotFileRef): Promise<Refres
  */
 async function fetchAgain(runner: CameraRunner, { cfg, frame, at, snapshot, folder, minute, file }: RefreshTarget, short: Shifts,
   log: (message: string) => void): Promise<{ shift: number; clipError: CodedError | null }> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
   const tmp = path.join(folder, file.replace(/\.(jpg|mp4)$/, '.new.$1'));
   const query = frame.video ? clipQuery(frame.channel, at) : playbackQuery(frame.channel, at);
@@ -454,12 +462,13 @@ async function fetchAgain(runner: CameraRunner, { cfg, frame, at, snapshot, fold
   try {
     if (!frame.video) {
       const shift = await grabNearby(runner, cfg, frame.channel, at, tmp, opts);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic temp-to-final rename inside snapshot folder
       fs.renameSync(tmp, path.join(folder, file));
       return { shift, clipError: null };
     }
     const clip = await saveClip(runner, cfg, frame.channel, at, path.join(folder, file),
       clipHave(folder, file, snapshot.files.includes(file), short), { ...opts, log: (message) => log(`${minute}/${message}`) });
-    if (!clip.saved) throw clip.error;
+    if (!clip.saved) throw clip.error instanceof Error ? clip.error : new Error('Failed to save video clip');
     noteShort(short, file, clip.secs);
     if (clip.error) log(`${minute}/${file} refresh saved a partial video (${Math.round(clip.secs)} s, ${query}): ${clip.error.message}`);
     return { shift: 0, clipError: clip.error };
@@ -505,7 +514,10 @@ function refreshedStatus(complete: boolean, clipError: CodedError | null, previo
  */
 async function saveRefreshed(store: Store, { cfg, snapshot, folder, phone, dir, minute, file }: RefreshTarget,
   { shift, clipError, short }: { shift: number; clipError: CodedError | null; short: Shifts }): Promise<void> {
-  const files = [...new Set([...snapshot.files, file])].filter((name) => fs.existsSync(path.join(folder, name)));
+    const files = [...new Set([...snapshot.files, file])].filter((name) => {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
+      return fs.existsSync(path.join(folder, name));
+    });
   const complete = !missingFrames(cfg, dir, minute, files, short).jobs.length;
   const status = refreshedStatus(complete, clipError, snapshot.status);
   const shifts = { ...snapshot.shifts, [file]: shift };
@@ -529,10 +541,14 @@ async function saveRefreshed(store: Store, { cfg, snapshot, folder, phone, dir, 
 export async function liveSnapshots(runner: CameraRunner, cfg: RecorderConfig, dir: string):
   Promise<(CameraChannel & { error?: string; file?: string })[]> {
   const folder = path.join(dir, 'snapshots', 'live');
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
   const results = await settleAll(cfg.channels.map(({ channel }) => () => runner.grabFrame(cfg,
     `/cam/realmonitor?channel=${channel}&subtype=0`, path.join(folder, `ch${channel}.jpg`))), 3);
-  return cfg.channels.map((channel, i) => ({ ...channel, ...(results[i].error ? { error: results[i].error.message } : { file: `ch${channel.channel}.jpg` }) }));
+  return cfg.channels.map((channel, i) => {
+    const res = results[i];
+    return { ...channel, ...(res?.error ? { error: res.error.message } : { file: `ch${channel.channel}.jpg` }) };
+  });
 }
 
 export interface SnapshotProgress {
@@ -648,7 +664,12 @@ function snapshotProgress(pending: PendingMinute[], framesOf: (item: PendingMinu
   report();
   return {
     starting: (minute: string) => { state.current = minute; report(); },
-    frameSaved: (minute: string) => { state.framesDone++; byMinute[minute].done++; report(); },
+    frameSaved: (minute: string) => {
+      state.framesDone++;
+      const entry = byMinute[minute];
+      if (entry) entry.done++;
+      report();
+    },
     finished: (minute: string) => { state.minutesDone++; state.current = null; delete byMinute[minute]; report(); },
   };
 }

@@ -9,6 +9,7 @@
  */
 import crypto from 'node:crypto';
 import { TtlMap } from './shared.ts';
+import { toText } from './text.ts';
 import { userKey } from './users.ts';
 
 export const APPROVAL_MS = 10 * 60000;
@@ -21,7 +22,7 @@ interface Approval { code: string; wrong: number }
 /**
  * The code as typed: case and anything but letters and digits ignored ("abcd-efgh" is ABCDEFGH).
  */
-const normalized = (given: unknown) => String(given ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const normalized = (given: unknown) => toText(given).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export class PasskeyApprovals {
   private readonly approvals = new TtlMap<Approval>(APPROVAL_MS + 1); // APPROVAL_MS inclusive
@@ -104,7 +105,12 @@ function generateNumberChoices(): { numberMatch: number; choices: [number, numbe
   const arr = [...picked];
   for (let i = arr.length - 1; i > 0; i--) {
     const j = crypto.randomInt(i + 1);
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+    const a = arr[i];
+    const b = arr[j];
+    if (a !== undefined && b !== undefined) {
+      arr[i] = b;
+      arr[j] = a;
+    }
   }
   return { numberMatch, choices: arr as [number, number, number] };
 }

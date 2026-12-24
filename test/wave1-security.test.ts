@@ -44,7 +44,7 @@ function freePort(): Promise<number> {
   return promise;
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 
 async function withApp(fn: (ctx: {
   store: dk.Store;
@@ -83,7 +83,7 @@ async function withApp(fn: (ctx: {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown> }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);

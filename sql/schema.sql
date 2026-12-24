@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS bridge_devices (
   radio_settings JSONB, radio_settings_at TIMESTAMPTZ,
   radio_settings_source TEXT CONSTRAINT bridge_devices_radio_source_check CHECK (radio_settings_source IN ('read', 'set')),
   gate_phone TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS bridge_devices_owner ON bridge_devices (owner) WHERE owner IS NOT NULL;
+CREATE INDEX IF NOT EXISTS bridge_devices_owner_idx ON bridge_devices (owner) WHERE owner IS NOT NULL;
 CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS bridge_local_users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS bridge_audit_log (
-  id BIGSERIAL PRIMARY KEY,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   device_id TEXT NOT NULL,
   gate_phone TEXT,
   actor TEXT,
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS bridge_console_auth (
   expires_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS bridge_console_auth_device_status_idx ON bridge_console_auth (device_id, status);
-CREATE UNIQUE INDEX IF NOT EXISTS bridge_console_auth_pending_device_idx ON bridge_console_auth (device_id) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS bridge_console_auth_pending_device_uniq ON bridge_console_auth (device_id) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   id TEXT PRIMARY KEY,
   version TEXT NOT NULL,
@@ -100,12 +100,12 @@ CREATE TABLE IF NOT EXISTS prefs (
 CREATE TABLE IF NOT EXISTS history (seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT NOT NULL UNIQUE,
   phone TEXT NOT NULL CONSTRAINT history_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);
-CREATE INDEX IF NOT EXISTS history_phone ON history (phone, seq);
+CREATE INDEX IF NOT EXISTS history_phone_idx ON history (phone, seq);
 CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT schedules_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   username TEXT NOT NULL, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_due TIMESTAMPTZ, last_run TIMESTAMPTZ,
   last_result TEXT, last_error TEXT);
-CREATE INDEX IF NOT EXISTS schedules_phone ON schedules (phone);
+CREATE INDEX IF NOT EXISTS schedules_phone_idx ON schedules (phone);
 CREATE TABLE IF NOT EXISTS cameras (
   phone TEXT PRIMARY KEY CONSTRAINT cameras_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL, password TEXT NOT NULL, saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL);
@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   minute TEXT NOT NULL, status TEXT NOT NULL,
   files JSONB NOT NULL, error TEXT, attempts INTEGER NOT NULL, at TIMESTAMPTZ NOT NULL, shifts JSONB,
   video_attempts INTEGER NOT NULL DEFAULT 0, short JSONB, PRIMARY KEY (phone, minute));
-CREATE INDEX IF NOT EXISTS snapshots_phone_active ON snapshots (phone) WHERE status <> 'removed';
+CREATE INDEX IF NOT EXISTS snapshots_phone_active_idx ON snapshots (phone) WHERE status <> 'removed';
 CREATE TABLE IF NOT EXISTS notes (
   phone TEXT NOT NULL CONSTRAINT notes_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   code TEXT NOT NULL, note TEXT NOT NULL,
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS tx_history (
   seq INTEGER NOT NULL,
   raw TEXT NOT NULL,
   year INTEGER NOT NULL, added_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, seq));
-CREATE INDEX IF NOT EXISTS tx_history_phone_year ON tx_history (phone, year, raw text_pattern_ops);
+CREATE INDEX IF NOT EXISTS tx_history_phone_year_idx ON tx_history (phone, year, raw text_pattern_ops);
 CREATE TABLE IF NOT EXISTS tx_pulls (
   phone TEXT PRIMARY KEY CONSTRAINT tx_pulls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   pulled_at TIMESTAMPTZ NOT NULL, last_tx_marker TEXT);
@@ -140,12 +140,12 @@ CREATE TABLE IF NOT EXISTS gate_residents (
   type TEXT NOT NULL, name TEXT NOT NULL, hidden BOOLEAN NOT NULL, area_code TEXT NOT NULL, phone_number TEXT NOT NULL,
   entry_code TEXT NOT NULL, security_level INTEGER, floor INTEGER, elevator_ref INTEGER, entry_offset INTEGER,
   record_offset INTEGER, slot_meta JSONB, PRIMARY KEY (phone, seq));
-CREATE INDEX IF NOT EXISTS gate_residents_phone_code ON gate_residents (phone, directory_code);
+CREATE INDEX IF NOT EXISTS gate_residents_phone_code_idx ON gate_residents (phone, directory_code);
 CREATE TABLE IF NOT EXISTS gate_cards (
   phone TEXT NOT NULL CONSTRAINT gate_cards_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   slot INTEGER NOT NULL, card_number TEXT NOT NULL,
   directory_code TEXT, raw_code TEXT, PRIMARY KEY (phone, slot));
-CREATE INDEX IF NOT EXISTS gate_cards_phone_code ON gate_cards (phone, directory_code, slot);
+CREATE INDEX IF NOT EXISTS gate_cards_phone_code_idx ON gate_cards (phone, directory_code, slot);
 CREATE TABLE IF NOT EXISTS gate_settings (
   phone TEXT NOT NULL CONSTRAINT gate_settings_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   key TEXT NOT NULL, grp TEXT NOT NULL, name TEXT NOT NULL,
@@ -171,8 +171,8 @@ CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT 
   strong_at TIMESTAMPTZ, password_step_up_until TIMESTAMPTZ,
   client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
   auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident')));
-CREATE INDEX IF NOT EXISTS sessions_username ON sessions (username);
-CREATE INDEX IF NOT EXISTS sessions_gate ON sessions (gate) WHERE gate IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions (username);
+CREATE INDEX IF NOT EXISTS sessions_gate_idx ON sessions (gate) WHERE gate IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_sso_providers (
   id              TEXT PRIMARY KEY,
   phone           TEXT NOT NULL CONSTRAINT gate_sso_providers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
@@ -202,21 +202,21 @@ CREATE TABLE IF NOT EXISTS gate_access (phone TEXT NOT NULL REFERENCES managed_g
   sso_mode TEXT NOT NULL DEFAULT 'off' CONSTRAINT gate_access_sso_mode_check CHECK (sso_mode IN ('off', 'optional', 'required')),
   CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident'),
   PRIMARY KEY (phone, username));
-CREATE INDEX IF NOT EXISTS gate_access_username ON gate_access (username);
+CREATE INDEX IF NOT EXISTS gate_access_username_idx ON gate_access (username);
 CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly')), secret_hash TEXT NOT NULL,
   created_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ, last_used_at TIMESTAMPTZ,
   scopes JSONB);
-CREATE INDEX IF NOT EXISTS api_keys_phone ON api_keys (phone);
+CREATE INDEX IF NOT EXISTS api_keys_phone_idx ON api_keys (phone);
 CREATE UNIQUE INDEX IF NOT EXISTS api_keys_secret_hash_uniq ON api_keys (secret_hash);
 CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   rp_id TEXT NOT NULL, public_key BYTEA NOT NULL, counter BIGINT NOT NULL, transports JSONB, name TEXT NOT NULL,
   device_type TEXT NOT NULL, backed_up BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
-CREATE INDEX IF NOT EXISTS passkeys_username ON passkeys (username);
+CREATE INDEX IF NOT EXISTS passkeys_username_idx ON passkeys (username);
 CREATE TABLE IF NOT EXISTS user_identities (provider TEXT NOT NULL, subject TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, email TEXT NOT NULL, linked_at TIMESTAMPTZ NOT NULL,
   last_used_at TIMESTAMPTZ, last_claims JSONB, PRIMARY KEY (provider, subject));
-CREATE INDEX IF NOT EXISTS user_identities_username ON user_identities (username);
+CREATE INDEX IF NOT EXISTS user_identities_username_idx ON user_identities (username);
 CREATE TABLE IF NOT EXISTS user_social_identities (
   provider     TEXT NOT NULL,
   subject      TEXT NOT NULL,
@@ -226,66 +226,66 @@ CREATE TABLE IF NOT EXISTS user_social_identities (
   last_used_at TIMESTAMPTZ,
   PRIMARY KEY (provider, subject)
 );
-CREATE INDEX IF NOT EXISTS user_social_identities_username ON user_social_identities (username);
+CREATE INDEX IF NOT EXISTS user_social_identities_username_idx ON user_social_identities (username);
 CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
-CREATE INDEX IF NOT EXISTS push_subscriptions_username ON push_subscriptions (username);
+CREATE INDEX IF NOT EXISTS push_subscriptions_username_idx ON push_subscriptions (username);
 CREATE TABLE IF NOT EXISTS resident_portal (
   phone TEXT NOT NULL CONSTRAINT resident_portal_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   code TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
   enabled BOOLEAN NOT NULL DEFAULT FALSE, username TEXT REFERENCES users ON DELETE SET NULL, updated_by TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (phone, code));
-CREATE INDEX IF NOT EXISTS resident_portal_username ON resident_portal (username);
-CREATE TABLE IF NOT EXISTS portal_events (id BIGSERIAL PRIMARY KEY,
+CREATE INDEX IF NOT EXISTS resident_portal_username_idx ON resident_portal (username);
+CREATE TABLE IF NOT EXISTS portal_events (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT portal_events_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL, relay INTEGER NOT NULL, event_type TEXT NOT NULL DEFAULT 'Portal Open',
   access TEXT NOT NULL DEFAULT 'Admit', ts TIMESTAMPTZ NOT NULL, result TEXT NOT NULL, error TEXT);
-CREATE INDEX IF NOT EXISTS portal_events_phone_ts ON portal_events (phone, ts DESC);
-CREATE INDEX IF NOT EXISTS portal_events_unit_ts ON portal_events (phone, directory_code, ts DESC);
-CREATE TABLE IF NOT EXISTS resident_code_rerolls (id BIGSERIAL PRIMARY KEY,
+CREATE INDEX IF NOT EXISTS portal_events_phone_ts_idx ON portal_events (phone, ts DESC);
+CREATE INDEX IF NOT EXISTS portal_events_unit_ts_idx ON portal_events (phone, directory_code, ts DESC);
+CREATE TABLE IF NOT EXISTS resident_code_rerolls (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT resident_code_rerolls_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL, old_code TEXT NOT NULL, new_code TEXT NOT NULL, synced_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL);
-CREATE INDEX IF NOT EXISTS resident_code_rerolls_unit ON resident_code_rerolls (phone, directory_code, created_at DESC);
-CREATE TABLE IF NOT EXISTS resident_requests (id BIGSERIAL PRIMARY KEY,
+CREATE INDEX IF NOT EXISTS resident_code_rerolls_unit_idx ON resident_code_rerolls (phone, directory_code, created_at DESC);
+CREATE TABLE IF NOT EXISTS resident_requests (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT resident_requests_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, kind TEXT NOT NULL, payload JSONB NOT NULL,
   note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL,
   reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT);
-CREATE INDEX IF NOT EXISTS resident_requests_phone ON resident_requests (phone, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS resident_requests_username ON resident_requests (username);
-CREATE TABLE IF NOT EXISTS suspicious_reports (id BIGSERIAL PRIMARY KEY,
+CREATE INDEX IF NOT EXISTS resident_requests_phone_idx ON resident_requests (phone, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS resident_requests_username_idx ON resident_requests (username);
+CREATE TABLE IF NOT EXISTS suspicious_reports (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT suspicious_reports_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL, tx_source TEXT NOT NULL, tx_key TEXT NOT NULL, tx_ts TIMESTAMPTZ NOT NULL,
   tx_summary TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
   created_at TIMESTAMPTZ NOT NULL, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT,
   UNIQUE (phone, directory_code, tx_source, tx_key));
-CREATE INDEX IF NOT EXISTS suspicious_reports_phone ON suspicious_reports (phone, status, created_at DESC);
-CREATE TABLE IF NOT EXISTS login_audit (id BIGSERIAL PRIMARY KEY, username TEXT, identifier TEXT NOT NULL, role TEXT,
+CREATE INDEX IF NOT EXISTS suspicious_reports_phone_idx ON suspicious_reports (phone, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS login_audit (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, username TEXT, identifier TEXT NOT NULL, role TEXT,
   method TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, ip TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL);
-CREATE INDEX IF NOT EXISTS login_audit_created ON login_audit (created_at DESC);
-CREATE INDEX IF NOT EXISTS login_audit_username ON login_audit (username, created_at DESC);
+CREATE INDEX IF NOT EXISTS login_audit_created_idx ON login_audit (created_at DESC);
+CREATE INDEX IF NOT EXISTS login_audit_username_idx ON login_audit (username, created_at DESC);
 CREATE TABLE IF NOT EXISTS email_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('verify', 'reset', 'invite')),
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, data TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL);
-CREATE INDEX IF NOT EXISTS email_tokens_username ON email_tokens (username, kind);
+CREATE INDEX IF NOT EXISTS email_tokens_username_idx ON email_tokens (username, kind);
 CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, to_addr TEXT NOT NULL, subject TEXT NOT NULL,
   kind TEXT NOT NULL, gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
   body TEXT, body_html TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
-CREATE INDEX IF NOT EXISTS emails_due ON emails (status, next_try);
-CREATE INDEX IF NOT EXISTS emails_gate_phone_id ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
+CREATE INDEX IF NOT EXISTS emails_due_idx ON emails (status, next_try);
+CREATE INDEX IF NOT EXISTS emails_gate_phone_id_idx ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS relay_timers (
   phone TEXT NOT NULL CONSTRAINT relay_timers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   relay INTEGER NOT NULL, release_at TIMESTAMPTZ,
   set_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   PRIMARY KEY (phone, relay));
-CREATE INDEX IF NOT EXISTS relay_timers_due ON relay_timers (release_at);
+CREATE INDEX IF NOT EXISTS relay_timers_due_idx ON relay_timers (release_at);
 CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   system_family TEXT NOT NULL
@@ -302,31 +302,31 @@ CREATE TABLE IF NOT EXISTS gate_pull_archive_files (
   name TEXT NOT NULL,
   data BYTEA NOT NULL,
   PRIMARY KEY (pull_id, name));
-CREATE INDEX IF NOT EXISTS gate_pull_archive_phone ON gate_pull_archive (phone, id DESC);
+CREATE INDEX IF NOT EXISTS gate_pull_archive_phone_idx ON gate_pull_archive (phone, id DESC);
 CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT webhooks_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   name TEXT NOT NULL, url TEXT NOT NULL,
   secret TEXT NOT NULL, events JSONB NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL);
-CREATE INDEX IF NOT EXISTS webhooks_phone ON webhooks (phone);
+CREATE INDEX IF NOT EXISTS webhooks_phone_idx ON webhooks (phone);
 CREATE TABLE IF NOT EXISTS webhook_deliveries (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   webhook_id TEXT NOT NULL REFERENCES webhooks ON DELETE CASCADE, phone TEXT NOT NULL, event TEXT NOT NULL,
   payload TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
   next_try TIMESTAMPTZ NOT NULL, last_status INTEGER, last_error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
-CREATE INDEX IF NOT EXISTS webhook_deliveries_due ON webhook_deliveries (status, next_try);
-CREATE INDEX IF NOT EXISTS webhook_deliveries_webhook ON webhook_deliveries (webhook_id);
-CREATE INDEX IF NOT EXISTS webhook_deliveries_phone_id ON webhook_deliveries (phone, id DESC);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_due_idx ON webhook_deliveries (status, next_try);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_webhook_idx ON webhook_deliveries (webhook_id);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_phone_id_idx ON webhook_deliveries (phone, id DESC);
 CREATE TABLE IF NOT EXISTS fcm_tokens (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   token TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
   session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS fcm_tokens_username ON fcm_tokens (username);
-CREATE INDEX IF NOT EXISTS fcm_tokens_session_hash ON fcm_tokens (session_hash) WHERE session_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS fcm_tokens_username_idx ON fcm_tokens (username);
+CREATE INDEX IF NOT EXISTS fcm_tokens_session_hash_idx ON fcm_tokens (session_hash) WHERE session_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS biometric_keys (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   public_key_spki TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Android', created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ,
   session_hash TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS biometric_keys_username ON biometric_keys (username);
+CREATE INDEX IF NOT EXISTS biometric_keys_username_idx ON biometric_keys (username);
 CREATE UNIQUE INDEX IF NOT EXISTS biometric_keys_public_key_uniq ON biometric_keys (public_key_spki);
-CREATE INDEX IF NOT EXISTS biometric_keys_session_hash ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS biometric_keys_session_hash_idx ON biometric_keys (session_hash) WHERE session_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_logos (
   phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
   token TEXT UNIQUE,

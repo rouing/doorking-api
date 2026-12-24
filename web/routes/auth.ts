@@ -287,8 +287,8 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     }),
 
     route('POST', '/api/session', 'public', async ({ body, req, reply }) => {
-      const user = String(body.user || '').trim();
-      const password = String(body.password || '');
+      const user = dk.toText(body.user).trim();
+      const password = dk.toText(body.password);
       if (!user || !password) return [400, { error: 'Username and password are required' }];
       const key = user.toLowerCase();
       const ip = clientIp(req);
@@ -344,7 +344,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const isSocialSession = session.authClass === 'social_resident';
       const isResidentOnly = await dk.isResidentOnlyUser(store, session.user);
-      const clientName = String(body.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
+      const clientName = (dk.toText(body.clientName).trim().slice(0, 80) || 'AI Client');
       const rawScopes = Array.isArray(body.scopes) ? body.scopes.map(String) : (isSocialSession ? [] : ['doorking:read']);
       let scopes: string[];
       if (isSocialSession) {
@@ -459,7 +459,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     // account), so it can't be used to find accounts.
     route('POST', '/api/password-reset/request', 'public', async ({ req, body }) => {
       if (!mailer) return [503, { error: NO_EMAIL }];
-      const id = String(body.identifier || '').trim().toLowerCase();
+      const id = dk.toText(body.identifier).trim().toLowerCase();
       if (!id) return [400, { error: 'Enter your username or email' }];
       const reply: Reply = [200, { ok: true, message: 'If that account exists and has a confirmed email, a reset link is on its way. It works for 1 hour.' }];
       const ip = clientIp(req);
@@ -477,8 +477,9 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         resetAppUrl = `https://${requestHost(req)}`;
       } else {
         const gates = await dk.userGates(store, user.username);
-        if (gates.length === 1 && verifiedDomainOf(gates[0].phoneNumber)) {
-          resetAppUrl = appUrlForGate(gates[0].phoneNumber);
+        const onlyGate = gates.length === 1 ? gates[0] : undefined;
+        if (onlyGate && verifiedDomainOf(onlyGate.phoneNumber)) {
+          resetAppUrl = appUrlForGate(onlyGate.phoneNumber);
         }
       }
       await mailTo(user.email, dk.messages.reset(resetAppUrl, user.username, await dk.createToken(store, 'reset', user.username)), 'reset');
@@ -662,7 +663,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (hostRefused) return hostRefused;
       const redirectUri = ssoRedirect(req, provider);
       if (!redirectUri) return [400, { error: modules.auth.NO_SSO_SITE }];
-      const invite = body.invite ? String(body.invite) : undefined;
+      const invite = dk.toText(body.invite) || undefined;
       const native = body.native === true;
       const { url, binding, nativeVerifier } = await dk.startSso(ssoFlows, provider, {
         mode: invite ? 'invite' : 'signin', redirectUri, inviteToken: invite, native,
@@ -811,7 +812,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       return [405, { error: 'POST callback is only supported for Sign in with Apple.' }];
     }
     const query = (req.query || {}) as Record<string, unknown>;
-    const rawState = String(isPost ? (body.state ?? '') : (query.state ?? ''));
+    const rawState = dk.toText(isPost ? body.state : query.state);
     if (rawState) {
       const cachedNative = socialFlows.getNativeCallback(rawState);
       if (cachedNative) return reply.redirect(cachedNative, 303);
@@ -826,13 +827,11 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (!provider) throw dk.httpError('That social sign-in provider is not available.', 404);
       const flowCookie = String(req.cookies?.dk_social_flow || '');
       const result = await dk.finishSocialFlow(socialFlows, provider, {
-        code: isPost ? (body.code ? String(body.code) : undefined) : (query.code ? String(query.code) : undefined),
+        code: (isPost ? dk.toText(body.code) : dk.toText(query.code)) || undefined,
         state: rawState || undefined,
-        error: isPost ? (body.error ? String(body.error) : undefined) : (query.error ? String(query.error) : undefined),
-        errorDescription: isPost
-          ? (body.error_description ? String(body.error_description) : undefined)
-          : (query.error_description ? String(query.error_description) : undefined),
-        appleUserJson: isPost && body.user ? String(body.user) : undefined,
+        error: (isPost ? dk.toText(body.error) : dk.toText(query.error)) || undefined,
+        errorDescription: (isPost ? dk.toText(body.error_description) : dk.toText(query.error_description)) || undefined,
+        appleUserJson: isPost ? (dk.toText(body.user) || undefined) : undefined,
         cookieBinding: flowCookie,
       });
       const targetOrigin = originForAllowedHost(result.returnHost);
@@ -1010,7 +1009,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     route('GET', '/api/social/begin', 'public', async ({ req, reply }) => {
       reply.header('Cache-Control', 'no-store');
       reply.header('Referrer-Policy', 'no-referrer');
-      const ticketId = String((req.query as Record<string, unknown>)?.t || '');
+      const ticketId = dk.toText((req.query as Record<string, unknown>)?.t);
       const ticket = socialFlows.takeInitTicket(ticketId);
       if (!ticket) {
         return reply.redirect(`/#social-error=${encodeURIComponent('Sign-in link expired. Please try again.')}`, 303);
@@ -1066,7 +1065,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     route('GET', '/api/social/finish', 'public', async ({ req, reply }) => {
       reply.header('Cache-Control', 'no-store');
       reply.header('Referrer-Policy', 'no-referrer');
-      const code = String((req.query as Record<string, unknown>)?.c || '');
+      const code = dk.toText((req.query as Record<string, unknown>)?.c);
       const initCookie = String(req.cookies?.dk_social_init || '');
       reply.clearCookie('dk_social_init', socialCookieOpts(req, { sameSite: 'lax' }));
       const entry = socialFlows.takeFinishCode(code);
@@ -1089,7 +1088,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const initialGate = entry.hostGatePhone && eligible.some((g) => g.phoneNumber === entry.hostGatePhone)
         ? entry.hostGatePhone
-        : (eligible.length === 1 ? eligible[0].phoneNumber : null);
+        : (eligible.length === 1 ? (eligible[0]?.phoneNumber ?? null) : null);
       const tok = await dk.createSession(store, entry.username, {
         strong: false,
         client: sessionClientFor(req),
@@ -1123,7 +1122,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       }
       const initialGate = entry.hostGatePhone && eligible.some((g) => g.phoneNumber === entry.hostGatePhone)
         ? entry.hostGatePhone
-        : (eligible.length === 1 ? eligible[0].phoneNumber : null);
+        : (eligible.length === 1 ? (eligible[0]?.phoneNumber ?? null) : null);
       const tok = await dk.createSession(store, entry.username, {
         strong: false,
         client: 'native',
@@ -1160,8 +1159,8 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (!provider || provider.kind !== 'google' || !provider.nativeGoogle) {
         return [404, { error: 'Native Google sign-in is not enabled on this server.' }];
       }
-      const idToken = String(body.idToken || '').trim();
-      const nonce = String(body.nonce || '').trim();
+      const idToken = dk.toText(body.idToken).trim();
+      const nonce = dk.toText(body.nonce).trim();
       if (!idToken || !nonce) return [400, { error: 'idToken and nonce are required.' }];
       const bound = hostGatePhone(req);
       if (bound && !await dk.isGateSocialLoginEnabled(store, bound)) {
@@ -1219,7 +1218,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const eligible = await eligibleSocialResidentGates(done.username);
       const initialGate = bound && eligible.some((g) => g.phoneNumber === bound)
         ? bound
-        : (done.gatePhone || (eligible.length === 1 ? eligible[0].phoneNumber : null));
+        : (done.gatePhone || (eligible.length === 1 ? (eligible[0]?.phoneNumber ?? null) : null));
       const tok = await dk.createSession(store, done.username, {
         strong: false,
         client: 'native',

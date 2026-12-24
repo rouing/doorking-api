@@ -13,8 +13,9 @@ import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
-import { createGateEventBus, type Gate } from '../web/context.ts';
+import { createGateEventBus, type ContextModule, type Gate } from '../web/context.ts';
 import { createJobs } from '../web/jobs.ts';
+import { must } from './helpers/assert.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixtures & test helpers
@@ -87,7 +88,7 @@ function freePort(): Promise<number> {
   });
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 
 async function withServer(fn: (ctx: {
   app: Application;
@@ -121,7 +122,7 @@ async function withServer(fn: (ctx: {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) as Record<string, unknown> : {} }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -372,15 +373,15 @@ test('4. gate-list & board_info: registerGate persists systemFamily and setGateB
 
   const boardInfo: dk.BoardInfo = { boardId: 1971, fwRev: 18, compatSuffix: 'AP' };
   await dk.setGateBoardInfo(store, '5550181', boardInfo);
-  assert.deepEqual((await dk.getGate(store, '5550181'))!.boardInfo, boardInfo);
+  assert.deepEqual(must(await dk.getGate(store, '5550181')).boardInfo, boardInfo);
 
   const listed = await dk.userGates(store, 'admin');
-  const listed1812 = listed.find((g) => g.phoneNumber === '5550181')!;
+  const listed1812 = must(listed.find((g) => g.phoneNumber === '5550181'));
   assert.equal(listed1812.systemFamily, 'series1812');
   assert.deepEqual(listed1812.boardInfo, boardInfo);
 
   await dk.setGateBoardInfo(store, '5550181', null);
-  assert.equal((await dk.getGate(store, '5550181'))!.boardInfo, null);
+  assert.equal(must(await dk.getGate(store, '5550181')).boardInfo, null);
 }));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -417,8 +418,9 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
     'SELECT system_family, hash FROM gate_pull_archive WHERE id = $1',
     [entry.id],
   );
-  assert.equal(parentRow!.system_family, 'series30');
-  assert.equal(parentRow!.hash, expectedHash);
+  const parent = must(parentRow);
+  assert.equal(parent.system_family, 'series30');
+  assert.equal(parent.hash, expectedHash);
 
   // Missing any required adapter.cacheFiles entry throws an explicit error.
   await assert.rejects(
@@ -441,9 +443,9 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   assert.ok(readBack);
   assert.equal(readBack.systemFamily, 'series30');
   assert.equal(readBack.mode, 255);
-  assert.ok(readBack.files['names.bin'].equals(s30Files['names.bin']));
-  assert.ok(readBack.files['phone.bin'].equals(s30Files['phone.bin']));
-  assert.ok(readBack.files['cards.bin'].equals(s30Files['cards.bin']));
+  assert.ok(must(readBack.files['names.bin']).equals(must(s30Files['names.bin'])));
+  assert.ok(must(readBack.files['phone.bin']).equals(must(s30Files['phone.bin'])));
+  assert.ok(must(readBack.files['cards.bin']).equals(must(s30Files['cards.bin'])));
 
   // 5c. series1812: archivePull succeeds using Wave 2 summaryCounts, and child-table rows read back byte-for-byte.
   const img1812 = Buffer.alloc(6144, 0xaa);
@@ -456,7 +458,7 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
   assert.ok(archived1812);
   const readArchived1812 = await dk.readPullArchive(store, '5550181', archived1812.id);
   assert.equal(readArchived1812?.systemFamily, 'series1812');
-  assert.equal(readArchived1812?.files['data1812.bin'].equals(img1812), true);
+  assert.equal(readArchived1812?.files['data1812.bin']?.equals(img1812), true);
   const inserted1812 = await dk.one<{ id: number }>(
     store,
     `INSERT INTO gate_pull_archive
@@ -464,16 +466,17 @@ test('5. pull-archive: child table storage, dedup, legacy inline fallback, and s
       VALUES ('5550181', 'series1812', '2026-12-05T11:00:00Z', 'admin', $1, 0, 0, NULL) RETURNING id`,
     [crypto.createHash('sha256').update(img1812).digest('hex')],
   );
+  const ins1812 = must(inserted1812);
   await dk.run(
     store,
     'INSERT INTO gate_pull_archive_files (pull_id, name, data) VALUES ($1, $2, $3)',
-    [inserted1812!.id, 'data1812.bin', dk.encryptBytes(store, img1812)],
+    [ins1812.id, 'data1812.bin', dk.encryptBytes(store, img1812)],
   );
-  const read1812 = await dk.readPullArchive(store, '5550181', Number(inserted1812!.id));
+  const read1812 = await dk.readPullArchive(store, '5550181', Number(ins1812.id));
   assert.ok(read1812);
   assert.equal(read1812.systemFamily, 'series1812');
   assert.deepEqual(Object.keys(read1812.files), ['data1812.bin']);
-  assert.ok(read1812.files['data1812.bin'].equals(img1812));
+  assert.ok(must(read1812.files['data1812.bin']).equals(img1812));
   assert.equal(read1812.mode, null);
   // An 1812 pull has no area-code mode: the same bytes as the newest row are skipped, as before.
   assert.equal(await dk.archivePull(store, '5550181', { 'data1812.bin': img1812 }, { actor: 'admin', systemFamily: 'series1812', mode: null }), null);
@@ -483,7 +486,7 @@ test('5d. area-code mode: the series1812 adapter has none and ignores the one it
   await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
   await dk.registerGate(store, { ...GATE, phoneNumber: '5550181', systemFamily: 'series1812', connType: 'dks_cellular' }, 'admin');
   const s1812 = dk.series1812Adapter;
-  assert.equal(s1812.directory.modeEvidence, undefined);
+  assert.equal(s1812.directory.modeEvidence?.bind(s1812.directory), undefined);
   const img = { 'data1812.bin': Buffer.alloc(6144, 0xaa) };
   const built = { 'data1812.bin': Buffer.alloc(6144, 0xbb) };
   assert.equal(s1812.directory.withPointer(img, 10, built, 255), built);
@@ -506,7 +509,7 @@ test('6. gate-state: saveWorkingState/loadWorkingState round-trips 1812 slot_met
   const relayMode: NonNullable<StateResident['relayMode']> = 'momentary';
   const state: dk.WorkingState = {
     dirDigits: 2,
-    areaCodeMode: 0,
+    areaCodeMode: 10,
     areaCodes: [],
     middlePointer: '000000',
     residents: [
@@ -568,7 +571,7 @@ test('6. gate-state: saveWorkingState/loadWorkingState round-trips 1812 slot_met
   assert.ok(loaded);
   assert.equal(loaded.baseOk, true);
   assert.equal(loaded.state.residents.length, 2);
-  const resident = loaded.state.residents[0];
+  const resident = must(loaded.state.residents[0]);
   assert.equal(resident.directoryCode, '12');
   assert.equal(resident.type, 'Resident');
   assert.equal(resident.slotIndex, 7);
@@ -579,7 +582,7 @@ test('6. gate-state: saveWorkingState/loadWorkingState round-trips 1812 slot_met
   assert.deepEqual(resident.timeZones, [1, 3]);
   assert.equal(resident.relayMode, relayMode);
 
-  const device = loaded.state.residents[1];
+  const device = must(loaded.state.residents[1]);
   assert.equal(device.directoryCode, '13');
   assert.equal(device.type, 'Device');
   assert.equal(device.slotIndex, 52);
@@ -760,7 +763,7 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     assert.equal(settingsRes.body.boardInfo, null);
     const fields = (settingsRes.body.settings ?? settingsRes.body.fields) as Array<{ key: string; group: string; name: string }>;
     assert.ok(Array.isArray(fields) && fields.length > 0, `expected settings fields, got keys: ${Object.keys(settingsRes.body).join(', ')}`);
-    assert.ok(fields.some((f) => f.key === dk.GATE_SETTING_FIELDS[0].key));
+    assert.ok(fields.some((f) => f.key === must(dk.GATE_SETTING_FIELDS[0]).key));
 
     const board1812: dk.BoardInfo = { boardId: 1971, fwRev: 18, compatSuffix: 'AP' };
 
@@ -777,7 +780,7 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     // PUT /api/gates/:phone/login rejecting systemFamily mutation ('series30' -> 'series1812') with 400.
     const mutateRes = await call('PUT', '/api/gates/5550130/login', { systemFamily: 'series1812' });
     assert.equal(mutateRes.status, 400);
-    assert.equal((await dk.getGate(store, '5550130'))!.systemFamily, 'series30');
+    assert.equal(must(await dk.getGate(store, '5550130')).systemFamily, 'series30');
 
     // POST /api/gates with incompatible systemFamily + connType returns 400 without inserting a gate.
     const badAddRes = await call('POST', '/api/gates', {
@@ -880,7 +883,7 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
       days: [1], time: '09:00', actions: ['transactions'], enabled: true,
     });
     assert.equal(schedCreated.status, 201);
-    const schedId = String(schedCreated.body.id ?? '');
+    const schedId = dk.toText(schedCreated.body.id);
     assert.ok(schedId.length > 0);
     assert.equal((await call('PUT', `/api/gates/5550181/schedules/${schedId}`, {
       days: [1], time: '09:00', actions: ['send'], enabled: true,
@@ -889,7 +892,7 @@ test('10. routes: boardInfo, prefs/cameras caps, 1812 409 guards, immutable syst
     // POST /api/gates/:phone/send on a series1812 gate with enable1812Writes=false is refused (409).
     const sendRes = await call('POST', '/api/gates/5550181/send', { confirm: true });
     assert.equal(sendRes.status, 409);
-    assert.match(String(sendRes.body.error || ''), /enable1812Writes/i);
+    assert.match(dk.toText(sendRes.body.error), /enable1812Writes/i);
 
     // nextScheduledSend returns null for an 1812 gate when enable1812Writes=false, and returns a timestamp when true.
     await dk.saveSchedule(store, '5550181', 'admin', { days: [0, 1, 2, 3, 4, 5, 6], time: '23:59', actions: ['send'], enabled: true });
@@ -906,11 +909,12 @@ test('10b. a change of connection type with a relay hold recorded is judged by t
     const s30 = await dk.registerGate(store, { ...tcp, phoneNumber: '5550131', systemFamily: 'series30' }, 'admin');
     const s1812 = await dk.registerGate(store, { ...tcp, phoneNumber: '5550184', systemFamily: 'series1812' }, 'admin');
     for (const rec of [s30, s1812]) await dk.recordRelayHold(store, rec.phoneNumber, 1, new Date(Date.now() + 60_000), 'admin');
-    const { connTypeChangeRefusal } = app.modules.context;
+    const { context } = (app as unknown as { modules: { context: ContextModule } }).modules;
+    const { connTypeChangeRefusal } = context;
     assert.equal(await connTypeChangeRefusal(s30, 'rs232'), null);
     assert.equal(await connTypeChangeRefusal(s1812, 'rs232'),
       'RS-232 Direct has no live relay control for this gate, so the app could not release a relay after the change. '
-      + `${dk.relayHoldRefusal([{ relay: 1, setBy: 'admin' }], await app.modules.context.effectiveRelayLabels(s1812))}`);
+      + `${dk.relayHoldRefusal([{ relay: 1, setBy: 'admin' }], await context.effectiveRelayLabels(s1812))}`);
     assert.equal(await connTypeChangeRefusal(s1812, 'network_tcp'), null, 'the type is kept');
     await dk.clearRelayHold(store, s1812.phoneNumber, 1);
     assert.equal(await connTypeChangeRefusal(s1812, 'rs232'), null, 'no hold recorded');
@@ -1109,7 +1113,7 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
        VALUES ('5550130', '2026-12-01T00:00:00Z', 'admin', $1, 1, 0, $2, $3, $4) RETURNING id`,
       [crypto.randomBytes(32).toString('hex'), Buffer.from('names'), Buffer.from('phone'), Buffer.from('cards')],
     );
-    const legacyArchiveId = Number(legacyArchive.rows[0].id);
+    const legacyArchiveId = Number(must(legacyArchive.rows[0]).id);
     await setupPool.end();
     setupPool = null;
 
@@ -1186,7 +1190,7 @@ test('14. C-1(d): pre-upgrade schema.sql applies idempotently twice and deleteGa
        VALUES ('5550130', 'series30', '2026-12-05T12:00:00Z', 'admin', $1, 1, 0, 255) RETURNING id`,
       [crypto.randomBytes(32).toString('hex')],
     );
-    const pullId = Number(newArchive!.id);
+    const pullId = Number(must(newArchive).id);
     await dk.run(
       store,
       'INSERT INTO gate_pull_archive_files (pull_id, name, data) VALUES ($1, $2, $3), ($1, $4, $5)',

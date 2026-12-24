@@ -192,7 +192,8 @@ export async function queueEmail(
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', 0, now(), now()) RETURNING id`,
     [to, subject, kind, phoneKey, category || null, encrypt(store, text), html ? encrypt(store, html) : null],
   );
-  return Number(row!.id);
+  if (!row) throw new Error('Failed to queue email');
+  return Number(row.id);
 }
 
 /**
@@ -229,6 +230,7 @@ export function sendQueued(
           ),
           getGateEmailSettingsRuntime(store, email.gate_phone),
         ]);
+        // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control chars from email header/template site name
         siteName = (siteRow?.site_name || '').replace(/[\x00-\x1f\x7f]/g, '').trim();
         gateEmail = loadedGateEmail;
         if (html && BRAND_HEADER_RE.test(html)) {
@@ -357,7 +359,7 @@ const HTML_ESCAPES: Record<string, string> = {
  * @returns HTML-escaped string.
  */
 export function escapeHtml(text: string): string {
-  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+  return String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch] ?? ch);
 }
 
 const escapeMultiline = (text: string): string => escapeHtml(text).replace(/\r?\n/g, '<br>');

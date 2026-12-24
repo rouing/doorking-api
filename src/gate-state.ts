@@ -33,6 +33,7 @@ import {
 } from './residents-edit.ts';
 import type { AreaCodeMode, ResidentRow, SystemFamily } from './types.ts';
 import { httpError } from './errors.ts';
+import { toText } from './text.ts';
 
 const SCRAMBLE = 0xaa;
 const MAX_OFFSETS = 10;
@@ -222,9 +223,13 @@ function writeAreaCodes(names: Buffer, mode: AreaCodeMode | null, codes: (string
 function orderDirectory(names: Buffer, mode: AreaCodeMode | null, residents: ResidentValues[]): void {
   const dir = parseNamesBin(names, mode).directory;
   const byCode = new Map(dir.map((entry) => [entry.directoryCode, names.subarray(entry.entryOffset, entry.entryOffset + NAMES_ENTRY_SIZE)]));
-  const order = residents.filter((resident) => resident.entryOffset != null).sort((a, b) => a.entryOffset! - b.entryOffset!).map((resident) => resident.directoryCode);
+  const placed = residents.filter((resident): resident is ResidentValues & { entryOffset: number } => resident.entryOffset !== null && resident.entryOffset !== undefined);
+  const order = placed.sort((a, b) => a.entryOffset - b.entryOffset).map((resident) => resident.directoryCode);
   if (byCode.size !== dir.length || order.length !== dir.length || order.some((code) => !byCode.has(code))) return;
-  const entries = order.map((code) => Buffer.from(byCode.get(code)!));
+  const entries = order.flatMap((code) => {
+    const slice = byCode.get(code);
+    return slice ? [Buffer.from(slice)] : [];
+  });
   const start = namesLayout(names, mode).directoryOffset;
   entries.forEach((entry, i) => entry.copy(names, start + i * NAMES_ENTRY_SIZE));
 }
@@ -239,14 +244,18 @@ function orderDirectory(names: Buffer, mode: AreaCodeMode | null, residents: Res
  * @returns `Buffer` result.
  */
 function orderPhone(bufs: BoardBuffers, residents: ResidentValues[]): Buffer {
-  const want = new Map(residents.filter((resident) => resident.recordOffset != null).map((resident) => [resident.directoryCode, resident.recordOffset!]));
-  const rows = residentRows(bufs).rows.filter((resident) => resident.recordOffset !== null);
+  const want = new Map(
+    residents
+      .filter((resident): resident is ResidentValues & { recordOffset: number } => resident.recordOffset !== null && resident.recordOffset !== undefined)
+      .map((resident) => [resident.directoryCode, resident.recordOffset]),
+  );
+  const rows = residentRows(bufs).rows.filter((resident): resident is ResidentRow & { recordOffset: number } => resident.recordOffset !== null);
   if (rows.length !== want.size || rows.some((resident) => !want.has(resident.directoryCode)) || new Set(want.values()).size !== want.size) return bufs.phone;
-  const slots = rows.map((resident) => resident.recordOffset!).sort((a, b) => a - b);
-  const order = [...rows].sort((a, b) => want.get(a.directoryCode)! - want.get(b.directoryCode)!);
+  const slots = rows.map((resident) => resident.recordOffset).sort((a, b) => a - b);
+  const order = [...rows].sort((a, b) => (want.get(a.directoryCode) ?? 0) - (want.get(b.directoryCode) ?? 0));
   if (order.every((resident, i) => resident.recordOffset === slots[i])) return bufs.phone;
   const out = Buffer.from(bufs.phone);
-  order.forEach((resident, i) => bufs.phone.copy(out, slots[i], resident.recordOffset!, resident.recordOffset! + PHONE_RECORD_SIZE));
+  order.forEach((resident, i) => bufs.phone.copy(out, slots[i] ?? 0, resident.recordOffset, resident.recordOffset + PHONE_RECORD_SIZE));
   return out;
 }
 
@@ -287,7 +296,8 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
     if (offset !== null) bufs.phone.fill(0xff, offset + 6, offset + 8);
   }
   for (const resident of working.residents) {
-    if (have.has(resident.directoryCode) && differs(have.get(resident.directoryCode)!, resident)) bufs = applyResidentEdit(bufs, editOf(resident), opts);
+    const existing = have.get(resident.directoryCode);
+    if (existing && differs(existing, resident)) bufs = applyResidentEdit(bufs, editOf(resident), opts);
   }
   for (const resident of working.residents) {
     if (!have.has(resident.directoryCode)) bufs = String(resident.name ?? '').trim() ? addEntry(bufs, editOf(resident), opts) : addStoredEntry(bufs, editOf(resident), opts);
@@ -302,7 +312,9 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
   for (const field of written) {
     const v = working.settings[field.key];
     if (v === undefined || v === field.type.decode(names.subarray(field.offset, field.offset + field.type.size))) continue;
-    try { field.type.encode!(v).copy(names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`, 400); }
+    const encode = field.type.encode;
+    if (!encode) continue;
+    try { encode(v).copy(names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`, 400); }
   }
   clearRangeMirror(names, base.names, working);
   const mode = working.areaCodeMode;
@@ -320,8 +332,8 @@ export function buildFiles(base: BoardBuffers, working: WorkingState, { masterCo
 // mirror (applyGateSettings writes it, decodeWorking keeps it in extra), so a cleared range leaves FF FF.
 function clearRangeMirror(names: Buffer, baseNames: Buffer, working: WorkingState): void {
   const value = working.settings[RELAY1_RANGE_TO];
-  const field = GATE_SETTING_FIELDS.find((candidate) => candidate.key === RELAY1_RANGE_TO)!;
-  if (value === undefined || value === field.type.decode(baseNames.subarray(field.offset, field.offset + field.type.size))) return;
+  const field = GATE_SETTING_FIELDS.find((candidate) => candidate.key === RELAY1_RANGE_TO);
+  if (!field || value === undefined || value === field.type.decode(baseNames.subarray(field.offset, field.offset + field.type.size))) return;
   names.fill(0xff, RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR + 2);
 }
 
@@ -359,8 +371,10 @@ export function buildFromValues(working: WorkingState, opts: BuildOptions = {}):
   // buildFiles keeps a setting's bytes when they already decode to its value; blank bytes can decode to a value whose
   // own encoding differs (e.g. 0xFF for ''), so each setting is written here in its encoded form.
   for (const field of written) {
-    if (working.settings[field.key] === undefined) continue;
-    try { field.type.encode!(working.settings[field.key]).copy(out.names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
+    const settingValue = working.settings[field.key];
+    const encode = field.type.encode;
+    if (settingValue === undefined || !encode) continue;
+    try { encode(settingValue).copy(out.names, field.offset); } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
   }
   return out;
 }
@@ -736,12 +750,12 @@ const FIELD_LABELS: Record<string, string> = {
  * @returns `{ gate: string; mine: string }` result.
  */
 export function describeConflict(kind: ConflictKind, gate: unknown, mine: unknown): { gate: string; mine: string } {
-  if (gate == null || mine == null) {
-    const what = (value: unknown) => (kind === 'setting' ? `"${String(value)}"` : kind === 'card' ? `card ${(value as GateCard).cardNumber}`
+  if (gate === null || gate === undefined || mine === null || mine === undefined) {
+    const what = (value: unknown) => (kind === 'setting' ? `"${toText(value)}"` : kind === 'card' ? `card ${(value as GateCard).cardNumber}`
       : (value as ResidentValues).name || '(empty slot)');
-    return { gate: gate == null ? 'removed' : what(gate), mine: mine == null ? 'removed' : what(mine) };
+    return { gate: gate === null || gate === undefined ? 'removed' : what(gate), mine: mine === null || mine === undefined ? 'removed' : what(mine) };
   }
-  if (kind === 'setting') return { gate: `"${String(gate)}"`, mine: `"${String(mine)}"` };
+  if (kind === 'setting') return { gate: `"${toText(gate)}"`, mine: `"${toText(mine)}"` };
   const [theirs, yours] = [gate as Record<string, unknown>, mine as Record<string, unknown>];
   const fields = Object.keys(FIELD_LABELS).filter((key) => (key in theirs || key in yours) && !same(theirs[key], yours[key]));
   const text = (value: Record<string, unknown>) => fields.map((key) => `${FIELD_LABELS[key]} ${JSON.stringify(value[key] ?? '')}`).join(', ');
@@ -794,7 +808,10 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
   const values = new Map(decodeGateSettings(pulled.names).map((setting) => [setting.key, setting.value]));
   for (const field of written) names.fill(SCRAMBLE, field.offset, field.offset + field.type.size);
   for (const field of written) {
-    try { field.type.encode!(values.get(field.key)!).copy(names, field.offset); } catch (err) {
+    const encode = field.type.encode;
+    const val = values.get(field.key);
+    if (!encode || val === undefined) continue;
+    try { encode(val).copy(names, field.offset); } catch (err) {
       problems.push({ file: 'names.bin', bytes: field.type.size, offsets: [hex(field.offset)], settings: [field.key], error: (err as Error).message });
     }
   }
@@ -804,16 +821,16 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
 
   /** Residents: name and flag bits (vendor, shown) in names.bin, bytes 2-9 of each phone record. */
   const { rows } = residentRows(pulled);
-  const placed = rows.filter((resident) => resident.entryOffset !== null && resident.recordOffset !== null);
+  const placed = rows.filter((resident): resident is ResidentRow & { entryOffset: number; recordOffset: number } => resident.entryOffset !== null && resident.recordOffset !== null);
   for (const resident of placed) {
-    names.fill(SCRAMBLE, resident.entryOffset!, resident.entryOffset! + 15);
-    names[resident.entryOffset! + 15] ^= 0x21;
-    phone.fill(SCRAMBLE, resident.recordOffset! + 2, resident.recordOffset! + 10);
+    names.fill(SCRAMBLE, resident.entryOffset, resident.entryOffset + 15);
+    names[resident.entryOffset + 15] = (names[resident.entryOffset + 15] ?? 0) ^ 0x21;
+    phone.fill(SCRAMBLE, resident.recordOffset + 2, resident.recordOffset + 10);
   }
   let bufs: BoardBuffers = { names, phone, cards: pulled.cards, areaCodeMode: pulled.areaCodeMode };
   for (const resident of placed) {
     try { bufs = applyResidentEdit(bufs, editOf(resident), opts); } catch (err) {
-      problems.push({ file: 'phone.bin', bytes: 0, offsets: [hex(resident.recordOffset!)], error: `Directory code ${resident.directoryCode}: ${(err as Error).message}` });
+      problems.push({ file: 'phone.bin', bytes: 0, offsets: [hex(resident.recordOffset)], error: `Directory code ${resident.directoryCode}: ${(err as Error).message}` });
     }
   }
 

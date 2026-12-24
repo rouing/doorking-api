@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { TEST_DB, dropStore, withDir } from './helpers/gate-cache-harness.ts';
+import { must } from './helpers/assert.ts';
 
 function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
   const key = crypto.randomBytes(32);
@@ -14,7 +15,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
   return { keyFile, key };
 }
 
-test('greenfield openStore seeds schema_migrations 1..5 cleanly and second boot is a no-op', withDir(async (dir: string) => {
+test('greenfield openStore seeds schema_migrations 1..6 cleanly and second boot is a no-op', withDir(async (dir: string) => {
   const { keyFile } = makeKeyFile(dir);
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
@@ -31,6 +32,7 @@ test('greenfield openStore seeds schema_migrations 1..5 cleanly and second boot 
         [3, '0003_history_prefs_board_model_and_secrets'],
         [4, '0004_step_up_and_console_auth'],
         [5, '0005_backfill_history_field_keys'],
+        [6, '0006_normalize_sql_naming_and_identity'],
       ],
     );
 
@@ -127,14 +129,14 @@ test('migration 0005 backfills fieldKey on resident diffs and fieldKey+secret on
       ['evt-legacy-1'],
     );
     assert.ok(row);
-    const residentFields = row.data.details[0]!.fields;
+    const residentFields = must(row.data.details[0]).fields;
     assert.deepEqual(residentFields.map((f) => [f.field, f.fieldKey, f.secret]), [
       ['Entry code', 'entryCode', undefined],
       ['Phone', 'phone', undefined],
       ['Device type', 'devType', undefined],
       ['Device number', 'deviceNumber', undefined],
     ]);
-    const settingFields = row.data.details[1]!.fields;
+    const settingFields = must(row.data.details[1]).fields;
     assert.deepEqual(settingFields.map((f) => [f.field, f.fieldKey, f.secret]), [
       ['Master code', 'masterCode', true],
     ]);
@@ -307,7 +309,7 @@ test('migrations 0001..0004 upgrade a legacy database end to end and replay idem
     const files30 = await dk.all<{ name: string; data: Buffer }>(
       store,
       'SELECT name, data FROM gate_pull_archive_files WHERE pull_id = $1 ORDER BY name',
-      [Number(arc30.rows[0].id)],
+      [Number(must(arc30.rows[0]).id)],
     );
     assert.deepEqual(files30, [
       { name: 'cards.bin', data: cardsBuf },
@@ -328,10 +330,12 @@ test('migrations 0001..0004 upgrade a legacy database end to end and replay idem
       store,
       'SELECT to_addr, body, body_html FROM emails ORDER BY to_addr',
     );
-    assert.equal(dk.decrypt(store, emails[0].body), 'Hello plain');
-    assert.equal(dk.decrypt(store, emails[0].body_html!), '<p>Hello html</p>');
-    assert.equal(dk.decrypt(store, emails[1].body), 'Plain only');
-    assert.equal(emails[1].body_html, null);
+    const email0 = must(emails[0]);
+    const email1 = must(emails[1]);
+    assert.equal(dk.decrypt(store, email0.body), 'Hello plain');
+    assert.equal(dk.decrypt(store, must(email0.body_html)), '<p>Hello html</p>');
+    assert.equal(dk.decrypt(store, email1.body), 'Plain only');
+    assert.equal(email1.body_html, null);
 
     // 0003: history.what, antiPassBack, board_model, area_code_mode, defaults, bridge FK, and working secrets.
     const historyWhat = await dk.all<{ what: string | null }>(
@@ -360,8 +364,8 @@ test('migrations 0001..0004 upgrade a legacy database end to end and replay idem
       'SELECT id::text AS id, area_code_mode FROM gate_pull_archive ORDER BY id',
     );
     assert.deepEqual(modes, [
-      { id: String(arc30.rows[0].id), area_code_mode: 255 },
-      { id: String(arc1812.rows[0].id), area_code_mode: null },
+      { id: String(must(arc30.rows[0]).id), area_code_mode: 255 },
+      { id: String(must(arc1812.rows[0]).id), area_code_mode: null },
     ]);
 
     const defaults = await dk.all<{ table_name: string; column_default: string | null }>(
@@ -390,7 +394,7 @@ test('migrations 0001..0004 upgrade a legacy database end to end and replay idem
       "SELECT key, ciphertext FROM gate_working_secrets WHERE phone = '5550181' ORDER BY key",
     );
     assert.deepEqual(
-      secretRows.map((row) => [row.key, dk.decrypt(store!, row.ciphertext)]),
+      secretRows.map((row) => [row.key, dk.decrypt(must(store), row.ciphertext)]),
       [['apiSecret', 'top-secret'], ['pin', '1234']],
     );
     const corruptSecretRows = await dk.all(
@@ -473,8 +477,8 @@ test('queueEmail stores encrypted body and body_html separately and sendQueued c
     );
     assert.ok(before?.body && !before.body.includes('12345'));
     assert.ok(before?.body_html && !before.body_html.includes('12345'));
-    assert.equal(dk.decrypt(store, before!.body), 'Plain secret 12345');
-    assert.equal(dk.decrypt(store, before!.body_html!), '<p>HTML secret 12345</p>');
+    assert.equal(dk.decrypt(store, before.body), 'Plain secret 12345');
+    assert.equal(dk.decrypt(store, before.body_html), '<p>HTML secret 12345</p>');
 
     const mailer: dk.Mailer = {
       sendMail: async (msg) => {
@@ -488,10 +492,163 @@ test('queueEmail stores encrypted body and body_html separately and sendQueued c
     const after = await dk.one<{ status: string; body: string | null; body_html: string | null }>(
       store,
       'SELECT status, body, body_html FROM emails WHERE id = $1',
-      [before!.id],
+      [before.id],
     );
     assert.deepEqual(after, { status: 'sent', body: null, body_html: null });
   } finally {
     await dropStore(store);
+  }
+}));
+
+test('schema.sql contract: zero SERIAL/BIGSERIAL PKs and 100% _idx/_uniq index suffixes', () => {
+  const schemaPath = path.join(import.meta.dirname, '..', 'sql', 'schema.sql');
+  const sql = fs.readFileSync(schemaPath, 'utf8');
+  assert.equal(/\b(BIG)?SERIAL\b/i.test(sql), false, 'schema.sql must not contain SERIAL or BIGSERIAL');
+
+  const idxRe = /CREATE\s+(UNIQUE\s)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+/gi;
+  let count = 0;
+  let match: RegExpExecArray | null;
+  while ((match = idxRe.exec(sql)) !== null) {
+    count++;
+    const isUnique = Boolean(match[1]);
+    const name = match[2] ?? '';
+    const suffix = isUnique ? '_uniq' : '_idx';
+    assert.ok(name.endsWith(suffix), `index ${name} must end with ${suffix}`);
+  }
+  assert.equal(count, 50, 'expected all 50 declarative indexes in schema.sql');
+});
+
+test('migration 0006 handles missing tables, already-identity column, is_called=false, duplicate indexes, and replay continuity', withDir(async (dir: string) => {
+  const { keyFile } = makeKeyFile(dir);
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const setupPool = new pg.Pool(TEST_DB);
+  let store: dk.Store | undefined;
+  try {
+    await setupPool.query(`CREATE SCHEMA ${schema}`);
+    await setupPool.query(`SET search_path TO ${schema}`);
+    // Minimal managed_gates so openStore treats this as an existing DB, NOT greenfield.
+    await setupPool.query(`
+      CREATE TABLE managed_gates (
+        phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
+        dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
+        verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
+        system_family TEXT NOT NULL DEFAULT 'series30', bridge_device TEXT
+      );
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      INSERT INTO schema_migrations (version, name) VALUES
+        (1, '0001_backfill_pull_archive_files'),
+        (2, '0002_emails_body_html'),
+        (3, '0003_history_prefs_board_model_and_secrets'),
+        (4, '0004_step_up_and_console_auth'),
+        (5, '0005_backfill_history_field_keys');
+
+      -- Legacy BIGSERIAL table with rows (is_called = true, last_value = 7).
+      CREATE TABLE login_audit (
+        id BIGSERIAL PRIMARY KEY, username TEXT, identifier TEXT NOT NULL, role TEXT,
+        method TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, ip TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL
+      );
+      INSERT INTO login_audit (id, identifier, method, outcome, ip, created_at)
+        VALUES (7, 'alice', 'password', 'ok', '127.0.0.1', now());
+      SELECT setval(pg_get_serial_sequence('${schema}.login_audit', 'id')::regclass, 7, true);
+      CREATE INDEX login_audit_created ON login_audit (created_at DESC);
+
+      -- Legacy BIGSERIAL empty table (is_called = false, next INSERT must yield 1).
+      CREATE TABLE bridge_audit_log (
+        id BIGSERIAL PRIMARY KEY, device_id TEXT NOT NULL, gate_phone TEXT, actor TEXT,
+        action TEXT NOT NULL, detail JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      -- Already-IDENTITY table (must be skipped cleanly without error).
+      CREATE TABLE suspicious_reports (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE,
+        directory_code TEXT NOT NULL, username TEXT NOT NULL, tx_source TEXT NOT NULL,
+        tx_key TEXT NOT NULL, tx_ts TIMESTAMPTZ NOT NULL, tx_summary TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+        created_at TIMESTAMPTZ NOT NULL, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT,
+        UNIQUE (phone, directory_code, tx_source, tx_key)
+      );
+
+      -- Intentionally omit portal_events, resident_code_rerolls, resident_requests (partial-upgrade guard).
+
+      -- Both old AND new indexes exist (rollback + roll-forward duplicate cleanup).
+      CREATE TABLE bridge_console_auth (
+        code TEXT PRIMARY KEY, device_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        approved_by TEXT, request_id INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE UNIQUE INDEX bridge_console_auth_pending_device_idx ON bridge_console_auth (device_id) WHERE status = 'pending';
+      CREATE UNIQUE INDEX bridge_console_auth_pending_device_uniq ON bridge_console_auth (device_id) WHERE status = 'pending';
+    `);
+
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+
+    // All 6 tables now have attidentity = 'a' (GENERATED ALWAYS).
+    const identities = await dk.all<{ relname: string; attidentity: string }>(
+      store,
+      `SELECT c.relname, a.attidentity
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $1
+         AND a.attname = 'id'
+         AND c.relname = ANY($2::text[])
+       ORDER BY c.relname`,
+      [schema, ['bridge_audit_log', 'login_audit', 'portal_events', 'resident_code_rerolls', 'resident_requests', 'suspicious_reports']],
+    );
+    assert.deepEqual(
+      identities.map((r) => [r.relname, r.attidentity]),
+      [
+        ['bridge_audit_log', 'a'],
+        ['login_audit', 'a'],
+        ['portal_events', 'a'],
+        ['resident_code_rerolls', 'a'],
+        ['resident_requests', 'a'],
+        ['suspicious_reports', 'a'],
+      ],
+    );
+
+    // INSERT continuity: login_audit yields 8 (from last_value=7, is_called=true); bridge_audit_log yields 1 (from is_called=false).
+    const nextLogin = await dk.one<{ id: string }>(
+      store,
+      "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('bob', 'password', 'ok', '127.0.0.1', now()) RETURNING id::text AS id",
+    );
+    assert.equal(nextLogin?.id, '8');
+    const nextAudit = await dk.one<{ id: string }>(
+      store,
+      "INSERT INTO bridge_audit_log (device_id, action) VALUES ('0000000000000001', 'test') RETURNING id::text AS id",
+    );
+    assert.equal(nextAudit?.id, '1');
+
+    // Old indexes renamed/dropped; new indexes present.
+    const idxNames = new Set(
+      (await dk.all<{ indexname: string }>(store, 'SELECT indexname FROM pg_indexes WHERE schemaname = $1', [schema]))
+        .map((r) => r.indexname),
+    );
+    assert.equal(idxNames.has('login_audit_created'), false);
+    assert.equal(idxNames.has('login_audit_created_idx'), true);
+    assert.equal(idxNames.has('bridge_console_auth_pending_device_idx'), false);
+    assert.equal(idxNames.has('bridge_console_auth_pending_device_uniq'), true);
+
+    // Replay migration 0006 on already-migrated schema: idempotent and preserves sequence continuity.
+    await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 6');
+    await dk.closeStore(store);
+    store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    const afterReplayLogin = await dk.one<{ id: string }>(
+      store,
+      "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('carol', 'password', 'ok', '127.0.0.1', now()) RETURNING id::text AS id",
+    );
+    assert.equal(afterReplayLogin?.id, '9');
+  } finally {
+    await setupPool.end();
+    if (store) await dropStore(store);
+    else {
+      const cleanup = new pg.Pool(TEST_DB);
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await cleanup.end();
+    }
   }
 }));

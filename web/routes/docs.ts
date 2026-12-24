@@ -49,9 +49,11 @@ export function docsRoutes(modules: Modules): Route[] {
     reply.header('Cache-Control', 'no-cache').type(type).sendFile(file, dir, { cacheControl: false });
   const renderedDocs = new Map<string, { mtimeMs: number; html: string }>();
   async function cachedHelpPage(file: string, title?: string): Promise<string> {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers only pass static repo-relative markdown constants
     const mtimeMs = (await fs.promises.stat(file)).mtimeMs;
     const hit = renderedDocs.get(file);
     if (hit && hit.mtimeMs === mtimeMs) return hit.html;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers only pass static repo-relative markdown constants
     const html = helpPage(await fs.promises.readFile(file, 'utf8'), title);
     renderedDocs.set(file, { mtimeMs, html });
     return html;

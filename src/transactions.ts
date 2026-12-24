@@ -58,28 +58,17 @@ function parseTraFile(buffer: Buffer): TraFile {
   return { lastMarker, version, transactions };
 }
 
-/**
- * "6/22/26" + "11:39PM" -> "2026-06-22 23:39"
- *
- * @param date - `string` value.
- * @param time - `string` value.
- * @returns `string` result.
- */
+// "6/22/26" + "11:39PM" -> "2026-06-22 23:39"
 function toIsoTimestamp(date: string, time: string): string {
   const day = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/.exec(date);
   const clock = /^(\d{1,2}):(\d{2})\s*([AP])M$/i.exec(time);
-  if (!day || !clock) return '';
+  if (!day?.[1] || !day[2] || !day[3] || !clock?.[1] || !clock[2] || !clock[3]) return '';
   let hour = Number(clock[1]) % 12;
   if (clock[3].toUpperCase() === 'P') hour += 12;
   return `20${day[3]}-${pad2(day[1])}-${pad2(day[2])} ${pad2(hour)}:${clock[2]}`;
 }
 
-/**
- * Read tra file.
- *
- * @param path - `string` value.
- * @returns `TraFile` result.
- */
 export function readTraFile(path: string): TraFile {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- caller supplies the .tra export file path
   return parseTraFile(fs.readFileSync(path));
 }

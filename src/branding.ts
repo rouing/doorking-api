@@ -219,7 +219,7 @@ function parseJpegDimensions(bytes: Buffer): { width: number; height: number } {
     while (offset < bytes.length && bytes[offset] === 0xff) offset++;
     if (offset >= bytes.length) break;
     const marker = bytes[offset++];
-    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === undefined || marker === 0xd9 || marker === 0xda) break;
     if ((marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) continue;
     if (offset + 2 > bytes.length) break;
     const segLen = bytes.readUInt16BE(offset);
@@ -241,7 +241,7 @@ function parseWebpDimensions(bytes: Buffer): { width: number; height: number } {
     const dataStart = offset + 8;
     if (chunk === 'VP8 ') {
       const validKeyFrame = dataStart + 10 <= bytes.length
-        && (bytes[dataStart] & 1) === 0
+        && ((bytes[dataStart] ?? 1) & 1) === 0
         && bytes[dataStart + 3] === 0x9d && bytes[dataStart + 4] === 0x01 && bytes[dataStart + 5] === 0x2a;
       if (!validKeyFrame) break;
       return {
@@ -256,8 +256,8 @@ function parseWebpDimensions(bytes: Buffer): { width: number; height: number } {
     }
     if (chunk === 'VP8X') {
       if (dataStart + 10 > bytes.length) break;
-      const width = (bytes[dataStart + 4] | (bytes[dataStart + 5] << 8) | (bytes[dataStart + 6] << 16)) + 1;
-      const height = (bytes[dataStart + 7] | (bytes[dataStart + 8] << 8) | (bytes[dataStart + 9] << 16)) + 1;
+      const width = ((bytes[dataStart + 4] ?? 0) | ((bytes[dataStart + 5] ?? 0) << 8) | ((bytes[dataStart + 6] ?? 0) << 16)) + 1;
+      const height = ((bytes[dataStart + 7] ?? 0) | ((bytes[dataStart + 8] ?? 0) << 8) | ((bytes[dataStart + 9] ?? 0) << 16)) + 1;
       return { width, height };
     }
     const next = dataStart + chunkSize + (chunkSize & 1);
@@ -501,8 +501,9 @@ export async function getSingleGateBranding(store: Store): Promise<GateBranding 
     store,
     'SELECT phone FROM managed_gates WHERE verified = true LIMIT 2',
   );
-  if (gates.length !== 1) return null;
-  return getGateBrandingByPhone(store, gates[0].phone);
+  const only = gates[0];
+  if (gates.length !== 1 || !only) return null;
+  return getGateBrandingByPhone(store, only.phone);
 }
 
 /**
@@ -534,8 +535,9 @@ export async function getUserSingleGateBranding(store: Store, identifier: string
      LIMIT 2`,
     [userRow.username],
   );
-  if (gates.length !== 1) return null;
-  return getGateBrandingByPhone(store, gates[0].phone);
+  const only = gates[0];
+  if (gates.length !== 1 || !only) return null;
+  return getGateBrandingByPhone(store, only.phone);
 }
 
 /**
@@ -571,7 +573,8 @@ export async function upsertGateLogo(
        RETURNING phone, token, dark_token, banner_token, banner_dark_token, slug, logo_mode, updated_at`,
       [key, token, slug, params.mime, params.bytes, mode, hasMode, hasSlug],
     );
-    return toLogoMeta(row!);
+    if (!row) throw httpError('Logo could not be saved', 500);
+    return toLogoMeta(row);
   } catch (err) {
     if (isPgUniqueViolation(err)) {
       throw httpError('That branding URL slug is already used by another gate', 409);

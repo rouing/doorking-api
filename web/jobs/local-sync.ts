@@ -180,10 +180,10 @@ export function createLocalSync(deps: JobsDeps, connections: LockManager, core: 
         heartbeatMs,
         serialBaud,
         ...(what !== 'relays' && { masterCode: gate.masterCode }),
-        ...(sendImageB64 !== undefined && {
+        ...(sendImageB64 !== undefined && preparedSend && {
           sendImageB64,
-          changedBlocks: preparedSend!.changedBlocks,
-          residentCounts: preparedSend!.counts,
+          changedBlocks: preparedSend.changedBlocks,
+          residentCounts: preparedSend.counts,
         }),
         ...(what === 'send' && { expectedStamps }),
         ...(adapter.firmwareRange && { firmwareRange: [adapter.firmwareRange[0], adapter.firmwareRange[1]] as [number, number] }),
@@ -295,7 +295,8 @@ export function createLocalSync(deps: JobsDeps, connections: LockManager, core: 
     try {
       if (parsedBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, parsedBoardInfo);
       if (lease.what === 'residents') {
-        const files = residentsFiles!;
+        if (!residentsFiles) throw dk.httpError('Missing residents files.', 400);
+        const files = residentsFiles;
         for (const [name, data] of Object.entries(files)) log(`Read ${name} (${data.length} bytes)`);
         const mode = await pulledMode(gate.phoneNumber, files);
         log(await recordGateState(gate.phoneNumber, pickFamilyFiles(gate.systemFamily, files), mode, gate.masterCode, gate.systemFamily));
@@ -314,7 +315,8 @@ export function createLocalSync(deps: JobsDeps, connections: LockManager, core: 
       }
 
       if (lease.what === 'transactions') {
-        const buf = txBuf!;
+        if (!txBuf) throw dk.httpError('Missing transactions buffer.', 400);
+        const buf = txBuf;
         log(`Read ${adapter.transactions.localSyncFileName} (${buf.length} bytes)`);
         const merged = await handleTransactionsPulled(gate, buf, log, { incremental: false, prevMarker: null });
         clearLeaseTimer(gate.phoneNumber);
@@ -332,8 +334,9 @@ export function createLocalSync(deps: JobsDeps, connections: LockManager, core: 
       }
 
       // what === 'send'
-      const files = residentsFiles!;
-      const prepared = lease.preparedSend!;
+      if (!residentsFiles || !lease.preparedSend) throw dk.httpError('Missing send verification data.', 409);
+      const files = residentsFiles;
+      const prepared = lease.preparedSend;
       const cutoff = lease.cutoff ?? new Date();
       log(`Changed blocks: ${Object.entries(prepared.changedBlocks).map(([name, b]) => `${name} [${b.join(', ')}]`).join('; ')}`);
       log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes, Web Serial: ${String(body.sendOutcome)})`);

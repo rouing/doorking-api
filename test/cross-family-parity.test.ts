@@ -5,6 +5,7 @@
 // unified duplicate refusal, series4e pull-archive/setBase, and 1812 event/handshake parity.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { must } from './helpers/assert.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -125,7 +126,7 @@ function make1812Files(expansionCount = 2): dk.BoardFiles {
   return { [DATA1812_FILE]: buf };
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
+interface Reply { status: number; body: Record<string, unknown> }
 
 async function withApp(fn: (ctx: {
   store: dk.Store;
@@ -163,7 +164,7 @@ async function withApp(fn: (ctx: {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
       res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) : {} }));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: raw.startsWith('{') ? JSON.parse(raw) as Record<string, unknown> : {} }));
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -229,7 +230,7 @@ test('cross-family parity: relay-tone conflicts return 409 across series30/serie
 
   // Unchanged clashing tone key resubmitted alongside an unrelated setting change succeeds (200) across all families.
   const clash1812 = make1812Files(2);
-  clash1812[DATA1812_FILE][RELAYS_OFFSET + RELAY_STRIDE + 0x10] = 9; // pre-existing Relay 0/1 Momentary clash on '9'
+  must(clash1812[DATA1812_FILE])[RELAYS_OFFSET + RELAY_STRIDE + 0x10] = 9; // pre-existing Relay 0/1 Momentary clash on '9'
   await seedGate(store, { phone: '5551004', systemFamily: 'series1812', connType: 'dks_cellular', files: clash1812, mode: null });
   const unchanged1812 = await call('PUT', '/api/gates/5551004/settings', { relay0StrikeTime: '6', relay1ToneMomentary: '9' });
   assert.equal(unchanged1812.status, 200);
@@ -354,9 +355,9 @@ test('cross-family parity: unified refuseDuplicates blocks duplicate credentials
     const two = dk.addEntry(dk.toBoardBuffers(base, mode), { directoryCode: '102', name: 'Dup, J', entryCode: '6789', cards: [] });
     const rec1 = dk.findPhoneRecord(two.phone, '101');
     const rec2 = dk.findPhoneRecord(two.phone, '102');
-    assert.notEqual(rec1, null);
-    assert.notEqual(rec2, null);
-    two.phone.copy(two.phone, rec2! + 6, rec1! + 6, rec1! + 8);
+    const r1 = must(rec1);
+    const r2 = must(rec2);
+    two.phone.copy(two.phone, r2 + 6, r1 + 6, r1 + 8);
     return dk.fromBoardBuffers(two);
   };
   assert.throws(() => dk.refuseDuplicates(dk.getFamilyAdapter('series30'), makeDupTriad(255), 255), (err: { status?: number }) => err.status === 409);
@@ -364,7 +365,7 @@ test('cross-family parity: unified refuseDuplicates blocks duplicate credentials
 
   // Series 1812 duplicate access_code device (allowed on pull, refused on send)
   const s1812 = make1812Files(0);
-  const dup1812 = addEntry1812(s1812[DATA1812_FILE], { slotIndex: 24, name: 'Dup, 1812', devType: 'access_code', deviceNumber: '48219' }, { allowDuplicateDevices: true });
+  const dup1812 = addEntry1812(must(s1812[DATA1812_FILE]), { slotIndex: 24, name: 'Dup, 1812', devType: 'access_code', deviceNumber: '48219' }, { allowDuplicateDevices: true });
   assert.throws(() => dk.refuseDuplicates(dk.getFamilyAdapter('series1812'), { [DATA1812_FILE]: dup1812 }, null), (err: { status?: number }) => err.status === 409);
 });
 
@@ -376,7 +377,7 @@ test('cross-family parity: series4e pull-archive and setBase reset preserve 10-a
   const archived = await dk.readPullArchive(store, '5556001', archivedEntry.id);
   assert.ok(archived);
   assert.equal(archived.mode, 10);
-  assert.equal(archived.files['names.bin'].length, dk.NAMES_10_LENGTH);
+  assert.equal(must(archived.files['names.bin']).length, dk.NAMES_10_LENGTH);
 
   const edited = await call('POST', '/api/gates/5556001/residents', { directoryCode: '105', name: 'Temp, 4E', entryCode: '6197' });
   assert.equal(edited.status, 201);

@@ -107,7 +107,7 @@ async function waitFor(fn: () => Promise<unknown>, timeoutMs = 5000): Promise<vo
   throw new Error('waitFor timed out');
 }
 
-type Reply = { status: number; body: Record<string, unknown>; raw: string };
+interface Reply { status: number; body: Record<string, unknown>; raw: string }
 type Caller = (method: string, url: string, body?: Record<string, unknown> | null) => Promise<Reply>;
 
 async function withServer(
@@ -381,12 +381,12 @@ test('connections, schedules, and local-sync routes on series1812: send preview 
     // local-sync: relay-event returns 409 for 1812 BEFORE Zod parseInput (invalid empty body).
     const relayEvent = await call('POST', `/api/gates/${localPhone}/local-sync/relay-event`, {});
     assert.equal(relayEvent.status, 409);
-    assert.match(String(relayEvent.body.error || ''), /relay|1812/i);
+    assert.match(dk.toText(relayEvent.body.error || ''), /relay|1812/i);
 
     // local-sync: begin { what: 'relays' } returns 409 (plain English).
     const relayBegin = await call('POST', `/api/gates/${localPhone}/local-sync/begin`, { what: 'relays' });
     assert.equal(relayBegin.status, 409);
-    assert.ok(String(relayBegin.body.error || '').length > 0);
+    assert.ok(dk.toText(relayBegin.body.error || '').length > 0);
 
     // local-sync: begin + complete for residents and transactions succeed over HTTP on 1812.
     const beginRes = await call('POST', `/api/gates/${localPhone}/local-sync/begin`, { what: 'residents' });
