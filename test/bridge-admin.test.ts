@@ -26,10 +26,20 @@ function makeConn() {
     },
     sendBinary: () => !closed,
     ping: () => !closed,
-    close: () => { closed = true; },
-    terminate: () => { closed = true; },
+    close: () => {
+      closed = true;
+    },
+    terminate: () => {
+      closed = true;
+    },
   };
-  return { handle, sentText, markClosed: () => { closed = true; } };
+  return {
+    handle,
+    sentText,
+    markClosed: () => {
+      closed = true;
+    },
+  };
 }
 
 function makeStatusReply(id: number, variant: 'p4-eth' | 'p4-wifi6', features: string[]) {
@@ -62,7 +72,15 @@ function makeStatusReply(id: number, variant: 'p4-eth' | 'p4-wifi6', features: s
         : { wifiSsid: 'ShouldBeNulled', wifiRssi: -99 }),
     },
     server: { host: 'gate.example.test', state: 'assigned' },
-    serial: { ready: true, baud: 19200, usbVid: '1a86', usbPid: '55d3', rxBytes: 10, txBytes: 20, dropped: 0 },
+    serial: {
+      ready: true,
+      baud: 19200,
+      usbVid: '1a86',
+      usbPid: '55d3',
+      rxBytes: 10,
+      txBytes: 20,
+      dropped: 0,
+    },
     radio: { state: 'ok', profileVerified: false, lastResult: 'ok' },
     config: { configured: true, linked: true, lastChange: 'none' },
     clock: { floorSet: true, lastServerTimeAt: '2026-12-14T00:00:00Z' },
@@ -116,7 +134,10 @@ test('Task 10.1: bridgeAdminFailure maps AC-30 codes and attaches radio extra fi
   const readbackErr = dk.bridgeAdminFailure('e220_readback_failed');
   assert.equal(readbackErr.status, 502);
   assert.equal(readbackErr.code, 'BRIDGE_RADIO_NO_REPLY');
-  assert.equal(readbackErr.message, 'Settings were written but could not be confirmed. Read the radio again.');
+  assert.equal(
+    readbackErr.message,
+    'Settings were written but could not be confirmed. Read the radio again.',
+  );
 });
 
 test('Task 10.1: adminCall enforces one-in-flight, drops mismatched id, handles RC-26 & p4-eth wifi nulling', async () => {
@@ -165,10 +186,17 @@ test('Task 10.1: adminCall enforces one-in-flight, drops mismatched id, handles 
 
   // p4-wifi6 preserves wifiSsid and wifiRssi.
   const connWifi = makeConn();
-  links.attach('fedcba9876543210', connWifi.handle, { serialReady: true, features: ['admin', 'wifi'] });
+  links.attach('fedcba9876543210', connWifi.handle, {
+    serialReady: true,
+    features: ['admin', 'wifi'],
+  });
   const wifiCall = links.adminCall('fedcba9876543210', 'status_get');
   const wifiId = must(connWifi.sentText[0]).id as number;
-  links.handleAdminResult('fedcba9876543210', makeStatusReply(wifiId, 'p4-wifi6', ['admin', 'wifi']), connWifi.handle);
+  links.handleAdminResult(
+    'fedcba9876543210',
+    makeStatusReply(wifiId, 'p4-wifi6', ['admin', 'wifi']),
+    connWifi.handle,
+  );
   const wifiRes = await wifiCall;
   assert.equal(wifiRes.boardVariant, 'p4-wifi6');
   assert.equal(wifiRes.network.wifiSsid, 'GateWiFi');
@@ -190,7 +218,12 @@ test('Task 10.1: adminCall timeout and socket drop (INV-23 no retry)', async () 
   assert.equal(links.isBridgeAdminInFlight(deviceId), false);
 
   // Socket drop -> 502 BRIDGE_ADMIN_LOST, single request sent (no retry).
-  const lostP = links.adminCall(deviceId, 'radio_at', { commands: ['AT+SF=9'] }, { timeoutMs: 5000 });
+  const lostP = links.adminCall(
+    deviceId,
+    'radio_at',
+    { commands: ['AT+SF=9'] },
+    { timeoutMs: 5000 },
+  );
   assert.equal(conn.sentText.length, 2);
   links.detach(deviceId, conn.handle);
   await assert.rejects(
@@ -216,12 +249,13 @@ test('Task 10.1: adminCall timeout and socket drop (INV-23 no retry)', async () 
   assert.equal(radioRes.radioChangedToUnknown, true);
   await assert.rejects(
     failRadioP,
-    (err: dk.BridgeAdminError) => err.status === 502
-      && err.code === 'BRIDGE_RADIO_NO_REPLY'
-      && err.radio === 'unknown'
-      && err.exitConfirmed === false
-      && Array.isArray(err.results)
-      && err.results.length === 1,
+    (err: dk.BridgeAdminError) =>
+      err.status === 502 &&
+      err.code === 'BRIDGE_RADIO_NO_REPLY' &&
+      err.radio === 'unknown' &&
+      err.exitConfirmed === false &&
+      Array.isArray(err.results) &&
+      err.results.length === 1,
   );
   assert.equal(links.statusOf(deviceId)?.radio, 'unknown');
 
@@ -246,7 +280,7 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
     updateGate: async () => null,
     cacheStatus: async () => ({ edited: false, unsent: 0, lastPullAt: null, lastSendAt: null }),
     cacheWrite: async () => {},
-    cacheRead: async () => ({} as never),
+    cacheRead: async () => ({}) as never,
     sendMail: async () => {},
     notifyGate: async () => {},
     emitEvent: () => {},
@@ -261,7 +295,9 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
   } as never;
 
   let releaseHold!: () => void;
-  const holdPromise = new Promise<void>((r) => { releaseHold = r; });
+  const holdPromise = new Promise<void>((r) => {
+    releaseHold = r;
+  });
 
   // While withBridgeLock holds bridge:<deviceId>, accountBusy(gate) is true and second withBridgeLock refuses 409 BRIDGE_IN_USE.
   const first = jobs.withBridgeLock(deviceId, async () => {
@@ -283,7 +319,9 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
 
   // Conversely, while withAccount holds the gate's bridge:<deviceId>, withBridgeLock refuses 409 BRIDGE_IN_USE.
   let releaseAcct!: () => void;
-  const acctPromise = new Promise<void>((r) => { releaseAcct = r; });
+  const acctPromise = new Promise<void>((r) => {
+    releaseAcct = r;
+  });
   const acct = jobs.withAccount(gate, async () => {
     await assert.rejects(
       jobs.withBridgeLock(deviceId, async () => 'nope'),
@@ -315,10 +353,9 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, serverHo
     ethDns: '192.0.2.53',
     serverHost: 'gate.example.test',
   });
-  assert.deepEqual(
-    dk.checkConfigSet({ serverHost: '  Bridge.Example.Test.:443  ' }),
-    { serverHost: 'bridge.example.test' },
-  );
+  assert.deepEqual(dk.checkConfigSet({ serverHost: '  Bridge.Example.Test.:443  ' }), {
+    serverHost: 'bridge.example.test',
+  });
 
   // Rejects Wi-Fi fields (INV-24).
   assert.throws(
@@ -331,25 +368,62 @@ test('Task 10.3: checkConfigSet validates PC-7 hostname, netMode, IPv4, serverHo
   );
 
   // Rejects invalid hostname, IPv4, static without ip/mask, invalid serverHost, removed serverUrl, empty body.
-  assert.throws(() => dk.checkConfigSet({ hostname: 'Bad_Host' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'hostname');
-  assert.throws(() => dk.checkConfigSet({ ip: '999.0.0.1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip');
-  assert.throws(() => dk.checkConfigSet({ netMode: 'static', ip: '192.0.2.10' }), (e: dk.BridgeAdminError) => e.status === 400);
-  assert.throws(() => dk.checkConfigSet({ serverHost: 'gate.example.test:8443' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost');
-  assert.throws(() => dk.checkConfigSet({ serverHost: 'gate.example.test\n' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost');
-  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
-  assert.throws(() => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1', hostname: 'valid' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl');
-  assert.throws(() => dk.checkConfigSet({}), (e: dk.BridgeAdminError) => e.status === 400);
+  assert.throws(
+    () => dk.checkConfigSet({ hostname: 'Bad_Host' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'hostname',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ ip: '999.0.0.1' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ netMode: 'static', ip: '192.0.2.10' }),
+    (e: dk.BridgeAdminError) => e.status === 400,
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ serverHost: 'gate.example.test:8443' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ serverHost: 'gate.example.test\n' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverHost',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl',
+  );
+  assert.throws(
+    () =>
+      dk.checkConfigSet({ serverUrl: 'wss://gate.example.test/api/bridge/v1', hostname: 'valid' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'serverUrl',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({}),
+    (e: dk.BridgeAdminError) => e.status === 400,
+  );
 
   // Clearing gw and dns with empty string is accepted; invalid non-empty is rejected; eth* REST aliases are rejected as empty/ignored.
-  assert.deepEqual(
-    dk.checkConfigSet({ gw: '', dns: '' }),
-    { ethGateway: '', ethDns: '' },
+  assert.deepEqual(dk.checkConfigSet({ gw: '', dns: '' }), { ethGateway: '', ethDns: '' });
+  assert.throws(
+    () => dk.checkConfigSet({ ethIp: '192.0.2.10' }),
+    (e: dk.BridgeAdminError) => e.status === 400,
   );
-  assert.throws(() => dk.checkConfigSet({ ethIp: '192.0.2.10' }), (e: dk.BridgeAdminError) => e.status === 400);
-  assert.throws(() => dk.checkConfigSet({ ip: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip');
-  assert.throws(() => dk.checkConfigSet({ mask: '' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'mask');
-  assert.throws(() => dk.checkConfigSet({ gw: 'not-an-ip' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'gw');
-  assert.throws(() => dk.checkConfigSet({ dns: '1.2.3' }), (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'dns');
+  assert.throws(
+    () => dk.checkConfigSet({ ip: '' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'ip',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ mask: '' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'mask',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ gw: 'not-an-ip' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'gw',
+  );
+  assert.throws(
+    () => dk.checkConfigSet({ dns: '1.2.3' }),
+    (e: dk.BridgeAdminError) => e.status === 400 && e.field === 'dns',
+  );
 });
 
 test('Task 10.3: checkRadioSettings enforces RC-9 ranges, farUnitAcknowledged, fixed order, changed-only, max 8', () => {
@@ -375,10 +449,19 @@ test('Task 10.3: checkRadioSettings enforces RC-9 ranges, farUnitAcknowledged, f
 
   // > 8 changed fields -> 400.
   assert.throws(
-    () => dk.checkRadioSettings({
-      sf: 7, bw: 0, cr: 1, pwr: 10, netId: 1, txCh: 2, rxCh: 3, addr: 4, lbt: 0,
-      farUnitAcknowledged: true,
-    }),
+    () =>
+      dk.checkRadioSettings({
+        sf: 7,
+        bw: 0,
+        cr: 1,
+        pwr: 10,
+        netId: 1,
+        txCh: 2,
+        rxCh: 3,
+        addr: 4,
+        lbt: 0,
+        farUnitAcknowledged: true,
+      }),
     (err: dk.BridgeAdminError) => err.status === 400,
   );
 });
@@ -390,14 +473,24 @@ test('Task 10.3: checkAtCommands enforces RC-9 allow-list, uppercase, AT+BAUD qu
   // Refuses AT+BAUD=19200 at index 1.
   assert.throws(
     () => dk.checkAtCommands(['AT+VER', 'at+baud=19200']),
-    (err: dk.BridgeAdminError) => err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === 1,
+    (err: dk.BridgeAdminError) =>
+      err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === 1,
   );
 
   // Refuses EXIT, +++, ATE, ALLP, RESTORE, unknown command, and > 8 commands.
-  for (const bad of ['AT+EXIT', '+++', 'AT+ATE', 'AT+ALLP', 'AT+RESTORE', 'AT+UNKNOWN=1', 'AT+SF=99']) {
+  for (const bad of [
+    'AT+EXIT',
+    '+++',
+    'AT+ATE',
+    'AT+ALLP',
+    'AT+RESTORE',
+    'AT+UNKNOWN=1',
+    'AT+SF=99',
+  ]) {
     assert.throws(
       () => dk.checkAtCommands([bad]),
-      (err: dk.BridgeAdminError) => err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === 0,
+      (err: dk.BridgeAdminError) =>
+        err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === 0,
     );
   }
   assert.throws(
@@ -443,7 +536,9 @@ function testDbConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as {
       database?: Record<string, unknown>;
     };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
@@ -475,17 +570,24 @@ async function httpJson(
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = String(Buffer.byteLength(payload));
     }
-    const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, headers }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        let parsed: Record<string, unknown>;
-        try { parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { parsed = { raw }; }
-        const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [];
-        resolve({ status: res.statusCode || 0, body: parsed, cookies });
-      });
-    });
+    const req = http.request(
+      { hostname: '127.0.0.1', port, path: urlPath, method, headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+          } catch {
+            parsed = { raw };
+          }
+          const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [];
+          resolve({ status: res.statusCode || 0, body: parsed, cookies });
+        });
+      },
+    );
     req.on('error', reject);
     if (payload !== undefined) req.write(payload);
     req.end();
@@ -523,21 +625,25 @@ async function withAdminApp(
   const cfgPath = path.join(dir, 'config.json');
   const dbConn = testDbConnection();
   const listenPort = await freePort();
-  fs.writeFileSync(cfgPath, JSON.stringify({
-    server: {
-      port: listenPort,
-      host: '127.0.0.1',
-      publicHost: host,
-      trustProxy: false,
-    },
-    transports: {
-      bridge: { enabled: true },
-    },
-    paths: {
-      media: path.join(dir, 'media'),
-      logs: path.join(dir, 'logs'),
-    },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      server: {
+        port: listenPort,
+        host: '127.0.0.1',
+        publicHost: host,
+        trustProxy: false,
+      },
+      transports: {
+        bridge: { enabled: true },
+      },
+      paths: {
+        media: path.join(dir, 'media'),
+        logs: path.join(dir, 'logs'),
+      },
+    }),
+    { mode: 0o600 },
+  );
 
   const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
   const app = new Application({
@@ -558,9 +664,18 @@ async function withAdminApp(
       createdBy: 'setup',
       mustChangePassword: false,
     });
-    await dk.registerGate(store, {
-      phoneNumber: '5551234567', systemFamily: 'series30', connType: 'local_serial', masterCode: '1234', dksUser: '', dksPassword: '',
-    }, 'adminuser');
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5551234567',
+        systemFamily: 'series30',
+        connType: 'local_serial',
+        masterCode: '1234',
+        dksUser: '',
+        dksPassword: '',
+      },
+      'adminuser',
+    );
 
     const signIn = async (username: string, role: 'admin' | 'editor' | null, stepUp: boolean) => {
       if (role !== null) {
@@ -601,7 +716,17 @@ async function withAdminApp(
     assert.equal(keyRes.status, 201);
     const apiKey = String(keyRes.body.key);
 
-    await fn({ app, port, store, host, logsDir: path.join(dir, 'logs'), adminCookie, noStepUpCookie, editorCookie, apiKey });
+    await fn({
+      app,
+      port,
+      store,
+      host,
+      logsDir: path.join(dir, 'logs'),
+      adminCookie,
+      noStepUpCookie,
+      editorCookie,
+      apiKey,
+    });
   } finally {
     await app.stop('test');
     const cleanupPool = new (await import('pg')).default.Pool(dbConn);
@@ -617,10 +742,15 @@ interface SimBridgeOpts {
   keyPair: ReturnType<typeof generateDeviceKeyPair>;
   variant: 'p4-eth' | 'p4-wifi6';
   features: string[];
-  onAdmin: (msg: { id: number; op: string; [k: string]: unknown }, ws: WebSocket) => void | Promise<void>;
+  onAdmin: (
+    msg: { id: number; op: string; [k: string]: unknown },
+    ws: WebSocket,
+  ) => void | Promise<void>;
 }
 
-async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; close: () => Promise<void> }> {
+async function connectSimBridge(
+  opts: SimBridgeOpts,
+): Promise<{ ws: WebSocket; close: () => Promise<void> }> {
   const { deviceId, publicKeySpkiBase64, privateKey } = opts.keyPair;
   const ws = new WebSocket(`ws://127.0.0.1:${opts.port}${dk.BRIDGE_WS_PATH}`, {
     headers: {
@@ -634,34 +764,50 @@ async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; c
     ws.once('close', (code) => reject(new Error(`SimBridge closed early (${code})`)));
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
-      const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
       const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
       if (msg.type === 'challenge') {
-        const signature = signAuthPayload({ privateKey, host: opts.host, deviceId, nonce: String(msg.nonce) });
-        ws.send(JSON.stringify({
-          type: 'auth',
-          v: 1,
+        const signature = signAuthPayload({
+          privateKey,
+          host: opts.host,
           deviceId,
-          publicKey: publicKeySpkiBase64,
-          signature,
-        }));
+          nonce: String(msg.nonce),
+        });
+        ws.send(
+          JSON.stringify({
+            type: 'auth',
+            v: 1,
+            deviceId,
+            publicKey: publicKeySpkiBase64,
+            signature,
+          }),
+        );
         return;
       }
       if (msg.type === 'welcome') {
-        ws.send(JSON.stringify({
-          type: 'hello',
-          protocol: 1,
-          firmware: '1.7.0',
-          board: opts.variant === 'p4-eth' ? 'waveshare-esp32-p4-poe-eth' : 'waveshare-esp32-p4-nano-wifi6-db',
-          serialReady: true,
-          serialBaud: 19200,
-          link: opts.variant === 'p4-eth' ? 'ethernet' : 'wifi',
-          boardVariant: opts.variant,
-          chipRev: '3.1',
-          keySource: opts.variant === 'p4-eth' ? 'ecdsa_efuse' : 'nvs_sw',
-          features: opts.features,
-          linked: true,
-        }));
+        ws.send(
+          JSON.stringify({
+            type: 'hello',
+            protocol: 1,
+            firmware: '1.7.0',
+            board:
+              opts.variant === 'p4-eth'
+                ? 'waveshare-esp32-p4-poe-eth'
+                : 'waveshare-esp32-p4-nano-wifi6-db',
+            serialReady: true,
+            serialBaud: 19200,
+            link: opts.variant === 'p4-eth' ? 'ethernet' : 'wifi',
+            boardVariant: opts.variant,
+            chipRev: '3.1',
+            keySource: opts.variant === 'p4-eth' ? 'ecdsa_efuse' : 'nvs_sw',
+            features: opts.features,
+            linked: true,
+          }),
+        );
         resolve();
         return;
       }
@@ -671,346 +817,420 @@ async function connectSimBridge(opts: SimBridgeOpts): Promise<{ ws: WebSocket; c
     });
   });
 
-  const close = () => new Promise<void>((resolve) => {
-    if (ws.readyState === ws.CLOSED) return resolve();
-    ws.once('close', () => resolve());
-    ws.close();
-  });
+  const close = () =>
+    new Promise<void>((resolve) => {
+      if (ws.readyState === ws.CLOSED) return resolve();
+      ws.once('close', () => resolve());
+      ws.close();
+    });
   return { ws, close };
 }
 
 test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up, webOnly, locks, trials, DB-4 & History', async () => {
-  await withAdminApp(async ({ port, store, logsDir, adminCookie, noStepUpCookie, editorCookie, apiKey }) => {
-    const kpEth = generateDeviceKeyPair();
-    const kpWifi = generateDeviceKeyPair();
-    const kpRevoked = generateDeviceKeyPair();
+  await withAdminApp(
+    async ({ port, store, logsDir, adminCookie, noStepUpCookie, editorCookie, apiKey }) => {
+      const kpEth = generateDeviceKeyPair();
+      const kpWifi = generateDeviceKeyPair();
+      const kpRevoked = generateDeviceKeyPair();
 
-    await dk.registerBridgeDevice(store, {
-      id: kpEth.deviceId,
-      spkiBase64: kpEth.publicKeySpkiBase64,
-      name: 'Eth Bridge',
-      owner: 'adminuser',
-      gatePhone: '5551234567',
-      boardVariant: 'p4-eth',
-      keySource: 'ecdsa_efuse',
-      firmware: '1.7.0',
-    });
-    await dk.registerBridgeDevice(store, {
-      id: kpWifi.deviceId,
-      spkiBase64: kpWifi.publicKeySpkiBase64,
-      name: 'Wifi Bridge',
-      owner: 'adminuser',
-      gatePhone: '5551234567',
-      boardVariant: 'p4-wifi6',
-      keySource: 'nvs_sw',
-      firmware: '1.7.0',
-    });
-    await dk.registerBridgeDevice(store, {
-      id: kpRevoked.deviceId,
-      spkiBase64: kpRevoked.publicKeySpkiBase64,
-      name: 'Revoked Bridge',
-      owner: 'adminuser',
-      gatePhone: '5551234567',
-      boardVariant: 'p4-eth',
-      keySource: 'ecdsa_efuse',
-      firmware: '1.7.0',
-    });
-    await dk.revokeBridgeDevice(store, kpRevoked.deviceId, 'adminuser');
+      await dk.registerBridgeDevice(store, {
+        id: kpEth.deviceId,
+        spkiBase64: kpEth.publicKeySpkiBase64,
+        name: 'Eth Bridge',
+        owner: 'adminuser',
+        gatePhone: '5551234567',
+        boardVariant: 'p4-eth',
+        keySource: 'ecdsa_efuse',
+        firmware: '1.7.0',
+      });
+      await dk.registerBridgeDevice(store, {
+        id: kpWifi.deviceId,
+        spkiBase64: kpWifi.publicKeySpkiBase64,
+        name: 'Wifi Bridge',
+        owner: 'adminuser',
+        gatePhone: '5551234567',
+        boardVariant: 'p4-wifi6',
+        keySource: 'nvs_sw',
+        firmware: '1.7.0',
+      });
+      await dk.registerBridgeDevice(store, {
+        id: kpRevoked.deviceId,
+        spkiBase64: kpRevoked.publicKeySpkiBase64,
+        name: 'Revoked Bridge',
+        owner: 'adminuser',
+        gatePhone: '5551234567',
+        boardVariant: 'p4-eth',
+        keySource: 'ecdsa_efuse',
+        firmware: '1.7.0',
+      });
+      await dk.revokeBridgeDevice(store, kpRevoked.deviceId, 'adminuser');
 
-    let ethDropNextAdmin = false;
-    const ethSentOps: Array<{ op: string; commands?: string[] }> = [];
+      let ethDropNextAdmin = false;
+      const ethSentOps: Array<{ op: string; commands?: string[] }> = [];
 
-    const ethHandler = (msg: { id: number; op: string; [k: string]: unknown }, ws: WebSocket) => {
-      ethSentOps.push({ op: msg.op, commands: msg.commands as string[] | undefined });
-      if (ethDropNextAdmin) {
-        ethDropNextAdmin = false;
-        ws.terminate();
-        return;
-      }
-      if (msg.op === 'status_get') {
-        ws.send(JSON.stringify(makeStatusReply(msg.id, 'p4-eth', ['admin', 'radio_at'])));
-      } else if (msg.op === 'config_get') {
-        ws.send(JSON.stringify({
-          type: 'admin_result',
-          id: msg.id,
-          ok: true,
-          hostname: 'eth-bridge',
-          ethUseStatic: true,
-          ethIp: '192.0.2.10',
-          ethNetmask: '255.255.255.0',
-          ethGateway: '192.0.2.1',
-          ethDns: '192.0.2.53',
-          serverHost: 'bridge.example.test',
-          configured: true,
-          wifiSsid: 'ShouldBeOmitted',
-          wifiPassSet: true,
-        }));
-      } else if (msg.op === 'config_set') {
-        ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trialSeconds: 300 }));
-      } else if (msg.op === 'logs_get') {
-        ws.send(JSON.stringify({
-          type: 'admin_result',
-          id: msg.id,
-          ok: true,
-          since: Number(msg.since ?? 0),
-          next: 42,
-          lost: false,
-          text: 'boot ok\nws connected\n',
-        }));
-      } else if (msg.op === 'restart') {
-        ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true }));
-      } else if (msg.op === 'radio_at') {
-        const cmds = (msg.commands as string[]) || [];
-        if (cmds.includes('AT+KEY=9999')) {
-          ws.send(JSON.stringify({
-            type: 'admin_result',
-            id: msg.id,
-            ok: false,
-            error: 'radio_no_reply',
-            radio: 'unknown',
-            exitConfirmed: false,
-            results: [{ command: 'AT+KEY=9999', reply: '', ok: false }],
-          }));
+      const ethHandler = (msg: { id: number; op: string; [k: string]: unknown }, ws: WebSocket) => {
+        ethSentOps.push({ op: msg.op, commands: msg.commands as string[] | undefined });
+        if (ethDropNextAdmin) {
+          ethDropNextAdmin = false;
+          ws.terminate();
           return;
         }
-        ws.send(JSON.stringify({
-          type: 'admin_result',
-          id: msg.id,
-          ok: true,
-          entered: true,
-          results: cmds.map((c) => ({ command: c, reply: 'OK', ok: true })),
-          exitConfirmed: true,
-          radio: 'ok',
-        }));
-      } else if (msg.op === 'radio_recover') {
-        ws.send(JSON.stringify({
-          type: 'admin_result',
-          id: msg.id,
-          ok: true,
-          entered: true,
-          exitConfirmed: true,
-          radio: 'ok',
-        }));
-      }
-    };
-
-    const ethSim = await connectSimBridge({
-      port,
-      host: 'bridge.example.test',
-      keyPair: kpEth,
-      variant: 'p4-eth',
-      features: ['admin', 'radio_at'],
-      onAdmin: ethHandler,
-    });
-
-    // Connect p4-wifi6 WITHOUT 'radio_at' to test radio_at feature gating & wifi fields
-    const wifiSim = await connectSimBridge({
-      port,
-      host: 'bridge.example.test',
-      keyPair: kpWifi,
-      variant: 'p4-wifi6',
-      features: ['admin', 'wifi'],
-      onAdmin: (msg, ws) => {
         if (msg.op === 'status_get') {
-          ws.send(JSON.stringify(makeStatusReply(msg.id, 'p4-wifi6', ['admin', 'wifi'])));
+          ws.send(JSON.stringify(makeStatusReply(msg.id, 'p4-eth', ['admin', 'radio_at'])));
         } else if (msg.op === 'config_get') {
-          ws.send(JSON.stringify({
-            type: 'admin_result',
-            id: msg.id,
-            ok: true,
-            hostname: 'wifi-bridge',
-            ethUseStatic: false,
-            ethIp: '',
-            ethNetmask: '',
-            ethGateway: '',
-            ethDns: '',
-            serverHost: 'bridge.example.test',
-            configured: true,
-            wifiSsid: 'GateWiFi',
-            wifiPassSet: true,
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              hostname: 'eth-bridge',
+              ethUseStatic: true,
+              ethIp: '192.0.2.10',
+              ethNetmask: '255.255.255.0',
+              ethGateway: '192.0.2.1',
+              ethDns: '192.0.2.53',
+              serverHost: 'bridge.example.test',
+              configured: true,
+              wifiSsid: 'ShouldBeOmitted',
+              wifiPassSet: true,
+            }),
+          );
+        } else if (msg.op === 'config_set') {
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              restarting: true,
+              trialSeconds: 300,
+            }),
+          );
+        } else if (msg.op === 'logs_get') {
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              since: Number(msg.since ?? 0),
+              next: 42,
+              lost: false,
+              text: 'boot ok\nws connected\n',
+            }),
+          );
+        } else if (msg.op === 'restart') {
+          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true }));
+        } else if (msg.op === 'radio_at') {
+          const cmds = (msg.commands as string[]) || [];
+          if (cmds.includes('AT+KEY=9999')) {
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: false,
+                error: 'radio_no_reply',
+                radio: 'unknown',
+                exitConfirmed: false,
+                results: [{ command: 'AT+KEY=9999', reply: '', ok: false }],
+              }),
+            );
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              entered: true,
+              results: cmds.map((c) => ({ command: c, reply: 'OK', ok: true })),
+              exitConfirmed: true,
+              radio: 'ok',
+            }),
+          );
+        } else if (msg.op === 'radio_recover') {
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              entered: true,
+              exitConfirmed: true,
+              radio: 'ok',
+            }),
+          );
         }
-      },
-    });
+      };
 
-    const ethBase = `/api/gates/5551234567/bridges/${kpEth.deviceId}`;
-    const wifiBase = `/api/gates/5551234567/bridges/${kpWifi.deviceId}`;
-    const revBase = `/api/gates/5551234567/bridges/${kpRevoked.deviceId}`;
+      const ethSim = await connectSimBridge({
+        port,
+        host: 'bridge.example.test',
+        keyPair: kpEth,
+        variant: 'p4-eth',
+        features: ['admin', 'radio_at'],
+        onAdmin: ethHandler,
+      });
 
-    // Wait briefly for hello to populate BridgeLinks
-    await new Promise((r) => setTimeout(r, 30));
+      // Connect p4-wifi6 WITHOUT 'radio_at' to test radio_at feature gating & wifi fields
+      const wifiSim = await connectSimBridge({
+        port,
+        host: 'bridge.example.test',
+        keyPair: kpWifi,
+        variant: 'p4-wifi6',
+        features: ['admin', 'wifi'],
+        onAdmin: (msg, ws) => {
+          if (msg.op === 'status_get') {
+            ws.send(JSON.stringify(makeStatusReply(msg.id, 'p4-wifi6', ['admin', 'wifi'])));
+          } else if (msg.op === 'config_get') {
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: true,
+                hostname: 'wifi-bridge',
+                ethUseStatic: false,
+                ethIp: '',
+                ethNetmask: '',
+                ethGateway: '',
+                ethDns: '',
+                serverHost: 'bridge.example.test',
+                configured: true,
+                wifiSsid: 'GateWiFi',
+                wifiPassSet: true,
+              }),
+            );
+          }
+        },
+      });
 
-    // 1. Revoked bridge & unowned bridge checks
-    assert.equal((await httpJson(port, 'GET', `${revBase}/status`, { cookie: adminCookie })).status, 409);
-    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/aaaaaaaaaaaaaaaa/status`, { cookie: adminCookie })).status, 404);
+      const ethBase = `/api/gates/5551234567/bridges/${kpEth.deviceId}`;
+      const wifiBase = `/api/gates/5551234567/bridges/${kpWifi.deviceId}`;
+      const revBase = `/api/gates/5551234567/bridges/${kpRevoked.deviceId}`;
 
-    // 2. Non-admin (editor) & webOnly (API key) refusals
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/status`, { cookie: editorCookie })).status, 403);
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/status`, { bearer: apiKey })).status, 403);
+      // Wait briefly for hello to populate BridgeLinks
+      await new Promise((r) => setTimeout(r, 30));
 
-    // 3. Step-up enforcement on all 5 mutating routes
-    for (const [m, p, b] of [
-      ['PUT', `${ethBase}/config`, { hostname: 'new-name' }],
-      ['POST', `${ethBase}/restart`, {}],
-      ['PUT', `${ethBase}/radio`, { sf: 9, farUnitAcknowledged: true }],
-      ['POST', `${ethBase}/radio/at`, { commands: ['AT+VER'] }],
-      ['POST', `${ethBase}/radio/recover`, {}],
-    ] as const) {
-      const r = await httpJson(port, m, p, { cookie: noStepUpCookie, body: b });
-      assert.equal(r.status, 403, `step-up required for ${m} ${p}`);
-    }
+      // 1. Revoked bridge & unowned bridge checks
+      assert.equal(
+        (await httpJson(port, 'GET', `${revBase}/status`, { cookie: adminCookie })).status,
+        409,
+      );
+      assert.equal(
+        (
+          await httpJson(port, 'GET', `/api/gates/5551234567/bridges/aaaaaaaaaaaaaaaa/status`, {
+            cookie: adminCookie,
+          })
+        ).status,
+        404,
+      );
 
-    // 4. GET /status RC-26 + p4-eth wifi nulling vs p4-wifi6
-    const stEth = await httpJson(port, 'GET', `${ethBase}/status`, { cookie: adminCookie });
-    assert.equal(stEth.status, 200);
-    assert.equal(stEth.body.boardVariant, 'p4-eth');
-    assert.equal(stEth.body.chipRev, 'v3.1');
-    assert.equal(stEth.body.keySource, 'ecdsa_efuse');
-    assert.equal((stEth.body.network as Record<string, unknown>).wifiSsid, null);
-    assert.equal((stEth.body.network as Record<string, unknown>).wifiRssi, null);
+      // 2. Non-admin (editor) & webOnly (API key) refusals
+      assert.equal(
+        (await httpJson(port, 'GET', `${ethBase}/status`, { cookie: editorCookie })).status,
+        403,
+      );
+      assert.equal(
+        (await httpJson(port, 'GET', `${ethBase}/status`, { bearer: apiKey })).status,
+        403,
+      );
 
-    const stWifi = await httpJson(port, 'GET', `${wifiBase}/status`, { cookie: adminCookie });
-    assert.equal(stWifi.status, 200);
-    assert.equal(stWifi.body.boardVariant, 'p4-wifi6');
-    assert.equal((stWifi.body.network as Record<string, unknown>).wifiSsid, 'GateWiFi');
-    assert.equal((stWifi.body.network as Record<string, unknown>).wifiRssi, -55);
-
-    // 5. GET /config omits Wi-Fi on p4-eth, includes read-only Wi-Fi on p4-wifi6
-    const cfgEth = await httpJson(port, 'GET', `${ethBase}/config`, { cookie: adminCookie });
-    assert.equal(cfgEth.status, 200);
-    assert.equal(cfgEth.body.netMode, 'static');
-    assert.equal(cfgEth.body.ip, '192.0.2.10');
-    assert.equal('wifiSsid' in cfgEth.body, false);
-    assert.equal('wifiPassSet' in cfgEth.body, false);
-
-    const cfgWifi = await httpJson(port, 'GET', `${wifiBase}/config`, { cookie: adminCookie });
-    assert.equal(cfgWifi.status, 200);
-    assert.equal(cfgWifi.body.netMode, 'dhcp');
-    assert.equal(cfgWifi.body.wifiSsid, 'GateWiFi');
-    assert.equal(cfgWifi.body.wifiPassSet, true);
-
-    // 6. GET /logs with since & max (RC-12: 1..2048 bytes)
-    const logsRes = await httpJson(port, 'GET', `${ethBase}/logs?since=10&max=25`, { cookie: adminCookie });
-    assert.equal(logsRes.status, 200);
-    assert.deepEqual(logsRes.body, { lines: ['boot ok', 'ws connected'], next: 42, lost: false });
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/logs?max=2048`, { cookie: adminCookie })).status, 200);
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/logs?max=2049`, { cookie: adminCookie })).status, 400);
-
-    // 7. radio_at feature gating (p4-wifi6 lacks radio_at -> 409 BRIDGE_RADIO_UNVERIFIED)
-    const wifiRadioGet = await httpJson(port, 'GET', `${wifiBase}/radio`, { cookie: adminCookie });
-    assert.equal(wifiRadioGet.status, 409);
-    assert.equal(wifiRadioGet.body.code, 'BRIDGE_RADIO_UNVERIFIED');
-    const wifiRadioPut = await httpJson(port, 'PUT', `${wifiBase}/radio`, {
-      cookie: adminCookie,
-      body: { sf: 9, farUnitAcknowledged: true },
-    });
-    assert.equal(wifiRadioPut.status, 409);
-    assert.equal(wifiRadioPut.body.code, 'BRIDGE_RADIO_UNVERIFIED');
-    const wifiRadioAt = await httpJson(port, 'POST', `${wifiBase}/radio/at`, {
-      cookie: adminCookie,
-      body: { commands: ['AT+VER'] },
-    });
-    assert.equal(wifiRadioAt.status, 409);
-    assert.equal(wifiRadioAt.body.code, 'BRIDGE_RADIO_UNVERIFIED');
-    const wifiRadioRecover = await httpJson(port, 'POST', `${wifiBase}/radio/recover`, {
-      cookie: adminCookie,
-      body: {},
-    });
-    assert.equal(wifiRadioRecover.status, 409);
-    assert.equal(wifiRadioRecover.body.code, 'BRIDGE_RADIO_UNVERIFIED');
-
-    // 8. GET /radio on p4-eth (RADIO_READ_SUPPORTED is false)
-    const ethRadioGet = await httpJson(port, 'GET', `${ethBase}/radio`, { cookie: adminCookie });
-    assert.equal(ethRadioGet.status, 200);
-    assert.equal(ethRadioGet.body.readSupported, false);
-    assert.equal(ethRadioGet.body.cached, null);
-    assert.equal(ethRadioGet.body.live, null);
-
-    // 9. PUT /radio writes DB-4 on OK, clears DB-4 on unknown
-    const radioPutOk = await httpJson(port, 'PUT', `${ethBase}/radio`, {
-      cookie: adminCookie,
-      body: { sf: 9, pwr: 22, farUnitAcknowledged: true },
-    });
-    assert.equal(radioPutOk.status, 200);
-    assert.equal(radioPutOk.body.ok, true);
-    assert.equal(radioPutOk.body.radio, 'ok');
-    assert.equal(radioPutOk.body.exitConfirmed, true);
-
-    const ethRadioCached = await httpJson(port, 'GET', `${ethBase}/radio`, { cookie: adminCookie });
-    assert.equal(ethRadioCached.status, 200);
-    assert.deepEqual(ethRadioCached.body.cached, { sf: 9, pwr: 22 });
-    assert.equal(ethRadioCached.body.cachedSource, 'set');
-
-    // Fail with radio='unknown' -> clears DB-4
-    const radioPutFail = await httpJson(port, 'PUT', `${ethBase}/radio`, {
-      cookie: adminCookie,
-      body: { key: 9999, farUnitAcknowledged: true },
-    });
-    assert.equal(radioPutFail.status, 502);
-    assert.equal(radioPutFail.body.code, 'BRIDGE_RADIO_NO_REPLY');
-    assert.equal(radioPutFail.body.radio, 'unknown');
-    const rowAfterUnknown = await dk.getBridgeDevice(store, kpEth.deviceId);
-    assert.equal(rowAfterUnknown?.radio_settings, null);
-
-    // 10. POST /radio/at RC-9 refusal with index & valid execution
-    const badAt = await httpJson(port, 'POST', `${ethBase}/radio/at`, {
-      cookie: adminCookie,
-      body: { commands: ['AT+VER', 'AT+BAUD=19200'] },
-    });
-    assert.equal(badAt.status, 422);
-    assert.equal(badAt.body.code, 'BRIDGE_RADIO_REJECTED');
-    assert.equal(badAt.body.index, 1);
-
-    await dk.saveRadioSettings(store, kpEth.deviceId, { sf: 9 }, 'set');
-    assert.deepEqual((await dk.getBridgeDevice(store, kpEth.deviceId))?.radio_settings, { sf: 9 });
-    const goodAt = await httpJson(port, 'POST', `${ethBase}/radio/at`, {
-      cookie: adminCookie,
-      body: { commands: ['at+ver', 'at+sf=8'], farUnitAcknowledged: true },
-    });
-    assert.equal(goodAt.status, 200);
-    assert.equal(goodAt.body.ok, true);
-    // G-3: successful set command via POST /radio/at clears DB-4 cached settings
-    assert.equal((await dk.getBridgeDevice(store, kpEth.deviceId))?.radio_settings, null);
-
-    // 11. POST /radio/recover
-    const recRes = await httpJson(port, 'POST', `${ethBase}/radio/recover`, { cookie: adminCookie, body: {} });
-    assert.equal(recRes.status, 200);
-    assert.deepEqual(recRes.body, { ok: true, radio: 'ok', exitConfirmed: true, results: [] });
-
-    // 12. POST /restart
-    const rstRes = await httpJson(port, 'POST', `${ethBase}/restart`, { cookie: adminCookie, body: {} });
-    assert.equal(rstRes.status, 200);
-    assert.deepEqual(rstRes.body, { ok: true, restarting: true });
-
-    // 13. PUT /config INV-24 Wi-Fi rejection
-    const wifiReject = await httpJson(port, 'PUT', `${ethBase}/config`, {
-      cookie: adminCookie,
-      body: { wifiSsid: 'BadNet' },
-    });
-    assert.equal(wifiReject.status, 400);
-
-    // 14. History entries written (action: 'bridge')
-    const histRes = await httpJson(port, 'GET', '/api/gates/5551234567/history?limit=50', { cookie: adminCookie });
-    assert.equal(histRes.status, 200);
-    const events = (histRes.body.events ?? histRes.body.items ?? []) as Array<{ action: string; summary: string }>;
-    const bridgeEvents = events.filter((e) => e.action === 'bridge');
-    assert.ok(bridgeEvents.some((e) => e.summary.includes("Changed the bridge radio's settings")));
-    assert.ok(bridgeEvents.some((e) => e.summary.includes('Sent radio commands:')));
-    assert.ok(bridgeEvents.some((e) => e.summary.includes("Recovered the bridge's radio")));
-    assert.ok(bridgeEvents.some((e) => e.summary === 'Restarted the bridge'));
-
-    // 15. SB-24 / INV-24: server logs never contain LAN IPs or Wi-Fi SSIDs
-    const logPath = path.join(logsDir, 'server.jsonl');
-    if (fs.existsSync(logPath)) {
-      const logText = fs.readFileSync(logPath, 'utf8');
-      for (const secret of ['192.0.2.10', '192.0.2.1', '192.0.2.53', 'GateWiFi', 'ShouldBeNulled', 'ShouldBeOmitted', 'BadNet']) {
-        assert.equal(logText.includes(secret), false, `server.jsonl must not contain ${secret}`);
+      // 3. Step-up enforcement on all 5 mutating routes
+      for (const [m, p, b] of [
+        ['PUT', `${ethBase}/config`, { hostname: 'new-name' }],
+        ['POST', `${ethBase}/restart`, {}],
+        ['PUT', `${ethBase}/radio`, { sf: 9, farUnitAcknowledged: true }],
+        ['POST', `${ethBase}/radio/at`, { commands: ['AT+VER'] }],
+        ['POST', `${ethBase}/radio/recover`, {}],
+      ] as const) {
+        const r = await httpJson(port, m, p, { cookie: noStepUpCookie, body: b });
+        assert.equal(r.status, 403, `step-up required for ${m} ${p}`);
       }
-    }
 
-    await ethSim.close();
-    await wifiSim.close();
-  });
+      // 4. GET /status RC-26 + p4-eth wifi nulling vs p4-wifi6
+      const stEth = await httpJson(port, 'GET', `${ethBase}/status`, { cookie: adminCookie });
+      assert.equal(stEth.status, 200);
+      assert.equal(stEth.body.boardVariant, 'p4-eth');
+      assert.equal(stEth.body.chipRev, 'v3.1');
+      assert.equal(stEth.body.keySource, 'ecdsa_efuse');
+      assert.equal((stEth.body.network as Record<string, unknown>).wifiSsid, null);
+      assert.equal((stEth.body.network as Record<string, unknown>).wifiRssi, null);
+
+      const stWifi = await httpJson(port, 'GET', `${wifiBase}/status`, { cookie: adminCookie });
+      assert.equal(stWifi.status, 200);
+      assert.equal(stWifi.body.boardVariant, 'p4-wifi6');
+      assert.equal((stWifi.body.network as Record<string, unknown>).wifiSsid, 'GateWiFi');
+      assert.equal((stWifi.body.network as Record<string, unknown>).wifiRssi, -55);
+
+      // 5. GET /config omits Wi-Fi on p4-eth, includes read-only Wi-Fi on p4-wifi6
+      const cfgEth = await httpJson(port, 'GET', `${ethBase}/config`, { cookie: adminCookie });
+      assert.equal(cfgEth.status, 200);
+      assert.equal(cfgEth.body.netMode, 'static');
+      assert.equal(cfgEth.body.ip, '192.0.2.10');
+      assert.equal('wifiSsid' in cfgEth.body, false);
+      assert.equal('wifiPassSet' in cfgEth.body, false);
+
+      const cfgWifi = await httpJson(port, 'GET', `${wifiBase}/config`, { cookie: adminCookie });
+      assert.equal(cfgWifi.status, 200);
+      assert.equal(cfgWifi.body.netMode, 'dhcp');
+      assert.equal(cfgWifi.body.wifiSsid, 'GateWiFi');
+      assert.equal(cfgWifi.body.wifiPassSet, true);
+
+      // 6. GET /logs with since & max (RC-12: 1..2048 bytes)
+      const logsRes = await httpJson(port, 'GET', `${ethBase}/logs?since=10&max=25`, {
+        cookie: adminCookie,
+      });
+      assert.equal(logsRes.status, 200);
+      assert.deepEqual(logsRes.body, { lines: ['boot ok', 'ws connected'], next: 42, lost: false });
+      assert.equal(
+        (await httpJson(port, 'GET', `${ethBase}/logs?max=2048`, { cookie: adminCookie })).status,
+        200,
+      );
+      assert.equal(
+        (await httpJson(port, 'GET', `${ethBase}/logs?max=2049`, { cookie: adminCookie })).status,
+        400,
+      );
+
+      // 7. radio_at feature gating (p4-wifi6 lacks radio_at -> 409 BRIDGE_RADIO_UNVERIFIED)
+      const wifiRadioGet = await httpJson(port, 'GET', `${wifiBase}/radio`, {
+        cookie: adminCookie,
+      });
+      assert.equal(wifiRadioGet.status, 409);
+      assert.equal(wifiRadioGet.body.code, 'BRIDGE_RADIO_UNVERIFIED');
+      const wifiRadioPut = await httpJson(port, 'PUT', `${wifiBase}/radio`, {
+        cookie: adminCookie,
+        body: { sf: 9, farUnitAcknowledged: true },
+      });
+      assert.equal(wifiRadioPut.status, 409);
+      assert.equal(wifiRadioPut.body.code, 'BRIDGE_RADIO_UNVERIFIED');
+      const wifiRadioAt = await httpJson(port, 'POST', `${wifiBase}/radio/at`, {
+        cookie: adminCookie,
+        body: { commands: ['AT+VER'] },
+      });
+      assert.equal(wifiRadioAt.status, 409);
+      assert.equal(wifiRadioAt.body.code, 'BRIDGE_RADIO_UNVERIFIED');
+      const wifiRadioRecover = await httpJson(port, 'POST', `${wifiBase}/radio/recover`, {
+        cookie: adminCookie,
+        body: {},
+      });
+      assert.equal(wifiRadioRecover.status, 409);
+      assert.equal(wifiRadioRecover.body.code, 'BRIDGE_RADIO_UNVERIFIED');
+
+      // 8. GET /radio on p4-eth (RADIO_READ_SUPPORTED is false)
+      const ethRadioGet = await httpJson(port, 'GET', `${ethBase}/radio`, { cookie: adminCookie });
+      assert.equal(ethRadioGet.status, 200);
+      assert.equal(ethRadioGet.body.readSupported, false);
+      assert.equal(ethRadioGet.body.cached, null);
+      assert.equal(ethRadioGet.body.live, null);
+
+      // 9. PUT /radio writes DB-4 on OK, clears DB-4 on unknown
+      const radioPutOk = await httpJson(port, 'PUT', `${ethBase}/radio`, {
+        cookie: adminCookie,
+        body: { sf: 9, pwr: 22, farUnitAcknowledged: true },
+      });
+      assert.equal(radioPutOk.status, 200);
+      assert.equal(radioPutOk.body.ok, true);
+      assert.equal(radioPutOk.body.radio, 'ok');
+      assert.equal(radioPutOk.body.exitConfirmed, true);
+
+      const ethRadioCached = await httpJson(port, 'GET', `${ethBase}/radio`, {
+        cookie: adminCookie,
+      });
+      assert.equal(ethRadioCached.status, 200);
+      assert.deepEqual(ethRadioCached.body.cached, { sf: 9, pwr: 22 });
+      assert.equal(ethRadioCached.body.cachedSource, 'set');
+
+      // Fail with radio='unknown' -> clears DB-4
+      const radioPutFail = await httpJson(port, 'PUT', `${ethBase}/radio`, {
+        cookie: adminCookie,
+        body: { key: 9999, farUnitAcknowledged: true },
+      });
+      assert.equal(radioPutFail.status, 502);
+      assert.equal(radioPutFail.body.code, 'BRIDGE_RADIO_NO_REPLY');
+      assert.equal(radioPutFail.body.radio, 'unknown');
+      const rowAfterUnknown = await dk.getBridgeDevice(store, kpEth.deviceId);
+      assert.equal(rowAfterUnknown?.radio_settings, null);
+
+      // 10. POST /radio/at RC-9 refusal with index & valid execution
+      const badAt = await httpJson(port, 'POST', `${ethBase}/radio/at`, {
+        cookie: adminCookie,
+        body: { commands: ['AT+VER', 'AT+BAUD=19200'] },
+      });
+      assert.equal(badAt.status, 422);
+      assert.equal(badAt.body.code, 'BRIDGE_RADIO_REJECTED');
+      assert.equal(badAt.body.index, 1);
+
+      await dk.saveRadioSettings(store, kpEth.deviceId, { sf: 9 }, 'set');
+      assert.deepEqual((await dk.getBridgeDevice(store, kpEth.deviceId))?.radio_settings, {
+        sf: 9,
+      });
+      const goodAt = await httpJson(port, 'POST', `${ethBase}/radio/at`, {
+        cookie: adminCookie,
+        body: { commands: ['at+ver', 'at+sf=8'], farUnitAcknowledged: true },
+      });
+      assert.equal(goodAt.status, 200);
+      assert.equal(goodAt.body.ok, true);
+      // G-3: successful set command via POST /radio/at clears DB-4 cached settings
+      assert.equal((await dk.getBridgeDevice(store, kpEth.deviceId))?.radio_settings, null);
+
+      // 11. POST /radio/recover
+      const recRes = await httpJson(port, 'POST', `${ethBase}/radio/recover`, {
+        cookie: adminCookie,
+        body: {},
+      });
+      assert.equal(recRes.status, 200);
+      assert.deepEqual(recRes.body, { ok: true, radio: 'ok', exitConfirmed: true, results: [] });
+
+      // 12. POST /restart
+      const rstRes = await httpJson(port, 'POST', `${ethBase}/restart`, {
+        cookie: adminCookie,
+        body: {},
+      });
+      assert.equal(rstRes.status, 200);
+      assert.deepEqual(rstRes.body, { ok: true, restarting: true });
+
+      // 13. PUT /config INV-24 Wi-Fi rejection
+      const wifiReject = await httpJson(port, 'PUT', `${ethBase}/config`, {
+        cookie: adminCookie,
+        body: { wifiSsid: 'BadNet' },
+      });
+      assert.equal(wifiReject.status, 400);
+
+      // 14. History entries written (action: 'bridge')
+      const histRes = await httpJson(port, 'GET', '/api/gates/5551234567/history?limit=50', {
+        cookie: adminCookie,
+      });
+      assert.equal(histRes.status, 200);
+      const events = (histRes.body.events ?? histRes.body.items ?? []) as Array<{
+        action: string;
+        summary: string;
+      }>;
+      const bridgeEvents = events.filter((e) => e.action === 'bridge');
+      assert.ok(
+        bridgeEvents.some((e) => e.summary.includes("Changed the bridge radio's settings")),
+      );
+      assert.ok(bridgeEvents.some((e) => e.summary.includes('Sent radio commands:')));
+      assert.ok(bridgeEvents.some((e) => e.summary.includes("Recovered the bridge's radio")));
+      assert.ok(bridgeEvents.some((e) => e.summary === 'Restarted the bridge'));
+
+      // 15. SB-24 / INV-24: server logs never contain LAN IPs or Wi-Fi SSIDs
+      const logPath = path.join(logsDir, 'server.jsonl');
+      if (fs.existsSync(logPath)) {
+        const logText = fs.readFileSync(logPath, 'utf8');
+        for (const secret of [
+          '192.0.2.10',
+          '192.0.2.1',
+          '192.0.2.53',
+          'GateWiFi',
+          'ShouldBeNulled',
+          'ShouldBeOmitted',
+          'BadNet',
+        ]) {
+          assert.equal(logText.includes(secret), false, `server.jsonl must not contain ${secret}`);
+        }
+      }
+
+      await ethSim.close();
+      await wifiSim.close();
+    },
+  );
 });
 
 test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disconnect INV-23, and SB-23 rate limits', async () => {
@@ -1039,7 +1259,16 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
         reply.config.lastChange = ethLastChange;
         ws.send(JSON.stringify(reply));
       } else if (msg.op === 'config_set') {
-        ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: true, trialSeconds: 300 }));
+        ws.send(
+          JSON.stringify({
+            type: 'admin_result',
+            id: msg.id,
+            ok: true,
+            restarting: true,
+            trial: true,
+            trialSeconds: 300,
+          }),
+        );
       } else if (msg.op === 'restart') {
         ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true }));
       }
@@ -1058,7 +1287,9 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
     const ethBase = `/api/gates/5551234567/bridges/${kpEth.deviceId}`;
 
     // 1. Trial: none -> pending -> committed
-    const trialInitial = await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie });
+    const trialInitial = await httpJson(port, 'GET', `${ethBase}/config/trial`, {
+      cookie: adminCookie,
+    });
     assert.equal(trialInitial.status, 200);
     assert.equal(trialInitial.body.status, 'none');
 
@@ -1072,7 +1303,9 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
     assert.equal(cfgSetRes.body.restarting, true);
     assert.ok(typeof cfgSetRes.body.trialId === 'string');
 
-    const trialPending = await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie });
+    const trialPending = await httpJson(port, 'GET', `${ethBase}/config/trial`, {
+      cookie: adminCookie,
+    });
     assert.equal(trialPending.status, 200);
     assert.equal(trialPending.body.status, 'pending');
 
@@ -1087,7 +1320,9 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
       onAdmin: ethHandler,
     });
     await new Promise((r) => setTimeout(r, 80));
-    const trialCommitted = await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie });
+    const trialCommitted = await httpJson(port, 'GET', `${ethBase}/config/trial`, {
+      cookie: adminCookie,
+    });
     assert.equal(trialCommitted.status, 200);
     assert.equal(trialCommitted.body.status, 'committed');
 
@@ -1108,30 +1343,56 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
       onAdmin: ethHandler,
     });
     await new Promise((r) => setTimeout(r, 80));
-    const trialReverted = await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie });
+    const trialReverted = await httpJson(port, 'GET', `${ethBase}/config/trial`, {
+      cookie: adminCookie,
+    });
     assert.equal(trialReverted.status, 200);
     assert.equal(trialReverted.body.status, 'reverted');
 
     // 3. Trial: pending -> timed_out
-    const appBridges = (app as unknown as { modules: { bridges: { startConfigTrial: (id: string, o: Record<string, unknown>) => unknown } } }).modules.bridges;
-    appBridges.startConfigTrial(kpEth.deviceId, { user: 'adminuser', gatePhone: '5551234567', fields: ['hostname'], timeoutMs: 25 });
+    const appBridges = (
+      app as unknown as {
+        modules: {
+          bridges: { startConfigTrial: (id: string, o: Record<string, unknown>) => unknown };
+        };
+      }
+    ).modules.bridges;
+    appBridges.startConfigTrial(kpEth.deviceId, {
+      user: 'adminuser',
+      gatePhone: '5551234567',
+      fields: ['hostname'],
+      timeoutMs: 25,
+    });
     await new Promise((r) => setTimeout(r, 60));
-    const trialTimedOut = await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie });
+    const trialTimedOut = await httpJson(port, 'GET', `${ethBase}/config/trial`, {
+      cookie: adminCookie,
+    });
     assert.equal(trialTimedOut.status, 200);
     assert.equal(trialTimedOut.body.status, 'timed_out');
 
     // 4. withBridgeLock: mutating ops return 409 BRIDGE_IN_USE while lock held; reads still succeed
-    const appJobs = (app as unknown as { modules: { jobs: { withBridgeLock: <T>(id: string, fn: () => Promise<T>) => Promise<T> } } }).modules.jobs;
+    const appJobs = (
+      app as unknown as {
+        modules: { jobs: { withBridgeLock: <T>(id: string, fn: () => Promise<T>) => Promise<T> } };
+      }
+    ).modules.jobs;
     let releaseLock!: () => void;
-    const lockHeld = new Promise<void>((r) => { releaseLock = r; });
+    const lockHeld = new Promise<void>((r) => {
+      releaseLock = r;
+    });
     const lockTask = appJobs.withBridgeLock(kpEth.deviceId, () => lockHeld);
     await new Promise((r) => setTimeout(r, 10));
 
-    const busyRestart = await httpJson(port, 'POST', `${ethBase}/restart`, { cookie: adminCookie, body: {} });
+    const busyRestart = await httpJson(port, 'POST', `${ethBase}/restart`, {
+      cookie: adminCookie,
+      body: {},
+    });
     assert.equal(busyRestart.status, 409);
     assert.equal(busyRestart.body.code, 'BRIDGE_IN_USE');
 
-    const readWhileLocked = await httpJson(port, 'GET', `${ethBase}/status`, { cookie: adminCookie });
+    const readWhileLocked = await httpJson(port, 'GET', `${ethBase}/status`, {
+      cookie: adminCookie,
+    });
     assert.equal(readWhileLocked.status, 200);
     releaseLock();
     await lockTask;
@@ -1164,7 +1425,10 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
     await new Promise((r) => setTimeout(r, 30));
     let gotRateLimited = false;
     for (let i = 0; i < 12; i++) {
-      const r = await httpJson(port, 'POST', `${ethBase}/restart`, { cookie: adminCookie, body: {} });
+      const r = await httpJson(port, 'POST', `${ethBase}/restart`, {
+        cookie: adminCookie,
+        body: {},
+      });
       if (r.status === 429) {
         assert.equal(r.body.code, 'BRIDGE_ADMIN_RATE');
         gotRateLimited = true;
@@ -1176,19 +1440,37 @@ test('Task 10.4b: SB-21 config trials, SB-20 withBridgeLock, one-in-flight, disc
     await ethSim.close();
 
     // 7. revokeLive clears pending configTrials (G-6)
-    appBridges.startConfigTrial(kpEth.deviceId, { user: 'adminuser', gatePhone: '5551234567', fields: ['hostname'], timeoutMs: 60_000 });
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie })).body.status, 'pending');
+    appBridges.startConfigTrial(kpEth.deviceId, {
+      user: 'adminuser',
+      gatePhone: '5551234567',
+      fields: ['hostname'],
+      timeoutMs: 60_000,
+    });
+    assert.equal(
+      (await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie })).body.status,
+      'pending',
+    );
     (appBridges as unknown as { revokeLive: (id: string) => void }).revokeLive(kpEth.deviceId);
-    assert.equal((await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie })).body.status, 'none');
+    assert.equal(
+      (await httpJson(port, 'GET', `${ethBase}/config/trial`, { cookie: adminCookie })).body.status,
+      'none',
+    );
 
     // 8. History entries for trials
-    const histRes = await httpJson(port, 'GET', '/api/gates/5551234567/history?limit=50', { cookie: adminCookie });
+    const histRes = await httpJson(port, 'GET', '/api/gates/5551234567/history?limit=50', {
+      cookie: adminCookie,
+    });
     assert.equal(histRes.status, 200);
-    const events = (histRes.body.events ?? histRes.body.items ?? []) as Array<{ action: string; summary: string }>;
+    const events = (histRes.body.events ?? histRes.body.items ?? []) as Array<{
+      action: string;
+      summary: string;
+    }>;
     const bridgeEvents = events.filter((e) => e.action === 'bridge');
     assert.ok(bridgeEvents.some((e) => e.summary === 'Bridge network change kept'));
     assert.ok(bridgeEvents.some((e) => e.summary.includes('reverted after 300 s')));
-    assert.ok(bridgeEvents.some((e) => e.summary === 'Bridge did not reconnect after a network change'));
+    assert.ok(
+      bridgeEvents.some((e) => e.summary === 'Bridge did not reconnect after a network change'),
+    );
   });
 });
 
@@ -1208,13 +1490,49 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
     });
 
     // Validation & RBAC
-    assert.equal((await httpJson(port, 'GET', '/api/gates/5551234567/bridges/pending/not-hex', { cookie: adminCookie })).status, 400);
-    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId.toUpperCase()}`, { cookie: adminCookie })).status, 400);
-    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: editorCookie })).status, 403);
-    assert.equal((await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { bearer: apiKey })).status, 403);
+    assert.equal(
+      (
+        await httpJson(port, 'GET', '/api/gates/5551234567/bridges/pending/not-hex', {
+          cookie: adminCookie,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await httpJson(
+          port,
+          'GET',
+          `/api/gates/5551234567/bridges/pending/${kpPending.deviceId.toUpperCase()}`,
+          { cookie: adminCookie },
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, {
+          cookie: editorCookie,
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, {
+          bearer: apiKey,
+        })
+      ).status,
+      403,
+    );
 
     // Already registered
-    const regRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpRegistered.deviceId}`, { cookie: adminCookie });
+    const regRes = await httpJson(
+      port,
+      'GET',
+      `/api/gates/5551234567/bridges/pending/${kpRegistered.deviceId}`,
+      { cookie: adminCookie },
+    );
     assert.equal(regRes.status, 200);
     assert.deepEqual(regRes.body, {
       deviceId: kpRegistered.deviceId,
@@ -1223,7 +1541,12 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
     });
 
     // Before pending connect
-    const beforeRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: adminCookie });
+    const beforeRes = await httpJson(
+      port,
+      'GET',
+      `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`,
+      { cookie: adminCookie },
+    );
     assert.equal(beforeRes.status, 200);
     assert.deepEqual(beforeRes.body, {
       deviceId: kpPending.deviceId,
@@ -1242,7 +1565,11 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
       ws.once('close', (code) => reject(new Error(`Pending bridge closed early (${code})`)));
       ws.on('message', (data, isBinary) => {
         if (isBinary) return;
-        const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.from(data);
         const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
         if (msg.type === 'challenge') {
           const signature = signAuthPayload({
@@ -1251,31 +1578,35 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
             deviceId: kpPending.deviceId,
             nonce: String(msg.nonce),
           });
-          ws.send(JSON.stringify({
-            type: 'auth',
-            v: 1,
-            deviceId: kpPending.deviceId,
-            publicKey: kpPending.publicKeySpkiBase64,
-            signature,
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'auth',
+              v: 1,
+              deviceId: kpPending.deviceId,
+              publicKey: kpPending.publicKeySpkiBase64,
+              signature,
+            }),
+          );
           return;
         }
         if (msg.type === 'welcome') {
-          ws.send(JSON.stringify({
-            type: 'hello',
-            protocol: 1,
-            firmware: '1.8.0',
-            board: 'waveshare-esp32-p4-poe-eth',
-            serialReady: true,
-            serialBaud: 19200,
-            link: 'ethernet',
-            boardVariant: 'p4-eth',
-            chipRev: '3.1',
-            keySource: 'ecdsa_efuse',
-            features: ['admin'],
-            linked: false,
-            claimCodeHash: dk.claimCodeHashOf(kpPending.deviceId, 'ABCD-EFGH'),
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'hello',
+              protocol: 1,
+              firmware: '1.8.0',
+              board: 'waveshare-esp32-p4-poe-eth',
+              serialReady: true,
+              serialBaud: 19200,
+              link: 'ethernet',
+              boardVariant: 'p4-eth',
+              chipRev: '3.1',
+              keySource: 'ecdsa_efuse',
+              features: ['admin'],
+              linked: false,
+              claimCodeHash: dk.claimCodeHashOf(kpPending.deviceId, 'ABCD-EFGH'),
+            }),
+          );
           resolve();
         }
       });
@@ -1283,7 +1614,12 @@ test('GET /api/gates/:phone/bridges/pending/:id reports readiness before/after p
 
     try {
       await new Promise((r) => setTimeout(r, 30));
-      const afterRes = await httpJson(port, 'GET', `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`, { cookie: adminCookie });
+      const afterRes = await httpJson(
+        port,
+        'GET',
+        `/api/gates/5551234567/bridges/pending/${kpPending.deviceId}`,
+        { cookie: adminCookie },
+      );
       assert.equal(afterRes.status, 200);
       assert.deepEqual(afterRes.body, {
         deviceId: kpPending.deviceId,
@@ -1383,7 +1719,14 @@ test('Full appliance network & device settings schemas validate extended config 
     crash: null,
     heap: { internalFree: 100000, internalMinFree: 90000, psramFree: 1000000 },
     stacks: { main: 2048 },
-    network: { link: 'ethernet', ethLinkUp: true, ipv4Mode: 'dhcp', ipv4: '10.0.0.5', gateway: '10.0.0.1', dns: '10.0.0.1' },
+    network: {
+      link: 'ethernet',
+      ethLinkUp: true,
+      ipv4Mode: 'dhcp',
+      ipv4: '10.0.0.5',
+      gateway: '10.0.0.1',
+      dns: '10.0.0.1',
+    },
     server: { host: 'bridge.example.test', state: 'connected' },
     serial: { ready: true, baud: 19200, rxBytes: 0, txBytes: 0, dropped: 0 },
     radio: { state: 'ok', profileVerified: true, lastResult: null },
@@ -1441,10 +1784,18 @@ test('Full appliance network & device settings schemas validate extended config 
 
   assert.deepEqual(dk.BleSetResultSchema.parse({ enabled: false, extra: 1 }), { enabled: false });
   assert.deepEqual(
-    dk.RtcResultSchema.parse({ epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' }),
+    dk.RtcResultSchema.parse({
+      epoch: 1765756800,
+      iso: '2026-12-15T00:00:00Z',
+      sntpSynced: true,
+      timezone: 'UTC0',
+    }),
     { epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' },
   );
-  assert.deepEqual(dk.LogLevelSetResultSchema.parse({ tag: '*', level: 'debug' }), { tag: '*', level: 'debug' });
+  assert.deepEqual(dk.LogLevelSetResultSchema.parse({ tag: '*', level: 'debug' }), {
+    tag: '*',
+    level: 'debug',
+  });
   assert.throws(() => dk.LogLevelSetResultSchema.parse({ tag: '*', level: 'trace' }));
   assert.deepEqual(
     dk.CoredumpGetResultSchema.parse({
@@ -1492,92 +1843,152 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
       features: ['admin'],
       onAdmin: (msg, ws) => {
         if (msg.op === 'config_get') {
-          ws.send(JSON.stringify({
-            type: 'admin_result',
-            id: msg.id,
-            ok: true,
-            hostname: 'eth-bridge',
-            ethUseStatic: false,
-            ethIp: '',
-            ethNetmask: '',
-            ethGateway: '',
-            ethDns: '',
-            serverHost: 'bridge.example.test',
-            configured: true,
-            mdnsEnabled: true,
-            mdnsHostname: 'gate-bridge',
-            dnsPrimary: '1.1.1.1',
-            dnsBackup: '8.8.8.8',
-            ethPhyMode: 0,
-            watchdogEnabled: true,
-            watchdogTimeoutS: 300,
-            ntpEnabled: true,
-            ntpServer: 'pool.ntp.org',
-            timezone: 'UTC0',
-            syslogEnabled: false,
-            syslogHost: '',
-            syslogPort: 514,
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              hostname: 'eth-bridge',
+              ethUseStatic: false,
+              ethIp: '',
+              ethNetmask: '',
+              ethGateway: '',
+              ethDns: '',
+              serverHost: 'bridge.example.test',
+              configured: true,
+              mdnsEnabled: true,
+              mdnsHostname: 'gate-bridge',
+              dnsPrimary: '1.1.1.1',
+              dnsBackup: '8.8.8.8',
+              ethPhyMode: 0,
+              watchdogEnabled: true,
+              watchdogTimeoutS: 300,
+              ntpEnabled: true,
+              ntpServer: 'pool.ntp.org',
+              timezone: 'UTC0',
+              syslogEnabled: false,
+              syslogHost: '',
+              syslogPort: 514,
+            }),
+          );
         } else if (msg.op === 'config_set') {
           sentConfigs.push(msg);
           if (msg.serverHost !== undefined) {
-            ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: true, trialSeconds: 300 }));
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: true,
+                restarting: true,
+                trial: true,
+                trialSeconds: 300,
+              }),
+            );
           } else {
-            ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trial: false }));
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: true,
+                restarting: true,
+                trial: false,
+              }),
+            );
           }
         } else if (msg.op === 'ble_set') {
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, enabled: Boolean(msg.enabled) }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              enabled: Boolean(msg.enabled),
+            }),
+          );
         } else if (msg.op === 'rtc_get') {
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, epoch: 1765756800, iso: '2026-12-15T00:00:00Z', sntpSynced: true, timezone: 'UTC0' }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              epoch: 1765756800,
+              iso: '2026-12-15T00:00:00Z',
+              sntpSynced: true,
+              timezone: 'UTC0',
+            }),
+          );
         } else if (msg.op === 'rtc_set') {
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, epoch: Number(msg.epoch), iso: '2026-12-15T01:00:00Z', sntpSynced: false, timezone: 'UTC0' }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              epoch: Number(msg.epoch),
+              iso: '2026-12-15T01:00:00Z',
+              sntpSynced: false,
+              timezone: 'UTC0',
+            }),
+          );
         } else if (msg.op === 'loglevel_set') {
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, tag: String(msg.tag), level: String(msg.level) }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              tag: String(msg.tag),
+              level: String(msg.level),
+            }),
+          );
         } else if (msg.op === 'coredump_get') {
           if (msg.erase === true) {
             coredumpPresent = false;
-            ws.send(JSON.stringify({
-              type: 'admin_result',
-              id: msg.id,
-              ok: true,
-              present: false,
-              totalBytes: 0,
-              offset: 0,
-              b64: '',
-              done: true,
-              erased: true,
-              summary: null,
-            }));
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: true,
+                present: false,
+                totalBytes: 0,
+                offset: 0,
+                b64: '',
+                done: true,
+                erased: true,
+                summary: null,
+              }),
+            );
             return;
           }
           if (!coredumpPresent) {
-            ws.send(JSON.stringify({
-              type: 'admin_result',
-              id: msg.id,
-              ok: true,
-              present: false,
-              totalBytes: 0,
-              offset: 0,
-              b64: '',
-              done: true,
-              summary: null,
-            }));
+            ws.send(
+              JSON.stringify({
+                type: 'admin_result',
+                id: msg.id,
+                ok: true,
+                present: false,
+                totalBytes: 0,
+                offset: 0,
+                b64: '',
+                done: true,
+                summary: null,
+              }),
+            );
             return;
           }
           const offset = Number(msg.offset ?? 0);
           const maxBytes = Number(msg.maxBytes ?? 2048);
           const slice = elfPayload.subarray(offset, Math.min(elfPayload.length, offset + maxBytes));
-          ws.send(JSON.stringify({
-            type: 'admin_result',
-            id: msg.id,
-            ok: true,
-            present: true,
-            totalBytes: elfPayload.length,
-            offset,
-            b64: slice.toString('base64'),
-            done: offset + slice.length >= elfPayload.length,
-            summary: { task: 'dks_ws', pc: '0x4000abcd' },
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              present: true,
+              totalBytes: elfPayload.length,
+              offset,
+              b64: slice.toString('base64'),
+              done: offset + slice.length >= elfPayload.length,
+              summary: { task: 'dks_ws', pc: '0x4000abcd' },
+            }),
+          );
         }
       },
     });
@@ -1608,10 +2019,17 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
         },
       });
       assert.equal(cfgNoTrial.status, 200);
-      assert.deepEqual(cfgNoTrial.body, { ok: true, trialId: null, trialSeconds: 0, restarting: true });
+      assert.deepEqual(cfgNoTrial.body, {
+        ok: true,
+        trialId: null,
+        trialSeconds: 0,
+        restarting: true,
+      });
       assert.equal(sentConfigs[0]?.syslogHost, 'logs.local');
       assert.equal(sentConfigs[0]?.ethPhyMode, 1);
-      const trialAfterNoTrial = await httpJson(port, 'GET', `${base}/config/trial`, { cookie: adminCookie });
+      const trialAfterNoTrial = await httpJson(port, 'GET', `${base}/config/trial`, {
+        cookie: adminCookie,
+      });
       assert.equal(trialAfterNoTrial.body.status, 'none');
 
       // PUT /config with trial: true starts 300s trial
@@ -1624,71 +2042,160 @@ test('Full appliance admin routes: extended config, non-trial restart, ble, rtc,
       assert.ok(typeof cfgWithTrial.body.trialId === 'string');
 
       // Step-up enforced on mutating admin routes
-      assert.equal((await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: noStepUpCookie, body: { enabled: true } })).status, 403);
-      assert.equal((await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: noStepUpCookie, body: { epoch: 1765760400 } })).status, 403);
-      assert.equal((await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: noStepUpCookie, body: { tag: '*', level: 'info' } })).status, 403);
-      assert.equal((await httpJson(port, 'DELETE', `${base}/admin/coredump`, { cookie: noStepUpCookie })).status, 403);
+      assert.equal(
+        (
+          await httpJson(port, 'POST', `${base}/admin/ble`, {
+            cookie: noStepUpCookie,
+            body: { enabled: true },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await httpJson(port, 'PUT', `${base}/admin/rtc`, {
+            cookie: noStepUpCookie,
+            body: { epoch: 1765760400 },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await httpJson(port, 'POST', `${base}/admin/loglevel`, {
+            cookie: noStepUpCookie,
+            body: { tag: '*', level: 'info' },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await httpJson(port, 'DELETE', `${base}/admin/coredump`, { cookie: noStepUpCookie }))
+          .status,
+        403,
+      );
 
       // POST /admin/ble
-      const bleRes = await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: adminCookie, body: { enabled: false } });
+      const bleRes = await httpJson(port, 'POST', `${base}/admin/ble`, {
+        cookie: adminCookie,
+        body: { enabled: false },
+      });
       assert.equal(bleRes.status, 200);
       assert.deepEqual(bleRes.body, { ble: { enabled: false } });
-      assert.equal((await httpJson(port, 'POST', `${base}/admin/ble`, { cookie: adminCookie, body: { enabled: 'yes' } })).status, 400);
+      assert.equal(
+        (
+          await httpJson(port, 'POST', `${base}/admin/ble`, {
+            cookie: adminCookie,
+            body: { enabled: 'yes' },
+          })
+        ).status,
+        400,
+      );
 
       // GET & PUT /admin/rtc
       const rtcGet = await httpJson(port, 'GET', `${base}/admin/rtc`, { cookie: adminCookie });
       assert.equal(rtcGet.status, 200);
       assert.equal((rtcGet.body.rtc as Record<string, unknown>).sntpSynced, true);
 
-      const rtcPut = await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: adminCookie, body: { epoch: 1765760400 } });
+      const rtcPut = await httpJson(port, 'PUT', `${base}/admin/rtc`, {
+        cookie: adminCookie,
+        body: { epoch: 1765760400 },
+      });
       assert.equal(rtcPut.status, 200);
       assert.equal((rtcPut.body.rtc as Record<string, unknown>).epoch, 1765760400);
-      assert.equal((await httpJson(port, 'PUT', `${base}/admin/rtc`, { cookie: adminCookie, body: { epoch: -5 } })).status, 400);
+      assert.equal(
+        (
+          await httpJson(port, 'PUT', `${base}/admin/rtc`, {
+            cookie: adminCookie,
+            body: { epoch: -5 },
+          })
+        ).status,
+        400,
+      );
 
       // POST /admin/loglevel
-      const logRes = await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: adminCookie, body: { tag: 'dks_ws', level: 'debug' } });
+      const logRes = await httpJson(port, 'POST', `${base}/admin/loglevel`, {
+        cookie: adminCookie,
+        body: { tag: 'dks_ws', level: 'debug' },
+      });
       assert.equal(logRes.status, 200);
       assert.deepEqual(logRes.body, { loglevel: { tag: 'dks_ws', level: 'debug' } });
-      assert.equal((await httpJson(port, 'POST', `${base}/admin/loglevel`, { cookie: adminCookie, body: { tag: 'dks_ws', level: 'bad' } })).status, 400);
+      assert.equal(
+        (
+          await httpJson(port, 'POST', `${base}/admin/loglevel`, {
+            cookie: adminCookie,
+            body: { tag: 'dks_ws', level: 'bad' },
+          })
+        ).status,
+        400,
+      );
 
       // GET /admin/coredump?format=json
-      const cdSummary = await httpJson(port, 'GET', `${base}/admin/coredump?format=json`, { cookie: adminCookie });
+      const cdSummary = await httpJson(port, 'GET', `${base}/admin/coredump?format=json`, {
+        cookie: adminCookie,
+      });
       assert.equal(cdSummary.status, 200);
       assert.deepEqual(cdSummary.body, {
-        coredump: { present: true, totalBytes: elfPayload.length, summary: { task: 'dks_ws', pc: '0x4000abcd' } },
+        coredump: {
+          present: true,
+          totalBytes: elfPayload.length,
+          summary: { task: 'dks_ws', pc: '0x4000abcd' },
+        },
       });
 
       // GET /admin/coredump (raw .elf binary download)
-      const cdBin = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
-        const req = http.request({
-          hostname: '127.0.0.1',
-          port,
-          method: 'GET',
-          path: `${base}/admin/coredump`,
-          headers: { Host: 'bridge.example.test', Cookie: adminCookie },
-        }, (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (c: Buffer) => chunks.push(c));
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
-        });
+      const cdBin = await new Promise<{
+        status: number;
+        headers: http.IncomingHttpHeaders;
+        body: Buffer;
+      }>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            method: 'GET',
+            path: `${base}/admin/coredump`,
+            headers: { Host: 'bridge.example.test', Cookie: adminCookie },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        );
         req.on('error', reject);
         req.end();
       });
       assert.equal(cdBin.status, 200);
       assert.equal(cdBin.headers['content-type'], 'application/octet-stream');
-      assert.equal(cdBin.headers['content-disposition'], `attachment; filename="coredump-${kp.deviceId}.elf"`);
+      assert.equal(
+        cdBin.headers['content-disposition'],
+        `attachment; filename="coredump-${kp.deviceId}.elf"`,
+      );
       assert.equal(Buffer.compare(cdBin.body, elfPayload), 0);
 
       // DELETE /admin/coredump -> then GET returns 404
-      const cdDel = await httpJson(port, 'DELETE', `${base}/admin/coredump`, { cookie: adminCookie });
+      const cdDel = await httpJson(port, 'DELETE', `${base}/admin/coredump`, {
+        cookie: adminCookie,
+      });
       assert.equal(cdDel.status, 200);
       assert.deepEqual(cdDel.body, { erased: true });
 
-      const cdAfterDel = await httpJson(port, 'GET', `${base}/admin/coredump`, { cookie: adminCookie });
+      const cdAfterDel = await httpJson(port, 'GET', `${base}/admin/coredump`, {
+        cookie: adminCookie,
+      });
       assert.equal(cdAfterDel.status, 404);
 
       // Audit log recorded all 4 mutating admin ops
-      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, { cookie: adminCookie });
+      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, {
+        cookie: adminCookie,
+      });
       assert.equal(auditRes.status, 200);
       const actions = (auditRes.body.entries as Array<{ action: string }>).map((e) => e.action);
       assert.ok(actions.includes('ble_set'));
@@ -1725,7 +2232,15 @@ test('PUT /config rejects serverUrl and does not start trial when trial is undef
       onAdmin: (msg, ws) => {
         if (msg.op === 'config_set') {
           configSetCalls++;
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true, trialSeconds: 300 }));
+          ws.send(
+            JSON.stringify({
+              type: 'admin_result',
+              id: msg.id,
+              ok: true,
+              restarting: true,
+              trialSeconds: 300,
+            }),
+          );
         }
       },
     });
@@ -1752,7 +2267,12 @@ test('PUT /config rejects serverUrl and does not start trial when trial is undef
         body: { serverHost: 'trial-undef.example.test' },
       });
       assert.equal(cfgTrialUndef.status, 200);
-      assert.deepEqual(cfgTrialUndef.body, { ok: true, trialId: null, trialSeconds: 0, restarting: true });
+      assert.deepEqual(cfgTrialUndef.body, {
+        ok: true,
+        trialId: null,
+        trialSeconds: 0,
+        restarting: true,
+      });
       assert.equal(configSetCalls, 1);
     } finally {
       await sim.close();
@@ -1794,7 +2314,9 @@ test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure
       features: ['admin'],
       onAdmin: (msg, ws) => {
         if (msg.op === 'e220_write') {
-          ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: false, error: currentError }));
+          ws.send(
+            JSON.stringify({ type: 'admin_result', id: msg.id, ok: false, error: currentError }),
+          );
         }
       },
     });
@@ -1819,7 +2341,10 @@ test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure
 
       for (const tc of cases) {
         currentError = tc.fwError;
-        const res = await httpJson(port, 'PUT', `${base}/admin/e220`, { cookie: adminCookie, body });
+        const res = await httpJson(port, 'PUT', `${base}/admin/e220`, {
+          cookie: adminCookie,
+          body,
+        });
         assert.equal(res.status, tc.status, `status for ${tc.fwError}`);
         assert.equal(res.body.code, tc.code, `code for ${tc.fwError}`);
         if (tc.message) {
@@ -1827,7 +2352,9 @@ test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure
         }
       }
 
-      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, { cookie: adminCookie });
+      const auditRes = await httpJson(port, 'GET', `${base}/audit?limit=10`, {
+        cookie: adminCookie,
+      });
       assert.equal(auditRes.status, 200);
       const entries = auditRes.body.entries as Array<{
         action: string;

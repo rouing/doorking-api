@@ -14,7 +14,15 @@ import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
 import type { parseRelayStatus } from '../gate-pull.ts';
 import type { areaCodeUsage, BoardBuffers, EditOptions } from '../residents-edit.ts';
 import type { GateTransport, TransportDeps, TransportGate } from '../transports/index.ts';
-import type { AreaCodeMode, BoardFiles, BoardInfo, GateCapabilities, GatePrefs, ResidentRow, SystemFamily } from '../types.ts';
+import type {
+  AreaCodeMode,
+  BoardFiles,
+  BoardInfo,
+  GateCapabilities,
+  GatePrefs,
+  ResidentRow,
+  SystemFamily,
+} from '../types.ts';
 
 export type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 
@@ -93,7 +101,11 @@ export interface FamilySettingsCodec {
   /** Editable, non-secret setting keys tracked in working-copy diff and rebase state. */
   readonly editableKeys: ReadonlySet<string>;
   decodeSettings(files: BoardFiles, boardInfo?: BoardInfo | null): GateSetting[];
-  applySettingEdits(files: BoardFiles, changes: Record<string, unknown> | null | undefined, boardInfo?: BoardInfo | null): FamilyApplySettingsResult;
+  applySettingEdits(
+    files: BoardFiles,
+    changes: Record<string, unknown> | null | undefined,
+    boardInfo?: BoardInfo | null,
+  ): FamilyApplySettingsResult;
   /** Throws HTTP 409 when any actually-changed key introduces a duplicate relay-tone digit on active relays. */
   validateToneEdits(
     files: BoardFiles,
@@ -113,27 +125,58 @@ export interface FamilyDirectoryCodec {
   readonly maxEntryCodeLength: number;
   /** Standard digit length used when generating a new entry code (`4` for Series-30, `5` for Series-1812). */
   readonly entryCodeDigits: number;
-  parseDirectory(files: BoardFiles, mode: AreaCodeMode | null): { rows: ResidentRow[]; unassignedCards: string[] };
+  parseDirectory(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+  ): { rows: ResidentRow[]; unassignedCards: string[] };
   decodeWorking(files: BoardFiles, mode: AreaCodeMode | null): WorkingState;
-  buildFiles(base: BoardFiles, baseMode: AreaCodeMode | null, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles;
+  buildFiles(
+    base: BoardFiles,
+    baseMode: AreaCodeMode | null,
+    state: WorkingState,
+    opts?: FamilyBuildOptions,
+  ): BoardFiles;
   /** Extracts secret-only edits between `base` and `want` for families that store secrets outside `gate_settings`. */
   extractWorkingSecrets?(base: BoardFiles, want: BoardFiles): Record<string, string> | null;
-  withPointer(base: BoardFiles, baseMode: AreaCodeMode | null, built: BoardFiles, builtMode: AreaCodeMode | null): BoardFiles;
-  checkRoundTrip(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRoundTripResult;
-  checkRebuild(files: BoardFiles, mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRebuildResult;
+  withPointer(
+    base: BoardFiles,
+    baseMode: AreaCodeMode | null,
+    built: BoardFiles,
+    builtMode: AreaCodeMode | null,
+  ): BoardFiles;
+  checkRoundTrip(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    opts?: FamilyBuildOptions,
+  ): FamilyRoundTripResult;
+  checkRebuild(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    opts?: FamilyBuildOptions,
+  ): FamilyRebuildResult;
   fileDifferences(a: BoardFiles, b: BoardFiles): RoundTripProblem[];
   /** What changed, for History and the send preview; cut at 200 rows unless `opts.allRows`. */
   changeDetails(
-    before: BoardFiles, beforeMode: AreaCodeMode | null, after: BoardFiles, afterMode: AreaCodeMode | null, opts?: { allRows?: boolean },
+    before: BoardFiles,
+    beforeMode: AreaCodeMode | null,
+    after: BoardFiles,
+    afterMode: AreaCodeMode | null,
+    opts?: { allRows?: boolean },
   ): RecordChange[];
   unpackLocalSyncImage(image: Buffer): BoardFiles;
   packLocalSyncImage(files: BoardFiles): Buffer;
-  summaryCounts(files: BoardFiles, mode: AreaCodeMode | null): { residentsCount: number; cardsCount: number };
+  summaryCounts(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+  ): { residentsCount: number; cardsCount: number };
   /** Series-30 DKS Cloud SOAP `{residents,vendors}` UserID tag counts (omitted on families without SOAP counts). */
   soapResidentCounts?(files: BoardFiles, mode: AreaCodeMode | null): [number, number];
   /** The area-code mode the files state by themselves, or `null` (omitted on families without area-code modes). */
   modeEvidence?(files: BoardFiles): AreaCodeMode | null;
-  phoneFields(raw: string, existing?: { phone?: string; areaCode?: string; keepLeadingOne?: boolean }): { phone: string; areaCode: string } | null;
+  phoneFields(
+    raw: string,
+    existing?: { phone?: string; areaCode?: string; keepLeadingOne?: boolean },
+  ): { phone: string; areaCode: string } | null;
   generateEntryCode(taken: Iterable<string>, files?: BoardFiles): string;
   /** Whether canonicalizing a route `:code` requires reading the gate's configured directory-code digit count. */
   readonly needsWorkingDirDigits: boolean;
@@ -154,19 +197,42 @@ export interface FamilyDirectoryCodec {
   /** Normalizes a route `:code` parameter (`strict: false` returns `null` on invalid format instead of throwing). */
   canonicalCode(raw: string, opts?: { dirDigits?: number | null; strict?: boolean }): string | null;
   /** Finds a resident row and canonical code in decoded working files for `PUT /residents/:code`. */
-  matchResidentRow(files: BoardFiles, mode: AreaCodeMode | null, rawCode: string): { code: string; row: ResidentRow | undefined };
+  matchResidentRow(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    rawCode: string,
+  ): { code: string; row: ResidentRow | undefined };
   /** Pre-validates a `POST /residents` request body before opening `withHistory` (portal/email checks). */
   validateCreateBody(body: Record<string, unknown>): { previewSummary: string; error?: string };
   /** Creates a resident/vendor/device entry on working files and returns the resolved code, portal eligibility, and summary. */
-  createResident(files: BoardFiles, mode: AreaCodeMode | null, body: Record<string, unknown>, opts: EditOptions): DirectoryCreateResult;
+  createResident(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    body: Record<string, unknown>,
+    opts: EditOptions,
+  ): DirectoryCreateResult;
   /** Validates `PUT /residents/:code` body fields before applying the edit. */
   validateUpdateBody(body: Record<string, unknown>): void;
   /** Applies an edit to an existing entry in working files. */
-  updateResident(files: BoardFiles, mode: AreaCodeMode | null, code: string, fields: Record<string, unknown>, opts: EditOptions): { files: BoardFiles; mode: AreaCodeMode | null };
+  updateResident(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    code: string,
+    fields: Record<string, unknown>,
+    opts: EditOptions,
+  ): { files: BoardFiles; mode: AreaCodeMode | null };
   /** Clears an entry's data while keeping its directory slot (on 1812, clears the fixed slot). */
-  deleteResident(files: BoardFiles, mode: AreaCodeMode | null, code: string): { files: BoardFiles; mode: AreaCodeMode | null };
+  deleteResident(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    code: string,
+  ): { files: BoardFiles; mode: AreaCodeMode | null };
   /** Removes a directory code from the board (on 1812, clears the fixed slot). */
-  removeDirectoryCode(files: BoardFiles, mode: AreaCodeMode | null, code: string): { files: BoardFiles; mode: AreaCodeMode | null };
+  removeDirectoryCode(
+    files: BoardFiles,
+    mode: AreaCodeMode | null,
+    code: string,
+  ): { files: BoardFiles; mode: AreaCodeMode | null };
   /** Executes a bulk resident action (`setSecurityLevel`, `delete`, or `removeCode`) across `rawCodes`. */
   bulkResidents(
     files: BoardFiles,
@@ -182,7 +248,11 @@ export interface FamilyDirectoryCodec {
     rawRows: unknown[],
     opts: {
       editOpts: EditOptions;
-      checkProfileRefusal?: (before: BoardBuffers, after: BoardBuffers, fields: Record<string, unknown>) => string | null;
+      checkProfileRefusal?: (
+        before: BoardBuffers,
+        after: BoardBuffers,
+        fields: Record<string, unknown>,
+      ) => string | null;
     },
   ): DirectoryImportResult;
 }
@@ -192,7 +262,10 @@ export interface FamilyTransactionCodec {
   readonly recordSize: number;
   parseRaw(rawHex: string, year?: number): RcvRecord;
   orderPull(buf: Buffer, pulledAt?: Date): RcvRecord[];
-  decodeEvent(transaction: { raw: string; eventFlags?: number }, relayLabels?: RelayLabels): RcvEvent;
+  decodeEvent(
+    transaction: { raw: string; eventFlags?: number },
+    relayLabels?: RelayLabels,
+  ): RcvEvent;
   decodeRelayNumbers(transaction: { raw: string }): number[];
   hasValidDate(record: RcvRecord): boolean;
   recordTime(record: RcvRecord): number;
@@ -200,7 +273,12 @@ export interface FamilyTransactionCodec {
   hour24(record: Pick<RcvRecord, 'hour' | 'pm'>): number | null;
   dedupKey(raw: string): string;
   /** SQL `LIKE` prefix (without trailing `%`) matching `tx_history.raw` for the given minute, or `null` if unindexed. */
-  minuteRawPrefix(minute: { month: number; day: number; hour: number; minute: number }): string | null;
+  minuteRawPrefix(minute: {
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+  }): string | null;
   /**
    * SQL `LIKE` patterns matching the `tx_history.raw` of records that are kept in the history (so a pull still lines
    * up with the saved tail) but never listed, counted or alerted on.
@@ -226,7 +304,11 @@ export interface FamilyRelayCodec {
   parseStatus(raw: string): RelayStatus[];
   relayLabels(working: BoardFiles | null, prefs?: GatePrefs | null): Record<string, string>;
   /** The relays a command may open; relay 0 and every relay at or above `caps.maxRelays` are left out when `caps` does not offer them. */
-  openableRelays(base: BoardFiles | null, prefs: GatePrefs | null | undefined, caps: Pick<GateCapabilities, 'supportsRelay0' | 'maxRelays'>): number[];
+  openableRelays(
+    base: BoardFiles | null,
+    prefs: GatePrefs | null | undefined,
+    caps: Pick<GateCapabilities, 'supportsRelay0' | 'maxRelays'>,
+  ): number[];
   commandRelays(prefs?: GatePrefs | null): number[];
 }
 

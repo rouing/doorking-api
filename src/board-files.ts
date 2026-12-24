@@ -6,22 +6,66 @@
  */
 import type { AreaCodeMode, ResidentRow } from './types.ts';
 
-interface NamesLayout { areaCodeMode: AreaCodeMode; areaCodeOffset: number; areaCodeSlots: number; directoryOffset: number }
-interface PhoneFields { areaCodeIndex: number | null; phone: string | null }
-interface PhoneEntry {
-  recordOffset: number; directoryCode: string | null; areaCodeIndex: number | null; phone: string | null;
-  entryCode: string | null; securityLevel: number; elevatorRef: number; floor: number | null;
+interface NamesLayout {
+  areaCodeMode: AreaCodeMode;
+  areaCodeOffset: number;
+  areaCodeSlots: number;
+  directoryOffset: number;
 }
-export interface ResidentsData { rows: ResidentRow[]; unassignedCards: string[] }
-interface CardEntry { cardNumber: string; directoryCode: string | null; massEnable?: boolean; securityLevel?: number }
-interface DirectoryEntry { entryOffset: number; directoryCode: string; name: string; flag: number; vendor: boolean; hidden: boolean }
+interface PhoneFields {
+  areaCodeIndex: number | null;
+  phone: string | null;
+}
+interface PhoneEntry {
+  recordOffset: number;
+  directoryCode: string | null;
+  areaCodeIndex: number | null;
+  phone: string | null;
+  entryCode: string | null;
+  securityLevel: number;
+  elevatorRef: number;
+  floor: number | null;
+}
+export interface ResidentsData {
+  rows: ResidentRow[];
+  unassignedCards: string[];
+}
+interface CardEntry {
+  cardNumber: string;
+  directoryCode: string | null;
+  massEnable?: boolean;
+  securityLevel?: number;
+}
+interface DirectoryEntry {
+  entryOffset: number;
+  directoryCode: string;
+  name: string;
+  flag: number;
+  vendor: boolean;
+  hidden: boolean;
+}
 export interface RcvRecord {
-  month: number; day: number; hour: number; minute: number; pm: boolean; eventFlags: number;
-  codeType: number; code: string | null; raw: string; year?: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  pm: boolean;
+  eventFlags: number;
+  codeType: number;
+  code: string | null;
+  raw: string;
+  year?: number;
 }
 export interface RcvEvent {
-  eventType: string; number: string | null; name: string; access: string; relay: string; apb: string;
-  lookup: 'directory' | 'entryCode' | 'card' | null; alarm?: boolean; emailSent?: boolean;
+  eventType: string;
+  number: string | null;
+  name: string;
+  access: string;
+  relay: string;
+  apb: string;
+  lookup: 'directory' | 'entryCode' | 'card' | null;
+  alarm?: boolean;
+  emailSent?: boolean;
 }
 export type RelayLabels = Partial<Record<string, string>>; // prefs.relayLabels, keyed '0'-'18' by relay number
 
@@ -83,7 +127,8 @@ export function namesEntryCode(buf: Buffer, offset: number): string | null {
  * @param offset - Byte offset.
  * @returns True when the condition holds.
  */
-const isNamesEntryAt = (buf: Buffer, offset: number): boolean => namesEntryCode(buf, offset) !== null;
+const isNamesEntryAt = (buf: Buffer, offset: number): boolean =>
+  namesEntryCode(buf, offset) !== null;
 
 /**
  * Whether a names.bin shows its directory at 0xC00 by itself: no entry at 0xF80, and an entry at 0xC00 or a 63,104-byte
@@ -118,7 +163,12 @@ export function namesModeEvidence(names: Uint8Array): AreaCodeMode | null {
   return has10AcTable ? 10 : null;
 }
 
-const NAMES_10_OVER_IP: NamesLayout = { areaCodeMode: 10, areaCodeOffset: 0x44, areaCodeSlots: 10, directoryOffset: 0xf80 };
+const NAMES_10_OVER_IP: NamesLayout = {
+  areaCodeMode: 10,
+  areaCodeOffset: 0x44,
+  areaCodeSlots: 10,
+  directoryOffset: 0xf80,
+};
 
 /**
  * Layout of a names.bin in the given area-code mode (the mode recorded with the stored copy). In 10 mode the
@@ -132,14 +182,17 @@ const NAMES_10_OVER_IP: NamesLayout = { areaCodeMode: 10, areaCodeOffset: 0x44, 
  * @throws Error when `mode` is missing (`undefined`).
  */
 export function namesLayout(buf: Buffer, mode: AreaCodeMode | null): NamesLayout {
-  if (mode === undefined) throw new Error('namesLayout needs the area-code mode of the copy (10, 255 or null)');
+  if (mode === undefined)
+    throw new Error('namesLayout needs the area-code mode of the copy (10, 255 or null)');
   if (mode === null) {
     if (namesModeEvidence(buf) !== 10) return NAMES_LAYOUTS[255];
     return directoryAtC00(buf) ? NAMES_LAYOUTS[10] : NAMES_10_OVER_IP;
   }
   if (mode === 255) return NAMES_LAYOUTS[255];
   if (buf.length === NAMES_10_LENGTH) return NAMES_LAYOUTS[10];
-  const dirAtC00 = !isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset) && isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset);
+  const dirAtC00 =
+    !isNamesEntryAt(buf, NAMES_LAYOUTS[255].directoryOffset) &&
+    isNamesEntryAt(buf, NAMES_LAYOUTS[10].directoryOffset);
   return dirAtC00 ? NAMES_LAYOUTS[10] : NAMES_10_OVER_IP;
 }
 
@@ -163,7 +216,10 @@ export function readPhoneFields(rec: Buffer, areaCodeMode = 255): PhoneFields {
     };
   }
   const areaByte = rec[2];
-  return { areaCodeIndex: areaByte === undefined || areaByte === 0xff ? null : areaByte, phone: allFF(rec.subarray(3, 6)) ? null : localNumber255(rec) };
+  return {
+    areaCodeIndex: areaByte === undefined || areaByte === 0xff ? null : areaByte,
+    phone: allFF(rec.subarray(3, 6)) ? null : localNumber255(rec),
+  };
 }
 
 // 255-mode local number: leading zeros from byte 3's high nibble, then the value as written (no other padding).
@@ -187,13 +243,21 @@ function localNumber255(rec: Buffer): string {
  * @throws Error when validation or the underlying operation fails.
  */
 export function writePhoneFields(
-  buf: Buffer, offset: number,
+  buf: Buffer,
+  offset: number,
   { areaCodeIndex, phone }: { areaCodeIndex?: number | null; phone?: string | number | null },
   areaCodeMode = 255,
 ): void {
   if (areaCodeMode === 10) {
-    if (areaCodeIndex !== null && areaCodeIndex !== undefined && !(areaCodeIndex >= 0 && areaCodeIndex <= 9)) throw new Error(`Area-code index ${areaCodeIndex} does not fit 10-area-code mode`);
-    const hex = (areaCodeIndex === null || areaCodeIndex === undefined ? 'f' : String(areaCodeIndex)) + (phone === null || phone === undefined ? 'fffffff' : String(phone).padStart(7, '0'));
+    if (
+      areaCodeIndex !== null &&
+      areaCodeIndex !== undefined &&
+      !(areaCodeIndex >= 0 && areaCodeIndex <= 9)
+    )
+      throw new Error(`Area-code index ${areaCodeIndex} does not fit 10-area-code mode`);
+    const hex =
+      (areaCodeIndex === null || areaCodeIndex === undefined ? 'f' : String(areaCodeIndex)) +
+      (phone === null || phone === undefined ? 'fffffff' : String(phone).padStart(7, '0'));
     Buffer.from(hex, 'hex').copy(buf, offset + 2);
     return;
   }
@@ -205,7 +269,8 @@ export function writePhoneFields(
   }
   if (typed.length > 7) throw new Error(`Phone number ${typed} is longer than 7 digits`);
   let leadingZeros = 0;
-  while (leadingZeros < typed.length - 1 && leadingZeros < 6 && typed[leadingZeros] === '0') leadingZeros++;
+  while (leadingZeros < typed.length - 1 && leadingZeros < 6 && typed[leadingZeros] === '0')
+    leadingZeros++;
   const value = Number(typed);
   buf[offset + 3] = ((value >> 16) & 0xff) | (leadingZeros > 0 ? (leadingZeros + 9) << 4 : 0);
   buf[offset + 4] = (value >> 8) & 0xff;
@@ -237,7 +302,10 @@ export function bcd(bytes: Iterable<number>): string | null {
 export const allFF = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0xff);
 
 /** Visits each occupied 10-byte phone.bin record (skipping 0xFFFF directory-code slots). Return `false` to stop early. */
-export function forEachPhoneRecord(buf: Buffer, fn: (rec: Buffer, offset: number) => boolean | void): void {
+export function forEachPhoneRecord(
+  buf: Buffer,
+  fn: (rec: Buffer, offset: number) => boolean | void,
+): void {
   for (let offset = 0; offset + PHONE_RECORD_SIZE <= buf.length; offset += PHONE_RECORD_SIZE) {
     const rec = buf.subarray(offset, offset + PHONE_RECORD_SIZE);
     if (allFF(rec.subarray(0, 2))) continue;
@@ -246,7 +314,10 @@ export function forEachPhoneRecord(buf: Buffer, fn: (rec: Buffer, offset: number
 }
 
 /** Visits each occupied 4-byte cards.bin record (skipping all-0xFF slots). Return `false` to stop early. */
-export function forEachCardRecord(buf: Buffer, fn: (rec: Buffer, offset: number) => boolean | void): void {
+export function forEachCardRecord(
+  buf: Buffer,
+  fn: (rec: Buffer, offset: number) => boolean | void,
+): void {
   for (let offset = 0; offset + CARD_RECORD_SIZE <= buf.length; offset += CARD_RECORD_SIZE) {
     const rec = buf.subarray(offset, offset + CARD_RECORD_SIZE);
     if (allFF(rec)) continue;
@@ -321,7 +392,11 @@ export function parseNamesBin(buf: Buffer, mode: AreaCodeMode | null) {
   }
   while (areaCodes.length && areaCodes[areaCodes.length - 1] === null) areaCodes.pop();
   const directory: DirectoryEntry[] = [];
-  for (let offset = layout.directoryOffset; offset + NAMES_ENTRY_SIZE <= buf.length; offset += NAMES_ENTRY_SIZE) {
+  for (
+    let offset = layout.directoryOffset;
+    offset + NAMES_ENTRY_SIZE <= buf.length;
+    offset += NAMES_ENTRY_SIZE
+  ) {
     const code = namesEntryCode(buf, offset);
     if (!code) break;
     const flag = buf[offset + 15];
@@ -336,7 +411,12 @@ export function parseNamesBin(buf: Buffer, mode: AreaCodeMode | null) {
       hidden: !(flagByte & 0x20),
     });
   }
-  return { areaCodeMode: layout.areaCodeMode, dirDigits: namesDirDigits(buf), areaCodes, directory };
+  return {
+    areaCodeMode: layout.areaCodeMode,
+    dirDigits: namesDirDigits(buf),
+    areaCodes,
+    directory,
+  };
 }
 
 /**
@@ -355,7 +435,8 @@ export function parseRcvOut(buf: Buffer): RcvRecord[] {
     const codeBytes = rec.subarray(5, 7);
     let code: string | null = null;
     if (!allFF(codeBytes)) {
-      code = codeType === 0x02 ? String(codeBytes.readUInt16BE(0)).padStart(5, '0') : bcd(codeBytes);
+      code =
+        codeType === 0x02 ? String(codeBytes.readUInt16BE(0)).padStart(5, '0') : bcd(codeBytes);
     }
     const b2 = rec[2] ?? 0;
     records.push({
@@ -376,48 +457,110 @@ export function parseRcvOut(buf: Buffer): RcvRecord[] {
 /** A transaction record's local timestamp in milliseconds (`record.year` must be set). */
 export function recordTime(record: RcvRecord): number {
   const hour24 = (record.hour % 12) + (record.pm ? 12 : 0);
-  return new Date(record.year as number, record.month - 1, record.day, hour24, record.minute).getTime();
+  return new Date(
+    record.year as number,
+    record.month - 1,
+    record.day,
+    hour24,
+    record.minute,
+  ).getTime();
 }
 
 /** Event types from DoorKing32's transaction decoder (byte 4 of each rcv_out.bin record). */
-const SYSTEM_EVENTS: Record<number, string> = { 5: 'H/U', 6: 'Admit', 7: 'Hold', 8: 'Rels', 9: '1 Hour', 10: 'Hr Rel' };
-const LINK_EVENTS: Record<number, [string, string]> = {
-  0x0d: ['Modem-to-Modem', 'Download Data'], 0x0e: ['Modem-to-Modem', 'Upload Data'],
-  0x0f: ['Modem-to-Modem', 'Upload Transaction'], 0x10: ['Modem-to-Modem', 'Unsuccessful'],
-  0x11: ['Modem-to-Modem', 'Download Changes Only Data'], 0x12: ['Modem-to-Modem', 'Download Data Failed'],
-  0x13: ['Modem-to-Modem', 'Upload Data Failed'], 0x14: ['Modem-to-Modem', 'Upload Transactions Failed'],
-  0x15: ['Modem-to-Modem', 'Download Chgs Only Failed'],
-  0x16: ['RS232', 'Download Data'], 0x17: ['RS232', 'Upload Data'], 0x18: ['RS232', 'Upload Trans'],
-  0x19: ['RS232', 'Download Data - Failed'], 0x1a: ['RS232', 'Upload Data - Failed'],
-  0x1b: ['RS232', 'Upload Trans - Failed'], 0x1c: ['RS232', 'Unsuccessful'],
-  0x1d: ['RS232', 'Database is Up To Date'], 0x1e: ['Modem', 'Database is Up To Date'],
+const SYSTEM_EVENTS: Record<number, string> = {
+  5: 'H/U',
+  6: 'Admit',
+  7: 'Hold',
+  8: 'Rels',
+  9: '1 Hour',
+  10: 'Hr Rel',
 };
-const APB_RESYNC = ['Re-Sync All Manually', 'Re-Sync All By Download', 'Re-Sync One Manually',
-  'Re-Sync List By Download', 'Scheduled Re-Sync All'];
-const APB_COUNTER = ['Set Facility Counter Manually', 'Set Facility Counter By Download',
-  'Users In Facility', 'Dec Facility Counter Past Zero'];
+const LINK_EVENTS: Record<number, [string, string]> = {
+  0x0d: ['Modem-to-Modem', 'Download Data'],
+  0x0e: ['Modem-to-Modem', 'Upload Data'],
+  0x0f: ['Modem-to-Modem', 'Upload Transaction'],
+  0x10: ['Modem-to-Modem', 'Unsuccessful'],
+  0x11: ['Modem-to-Modem', 'Download Changes Only Data'],
+  0x12: ['Modem-to-Modem', 'Download Data Failed'],
+  0x13: ['Modem-to-Modem', 'Upload Data Failed'],
+  0x14: ['Modem-to-Modem', 'Upload Transactions Failed'],
+  0x15: ['Modem-to-Modem', 'Download Chgs Only Failed'],
+  0x16: ['RS232', 'Download Data'],
+  0x17: ['RS232', 'Upload Data'],
+  0x18: ['RS232', 'Upload Trans'],
+  0x19: ['RS232', 'Download Data - Failed'],
+  0x1a: ['RS232', 'Upload Data - Failed'],
+  0x1b: ['RS232', 'Upload Trans - Failed'],
+  0x1c: ['RS232', 'Unsuccessful'],
+  0x1d: ['RS232', 'Database is Up To Date'],
+  0x1e: ['Modem', 'Database is Up To Date'],
+};
+const APB_RESYNC = [
+  'Re-Sync All Manually',
+  'Re-Sync All By Download',
+  'Re-Sync One Manually',
+  'Re-Sync List By Download',
+  'Scheduled Re-Sync All',
+];
+const APB_COUNTER = [
+  'Set Facility Counter Manually',
+  'Set Facility Counter By Download',
+  'Users In Facility',
+  'Dec Facility Counter Past Zero',
+];
 /**
  * Gate operator / 1601 / Tracker status events: cards.bin-type (0x02) records numbered 0xFF80-0xFFFF, with the text
  * DoorKing32 shows (.data:00667e60; the other 93 numbers have no text). alarm: the ones it flags as alarms.
  */
-export const BOARD_STATUS_EVENTS: Readonly<Record<number, { text: string; alarm: boolean }>> = Object.freeze(Object.fromEntries(([
-  [0xff80, 'Gate Close Edge Activated'], [0xff81, 'Gate Shut Down', true], [0xff82, 'Gate Reset Pushed'],
-  [0xffa0, 'Gate Shut Down', true], [0xffa1, 'Gate Reset Pushed'], [0xffa2, 'Gate Beam on 5 Minutes'],
-  [0xffa3, 'Gate Max Run Timer Expired'], [0xffe0, 'Gate Operated 100 Times'], [0xffe1, 'Gate Forced', true],
-  [0xffe2, 'Gate Obstruction', true], [0xffe3, 'Gate Power On'], [0xffe4, 'Gate Key 1 on 5 Minutes'],
-  [0xffe5, 'Gate Key 2 on 5 Minutes'], [0xffe6, 'Gate Reverse on 5 Minutes'], [0xffe7, 'Gate 14ft on 5 Minutes'],
-  [0xffe8, 'Gate Input on 5 Minutes Released'], [0xffe9, 'Gate Stop on 5 Minutes'], [0xffea, 'Gate Reverse Loop on 5 Minutes'],
-  [0xffeb, 'Gate Exit Loop on 5 Minutes'], [0xffec, '1601 Up on 5 Minutes'], [0xffed, '1601 Down on 5 Minutes'],
-  [0xffee, '1601 Up Loop on 5 Minutes'], [0xffef, '1601 Down Loop on 5 Minutes'], [0xfff0, '1601 Power On'],
-  [0xfff1, '1601 Input on 5 Minutes Released'], [0xfff2, 'Pedestrian Gate Stuck Open', true], [0xfff3, 'Pedestrian Gate Closed'],
-  [0xfff4, '1601 Obstruction', true], [0xfff5, 'Gate Open on 5 Minutes'], [0xfff6, 'Gate Close on 5 Minutes'],
-  [0xfff7, 'Gate 1 Power Off'], [0xfff8, '1601 Power Off'], [0xfffb, 'Gate Open Beam on 5 Minutes'],
-  [0xfffc, 'Gate Close Beam on 5 Minutes'], [0xfffd, 'Gate Open Edge Activated'],
-] as [number, string, boolean?][]).map(([code, text, alarm]) => [code, { text, alarm: Boolean(alarm) }])));
+export const BOARD_STATUS_EVENTS: Readonly<Record<number, { text: string; alarm: boolean }>> =
+  Object.freeze(
+    Object.fromEntries(
+      (
+        [
+          [0xff80, 'Gate Close Edge Activated'],
+          [0xff81, 'Gate Shut Down', true],
+          [0xff82, 'Gate Reset Pushed'],
+          [0xffa0, 'Gate Shut Down', true],
+          [0xffa1, 'Gate Reset Pushed'],
+          [0xffa2, 'Gate Beam on 5 Minutes'],
+          [0xffa3, 'Gate Max Run Timer Expired'],
+          [0xffe0, 'Gate Operated 100 Times'],
+          [0xffe1, 'Gate Forced', true],
+          [0xffe2, 'Gate Obstruction', true],
+          [0xffe3, 'Gate Power On'],
+          [0xffe4, 'Gate Key 1 on 5 Minutes'],
+          [0xffe5, 'Gate Key 2 on 5 Minutes'],
+          [0xffe6, 'Gate Reverse on 5 Minutes'],
+          [0xffe7, 'Gate 14ft on 5 Minutes'],
+          [0xffe8, 'Gate Input on 5 Minutes Released'],
+          [0xffe9, 'Gate Stop on 5 Minutes'],
+          [0xffea, 'Gate Reverse Loop on 5 Minutes'],
+          [0xffeb, 'Gate Exit Loop on 5 Minutes'],
+          [0xffec, '1601 Up on 5 Minutes'],
+          [0xffed, '1601 Down on 5 Minutes'],
+          [0xffee, '1601 Up Loop on 5 Minutes'],
+          [0xffef, '1601 Down Loop on 5 Minutes'],
+          [0xfff0, '1601 Power On'],
+          [0xfff1, '1601 Input on 5 Minutes Released'],
+          [0xfff2, 'Pedestrian Gate Stuck Open', true],
+          [0xfff3, 'Pedestrian Gate Closed'],
+          [0xfff4, '1601 Obstruction', true],
+          [0xfff5, 'Gate Open on 5 Minutes'],
+          [0xfff6, 'Gate Close on 5 Minutes'],
+          [0xfff7, 'Gate 1 Power Off'],
+          [0xfff8, '1601 Power Off'],
+          [0xfffb, 'Gate Open Beam on 5 Minutes'],
+          [0xfffc, 'Gate Close Beam on 5 Minutes'],
+          [0xfffd, 'Gate Open Edge Activated'],
+        ] as [number, string, boolean?][]
+      ).map(([code, text, alarm]) => [code, { text, alarm: Boolean(alarm) }]),
+    ),
+  );
 const BOARD_STATUS_MIN = 0xff80;
 
 // The name of relay n (0-18): its label, else "Relay n".
-const relayName = (relayLabels: RelayLabels | undefined, relay: number): string => relayLabels?.[String(relay)] || `Relay ${relay}`;
+const relayName = (relayLabels: RelayLabels | undefined, relay: number): string =>
+  relayLabels?.[String(relay)] || `Relay ${relay}`;
 
 /**
  * Byte 7 as relay names: 0x12 = relay 0, 0x00 = relay 1, 0x01 = relay 2, 0x02-0x11 = Tracker boards 1-16 (relays 3-18),
@@ -430,7 +573,12 @@ const relayName = (relayLabels: RelayLabels | undefined, relay: number): string 
 function relayText(flags: number, relayLabels?: RelayLabels): string {
   if (flags === 0x12) return relayName(relayLabels, 0);
   if (flags <= 0x11) return relayName(relayLabels, flags + 1);
-  const combos: Record<number, number[]> = { 0xfc: [0, 1], 0xfd: [0, 2], 0xfe: [1, 2], 0xff: [0, 1, 2] };
+  const combos: Record<number, number[]> = {
+    0xfc: [0, 1],
+    0xfd: [0, 2],
+    0xfe: [1, 2],
+    0xff: [0, 1, 2],
+  };
   return (combos[flags] || []).map((relay) => relayName(relayLabels, relay)).join(', ');
 }
 
@@ -448,7 +596,15 @@ export function decodeRcvEvent(transaction: { raw: string }, relayLabels?: Relay
   const rec = Buffer.from(transaction.raw, 'hex');
   const type = rec[4] ?? 0;
   const isApb = type >= 0x22 && type <= 0x25;
-  const event: RcvEvent = { eventType: '', number: '', name: '', access: '', relay: '', apb: '', lookup: null };
+  const event: RcvEvent = {
+    eventType: '',
+    number: '',
+    name: '',
+    access: '',
+    relay: '',
+    apb: '',
+    lookup: null,
+  };
 
   event.access = !((rec[2] ?? 0) & 0x40) ? 'Deny' : isApb ? 'Open' : 'Admit';
   if (!(type === 5 || (type > 0x0c && !isApb))) event.relay = relayText(rec[7] ?? 0, relayLabels);
@@ -472,7 +628,17 @@ export function decodeRcvRelayNumbers(transaction: { raw: string }): number[] {
   if (type === 5 || (type > 0x0c && !isApb)) return [];
   if ((type === 0 || type === 1) && access === 'Deny') return [];
   if (type === 2 && rec.readUInt16BE(5) >= BOARD_STATUS_MIN) return [];
-  if (!(type === 0 || type === 1 || type === 2 || type === 4 || SYSTEM_EVENTS[type] || type === 0x0b || type === 0x0c || isApb)) return [];
+  if (!(
+    type === 0 ||
+    type === 1 ||
+    type === 2 ||
+    type === 4 ||
+    SYSTEM_EVENTS[type] ||
+    type === 0x0b ||
+    type === 0x0c ||
+    isApb
+  ))
+    return [];
   const flags = rec[7] ?? 0;
   if (flags === 0x12) return [0];
   if (flags >= 0 && flags <= 0x11) return [flags + 1];
@@ -495,30 +661,63 @@ function eventDetails(rec: Buffer, access: string): Partial<RcvEvent> {
   const sub = rec[7] ?? 0;
   const card = String(rec.readUInt16BE(5)).padStart(5, '0');
   if (type === 0 || type === 1) {
-    return { eventType: type === 0 ? 'Directory' : 'Entry Code', number: bcd(rec.subarray(5, 7)), lookup: type === 0 ? 'directory' : 'entryCode',
-      ...(access === 'Deny' && { relay: '' }) };
+    return {
+      eventType: type === 0 ? 'Directory' : 'Entry Code',
+      number: bcd(rec.subarray(5, 7)),
+      lookup: type === 0 ? 'directory' : 'entryCode',
+      ...(access === 'Deny' && { relay: '' }),
+    };
   }
   if (type === 2) {
     const status = rec.readUInt16BE(5);
     if (status >= BOARD_STATUS_MIN) {
       const known = BOARD_STATUS_EVENTS[status];
-      return { eventType: 'Board Status', number: card, access: '', relay: '', lookup: null,
-        name: known ? known.text : `Board status 0x${status.toString(16).toUpperCase()}`, ...(known?.alarm && { alarm: true }) };
+      return {
+        eventType: 'Board Status',
+        number: card,
+        access: '',
+        relay: '',
+        lookup: null,
+        name: known ? known.text : `Board status 0x${status.toString(16).toUpperCase()}`,
+        ...(known?.alarm && { alarm: true }),
+      };
     }
     return { eventType: 'Cards', number: card, lookup: 'card' };
   }
   if (type === 4) return { eventType: 'Open Request' };
   const sysAccess = SYSTEM_EVENTS[type];
   if (sysAccess) return { eventType: 'System', access: sysAccess };
-  if (type === 0x0b || type === 0x0c) return { eventType: type === 0x0b ? 'Hold Begin' : 'Hold End', access: type === 0x0b ? 'Hold' : 'Rels' };
+  if (type === 0x0b || type === 0x0c)
+    return {
+      eventType: type === 0x0b ? 'Hold Begin' : 'Hold End',
+      access: type === 0x0b ? 'Hold' : 'Rels',
+    };
   const link = LINK_EVENTS[type];
   if (link) return { eventType: link[0], name: link[1], access: '' };
   if (type === 0x20) {
-    return { eventType: 'APB Re-Sync', name: APB_RESYNC[sub] || '', access: '', relay: '', ...((sub === 2 || sub === 3) && { number: card }) };
+    return {
+      eventType: 'APB Re-Sync',
+      name: APB_RESYNC[sub] || '',
+      access: '',
+      relay: '',
+      ...((sub === 2 || sub === 3) && { number: card }),
+    };
   }
-  if (type === 0x21) return { eventType: 'APB Counter', name: APB_COUNTER[sub] || '', number: card, access: '', relay: '' };
+  if (type === 0x21)
+    return {
+      eventType: 'APB Counter',
+      name: APB_COUNTER[sub] || '',
+      number: card,
+      access: '',
+      relay: '',
+    };
   if (type >= 0x22 && type <= 0x25) {
-    return { eventType: type <= 0x23 ? 'APB Okay' : 'APB Violation', apb: type % 2 === 0 ? 'IN' : 'OUT', number: card, lookup: 'card' };
+    return {
+      eventType: type <= 0x23 ? 'APB Okay' : 'APB Violation',
+      apb: type % 2 === 0 ? 'IN' : 'OUT',
+      number: card,
+      lookup: 'card',
+    };
   }
   return { eventType: `Type 0x${type.toString(16).padStart(2, '0')}`, access: '', relay: '' };
 }
@@ -536,13 +735,18 @@ const CLOCK_AHEAD_MS = 2 * 86400000; // how far ahead of the server's clock the 
 
 // TMP.BIN framing: whole records plus a 6-byte trailer starting with the 99 99 magic.
 export const hasRingTrailer = (buf: Buffer): boolean =>
-  buf.length >= 6 && buf.length % 10 === 6 && buf[buf.length - 6] === 0x99 && buf[buf.length - 5] === 0x99;
+  buf.length >= 6 &&
+  buf.length % 10 === 6 &&
+  buf[buf.length - 6] === 0x99 &&
+  buf[buf.length - 5] === 0x99;
 
 // Ring records oldest -> newest from the trailer's wrap flag and next write index (unchanged when the index is bad).
 function ringOrder(records: RcvRecord[], trailer: Buffer): RcvRecord[] {
   const next = (trailer.readUIntBE(3, 3) - 0xa0000) / 10;
   if (!Number.isInteger(next) || next < 0 || next > records.length) return records;
-  return trailer[2] === 0x99 ? [...records.slice(next), ...records.slice(0, next)] : records.slice(0, next);
+  return trailer[2] === 0x99
+    ? [...records.slice(next), ...records.slice(0, next)]
+    : records.slice(0, next);
 }
 
 /**
@@ -558,7 +762,9 @@ function ringOrder(records: RcvRecord[], trailer: Buffer): RcvRecord[] {
 export function orderRcvOut(buf: Buffer, pulledAt: Date = new Date()): RcvRecord[] {
   if (!buf.length) return [];
   const records = parseRcvOut(buf);
-  const ordered = hasRingTrailer(buf) ? ringOrder(records, buf.subarray(buf.length - 6)) : records.filter((record) => !/^f+$/.test(record.raw));
+  const ordered = hasRingTrailer(buf)
+    ? ringOrder(records, buf.subarray(buf.length - 6))
+    : records.filter((record) => !/^f+$/.test(record.raw));
   /**
    * Walking back from the newest, a record dated after the newer one belongs to the year before. A gate clock may run
    * up to CLOCK_AHEAD_MS ahead of the server's (so the newest records may even be in the next year), and records with
@@ -592,7 +798,11 @@ export function orderRcvOut(buf: Buffer, pulledAt: Date = new Date()): RcvRecord
  * @param buf - Binary board file buffer.
  * @returns `{ blocks: number; changedBlocks: number[]; blockSize: number }` result.
  */
-export function parseMap(buf: Buffer): { blocks: number; changedBlocks: number[]; blockSize: number } {
+export function parseMap(buf: Buffer): {
+  blocks: number;
+  changedBlocks: number[];
+  blockSize: number;
+} {
   const changedBlocks: number[] = [];
   buf.forEach((changed, i) => changed && changedBlocks.push(i));
   return { blocks: buf.length, changedBlocks, blockSize: BLOCK_SIZE };
@@ -620,7 +830,8 @@ export function decodeFileText(text: string | null | undefined): Buffer {
  * @param buf - Binary board file buffer.
  * @returns `string` result.
  */
-export const encodeFileText = (buf: Uint8Array): string => Buffer.from(buf).toString('hex').toUpperCase();
+export const encodeFileText = (buf: Uint8Array): string =>
+  Buffer.from(buf).toString('hex').toUpperCase();
 
 /**
  * FULLHTTP.BIN: the whole Series 30 board image DKS Data over IP and DKS VoIP Voice + Data transfer as one names.bin
@@ -652,9 +863,15 @@ export const NAMES_PAD_LENGTH = 0x380; // FULLHTTP_NAMES_LEN - NAMES_10_LENGTH
 export function namesToWire(names: Uint8Array): Buffer {
   if (names.length === FULLHTTP_NAMES_LEN) return Buffer.from(names);
   if (names.length !== NAMES_10_LENGTH) {
-    throw new Error(`names.bin must be ${NAMES_10_LENGTH} or ${FULLHTTP_NAMES_LEN} bytes (got ${names.length})`);
+    throw new Error(
+      `names.bin must be ${NAMES_10_LENGTH} or ${FULLHTTP_NAMES_LEN} bytes (got ${names.length})`,
+    );
   }
-  return Buffer.concat([names.subarray(0, NAMES_PAD_OFFSET), Buffer.alloc(NAMES_PAD_LENGTH, 0xff), names.subarray(NAMES_PAD_OFFSET)]);
+  return Buffer.concat([
+    names.subarray(0, NAMES_PAD_OFFSET),
+    Buffer.alloc(NAMES_PAD_LENGTH, 0xff),
+    names.subarray(NAMES_PAD_OFFSET),
+  ]);
 }
 
 /**
@@ -667,9 +884,17 @@ export function namesToWire(names: Uint8Array): Buffer {
  * @throws Error when `wire` is not 64,000 bytes.
  */
 export function namesFromWire(wire: Uint8Array, storedLength: 63104 | 64000): Buffer {
-  if (wire.length !== FULLHTTP_NAMES_LEN) throw new Error(`names.bin must be ${FULLHTTP_NAMES_LEN} bytes (got ${wire.length})`);
-  if (storedLength !== NAMES_10_LENGTH || !allFF(wire.subarray(NAMES_PAD_OFFSET, NAMES_PAD_OFFSET + NAMES_PAD_LENGTH))) return Buffer.from(wire);
-  return Buffer.concat([wire.subarray(0, NAMES_PAD_OFFSET), wire.subarray(NAMES_PAD_OFFSET + NAMES_PAD_LENGTH)]);
+  if (wire.length !== FULLHTTP_NAMES_LEN)
+    throw new Error(`names.bin must be ${FULLHTTP_NAMES_LEN} bytes (got ${wire.length})`);
+  if (
+    storedLength !== NAMES_10_LENGTH ||
+    !allFF(wire.subarray(NAMES_PAD_OFFSET, NAMES_PAD_OFFSET + NAMES_PAD_LENGTH))
+  )
+    return Buffer.from(wire);
+  return Buffer.concat([
+    wire.subarray(0, NAMES_PAD_OFFSET),
+    wire.subarray(NAMES_PAD_OFFSET + NAMES_PAD_LENGTH),
+  ]);
 }
 
 /** Download stamps 1 and 2 in a names.bin header (u32 little-endian Unix seconds each), and the end of stamp 2. */
@@ -706,7 +931,11 @@ export const isBlankStampPair = (stamp1: number, stamp2: number): boolean =>
  * @returns The three resident files (copies).
  * @throws Error when the image is not 131,072 bytes.
  */
-export function unpackFullHttpBin(buf: Buffer): { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer } {
+export function unpackFullHttpBin(buf: Buffer): {
+  'names.bin': Buffer;
+  'phone.bin': Buffer;
+  'cards.bin': Buffer;
+} {
   if (buf.length !== FULLHTTP_SIZE) {
     throw new Error(`FULLHTTP.BIN must be ${FULLHTTP_SIZE} bytes (got ${buf.length})`);
   }
@@ -725,14 +954,31 @@ export function unpackFullHttpBin(buf: Buffer): { 'names.bin': Buffer; 'phone.bi
  * @returns The 131,072-byte image.
  * @throws Error when a file has the wrong size.
  */
-export function packFullHttpBin(files: { 'names.bin': Uint8Array; 'phone.bin': Uint8Array; 'cards.bin': Uint8Array }): Buffer {
-  const names = files['names.bin']?.length === NAMES_10_LENGTH ? namesToWire(files['names.bin']) : files['names.bin'];
+export function packFullHttpBin(files: {
+  'names.bin': Uint8Array;
+  'phone.bin': Uint8Array;
+  'cards.bin': Uint8Array;
+}): Buffer {
+  const names =
+    files['names.bin']?.length === NAMES_10_LENGTH
+      ? namesToWire(files['names.bin'])
+      : files['names.bin'];
   const parts = { ...files, 'names.bin': names };
-  for (const [name, length] of [['names.bin', FULLHTTP_NAMES_LEN], ['phone.bin', FULLHTTP_PHONE_LEN], ['cards.bin', FULLHTTP_CARDS_LEN]] as const) {
+  for (const [name, length] of [
+    ['names.bin', FULLHTTP_NAMES_LEN],
+    ['phone.bin', FULLHTTP_PHONE_LEN],
+    ['cards.bin', FULLHTTP_CARDS_LEN],
+  ] as const) {
     const got = parts[name]?.length;
-    if (got !== length) throw new Error(`FULLHTTP.BIN needs a ${length}-byte ${name} (got ${got ?? 'none'})`);
+    if (got !== length)
+      throw new Error(`FULLHTTP.BIN needs a ${length}-byte ${name} (got ${got ?? 'none'})`);
   }
-  return Buffer.concat([names, Buffer.alloc(FULLHTTP_GAP_LEN, 0xff), files['phone.bin'], files['cards.bin']]);
+  return Buffer.concat([
+    names,
+    Buffer.alloc(FULLHTTP_GAP_LEN, 0xff),
+    files['phone.bin'],
+    files['cards.bin'],
+  ]);
 }
 
 /**
@@ -761,7 +1007,10 @@ export function namesResidentCounts(buf: Buffer, mode: AreaCodeMode | null): [nu
  * @returns `ResidentsData` result.
  */
 export function residentRows(bufs: {
-  names?: Buffer | null; phone?: Buffer | null; cards?: Buffer | null; areaCodeMode: AreaCodeMode | null;
+  names?: Buffer | null;
+  phone?: Buffer | null;
+  cards?: Buffer | null;
+  areaCodeMode: AreaCodeMode | null;
 }): ResidentsData {
   const names = bufs.names && { data: bufs.names };
   const phones = bufs.phone && { data: bufs.phone };
@@ -771,10 +1020,20 @@ export function residentRows(bufs: {
     let existing = rows.get(code);
     if (!existing) {
       existing = {
-        directoryCode: code, name: '', type: 'Resident', hidden: false,
-        areaCode: '', areaCodeIndex: null, phone: '', entryCode: '',
-        securityLevel: '', elevatorRef: '', floor: '', cards: [],
-        entryOffset: null, recordOffset: null,
+        directoryCode: code,
+        name: '',
+        type: 'Resident',
+        hidden: false,
+        areaCode: '',
+        areaCodeIndex: null,
+        phone: '',
+        entryCode: '',
+        securityLevel: '',
+        elevatorRef: '',
+        floor: '',
+        cards: [],
+        entryOffset: null,
+        recordOffset: null,
       };
       rows.set(code, existing);
     }
@@ -782,16 +1041,31 @@ export function residentRows(bufs: {
   };
   const namesBin = names && parseNamesBin(names.data, bufs.areaCodeMode);
   // A directory entry's flag byte (byte 15): bit 0 = vendor, bit 5 = shown (clear = hidden).
-  if (namesBin) for (const entry of namesBin.directory) Object.assign(row(entry.directoryCode), {
-    name: entry.name, type: entry.vendor ? 'Vendor' : 'Resident', hidden: entry.hidden, entryOffset: entry.entryOffset,
-  });
+  if (namesBin)
+    for (const entry of namesBin.directory)
+      Object.assign(row(entry.directoryCode), {
+        name: entry.name,
+        type: entry.vendor ? 'Vendor' : 'Resident',
+        hidden: entry.hidden,
+        entryOffset: entry.entryOffset,
+      });
   if (phones) {
-    for (const record of parsePhoneBin(phones.data, namesBin ? namesBin.areaCodeMode : bufs.areaCodeMode ?? 255)) {
+    for (const record of parsePhoneBin(
+      phones.data,
+      namesBin ? namesBin.areaCodeMode : (bufs.areaCodeMode ?? 255),
+    )) {
       if (record.directoryCode === null) continue; // not decimal: left out (its bytes are kept as they are)
-      const areaCode = (namesBin && record.areaCodeIndex !== null && namesBin.areaCodes[record.areaCodeIndex]) || '';
+      const areaCode =
+        (namesBin && record.areaCodeIndex !== null && namesBin.areaCodes[record.areaCodeIndex]) ||
+        '';
       Object.assign(row(record.directoryCode), {
-        areaCode, areaCodeIndex: record.areaCodeIndex, phone: record.phone || '', entryCode: record.entryCode || '',
-        securityLevel: record.securityLevel, elevatorRef: record.elevatorRef, floor: record.floor === null || record.floor === undefined ? '' : record.floor,
+        areaCode,
+        areaCodeIndex: record.areaCodeIndex,
+        phone: record.phone || '',
+        entryCode: record.entryCode || '',
+        securityLevel: record.securityLevel,
+        elevatorRef: record.elevatorRef,
+        floor: record.floor === null || record.floor === undefined ? '' : record.floor,
         recordOffset: record.recordOffset,
       });
     }

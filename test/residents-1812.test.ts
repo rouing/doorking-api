@@ -134,8 +134,14 @@ test('decodes hand-built access_code 0x00007B -> "00123", 6-digit value, and dev
   assert.equal(portalEligible1812(fob), false);
   assert.equal(deviceSlotHolds1812(alice), false);
   assert.equal(deviceSlotHolds1812(fob), true);
-  assert.equal(deviceSlotHolds1812({ type: 'Resident', deviceOnly: false, devType: 'transmitter' }), true);
-  assert.equal(deviceSlotHolds1812({ type: 'Resident', deviceOnly: false, devType: 'other' }), true);
+  assert.equal(
+    deviceSlotHolds1812({ type: 'Resident', deviceOnly: false, devType: 'transmitter' }),
+    true,
+  );
+  assert.equal(
+    deviceSlotHolds1812({ type: 'Resident', deviceOnly: false, devType: 'other' }),
+    true,
+  );
   assert.equal(deviceSlotHolds1812({ type: 'Resident', deviceOnly: false, devType: '' }), false);
 
   const counts = residentCounts1812(buf);
@@ -169,7 +175,12 @@ test('empty slot with DevType 0xFF and DirCode 0x00 stays empty with stale bytes
   assert.ok(emptySlots1812(buf).includes('05'));
 
   // Editing another slot leaves the empty slot's raw stale bytes untouched.
-  const edited = addEntry1812(buf, { directoryCode: '01', name: 'CAROL', devType: 'access_code', deviceNumber: '48291' });
+  const edited = addEntry1812(buf, {
+    directoryCode: '01',
+    name: 'CAROL',
+    devType: 'access_code',
+    deviceNumber: '48291',
+  });
   assert.deepEqual(edited.subarray(staleOffset, staleOffset + RESIDENT_STRIDE), originalSlice);
 });
 
@@ -206,7 +217,13 @@ test('phone allowed only on DirCode 24..50 and validated for length/characters',
     /24\.\.50/,
   );
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: 'dev-51', devType: 'card', deviceNumber: '123', phone: '555-0100' }),
+    () =>
+      addEntry1812(buf, {
+        directoryCode: 'dev-51',
+        devType: 'card',
+        deviceNumber: '123',
+        phone: '555-0100',
+      }),
     /cannot store a phone/,
   );
   assert.throws(
@@ -214,11 +231,16 @@ test('phone allowed only on DirCode 24..50 and validated for length/characters',
     /digits/,
   );
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: '24', name: 'TOO LONG', phone: '123456789012345678901' }),
+    () =>
+      addEntry1812(buf, { directoryCode: '24', name: 'TOO LONG', phone: '123456789012345678901' }),
     /at most 20/,
   );
 
-  const ok = addEntry1812(buf, { directoryCode: '24', name: 'OK PHONE', phone: '1(555)010-2345*#,' });
+  const ok = addEntry1812(buf, {
+    directoryCode: '24',
+    name: 'OK PHONE',
+    phone: '1(555)010-2345*#,',
+  });
   const row24 = must(residentRows1812(ok).rows[0]);
   assert.equal(row24.phone, '1(555)010-2345*#,');
   const ok50 = addEntry1812(ok, { directoryCode: '50', name: 'LAST DIR', phone: '555-0199' });
@@ -228,15 +250,33 @@ test('phone allowed only on DirCode 24..50 and validated for length/characters',
 test('device bounds and T0..T6 mutual exclusion are enforced', () => {
   const buf = blankData1812();
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: '01', name: 'BAD CARD', devType: 'card', deviceNumber: '65536' }),
+    () =>
+      addEntry1812(buf, {
+        directoryCode: '01',
+        name: 'BAD CARD',
+        devType: 'card',
+        deviceNumber: '65536',
+      }),
     /0\.\.65535/,
   );
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: '01', name: 'BAD TX', devType: 'transmitter', deviceNumber: '65536' }),
+    () =>
+      addEntry1812(buf, {
+        directoryCode: '01',
+        name: 'BAD TX',
+        devType: 'transmitter',
+        deviceNumber: '65536',
+      }),
     /0\.\.65535/,
   );
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: '01', name: 'BAD CODE', devType: 'access_code', deviceNumber: '16777215' }),
+    () =>
+      addEntry1812(buf, {
+        directoryCode: '01',
+        name: 'BAD CODE',
+        devType: 'access_code',
+        deviceNumber: '16777215',
+      }),
     /0\.\.16777214/,
   );
   assert.throws(
@@ -282,7 +322,13 @@ test('duplicate detection catches (devType, deviceNumber) and duplicate dirCodeB
 
   // Edits refuse creating duplicate devices.
   assert.throws(
-    () => addEntry1812(buf, { directoryCode: '03', name: 'THREE', devType: 'card', deviceNumber: '900' }),
+    () =>
+      addEntry1812(buf, {
+        directoryCode: '03',
+        name: 'THREE',
+        devType: 'card',
+        deviceNumber: '900',
+      }),
     /already assigned/,
   );
 });
@@ -323,7 +369,11 @@ test('add/edit/delete/remove round-trip byte-exact against base and preserve pad
   const deleted = deleteResident1812(edited, '01');
   assert.deepEqual(deleted, base);
 
-  const addedAgain = addEntry1812(base, { directoryCode: 'dev-100', devType: 'card', deviceNumber: '777' });
+  const addedAgain = addEntry1812(base, {
+    directoryCode: 'dev-100',
+    devType: 'card',
+    deviceNumber: '777',
+  });
   const removed = deleteResident1812(addedAgain, 'dev-100');
   assert.deepEqual(removed, base);
   assert.equal(emptySlots1812(removed).length, 100);
@@ -331,23 +381,31 @@ test('add/edit/delete/remove round-trip byte-exact against base and preserve pad
 
 test('non-scalar inputs and invalid timeZones entries are rejected with HTTP 400 (G-14)', () => {
   const base = blankData1812();
-  const seeded = addEntry1812(base, { directoryCode: '01', name: 'Test User', devType: 'card', deviceNumber: '123' });
+  const seeded = addEntry1812(base, {
+    directoryCode: '01',
+    name: 'Test User',
+    devType: 'card',
+    deviceNumber: '123',
+  });
   for (const badName of [{ bad: 1 }, ['x'], true]) {
     assert.throws(
       () => applyResidentEdit1812(seeded, { directoryCode: '01', name: badName }),
-      (err: { status?: number; message?: string }) => err.status === 400 && /Name must be text or a number/.test(err.message ?? ''),
+      (err: { status?: number; message?: string }) =>
+        err.status === 400 && /Name must be text or a number/.test(err.message ?? ''),
     );
   }
   for (const badPhone of [{ bad: 1 }, ['555'], false]) {
     assert.throws(
       () => applyResidentEdit1812(seeded, { directoryCode: '01', phone: badPhone }),
-      (err: { status?: number; message?: string }) => err.status === 400 && /Phone number must be text or a number/.test(err.message ?? ''),
+      (err: { status?: number; message?: string }) =>
+        err.status === 400 && /Phone number must be text or a number/.test(err.message ?? ''),
     );
   }
   for (const badTz of [[null], [''], [false], [true], [Number.NaN], [0, 1, 2, 3, 4, 5, 6, 7]]) {
     assert.throws(
       () => applyResidentEdit1812(seeded, { directoryCode: '01', timeZones: badTz }),
-      (err: { status?: number; message?: string }) => err.status === 400 && /time zone|integers 0\.\.6/i.test(err.message ?? ''),
+      (err: { status?: number; message?: string }) =>
+        err.status === 400 && /time zone|integers 0\.\.6/i.test(err.message ?? ''),
     );
   }
 });
@@ -360,18 +418,58 @@ function stubRandomValues(values: number[]): void {
     next++;
     return array;
   };
-  mock.method(globalThis.crypto, 'getRandomValues', stub as unknown as typeof globalThis.crypto.getRandomValues);
+  mock.method(
+    globalThis.crypto,
+    'getRandomValues',
+    stub as unknown as typeof globalThis.crypto.getRandomValues,
+  );
 }
 
 test('shared weak-code rules cover 4-digit and 5-digit patterns', () => {
-  for (const bad of ['0000', '1111', '1234', '4321', '1212', '1122', '1221', '2026', '2000', '2035', '2580', '0852', '1999', '0001']) {
+  for (const bad of [
+    '0000',
+    '1111',
+    '1234',
+    '4321',
+    '1212',
+    '1122',
+    '1221',
+    '2026',
+    '2000',
+    '2035',
+    '2580',
+    '0852',
+    '1999',
+    '0001',
+  ]) {
     assert.equal(isWeakEntryCode(bad, 4), true, `${bad} should be weak for 4 digits`);
   }
   for (const good of ['4829', '2036', '7391']) {
     assert.equal(isWeakEntryCode(good, 4), false, `${good} should be safe for 4 digits`);
   }
   assert.equal(SERIES1812_ENTRY_CODE_DIGITS, 5);
-  for (const bad of ['00000', '11111', '12345', '54321', '12321', '11112', '21111', '12340', '97531', '25800', '02580', '08520', '11222', '22111', '11122', '33322', '12121', '01010', '1234', '123456']) {
+  for (const bad of [
+    '00000',
+    '11111',
+    '12345',
+    '54321',
+    '12321',
+    '11112',
+    '21111',
+    '12340',
+    '97531',
+    '25800',
+    '02580',
+    '08520',
+    '11222',
+    '22111',
+    '11122',
+    '33322',
+    '12121',
+    '01010',
+    '1234',
+    '123456',
+  ]) {
     assert.equal(isWeakEntryCode(bad, 5), true, `${bad} should be weak for 5 digits`);
   }
   for (const good of ['48291', '73915', '11233', '58200']) {
@@ -411,14 +509,31 @@ test('shared generator falls back to a scan, then to weak codes, then throws', (
   t.after(() => mock.restoreAll());
   // Random draws always land on a weak code, so only the fallback scans can succeed.
   stubRandomValues([0]);
-  for (const [digits, safe, weak] of [[4, '4829', '2580'], [5, '48291', '25800']] as const) {
-    const everyCode = Array.from({ length: 10 ** digits }, (_, n) => String(n).padStart(digits, '0'));
+  for (const [digits, safe, weak] of [
+    [4, '4829', '2580'],
+    [5, '48291', '25800'],
+  ] as const) {
+    const everyCode = Array.from({ length: 10 ** digits }, (_, n) =>
+      String(n).padStart(digits, '0'),
+    );
     // Only one safe code left: the linear scan finds it.
-    assert.equal(generateSafeEntryCode(everyCode.filter((c) => c !== safe), digits), safe);
+    assert.equal(
+      generateSafeEntryCode(
+        everyCode.filter((c) => c !== safe),
+        digits,
+      ),
+      safe,
+    );
     // Only a weak code left: the last-resort scan still returns it, unused and of the right length.
-    const fallback = generateSafeEntryCode(everyCode.filter((c) => c !== weak), digits);
+    const fallback = generateSafeEntryCode(
+      everyCode.filter((c) => c !== weak),
+      digits,
+    );
     assert.equal(fallback, weak);
     // Nothing left at all.
-    assert.throws(() => generateSafeEntryCode(everyCode, digits), new RegExp(`No unused ${digits}-digit entry codes remain`));
+    assert.throws(
+      () => generateSafeEntryCode(everyCode, digits),
+      new RegExp(`No unused ${digits}-digit entry codes remain`),
+    );
   }
 });

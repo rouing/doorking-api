@@ -144,9 +144,10 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
   }
 
   if (body.serverHost !== undefined) {
-    const normalizedHost = typeof body.serverHost === 'string'
-      ? parseBridgeAuthority(body.serverHost.replace(/^ +| +$/g, ''))
-      : null;
+    const normalizedHost =
+      typeof body.serverHost === 'string'
+        ? parseBridgeAuthority(body.serverHost.replace(/^ +| +$/g, ''))
+        : null;
     if (normalizedHost === null) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'serverHost',
@@ -156,7 +157,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     out.serverHost = normalizedHost;
   }
 
-  for (const boolField of ['mdnsEnabled', 'watchdogEnabled', 'ntpEnabled', 'syslogEnabled'] as const) {
+  for (const boolField of [
+    'mdnsEnabled',
+    'watchdogEnabled',
+    'ntpEnabled',
+    'syslogEnabled',
+  ] as const) {
     if (body[boolField] !== undefined) {
       if (typeof body[boolField] !== 'boolean') {
         throw bridgeAdminFailure('invalid_arg', {
@@ -192,7 +198,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
   }
 
   if (body.ethPhyMode !== undefined) {
-    if (typeof body.ethPhyMode !== 'number' || !Number.isInteger(body.ethPhyMode) || body.ethPhyMode < 0 || body.ethPhyMode > 4) {
+    if (
+      typeof body.ethPhyMode !== 'number' ||
+      !Number.isInteger(body.ethPhyMode) ||
+      body.ethPhyMode < 0 ||
+      body.ethPhyMode > 4
+    ) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'ethPhyMode',
         message: 'ethPhyMode must be an integer from 0 to 4.',
@@ -202,7 +213,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
   }
 
   if (body.watchdogTimeoutS !== undefined) {
-    if (typeof body.watchdogTimeoutS !== 'number' || !Number.isInteger(body.watchdogTimeoutS) || body.watchdogTimeoutS < 120 || body.watchdogTimeoutS > 3600) {
+    if (
+      typeof body.watchdogTimeoutS !== 'number' ||
+      !Number.isInteger(body.watchdogTimeoutS) ||
+      body.watchdogTimeoutS < 120 ||
+      body.watchdogTimeoutS > 3600
+    ) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'watchdogTimeoutS',
         message: 'watchdogTimeoutS must be an integer from 120 to 3600.',
@@ -211,7 +227,11 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
     out.watchdogTimeoutS = body.watchdogTimeoutS;
   }
 
-  for (const [strField, maxLen] of [['ntpServer', 128], ['timezone', 63], ['syslogHost', 128]] as const) {
+  for (const [strField, maxLen] of [
+    ['ntpServer', 128],
+    ['timezone', 63],
+    ['syslogHost', 128],
+  ] as const) {
     if (body[strField] !== undefined) {
       const val = body[strField];
       if (typeof val !== 'string' || val.length > maxLen || NO_CTL_OR_WS_RE.test(val)) {
@@ -225,7 +245,12 @@ export function checkConfigSet(body: unknown): ConfigSetPayload {
   }
 
   if (body.syslogPort !== undefined) {
-    if (typeof body.syslogPort !== 'number' || !Number.isInteger(body.syslogPort) || body.syslogPort < 1 || body.syslogPort > 65535) {
+    if (
+      typeof body.syslogPort !== 'number' ||
+      !Number.isInteger(body.syslogPort) ||
+      body.syslogPort < 1 ||
+      body.syslogPort > 65535
+    ) {
       throw bridgeAdminFailure('invalid_arg', {
         field: 'syslogPort',
         message: 'syslogPort must be an integer from 1 to 65535.',
@@ -267,7 +292,12 @@ export const RADIO_FIELDS: readonly RadioFieldSpec[] = [
 export interface CheckedRadioSettings {
   values: RadioSettingsValues;
   commands: string[];
-  changed: Array<{ key: keyof RadioSettingsValues; label: string; oldVal?: number; newVal: number }>;
+  changed: Array<{
+    key: keyof RadioSettingsValues;
+    label: string;
+    oldVal?: number;
+    newVal: number;
+  }>;
 }
 
 /**
@@ -286,7 +316,8 @@ export function checkRadioSettings(
   if (body.farUnitAcknowledged !== true) {
     throw bridgeAdminFailure('invalid_arg', {
       field: 'farUnitAcknowledged',
-      message: 'Confirm that the radio at the gate will be changed to match; this bridge cannot change it.',
+      message:
+        'Confirm that the radio at the gate will be changed to match; this bridge cannot change it.',
     });
   }
 
@@ -326,7 +357,20 @@ export function checkRadioSettings(
 
 const AT_ALLOWED_CHARS_RE = /^[A-Z0-9+=?",]+$/;
 const QUERYABLE_NAMES = new Set([
-  'SF', 'BW', 'CR', 'PWR', 'NETID', 'LBT', 'MODE', 'TXCH', 'RXCH', 'RSSI', 'ADDR', 'KEY', 'COMM', 'BAUD',
+  'SF',
+  'BW',
+  'CR',
+  'PWR',
+  'NETID',
+  'LBT',
+  'MODE',
+  'TXCH',
+  'RXCH',
+  'RSSI',
+  'ADDR',
+  'KEY',
+  'COMM',
+  'BAUD',
 ]);
 const BARE_NAMES = new Set(['VER', 'HELP']);
 const SET_RANGES: Record<string, { min: number; max: number } | undefined> = {

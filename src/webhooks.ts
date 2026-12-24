@@ -12,7 +12,11 @@ import { createSafeFetch, isBlockedHost } from './net-safety.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
 export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
-  'pull.completed', 'send.completed', 'send.failed', 'relay.changed', 'suspicious.reported',
+  'pull.completed',
+  'send.completed',
+  'send.failed',
+  'relay.changed',
+  'suspicious.reported',
 ];
 
 const RETRY_MINUTES = [1, 5, 15, 60];
@@ -47,12 +51,25 @@ interface DeliveryRow {
 }
 
 const fromWebhookRow = (row: WebhookRow): WebhookInfo => ({
-  id: row.id, name: row.name, url: row.url, events: row.events, enabled: row.enabled, createdBy: row.created_by, createdAt: row.created_at,
+  id: row.id,
+  name: row.name,
+  url: row.url,
+  events: row.events,
+  enabled: row.enabled,
+  createdBy: row.created_by,
+  createdAt: row.created_at,
 });
 
 const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
-  id: Number(row.id), webhookId: row.webhook_id, event: row.event, status: row.status, attempts: row.attempts,
-  lastStatus: row.last_status, lastError: row.last_error, createdAt: row.created_at, sentAt: row.sent_at,
+  id: Number(row.id),
+  webhookId: row.webhook_id,
+  event: row.event,
+  status: row.status,
+  attempts: row.attempts,
+  lastStatus: row.last_status,
+  lastError: row.last_error,
+  createdAt: row.created_at,
+  sentAt: row.sent_at,
 });
 
 /**
@@ -62,7 +79,11 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
 export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Webhook URL'): string {
   const raw = toText(given).trim();
   let parsed: URL;
-  try { parsed = new URL(raw); } catch { throw httpError(`${label} must be a valid https:// URL`); }
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw httpError(`${label} must be a valid https:// URL`);
+  }
   if (parsed.protocol !== 'https:' && !(allowLocal && parsed.protocol === 'http:')) {
     throw httpError(`${label} must use https://`);
   }
@@ -128,8 +149,11 @@ export async function createWebhook(
   allowLocal = false,
 ): Promise<{ webhook: WebhookInfo; secret: string }> {
   const phoneKey = phoneDigits(phone);
-  const existing = await all<{ id: string }>(store, 'SELECT id FROM webhooks WHERE phone = $1', [phoneKey]);
-  if (existing.length >= MAX_WEBHOOKS_PER_GATE) throw httpError(`At most ${MAX_WEBHOOKS_PER_GATE} webhooks per gate`);
+  const existing = await all<{ id: string }>(store, 'SELECT id FROM webhooks WHERE phone = $1', [
+    phoneKey,
+  ]);
+  if (existing.length >= MAX_WEBHOOKS_PER_GATE)
+    throw httpError(`At most ${MAX_WEBHOOKS_PER_GATE} webhooks per gate`);
   const name = toText(input.name).trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = checkWebhookUrl(input.url, allowLocal);
@@ -137,9 +161,22 @@ export async function createWebhook(
   const enabled = input.enabled !== false;
   const id = crypto.randomBytes(8).toString('hex');
   const secret = `whsec_${crypto.randomBytes(24).toString('base64url')}`;
-  await run(store, `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
+  await run(
+    store,
+    `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-  [id, phoneKey, name, url, encrypt(store, secret), JSON.stringify(events), enabled, by, new Date().toISOString()]);
+    [
+      id,
+      phoneKey,
+      name,
+      url,
+      encrypt(store, secret),
+      JSON.stringify(events),
+      enabled,
+      by,
+      new Date().toISOString(),
+    ],
+  );
   const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]);
   if (!row) throw new Error('Failed to load created webhook');
   return { webhook: fromWebhookRow(row), secret };
@@ -153,7 +190,13 @@ export async function createWebhook(
  * @returns Promise resolving to `WebhookInfo[]`.
  */
 export async function listWebhooks(store: Store, phone: string): Promise<WebhookInfo[]> {
-  return (await all<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 ORDER BY created_at DESC', [phoneDigits(phone)])).map(fromWebhookRow);
+  return (
+    await all<WebhookRow>(
+      store,
+      'SELECT * FROM webhooks WHERE phone = $1 ORDER BY created_at DESC',
+      [phoneDigits(phone)],
+    )
+  ).map(fromWebhookRow);
 }
 
 /** Updates a webhook's name, URL, events, or enabled flag. Throws 400 on bad input or 404 when unknown. */
@@ -165,15 +208,21 @@ export async function updateWebhook(
   allowLocal = false,
 ): Promise<WebhookInfo> {
   const phoneKey = phoneDigits(phone);
-  const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [phoneKey, id]);
+  const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [
+    phoneKey,
+    id,
+  ]);
   if (!row) throw httpError('Webhook not found', 404);
   const name = input.name === undefined ? row.name : toText(input.name).trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = input.url === undefined ? row.url : checkWebhookUrl(input.url, allowLocal);
   const events = input.events === undefined ? row.events : checkWebhookEvents(input.events);
   const enabled = input.enabled === undefined ? row.enabled : input.enabled === true;
-  await run(store, 'UPDATE webhooks SET name = $3, url = $4, events = $5, enabled = $6 WHERE phone = $1 AND id = $2',
-    [phoneKey, id, name, url, JSON.stringify(events), enabled]);
+  await run(
+    store,
+    'UPDATE webhooks SET name = $3, url = $4, events = $5, enabled = $6 WHERE phone = $1 AND id = $2',
+    [phoneKey, id, name, url, JSON.stringify(events), enabled],
+  );
   const updated = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE id = $1', [id]);
   if (!updated) throw new Error('Failed to load updated webhook');
   return fromWebhookRow(updated);
@@ -189,7 +238,11 @@ export async function updateWebhook(
  * @throws HTTP 404 error when not found.
  */
 export async function deleteWebhook(store: Store, phone: string, id: string): Promise<string> {
-  const row = await one<{ name: string }>(store, 'DELETE FROM webhooks WHERE phone = $1 AND id = $2 RETURNING name', [phoneDigits(phone), id]);
+  const row = await one<{ name: string }>(
+    store,
+    'DELETE FROM webhooks WHERE phone = $1 AND id = $2 RETURNING name',
+    [phoneDigits(phone), id],
+  );
   if (!row) throw httpError('Webhook not found', 404);
   return row.name;
 }
@@ -203,16 +256,34 @@ export async function deleteWebhook(store: Store, phone: string, id: string): Pr
  * @param data - Event payload object.
  * @returns Promise resolving to the number of deliveries enqueued.
  */
-export async function queueWebhookEvent(store: Store, phone: string, event: WebhookEvent, data: Record<string, unknown>): Promise<number> {
+export async function queueWebhookEvent(
+  store: Store,
+  phone: string,
+  event: WebhookEvent,
+  data: Record<string, unknown>,
+): Promise<number> {
   const phoneKey = phoneDigits(phone);
-  const hooks = await all<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND enabled = true', [phoneKey]);
+  const hooks = await all<WebhookRow>(
+    store,
+    'SELECT * FROM webhooks WHERE phone = $1 AND enabled = true',
+    [phoneKey],
+  );
   const matching = hooks.filter((hook) => hook.events.includes(event));
   if (!matching.length) return 0;
-  const payload = JSON.stringify({ event, phone: phoneKey, timestamp: new Date().toISOString(), data });
+  const payload = JSON.stringify({
+    event,
+    phone: phoneKey,
+    timestamp: new Date().toISOString(),
+    data,
+  });
   const encrypted = encrypt(store, payload);
   for (const hook of matching) {
-    await run(store, `INSERT INTO webhook_deliveries (webhook_id, phone, event, payload, status, attempts, next_try, created_at)
-      VALUES ($1, $2, $3, $4, 'queued', 0, now(), now())`, [hook.id, phoneKey, event, encrypted]);
+    await run(
+      store,
+      `INSERT INTO webhook_deliveries (webhook_id, phone, event, payload, status, attempts, next_try, created_at)
+      VALUES ($1, $2, $3, $4, 'queued', 0, now(), now())`,
+      [hook.id, phoneKey, event, encrypted],
+    );
   }
   return matching.length;
 }
@@ -224,7 +295,14 @@ const safeWebhookFetch = createSafeFetch({
   label: 'Webhook',
 });
 
-async function postSigned(url: string, secret: string, event: string, deliveryId: string, body: string, fetchFn?: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
+async function postSigned(
+  url: string,
+  secret: string,
+  event: string,
+  deliveryId: string,
+  body: string,
+  fetchFn?: typeof fetch,
+): Promise<{ ok: boolean; status: number; error?: string }> {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = signWebhookPayload(secret, timestamp, body);
   try {
@@ -245,7 +323,9 @@ async function postSigned(url: string, secret: string, event: string, deliveryId
     if (res.status >= 300 && res.status < 400) {
       return { ok: false, status: res.status, error: `Unexpected redirect (${res.status})` };
     }
-    return res.ok ? { ok: true, status: res.status } : { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return res.ok
+      ? { ok: true, status: res.status }
+      : { ok: false, status: res.status, error: `HTTP ${res.status}` };
   } catch (err) {
     return { ok: false, status: 0, error: String((err as Error).message || err).slice(0, 300) };
   }
@@ -267,13 +347,22 @@ export function deliverQueuedWebhooks(
     batch: DELIVERY_BATCH,
     deliver: async (item) => {
       if (!item.enabled || !item.payload) return { drop: 'Webhook disabled' };
-      const res = await postSigned(item.url, decrypt(store, item.secret), item.event, String(item.id), decrypt(store, item.payload), fetchFn);
+      const res = await postSigned(
+        item.url,
+        decrypt(store, item.secret),
+        item.event,
+        String(item.id),
+        decrypt(store, item.payload),
+        fetchFn,
+      );
       return res.ok
         ? { ok: true, status: res.status }
         : { ok: false, status: res.status || null, error: res.error || 'Delivery failed' };
     },
     onFailure: (item, msg, wait) =>
-      log(`Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${msg}`),
+      log(
+        `Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${msg}`,
+      ),
   });
 }
 
@@ -285,10 +374,16 @@ export function deliverQueuedWebhooks(
  * @param [limit] - Maximum rows to return (default 30).
  * @returns Promise resolving to `WebhookDelivery[]`.
  */
-export async function listWebhookDeliveries(store: Store, phone: string, limit = 30): Promise<WebhookDelivery[]> {
-  const rows = await all<DeliveryRow>(store,
+export async function listWebhookDeliveries(
+  store: Store,
+  phone: string,
+  limit = 30,
+): Promise<WebhookDelivery[]> {
+  const rows = await all<DeliveryRow>(
+    store,
     'SELECT id, webhook_id, phone, event, NULL AS payload, status, attempts, last_status, last_error, created_at, sent_at FROM webhook_deliveries WHERE phone = $1 ORDER BY id DESC LIMIT $2',
-    [phoneDigits(phone), limit]);
+    [phoneDigits(phone), limit],
+  );
   return rows.map(fromDeliveryRow);
 }
 
@@ -302,9 +397,29 @@ export async function listWebhookDeliveries(store: Store, phone: string, limit =
  * @returns Promise resolving to `{ ok, status, error? }`.
  * @throws HTTP 404 error when the webhook does not exist.
  */
-export async function sendTestWebhook(store: Store, phone: string, id: string, fetchFn?: typeof fetch): Promise<{ ok: boolean; status: number; error?: string }> {
-  const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [phoneDigits(phone), id]);
+export async function sendTestWebhook(
+  store: Store,
+  phone: string,
+  id: string,
+  fetchFn?: typeof fetch,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const row = await one<WebhookRow>(store, 'SELECT * FROM webhooks WHERE phone = $1 AND id = $2', [
+    phoneDigits(phone),
+    id,
+  ]);
   if (!row) throw httpError('Webhook not found', 404);
-  const body = JSON.stringify({ event: 'webhook.test', phone: phoneDigits(phone), timestamp: new Date().toISOString(), data: { webhookId: row.id, name: row.name } });
-  return postSigned(row.url, decrypt(store, row.secret), 'webhook.test', `test-${crypto.randomBytes(6).toString('hex')}`, body, fetchFn);
+  const body = JSON.stringify({
+    event: 'webhook.test',
+    phone: phoneDigits(phone),
+    timestamp: new Date().toISOString(),
+    data: { webhookId: row.id, name: row.name },
+  });
+  return postSigned(
+    row.url,
+    decrypt(store, row.secret),
+    'webhook.test',
+    `test-${crypto.randomBytes(6).toString('hex')}`,
+    body,
+    fetchFn,
+  );
 }

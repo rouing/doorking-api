@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import * as dk from '../index.ts';
-import { blankData1812, DATA1812_FILE, RESIDENT_DEVICE_OFF, RESIDENT_DIR_CODE_OFF, slotOffset1812 } from '../src/board-1812.ts';
+import {
+  blankData1812,
+  DATA1812_FILE,
+  RESIDENT_DEVICE_OFF,
+  RESIDENT_DIR_CODE_OFF,
+  slotOffset1812,
+} from '../src/board-1812.ts';
 import { addEntry1812 } from '../src/residents-1812.ts';
 import { encrypt } from '../src/db.ts';
 import type { Schedule } from '../src/types.ts';
@@ -23,28 +29,33 @@ function makeFakeStore(
     db: {
       query: async (sql: string, params: unknown[] = []) => {
         if (/^SELECT \* FROM managed_gates WHERE phone = \$1/i.test(sql)) {
-          return { rows: params[0] === gateRow.phone ? [gateRow] : [], rowCount: params[0] === gateRow.phone ? 1 : 0 };
+          return {
+            rows: params[0] === gateRow.phone ? [gateRow] : [],
+            rowCount: params[0] === gateRow.phone ? 1 : 0,
+          };
         }
         if (/^SELECT \* FROM schedules WHERE phone = \$1 AND id = \$2/i.test(sql)) {
           return {
-            rows: [{
-              id: params[1],
-              phone: params[0],
-              username: 'admin',
-              data: {
-                name: 'Nightly',
-                enabled: true,
-                actions: ['send'],
-                days: [0, 1, 2, 3, 4, 5, 6],
-                time: '03:00',
-                timeZone: 'UTC',
+            rows: [
+              {
+                id: params[1],
+                phone: params[0],
+                username: 'admin',
+                data: {
+                  name: 'Nightly',
+                  enabled: true,
+                  actions: ['send'],
+                  days: [0, 1, 2, 3, 4, 5, 6],
+                  time: '03:00',
+                  timeZone: 'UTC',
+                },
+                created_at: new Date().toISOString(),
+                last_due: null,
+                last_run: null,
+                last_result: null,
+                last_error: null,
               },
-              created_at: new Date().toISOString(),
-              last_due: null,
-              last_run: null,
-              last_result: null,
-              last_error: null,
-            }],
+            ],
             rowCount: 1,
           };
         }
@@ -57,7 +68,13 @@ function makeFakeStore(
           const [phone, relay, release_at, set_by, created_at] = params;
           ops.push(`arm:${String(relay)}`);
           timers.set(`${String(phone)}:${String(relay)}`, {
-            phone, relay, release_at, set_by, created_at, attempts: 0, last_error: null,
+            phone,
+            relay,
+            release_at,
+            set_by,
+            created_at,
+            attempts: 0,
+            last_error: null,
           });
           return { rows: [], rowCount: 1 };
         }
@@ -67,7 +84,9 @@ function makeFakeStore(
         }
         if (/^SELECT \* FROM relay_timers WHERE release_at <= \$1/i.test(sql)) {
           const cutoff = Date.parse(dk.toText(params[0] ?? new Date().toISOString()));
-          const rows = [...timers.values()].filter((row) => row.release_at && Date.parse(dk.toText(row.release_at)) <= cutoff);
+          const rows = [...timers.values()].filter(
+            (row) => row.release_at && Date.parse(dk.toText(row.release_at)) <= cutoff,
+          );
           return { rows, rowCount: rows.length };
         }
         if (/^SELECT \* FROM relay_timers WHERE phone = \$1/i.test(sql)) {
@@ -125,12 +144,17 @@ function make1812Row(store: { key: Buffer }, gate: Gate): Record<string, unknown
   };
 }
 
-function makeFakeTransport(ops: string[], relayStates: string[], controlLog: Array<{ desired: Record<number, boolean>; opts?: unknown }>) {
-  const buildStatus = () => relayStates.map((code, relay) => ({
-    relay,
-    code,
-    state: code === '1' ? 'On' : code === '2' ? 'Unknown' : 'Off',
-  }));
+function makeFakeTransport(
+  ops: string[],
+  relayStates: string[],
+  controlLog: Array<{ desired: Record<number, boolean>; opts?: unknown }>,
+) {
+  const buildStatus = () =>
+    relayStates.map((code, relay) => ({
+      relay,
+      code,
+      state: code === '1' ? 'On' : code === '2' ? 'Unknown' : 'Off',
+    }));
   return {
     kind: 'soap' as const,
     pull: async () => ({ files: {} }),
@@ -147,15 +171,19 @@ function makeFakeTransport(ops: string[], relayStates: string[], controlLog: Arr
         relayStates[Number(key)] = on ? '1' : '0';
       }
       // When verifyAfter is false, return unverified unknown states to ensure pulseRelay never depends on fabricated `after`.
-      const after = opts?.verifyAfter === false
-        ? relayStates.map((_, relay) => ({ relay, code: '2', state: 'Unknown' }))
-        : buildStatus();
+      const after =
+        opts?.verifyAfter === false
+          ? relayStates.map((_, relay) => ({ relay, code: '2', state: 'Unknown' }))
+          : buildStatus();
       return { before, settings: '', reply: 'OK', after };
     },
   };
 }
 
-function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialStates = Array<string>(8).fill('0') } = {}) {
+function makeHarness(
+  connType: dk.ConnType,
+  { enable1812Writes = false, initialStates = Array<string>(8).fill('0') } = {},
+) {
   const ops: string[] = [];
   const timers = new Map<string, Record<string, unknown>>();
   const scheduleRuns: Array<{ sql: string; params: unknown[] }> = [];
@@ -170,13 +198,29 @@ function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialS
 
   const jobs = createJobs({
     asGate: (_rec: dk.GateRecord, role: dk.GateRole, actor: string) => ({ ...gate, role, actor }),
-    baseCapsOf: (g: Gate) => dk.capabilitiesFor({ connType: g.connType, systemFamily: g.systemFamily }, { enable1812Writes }),
-    capsOf: (g: Gate) => dk.capabilitiesFor({ connType: g.connType, systemFamily: g.systemFamily }, { enable1812Writes }),
-    client: () => ({} as dk.DksCloudClient),
+    baseCapsOf: (g: Gate) =>
+      dk.capabilitiesFor(
+        { connType: g.connType, systemFamily: g.systemFamily },
+        { enable1812Writes },
+      ),
+    capsOf: (g: Gate) =>
+      dk.capabilitiesFor(
+        { connType: g.connType, systemFamily: g.systemFamily },
+        { enable1812Writes },
+      ),
+    client: () => ({}) as dk.DksCloudClient,
     effectiveRelayLabels: async () => ({ 3: 'Service Gate' }),
     transportFor: () => transport,
     config: { schedules: { checkSeconds: 30 } } as dk.ServerConfig,
-    defaults: { siteName: '', memorySize: '', areaCodes: '', modelNumber: '', antiPassBack: '', interface1816: '', dialDelay: '' },
+    defaults: {
+      siteName: '',
+      memorySize: '',
+      areaCodes: '',
+      modelNumber: '',
+      antiPassBack: '',
+      interface1816: '',
+      dialDelay: '',
+    },
     emitWebhook: () => {},
     GATE_CONFIG_KEYS: [],
     gateAlert: async () => ({ emailed: 0, pushed: 0 }),
@@ -184,15 +228,25 @@ function makeHarness(connType: dk.ConnType, { enable1812Writes = false, initialS
     logged: () => () => {},
     notifyResidentCodeChanged: async () => {},
     prefsOf: async () => ({}),
-    queueSnapshots: async () => ({} as SnapRun),
+    queueSnapshots: async () => ({}) as SnapRun,
     scheduledSnapshots: async () => ({}),
     sendGateSyncPush: async () => {},
-    serial: async <T,>(_phone: string, fn: () => Promise<T>) => fn(),
+    serial: async <T>(_phone: string, fn: () => Promise<T>) => fn(),
     siteNameOf: async () => 'Test 1812 Gate',
     store: store as unknown as dk.Store,
   } as unknown as JobsDeps);
 
-  return { jobs, gate, ops, timers, controlLog, initialStates, gateEvents, scheduleRuns, scheduleRecorded: scheduleRecorded.promise };
+  return {
+    jobs,
+    gate,
+    ops,
+    timers,
+    controlLog,
+    initialStates,
+    gateEvents,
+    scheduleRuns,
+    scheduleRecorded: scheduleRecorded.promise,
+  };
 }
 
 for (const connType of ['dks_cellular', 'network_tcp'] as const) {
@@ -208,7 +262,10 @@ for (const connType of ['dks_cellular', 'network_tcp'] as const) {
         assert.deepEqual(res, { alreadyOpen: false });
         assert.equal(timers.has(`${gate.phoneNumber}:3`), true);
         assert.deepEqual(ops.slice(0, 3), ['check', 'arm:3', 'control:3:hold']);
-        assert.equal((controlLog[0]?.opts as { verifyAfter?: boolean } | undefined)?.verifyAfter, false);
+        assert.equal(
+          (controlLog[0]?.opts as { verifyAfter?: boolean } | undefined)?.verifyAfter,
+          false,
+        );
 
         await done.promise;
         assert.equal(jobs.jobsIdle(), true);
@@ -224,7 +281,9 @@ for (const connType of ['dks_cellular', 'network_tcp'] as const) {
 }
 
 test('pulseRelay (series1812): refuses unknown relay code 2 with 502 and skips already-open code 1', async () => {
-  const unknown = makeHarness('network_tcp', { initialStates: ['0', '0', '2', '0', '0', '0', '0', '0'] });
+  const unknown = makeHarness('network_tcp', {
+    initialStates: ['0', '0', '2', '0', '0', '0', '0', '0'],
+  });
   try {
     await assert.rejects(
       () => unknown.jobs.pulseRelay(unknown.gate, 2, 2),
@@ -236,7 +295,9 @@ test('pulseRelay (series1812): refuses unknown relay code 2 with 502 and skips a
     unknown.gateEvents.closeAll();
   }
 
-  const open = makeHarness('dks_cellular', { initialStates: ['0', '1', '0', '0', '0', '0', '0', '0'] });
+  const open = makeHarness('dks_cellular', {
+    initialStates: ['0', '1', '0', '0', '0', '0', '0', '0'],
+  });
   try {
     assert.deepEqual(await open.jobs.pulseRelay(open.gate, 1, 2), { alreadyOpen: true });
     assert.equal(open.timers.size, 0);
@@ -301,46 +362,79 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
   const { jobs, gate, gateEvents } = makeHarness('network_tcp', { enable1812Writes: true });
   try {
     let dupDev = blankData1812();
-    dupDev = addEntry1812(dupDev, { slotIndex: 0, name: 'Alice', devType: 'card', deviceNumber: '42001', relayMode: 'momentary' });
-    dupDev = addEntry1812(dupDev, { slotIndex: 1, name: 'Bob', devType: 'card', deviceNumber: '42002', relayMode: 'momentary' });
-    dupDev.copy(dupDev, slotOffset1812(1) + RESIDENT_DEVICE_OFF, slotOffset1812(0) + RESIDENT_DEVICE_OFF, slotOffset1812(0) + RESIDENT_DEVICE_OFF + 3);
+    dupDev = addEntry1812(dupDev, {
+      slotIndex: 0,
+      name: 'Alice',
+      devType: 'card',
+      deviceNumber: '42001',
+      relayMode: 'momentary',
+    });
+    dupDev = addEntry1812(dupDev, {
+      slotIndex: 1,
+      name: 'Bob',
+      devType: 'card',
+      deviceNumber: '42002',
+      relayMode: 'momentary',
+    });
+    dupDev.copy(
+      dupDev,
+      slotOffset1812(1) + RESIDENT_DEVICE_OFF,
+      slotOffset1812(0) + RESIDENT_DEVICE_OFF,
+      slotOffset1812(0) + RESIDENT_DEVICE_OFF + 3,
+    );
 
     assert.throws(
-      () => jobs.startSend(gate, {
-        files: { [DATA1812_FILE]: dupDev },
-        storedFiles: { [DATA1812_FILE]: dupDev },
-        storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
-        maps: {},
-        mode: null,
-        baseMode: null,
-        changedBlocks: { [DATA1812_FILE]: [0] },
-        counts: [0, 0],
-        preparedAt: new Date(),
-        profileBlockers: [],
-      }),
-      (err: Error & { status?: number }) => err.status === 409 && /Fix these before sending:.*card 42001/i.test(err.message),
+      () =>
+        jobs.startSend(gate, {
+          files: { [DATA1812_FILE]: dupDev },
+          storedFiles: { [DATA1812_FILE]: dupDev },
+          storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
+          maps: {},
+          mode: null,
+          baseMode: null,
+          changedBlocks: { [DATA1812_FILE]: [0] },
+          counts: [0, 0],
+          preparedAt: new Date(),
+          profileBlockers: [],
+        }),
+      (err: Error & { status?: number }) =>
+        err.status === 409 && /Fix these before sending:.*card 42001/i.test(err.message),
     );
     assert.equal(jobs.jobsIdle(), true);
 
     let dupDir = blankData1812();
-    dupDir = addEntry1812(dupDir, { slotIndex: 0, name: 'Alice', devType: 'card', deviceNumber: '42001', relayMode: 'momentary' });
-    dupDir = addEntry1812(dupDir, { slotIndex: 1, name: 'Bob', devType: 'card', deviceNumber: '42002', relayMode: 'momentary' });
+    dupDir = addEntry1812(dupDir, {
+      slotIndex: 0,
+      name: 'Alice',
+      devType: 'card',
+      deviceNumber: '42001',
+      relayMode: 'momentary',
+    });
+    dupDir = addEntry1812(dupDir, {
+      slotIndex: 1,
+      name: 'Bob',
+      devType: 'card',
+      deviceNumber: '42002',
+      relayMode: 'momentary',
+    });
     dupDir[slotOffset1812(1) + RESIDENT_DIR_CODE_OFF] = 1; // force duplicate DirCode 01
 
     assert.throws(
-      () => jobs.startSend(gate, {
-        files: { [DATA1812_FILE]: dupDir },
-        storedFiles: { [DATA1812_FILE]: dupDir },
-        storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
-        maps: {},
-        mode: null,
-        baseMode: null,
-        changedBlocks: { [DATA1812_FILE]: [0] },
-        counts: [0, 0],
-        preparedAt: new Date(),
-        profileBlockers: [],
-      }),
-      (err: Error & { status?: number }) => err.status === 409 && /Fix these before sending:.*Directory code 01/i.test(err.message),
+      () =>
+        jobs.startSend(gate, {
+          files: { [DATA1812_FILE]: dupDir },
+          storedFiles: { [DATA1812_FILE]: dupDir },
+          storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
+          maps: {},
+          mode: null,
+          baseMode: null,
+          changedBlocks: { [DATA1812_FILE]: [0] },
+          counts: [0, 0],
+          preparedAt: new Date(),
+          profileBlockers: [],
+        }),
+      (err: Error & { status?: number }) =>
+        err.status === 409 && /Fix these before sending:.*Directory code 01/i.test(err.message),
     );
     assert.equal(jobs.jobsIdle(), true);
   } finally {
@@ -350,7 +444,9 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
 
 for (const connType of ['dks_cellular', 'network_tcp'] as const) {
   test(`queueSchedule (${connType}): skips send cleanly when 1812 writes are disabled`, async () => {
-    const { jobs, gate, ops, gateEvents, scheduleRuns, scheduleRecorded } = makeHarness(connType, { enable1812Writes: false });
+    const { jobs, gate, ops, gateEvents, scheduleRuns, scheduleRecorded } = makeHarness(connType, {
+      enable1812Writes: false,
+    });
     try {
       const schedule: Schedule = {
         id: 'sch-1',
@@ -369,7 +465,13 @@ for (const connType of ['dks_cellular', 'network_tcp'] as const) {
       };
       await jobs.queueSchedule(schedule, true);
       await scheduleRecorded;
-      assert.ok(scheduleRuns.some((entry) => entry.params.some((param) => String(param).includes('Send skipped: 1812 writes are disabled'))));
+      assert.ok(
+        scheduleRuns.some((entry) =>
+          entry.params.some((param) =>
+            String(param).includes('Send skipped: 1812 writes are disabled'),
+          ),
+        ),
+      );
       assert.deepEqual(ops, []);
     } finally {
       gateEvents.closeAll();

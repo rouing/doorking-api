@@ -36,9 +36,14 @@ export const series4eAdapter: GateFamilyAdapter = {
   familyRules: SERIES4E_FAMILY_RULES,
   transports: {
     createTransport(gate, deps) {
-      return createGateTransport({ ...gate, systemFamily: 'series4e' }, {
-        ...deps, startSession: startSessionSeries4e, firmwareRange: series4eAdapter.firmwareRange ?? undefined,
-      });
+      return createGateTransport(
+        { ...gate, systemFamily: 'series4e' },
+        {
+          ...deps,
+          startSession: startSessionSeries4e,
+          firmwareRange: series4eAdapter.firmwareRange ?? undefined,
+        },
+      );
     },
     localSyncVerifyIgnore(firmware) {
       return series30Adapter.transports.localSyncVerifyIgnore(firmware);

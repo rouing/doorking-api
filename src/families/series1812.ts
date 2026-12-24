@@ -10,18 +10,59 @@
 import { diffBuffers, diffRecords } from '../audit.ts';
 import { generateSafeEntryCode } from '../entry-codes.ts';
 import {
-  allBytesEqual, applyExtraBytes1812, assertData1812, checkRebuild1812, checkRoundTrip1812, DATA1812_BLOCK_SIZE, DATA1812_FILE,
-  DATA1812_FILL_BYTE, DATA1812_SIZE, decodeCellPass1812, decodeMasterCode1812, diffBuffers1812,
-  DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, encodeMasterCode1812, extraBytes1812,
-  MASTER_CODE_OFFSET, MASTER_CODE_SIZE, maxRelaysFromData1812, PASSWORD_OFFSET, PASSWORD_SIZE, readAscii1812,
-  RELAY_COUNT, RELAY_MOMENTARY_OFF, RELAY_NAME_SIZE, RELAY_STRIDE, RELAYS_OFFSET, RESIDENT_DIR_CODE_OFF,
-  RESIDENT_DIR_SLOTS, RESIDENT_SLOT_COUNT, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE,
-  SERIES1812_MAX_RELAYS, scalarInputText1812, slotOffset1812,
+  allBytesEqual,
+  applyExtraBytes1812,
+  assertData1812,
+  checkRebuild1812,
+  checkRoundTrip1812,
+  DATA1812_BLOCK_SIZE,
+  DATA1812_FILE,
+  DATA1812_FILL_BYTE,
+  DATA1812_SIZE,
+  decodeCellPass1812,
+  decodeMasterCode1812,
+  diffBuffers1812,
+  DSL_PASSWORD_OFFSET,
+  DSL_PASSWORD_SIZE,
+  encodeMasterCode1812,
+  extraBytes1812,
+  MASTER_CODE_OFFSET,
+  MASTER_CODE_SIZE,
+  maxRelaysFromData1812,
+  PASSWORD_OFFSET,
+  PASSWORD_SIZE,
+  readAscii1812,
+  RELAY_COUNT,
+  RELAY_MOMENTARY_OFF,
+  RELAY_NAME_SIZE,
+  RELAY_STRIDE,
+  RELAYS_OFFSET,
+  RESIDENT_DIR_CODE_OFF,
+  RESIDENT_DIR_SLOTS,
+  RESIDENT_SLOT_COUNT,
+  SERIES1812_BUILT_IN_RELAYS,
+  SERIES1812_ENTRY_CODE_DIGITS,
+  SERIES1812_IMAGE_SIZE,
+  SERIES1812_MAX_RELAYS,
+  scalarInputText1812,
+  slotOffset1812,
 } from '../board-1812.ts';
 import {
-  buildTxMarker1812, dedupKey1812, decodeRcv1812Event, decodeRcv1812RelayNumbers, formatTime1812,
-  hasValidDate1812, hour241812, minuteRawPrefix1812, orderRcvOut1812, parseRcv1812Raw, RCV_1812_FILE_SIZE,
-  RCV_1812_HEADER_SIZE, RCV_1812_RECORD_SIZE, RCV_1812_RING_RECORDS, recordTime1812,
+  buildTxMarker1812,
+  dedupKey1812,
+  decodeRcv1812Event,
+  decodeRcv1812RelayNumbers,
+  formatTime1812,
+  hasValidDate1812,
+  hour241812,
+  minuteRawPrefix1812,
+  orderRcvOut1812,
+  parseRcv1812Raw,
+  RCV_1812_FILE_SIZE,
+  RCV_1812_HEADER_SIZE,
+  RCV_1812_RECORD_SIZE,
+  RCV_1812_RING_RECORDS,
+  recordTime1812,
 } from '../board-1812-events.ts';
 import { GATE_SETTING_CHANGE_LABEL } from '../board-profiles.ts';
 import { httpError } from '../errors.ts';
@@ -31,21 +72,46 @@ import { noteKey, checkEmail } from '../text.ts';
 import { createSeries1812Transport } from '../transports/index.ts';
 import { series1812VerifyIgnore } from '@rouing/doorking-protocol/series1812';
 import {
-  addEntry1812, applyResidentEdit1812, deleteResident1812, deviceSlotHolds1812, emptySlots1812, findDuplicates1812,
-  isPortalBindableKey1812, isSlotEmpty1812, parseSlotKey1812, portalEligible1812, residentCounts1812, residentRows1812,
-  slotKey1812, validatePortalPhonePayload1812, workingResidents1812, type ResidentEdit1812,
+  addEntry1812,
+  applyResidentEdit1812,
+  deleteResident1812,
+  deviceSlotHolds1812,
+  emptySlots1812,
+  findDuplicates1812,
+  isPortalBindableKey1812,
+  isSlotEmpty1812,
+  parseSlotKey1812,
+  portalEligible1812,
+  residentCounts1812,
+  residentRows1812,
+  slotKey1812,
+  validatePortalPhonePayload1812,
+  workingResidents1812,
+  type ResidentEdit1812,
 } from '../residents-1812.ts';
 import {
-  applySettings1812, decodeSettings1812, decodeWorkingSettings1812, SECRET_SETTING_KEYS_1812,
-  settingFields1812, settingMetadataByKey1812, validateRelayToneEdits1812,
+  applySettings1812,
+  decodeSettings1812,
+  decodeWorkingSettings1812,
+  SECRET_SETTING_KEYS_1812,
+  settingFields1812,
+  settingMetadataByKey1812,
+  validateRelayToneEdits1812,
 } from '../settings-1812.ts';
 import type { AreaCodeMode, BoardFiles, BoardInfo, ResidentRow, SendChange } from '../types.ts';
 import type { RoundTripProblem, WorkingState } from '../gate-state.ts';
-import type { FamilyBuildOptions, FamilyRebuildResult, FamilyRoundTripResult, GateFamilyAdapter } from './types.ts';
+import type {
+  FamilyBuildOptions,
+  FamilyRebuildResult,
+  FamilyRoundTripResult,
+  GateFamilyAdapter,
+} from './types.ts';
 
 const SERIES1812_CACHE_FILES = [DATA1812_FILE] as const;
 const SETTING_FIELDS_1812 = settingFields1812();
-const EDITABLE_KEYS_1812 = new Set(SETTING_FIELDS_1812.filter((field) => field.editable && !field.secret).map((field) => field.key));
+const EDITABLE_KEYS_1812 = new Set(
+  SETTING_FIELDS_1812.filter((field) => field.editable && !field.secret).map((field) => field.key),
+);
 const SERIES1812_MAX_ENTRY_CODE_LENGTH = 8;
 const MAX_CHANGE_DETAILS = 200;
 const FIELD_META_BY_KEY = new Map(SETTING_FIELDS_1812.map((field) => [field.key, field]));
@@ -81,39 +147,82 @@ function requireData1812(files: BoardFiles): Buffer {
 const previewSlotText1812 = (raw: unknown): string =>
   typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
 
-function parseExplicitSlot1812(input: { slotIndex?: unknown; directoryCode?: unknown }): number | null {
+function parseExplicitSlot1812(input: {
+  slotIndex?: unknown;
+  directoryCode?: unknown;
+}): number | null {
   if (input.slotIndex !== undefined && input.slotIndex !== null && input.slotIndex !== '') {
-    return parseSlotKey1812(typeof input.slotIndex === 'number' ? input.slotIndex : scalarInputText1812(input.slotIndex, 'Slot index'));
+    return parseSlotKey1812(
+      typeof input.slotIndex === 'number'
+        ? input.slotIndex
+        : scalarInputText1812(input.slotIndex, 'Slot index'),
+    );
   }
-  if (input.directoryCode !== undefined && input.directoryCode !== null && input.directoryCode !== '') {
-    return parseSlotKey1812(typeof input.directoryCode === 'number' ? input.directoryCode : scalarInputText1812(input.directoryCode, 'Directory code'));
+  if (
+    input.directoryCode !== undefined &&
+    input.directoryCode !== null &&
+    input.directoryCode !== ''
+  ) {
+    return parseSlotKey1812(
+      typeof input.directoryCode === 'number'
+        ? input.directoryCode
+        : scalarInputText1812(input.directoryCode, 'Directory code'),
+    );
   }
   return null;
 }
 
 // Extracts write-only `password` / `dslPassword` values that differ between `base` and `want`.
-function extractWorkingSecrets1812(base: BoardFiles, want: BoardFiles): Record<string, string> | null {
+function extractWorkingSecrets1812(
+  base: BoardFiles,
+  want: BoardFiles,
+): Record<string, string> | null {
   const baseData = requireData1812(base);
   const wantData = requireData1812(want);
   const out: Record<string, string> = {};
-  if (!baseData.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE)
-    .equals(wantData.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE))) {
+  if (
+    !baseData
+      .subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE)
+      .equals(wantData.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE))
+  ) {
     out.password = readAscii1812(wantData, PASSWORD_OFFSET, PASSWORD_SIZE);
   }
-  if (!baseData.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE)
-    .equals(wantData.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE))) {
-    out.dslPassword = decodeCellPass1812(readAscii1812(wantData, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE));
+  if (
+    !baseData
+      .subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE)
+      .equals(wantData.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE))
+  ) {
+    out.dslPassword = decodeCellPass1812(
+      readAscii1812(wantData, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE),
+    );
   }
   return Object.keys(out).length ? out : null;
 }
 
 // Extracts non-0xFF secret fields from a full `data1812.bin` image for round-trip/rebuild checks.
-function extractCheckSecrets(data: Buffer): { secrets: Record<string, string>; ffPassword: boolean; ffDslPassword: boolean } {
+function extractCheckSecrets(data: Buffer): {
+  secrets: Record<string, string>;
+  ffPassword: boolean;
+  ffDslPassword: boolean;
+} {
   const secrets: Record<string, string> = {};
-  const ffPassword = allBytesEqual(data, PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE, DATA1812_FILL_BYTE);
+  const ffPassword = allBytesEqual(
+    data,
+    PASSWORD_OFFSET,
+    PASSWORD_OFFSET + PASSWORD_SIZE,
+    DATA1812_FILL_BYTE,
+  );
   if (!ffPassword) secrets.password = readAscii1812(data, PASSWORD_OFFSET, PASSWORD_SIZE);
-  const ffDslPassword = allBytesEqual(data, DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE, DATA1812_FILL_BYTE);
-  if (!ffDslPassword) secrets.dslPassword = decodeCellPass1812(readAscii1812(data, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE));
+  const ffDslPassword = allBytesEqual(
+    data,
+    DSL_PASSWORD_OFFSET,
+    DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE,
+    DATA1812_FILL_BYTE,
+  );
+  if (!ffDslPassword)
+    secrets.dslPassword = decodeCellPass1812(
+      readAscii1812(data, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE),
+    );
   return { secrets, ffPassword, ffDslPassword };
 }
 
@@ -147,14 +256,23 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
     nonSecretChanges[key] = value;
   }
   if (Object.keys(nonSecretChanges).length) {
-    out = requireData1812(applySettings1812({ [DATA1812_FILE]: out }, nonSecretChanges, undefined, { skipValidation: true }).files);
+    out = requireData1812(
+      applySettings1812({ [DATA1812_FILE]: out }, nonSecretChanges, undefined, {
+        skipValidation: true,
+      }).files,
+    );
   }
 
   const secretChanges: Record<string, unknown> = {};
   if (opts?.secrets?.password !== undefined) secretChanges.password = opts.secrets.password;
-  if (opts?.secrets?.dslPassword !== undefined) secretChanges.dslPassword = opts.secrets.dslPassword;
+  if (opts?.secrets?.dslPassword !== undefined)
+    secretChanges.dslPassword = opts.secrets.dslPassword;
   if (Object.keys(secretChanges).length) {
-    out = requireData1812(applySettings1812({ [DATA1812_FILE]: out }, secretChanges, undefined, { skipValidation: true }).files);
+    out = requireData1812(
+      applySettings1812({ [DATA1812_FILE]: out }, secretChanges, undefined, {
+        skipValidation: true,
+      }).files,
+    );
   }
 
   if (opts?.masterCode !== undefined && opts.masterCode !== '') {
@@ -174,16 +292,20 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
   for (const slot of orderedSlots) {
     const r = wanted.get(slot);
     if (!r) continue;
-    out = addEntry1812(out, {
-      slotIndex: slot,
-      name: r.name,
-      phone: r.phone,
-      devType: r.devType ?? '',
-      deviceNumber: r.deviceNumber ?? r.entryCode ?? '',
-      entryCode: r.entryCode,
-      timeZones: r.timeZones ?? [],
-      relayMode: r.relayMode ?? 'momentary',
-    }, { allowDuplicateDevices: true });
+    out = addEntry1812(
+      out,
+      {
+        slotIndex: slot,
+        name: r.name,
+        phone: r.phone,
+        devType: r.devType ?? '',
+        deviceNumber: r.deviceNumber ?? r.entryCode ?? '',
+        entryCode: r.entryCode,
+        timeZones: r.timeZones ?? [],
+        relayMode: r.relayMode ?? 'momentary',
+      },
+      { allowDuplicateDevices: true },
+    );
     if (slot < RESIDENT_DIR_SLOTS && r.dirCodeByte !== undefined) {
       out[slotOffset1812(slot) + RESIDENT_DIR_CODE_OFF] = r.dirCodeByte;
     }
@@ -194,15 +316,23 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
 function dirCodeAnomalyProblems(data: Buffer): RoundTripProblem[] {
   const { anomalies } = residentRows1812(data);
   if (!anomalies.length) return [];
-  return [{
-    file: DATA1812_FILE,
-    bytes: anomalies.length,
-    offsets: anomalies.map((anomaly) => (slotOffset1812(anomaly.slotIndex) + RESIDENT_DIR_CODE_OFF).toString(16).padStart(4, '0')),
-    error: anomalies.map((anomaly) => anomaly.text).join('; '),
-  }];
+  return [
+    {
+      file: DATA1812_FILE,
+      bytes: anomalies.length,
+      offsets: anomalies.map((anomaly) =>
+        (slotOffset1812(anomaly.slotIndex) + RESIDENT_DIR_CODE_OFF).toString(16).padStart(4, '0'),
+      ),
+      error: anomalies.map((anomaly) => anomaly.text).join('; '),
+    },
+  ];
 }
 
-function checkRoundTripAdapter1812(files: BoardFiles, _mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRoundTripResult {
+function checkRoundTripAdapter1812(
+  files: BoardFiles,
+  _mode: AreaCodeMode | null,
+  opts?: FamilyBuildOptions,
+): FamilyRoundTripResult {
   const data = requireData1812(files);
   const anomalies = dirCodeAnomalyProblems(data);
   if (anomalies.length) return { ok: false, problems: anomalies, carried: [] };
@@ -211,22 +341,42 @@ function checkRoundTripAdapter1812(files: BoardFiles, _mode: AreaCodeMode | null
   const { secrets, ffPassword, ffDslPassword } = extractCheckSecrets(data);
   try {
     const result = checkRoundTrip1812(data, (scrambled) => {
-      const built = buildData1812(scrambled, state, { ...opts, masterCode, secrets: { ...secrets, ...opts?.secrets } });
-      if (ffPassword && !opts?.secrets?.password) built.fill(DATA1812_FILL_BYTE, PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE);
-      if (ffDslPassword && !opts?.secrets?.dslPassword) built.fill(DATA1812_FILL_BYTE, DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE);
+      const built = buildData1812(scrambled, state, {
+        ...opts,
+        masterCode,
+        secrets: { ...secrets, ...opts?.secrets },
+      });
+      if (ffPassword && !opts?.secrets?.password)
+        built.fill(DATA1812_FILL_BYTE, PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE);
+      if (ffDslPassword && !opts?.secrets?.dslPassword)
+        built.fill(
+          DATA1812_FILL_BYTE,
+          DSL_PASSWORD_OFFSET,
+          DSL_PASSWORD_OFFSET + DSL_PASSWORD_SIZE,
+        );
       return built;
     });
     return {
       ok: result.ok,
-      problems: result.ok ? [] : [{ file: DATA1812_FILE, bytes: result.bytes, offsets: result.offsets }],
+      problems: result.ok
+        ? []
+        : [{ file: DATA1812_FILE, bytes: result.bytes, offsets: result.offsets }],
       carried: [],
     };
   } catch (err) {
-    return { ok: false, problems: [{ file: DATA1812_FILE, bytes: 0, offsets: [], error: (err as Error).message }], carried: [] };
+    return {
+      ok: false,
+      problems: [{ file: DATA1812_FILE, bytes: 0, offsets: [], error: (err as Error).message }],
+      carried: [],
+    };
   }
 }
 
-function checkRebuildAdapter1812(files: BoardFiles, _mode: AreaCodeMode | null, opts?: FamilyBuildOptions): FamilyRebuildResult {
+function checkRebuildAdapter1812(
+  files: BoardFiles,
+  _mode: AreaCodeMode | null,
+  opts?: FamilyBuildOptions,
+): FamilyRebuildResult {
   const data = requireData1812(files);
   const anomalies = dirCodeAnomalyProblems(data);
   if (anomalies.length) return { ok: false, problems: anomalies };
@@ -234,13 +384,24 @@ function checkRebuildAdapter1812(files: BoardFiles, _mode: AreaCodeMode | null, 
   const masterCode = opts?.masterCode ?? decodeMasterCode1812(data);
   const { secrets } = extractCheckSecrets(data);
   try {
-    const result = checkRebuild1812(data, (blank) => buildData1812(blank, state, { ...opts, masterCode, secrets: { ...secrets, ...opts?.secrets } }));
+    const result = checkRebuild1812(data, (blank) =>
+      buildData1812(blank, state, {
+        ...opts,
+        masterCode,
+        secrets: { ...secrets, ...opts?.secrets },
+      }),
+    );
     return {
       ok: result.ok,
-      problems: result.ok ? [] : [{ file: DATA1812_FILE, bytes: result.bytes, offsets: result.offsets }],
+      problems: result.ok
+        ? []
+        : [{ file: DATA1812_FILE, bytes: result.bytes, offsets: result.offsets }],
     };
   } catch (err) {
-    return { ok: false, problems: [{ file: DATA1812_FILE, bytes: 0, offsets: [], error: (err as Error).message }] };
+    return {
+      ok: false,
+      problems: [{ file: DATA1812_FILE, bytes: 0, offsets: [], error: (err as Error).message }],
+    };
   }
 }
 
@@ -284,11 +445,18 @@ function series1812ChangeDetails(
 ): SendChange[] {
   const beforeData = requireData1812(before);
   const afterData = requireData1812(after);
-  const decoded = <T,>(what: string, decode: () => T[]): T[] => {
-    try { return decode(); } catch (err) { logger('history').error`Change details: ${what} not decoded: ${(err as Error).message}`; return []; }
+  const decoded = <T>(what: string, decode: () => T[]): T[] => {
+    try {
+      return decode();
+    } catch (err) {
+      logger('history').error`Change details: ${what} not decoded: ${(err as Error).message}`;
+      return [];
+    }
   };
-  const rows = (buf: Buffer) => decoded('residents', () => residentRows1812(buf).rows.map(comparableRow));
-  const label = (row: ComparableRow1812) => `${row.type} ${row.directoryCode}${row.name ? ` (${row.name})` : ''}`;
+  const rows = (buf: Buffer) =>
+    decoded('residents', () => residentRows1812(buf).rows.map(comparableRow));
+  const label = (row: ComparableRow1812) =>
+    `${row.type} ${row.directoryCode}${row.name ? ` (${row.name})` : ''}`;
   const out: SendChange[] = diffRecords(
     rows(beforeData),
     rows(afterData),
@@ -297,12 +465,25 @@ function series1812ChangeDetails(
     label,
   ).map((change) => ({
     ...change,
-    fields: change.fields.map((field) => ({ ...field, fieldKey: field.field, field: RESIDENT_1812_FIELD_LABELS[field.field] ?? field.field })),
+    fields: change.fields.map((field) => ({
+      ...field,
+      fieldKey: field.field,
+      field: RESIDENT_1812_FIELD_LABELS[field.field] ?? field.field,
+    })),
   }));
 
   if (!beforeData.equals(afterData)) {
-    const settings = (buf: Buffer) => decoded('gate settings', () => decodeSettings1812({ [DATA1812_FILE]: buf }).filter((setting) => !setting.secret));
-    const changed = diffRecords(settings(beforeData), settings(afterData), 'key', ['value'], (setting) => setting);
+    const settings = (buf: Buffer) =>
+      decoded('gate settings', () =>
+        decodeSettings1812({ [DATA1812_FILE]: buf }).filter((setting) => !setting.secret),
+      );
+    const changed = diffRecords(
+      settings(beforeData),
+      settings(afterData),
+      'key',
+      ['value'],
+      (setting) => setting,
+    );
     for (const change of changed) {
       const setting = change.label;
       out.push({
@@ -322,27 +503,44 @@ function series1812ChangeDetails(
       const beforeSlice = beforeData.subarray(secret.offset, secret.offset + secret.size);
       const afterSlice = afterData.subarray(secret.offset, secret.offset + secret.size);
       if (beforeSlice.equals(afterSlice)) continue;
-      const beforeSet = !allBytesEqual(beforeData, secret.offset, secret.offset + secret.size, DATA1812_FILL_BYTE) && beforeSlice.some((byte) => byte !== 0);
-      const afterSet = !allBytesEqual(afterData, secret.offset, secret.offset + secret.size, DATA1812_FILL_BYTE) && afterSlice.some((byte) => byte !== 0);
+      const beforeSet =
+        !allBytesEqual(
+          beforeData,
+          secret.offset,
+          secret.offset + secret.size,
+          DATA1812_FILL_BYTE,
+        ) && beforeSlice.some((byte) => byte !== 0);
+      const afterSet =
+        !allBytesEqual(afterData, secret.offset, secret.offset + secret.size, DATA1812_FILL_BYTE) &&
+        afterSlice.some((byte) => byte !== 0);
       out.push({
         key: secret.key,
         label: `${GATE_SETTING_CHANGE_LABEL}${secret.group}`,
         change: 'changed',
-        fields: [{
-          field: secret.name,
-          from: beforeSet ? '••••' : '',
-          to: afterSet ? '••••' : '',
-          fieldKey: secret.key,
-          secret: true,
-        }],
+        fields: [
+          {
+            field: secret.name,
+            from: beforeSet ? '••••' : '',
+            to: afterSet ? '••••' : '',
+            fieldKey: secret.key,
+            secret: true,
+          },
+        ],
       });
     }
   }
 
   if (!out.length && !beforeData.equals(afterData)) {
     const patch = diffBuffers(beforeData, afterData);
-    const bytes = patch.whole ? 'layout changed' : `${patch.runs.reduce((total, run) => total + run[1].length / 2, 0)} bytes changed`;
-    out.push({ key: 'data1812', label: DATA1812_FILE, change: 'changed', fields: [{ field: 'Other data', from: '', to: bytes }] });
+    const bytes = patch.whole
+      ? 'layout changed'
+      : `${patch.runs.reduce((total, run) => total + run[1].length / 2, 0)} bytes changed`;
+    out.push({
+      key: 'data1812',
+      label: DATA1812_FILE,
+      change: 'changed',
+      fields: [{ field: 'Other data', from: '', to: bytes }],
+    });
   }
 
   if (!allRows && out.length > MAX_CHANGE_DETAILS) {
@@ -364,7 +562,11 @@ export const series1812Adapter: GateFamilyAdapter = {
   imageSizeBytes: SERIES1812_IMAGE_SIZE,
 
   sizeOk(name: string, base: Buffer, data: Buffer): boolean {
-    return name === DATA1812_FILE && base.length === SERIES1812_IMAGE_SIZE && data.length === SERIES1812_IMAGE_SIZE;
+    return (
+      name === DATA1812_FILE &&
+      base.length === SERIES1812_IMAGE_SIZE &&
+      data.length === SERIES1812_IMAGE_SIZE
+    );
   },
 
   settings: {
@@ -372,7 +574,11 @@ export const series1812Adapter: GateFamilyAdapter = {
     decodeSettings(files: BoardFiles, boardInfo?: BoardInfo | null) {
       return decodeSettings1812(files, boardInfo);
     },
-    applySettingEdits(files: BoardFiles, changes: Record<string, unknown> | null | undefined, boardInfo?: BoardInfo | null) {
+    applySettingEdits(
+      files: BoardFiles,
+      changes: Record<string, unknown> | null | undefined,
+      boardInfo?: BoardInfo | null,
+    ) {
       return applySettings1812(files, changes, boardInfo, { skipToneCheck: true });
     },
     validateToneEdits(files, changedKeys) {
@@ -392,7 +598,12 @@ export const series1812Adapter: GateFamilyAdapter = {
     decodeWorking(files: BoardFiles): WorkingState {
       return decodeWorking1812(files);
     },
-    buildFiles(base: BoardFiles, _baseMode: AreaCodeMode | null, state: WorkingState, opts?: FamilyBuildOptions): BoardFiles {
+    buildFiles(
+      base: BoardFiles,
+      _baseMode: AreaCodeMode | null,
+      state: WorkingState,
+      opts?: FamilyBuildOptions,
+    ): BoardFiles {
       return { [DATA1812_FILE]: buildData1812(requireData1812(base), state, opts) };
     },
     extractWorkingSecrets: extractWorkingSecrets1812,
@@ -405,14 +616,18 @@ export const series1812Adapter: GateFamilyAdapter = {
     changeDetails: series1812ChangeDetails,
     unpackLocalSyncImage(image: Buffer): BoardFiles {
       if (image.length !== SERIES1812_IMAGE_SIZE) {
-        throw new Error(`1812 board image must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image.length})`);
+        throw new Error(
+          `1812 board image must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image.length})`,
+        );
       }
       return { [DATA1812_FILE]: Buffer.from(image) };
     },
     packLocalSyncImage(files: BoardFiles): Buffer {
       const data = files[DATA1812_FILE];
       if (!Buffer.isBuffer(data) || data.length !== SERIES1812_IMAGE_SIZE) {
-        throw new Error(`1812 board image needs a ${SERIES1812_IMAGE_SIZE}-byte ${DATA1812_FILE} (got ${data?.length ?? 'none'})`);
+        throw new Error(
+          `1812 board image needs a ${SERIES1812_IMAGE_SIZE}-byte ${DATA1812_FILE} (got ${data?.length ?? 'none'})`,
+        );
       }
       return Buffer.from(data);
     },
@@ -420,7 +635,9 @@ export const series1812Adapter: GateFamilyAdapter = {
       return residentCounts1812(requireData1812(files));
     },
     phoneFields(raw: string) {
-      const phone = String(raw ?? '').trim().slice(0, 20);
+      const phone = String(raw ?? '')
+        .trim()
+        .slice(0, 20);
       return phone ? { phone, areaCode: '' } : null;
     },
     generateEntryCode(taken: Iterable<string>) {
@@ -460,7 +677,11 @@ export const series1812Adapter: GateFamilyAdapter = {
     },
     canonicalCode(raw, opts) {
       if (opts?.strict === false) {
-        try { return slotKey1812(parseSlotKey1812(raw)); } catch { return null; }
+        try {
+          return slotKey1812(parseSlotKey1812(raw));
+        } catch {
+          return null;
+        }
       }
       return slotKey1812(parseSlotKey1812(raw));
     },
@@ -472,10 +693,17 @@ export const series1812Adapter: GateFamilyAdapter = {
     validateCreateBody(body) {
       const email = body.email !== undefined ? checkEmail(body.email) : '';
       const explicitSlot = parseExplicitSlot1812(body);
-      const targetDeviceOnly = explicitSlot !== null ? explicitSlot >= RESIDENT_DIR_SLOTS : body.deviceOnly === true;
-      const slotPreview = explicitSlot !== null ? slotKey1812(explicitSlot) : previewSlotText1812(body.directoryCode ?? body.slotIndex);
+      const targetDeviceOnly =
+        explicitSlot !== null ? explicitSlot >= RESIDENT_DIR_SLOTS : body.deviceOnly === true;
+      const slotPreview =
+        explicitSlot !== null
+          ? slotKey1812(explicitSlot)
+          : previewSlotText1812(body.directoryCode ?? body.slotIndex);
       if (targetDeviceOnly && (email !== '' || body.portalEnabled === true)) {
-        return { previewSummary: `Added entry ${slotPreview}`.trim(), error: 'Device-only slots cannot be linked to a Resident Portal account.' };
+        return {
+          previewSummary: `Added entry ${slotPreview}`.trim(),
+          error: 'Device-only slots cannot be linked to a Resident Portal account.',
+        };
       }
       return { previewSummary: `Added entry ${slotPreview}`.trim() };
     },
@@ -499,18 +727,26 @@ export const series1812Adapter: GateFamilyAdapter = {
         files: { [DATA1812_FILE]: next },
         mode: null,
         createdCode,
-        portalEligible: Boolean(createdCode) && createdSlot >= 0 && createdSlot < RESIDENT_DIR_SLOTS,
+        portalEligible:
+          Boolean(createdCode) && createdSlot >= 0 && createdSlot < RESIDENT_DIR_SLOTS,
         summary,
         profileFields: {},
       };
     },
     validateUpdateBody() {},
     updateResident(files, _mode, code, fields) {
-      const next = applyResidentEdit1812(requireData1812(files), { ...(fields as ResidentEdit1812), slotIndex: undefined, directoryCode: code });
+      const next = applyResidentEdit1812(requireData1812(files), {
+        ...(fields as ResidentEdit1812),
+        slotIndex: undefined,
+        directoryCode: code,
+      });
       return { files: { [DATA1812_FILE]: next }, mode: null };
     },
     deleteResident(files, _mode, code) {
-      return { files: { [DATA1812_FILE]: deleteResident1812(requireData1812(files), code) }, mode: null };
+      return {
+        files: { [DATA1812_FILE]: deleteResident1812(requireData1812(files), code) },
+        mode: null,
+      };
     },
     removeDirectoryCode(files, mode, code) {
       return this.deleteResident(files, mode, code);
@@ -519,11 +755,25 @@ export const series1812Adapter: GateFamilyAdapter = {
       if (action !== 'delete' && action !== 'removeCode') {
         throw httpError('Security levels are not supported on Series 1812.', 409);
       }
-      const codes = [...new Set(rawCodes.map((c) => slotKey1812(
-        parseSlotKey1812(typeof c === 'number' ? c : scalarInputText1812(c, 'Directory code').trim()),
-      )))];
-      const next = codes.reduce((cur, code) => deleteResident1812(cur, code), requireData1812(files));
-      const summary = action === 'delete' ? `Bulk deleted ${codes.length} entries` : `Bulk removed ${codes.length} directory codes`;
+      const codes = [
+        ...new Set(
+          rawCodes.map((c) =>
+            slotKey1812(
+              parseSlotKey1812(
+                typeof c === 'number' ? c : scalarInputText1812(c, 'Directory code').trim(),
+              ),
+            ),
+          ),
+        ),
+      ];
+      const next = codes.reduce(
+        (cur, code) => deleteResident1812(cur, code),
+        requireData1812(files),
+      );
+      const summary =
+        action === 'delete'
+          ? `Bulk deleted ${codes.length} entries`
+          : `Bulk removed ${codes.length} directory codes`;
       return { files: { [DATA1812_FILE]: next }, mode: null, codes, summary };
     },
     importResidents(files, _mode, rawRows) {
@@ -552,7 +802,11 @@ export const series1812Adapter: GateFamilyAdapter = {
 
       for (const [index, raw] of rawRows.entries()) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-          errors.push({ row: index + 1, directoryCode: '', error: 'Import row must be an object.' });
+          errors.push({
+            row: index + 1,
+            directoryCode: '',
+            error: 'Import row must be an object.',
+          });
           continue;
         }
         const item = raw as ResidentEdit1812 & { note?: unknown };
@@ -572,7 +826,14 @@ export const series1812Adapter: GateFamilyAdapter = {
           errors.push({ row: index + 1, directoryCode: code, error: (err as Error).message });
         }
       }
-      return { files: { [DATA1812_FILE]: simulated }, mode: null, added, updated, errors, notesToSave };
+      return {
+        files: { [DATA1812_FILE]: simulated },
+        mode: null,
+        added,
+        updated,
+        errors,
+        notesToSave,
+      };
     },
   },
 
@@ -624,8 +885,10 @@ export const series1812Adapter: GateFamilyAdapter = {
       return out;
     },
     openableRelays(base, _prefs, caps): number[] {
-      return Array.from({ length: maxRelaysFromData1812(base?.[DATA1812_FILE]) }, (_, i) => i)
-        .filter((relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays);
+      return Array.from(
+        { length: maxRelaysFromData1812(base?.[DATA1812_FILE]) },
+        (_, i) => i,
+      ).filter((relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays);
     },
     commandRelays(): number[] {
       return [];

@@ -46,7 +46,10 @@ export function createModules(services: Services, listeningPort: () => number) {
   const editing = createEditing(context);
   const lockManager = createLockManager(context);
   const snapshots = createSnapshots({ ...context, ...editing }, lockManager);
-  const jobs = createJobs({ ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks }, lockManager);
+  const jobs = createJobs(
+    { ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks },
+    lockManager,
+  );
   const bridges = createBridges({ ...context, ...mail, isPublicHost: auth.isPublicHost });
   return { context, auth, push, mail, webhooks, editing, snapshots, jobs, bridges };
 }

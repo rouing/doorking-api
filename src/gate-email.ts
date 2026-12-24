@@ -238,7 +238,10 @@ export async function resolveSafeSmtpHost(
     throw httpError(`SMTP host must be at most ${MAX_HOST_LEN} characters`, 400);
   }
   if (/[\s/@?#\\%,]/.test(trimmed)) {
-    throw httpError('SMTP host must be a bare hostname or IP address without a scheme, path, or credentials', 400);
+    throw httpError(
+      'SMTP host must be a bare hostname or IP address without a scheme, path, or credentials',
+      400,
+    );
   }
 
   // Handle optional brackets strictly for IPv6 literals like `[::1]`.
@@ -282,7 +285,10 @@ export async function resolveSafeSmtpHost(
 
   if (!allowLocal) {
     if (!candidate.includes('.')) {
-      throw httpError('SMTP host must be a fully qualified domain name (single-label hostnames are not allowed)', 400);
+      throw httpError(
+        'SMTP host must be a fully qualified domain name (single-label hostnames are not allowed)',
+        400,
+      );
     }
     if (BLOCKED_SMTP_HOST_RE.test(candidate)) {
       throw httpError('SMTP host cannot target localhost or internal domains', 400);
@@ -296,7 +302,10 @@ export async function resolveSafeSmtpHost(
     records = await Promise.race([
       lookup(candidate, { all: true }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(httpError('SMTP hostname DNS lookup timed out', 400)), timeoutMs);
+        timer = setTimeout(
+          () => reject(httpError('SMTP hostname DNS lookup timed out', 400)),
+          timeoutMs,
+        );
       }),
     ]);
   } catch (err) {
@@ -318,9 +327,10 @@ export async function resolveSafeSmtpHost(
     }
   }
 
-  const chosen = records.find((rec) => rec.family === 4 || net.isIP(rec.address) === 4) ?? records[0];
+  const chosen =
+    records.find((rec) => rec.family === 4 || net.isIP(rec.address) === 4) ?? records[0];
   if (!chosen) throw httpError('SMTP host did not resolve to an IP address.', 400);
-  const family: 4 | 6 = (chosen.family === 6 || net.isIP(chosen.address) === 6) ? 6 : 4;
+  const family: 4 | 6 = chosen.family === 6 || net.isIP(chosen.address) === 6 ? 6 : 4;
   return {
     originalHost: candidate,
     pinnedIp: chosen.address,
@@ -337,31 +347,58 @@ export async function resolveSafeSmtpHost(
  * @returns Sanitized human-readable message.
  */
 export function sanitizeSmtpError(err: unknown): string {
-  const rec = (err && typeof err === 'object') ? err as Record<string, unknown> : null;
+  const rec = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
   const code = typeof rec?.code === 'string' ? rec.code.toUpperCase() : '';
   const responseCode = typeof rec?.responseCode === 'number' ? rec.responseCode : 0;
-  const message = typeof rec?.message === 'string' ? rec.message : typeof err === 'string' ? err : '';
+  const message =
+    typeof rec?.message === 'string' ? rec.message : typeof err === 'string' ? err : '';
 
-  if (code === 'EAUTH' || responseCode === 535 || responseCode === 534
-    || /\b535\b|authentication failed|invalid login|username and password not accepted|auth/i.test(message)) {
+  if (
+    code === 'EAUTH' ||
+    responseCode === 535 ||
+    responseCode === 534 ||
+    /\b535\b|authentication failed|invalid login|username and password not accepted|auth/i.test(
+      message,
+    )
+  ) {
     return 'SMTP authentication failed. Check the SMTP username and password (or app password).';
   }
-  if (responseCode === 550 || responseCode === 553 || responseCode === 554
-    || /sender address rejected|mail from|not allowed to send|unverified sender/i.test(message)) {
+  if (
+    responseCode === 550 ||
+    responseCode === 553 ||
+    responseCode === 554 ||
+    /sender address rejected|mail from|not allowed to send|unverified sender/i.test(message)
+  ) {
     return 'The SMTP server rejected the sender or recipient address. Verify the From address is authorized for this account.';
   }
   if (code === 'ETIMEDOUT' || /timed out|timeout/i.test(message)) {
     return 'Connection to the SMTP server timed out. Check the host, port, and firewall rules.';
   }
-  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || /getaddrinfo|could not resolve/i.test(message)) {
+  if (
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    /getaddrinfo|could not resolve/i.test(message)
+  ) {
     return 'Could not resolve the SMTP hostname. Check the host spelling and DNS records.';
   }
-  if (code.startsWith('ERR_TLS') || code.includes('CERT') || code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
-    || code === 'SELF_SIGNED_CERT_IN_CHAIN' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
-    || /CERT_|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|STARTTLS|TLS|SSL|wrong version number|handshake/i.test(message)) {
+  if (
+    code.startsWith('ERR_TLS') ||
+    code.includes('CERT') ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    /CERT_|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|STARTTLS|TLS|SSL|wrong version number|handshake/i.test(
+      message,
+    )
+  ) {
     return 'TLS/SSL negotiation with the SMTP server failed. Verify the security mode (STARTTLS vs SMTPS) and server certificate.';
   }
-  if (code === 'ECONNECTION' || code === 'ECONNREFUSED' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+  if (
+    code === 'ECONNECTION' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENETUNREACH'
+  ) {
     return 'Could not connect to the SMTP server. Verify the host, port, and security mode.';
   }
   if (code === 'ESOCKET' || code === 'ECONNRESET' || code === 'EPIPE') {
@@ -420,7 +457,10 @@ export async function sendViaGateSmtp(
   }
 }
 
-function rowToPublicInfo(row: GateEmailRow | null, platformCtx: PlatformEmailContext): GateEmailSettingsInfo {
+function rowToPublicInfo(
+  row: GateEmailRow | null,
+  platformCtx: PlatformEmailContext,
+): GateEmailSettingsInfo {
   const platformEmailEnabled = Boolean(platformCtx.enabled);
   const platformFromAddress = extractEmailAddress(platformCtx.from);
   if (!row) {
@@ -437,23 +477,23 @@ function rowToPublicInfo(row: GateEmailRow | null, platformCtx: PlatformEmailCon
     };
   }
   const mode: GateEmailMode = row.mode === 'smtp' ? 'smtp' : 'default';
-  const security: GateSmtpSecurity = row.smtp_security === 'smtps' || row.smtp_security === 'auto'
-    ? row.smtp_security
-    : 'starttls';
+  const security: GateSmtpSecurity =
+    row.smtp_security === 'smtps' || row.smtp_security === 'auto' ? row.smtp_security : 'starttls';
   return {
     mode,
     fromName: row.from_name || '',
     replyTo: row.reply_to || '',
-    smtp: mode === 'smtp'
-      ? {
-          host: row.smtp_host || '',
-          port: Number(row.smtp_port) || 587,
-          security,
-          username: row.smtp_user || '',
-          hasPassword: Boolean(row.smtp_password),
-          fromAddress: row.from_address || '',
-        }
-      : null,
+    smtp:
+      mode === 'smtp'
+        ? {
+            host: row.smtp_host || '',
+            port: Number(row.smtp_port) || 587,
+            security,
+            username: row.smtp_user || '',
+            hasPassword: Boolean(row.smtp_password),
+            fromAddress: row.from_address || '',
+          }
+        : null,
     testedAt: isoOrNull(row.tested_at),
     updatedBy: row.updated_by || '',
     updatedAt: isoOrNull(row.updated_at),
@@ -478,12 +518,12 @@ export async function getGateEmailSettings(
   const phoneKey = phoneDigits(phone);
   const row = phoneKey
     ? await one<GateEmailRow>(
-      store,
-      `SELECT phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
+        store,
+        `SELECT phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
               smtp_user, smtp_password, from_address, tested_at, updated_by, updated_at
        FROM gate_email_settings WHERE phone = $1`,
-      [phoneKey],
-    )
+        [phoneKey],
+      )
     : null;
   return rowToPublicInfo(row ?? null, platformCtx);
 }
@@ -511,19 +551,19 @@ export async function getGateEmailSettingsRuntime(
   );
   if (!row) return null;
   const mode: GateEmailMode = row.mode === 'smtp' ? 'smtp' : 'default';
-  const security: GateSmtpSecurity = row.smtp_security === 'smtps' || row.smtp_security === 'auto'
-    ? row.smtp_security
-    : 'starttls';
-  const smtp: GateSmtpRuntimeConfig | null = mode === 'smtp' && row.smtp_host && row.from_address
-    ? {
-        host: row.smtp_host,
-        port: Number(row.smtp_port) || 587,
-        security,
-        username: row.smtp_user || '',
-        password: row.smtp_password ? decrypt(store, row.smtp_password) : '',
-        fromAddress: row.from_address,
-      }
-    : null;
+  const security: GateSmtpSecurity =
+    row.smtp_security === 'smtps' || row.smtp_security === 'auto' ? row.smtp_security : 'starttls';
+  const smtp: GateSmtpRuntimeConfig | null =
+    mode === 'smtp' && row.smtp_host && row.from_address
+      ? {
+          host: row.smtp_host,
+          port: Number(row.smtp_port) || 587,
+          security,
+          username: row.smtp_user || '',
+          password: row.smtp_password ? decrypt(store, row.smtp_password) : '',
+          fromAddress: row.from_address,
+        }
+      : null;
   return {
     mode,
     fromName: row.from_name || '',
@@ -644,12 +684,19 @@ export async function upsertGateEmailSettings(
     const resolved = await resolveSafeSmtpHost(smtp.host, opts);
     smtpHost = resolved.originalHost;
 
-    if (typeof smtp.port !== 'number' || !Number.isInteger(smtp.port) || !ALLOWED_SMTP_PORTS.has(smtp.port)) {
+    if (
+      typeof smtp.port !== 'number' ||
+      !Number.isInteger(smtp.port) ||
+      !ALLOWED_SMTP_PORTS.has(smtp.port)
+    ) {
       throw httpError('SMTP port must be one of: 25, 465, 587, 2525', 400);
     }
     smtpPort = smtp.port;
 
-    if (typeof smtp.security !== 'string' || !SMTP_SECURITIES.has(smtp.security as GateSmtpSecurity)) {
+    if (
+      typeof smtp.security !== 'string' ||
+      !SMTP_SECURITIES.has(smtp.security as GateSmtpSecurity)
+    ) {
       throw httpError('SMTP security must be "smtps", "starttls", or "auto"', 400);
     }
     smtpSecurity = smtp.security as GateSmtpSecurity;
@@ -686,30 +733,34 @@ export async function upsertGateEmailSettings(
     } else {
       // Anti-exfiltration rule: only reuse the stored encrypted password when host, port, security, AND username are unchanged.
       const canPreserve = Boolean(
-        existing
-        && existing.mode === 'smtp'
-        && existing.smtp_password
-        && existing.smtp_host === smtpHost
-        && Number(existing.smtp_port) === smtpPort
-        && existing.smtp_security === smtpSecurity
-        && existing.smtp_user === smtpUser,
+        existing &&
+        existing.mode === 'smtp' &&
+        existing.smtp_password &&
+        existing.smtp_host === smtpHost &&
+        Number(existing.smtp_port) === smtpPort &&
+        existing.smtp_security === smtpSecurity &&
+        existing.smtp_user === smtpUser,
       );
       if (!canPreserve) {
-        throw httpError('Enter the SMTP password when setting up or changing the SMTP host, port, security mode, or username.', 400);
+        throw httpError(
+          'Enter the SMTP password when setting up or changing the SMTP host, port, security mode, or username.',
+          400,
+        );
       }
       if (!existing) throw httpError('Existing SMTP settings not found.', 409);
       smtpPassword = existing.smtp_password;
       passwordChanged = false;
     }
 
-    const transportChanged = !existing
-      || existing.mode !== 'smtp'
-      || existing.smtp_host !== smtpHost
-      || Number(existing.smtp_port) !== smtpPort
-      || existing.smtp_security !== smtpSecurity
-      || existing.smtp_user !== smtpUser
-      || passwordChanged
-      || existing.from_address !== fromAddress;
+    const transportChanged =
+      !existing ||
+      existing.mode !== 'smtp' ||
+      existing.smtp_host !== smtpHost ||
+      Number(existing.smtp_port) !== smtpPort ||
+      existing.smtp_security !== smtpSecurity ||
+      existing.smtp_user !== smtpUser ||
+      passwordChanged ||
+      existing.from_address !== fromAddress;
     nextTestedAt = transportChanged ? null : isoOrNull(existing.tested_at);
   }
 
@@ -733,8 +784,18 @@ export async function upsertGateEmailSettings(
        updated_by = EXCLUDED.updated_by,
        updated_at = now()`,
     [
-      phoneKey, mode, fromName, replyTo, smtpHost, smtpPort, smtpSecurity,
-      smtpUser, smtpPassword, fromAddress, nextTestedAt, updatedBy,
+      phoneKey,
+      mode,
+      fromName,
+      replyTo,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      smtpUser,
+      smtpPassword,
+      fromAddress,
+      nextTestedAt,
+      updatedBy,
     ],
   );
 
@@ -811,24 +872,30 @@ export async function sendGateTestEmail(
   const mode: GateEmailMode = runtime?.mode === 'smtp' && runtime.smtp ? 'smtp' : 'default';
   const cleanSiteName = (params.siteName || '').replace(CONTROL_CHAR_RE, '').trim();
   const brandName = runtime?.fromName || cleanSiteName || 'DoorKing Gate Manager';
-  const gateLabel = cleanSiteName ? `${cleanSiteName} (${phoneDigits(phone)})` : `Gate ${phoneDigits(phone)}`;
+  const gateLabel = cleanSiteName
+    ? `${cleanSiteName} (${phoneDigits(phone)})`
+    : `Gate ${phoneDigits(phone)}`;
   const replyTo = runtime?.replyTo || '';
 
-  const modeDescription = mode === 'smtp' && runtime?.smtp
-    ? `Custom SMTP (${runtime.smtp.host}:${runtime.smtp.port}, ${runtime.smtp.security.toUpperCase()})`
-    : 'Platform default mail server';
+  const modeDescription =
+    mode === 'smtp' && runtime?.smtp
+      ? `Custom SMTP (${runtime.smtp.host}:${runtime.smtp.port}, ${runtime.smtp.security.toUpperCase()})`
+      : 'Platform default mail server';
 
   const logo = await getGateLogoByPhone(store, phone);
   const hasInlineLogo = Boolean(logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg'));
-  const attachments: EmailAttachment[] | undefined = hasInlineLogo && logo
-    ? [{
-        filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
-        content: logo.bytes,
-        contentType: logo.mime,
-        cid: 'gate-logo',
-        contentDisposition: 'inline',
-      }]
-    : undefined;
+  const attachments: EmailAttachment[] | undefined =
+    hasInlineLogo && logo
+      ? [
+          {
+            filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
+            content: logo.bytes,
+            contentType: logo.mime,
+            cid: 'gate-logo',
+            contentDisposition: 'inline',
+          },
+        ]
+      : undefined;
 
   const subject = `${brandName}: Test outbound email`;
   const textLines = [
@@ -844,7 +911,9 @@ export async function sendGateTestEmail(
     title: 'Test outbound email',
     preheader: `Outbound email test for ${gateLabel}`,
     brandName,
-    ...(hasInlineLogo && logo ? { logoCid: 'gate-logo', logoMode: logo.logoMode, logoIsBanner: logo.isBanner } : {}),
+    ...(hasInlineLogo && logo
+      ? { logoCid: 'gate-logo', logoMode: logo.logoMode, logoIsBanner: logo.isBanner }
+      : {}),
     paragraphs: [
       `This is a test email from DoorKing Gate Manager for ${gateLabel}.`,
       'If you received this message, outbound email for this gate is working.',
@@ -882,16 +951,18 @@ export async function sendGateTestEmail(
     return {
       ok: false,
       mode: 'default',
-      error: 'Platform email is not configured on this server. Configure a custom SMTP server or ask your server administrator.',
+      error:
+        'Platform email is not configured on this server. Configure a custom SMTP server or ask your server administrator.',
     };
   }
 
   try {
     const platformAddr = extractEmailAddress(params.platformFrom);
     const displayName = runtime?.fromName || cleanSiteName;
-    const fromHeader = displayName && platformAddr
-      ? formatFromHeader(displayName, platformAddr)
-      : params.platformFrom;
+    const fromHeader =
+      displayName && platformAddr
+        ? formatFromHeader(displayName, platformAddr)
+        : params.platformFrom;
     await params.mailer.sendMail({
       from: fromHeader,
       ...(replyTo && { replyTo }),

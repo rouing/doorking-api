@@ -21,7 +21,10 @@
 import crypto from 'node:crypto';
 import * as oidc from 'openid-client';
 import {
-  assertSafeUrl, createSafeFetch, isBlockedHost, isLoopbackHost,
+  assertSafeUrl,
+  createSafeFetch,
+  isBlockedHost,
+  isLoopbackHost,
   type DnsLookupFn,
 } from './net-safety.ts';
 import type { SocialProviderConfig, SsoProvider } from './config.ts';
@@ -54,7 +57,10 @@ const TENANTLESS_ENTRA_PATH_RE = /^\/(common|organizations|consumers)(\/|$)/i;
 
 function checkEntraTenantPath(url: URL, host: string): void {
   if (host === 'login.microsoftonline.com' && TENANTLESS_ENTRA_PATH_RE.test(url.pathname)) {
-    throw httpError('Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)', 400);
+    throw httpError(
+      'Microsoft Entra issuer must specify a tenant ID (not /common, /organizations, or /consumers)',
+      400,
+    );
   }
 }
 
@@ -63,7 +69,10 @@ function checkEntraTenantPath(url: URL, host: string): void {
  * tenantless Microsoft Entra endpoints `/common`, `/organizations`, `/consumers`, and blocks literal private/loopback
  * addresses when `!allowLocal`).
  */
-export function validateOidcIssuerUrl(raw: unknown, { allowLocal = false }: { allowLocal?: boolean } = {}): string {
+export function validateOidcIssuerUrl(
+  raw: unknown,
+  { allowLocal = false }: { allowLocal?: boolean } = {},
+): string {
   const text = toText(raw).trim();
   let url: URL;
   try {
@@ -87,7 +96,10 @@ export function validateOidcIssuerUrl(raw: unknown, { allowLocal = false }: { al
     throw httpError('Issuer URL must use https://', 400);
   }
   if (!allowLocal && isBlockedHost(host)) {
-    throw httpError('Issuer URL cannot target localhost, internal hostnames, or non-public IP addresses', 400);
+    throw httpError(
+      'Issuer URL cannot target localhost, internal hostnames, or non-public IP addresses',
+      400,
+    );
   }
   return url.href.replace(/\/+$/, '');
 }
@@ -112,7 +124,12 @@ export function assertSafeOidcUrl(
  * callback (closing DNS-rebinding TOCTOU) on the initial request and every redirect hop (up to 3 hops), a 10-second
  * timeout, and a 512 KB response size cap. Uses `baseFetch` directly when a test injects a custom fetch override.
  */
-export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup, allowTenantlessEntra = false }: {
+export function createSafeOidcFetch({
+  allowLocal = false,
+  baseFetch,
+  dnsLookup,
+  allowTenantlessEntra = false,
+}: {
   allowLocal?: boolean;
   baseFetch?: typeof fetch;
   dnsLookup?: DnsLookupFn;
@@ -132,20 +149,40 @@ export function createSafeOidcFetch({ allowLocal = false, baseFetch, dnsLookup, 
 
 type SsoMode = 'signin' | 'link' | 'invite';
 /** Auth strength claims recorded from the verified ID token (`amr`, `acr`/`acrs`, `auth_time`). */
-interface SsoAuthClaims { amr: string[]; acr: string; authTime: number | null }
+interface SsoAuthClaims {
+  amr: string[];
+  acr: string;
+  authTime: number | null;
+}
 /**
  * email: '' when the provider gave none; emailVerified: null when it didn't say; hd: Google Workspace domain ('' none).
  */
 interface SsoClaims {
-  subject: string; email: string; emailVerified: boolean | null; name: string; hd: string;
+  subject: string;
+  email: string;
+  emailVerified: boolean | null;
+  name: string;
+  hd: string;
   auth: SsoAuthClaims;
   groups: string[];
 }
 interface SsoResult {
-  mode: SsoMode; username?: string; inviteToken?: string; identity: SsoClaims; strong: boolean;
-  native?: boolean; nativeVerifierHash?: Buffer;
+  mode: SsoMode;
+  username?: string;
+  inviteToken?: string;
+  identity: SsoClaims;
+  strong: boolean;
+  native?: boolean;
+  nativeVerifierHash?: Buffer;
 }
-interface SsoIdentity { provider: string; providerName: string; subject: string; email: string; linkedAt: string; lastUsedAt: string | null }
+interface SsoIdentity {
+  provider: string;
+  providerName: string;
+  subject: string;
+  email: string;
+  linkedAt: string;
+  lastUsedAt: string | null;
+}
 type SsoOutcome = 'signed-in' | 'linked' | 'created' | 'invite-accepted';
 
 const FLOW_MS = 10 * 60000;
@@ -159,10 +196,23 @@ const MAX_FLOWS = 500;
 const CONFIG_MS = 24 * 3600000; // a provider's discovered configuration is fetched again after this
 
 interface Flow {
-  provider: string; nonce: string; verifier: string; binding: string; redirectUri: string; mode: SsoMode;
-  username?: string; inviteToken?: string; native?: boolean; nativeVerifierHash?: Buffer; at: number;
+  provider: string;
+  nonce: string;
+  verifier: string;
+  binding: string;
+  redirectUri: string;
+  mode: SsoMode;
+  username?: string;
+  inviteToken?: string;
+  native?: boolean;
+  nativeVerifierHash?: Buffer;
+  at: number;
 }
-interface NativeExchange { username: string; strong: boolean; verifierHash: Buffer }
+interface NativeExchange {
+  username: string;
+  strong: boolean;
+  verifierHash: Buffer;
+}
 
 interface ProviderDiscovery {
   issuer: string;
@@ -210,7 +260,11 @@ export class SsoFlows {
   }
 
   /** Test-hook options forwarded to `testGateSsoDiscovery` so integration tests can mock OIDC endpoints cleanly. */
-  discoveryTestOptions(): { allowLocal?: boolean; customFetch?: typeof fetch; dnsLookup?: DnsLookupFn } {
+  discoveryTestOptions(): {
+    allowLocal?: boolean;
+    customFetch?: typeof fetch;
+    dnsLookup?: DnsLookupFn;
+  } {
     return {
       ...(this.opts.allowPrivateDiscoveryForTest && { allowLocal: true }),
       ...(this.opts.customFetch && { customFetch: this.opts.customFetch }),
@@ -260,15 +314,20 @@ export class SsoFlows {
     return Boolean(key && this.googleNonces.take(key, now) === providerId);
   }
 
-  async getJwks(uri: string, { forceRefresh = false, now = Date.now() }: { forceRefresh?: boolean; now?: number } = {}): Promise<crypto.JsonWebKey[]> {
+  async getJwks(
+    uri: string,
+    { forceRefresh = false, now = Date.now() }: { forceRefresh?: boolean; now?: number } = {},
+  ): Promise<crypto.JsonWebKey[]> {
     if (!forceRefresh) {
       const cached = this.jwksCache.get(uri, now);
       if (cached) return cached;
     }
-    const allowLocal = Boolean(this.opts.allowPrivateDiscoveryForTest) || /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(uri);
+    const allowLocal =
+      Boolean(this.opts.allowPrivateDiscoveryForTest) ||
+      /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(uri);
     const res = await this.safeFetch(allowLocal)(uri);
     if (!res.ok) throw httpError(`Failed to fetch signing keys (HTTP ${res.status})`, 502);
-    const data = await res.json() as { keys?: unknown };
+    const data = (await res.json()) as { keys?: unknown };
     if (!Array.isArray(data?.keys)) throw httpError('Signing key response was invalid', 502);
     const keys = data.keys as crypto.JsonWebKey[];
     this.jwksCache.set(uri, keys, now);
@@ -281,7 +340,8 @@ export class SsoFlows {
     const key = `${provider.id}|${provider.issuer}|${provider.clientId}|${provider.clientSecret}`;
     const cached = this.configs.get(key, now);
     if (cached) return cached;
-    const isLocalHttp = allowLocal && /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(provider.issuer);
+    const isLocalHttp =
+      allowLocal && /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(provider.issuer);
     const safeFetch = this.safeFetch(allowLocal);
     const config = oidc.discovery(
       new URL(provider.issuer),
@@ -294,14 +354,17 @@ export class SsoFlows {
         ...(isLocalHttp && { execute: [oidc.allowInsecureRequests] }),
       },
     );
-    config.catch(() => { if (this.configs.get(key, -Infinity) === config) this.configs.delete(key); });
+    config.catch(() => {
+      if (this.configs.get(key, -Infinity) === config) this.configs.delete(key);
+    });
     this.configs.set(key, config, now);
     return config;
   }
 
   putFlow(state: string, flow: Flow, now = Date.now()): void {
     this.flows.sweep(now);
-    if (this.flows.size >= MAX_FLOWS) throw httpError('Too many sign-ins are in progress. Try again in a few minutes.', 429);
+    if (this.flows.size >= MAX_FLOWS)
+      throw httpError('Too many sign-ins are in progress. Try again in a few minutes.', 429);
     this.flows.set(state, flow, now);
   }
 
@@ -309,30 +372,47 @@ export class SsoFlows {
     return this.flows.take(state, now);
   }
 
-  issueNativeCode({ username, strong, verifierHash, now = Date.now() }: IssueNativeSsoOptions): string {
+  issueNativeCode({
+    username,
+    strong,
+    verifierHash,
+    now = Date.now(),
+  }: IssueNativeSsoOptions): string {
     const code = crypto.randomBytes(32).toString('base64url');
     this.nativeCodes.set(code, { username, strong, verifierHash }, now);
     return code;
   }
 
-  consumeNativeCode(code: unknown, verifier: unknown, now = Date.now()): { username: string; strong: boolean } {
+  consumeNativeCode(
+    code: unknown,
+    verifier: unknown,
+    now = Date.now(),
+  ): { username: string; strong: boolean } {
     const key = toText(code).trim();
     const rawVerifier = toText(verifier).trim();
     const entry = this.nativeCodes.take(key, now);
     if (!entry || !rawVerifier) {
-      throw httpError('This sign-in code has expired or was already used. Try signing in again.', 401);
+      throw httpError(
+        'This sign-in code has expired or was already used. Try signing in again.',
+        401,
+      );
     }
     const givenHash = crypto.createHash('sha256').update(rawVerifier).digest();
-    if (givenHash.length !== entry.verifierHash.length || !crypto.timingSafeEqual(givenHash, entry.verifierHash)) {
+    if (
+      givenHash.length !== entry.verifierHash.length ||
+      !crypto.timingSafeEqual(givenHash, entry.verifierHash)
+    ) {
       throw httpError('Sign-in verification failed. Try signing in again.', 401);
     }
     return { username: entry.username, strong: entry.strong };
   }
 }
 
-export const isGoogleProvider = (provider: SsoProvider): boolean => new URL(provider.issuer).hostname === 'accounts.google.com';
+export const isGoogleProvider = (provider: SsoProvider): boolean =>
+  new URL(provider.issuer).hostname === 'accounts.google.com';
 const isGoogle = isGoogleProvider;
-const isEntra = (provider: SsoProvider): boolean => new URL(provider.issuer).hostname === 'login.microsoftonline.com';
+const isEntra = (provider: SsoProvider): boolean =>
+  new URL(provider.issuer).hostname === 'login.microsoftonline.com';
 
 /** Whether native Google Credential Manager / ID token sign-in is allowed for `provider`. */
 export function isNativeGoogleAllowed(provider: SsoProvider): boolean {
@@ -355,11 +435,15 @@ export function toPublicSsoInfo(provider: SsoProvider): SsoProviderInfo {
 
 function freshSignIn(provider: SsoProvider, mode: SsoMode): Record<string, string> {
   if (mode === 'link') return isEntra(provider) ? { prompt: 'login' } : { max_age: '0' };
-  if (provider.maxAgeHours && !isEntra(provider)) return { max_age: String(provider.maxAgeHours * 3600) };
+  if (provider.maxAgeHours && !isEntra(provider))
+    return { max_age: String(provider.maxAgeHours * 3600) };
   return {};
 }
 
-export async function discoverProvider(sso: SsoFlows, provider: SsoProvider): Promise<ProviderDiscovery> {
+export async function discoverProvider(
+  sso: SsoFlows,
+  provider: SsoProvider,
+): Promise<ProviderDiscovery> {
   const metadata = (await sso.getConfig(provider)).serverMetadata();
   const claims = Array.isArray(metadata.claims_supported) ? metadata.claims_supported : null;
   return {
@@ -381,22 +465,55 @@ export async function startSso(
   const nonce = oidc.randomNonce();
   const binding = crypto.randomBytes(32).toString('base64url');
   const nativeVerifier = native ? crypto.randomBytes(32).toString('base64url') : undefined;
-  const nativeVerifierHash = nativeVerifier ? crypto.createHash('sha256').update(nativeVerifier).digest() : undefined;
+  const nativeVerifierHash = nativeVerifier
+    ? crypto.createHash('sha256').update(nativeVerifier).digest()
+    : undefined;
   const params: Record<string, string> = {
-    redirect_uri: redirectUri, scope: 'openid email profile', state, nonce, prompt: 'select_account',
-    code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: 'S256',
+    redirect_uri: redirectUri,
+    scope: 'openid email profile',
+    state,
+    nonce,
+    prompt: 'select_account',
+    code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
+    code_challenge_method: 'S256',
   };
-  if (isGoogle(provider) && provider.allowedDomains.length === 1 && provider.allowedDomains[0]) params.hd = provider.allowedDomains[0];
+  if (isGoogle(provider) && provider.allowedDomains.length === 1 && provider.allowedDomains[0])
+    params.hd = provider.allowedDomains[0];
   Object.assign(params, freshSignIn(provider, mode));
-  sso.putFlow(state, { provider: provider.id, nonce, verifier, binding, redirectUri, mode, username, inviteToken, native, nativeVerifierHash, at: now }, now);
-  return { url: oidc.buildAuthorizationUrl(config, params).href, binding, ...(nativeVerifier && { nativeVerifier }) };
+  sso.putFlow(
+    state,
+    {
+      provider: provider.id,
+      nonce,
+      verifier,
+      binding,
+      redirectUri,
+      mode,
+      username,
+      inviteToken,
+      native,
+      nativeVerifierHash,
+      at: now,
+    },
+    now,
+  );
+  return {
+    url: oidc.buildAuthorizationUrl(config, params).href,
+    binding,
+    ...(nativeVerifier && { nativeVerifier }),
+  };
 }
 
 export function issueNativeSsoCode(sso: SsoFlows, opts: IssueNativeSsoOptions): string {
   return sso.issueNativeCode(opts);
 }
 
-export function consumeNativeSsoCode(sso: SsoFlows, code: unknown, verifier: unknown, now = Date.now()): { username: string; strong: boolean } {
+export function consumeNativeSsoCode(
+  sso: SsoFlows,
+  code: unknown,
+  verifier: unknown,
+  now = Date.now(),
+): { username: string; strong: boolean } {
   return sso.consumeNativeCode(code, verifier, now);
 }
 
@@ -405,7 +522,21 @@ const sameText = (a: string, b: string): boolean => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
-const STRONG_AMR = new Set(['mfa', 'hwk', 'fido', 'otp', 'swk', 'rsa', 'pop', 'sms', 'tel', 'bio', 'fpt', 'eye', 'face']);
+const STRONG_AMR = new Set([
+  'mfa',
+  'hwk',
+  'fido',
+  'otp',
+  'swk',
+  'rsa',
+  'pop',
+  'sms',
+  'tel',
+  'bio',
+  'fpt',
+  'eye',
+  'face',
+]);
 
 /**
  * Extracts verified identity, MFA/auth-strength claims (`amr`, `acr`/`acrs`, `auth_time`), and optional group/role claims.
@@ -415,20 +546,37 @@ const STRONG_AMR = new Set(['mfa', 'hwk', 'fido', 'otp', 'swk', 'rsa', 'pop', 's
  * @returns Normalized `SsoClaims`.
  */
 export function claimsOf(claims: Record<string, unknown>, groupClaim = 'groups'): SsoClaims {
-  const address = (value: unknown) => (typeof value === 'string' && value.includes('@') ? value : '');
+  const address = (value: unknown) =>
+    typeof value === 'string' && value.includes('@') ? value : '';
   const email = address(claims.email) || address(claims.preferred_username);
   const verified = claims.email_verified;
-  const amr = Array.isArray(claims.amr) ? claims.amr.filter((item): item is string => typeof item === 'string').map((item) => item.toLowerCase()) : [];
-  const acr = typeof claims.acr === 'string' ? claims.acr
-    : Array.isArray(claims.acrs) ? claims.acrs.filter((item): item is string => typeof item === 'string').join(' ') : '';
+  const amr = Array.isArray(claims.amr)
+    ? claims.amr
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.toLowerCase())
+    : [];
+  const acr =
+    typeof claims.acr === 'string'
+      ? claims.acr
+      : Array.isArray(claims.acrs)
+        ? claims.acrs.filter((item): item is string => typeof item === 'string').join(' ')
+        : '';
   const authTime = typeof claims.auth_time === 'number' ? claims.auth_time : null;
   const rawGroups = claims[groupClaim];
-  const groups = Array.isArray(rawGroups) ? rawGroups.filter((item): item is string => typeof item === 'string')
-    : typeof rawGroups === 'string' ? [rawGroups] : [];
+  const groups = Array.isArray(rawGroups)
+    ? rawGroups.filter((item): item is string => typeof item === 'string')
+    : typeof rawGroups === 'string'
+      ? [rawGroups]
+      : [];
   return {
-    subject: toText(claims.sub), email: userKey(email),
-    emailVerified: !address(claims.email) || verified === undefined ? null : verified === true || verified === 'true',
-    name: typeof claims.name === 'string' ? claims.name : '', hd: typeof claims.hd === 'string' ? claims.hd.toLowerCase() : '',
+    subject: toText(claims.sub),
+    email: userKey(email),
+    emailVerified:
+      !address(claims.email) || verified === undefined
+        ? null
+        : verified === true || verified === 'true',
+    name: typeof claims.name === 'string' ? claims.name : '',
+    hd: typeof claims.hd === 'string' ? claims.hd.toLowerCase() : '',
     auth: { amr, acr, authTime },
     groups,
   };
@@ -444,7 +592,12 @@ export function claimsOf(claims: Record<string, unknown>, groupClaim = 'groups')
  * @param [windowMs] - Step-up validity window in milliseconds (default 3 hours).
  * @returns True when the SSO sign-in counts as strong authentication.
  */
-export function isStrongSso(provider: SsoProvider, auth: SsoAuthClaims, now = Date.now(), windowMs = 180 * 60000): boolean {
+export function isStrongSso(
+  provider: SsoProvider,
+  auth: SsoAuthClaims,
+  now = Date.now(),
+  windowMs = 180 * 60000,
+): boolean {
   if (auth.authTime === null) return false;
   if (auth.authTime * 1000 < now - windowMs - SKEW_MS) return false;
   if (auth.amr.some((method) => STRONG_AMR.has(method))) return true;
@@ -466,16 +619,31 @@ export function isStrongSso(provider: SsoProvider, auth: SsoAuthClaims, now = Da
  * @param now - Reference timestamp in milliseconds (defaults to `Date.now()`).
  * @throws HTTP 400 error on invalid input or conflict.
  */
-function checkAuthTime(provider: SsoProvider, authTime: unknown, flow: Pick<Flow, 'mode' | 'at'>, now: number): void {
+function checkAuthTime(
+  provider: SsoProvider,
+  authTime: unknown,
+  flow: Pick<Flow, 'mode' | 'at'>,
+  now: number,
+): void {
   if (flow.mode !== 'link' && !provider.maxAgeHours) return;
   if (typeof authTime !== 'number') {
-    throw httpError(`${provider.name} didn't say when you signed in (auth_time), which this server requires.${isEntra(provider)
-      ? ' An administrator must add the auth_time optional claim to the ID token in the Entra app registration.' : ''}`);
+    throw httpError(
+      `${provider.name} didn't say when you signed in (auth_time), which this server requires.${
+        isEntra(provider)
+          ? ' An administrator must add the auth_time optional claim to the ID token in the Entra app registration.'
+          : ''
+      }`,
+    );
   }
   const ms = authTime * 1000;
-  if (flow.mode === 'link' && ms < flow.at - SKEW_MS) throw httpError(`Sign in to ${provider.name} again to link it: linking needs a fresh sign-in. Try again.`);
+  if (flow.mode === 'link' && ms < flow.at - SKEW_MS)
+    throw httpError(
+      `Sign in to ${provider.name} again to link it: linking needs a fresh sign-in. Try again.`,
+    );
   if (flow.mode !== 'link' && ms < now - provider.maxAgeHours * 3600000 - SKEW_MS) {
-    throw httpError(`Your ${provider.name} sign-in is more than ${provider.maxAgeHours} hours old. Sign out of ${provider.name}, then sign in again.`);
+    throw httpError(
+      `Your ${provider.name} sign-in is more than ${provider.maxAgeHours} hours old. Sign out of ${provider.name}, then sign in again.`,
+    );
   }
 }
 
@@ -503,20 +671,33 @@ export async function finishSso(
   const state = query.get('state') || '';
   const flow = sso.takeFlow(state, now);
   const error = query.get('error');
-  if (error) throw httpError(`${provider.name} didn't sign you in: ${(query.get('error_description') || error).slice(0, 200)}`);
-  if (!flow || flow.provider !== provider.id) throw httpError('This sign-in has expired or was already used. Try again.');
-  if (!flow.native && (!binding || !sameText(binding, flow.binding))) throw httpError('This sign-in was started in another browser or tab. Try again.');
+  if (error)
+    throw httpError(
+      `${provider.name} didn't sign you in: ${(query.get('error_description') || error).slice(0, 200)}`,
+    );
+  if (!flow || flow.provider !== provider.id)
+    throw httpError('This sign-in has expired or was already used. Try again.');
+  if (!flow.native && (!binding || !sameText(binding, flow.binding)))
+    throw httpError('This sign-in was started in another browser or tab. Try again.');
   const url = new URL(flow.redirectUri);
   url.search = query.toString();
-  const tokens = await oidc.authorizationCodeGrant(await sso.getConfig(provider, now), url,
-    { pkceCodeVerifier: flow.verifier, expectedState: state, expectedNonce: flow.nonce, idTokenExpected: true });
+  const tokens = await oidc.authorizationCodeGrant(await sso.getConfig(provider, now), url, {
+    pkceCodeVerifier: flow.verifier,
+    expectedState: state,
+    expectedNonce: flow.nonce,
+    idTokenExpected: true,
+  });
   const claims = tokens.claims();
   if (!claims || !claims.sub) throw httpError(`${provider.name} didn't say who you are`);
   checkAuthTime(provider, claims.auth_time, flow, now);
   const identity = claimsOf(claims, provider.roleMap?.claim || 'groups');
   const strong = isStrongSso(provider, identity.auth, now, stepUpMs);
   return {
-    mode: flow.mode, username: flow.username, inviteToken: flow.inviteToken, identity, strong,
+    mode: flow.mode,
+    username: flow.username,
+    inviteToken: flow.inviteToken,
+    identity,
+    strong,
     ...(flow.native && { native: true, nativeVerifierHash: flow.nativeVerifierHash }),
   };
 }
@@ -528,14 +709,19 @@ function decodeJwtObject(segment: string): Record<string, unknown> {
   if (!segment || !B64URL_RE.test(segment)) throw httpError('Invalid Google ID token', 401);
   try {
     const parsed: unknown = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('not an object');
     return parsed as Record<string, unknown>;
   } catch {
     throw httpError('Invalid Google ID token', 401);
   }
 }
 
-export function findMatchingJwk(keys: crypto.JsonWebKey[], kid: string, alg: 'RS256' | 'ES256'): crypto.JsonWebKey | undefined {
+export function findMatchingJwk(
+  keys: crypto.JsonWebKey[],
+  kid: string,
+  alg: 'RS256' | 'ES256',
+): crypto.JsonWebKey | undefined {
   const expectedKty = alg === 'RS256' ? 'RSA' : 'EC';
   return keys.find((key) => {
     const k = key as crypto.JsonWebKey & { kid?: string; use?: string };
@@ -559,10 +745,12 @@ interface ParsedGoogleJwt {
 export function parseGoogleJwt(idToken: string): ParsedGoogleJwt {
   const parts = typeof idToken === 'string' ? idToken.split('.') : [];
   const [headerB64, payloadB64, sigB64] = parts;
-  if (parts.length !== 3 || !headerB64 || !payloadB64 || !sigB64) throw httpError('Invalid Google ID token', 401);
+  if (parts.length !== 3 || !headerB64 || !payloadB64 || !sigB64)
+    throw httpError('Invalid Google ID token', 401);
   if (!B64URL_RE.test(sigB64)) throw httpError('Invalid Google ID token', 401);
   const header = decodeJwtObject(headerB64);
-  if (header.alg !== 'RS256' && header.alg !== 'ES256') throw httpError('Unsupported Google ID token algorithm', 401);
+  if (header.alg !== 'RS256' && header.alg !== 'ES256')
+    throw httpError('Unsupported Google ID token algorithm', 401);
   return {
     alg: header.alg,
     kid: typeof header.kid === 'string' ? header.kid : '',
@@ -588,38 +776,63 @@ async function resolveGoogleJwk(
   const jwksUri = (await sso.getConfig(provider, now)).serverMetadata().jwks_uri;
   if (!jwksUri) throw httpError(`${provider.name} is missing a JWKS URI`, 502);
   const keys = await sso.getJwks(jwksUri, { now });
-  const jwk = findMatchingJwk(keys, kid, alg)
-    || findMatchingJwk(await sso.getJwks(jwksUri, { forceRefresh: true, now }), kid, alg);
+  const jwk =
+    findMatchingJwk(keys, kid, alg) ||
+    findMatchingJwk(await sso.getJwks(jwksUri, { forceRefresh: true, now }), kid, alg);
   if (!jwk) throw httpError('Google ID token signing key not found', 401);
   return jwk;
 }
 
-export function verifyGoogleJwtSignature(jwk: crypto.JsonWebKey, alg: JwtAlg, signingInput: Buffer, signature: Buffer): void {
+export function verifyGoogleJwtSignature(
+  jwk: crypto.JsonWebKey,
+  alg: JwtAlg,
+  signingInput: Buffer,
+  signature: Buffer,
+): void {
   let validSig: boolean;
   try {
     const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
-    validSig = alg === 'ES256'
-      ? crypto.verify('sha256', signingInput, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature)
-      : crypto.verify('sha256', signingInput, publicKey, signature);
+    validSig =
+      alg === 'ES256'
+        ? crypto.verify(
+            'sha256',
+            signingInput,
+            { key: publicKey, dsaEncoding: 'ieee-p1363' },
+            signature,
+          )
+        : crypto.verify('sha256', signingInput, publicKey, signature);
   } catch {
     validSig = false;
   }
   if (!validSig) throw httpError('Google ID token signature is invalid', 401);
 }
 
-function validateGooglePayload(provider: SsoProvider, payload: Record<string, unknown>, nonce: string, now: number): void {
+function validateGooglePayload(
+  provider: SsoProvider,
+  payload: Record<string, unknown>,
+  nonce: string,
+  now: number,
+): void {
   const nowSec = now / 1000;
   if (typeof payload.iss !== 'string' || !GOOGLE_ISSUERS.has(payload.iss)) {
     throw httpError('Google ID token issuer is invalid', 401);
   }
-  const audOk = typeof payload.aud === 'string'
-    ? payload.aud === provider.clientId
-    : Array.isArray(payload.aud) && payload.aud.includes(provider.clientId);
+  const audOk =
+    typeof payload.aud === 'string'
+      ? payload.aud === provider.clientId
+      : Array.isArray(payload.aud) && payload.aud.includes(provider.clientId);
   if (!audOk) throw httpError('Google ID token audience does not match this server', 401);
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || nowSec >= payload.exp + 60) {
+  if (
+    typeof payload.exp !== 'number' ||
+    !Number.isFinite(payload.exp) ||
+    nowSec >= payload.exp + 60
+  ) {
     throw httpError('Google ID token has expired', 401);
   }
-  if (payload.iat !== undefined && (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300)) {
+  if (
+    payload.iat !== undefined &&
+    (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300)
+  ) {
     throw httpError('Google ID token issued-at time is invalid', 401);
   }
   if (typeof payload.nonce !== 'string' || !sameText(payload.nonce, nonce)) {
@@ -646,7 +859,8 @@ export async function verifyGoogleIdToken(
   stepUpMs = 180 * 60000,
   jwksOverride?: { keys: crypto.JsonWebKey[] },
 ): Promise<SsoResult> {
-  if (!isNativeGoogleAllowed(provider)) throw httpError(`${provider.name} does not support native Google ID token sign-in`, 400);
+  if (!isNativeGoogleAllowed(provider))
+    throw httpError(`${provider.name} does not support native Google ID token sign-in`, 400);
   if (!sso.consumeGoogleNonce(nonce, provider.id, now)) {
     throw httpError('This sign-in has expired or was already used. Try again.', 401);
   }
@@ -656,7 +870,10 @@ export async function verifyGoogleIdToken(
   validateGooglePayload(provider, parsed.payload, nonce, now);
   const identity = claimsOf(parsed.payload, provider.roleMap?.claim || 'groups');
   if (identity.email && identity.emailVerified !== true) {
-    throw httpError(`${provider.name} says ${identity.email} isn't verified, so it can't sign in here.`, 403);
+    throw httpError(
+      `${provider.name} says ${identity.email} isn't verified, so it can't sign in here.`,
+      403,
+    );
   }
   checkTrusted(provider, identity);
   const strong = isStrongSso(provider, identity.auth, now, stepUpMs);
@@ -678,12 +895,17 @@ function trustedEmail(provider: SsoProvider, id: SsoClaims): string {
 // Why an identity's email can't be matched to accounts (trustedEmail gave ''), for the person signing in.
 function untrustedReason(provider: SsoProvider, id: SsoClaims): string {
   const ask = `Ask a gate admin to invite you, then accept the invitation with ${provider.name}; or sign in another way and link it in User Settings.`;
-  if (!id.email) return `${provider.name} didn't give an email address, and this ${provider.name} account isn't linked to an account here. ${ask}`;
-  if (id.emailVerified === false) return `${provider.name} says ${id.email} isn't verified, so it can't be matched to an account here. ${ask}`;
+  if (!id.email)
+    return `${provider.name} didn't give an email address, and this ${provider.name} account isn't linked to an account here. ${ask}`;
+  if (id.emailVerified === false)
+    return `${provider.name} says ${id.email} isn't verified, so it can't be matched to an account here. ${ask}`;
   if (id.emailVerified !== true) {
     return `${provider.name} didn't verify ${id.email} (email_verified is required), so it can't be matched to an account here. ${ask}`;
   }
-  if (provider.allowedDomains.length && !provider.allowedDomains.includes(id.email.split('@')[1] ?? '')) {
+  if (
+    provider.allowedDomains.length &&
+    !provider.allowedDomains.includes(id.email.split('@')[1] ?? '')
+  ) {
     return `${id.email} can't sign in here: only accounts from ${provider.allowedDomains.join(', ')} can.`;
   }
   return `${id.email} isn't a ${provider.allowedDomains.join(' or ')} Google Workspace account. Sign in with your Workspace account.`;
@@ -698,7 +920,11 @@ function untrustedReason(provider: SsoProvider, id: SsoClaims): string {
  * @returns Promise resolving to `string | null`.
  */
 async function linkedUser(store: Store, provider: string, subject: string): Promise<string | null> {
-  const row = await one<{ username: string }>(store, 'SELECT username FROM user_identities WHERE provider = $1 AND subject = $2', [provider, subject]);
+  const row = await one<{ username: string }>(
+    store,
+    'SELECT username FROM user_identities WHERE provider = $1 AND subject = $2',
+    [provider, subject],
+  );
   return row ? row.username : null;
 }
 
@@ -711,72 +937,125 @@ async function linkedUser(store: Store, provider: string, subject: string): Prom
  * @param id - Unique record identifier.
  * @throws HTTP 409 error on invalid input or conflict.
  */
-async function link(store: Store, provider: SsoProvider, username: string, id: SsoClaims): Promise<void> {
+async function link(
+  store: Store,
+  provider: SsoProvider,
+  username: string,
+  id: SsoClaims,
+): Promise<void> {
   const owner = await linkedUser(store, provider.id, id.subject);
-  if (owner && owner !== username) throw httpError(`This ${provider.name} account is already linked to another user`, 409);
+  if (owner && owner !== username)
+    throw httpError(`This ${provider.name} account is already linked to another user`, 409);
   if (owner) return;
-  await run(store, `INSERT INTO user_identities (provider, subject, username, email, linked_at) VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (provider, subject) DO NOTHING`, [provider.id, id.subject, userKey(username), id.email, new Date().toISOString()]);
-  if (await linkedUser(store, provider.id, id.subject) !== userKey(username)) throw httpError(`This ${provider.name} account is already linked to another user`, 409);
+  await run(
+    store,
+    `INSERT INTO user_identities (provider, subject, username, email, linked_at) VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (provider, subject) DO NOTHING`,
+    [provider.id, id.subject, userKey(username), id.email, new Date().toISOString()],
+  );
+  if ((await linkedUser(store, provider.id, id.subject)) !== userKey(username))
+    throw httpError(`This ${provider.name} account is already linked to another user`, 409);
 }
 
 const checkTrusted = (provider: SsoProvider, id: SsoClaims): void => {
-  if (provider.allowedDomains.length && !trustedEmail(provider, id)) throw httpError(untrustedReason(provider, id), 403);
+  if (provider.allowedDomains.length && !trustedEmail(provider, id))
+    throw httpError(untrustedReason(provider, id), 403);
 };
 
-async function assertStaffSsoAllowed(store: Store, username: string, message: string): Promise<void> {
+async function assertStaffSsoAllowed(
+  store: Store,
+  username: string,
+  message: string,
+): Promise<void> {
   if (await isResidentOnlyUser(store, username)) throw httpError(message, 403);
 }
 
-async function completeLink(store: Store, provider: SsoProvider, result: SsoResult): Promise<{ username: string; outcome: SsoOutcome }> {
+async function completeLink(
+  store: Store,
+  provider: SsoProvider,
+  result: SsoResult,
+): Promise<{ username: string; outcome: SsoOutcome }> {
   const name = userKey(result.username);
-  if (!name || !await getUser(store, name)) throw httpError('Sign in again, then link the account from User Settings', 401);
-  await assertStaffSsoAllowed(store, name, 'Single sign-on is not available for Resident Portal accounts. Use your password or a passkey instead.');
+  if (!name || !(await getUser(store, name)))
+    throw httpError('Sign in again, then link the account from User Settings', 401);
+  await assertStaffSsoAllowed(
+    store,
+    name,
+    'Single sign-on is not available for Resident Portal accounts. Use your password or a passkey instead.',
+  );
   const scopePhone = phoneDigits(provider.scopePhone);
-  const access = await one<{ role: GateRole }>(store,
+  const access = await one<{ role: GateRole }>(
+    store,
     "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-    [scopePhone, name]);
+    [scopePhone, name],
+  );
   if (!access) {
-    throw httpError('You must be a staff member or admin of this gate to link its SSO provider.', 403);
+    throw httpError(
+      'You must be a staff member or admin of this gate to link its SSO provider.',
+      403,
+    );
   }
   checkTrusted(provider, result.identity);
   await link(store, provider, name, result.identity);
   return { username: name, outcome: 'linked' };
 }
 
-async function completeInvite(store: Store, provider: SsoProvider, result: SsoResult, touch: (username: string) => Promise<unknown>):
-  Promise<{ username: string; outcome: SsoOutcome; invitePhone?: string }> {
+async function completeInvite(
+  store: Store,
+  provider: SsoProvider,
+  result: SsoResult,
+  touch: (username: string) => Promise<unknown>,
+): Promise<{ username: string; outcome: SsoOutcome; invitePhone?: string }> {
   const id = result.identity;
-  const invalid = 'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.';
+  const invalid =
+    'This invitation link is invalid, used or expired. Ask the gate admin to send a new one.';
   const token = await peekToken(store, 'invite', result.inviteToken);
   if (!token) throw httpError(invalid);
   const parsed = parseInviteData(token.data);
   if (!parsed) throw httpError(invalid);
   if (parsed.kind === 'resident') {
-    throw httpError('Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.', 403);
+    throw httpError(
+      'Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.',
+      403,
+    );
   }
   const scopePhone = phoneDigits(provider.scopePhone);
   if (!parsed.phone || phoneDigits(parsed.phone) !== scopePhone) {
-    throw httpError('This invitation is for a different gate and cannot be accepted with this sign-in provider.', 403);
+    throw httpError(
+      'This invitation is for a different gate and cannot be accepted with this sign-in provider.',
+      403,
+    );
   }
   const user = await getUser(store, token.username);
-  if (!user || !user.invited) throw httpError('This invitation was already used. Sign in instead.', 409);
-  await assertStaffSsoAllowed(store, user.username, 'Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.');
-  const staffRow = await one<{ role: GateRole }>(store,
+  if (!user || !user.invited)
+    throw httpError('This invitation was already used. Sign in instead.', 409);
+  await assertStaffSsoAllowed(
+    store,
+    user.username,
+    'Single sign-on is not available for Resident Portal invitations. Set a password using the invitation link instead.',
+  );
+  const staffRow = await one<{ role: GateRole }>(
+    store,
     "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-    [scopePhone, user.username]);
+    [scopePhone, user.username],
+  );
   if (!staffRow) {
     throw httpError('This invitation does not grant staff access to this gate.', 403);
   }
   checkTrusted(provider, id);
-  if (await linkedUser(store, provider.id, id.subject)) throw httpError(`This ${provider.name} account is already linked to another user`, 409);
+  if (await linkedUser(store, provider.id, id.subject))
+    throw httpError(`This ${provider.name} account is already linked to another user`, 409);
   await transaction(store, async (tx) => {
-    if (!await useToken(tx, 'invite', result.inviteToken)) throw httpError(invalid);
+    if (!(await useToken(tx, 'invite', result.inviteToken))) throw httpError(invalid);
     await acceptInviteWithSso(tx, user.username, parsed.email);
     await link(tx, provider, user.username, id);
   });
   await touch(user.username);
-  return { username: user.username, outcome: 'invite-accepted', ...(parsed.phone && { invitePhone: parsed.phone }) };
+  return {
+    username: user.username,
+    outcome: 'invite-accepted',
+    ...(parsed.phone && { invitePhone: parsed.phone }),
+  };
 }
 
 /**
@@ -790,7 +1069,8 @@ async function completeInvite(store: Store, provider: SsoProvider, result: SsoRe
  * @throws HTTP 400/403 error on invalid input or conflict.
  */
 const ROLE_RANK: Record<GateRole, number> = { resident: 0, readonly: 1, editor: 2, admin: 3 };
-const isStaffRole = (value: unknown): value is 'admin' | 'editor' | 'readonly' => value === 'admin' || value === 'editor' || value === 'readonly';
+const isStaffRole = (value: unknown): value is 'admin' | 'editor' | 'readonly' =>
+  value === 'admin' || value === 'editor' || value === 'readonly';
 
 /**
  * Applies `provider.roleMap` to grant or upgrade `gate_access` roles based on the user's verified SSO groups/roles.
@@ -804,11 +1084,20 @@ const isStaffRole = (value: unknown): value is 'admin' | 'editor' | 'readonly' =
  * @param username - Local account username.
  * @param groups - Group/role values from the verified ID token.
  */
-export async function syncSsoGateRoles(store: Store, provider: SsoProvider, username: string, groups: string[]): Promise<void> {
+export async function syncSsoGateRoles(
+  store: Store,
+  provider: SsoProvider,
+  username: string,
+  groups: string[],
+): Promise<void> {
   if (!provider.roleMap || !groups.length) return;
   const desired = new Map<string, 'admin' | 'editor' | 'readonly'>();
   const scopePhone = phoneDigits(provider.scopePhone);
-  const verifiedGate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true', [scopePhone]);
+  const verifiedGate = await one<{ phone: string }>(
+    store,
+    'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true',
+    [scopePhone],
+  );
   if (!verifiedGate) return;
   for (const group of groups) {
     if (group === '*') continue;
@@ -821,12 +1110,23 @@ export async function syncSsoGateRoles(store: Store, provider: SsoProvider, user
   const name = userKey(username);
   const now = new Date().toISOString();
   for (const [phone, role] of desired) {
-    const existing = await one<{ role: GateRole }>(store, 'SELECT role FROM gate_access WHERE phone = $1 AND username = $2', [phone, name]);
+    const existing = await one<{ role: GateRole }>(
+      store,
+      'SELECT role FROM gate_access WHERE phone = $1 AND username = $2',
+      [phone, name],
+    );
     if (!existing) {
-      await run(store, 'INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
-        [phone, name, role, `sso:${provider.id}`, now]);
+      await run(
+        store,
+        'INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+        [phone, name, role, `sso:${provider.id}`, now],
+      );
     } else if (ROLE_RANK[role] > ROLE_RANK[existing.role]) {
-      await run(store, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [phone, name, role]);
+      await run(store, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [
+        phone,
+        name,
+        role,
+      ]);
     }
   }
 }
@@ -841,12 +1141,21 @@ async function completeGateScopedSso(
   // 1. Existing (provider.id, subject) identity: require active staff access on scopePhone.
   const linked = await linkedUser(store, provider.id, id.subject);
   if (linked) {
-    await assertStaffSsoAllowed(store, linked, 'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.');
-    const staffAccess = await one<{ role: GateRole }>(store,
+    await assertStaffSsoAllowed(
+      store,
+      linked,
+      'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.',
+    );
+    const staffAccess = await one<{ role: GateRole }>(
+      store,
       "SELECT role FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-      [scopePhone, linked]);
+      [scopePhone, linked],
+    );
     if (!staffAccess) {
-      throw httpError(`Your account does not have staff access to this gate for ${provider.name}.`, 403);
+      throw httpError(
+        `Your account does not have staff access to this gate for ${provider.name}.`,
+        403,
+      );
     }
     await touch(linked);
     return { username: linked, outcome: 'signed-in' };
@@ -863,24 +1172,34 @@ async function completeGateScopedSso(
     role: GateRole | null;
     sso_provider_id: string | null;
     sso_mode: string | null;
-  }>(store,
+  }>(
+    store,
     `SELECT u.username, et.data AS invite_data, ga.role, ga.sso_provider_id, ga.sso_mode
      FROM users u
      JOIN email_tokens et ON et.username = u.username AND et.kind = 'invite'
      LEFT JOIN gate_access ga ON ga.phone = $2 AND ga.username = u.username
      WHERE LOWER(u.pending_email) = LOWER($1) AND u.password_hash = '!'`,
-    [email, scopePhone]);
+    [email, scopePhone],
+  );
   for (const row of inviteRows) {
     const parsed = parseInviteData(row.invite_data);
     if (!parsed || parsed.kind === 'resident') continue;
     if (!parsed.phone || phoneDigits(parsed.phone) !== scopePhone) continue;
     if (!row.role || row.role === 'resident') continue;
-    const assignedHere = row.sso_provider_id === provider.id && (row.sso_mode === 'optional' || row.sso_mode === 'required');
+    const assignedHere =
+      row.sso_provider_id === provider.id &&
+      (row.sso_mode === 'optional' || row.sso_mode === 'required');
     if (!provider.allowedDomains.length && !assignedHere) continue;
-    await assertStaffSsoAllowed(store, row.username, 'Single sign-on is not available for Resident Portal invitations. Use the invitation link to set your password.');
+    await assertStaffSsoAllowed(
+      store,
+      row.username,
+      'Single sign-on is not available for Resident Portal invitations. Use the invitation link to set your password.',
+    );
     await transaction(store, async (tx) => {
       await acceptInviteWithSso(tx, row.username, parsed.email || '');
-      await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'invite'", [row.username]);
+      await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'invite'", [
+        row.username,
+      ]);
       await link(tx, provider, row.username, id);
     });
     await touch(row.username);
@@ -889,20 +1208,41 @@ async function completeGateScopedSso(
 
   // 3. Admin-assigned gate_access.sso_provider_id = provider.id with sso_mode IN ('optional', 'required').
   //    CRITICAL (B6): only auto-link when the user holds ZERO staff rows on any OTHER gate Q !== P.
-  const owner = await one<{ username: string }>(store,
+  const owner = await one<{ username: string }>(
+    store,
     "SELECT username FROM users WHERE email IS NOT NULL AND email <> '' AND LOWER(email) = LOWER($1)",
-    [email]);
+    [email],
+  );
   if (owner) {
-    await assertStaffSsoAllowed(store, owner.username, 'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.');
-    const assigned = await one<{ role: GateRole; sso_provider_id: string | null; sso_mode: string }>(store,
+    await assertStaffSsoAllowed(
+      store,
+      owner.username,
+      'Single sign-on is not available for Resident Portal accounts. Sign in with your email and password or passkey.',
+    );
+    const assigned = await one<{
+      role: GateRole;
+      sso_provider_id: string | null;
+      sso_mode: string;
+    }>(
+      store,
       "SELECT role, sso_provider_id, sso_mode FROM gate_access WHERE phone = $1 AND username = $2 AND role <> 'resident'",
-      [scopePhone, owner.username]);
-    if (assigned && assigned.sso_provider_id === provider.id && (assigned.sso_mode === 'optional' || assigned.sso_mode === 'required')) {
-      const otherStaff = await one<{ n: number }>(store,
+      [scopePhone, owner.username],
+    );
+    if (
+      assigned &&
+      assigned.sso_provider_id === provider.id &&
+      (assigned.sso_mode === 'optional' || assigned.sso_mode === 'required')
+    ) {
+      const otherStaff = await one<{ n: number }>(
+        store,
         "SELECT COUNT(*)::int AS n FROM gate_access WHERE username = $1 AND role <> 'resident' AND phone <> $2",
-        [owner.username, scopePhone]);
+        [owner.username, scopePhone],
+      );
       if ((otherStaff?.n ?? 0) > 0) {
-        throw httpError('This account manages multiple gates. Sign in with your existing method and link this SSO provider from Account Settings.', 409);
+        throw httpError(
+          'This account manages multiple gates. Sign in with your existing method and link this SSO provider from Account Settings.',
+          409,
+        );
       }
       await link(store, provider, owner.username, id);
       await touch(owner.username);
@@ -910,14 +1250,24 @@ async function completeGateScopedSso(
     }
     // 4. NEVER perform silent cross-gate or unassigned email matching.
     if (provider.autoCreate) {
-      throw httpError('An account with this email already exists. Sign in with your existing method and link this SSO provider from Account Settings.', 409);
+      throw httpError(
+        'An account with this email already exists. Sign in with your existing method and link this SSO provider from Account Settings.',
+        409,
+      );
     }
-    throw httpError(`There is no account linked to this ${provider.name} account. Ask a gate admin to enable SSO for your account or invite you, or sign in with your existing method and link it in Account Settings.`, 403);
+    throw httpError(
+      `There is no account linked to this ${provider.name} account. Ask a gate admin to enable SSO for your account or invite you, or sign in with your existing method and link it in Account Settings.`,
+      403,
+    );
   }
 
   // 5. auto_create = true: requires non-empty allowedDomains (verified above) and verified gate; creates staff user on scopePhone ONLY.
   if (provider.autoCreate && provider.allowedDomains.length > 0) {
-    const verifiedGate = await one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true', [scopePhone]);
+    const verifiedGate = await one<{ phone: string }>(
+      store,
+      'SELECT phone FROM managed_gates WHERE phone = $1 AND verified = true',
+      [scopePhone],
+    );
     if (!verifiedGate) throw httpError('This gate is no longer active.', 403);
     let initialRole: 'admin' | 'editor' | 'readonly' = 'readonly';
     if (provider.roleMap && id.groups.length) {
@@ -929,10 +1279,19 @@ async function completeGateScopedSso(
     }
     const user = await transaction(store, async (tx) => {
       const created = await createSsoUser(tx, { email, createdBy: `sso:${provider.id}` });
-      await run(tx,
+      await run(
+        tx,
         `INSERT INTO gate_access (phone, username, role, granted_by, granted_at, sso_provider_id, sso_mode)
          VALUES ($1, $2, $3, $4, $5, $6, 'optional')`,
-        [scopePhone, created.username, initialRole, `sso:${provider.id}`, new Date().toISOString(), provider.id]);
+        [
+          scopePhone,
+          created.username,
+          initialRole,
+          `sso:${provider.id}`,
+          new Date().toISOString(),
+          provider.id,
+        ],
+      );
       await link(tx, provider, created.username, id);
       return created;
     });
@@ -940,14 +1299,24 @@ async function completeGateScopedSso(
     return { username: user.username, outcome: 'created' };
   }
 
-  throw httpError(`There is no account for ${email} on this gate. Ask a gate admin to invite you or enable SSO for your account.`, 403);
+  throw httpError(
+    `There is no account for ${email} on this gate. Ask a gate admin to invite you or enable SSO for your account.`,
+    403,
+  );
 }
 
-export async function completeSso(store: Store, provider: SsoProvider, result: SsoResult): Promise<{ username: string; outcome: SsoOutcome; invitePhone?: string }> {
+export async function completeSso(
+  store: Store,
+  provider: SsoProvider,
+  result: SsoResult,
+): Promise<{ username: string; outcome: SsoOutcome; invitePhone?: string }> {
   const id = result.identity;
   const touch = async (username: string) => {
-    await run(store, 'UPDATE user_identities SET last_used_at = $3, email = $4, last_claims = $5 WHERE provider = $1 AND subject = $2',
-      [provider.id, id.subject, new Date().toISOString(), id.email || '', JSON.stringify(id.auth)]);
+    await run(
+      store,
+      'UPDATE user_identities SET last_used_at = $3, email = $4, last_claims = $5 WHERE provider = $1 AND subject = $2',
+      [provider.id, id.subject, new Date().toISOString(), id.email || '', JSON.stringify(id.auth)],
+    );
     await syncSsoGateRoles(store, provider, username, id.groups);
     await recordSignIn(store, username);
   };
@@ -964,11 +1333,31 @@ export async function completeSso(store: Store, provider: SsoProvider, result: S
  * @param providers - List of configured OpenID Connect SSO providers.
  * @returns Promise resolving to `SsoIdentity[]`.
  */
-export async function listIdentities(store: Store, username: string, providers: SsoProvider[]): Promise<SsoIdentity[]> {
-  return (await all<{ provider: string; subject: string; email: string; linked_at: string; last_used_at: string | null }>(store,
-    'SELECT provider, subject, email, linked_at, last_used_at FROM user_identities WHERE username = $1 ORDER BY linked_at', [userKey(username)]))
-    .map((row) => ({ provider: row.provider, providerName: providers.find((provider) => provider.id === row.provider)?.name || row.provider, subject: row.subject,
-      email: row.email, linkedAt: row.linked_at, lastUsedAt: row.last_used_at }));
+export async function listIdentities(
+  store: Store,
+  username: string,
+  providers: SsoProvider[],
+): Promise<SsoIdentity[]> {
+  return (
+    await all<{
+      provider: string;
+      subject: string;
+      email: string;
+      linked_at: string;
+      last_used_at: string | null;
+    }>(
+      store,
+      'SELECT provider, subject, email, linked_at, last_used_at FROM user_identities WHERE username = $1 ORDER BY linked_at',
+      [userKey(username)],
+    )
+  ).map((row) => ({
+    provider: row.provider,
+    providerName: providers.find((provider) => provider.id === row.provider)?.name || row.provider,
+    subject: row.subject,
+    email: row.email,
+    linkedAt: row.linked_at,
+    lastUsedAt: row.last_used_at,
+  }));
 }
 
 /**
@@ -990,12 +1379,29 @@ export async function signInLeftWithoutPasskey(
   socialProviders: SocialProviderConfig[] = [],
 ): Promise<boolean> {
   const name = userKey(username);
-  if (await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1 AND id <> $2', [name, String(passkeyId)])) return true;
-  const linked = await all<{ provider: string }>(store, 'SELECT provider FROM user_identities WHERE username = $1', [name]);
+  if (
+    await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1 AND id <> $2', [
+      name,
+      String(passkeyId),
+    ])
+  )
+    return true;
+  const linked = await all<{ provider: string }>(
+    store,
+    'SELECT provider FROM user_identities WHERE username = $1',
+    [name],
+  );
   if (linked.some((row) => providers.some((provider) => provider.id === row.provider))) return true;
-  if (socialProviders.length && await isResidentOnlyUser(store, name)) {
-    const socialLinked = await all<{ provider: string }>(store, 'SELECT provider FROM user_social_identities WHERE username = $1', [name]);
-    if (socialLinked.some((row) => socialProviders.some((provider) => provider.id === row.provider))) return true;
+  if (socialProviders.length && (await isResidentOnlyUser(store, name))) {
+    const socialLinked = await all<{ provider: string }>(
+      store,
+      'SELECT provider FROM user_social_identities WHERE username = $1',
+      [name],
+    );
+    if (
+      socialLinked.some((row) => socialProviders.some((provider) => provider.id === row.provider))
+    )
+      return true;
   }
   return Boolean((await getUser(store, name))?.hasPassword);
 }
@@ -1015,22 +1421,30 @@ export async function signInLeftWithoutPasskey(
  * @param providers - List of active/enabled SSO providers (global + per-gate).
  * @returns Promise resolving to `string[]`.
  */
-export async function passwordBlockers(store: Store, username: string, providers: SsoProvider[]): Promise<string[]> {
+export async function passwordBlockers(
+  store: Store,
+  username: string,
+  providers: SsoProvider[],
+): Promise<string[]> {
   const name = userKey(username);
   if (!name) return [];
   const [identities, staffGates] = await Promise.all([
-    all<{ provider: string }>(store, 'SELECT provider FROM user_identities WHERE username = $1', [name]),
-    all<{ phone: string; sso_provider_id: string | null; sso_mode: string }>(store,
+    all<{ provider: string }>(store, 'SELECT provider FROM user_identities WHERE username = $1', [
+      name,
+    ]),
+    all<{ phone: string; sso_provider_id: string | null; sso_mode: string }>(
+      store,
       `SELECT ga.phone, ga.sso_provider_id, ga.sso_mode
        FROM gate_access ga
        JOIN managed_gates mg ON mg.phone = ga.phone AND mg.verified = true
        WHERE ga.username = $1 AND ga.role <> 'resident'`,
-      [name]),
+      [name],
+    ),
   ]);
   const linkedIds = new Set(identities.map((row) => row.provider));
 
   // Resident-only accounts are never blocked from password sign-in by SSO.
-  if (!staffGates.length && await isResidentOnlyUser(store, name)) return [];
+  if (!staffGates.length && (await isResidentOnlyUser(store, name))) return [];
 
   // Per-gate SSO: block passwords ONLY when every staff gate requires SSO.
   if (!staffGates.length) return [];
@@ -1067,21 +1481,37 @@ export async function passwordBlockers(store: Store, username: string, providers
  * @param providers - List of configured OpenID Connect SSO providers.
  * @throws HTTP 400/404 error on invalid input or conflict.
  */
-export async function unlinkIdentity(store: Store, username: string, { provider, subject }: { provider: unknown; subject: unknown }, providers: SsoProvider[]): Promise<void> {
+export async function unlinkIdentity(
+  store: Store,
+  username: string,
+  { provider, subject }: { provider: unknown; subject: unknown },
+  providers: SsoProvider[],
+): Promise<void> {
   const name = userKey(username);
-  const rest = await all<{ provider: string; subject: string }>(store, 'SELECT provider, subject FROM user_identities WHERE username = $1', [name]);
-  if (!rest.some((row) => row.provider === provider && row.subject === subject)) throw httpError('That sign-in is not linked to your account', 404);
+  const rest = await all<{ provider: string; subject: string }>(
+    store,
+    'SELECT provider, subject FROM user_identities WHERE username = $1',
+    [name],
+  );
+  if (!rest.some((row) => row.provider === provider && row.subject === subject))
+    throw httpError('That sign-in is not linked to your account', 404);
   const others = rest.filter((row) => !(row.provider === provider && row.subject === subject));
   const user = await getUser(store, name);
   if (!user) throw httpError(`No user "${name}"`, 404);
   let canPassword = user.hasPassword;
   if (canPassword) {
-    const staffGates = await all<{ phone: string; sso_provider_id: string | null; sso_mode: string }>(store,
+    const staffGates = await all<{
+      phone: string;
+      sso_provider_id: string | null;
+      sso_mode: string;
+    }>(
+      store,
       `SELECT ga.phone, ga.sso_provider_id, ga.sso_mode
        FROM gate_access ga
        JOIN managed_gates mg ON mg.phone = ga.phone AND mg.verified = true
        WHERE ga.username = $1 AND ga.role <> 'resident'`,
-      [name]);
+      [name],
+    );
     if (staffGates.length > 0) {
       const otherIds = new Set(others.map((o) => o.provider));
       const byId = new Map(providers.map((p) => [p.id, p]));
@@ -1090,14 +1520,27 @@ export async function unlinkIdentity(store: Store, username: string, { provider,
           const assigned = byId.get(gate.sso_provider_id);
           if (assigned && phoneDigits(assigned.scopePhone) === gate.phone) return true;
         }
-        return providers.some((p) => phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIds.has(p.id));
+        return providers.some(
+          (p) => phoneDigits(p.scopePhone) === gate.phone && !p.passwords && otherIds.has(p.id),
+        );
       });
       if (allRequireSso) canPassword = false;
     }
   }
   const passkeys = await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1', [name]);
-  if (!canPassword && !passkeys && !others.some((other) => providers.some((configured) => configured.id === other.provider))) {
-    throw httpError('This is your only way to sign in. Add a passkey, set a password or link another account first.', 409);
+  if (
+    !canPassword &&
+    !passkeys &&
+    !others.some((other) => providers.some((configured) => configured.id === other.provider))
+  ) {
+    throw httpError(
+      'This is your only way to sign in. Add a passkey, set a password or link another account first.',
+      409,
+    );
   }
-  await run(store, 'DELETE FROM user_identities WHERE username = $1 AND provider = $2 AND subject = $3', [name, provider, subject]);
+  await run(
+    store,
+    'DELETE FROM user_identities WHERE username = $1 AND provider = $2 AND subject = $3',
+    [name, provider, subject],
+  );
 }

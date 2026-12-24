@@ -13,7 +13,15 @@ import { channelsForRelays, frameJobs } from '../src/snapshot-files.ts';
 import type { CameraChannel } from '../src/types.ts';
 import { must } from './helpers/assert.ts';
 
-function rawTx({ type = 2, admit = true, flags = 0x12 }: { type?: number; admit?: boolean; flags?: number }): string {
+function rawTx({
+  type = 2,
+  admit = true,
+  flags = 0x12,
+}: {
+  type?: number;
+  admit?: boolean;
+  flags?: number;
+}): string {
   const buf = Buffer.alloc(10, 0xff);
   buf[0] = 0x06; // June
   buf[1] = 0x15; // 15
@@ -46,19 +54,43 @@ test('channelsForRelays: filters by relay, unions multi-relay minutes, and respe
     { channel: 2, name: 'Side', relays: [1] },
     { channel: 3, name: 'Overview' },
   ];
-  assert.deepEqual(channelsForRelays(channels, new Set([0])).map((c) => c.channel), [1, 3]);
-  assert.deepEqual(channelsForRelays(channels, new Set([1])).map((c) => c.channel), [2, 3]);
-  assert.deepEqual(channelsForRelays(channels, new Set([0, 1])).map((c) => c.channel), [1, 2, 3]);
-  assert.deepEqual(channelsForRelays(channels, new Set([5])).map((c) => c.channel), [3]);
+  assert.deepEqual(
+    channelsForRelays(channels, new Set([0])).map((c) => c.channel),
+    [1, 3],
+  );
+  assert.deepEqual(
+    channelsForRelays(channels, new Set([1])).map((c) => c.channel),
+    [2, 3],
+  );
+  assert.deepEqual(
+    channelsForRelays(channels, new Set([0, 1])).map((c) => c.channel),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    channelsForRelays(channels, new Set([5])).map((c) => c.channel),
+    [3],
+  );
 
   const strictMapped: CameraChannel[] = [
     { channel: 1, name: 'Main', relays: [0] },
     { channel: 2, name: 'Side', relays: [1] },
   ];
-  assert.deepEqual(channelsForRelays(strictMapped, new Set([0])).map((c) => c.channel), [1]);
-  assert.deepEqual(channelsForRelays(strictMapped, new Set([1])).map((c) => c.channel), [2]);
-  assert.deepEqual(channelsForRelays(strictMapped, new Set([0, 1])).map((c) => c.channel), [1, 2]);
-  assert.deepEqual(channelsForRelays(strictMapped, new Set([4])).map((c) => c.channel), []);
+  assert.deepEqual(
+    channelsForRelays(strictMapped, new Set([0])).map((c) => c.channel),
+    [1],
+  );
+  assert.deepEqual(
+    channelsForRelays(strictMapped, new Set([1])).map((c) => c.channel),
+    [2],
+  );
+  assert.deepEqual(
+    channelsForRelays(strictMapped, new Set([0, 1])).map((c) => c.channel),
+    [1, 2],
+  );
+  assert.deepEqual(
+    channelsForRelays(strictMapped, new Set([4])).map((c) => c.channel),
+    [],
+  );
 });
 
 test('channelsForRelays: null relay includes relay 0 or lowest mapped relay, plus catch-all channels', () => {
@@ -66,20 +98,29 @@ test('channelsForRelays: null relay includes relay 0 or lowest mapped relay, plu
     { channel: 1, name: 'Main', relays: [0] },
     { channel: 2, name: 'Side', relays: [1] },
   ];
-  assert.deepEqual(channelsForRelays(withRelay0, new Set([null])).map((c) => c.channel), [1]);
+  assert.deepEqual(
+    channelsForRelays(withRelay0, new Set([null])).map((c) => c.channel),
+    [1],
+  );
 
   const withoutRelay0: CameraChannel[] = [
     { channel: 2, name: 'Side', relays: [1] },
     { channel: 3, name: 'Rear', relays: [2] },
   ];
-  assert.deepEqual(channelsForRelays(withoutRelay0, new Set([null])).map((c) => c.channel), [2]);
+  assert.deepEqual(
+    channelsForRelays(withoutRelay0, new Set([null])).map((c) => c.channel),
+    [2],
+  );
 
   const withoutRelay0AndCatchAll: CameraChannel[] = [
     { channel: 2, name: 'Side', relays: [1] },
     { channel: 3, name: 'Rear', relays: [2] },
     { channel: 4, name: 'Overview' },
   ];
-  assert.deepEqual(channelsForRelays(withoutRelay0AndCatchAll, new Set([null])).map((c) => c.channel), [2, 4]);
+  assert.deepEqual(
+    channelsForRelays(withoutRelay0AndCatchAll, new Set([null])).map((c) => c.channel),
+    [2, 4],
+  );
 });
 
 test('normalizeCameraSettings validates and normalizes optional channel relays', () => {
@@ -97,16 +138,24 @@ test('normalizeCameraSettings validates and normalizes optional channel relays',
     { channel: 2, name: 'Overview' },
     { channel: 3, name: 'Legacy' },
   ]);
-  assert.throws(() => normalizeCameraSettings({
-    serial: 'ABC123456',
-    username: 'admin',
-    channels: [{ channel: 1, name: 'Bad', relays: [19] }],
-  }), /0 to 18/);
-  assert.throws(() => normalizeCameraSettings({
-    serial: 'ABC123456',
-    username: 'admin',
-    channels: [{ channel: 1, name: 'Bad', relays: [-1] }],
-  }), /0 to 18/);
+  assert.throws(
+    () =>
+      normalizeCameraSettings({
+        serial: 'ABC123456',
+        username: 'admin',
+        channels: [{ channel: 1, name: 'Bad', relays: [19] }],
+      }),
+    /0 to 18/,
+  );
+  assert.throws(
+    () =>
+      normalizeCameraSettings({
+        serial: 'ABC123456',
+        username: 'admin',
+        channels: [{ channel: 1, name: 'Bad', relays: [-1] }],
+      }),
+    /0 to 18/,
+  );
 });
 
 test('decodeRcvRelayNumbers, minuteRelays, pendingMinutes, and frameJobs filter frames per relay', () => {
@@ -116,7 +165,10 @@ test('decodeRcvRelayNumbers, minuteRelays, pendingMinutes, and frameJobs filter 
   assert.deepEqual(decodeRcvRelayNumbers({ raw: rawTx({ flags: 0x02 }) }), [3]);
   assert.deepEqual(decodeRcvRelayNumbers({ raw: rawTx({ flags: 0x11 }) }), [18]);
   assert.deepEqual(decodeRcvRelayNumbers({ raw: rawTx({ flags: 0xfc }) }), [0, 1]);
-  assert.deepEqual(decodeRcvRelayNumbers({ raw: rawTx({ type: 1, admit: false, flags: 0x12 }) }), []);
+  assert.deepEqual(
+    decodeRcvRelayNumbers({ raw: rawTx({ type: 1, admit: false, flags: 0x12 }) }),
+    [],
+  );
 
   const cfg: CameraConfig = normalizeCameraSettings({
     serial: 'ABC123456',
@@ -149,16 +201,30 @@ test('decodeRcvRelayNumbers, minuteRelays, pendingMinutes, and frameJobs filter 
   const byMin = Object.fromEntries(pending.map((p) => [p.minute, p]));
   const p1 = must(byMin[minuteKey(min1)]);
   const p2 = must(byMin[minuteKey(min2)]);
-  assert.deepEqual(p1.channels?.map((c) => c.channel), [1]);
-  assert.deepEqual(p2.channels?.map((c) => c.channel), [1, 2]);
-  assert.deepEqual(frameJobs(cfg, p1.channels).map((j) => j.file), ['ch1-00.jpg', 'ch1-30.jpg']);
+  assert.deepEqual(
+    p1.channels?.map((c) => c.channel),
+    [1],
+  );
+  assert.deepEqual(
+    p2.channels?.map((c) => c.channel),
+    [1, 2],
+  );
+  assert.deepEqual(
+    frameJobs(cfg, p1.channels).map((j) => j.file),
+    ['ch1-00.jpg', 'ch1-30.jpg'],
+  );
 });
 
 test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong number denies, expiry', () => {
   const pa = new PasskeyPushApprovals();
   const t0 = 1_700_000_000_000;
 
-  const created = pa.create('Alice', 'sess-hash-1', { deviceLabel: 'Chrome on macOS', ip: '203.0.113.5' }, t0);
+  const created = pa.create(
+    'Alice',
+    'sess-hash-1',
+    { deviceLabel: 'Chrome on macOS', ip: '203.0.113.5' },
+    t0,
+  );
   assert.ok(created.id.length >= 16);
   assert.ok(created.challenge.length >= 32);
   assert.ok(created.numberMatch >= 10 && created.numberMatch <= 99);
@@ -178,7 +244,10 @@ test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong n
   // Wrong session or wrong user cannot read requester status.
   assert.equal(pa.getForRequester('alice', 'other-hash', created.id, t0 + 1000), null);
   assert.equal(pa.getForRequester('bob', 'sess-hash-1', created.id, t0 + 1000), null);
-  assert.equal(pa.getForRequester('alice', 'sess-hash-1', created.id, t0 + 1000)?.status, 'pending');
+  assert.equal(
+    pa.getForRequester('alice', 'sess-hash-1', created.id, t0 + 1000)?.status,
+    'pending',
+  );
 
   // Approve with matching number succeeds and returns approvalCode to requester.
   const ok = pa.approve('alice', created.id, created.numberMatch, 'ABCD2345', t0 + 2000);
@@ -189,12 +258,26 @@ test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong n
   assert.equal(pa.listPendingForUser('alice', t0 + 2000).length, 0);
 
   // Wrong number marks denied and prevents subsequent approval.
-  const req2 = pa.create('alice', 'sess-hash-2', { deviceLabel: 'Firefox', ip: '198.51.100.7' }, t0);
+  const req2 = pa.create(
+    'alice',
+    'sess-hash-2',
+    { deviceLabel: 'Firefox', ip: '198.51.100.7' },
+    t0,
+  );
   const wrongChoice = must(req2.choices.find((n) => n !== req2.numberMatch));
-  assert.deepEqual(pa.approve('alice', req2.id, wrongChoice, 'XXXXYYYY', t0 + 1000), { ok: false, status: 'denied' });
+  assert.deepEqual(pa.approve('alice', req2.id, wrongChoice, 'XXXXYYYY', t0 + 1000), {
+    ok: false,
+    status: 'denied',
+  });
   assert.equal(pa.getForRequester('alice', 'sess-hash-2', req2.id, t0 + 1000)?.status, 'denied');
-  assert.equal(pa.getForRequester('alice', 'sess-hash-2', req2.id, t0 + 1000)?.approvalCode, undefined);
-  assert.deepEqual(pa.approve('alice', req2.id, req2.numberMatch, 'ZZZZ2222', t0 + 1500), { ok: false, status: 'denied' });
+  assert.equal(
+    pa.getForRequester('alice', 'sess-hash-2', req2.id, t0 + 1000)?.approvalCode,
+    undefined,
+  );
+  assert.deepEqual(pa.approve('alice', req2.id, req2.numberMatch, 'ZZZZ2222', t0 + 1500), {
+    ok: false,
+    status: 'denied',
+  });
 
   // Explicit deny marks denied.
   const req3 = pa.create('alice', 'sess-hash-3', { deviceLabel: 'Safari', ip: '198.51.100.8' }, t0);
@@ -205,7 +288,10 @@ test('PasskeyPushApprovals: create, 3 distinct 2-digit choices, approve, wrong n
   const req4 = pa.create('alice', 'sess-hash-4', { deviceLabel: 'Edge', ip: '198.51.100.9' }, t0);
   const afterExpiry = t0 + PUSH_APPROVAL_TTL_MS + 1;
   assert.equal(pa.listPendingForUser('alice', afterExpiry).length, 0);
-  assert.deepEqual(pa.approve('alice', req4.id, req4.numberMatch, 'ABCD9999', afterExpiry), { ok: false, status: 'expired' });
+  assert.deepEqual(pa.approve('alice', req4.id, req4.numberMatch, 'ABCD9999', afterExpiry), {
+    ok: false,
+    status: 'expired',
+  });
   assert.equal(pa.getForRequester('alice', 'sess-hash-4', req4.id, afterExpiry)?.status, 'expired');
   pa.sweep(afterExpiry);
   assert.equal(pa.getForRequester('alice', 'sess-hash-4', req4.id, afterExpiry), null);
@@ -215,20 +301,29 @@ test('createFcmSender merges custom data fields into message.data', async () => 
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fcm-data-'));
   const saFile = path.join(tmpDir, 'sa.json');
-  fs.writeFileSync(saFile, JSON.stringify({
-    project_id: 'demo-doorking',
-    client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
-    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    token_uri: 'https://oauth2.googleapis.com/token',
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    saFile,
+    JSON.stringify({
+      project_id: 'demo-doorking',
+      client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
+      private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      token_uri: 'https://oauth2.googleapis.com/token',
+    }),
+    { mode: 0o600 },
+  );
 
   const sentMessages: Array<Record<string, unknown>> = [];
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === 'https://oauth2.googleapis.com/token') {
-      return new Response(JSON.stringify({ access_token: 'tok-xyz', expires_in: 3600 }), { status: 200 });
+      return new Response(JSON.stringify({ access_token: 'tok-xyz', expires_in: 3600 }), {
+        status: 200,
+      });
     }
-    sentMessages.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>);
+    sentMessages.push(
+      JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>,
+    );
     return new Response('{"name":"projects/demo-doorking/messages/2"}', { status: 200 });
   }) as typeof fetch;
 

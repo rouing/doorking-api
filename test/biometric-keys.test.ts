@@ -38,7 +38,11 @@ test('BiometricChallenges issues single-use challenges bound to username and key
   const capped = new BiometricChallenges();
   const first = capped.issue('alice', 'k', 1000);
   for (let i = 0; i < 1000; i++) capped.issue('alice', 'k', 1000 + i);
-  assert.equal(capped.consume(first, 'alice', 'k', 2500), false, 'oldest challenge evicted at 1000-entry cap');
+  assert.equal(
+    capped.consume(first, 'alice', 'k', 2500),
+    false,
+    'oldest challenge evicted at 1000-entry cap',
+  );
   const fresh = capped.issue('alice', 'k', 2500);
   capped.sweep(2500 + 3 * 60_000);
   assert.equal(capped.consume(fresh, 'alice', 'k', 2500), false, 'sweep removes expired entries');
@@ -51,7 +55,10 @@ test('ECDSA P-256 hardware signature round-trips with node:crypto SHA256 verific
   const challenge = new BiometricChallenges().issue('alice', 'dev-1');
   const sig = crypto.sign('sha256', Buffer.from(challenge, 'utf8'), privateKey);
   assert.equal(crypto.verify('sha256', Buffer.from(challenge, 'utf8'), keyObject, sig), true);
-  assert.equal(crypto.verify('sha256', Buffer.from(`${challenge}x`, 'utf8'), keyObject, sig), false);
+  assert.equal(
+    crypto.verify('sha256', Buffer.from(`${challenge}x`, 'utf8'), keyObject, sig),
+    false,
+  );
 });
 
 test('fillResidentInstructionsPdf sanitizes non-Latin/emoji characters without throwing', async () => {

@@ -103,9 +103,14 @@ export class ArchiveReader {
     }
     if (tag & 0x8000) {
       const cls = this.classes[(tag & 0x7fff) - 1];
-      if (!cls) throw new Error(`Unknown class index ${tag & 0x7fff} at 0x${(this.position - 2).toString(16)}`);
+      if (!cls)
+        throw new Error(
+          `Unknown class index ${tag & 0x7fff} at 0x${(this.position - 2).toString(16)}`,
+        );
       return cls.name;
     }
-    throw new Error(`Unexpected object tag 0x${tag.toString(16)} at 0x${(this.position - 2).toString(16)}`);
+    throw new Error(
+      `Unexpected object tag 0x${tag.toString(16)} at 0x${(this.position - 2).toString(16)}`,
+    );
   }
 }

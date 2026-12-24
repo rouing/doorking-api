@@ -10,34 +10,52 @@ import type { BridgeState } from './state.ts';
 export function createBridgeHealth(deps: BridgesDeps, state: BridgeState) {
   const { bridgeLinks, config, gateAlert, logged, store } = deps;
   const {
-    allSockets, configTrials, isInStartupGrace, lastAuthFailHistoryAt, lastDupHistoryAt,
-    lastRadioAlertAt, offlineAlertSent, offlineSince, setStopping, startedAt,
+    allSockets,
+    configTrials,
+    isInStartupGrace,
+    lastAuthFailHistoryAt,
+    lastDupHistoryAt,
+    lastRadioAlertAt,
+    offlineAlertSent,
+    offlineSince,
+    setStopping,
+    startedAt,
   } = state;
 
-  async function maybeRecordDupHistory(deviceId: string, gatePhone: string | null | undefined): Promise<void> {
+  async function maybeRecordDupHistory(
+    deviceId: string,
+    gatePhone: string | null | undefined,
+  ): Promise<void> {
     if (!gatePhone) return;
     const now = Date.now();
     const prev = lastDupHistoryAt.get(deviceId);
     if (prev !== undefined && now - prev < 3600_000) return;
     lastDupHistoryAt.set(deviceId, now);
-    await dk.addEvent(store, gatePhone, {
-      user: 'app',
-      action: 'bridge',
-      summary: `Two connections used bridge device ${dk.displayIdOf(deviceId)} at once`,
-    }).catch(logged('bridge', 'Duplicate connection history failed'));
+    await dk
+      .addEvent(store, gatePhone, {
+        user: 'app',
+        action: 'bridge',
+        summary: `Two connections used bridge device ${dk.displayIdOf(deviceId)} at once`,
+      })
+      .catch(logged('bridge', 'Duplicate connection history failed'));
   }
 
-  async function maybeRecordAuthFailHistory(deviceId: string, gatePhone: string | null | undefined): Promise<void> {
+  async function maybeRecordAuthFailHistory(
+    deviceId: string,
+    gatePhone: string | null | undefined,
+  ): Promise<void> {
     if (!gatePhone) return;
     const now = Date.now();
     const prev = lastAuthFailHistoryAt.get(deviceId);
     if (prev !== undefined && now - prev < 3600_000) return;
     lastAuthFailHistoryAt.set(deviceId, now);
-    await dk.addEvent(store, gatePhone, {
-      user: 'app',
-      action: 'bridge',
-      summary: `Failed bridge sign-in for ${dk.displayIdOf(deviceId)}`,
-    }).catch(logged('bridge', 'Auth failure history failed'));
+    await dk
+      .addEvent(store, gatePhone, {
+        user: 'app',
+        action: 'bridge',
+        summary: `Failed bridge sign-in for ${dk.displayIdOf(deviceId)}`,
+      })
+      .catch(logged('bridge', 'Auth failure history failed'));
   }
 
   async function maybeSendRadioCommandModeAlert(deviceId: string): Promise<void> {
@@ -47,7 +65,9 @@ export function createBridgeHealth(deps: BridgesDeps, state: BridgeState) {
     const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
     if (!row?.gate_phone) return;
     lastRadioAlertAt.set(deviceId, now);
-    await dk.clearRadioSettings(store, deviceId).catch(logged('bridge', 'Clear radio settings failed'));
+    await dk
+      .clearRadioSettings(store, deviceId)
+      .catch(logged('bridge', 'Clear radio settings failed'));
     await gateAlert(
       row.gate_phone,
       'Gate radio may be in command mode',
@@ -58,7 +78,12 @@ export function createBridgeHealth(deps: BridgesDeps, state: BridgeState) {
 
   async function checkOffline(): Promise<void> {
     if (state.isStopping() || !config.transports.bridge.enabled) return;
-    const rows = await dk.all<{ phone: string; id: string; name: string; last_seen_at: string | null }>(
+    const rows = await dk.all<{
+      phone: string;
+      id: string;
+      name: string;
+      last_seen_at: string | null;
+    }>(
       store,
       `SELECT g.phone, b.id, b.name, b.last_seen_at
          FROM managed_gates g
@@ -117,8 +142,12 @@ export function createBridgeHealth(deps: BridgesDeps, state: BridgeState) {
   }
 
   return {
-    maybeRecordDupHistory, maybeRecordAuthFailHistory, maybeSendRadioCommandModeAlert,
-    checkOffline, beginStop, closeAll,
+    maybeRecordDupHistory,
+    maybeRecordAuthFailHistory,
+    maybeSendRadioCommandModeAlert,
+    checkOffline,
+    beginStop,
+    closeAll,
   };
 }
 export type BridgeHealth = ReturnType<typeof createBridgeHealth>;

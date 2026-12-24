@@ -9,7 +9,17 @@
  */
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, transaction, type Store } from './db.ts';
+import {
+  all,
+  decrypt,
+  encrypt,
+  one,
+  phoneDigits,
+  processOutbox,
+  run,
+  transaction,
+  type Store,
+} from './db.ts';
 import { getGateLogoByPhone } from './branding.ts';
 import {
   extractEmailAddress,
@@ -30,12 +40,33 @@ const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 7
 const RETRY_MINUTES = [1, 5, 15, 60, 240]; // after each failed try; then given up
 const BATCH = 20;
 
-interface QueuedEmailRow { id: number; to_addr: string; subject: string; body: string; body_html: string | null; attempts: number; kind: string; gate_phone: string | null }
+interface QueuedEmailRow {
+  id: number;
+  to_addr: string;
+  subject: string;
+  body: string;
+  body_html: string | null;
+  attempts: number;
+  kind: string;
+  gate_phone: string | null;
+}
 interface OutboxEmailRow {
-  id: number | string; to_addr: string; subject: string; kind: string; category: string | null; status: string; attempts: number; error: string | null; created_at: string;
+  id: number | string;
+  to_addr: string;
+  subject: string;
+  kind: string;
+  category: string | null;
+  status: string;
+  attempts: number;
+  error: string | null;
+  created_at: string;
   sent_at: string | null;
 }
-export interface EmailMessage { subject: string; text: string; html?: string }
+export interface EmailMessage {
+  subject: string;
+  text: string;
+  html?: string;
+}
 export interface EmailAttachment {
   filename: string;
   content: Buffer;
@@ -72,9 +103,15 @@ export interface Mailer {
  * @param info - Invite metadata to store alongside the one-time token.
  * @returns Serialized JSON string.
  */
-export function encodeInviteData(info: { email: string; phone?: string; kind?: 'staff' | 'resident' }): string {
+export function encodeInviteData(info: {
+  email: string;
+  phone?: string;
+  kind?: 'staff' | 'resident';
+}): string {
   return JSON.stringify({
-    email: String(info.email || '').trim().toLowerCase(),
+    email: String(info.email || '')
+      .trim()
+      .toLowerCase(),
     phone: info.phone ? phoneDigits(info.phone) : '',
     kind: info.kind === 'resident' ? 'resident' : 'staff',
   });
@@ -113,13 +150,31 @@ const sha = (text: string) => crypto.createHash('sha256').update(text).digest('h
  * @param [data] - Binary or structured payload.
  * @returns Promise resolving to `string`.
  */
-export async function createToken(store: Store, kind: TokenKind, username: string, data = ''): Promise<string> {
+export async function createToken(
+  store: Store,
+  kind: TokenKind,
+  username: string,
+  data = '',
+): Promise<string> {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
   await transaction(store, async (tx) => {
-    await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind = $2', [userKey(username), kind]);
-    await run(tx, 'INSERT INTO email_tokens (token_hash, kind, username, data, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)',
-      [sha(token), kind, userKey(username), data, new Date(now).toISOString(), new Date(now + TOKEN_HOURS[kind] * 3600000).toISOString()]);
+    await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind = $2', [
+      userKey(username),
+      kind,
+    ]);
+    await run(
+      tx,
+      'INSERT INTO email_tokens (token_hash, kind, username, data, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      [
+        sha(token),
+        kind,
+        userKey(username),
+        data,
+        new Date(now).toISOString(),
+        new Date(now + TOKEN_HOURS[kind] * 3600000).toISOString(),
+      ],
+    );
   });
   return token;
 }
@@ -136,7 +191,12 @@ type TokenUse = { username: string; data: string } | null;
  * @returns Promise resolving to `TokenUse`.
  */
 export function useToken(store: Store, kind: TokenKind, token: unknown): Promise<TokenUse> {
-  return findToken(store, kind, token, 'DELETE FROM email_tokens WHERE token_hash = $1 AND kind = $2 RETURNING username, data, expires_at');
+  return findToken(
+    store,
+    kind,
+    token,
+    'DELETE FROM email_tokens WHERE token_hash = $1 AND kind = $2 RETURNING username, data, expires_at',
+  );
 }
 
 /**
@@ -148,12 +208,25 @@ export function useToken(store: Store, kind: TokenKind, token: unknown): Promise
  * @returns Promise resolving to `TokenUse`.
  */
 export function peekToken(store: Store, kind: TokenKind, token: unknown): Promise<TokenUse> {
-  return findToken(store, kind, token, 'SELECT username, data, expires_at FROM email_tokens WHERE token_hash = $1 AND kind = $2');
+  return findToken(
+    store,
+    kind,
+    token,
+    'SELECT username, data, expires_at FROM email_tokens WHERE token_hash = $1 AND kind = $2',
+  );
 }
 
-async function findToken(store: Store, kind: TokenKind, token: unknown, sql: string): Promise<TokenUse> {
+async function findToken(
+  store: Store,
+  kind: TokenKind,
+  token: unknown,
+  sql: string,
+): Promise<TokenUse> {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-  const row = await one<{ username: string; data: string; expires_at: string }>(store, sql, [sha(token), kind]);
+  const row = await one<{ username: string; data: string; expires_at: string }>(store, sql, [
+    sha(token),
+    kind,
+  ]);
   if (!row || new Date(row.expires_at).getTime() < Date.now()) return null;
   return { username: row.username, data: row.data };
 }
@@ -181,8 +254,22 @@ export async function deleteExpiredTokens(store: Store): Promise<number> {
  */
 export async function queueEmail(
   store: Store,
-  { to, subject, text, html, kind, gatePhone = null, category = null }: {
-    to: string; subject: string; text: string; html?: string; kind: string; gatePhone?: string | null; category?: string | null;
+  {
+    to,
+    subject,
+    text,
+    html,
+    kind,
+    gatePhone = null,
+    category = null,
+  }: {
+    to: string;
+    subject: string;
+    text: string;
+    html?: string;
+    kind: string;
+    gatePhone?: string | null;
+    category?: string | null;
   },
 ): Promise<number> {
   const phoneKey = gatePhone ? phoneDigits(gatePhone) || null : null;
@@ -190,7 +277,15 @@ export async function queueEmail(
     store,
     `INSERT INTO emails (to_addr, subject, kind, gate_phone, category, body, body_html, status, attempts, next_try, created_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', 0, now(), now()) RETURNING id`,
-    [to, subject, kind, phoneKey, category || null, encrypt(store, text), html ? encrypt(store, html) : null],
+    [
+      to,
+      subject,
+      kind,
+      phoneKey,
+      category || null,
+      encrypt(store, text),
+      html ? encrypt(store, html) : null,
+    ],
   );
   if (!row) throw new Error('Failed to queue email');
   return Number(row.id);
@@ -209,7 +304,8 @@ export function sendQueued(
 ): Promise<{ sent: number; failed: number }> {
   return processOutbox<QueuedEmailRow>(store, {
     table: 'emails',
-    selectSql: "SELECT id, to_addr, subject, body, body_html, attempts, kind, gate_phone FROM emails WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1",
+    selectSql:
+      "SELECT id, to_addr, subject, body, body_html, attempts, kind, gate_phone FROM emails WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1",
     payloadCol: 'body',
     extraClearCols: ['body_html'],
     errorCol: 'error',
@@ -237,14 +333,19 @@ export function sendQueued(
           const logo = await getGateLogoByPhone(store, email.gate_phone);
           if (logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
             const brandName = siteName || 'DoorKing Gate Manager';
-            html = html.replace(BRAND_HEADER_RE, renderBrandHeader(brandName, 'gate-logo', logo.logoMode, logo.isBanner));
-            attachments = [{
-              filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
-              content: logo.bytes,
-              contentType: logo.mime,
-              cid: 'gate-logo',
-              contentDisposition: 'inline',
-            }];
+            html = html.replace(
+              BRAND_HEADER_RE,
+              renderBrandHeader(brandName, 'gate-logo', logo.logoMode, logo.isBanner),
+            );
+            attachments = [
+              {
+                filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
+                content: logo.bytes,
+                contentType: logo.mime,
+                cid: 'gate-logo',
+                contentDisposition: 'inline',
+              },
+            ];
           }
         }
       }
@@ -267,8 +368,9 @@ export function sendQueued(
       }
       if (!mailer) throw new Error('Email is not configured on this server');
       const platformAddr = extractEmailAddress(from);
-      const displayName = email.gate_phone ? (gateEmail?.fromName || siteName) : '';
-      const fromHeader = displayName && platformAddr ? formatFromHeader(displayName, platformAddr) : from;
+      const displayName = email.gate_phone ? gateEmail?.fromName || siteName : '';
+      const fromHeader =
+        displayName && platformAddr ? formatFromHeader(displayName, platformAddr) : from;
       await mailer.sendMail({
         from: fromHeader,
         ...(gateEmail?.replyTo && { replyTo: gateEmail.replyTo }),
@@ -280,7 +382,9 @@ export function sendQueued(
       });
     },
     onFailure: (email, msg, wait) =>
-      log(`Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${msg}`),
+      log(
+        `Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${msg}`,
+      ),
   });
 }
 
@@ -292,23 +396,26 @@ export function sendQueued(
  * @param [opts] - Maximum number of rows, or filter options `{ phone?, limit? }`.
  * @returns Promise resolving to `OutboxEmailInfo[]`.
  */
-export async function listEmails(store: Store, opts: number | { phone?: string; limit?: number } = 100): Promise<OutboxEmailInfo[]> {
+export async function listEmails(
+  store: Store,
+  opts: number | { phone?: string; limit?: number } = 100,
+): Promise<OutboxEmailInfo[]> {
   const isNumber = typeof opts === 'number';
   const limit = Math.min(200, Math.max(1, Math.trunc(isNumber ? opts : (opts.limit ?? 50))));
   const phoneKey = !isNumber && opts.phone ? phoneDigits(opts.phone) : '';
   const rows = phoneKey
     ? await all<OutboxEmailRow>(
-      store,
-      `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
+        store,
+        `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
        FROM emails WHERE gate_phone = $1 ORDER BY id DESC LIMIT $2`,
-      [phoneKey, limit],
-    )
+        [phoneKey, limit],
+      )
     : await all<OutboxEmailRow>(
-      store,
-      `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
+        store,
+        `SELECT id, to_addr, subject, kind, category, status, attempts, error, created_at, sent_at
        FROM emails ORDER BY id DESC LIMIT $1`,
-      [limit],
-    );
+        [limit],
+      );
   return rows.map((row) => ({
     id: Number(row.id),
     to: row.to_addr,
@@ -408,9 +515,10 @@ function renderBrandHeader(
       return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#FFFFFF;border-bottom:3px solid #1F5E94;padding:16px 24px;">${img}</td></tr><!--/DK_BRAND_HEADER-->`;
     }
     const img = `<img src="cid:${escapeHtml(logoCid)}" alt="${escapeHtml(brandName)}" height="32" style="max-height:32px;max-width:160px;width:auto;height:auto;display:inline-block;vertical-align:middle;border:0;" />`;
-    const label = logoMode === 'replace_name'
-      ? ''
-      : `<span style="display:inline-block;vertical-align:middle;margin-left:12px;color:#0F172A;font-size:17px;font-weight:700;letter-spacing:0.2px;">${escapeHtml(brandName)}</span>`;
+    const label =
+      logoMode === 'replace_name'
+        ? ''
+        : `<span style="display:inline-block;vertical-align:middle;margin-left:12px;color:#0F172A;font-size:17px;font-weight:700;letter-spacing:0.2px;">${escapeHtml(brandName)}</span>`;
     return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#FFFFFF;border-bottom:3px solid #1F5E94;padding:16px 24px;">${img}${label}</td></tr><!--/DK_BRAND_HEADER-->`;
   }
   return `<!--DK_BRAND_HEADER--><tr><td style="background-color:#1F5E94;padding:18px 24px;color:#FFFFFF;font-size:17px;font-weight:700;letter-spacing:0.2px;">${escapeHtml(brandName)}</td></tr><!--/DK_BRAND_HEADER-->`;
@@ -424,18 +532,26 @@ function renderBrandHeader(
  */
 export function renderHtmlEmail(opts: HtmlEmailOptions): string {
   const sections: string[] = [];
-  sections.push(`<h1 style="margin:0 0 16px 0;font-size:20px;line-height:1.3;font-weight:700;color:#0F172A;">${escapeHtml(opts.title)}</h1>`);
+  sections.push(
+    `<h1 style="margin:0 0 16px 0;font-size:20px;line-height:1.3;font-weight:700;color:#0F172A;">${escapeHtml(opts.title)}</h1>`,
+  );
   if (opts.greeting) {
-    sections.push(`<p style="margin:0 0 14px 0;font-size:15px;line-height:1.55;color:#1A202C;">${escapeHtml(opts.greeting)}</p>`);
+    sections.push(
+      `<p style="margin:0 0 14px 0;font-size:15px;line-height:1.55;color:#1A202C;">${escapeHtml(opts.greeting)}</p>`,
+    );
   }
   for (const para of opts.paragraphs) {
-    sections.push(`<p style="margin:0 0 14px 0;font-size:15px;line-height:1.55;color:#1A202C;">${escapeMultiline(para)}</p>`);
+    sections.push(
+      `<p style="margin:0 0 14px 0;font-size:15px;line-height:1.55;color:#1A202C;">${escapeMultiline(para)}</p>`,
+    );
   }
   if (opts.callout) {
     const labelHtml = opts.callout.label
       ? `<div style="margin:0 0 6px 0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:#1F5E94;">${escapeHtml(opts.callout.label)}</div>`
       : '';
-    sections.push(`<div style="margin:16px 0;padding:12px 16px;background-color:#F8FAFC;border-left:4px solid #1F5E94;border-radius:4px;font-size:14px;line-height:1.55;color:#334155;">${labelHtml}${escapeMultiline(opts.callout.text)}</div>`);
+    sections.push(
+      `<div style="margin:16px 0;padding:12px 16px;background-color:#F8FAFC;border-left:4px solid #1F5E94;border-radius:4px;font-size:14px;line-height:1.55;color:#334155;">${labelHtml}${escapeMultiline(opts.callout.text)}</div>`,
+    );
   }
   if (opts.primaryAction || opts.secondaryAction) {
     const buttons: string[] = [];
@@ -449,57 +565,73 @@ export function renderHtmlEmail(opts: HtmlEmailOptions): string {
         `<td style="padding:0 10px 10px 0;"><a href="${escapeHtml(opts.secondaryAction.url)}" style="display:inline-block;background-color:#FFFFFF;color:#1F5E94;text-decoration:none;font-weight:600;font-size:15px;line-height:1.2;padding:12px 20px;border-radius:6px;border:1.5px solid #1F5E94;">${escapeHtml(opts.secondaryAction.label)}</a></td>`,
       );
     }
-    sections.push(`<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 8px 0;"><tr>${buttons.join('')}</tr></table>`);
+    sections.push(
+      `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 8px 0;"><tr>${buttons.join('')}</tr></table>`,
+    );
   }
   if (opts.items && opts.items.list.length) {
-    const rows = opts.items.list.map((item) => {
-      const parts: string[] = [];
-      if (item.label) parts.push(`<strong style="color:#0F172A;">${escapeHtml(item.label)}:</strong>`);
-      if (item.url) {
-        parts.push(`<a href="${escapeHtml(item.url)}" style="color:#1F5E94;text-decoration:underline;font-weight:600;">${escapeHtml(item.linkText || item.url)}</a>`);
-      }
-      if (item.text) parts.push(escapeMultiline(item.text));
-      return `<li style="margin:0 0 8px 0;font-size:14px;line-height:1.5;color:#334155;">${parts.join(' ')}</li>`;
-    }).join('');
+    const rows = opts.items.list
+      .map((item) => {
+        const parts: string[] = [];
+        if (item.label)
+          parts.push(`<strong style="color:#0F172A;">${escapeHtml(item.label)}:</strong>`);
+        if (item.url) {
+          parts.push(
+            `<a href="${escapeHtml(item.url)}" style="color:#1F5E94;text-decoration:underline;font-weight:600;">${escapeHtml(item.linkText || item.url)}</a>`,
+          );
+        }
+        if (item.text) parts.push(escapeMultiline(item.text));
+        return `<li style="margin:0 0 8px 0;font-size:14px;line-height:1.5;color:#334155;">${parts.join(' ')}</li>`;
+      })
+      .join('');
     sections.push(
-      `<div style="margin:16px 0 0 0;padding:14px 16px;background-color:#F8F9FB;border:1px solid #E2E8F0;border-radius:8px;">`
-      + `<div style="margin:0 0 10px 0;font-size:14px;font-weight:700;color:#0F172A;">${escapeHtml(opts.items.heading)}</div>`
-      + `<ul style="margin:0;padding-left:18px;">${rows}</ul>`
-      + `</div>`,
+      `<div style="margin:16px 0 0 0;padding:14px 16px;background-color:#F8F9FB;border:1px solid #E2E8F0;border-radius:8px;">` +
+        `<div style="margin:0 0 10px 0;font-size:14px;font-weight:700;color:#0F172A;">${escapeHtml(opts.items.heading)}</div>` +
+        `<ul style="margin:0;padding-left:18px;">${rows}</ul>` +
+        `</div>`,
     );
   }
   if (opts.note) {
-    sections.push(`<p style="margin:16px 0 0 0;font-size:13px;line-height:1.5;color:#475569;">${escapeMultiline(opts.note)}</p>`);
+    sections.push(
+      `<p style="margin:16px 0 0 0;font-size:13px;line-height:1.5;color:#475569;">${escapeMultiline(opts.note)}</p>`,
+    );
   }
   if (opts.fallbackLinks && opts.fallbackLinks.length) {
-    const linkRows = opts.fallbackLinks.map((link) => {
-      const escapedUrl = escapeHtml(link.url);
-      const rendered = /^https?:\/\//i.test(link.url)
-        ? `<a href="${escapedUrl}" style="color:#1F5E94;text-decoration:underline;word-break:break-all;">${escapedUrl}</a>`
-        : `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#334155;word-break:break-all;">${escapedUrl}</code>`;
-      return `<div style="margin:0 0 6px 0;"><span style="color:#475569;font-weight:600;">${escapeHtml(link.label)}:</span> ${rendered}</div>`;
-    }).join('');
-    sections.push(`<div style="margin:20px 0 0 0;padding-top:14px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;word-break:break-all;">${linkRows}</div>`);
+    const linkRows = opts.fallbackLinks
+      .map((link) => {
+        const escapedUrl = escapeHtml(link.url);
+        const rendered = /^https?:\/\//i.test(link.url)
+          ? `<a href="${escapedUrl}" style="color:#1F5E94;text-decoration:underline;word-break:break-all;">${escapedUrl}</a>`
+          : `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#334155;word-break:break-all;">${escapedUrl}</code>`;
+        return `<div style="margin:0 0 6px 0;"><span style="color:#475569;font-weight:600;">${escapeHtml(link.label)}:</span> ${rendered}</div>`;
+      })
+      .join('');
+    sections.push(
+      `<div style="margin:20px 0 0 0;padding-top:14px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;word-break:break-all;">${linkRows}</div>`,
+    );
   }
   const preheaderHtml = opts.preheader
     ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px;">${escapeHtml(opts.preheader)}</div>`
     : '';
   const rawBrand = (opts.brandName || '').trim();
   const brandName = rawBrand || 'DoorKing Gate Manager';
-  const defaultFooter = rawBrand && rawBrand !== 'DoorKing Gate Manager'
-    ? `Sent by ${brandName} via DoorKing Gate Manager`
-    : 'Sent by DoorKing Gate Manager';
+  const defaultFooter =
+    rawBrand && rawBrand !== 'DoorKing Gate Manager'
+      ? `Sent by ${brandName} via DoorKing Gate Manager`
+      : 'Sent by DoorKing Gate Manager';
   const footerText = opts.footer || defaultFooter;
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(opts.title)}</title></head>`
-    + `<body style="margin:0;padding:0;background-color:#F8F9FB;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1A202C;">`
-    + preheaderHtml
-    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8F9FB;width:100%;">`
-    + `<tr><td align="center" style="padding:28px 16px;">`
-    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">`
-    + renderBrandHeader(brandName, opts.logoCid, opts.logoMode, opts.logoIsBanner)
-    + `<tr><td style="padding:28px 24px 24px 24px;">${sections.join('')}</td></tr>`
-    + `<tr><td style="padding:14px 24px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;text-align:center;">${escapeHtml(footerText)}</td></tr>`
-    + `</table></td></tr></table></body></html>`;
+  return (
+    `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(opts.title)}</title></head>` +
+    `<body style="margin:0;padding:0;background-color:#F8F9FB;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1A202C;">` +
+    preheaderHtml +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8F9FB;width:100%;">` +
+    `<tr><td align="center" style="padding:28px 16px;">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">` +
+    renderBrandHeader(brandName, opts.logoCid, opts.logoMode, opts.logoIsBanner) +
+    `<tr><td style="padding:28px 24px 24px 24px;">${sections.join('')}</td></tr>` +
+    `<tr><td style="padding:14px 24px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;text-align:center;">${escapeHtml(footerText)}</td></tr>` +
+    `</table></td></tr></table></body></html>`
+  );
 }
 
 /** The message templates (plain text + responsive HTML). app: the base URL links point to. */
@@ -522,9 +654,11 @@ export const messages = {
         title: 'Confirm your email address',
         preheader: `Confirm your email address within ${TOKEN_HOURS.verify} hours.`,
         greeting: `Hello ${user},`,
-        paragraphs: [`Please confirm this email address for your DoorKing Gate Manager account. This link is valid for ${TOKEN_HOURS.verify} hours.`],
+        paragraphs: [
+          `Please confirm this email address for your DoorKing Gate Manager account. This link is valid for ${TOKEN_HOURS.verify} hours.`,
+        ],
         primaryAction: { label: 'Confirm Email Address', url },
-        note: 'If you didn\'t ask for this, you can safely ignore this email.',
+        note: "If you didn't ask for this, you can safely ignore this email.",
         fallbackLinks: [{ label: 'Confirmation link', url }],
       }),
     };
@@ -538,7 +672,10 @@ export const messages = {
       paragraphs: [
         `Someone signed in as you asked to change your account's email address to ${next}. It changes once that address is confirmed.`,
       ],
-      callout: { label: 'Security notice', text: 'If this wasn\'t you, sign in and change your password straight away.' },
+      callout: {
+        label: 'Security notice',
+        text: "If this wasn't you, sign in and change your password straight away.",
+      },
     }),
   }),
   reset: (app: string, user: string, token: string) => {
@@ -550,14 +687,23 @@ export const messages = {
         title: 'Reset your password',
         preheader: `Reset your password within ${TOKEN_HOURS.reset} hour.`,
         greeting: `Hello ${user},`,
-        paragraphs: [`To choose a new password, select the button below. This link is valid for ${TOKEN_HOURS.reset} hour and can be used once.`],
+        paragraphs: [
+          `To choose a new password, select the button below. This link is valid for ${TOKEN_HOURS.reset} hour and can be used once.`,
+        ],
         primaryAction: { label: 'Reset Password', url },
-        note: 'If you didn\'t ask for this, ignore this email; your password stays the same.',
+        note: "If you didn't ask for this, ignore this email; your password stays the same.",
         fallbackLinks: [{ label: 'Reset link', url }],
       }),
     };
   },
-  invite: (app: string, user: string, by: string, gate: string, token: string, opts?: { brandName?: string }) => {
+  invite: (
+    app: string,
+    user: string,
+    by: string,
+    gate: string,
+    token: string,
+    opts?: { brandName?: string },
+  ) => {
     const webUrl = `${app}/#invite=${token}`;
     const appLauncherUrl = `${app}/open-app#invite=${token}`;
     const deepLink = androidInviteLink(app, token);
@@ -585,7 +731,14 @@ export const messages = {
       }),
     };
   },
-  residentInvite: (app: string, email: string, gate: string, code: string, token: string, opts?: { brandName?: string }) => {
+  residentInvite: (
+    app: string,
+    email: string,
+    gate: string,
+    code: string,
+    token: string,
+    opts?: { brandName?: string },
+  ) => {
     const webUrl = `${app}/#invite=${token}`;
     const appLauncherUrl = `${app}/open-app#invite=${token}`;
     const deepLink = androidInviteLink(app, token);
@@ -607,8 +760,14 @@ export const messages = {
         items: {
           heading: 'Install on your phone for quick access & push alerts',
           list: [
-            { label: 'iPhone (Safari)', text: `Open ${app}, tap Share → Add to Home Screen, then open the app icon.` },
-            { label: 'Android', text: `Open ${app} in Chrome and tap ⋮ → Install app, or install DoorKing Gate from Google Play.` },
+            {
+              label: 'iPhone (Safari)',
+              text: `Open ${app}, tap Share → Add to Home Screen, then open the app icon.`,
+            },
+            {
+              label: 'Android',
+              text: `Open ${app} in Chrome and tap ⋮ → Install app, or install DoorKing Gate from Google Play.`,
+            },
           ],
         },
         note: 'Once installed, you can turn on Push Notifications and Passkey sign-in under the Account tab.',
@@ -653,23 +812,47 @@ export const messages = {
     const installItems: EmailListItem[] = [];
     if (androidPlayUrl) {
       textLines.push(`• Android (Google Play): ${androidPlayUrl}`);
-      installItems.push({ label: 'Android (Google Play)', url: androidPlayUrl, linkText: 'Install from Google Play' });
+      installItems.push({
+        label: 'Android (Google Play)',
+        url: androidPlayUrl,
+        linkText: 'Install from Google Play',
+      });
     }
     if (androidDownloadUrl) {
       textLines.push(`• Android (Direct APK): ${androidDownloadUrl}`);
-      installItems.push({ label: 'Android (Direct APK)', url: androidDownloadUrl, linkText: 'Download Android APK' });
+      installItems.push({
+        label: 'Android (Direct APK)',
+        url: androidDownloadUrl,
+        linkText: 'Download Android APK',
+      });
     }
     if (windowsStoreUrl) {
       textLines.push(`• Windows (Microsoft Store): ${windowsStoreUrl}`);
-      installItems.push({ label: 'Windows (Microsoft Store)', url: windowsStoreUrl, linkText: 'Get from Microsoft Store' });
+      installItems.push({
+        label: 'Windows (Microsoft Store)',
+        url: windowsStoreUrl,
+        linkText: 'Get from Microsoft Store',
+      });
     }
     if (windowsDownloadUrl) {
       textLines.push(`• Windows (Installer): ${windowsDownloadUrl}`);
-      installItems.push({ label: 'Windows (Installer)', url: windowsDownloadUrl, linkText: 'Download for Windows' });
+      installItems.push({
+        label: 'Windows (Installer)',
+        url: windowsDownloadUrl,
+        linkText: 'Download for Windows',
+      });
     }
-    textLines.push(`• iPhone (Safari): Open ${app} in Safari, then tap Share → Add to Home Screen.`);
-    installItems.push({ label: 'iPhone (Safari)', text: `Open ${app} in Safari, then tap Share → Add to Home Screen.` });
-    textLines.push('', 'Tip: Turn on Push Notifications and Passkey sign-in in Settings for faster, more secure access.');
+    textLines.push(
+      `• iPhone (Safari): Open ${app} in Safari, then tap Share → Add to Home Screen.`,
+    );
+    installItems.push({
+      label: 'iPhone (Safari)',
+      text: `Open ${app} in Safari, then tap Share → Add to Home Screen.`,
+    });
+    textLines.push(
+      '',
+      'Tip: Turn on Push Notifications and Passkey sign-in in Settings for faster, more secure access.',
+    );
 
     return {
       subject,
@@ -691,7 +874,14 @@ export const messages = {
       }),
     };
   },
-  accessGranted: (app: string, user: string, by: string, gate: string, role: string, opts?: { brandName?: string }) => ({
+  accessGranted: (
+    app: string,
+    user: string,
+    by: string,
+    gate: string,
+    role: string,
+    opts?: { brandName?: string },
+  ) => ({
     subject: `You now have access to ${gate}`,
     text: `Hello ${user},\n\n${by} gave you ${role} access to ${gate}. Sign in at ${app} to open it.${SIGN}`,
     html: renderHtmlEmail({
@@ -703,7 +893,14 @@ export const messages = {
       fallbackLinks: [{ label: 'Sign in', url: app }],
     }),
   }),
-  roleChanged: (app: string, user: string, by: string, gate: string, role: string, opts?: { brandName?: string }) => ({
+  roleChanged: (
+    app: string,
+    user: string,
+    by: string,
+    gate: string,
+    role: string,
+    opts?: { brandName?: string },
+  ) => ({
     subject: `Your access to ${gate} changed`,
     text: `Hello ${user},\n\n${by} changed your access to ${gate} to ${role}. ${app}${SIGN}`,
     html: renderHtmlEmail({
@@ -723,7 +920,7 @@ export const messages = {
       brandName: opts && 'brandName' in opts ? opts.brandName : gate,
       greeting: `Hello ${user},`,
       paragraphs: [`${by} removed your access to ${gate}.`],
-      note: 'If you think this is a mistake, contact one of the gate\'s admins.',
+      note: "If you think this is a mistake, contact one of the gate's admins.",
     }),
   }),
   security: (app: string, user: string, what: string) => {
@@ -735,15 +932,24 @@ export const messages = {
         title: 'Security alert',
         preheader: what,
         greeting: `Hello ${user},`,
-        paragraphs: [`This security event occurred on your DoorKing Gate Manager account on ${when}.`],
+        paragraphs: [
+          `This security event occurred on your DoorKing Gate Manager account on ${when}.`,
+        ],
         callout: { label: 'Event', text: what },
         primaryAction: { label: 'Review Account', url: app },
-        note: 'If this wasn\'t you, sign in and change your password, or ask for a password reset.',
+        note: "If this wasn't you, sign in and change your password, or ask for a password reset.",
         fallbackLinks: [{ label: 'DoorKing Gate Manager', url: app }],
       }),
     };
   },
-  gateAlert: (app: string, user: string, gate: string, what: string, detail: string, opts?: { brandName?: string }) => ({
+  gateAlert: (
+    app: string,
+    user: string,
+    gate: string,
+    what: string,
+    detail: string,
+    opts?: { brandName?: string },
+  ) => ({
     subject: `Gate alert: ${what} (${gate})`,
     text: `Hello ${user},\n\n${what} for ${gate}.\n\n${detail}\n\nOpen the gate at ${app} for details (History, Scheduled Transfers). You get this as a gate admin; turn it off in User Settings.${SIGN}`,
     html: renderHtmlEmail({

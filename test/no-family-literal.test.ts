@@ -9,7 +9,8 @@ import { must } from './helpers/assert.ts';
 const API_ROOT = path.resolve(import.meta.dirname, '..');
 const SCAN_DIRS = [path.join(API_ROOT, 'src'), path.join(API_ROOT, 'web')];
 const FAMILIES_DIR = path.join(API_ROOT, 'src', 'families') + path.sep;
-const FAMILY_LITERAL_RE = /(?:===?|!==?)\s*['"]series1812['"]|case\s+['"]series1812['"]|['"]series1812['"]\s*(?:===?|!==?)/g;
+const FAMILY_LITERAL_RE =
+  /(?:===?|!==?)\s*['"]series1812['"]|case\s+['"]series1812['"]|['"]series1812['"]\s*(?:===?|!==?)/g;
 
 function walkTs(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -38,5 +39,9 @@ test('no literal series1812 comparisons exist outside src/families/ and test/', 
       }
     }
   }
-  assert.deepEqual(violations, [], `Unexpected literal 'series1812' comparisons:\n${violations.join('\n')}`);
+  assert.deepEqual(
+    violations,
+    [],
+    `Unexpected literal 'series1812' comparisons:\n${violations.join('\n')}`,
+  );
 });

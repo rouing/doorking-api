@@ -6,7 +6,12 @@
 import type { CameraChannel, CameraSettings } from './types.ts';
 import { pad2 } from './shared.ts';
 
-export interface FrameJob { channel: number; off: number; file: string; video?: boolean }
+export interface FrameJob {
+  channel: number;
+  off: number;
+  file: string;
+  video?: boolean;
+}
 
 /**
  * Seconds into the minute of n frames, evenly spread: 3 -> [0, 20, 40].
@@ -14,7 +19,8 @@ export interface FrameJob { channel: number; off: number; file: string; video?: 
  * @param count - `number` value.
  * @returns `number[]` result.
  */
-export const frameOffsets = (count: number): number[] => Array.from({ length: count }, (_, i) => Math.floor((i * 60) / count));
+export const frameOffsets = (count: number): number[] =>
+  Array.from({ length: count }, (_, i) => Math.floor((i * 60) / count));
 
 /**
  * A video's first-frame picture: ch<N>.mp4 -> ch<N>.jpg.
@@ -26,8 +32,22 @@ export const posterFile = (file: string): string => String(file).replace(/\.mp4$
 
 /** Transaction event types that never get camera footage (Series-30 and Series-1812). */
 export const NO_FOOTAGE_EVENTS = [
-  'RS232', 'Modem-to-Modem', 'Modem', 'Hold Begin', 'Hold End', 'APB Re-Sync', 'APB Counter',
-  'Network', 'Relay Schedule', 'RS485', 'Ethernet', 'LAN Down', 'LAN Up', 'DNS Unresolved', 'DNS Resolved', 'Email Queue',
+  'RS232',
+  'Modem-to-Modem',
+  'Modem',
+  'Hold Begin',
+  'Hold End',
+  'APB Re-Sync',
+  'APB Counter',
+  'Network',
+  'Relay Schedule',
+  'RS485',
+  'Ethernet',
+  'LAN Down',
+  'LAN Up',
+  'DNS Unresolved',
+  'DNS Resolved',
+  'Email Queue',
 ];
 
 const NO_FOOTAGE = new Set(NO_FOOTAGE_EVENTS);
@@ -35,8 +55,9 @@ const NO_FOOTAGE = new Set(NO_FOOTAGE_EVENTS);
 /**
  * Whether camera footage applies to a transaction event (excludes data transfers, hold-open, and non-Admit System events).
  */
-export const footageApplies = (transaction: { eventType?: string; access?: string }): boolean => !NO_FOOTAGE.has(transaction.eventType || '')
-  && !(transaction.eventType === 'System' && transaction.access !== 'Admit');
+export const footageApplies = (transaction: { eventType?: string; access?: string }): boolean =>
+  !NO_FOOTAGE.has(transaction.eventType || '') &&
+  !(transaction.eventType === 'System' && transaction.access !== 'Admit');
 
 /**
  * Filters configured camera channels to those mapped to any of the given relay(s).
@@ -50,7 +71,10 @@ export const footageApplies = (transaction: { eventType?: string; access?: strin
  * @param relays - Set of relay numbers (or `null` when a transaction had no relay) triggered in a minute.
  * @returns Matching camera channels.
  */
-export function channelsForRelays(channels: CameraChannel[], relays: Set<number | null>): CameraChannel[] {
+export function channelsForRelays(
+  channels: CameraChannel[],
+  relays: Set<number | null>,
+): CameraChannel[] {
   if (relays.size === 0 || channels.every((ch) => !ch.relays?.length)) return channels;
   const hasNull = relays.has(null);
   let entryRelay: number | null = null;
@@ -84,9 +108,23 @@ export function channelsForRelays(channels: CameraChannel[], relays: Set<number 
 export const frameJobs = (
   cfg: Pick<CameraSettings, 'mode' | 'channels' | 'frames' | 'framesAfter'>,
   channelSubset: CameraChannel[] = cfg.channels,
-): FrameJob[] => (cfg.mode === 'video'
-  ? channelSubset.map(({ channel }) => ({ channel, off: 0, file: `ch${channel}.mp4`, video: true }))
-  : channelSubset.flatMap(({ channel }) => [
-    ...frameOffsets(cfg.frames).map((second) => ({ channel, off: second, file: `ch${channel}-${pad2(second)}.jpg` })),
-    ...frameOffsets(cfg.framesAfter || 0).map((second) => ({ channel, off: 60 + second, file: `ch${channel}-a${pad2(second)}.jpg` })),
-  ]));
+): FrameJob[] =>
+  cfg.mode === 'video'
+    ? channelSubset.map(({ channel }) => ({
+        channel,
+        off: 0,
+        file: `ch${channel}.mp4`,
+        video: true,
+      }))
+    : channelSubset.flatMap(({ channel }) => [
+        ...frameOffsets(cfg.frames).map((second) => ({
+          channel,
+          off: second,
+          file: `ch${channel}-${pad2(second)}.jpg`,
+        })),
+        ...frameOffsets(cfg.framesAfter || 0).map((second) => ({
+          channel,
+          off: 60 + second,
+          file: `ch${channel}-a${pad2(second)}.jpg`,
+        })),
+      ]);

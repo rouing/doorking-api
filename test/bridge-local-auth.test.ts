@@ -18,7 +18,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as {
       database?: Record<string, unknown>;
     };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
@@ -49,7 +51,11 @@ async function withTempStore(fn: (store: dk.Store) => Promise<void>): Promise<vo
   }
 }
 
-async function seedGateAndBridge(store: dk.Store, gatePhone = '5551234567', deviceId = '0123456789abcdef'): Promise<{ gatePhone: string; deviceId: string }> {
+async function seedGateAndBridge(
+  store: dk.Store,
+  gatePhone = '5551234567',
+  deviceId = '0123456789abcdef',
+): Promise<{ gatePhone: string; deviceId: string }> {
   await dk.run(
     store,
     `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
@@ -103,7 +109,10 @@ test('SRP6a ESP_NG_3072 verifier is 384 bytes, 1 < v < N, and deterministic', ()
 
   // Independent reference calculation matching ESP-IDF esp_srp
   const inner = crypto.createHash('sha512').update('breakglass:TestPass12345678', 'utf8').digest();
-  const xHex = crypto.createHash('sha512').update(Buffer.concat([salt, inner])).digest('hex');
+  const xHex = crypto
+    .createHash('sha512')
+    .update(Buffer.concat([salt, inner]))
+    .digest('hex');
   const expected = modPow(5n, BigInt(`0x${xHex}`), dk.SRP_N_3072);
   assert.equal(vBig, expected);
 
@@ -127,7 +136,10 @@ test('generateBreakGlassCredential & generateLocalAuthGrant produce valid SRP6a 
   assert.equal(grant.verifier.length, 384);
   assert.ok(grant.grantId.length >= 16);
   assert.ok(Date.parse(grant.expiresAt) > Date.now());
-  assert.deepEqual(grant.verifier, dk.computeSrpVerifier(grant.username, grant.password, grant.salt));
+  assert.deepEqual(
+    grant.verifier,
+    dk.computeSrpVerifier(grant.username, grant.password, grant.salt),
+  );
 
   assert.equal(dk.generateLocalAuthGrant('alice', 5).ttlS, 30);
   assert.equal(dk.generateLocalAuthGrant('alice', 9999).ttlS, 600);
@@ -218,12 +230,20 @@ test('DB-8 console auth creation, normalization, approval, denial, and expiry', 
 
     // Expiry handling
     const req3 = await dk.createConsoleAuth(store, deviceId, 300);
-    await dk.run(store, `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`, [req3.code]);
+    await dk.run(
+      store,
+      `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`,
+      [req3.code],
+    );
     const expired = await dk.getConsoleAuth(store, req3.code);
     assert.equal(expired?.status, 'expired');
 
     const req4 = await dk.createConsoleAuth(store, deviceId, 300);
-    await dk.run(store, `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`, [req4.code]);
+    await dk.run(
+      store,
+      `UPDATE bridge_console_auth SET expires_at = NOW() - INTERVAL '5 seconds' WHERE code = $1`,
+      [req4.code],
+    );
     await assert.rejects(() => dk.approveConsoleAuth(store, req4.code, 'alice'), { status: 410 });
     const req4After = await dk.one<{ status: string }>(
       store,
@@ -256,10 +276,14 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
   await withTempStore(async (store) => {
     const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-bridge-cfg-'));
     const cfgPath = path.join(cfgDir, 'config.json');
-    fs.writeFileSync(cfgPath, JSON.stringify({
-      server: { publicHost: 'hub.example.com' },
-      transports: { bridge: { enabled: true } },
-    }), { mode: 0o600 });
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        server: { publicHost: 'hub.example.com' },
+        transports: { bridge: { enabled: true } },
+      }),
+      { mode: 0o600 },
+    );
     const bridgeLinks = dk.createBridgeLinks();
     const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
 
@@ -292,24 +316,33 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
       });
       const authHost = bridgeHostOf(headers.Host);
       const challengePromise = new Promise<Record<string, unknown>>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for console_auth_challenge')), 5000);
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for console_auth_challenge')),
+          5000,
+        );
         ws.on('message', (data, isBinary) => {
           if (isBinary) return;
-          const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+          const buf = Buffer.isBuffer(data)
+            ? data
+            : Array.isArray(data)
+              ? Buffer.concat(data)
+              : Buffer.from(data);
           const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
           if (msg.type === 'challenge') {
-            ws.send(JSON.stringify({
-              type: 'auth',
-              v: 1,
-              deviceId: keys.deviceId,
-              publicKey: keys.publicKeySpkiBase64,
-              signature: signAuthPayload({
-                privateKey: keys.privateKey,
-                host: authHost,
+            ws.send(
+              JSON.stringify({
+                type: 'auth',
+                v: 1,
                 deviceId: keys.deviceId,
-                nonce: msg.nonce as string,
+                publicKey: keys.publicKeySpkiBase64,
+                signature: signAuthPayload({
+                  privateKey: keys.privateKey,
+                  host: authHost,
+                  deviceId: keys.deviceId,
+                  nonce: msg.nonce as string,
+                }),
               }),
-            }));
+            );
           } else if (msg.type === 'welcome') {
             ws.send(JSON.stringify({ type: 'console_auth_start', id: 1 }));
           } else if (msg.type === 'console_auth_challenge') {
@@ -329,7 +362,9 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
     try {
       // 1. Pending bridge connecting with Host: custom.example.com
       const pendingKeys = generateDeviceKeyPair();
-      const pendingChallenge = await connectAndRequestConsoleAuth(pendingKeys, { Host: 'custom.example.com' });
+      const pendingChallenge = await connectAndRequestConsoleAuth(pendingKeys, {
+        Host: 'custom.example.com',
+      });
       assert.equal(pendingChallenge.url, 'https://custom.example.com/approve');
 
       // 2. Registered bridge connecting with Host: custom.example.com
@@ -355,7 +390,9 @@ test('console_auth_challenge.url uses allowlisted Host and ignores X-Forwarded-H
         keySource: 'ecdsa_efuse',
         firmware: '1.0.0',
       });
-      const regChallenge = await connectAndRequestConsoleAuth(regKeys, { Host: 'custom.example.com' });
+      const regChallenge = await connectAndRequestConsoleAuth(regKeys, {
+        Host: 'custom.example.com',
+      });
       assert.equal(regChallenge.url, 'https://custom.example.com/approve');
 
       // 3. Spoofed X-Forwarded-Host (even syntactically valid) is ignored; allowlisted Host is used

@@ -6,13 +6,25 @@
  */
 import type { RecordChange } from './audit.ts';
 import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
-import type { BoardModel, BoardRevision, GateCapabilities, MemPlus, ProfileCheck, SystemFamily } from './types.ts';
+import type {
+  BoardModel,
+  BoardRevision,
+  GateCapabilities,
+  MemPlus,
+  ProfileCheck,
+  SystemFamily,
+} from './types.ts';
 
 /** What a rule takes away: `false` for a capability, or the values to take out of a list. */
 export interface ProfileRemoval {
-  liveRelays?: false; localRelays?: false;
-  supportsRelay0?: false; supportsCards?: false; supportsSecurityLevels?: false;
-  supportsApb?: false; supportsElevators?: false; supportsTracker?: false;
+  liveRelays?: false;
+  localRelays?: false;
+  supportsRelay0?: false;
+  supportsCards?: false;
+  supportsSecurityLevels?: false;
+  supportsApb?: false;
+  supportsElevators?: false;
+  supportsTracker?: false;
   areaCodeModes?: readonly (10 | 255)[];
   serialBauds?: readonly number[];
 }
@@ -27,14 +39,37 @@ export interface ProfileRule {
   evidence: string;
 }
 
-export interface BoardModelProfile { model: BoardModel; rules: readonly ProfileRule[] }
+export interface BoardModelProfile {
+  model: BoardModel;
+  rules: readonly ProfileRule[];
+}
 
-export interface ProfileInputs { boardModel: BoardModel | null; boardRevision: BoardRevision | null; memPlus: MemPlus | null }
+export interface ProfileInputs {
+  boardModel: BoardModel | null;
+  boardRevision: BoardRevision | null;
+  memPlus: MemPlus | null;
+}
 
-const AREA_CODES_BELOW_E: ProfileRule = { removes: { areaCodeModes: [255] }, belowRevision: 'E', evidence: 'A1; RN-6' };
-const BAUD_19200_BELOW_M: ProfileRule = { removes: { serialBauds: [19200] }, belowRevision: 'M', evidence: 'A2' };
-const BAUD_19200_BELOW_L: ProfileRule = { removes: { serialBauds: [19200] }, belowRevision: 'L', evidence: 'A2' };
-const LIVE_RELAYS_BELOW_Y: ProfileRule = { removes: { liveRelays: false, localRelays: false }, belowRevision: 'Y', evidence: 'A7' };
+const AREA_CODES_BELOW_E: ProfileRule = {
+  removes: { areaCodeModes: [255] },
+  belowRevision: 'E',
+  evidence: 'A1; RN-6',
+};
+const BAUD_19200_BELOW_M: ProfileRule = {
+  removes: { serialBauds: [19200] },
+  belowRevision: 'M',
+  evidence: 'A2',
+};
+const BAUD_19200_BELOW_L: ProfileRule = {
+  removes: { serialBauds: [19200] },
+  belowRevision: 'L',
+  evidence: 'A2',
+};
+const LIVE_RELAYS_BELOW_Y: ProfileRule = {
+  removes: { liveRelays: false, localRelays: false },
+  belowRevision: 'Y',
+  evidence: 'A7',
+};
 
 export const SERIES30_MODELS: readonly BoardModelProfile[] = [
   { model: '1833', rules: [AREA_CODES_BELOW_E, BAUD_19200_BELOW_M, LIVE_RELAYS_BELOW_Y] },
@@ -43,12 +78,18 @@ export const SERIES30_MODELS: readonly BoardModelProfile[] = [
     rules: [
       {
         removes: {
-          supportsRelay0: false, supportsCards: false, supportsSecurityLevels: false,
-          supportsApb: false, supportsElevators: false, supportsTracker: false,
+          supportsRelay0: false,
+          supportsCards: false,
+          supportsSecurityLevels: false,
+          supportsApb: false,
+          supportsElevators: false,
+          supportsTracker: false,
         },
         evidence: 'A3; F-1; E; RN-4',
       },
-      AREA_CODES_BELOW_E, BAUD_19200_BELOW_M, LIVE_RELAYS_BELOW_Y,
+      AREA_CODES_BELOW_E,
+      BAUD_19200_BELOW_M,
+      LIVE_RELAYS_BELOW_Y,
     ],
   },
   { model: '1835', rules: [AREA_CODES_BELOW_E, BAUD_19200_BELOW_M, LIVE_RELAYS_BELOW_Y] },
@@ -66,13 +107,21 @@ export const SERIES4E_MODELS: readonly BoardModelProfile[] = [
 /** The MemPLUS rule: with MemPLUS Off a Series 4E board has no cards, security levels, elevators or Tracker. */
 export const SERIES4E_FAMILY_RULES: readonly ProfileRule[] = [
   {
-    removes: { supportsCards: false, supportsSecurityLevels: false, supportsElevators: false, supportsTracker: false },
+    removes: {
+      supportsCards: false,
+      supportsSecurityLevels: false,
+      supportsElevators: false,
+      supportsTracker: false,
+    },
     whenMemPlus: 'N',
     evidence: 'A13; RN-2; RN-4',
   },
 ];
 
-const FAMILY_PROFILES: Record<SystemFamily, { models: readonly BoardModelProfile[]; familyRules: readonly ProfileRule[] }> = {
+const FAMILY_PROFILES: Record<
+  SystemFamily,
+  { models: readonly BoardModelProfile[]; familyRules: readonly ProfileRule[] }
+> = {
   series30: { models: SERIES30_MODELS, familyRules: [] },
   series4e: { models: SERIES4E_MODELS, familyRules: SERIES4E_FAMILY_RULES },
   series1812: { models: [], familyRules: [] },
@@ -86,15 +135,20 @@ const FAMILY_PROFILES: Record<SystemFamily, { models: readonly BoardModelProfile
  * @param model - The gate's board model, or null when not set.
  * @returns The rules, in that order.
  */
-export function profileRules(systemFamily: SystemFamily, model: BoardModel | null): readonly ProfileRule[] {
+export function profileRules(
+  systemFamily: SystemFamily,
+  model: BoardModel | null,
+): readonly ProfileRule[] {
   const { models, familyRules } = FAMILY_PROFILES[systemFamily];
-  const modelRules = model === null ? [] : models.find((entry) => entry.model === model)?.rules ?? [];
+  const modelRules =
+    model === null ? [] : (models.find((entry) => entry.model === model)?.rules ?? []);
   return [...familyRules, ...modelRules];
 }
 
 const ruleApplies = (rule: ProfileRule, inputs: ProfileInputs): boolean =>
-  (rule.belowRevision === undefined || (inputs.boardRevision !== null && inputs.boardRevision < rule.belowRevision))
-  && (rule.whenMemPlus === undefined || inputs.memPlus === rule.whenMemPlus);
+  (rule.belowRevision === undefined ||
+    (inputs.boardRevision !== null && inputs.boardRevision < rule.belowRevision)) &&
+  (rule.whenMemPlus === undefined || inputs.memPlus === rule.whenMemPlus);
 
 /**
  * The capabilities left after the rules that apply: a capability a rule names becomes false, and the values a rule
@@ -106,14 +160,19 @@ const ruleApplies = (rule: ProfileRule, inputs: ProfileInputs): boolean =>
  * @param inputs - The gate's profile inputs.
  * @returns The profiled capabilities (never more than `base`).
  */
-export function applyBoardProfile(base: GateCapabilities, rules: readonly ProfileRule[], inputs: ProfileInputs): GateCapabilities {
+export function applyBoardProfile(
+  base: GateCapabilities,
+  rules: readonly ProfileRule[],
+  inputs: ProfileInputs,
+): GateCapabilities {
   const out: Record<string, unknown> = { ...base };
   for (const rule of rules) {
     if (!ruleApplies(rule, inputs)) continue;
     for (const [field, removed] of Object.entries(rule.removes)) {
       const current = out[field];
       if (Array.isArray(removed)) {
-        if (Array.isArray(current)) out[field] = current.filter((value) => !removed.includes(value));
+        if (Array.isArray(current))
+          out[field] = current.filter((value) => !removed.includes(value));
       } else if (current === true) {
         out[field] = false;
       }
@@ -127,9 +186,16 @@ export function applyBoardProfile(base: GateCapabilities, rules: readonly Profil
 }
 
 /** The first rule that applies and names the field (a capability no rule can remove has none). */
-const removingRule = (systemFamily: SystemFamily, inputs: ProfileInputs, field: keyof GateCapabilities): ProfileRule | undefined =>
-  profileRules(systemFamily, inputs.boardModel)
-    .find((entry) => (entry.removes as Partial<Record<keyof GateCapabilities, unknown>>)[field] !== undefined && ruleApplies(entry, inputs));
+const removingRule = (
+  systemFamily: SystemFamily,
+  inputs: ProfileInputs,
+  field: keyof GateCapabilities,
+): ProfileRule | undefined =>
+  profileRules(systemFamily, inputs.boardModel).find(
+    (entry) =>
+      (entry.removes as Partial<Record<keyof GateCapabilities, unknown>>)[field] !== undefined &&
+      ruleApplies(entry, inputs),
+  );
 
 /**
  * Which profile input takes a capability away, for the text that tells a gate admin what to change.
@@ -139,8 +205,11 @@ const removingRule = (systemFamily: SystemFamily, inputs: ProfileInputs, field: 
  * @param field - The capability.
  * @returns The input of the first rule that applies and names the field, or null when no rule does.
  */
-export function removedBy(systemFamily: SystemFamily, inputs: ProfileInputs, field: keyof GateCapabilities):
-  'model' | 'boardRevision' | 'memPlus' | null {
+export function removedBy(
+  systemFamily: SystemFamily,
+  inputs: ProfileInputs,
+  field: keyof GateCapabilities,
+): 'model' | 'boardRevision' | 'memPlus' | null {
   const rule = removingRule(systemFamily, inputs, field);
   if (!rule) return null;
   if (rule.belowRevision !== undefined) return 'boardRevision';
@@ -148,7 +217,11 @@ export function removedBy(systemFamily: SystemFamily, inputs: ProfileInputs, fie
   return 'model';
 }
 
-const FAMILY_LABELS: Record<SystemFamily, string> = { series30: 'Series 30', series4e: 'Series 4E', series1812: 'Series 1812' };
+const FAMILY_LABELS: Record<SystemFamily, string> = {
+  series30: 'Series 30',
+  series4e: 'Series 4E',
+  series1812: 'Series 1812',
+};
 
 /**
  * The short name of a family, as refusal texts use it.
@@ -188,18 +261,30 @@ const FEATURE_NAMES: Partial<Record<keyof GateCapabilities, { name: string; plur
  * @returns The text of the refusal.
  */
 export function profileUnsupportedMessage(
-  gate: { systemFamily: SystemFamily; boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null },
+  gate: {
+    systemFamily: SystemFamily;
+    boardModel?: BoardModel | null;
+    boardRevision?: BoardRevision | null;
+    memPlus?: MemPlus | null;
+  },
   capability: keyof GateCapabilities,
 ): string {
-  const inputs: ProfileInputs = { boardModel: gate.boardModel ?? null, boardRevision: gate.boardRevision ?? null, memPlus: gate.memPlus ?? null };
+  const inputs: ProfileInputs = {
+    boardModel: gate.boardModel ?? null,
+    boardRevision: gate.boardRevision ?? null,
+    memPlus: gate.memPlus ?? null,
+  };
   const { name, plural = false } = FEATURE_NAMES[capability] ?? { name: capability };
   const subject = name.charAt(0).toUpperCase() + name.slice(1);
   const need = plural ? 'need' : 'needs';
   const rule = removingRule(gate.systemFamily, inputs, capability);
-  if (!rule) return `${subject} ${plural ? 'are' : 'is'} not supported on ${familyLabel(gate.systemFamily)} gates`;
+  if (!rule)
+    return `${subject} ${plural ? 'are' : 'is'} not supported on ${familyLabel(gate.systemFamily)} gates`;
   if (rule.belowRevision !== undefined) {
-    return `${subject} ${need} board revision ${rule.belowRevision} or later, and this gate's board revision is set to ${inputs.boardRevision}. `
-      + 'If that is wrong, change it in Gate login.';
+    return (
+      `${subject} ${need} board revision ${rule.belowRevision} or later, and this gate's board revision is set to ${inputs.boardRevision}. ` +
+      'If that is wrong, change it in Gate login.'
+    );
   }
   if (rule.whenMemPlus !== undefined) {
     return `${subject} ${need} MemPLUS, and MemPLUS is set to Off for this gate. If that is wrong, change it in Gate login.`;
@@ -229,7 +314,9 @@ const SETTING_GROUP_REQUIRES: Readonly<Record<string, keyof GateCapabilities>> =
  * @returns The capabilities (none for most settings).
  */
 export function settingRequires(key: string, group: string): (keyof GateCapabilities)[] {
-  const byKey = SETTING_KEY_REQUIRES.filter(([pattern]) => pattern.test(key)).map(([, capability]) => capability);
+  const byKey = SETTING_KEY_REQUIRES.filter(([pattern]) => pattern.test(key)).map(
+    ([, capability]) => capability,
+  );
   const byGroup = SETTING_GROUP_REQUIRES[group];
   return byGroup && !byKey.includes(byGroup) ? [...byKey, byGroup] : byKey;
 }
@@ -237,7 +324,11 @@ export function settingRequires(key: string, group: string): (keyof GateCapabili
 /** The label change lists give a gate-setting change, followed by the setting's group. */
 export const GATE_SETTING_CHANGE_LABEL = 'Gate setting: ';
 
-const cardList = (shown: string): string[] => shown.split(',').map((card) => card.trim()).filter(Boolean);
+const cardList = (shown: string): string[] =>
+  shown
+    .split(',')
+    .map((card) => card.trim())
+    .filter(Boolean);
 
 /**
  * Entry fields a capability covers, under the labels change lists use. `adds` tells a change that puts data there from
@@ -245,17 +336,36 @@ const cardList = (shown: string): string[] => shown.split(',').map((card) => car
  * blank phone record the server writes for a new record ('0' or '1', by image) or a deleted entry ('1'), when the
  * server may have written the field in this change, else null; that level is the server's, not an edit.
  */
-export const ENTRY_FIELD_REQUIRES: Readonly<Record<string, {
-  label: string; requires: keyof GateCapabilities; adds: (from: string, to: string, written: string | null) => boolean;
-}>> = {
-  cards: { label: 'Cards', requires: 'supportsCards', adds: (from, to) => cardList(to).some((card) => !cardList(from).includes(card)) },
-  securityLevel: {
-    label: 'Security', requires: 'supportsSecurityLevels', adds: (_from, to, written) => to !== '' && to !== '0' && to !== written,
+export const ENTRY_FIELD_REQUIRES: Readonly<
+  Record<
+    string,
+    {
+      label: string;
+      requires: keyof GateCapabilities;
+      adds: (from: string, to: string, written: string | null) => boolean;
+    }
+  >
+> = {
+  cards: {
+    label: 'Cards',
+    requires: 'supportsCards',
+    adds: (from, to) => cardList(to).some((card) => !cardList(from).includes(card)),
   },
-  elevatorRef: { label: 'Elevator', requires: 'supportsElevators', adds: (_from, to) => !['', '0', '1'].includes(to) },
+  securityLevel: {
+    label: 'Security',
+    requires: 'supportsSecurityLevels',
+    adds: (_from, to, written) => to !== '' && to !== '0' && to !== written,
+  },
+  elevatorRef: {
+    label: 'Elevator',
+    requires: 'supportsElevators',
+    adds: (_from, to) => !['', '0', '1'].includes(to),
+  },
   floor: { label: 'Floor', requires: 'supportsElevators', adds: (_from, to) => to !== '' },
 };
-const ENTRY_FIELD_BY_LABEL = new Map(Object.values(ENTRY_FIELD_REQUIRES).map((entry) => [entry.label, entry]));
+const ENTRY_FIELD_BY_LABEL = new Map(
+  Object.values(ENTRY_FIELD_REQUIRES).map((entry) => [entry.label, entry]),
+);
 
 /**
  * Each field of a change that needs a capability `caps` lacks, with that capability. The server writes a blank phone
@@ -264,18 +374,26 @@ const ENTRY_FIELD_BY_LABEL = new Map(Object.values(ENTRY_FIELD_REQUIRES).map((en
  * every image.
  */
 function blockedFields(
-  change: RecordChange, caps: GateCapabilities, blankLevel: string, blankCodes: ReadonlySet<string>,
+  change: RecordChange,
+  caps: GateCapabilities,
+  blankLevel: string,
+  blankCodes: ReadonlySet<string>,
 ): { field: RecordChange['fields'][number]; capability: keyof GateCapabilities }[] {
   const lacks = (capability: keyof GateCapabilities) => caps[capability] === false;
   if (change.label.startsWith(GATE_SETTING_CHANGE_LABEL)) {
-    const capability = settingRequires(change.key, change.label.slice(GATE_SETTING_CHANGE_LABEL.length)).find(lacks);
+    const capability = settingRequires(
+      change.key,
+      change.label.slice(GATE_SETTING_CHANGE_LABEL.length),
+    ).find(lacks);
     return capability ? change.fields.map((field) => ({ field, capability })) : [];
   }
   const blank = blankCodes.has(change.key);
   return change.fields.flatMap((field) => {
     const entry = ENTRY_FIELD_BY_LABEL.get(field.field);
     const written = blank ? '1' : field.from === '' ? blankLevel : null;
-    return entry && lacks(entry.requires) && entry.adds(field.from, field.to, written) ? [{ field, capability: entry.requires }] : [];
+    return entry && lacks(entry.requires) && entry.adds(field.from, field.to, written)
+      ? [{ field, capability: entry.requires }]
+      : [];
   });
 }
 
@@ -291,7 +409,10 @@ function blockedFields(
  * @returns The blocking changes, each with only its blocking fields.
  */
 export function profileBlockers(
-  changes: readonly RecordChange[], caps: GateCapabilities, blankLevel: string, blankCodes: ReadonlySet<string>,
+  changes: readonly RecordChange[],
+  caps: GateCapabilities,
+  blankLevel: string,
+  blankCodes: ReadonlySet<string>,
 ): RecordChange[] {
   return changes.flatMap((change) => {
     const fields = blockedFields(change, caps, blankLevel, blankCodes).map(({ field }) => field);
@@ -323,23 +444,46 @@ export function profileChangeRefusal(
   return null;
 }
 
-
 /** The chip byte each Series 30 model goes with: no MemPLUS on the 1834, MemPLUS on the others. */
-const SERIES30_MODEL_CHIPS: Partial<Record<BoardModel, number>> = { '1833': 0x01, '1834': 0x00, '1835': 0x01, '1837': 0x01, '1838': 0x01 };
+const SERIES30_MODEL_CHIPS: Partial<Record<BoardModel, number>> = {
+  '1833': 0x01,
+  '1834': 0x00,
+  '1835': 0x01,
+  '1837': 0x01,
+  '1838': 0x01,
+};
 
 /** Per family, the profile input the chip byte is compared with, and whether a chip agrees with it (undefined: no answer). */
-const CHIP_CHECKS: Partial<Record<SystemFamily, { input: 'boardModel' | 'memPlus'; agrees: (chip: number, inputs: ProfileInputs) => boolean | undefined }>> = {
+const CHIP_CHECKS: Partial<
+  Record<
+    SystemFamily,
+    {
+      input: 'boardModel' | 'memPlus';
+      agrees: (chip: number, inputs: ProfileInputs) => boolean | undefined;
+    }
+  >
+> = {
   series30: {
     input: 'boardModel',
     agrees: (chip, { boardModel }) => {
       const expected = boardModel === null ? undefined : SERIES30_MODEL_CHIPS[boardModel];
-      return expected === undefined || (chip !== 0x00 && chip !== 0x01) ? undefined : chip === expected;
+      return expected === undefined || (chip !== 0x00 && chip !== 0x01)
+        ? undefined
+        : chip === expected;
     },
   },
-  series4e: { input: 'memPlus', agrees: (chip, { memPlus }) => (memPlus === null ? undefined : (memPlus === 'Y') === (chip !== 0x00)) },
+  series4e: {
+    input: 'memPlus',
+    agrees: (chip, { memPlus }) =>
+      memPlus === null ? undefined : (memPlus === 'Y') === (chip !== 0x00),
+  },
 };
 
-interface ProfileCheckGate { systemFamily: SystemFamily; boardModel?: BoardModel | null; memPlus?: MemPlus | null }
+interface ProfileCheckGate {
+  systemFamily: SystemFamily;
+  boardModel?: BoardModel | null;
+  memPlus?: MemPlus | null;
+}
 
 /**
  * Compares the gate's board model (Series 30) or MemPLUS input (Series 4E) with the Memory chips byte of the last
@@ -350,11 +494,21 @@ interface ProfileCheckGate { systemFamily: SystemFamily; boardModel?: BoardModel
  * @returns 'unknown' when there is no base, the deciding input is not set or the chip value decides nothing; chip is
  *   the byte read (null without a base or on a family without the check).
  */
-export function profileCheck(gate: ProfileCheckGate, baseNames: Uint8Array | null | undefined): ProfileCheck {
+export function profileCheck(
+  gate: ProfileCheckGate,
+  baseNames: Uint8Array | null | undefined,
+): ProfileCheck {
   const check = CHIP_CHECKS[gate.systemFamily];
-  const chip = check && baseNames && baseNames.length > MEMORY_CHIPS_OFFSET ? (baseNames[MEMORY_CHIPS_OFFSET] ?? null) : null;
+  const chip =
+    check && baseNames && baseNames.length > MEMORY_CHIPS_OFFSET
+      ? (baseNames[MEMORY_CHIPS_OFFSET] ?? null)
+      : null;
   if (!check || chip === null) return { state: 'unknown', chip };
-  const agrees = check.agrees(chip, { boardModel: gate.boardModel ?? null, boardRevision: null, memPlus: gate.memPlus ?? null });
+  const agrees = check.agrees(chip, {
+    boardModel: gate.boardModel ?? null,
+    boardRevision: null,
+    memPlus: gate.memPlus ?? null,
+  });
   return { state: agrees === undefined ? 'unknown' : agrees ? 'ok' : 'mismatch', chip };
 }
 
@@ -367,11 +521,16 @@ export function profileCheck(gate: ProfileCheckGate, baseNames: Uint8Array | nul
  * @param chipLabel - The decoded Memory chips value of that byte ('' when it decodes as blank).
  * @returns The line.
  */
-export function profileMismatchNotice(gate: ProfileCheckGate, chip: number, chipLabel: string): string {
+export function profileMismatchNotice(
+  gate: ProfileCheckGate,
+  chip: number,
+  chipLabel: string,
+): string {
   const reported = `Memory chips ${chipLabel ? `"${chipLabel}"` : 'blank'} (0x${chip.toString(16).padStart(2, '0')})`;
-  const input = CHIP_CHECKS[gate.systemFamily]?.input === 'memPlus'
-    ? `MemPLUS, which is set to ${gate.memPlus === 'Y' ? 'On' : 'Off'} for this gate`
-    : `the board model set for this gate (${gate.boardModel})`;
+  const input =
+    CHIP_CHECKS[gate.systemFamily]?.input === 'memPlus'
+      ? `MemPLUS, which is set to ${gate.memPlus === 'Y' ? 'On' : 'Off'} for this gate`
+      : `the board model set for this gate (${gate.boardModel})`;
   return `The last pull reports ${reported}, which does not match ${input}. Nothing was blocked or changed.`;
 }
 

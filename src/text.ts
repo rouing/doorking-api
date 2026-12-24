@@ -5,7 +5,14 @@
  */
 import { httpError } from './errors.ts';
 
-export const toText = (value: unknown): string => (typeof value === 'string' ? value : typeof value === 'number' && Number.isFinite(value) ? String(value) : typeof value === 'boolean' || typeof value === 'bigint' ? String(value) : '');
+export const toText = (value: unknown): string =>
+  typeof value === 'string'
+    ? value
+    : typeof value === 'number' && Number.isFinite(value)
+      ? String(value)
+      : typeof value === 'boolean' || typeof value === 'bigint'
+        ? String(value)
+        : '';
 
 /**
  * Canonical account username / email key (trimmed, lowercased).
@@ -25,7 +32,7 @@ export const userKey = (user: unknown): string => toText(user).trim().toLowerCas
 export function checkEmail(email: unknown): string {
   const name = userKey(email);
   if (name && (name.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(name))) {
-    throw httpError('That email address doesn\'t look right');
+    throw httpError("That email address doesn't look right");
   }
   return name;
 }
@@ -36,7 +43,10 @@ export function checkEmail(email: unknown): string {
  * @param code - Directory code, HTTP status code, or verification code.
  * @returns Normalized digit key string.
  */
-export const noteKey = (code: unknown): string => toText(code).replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+export const noteKey = (code: unknown): string =>
+  toText(code)
+    .replace(/\D/g, '')
+    .replace(/^0+(?=\d)/, '');
 
 export const isValidDnsLabel = (label: string): boolean =>
   /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith('-') && !label.endsWith('-');

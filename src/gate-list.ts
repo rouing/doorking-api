@@ -10,20 +10,54 @@
 import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
-import { ALERT_CATEGORIES, deleteUserCompletely, normalizeAlertPrefs, userKey, type AlertCategory } from './users.ts';
+import {
+  ALERT_CATEGORIES,
+  deleteUserCompletely,
+  normalizeAlertPrefs,
+  userKey,
+  type AlertCategory,
+} from './users.ts';
 import { randomInt } from 'node:crypto';
 import {
-  CONN_TYPES, SYSTEM_FAMILIES, isClientConnType, isSystemFamily,
-  type BoardInfo, type BoardModel, type BoardRevision, type ConnType, type GateRole, type GateUser, type MemPlus, type SsoAccessMode,
+  CONN_TYPES,
+  SYSTEM_FAMILIES,
+  isClientConnType,
+  isSystemFamily,
+  type BoardInfo,
+  type BoardModel,
+  type BoardRevision,
+  type ConnType,
+  type GateRole,
+  type GateUser,
+  type MemPlus,
+  type SsoAccessMode,
   type SystemFamily,
 } from './types.ts';
 import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import { toText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
-import { checkConnType, familySupportsMemPlus, SERIES1812_CONN_TYPES, SERIES30_CONN_TYPES, SERIES4E_CONN_TYPES } from './gate-pull.ts';
-import { normalizeDeviceId, registerBridgeDevice, soleGateBridge, type BridgeBoardVariant, type BridgeKeySource } from './bridge-devices.ts';
-import { checkNetHost, checkNetPort, checkSerialBaud, checkSerialDevice, defaultNetPortFor } from './transports/link-target.ts';
+import {
+  checkConnType,
+  familySupportsMemPlus,
+  SERIES1812_CONN_TYPES,
+  SERIES30_CONN_TYPES,
+  SERIES4E_CONN_TYPES,
+} from './gate-pull.ts';
+import {
+  normalizeDeviceId,
+  registerBridgeDevice,
+  soleGateBridge,
+  type BridgeBoardVariant,
+  type BridgeKeySource,
+} from './bridge-devices.ts';
+import {
+  checkNetHost,
+  checkNetPort,
+  checkSerialBaud,
+  checkSerialDevice,
+  defaultNetPortFor,
+} from './transports/link-target.ts';
 
 export type { GateRole, GateUser };
 const GATE_ROLES: GateRole[] = ['admin', 'editor', 'readonly'];
@@ -34,42 +68,92 @@ const GATE_ROLES: GateRole[] = ['admin', 'editor', 'readonly'];
  * (netHost/netPort for network_tcp, serialDevice/serialBaud for rs232) is admin-only.
  */
 export interface GateRecord {
-  phoneNumber: string; masterCode: string; dksUser: string; dksPassword: string; addedBy: string; addedAt: string;
+  phoneNumber: string;
+  masterCode: string;
+  dksUser: string;
+  dksPassword: string;
+  addedBy: string;
+  addedAt: string;
   systemFamily: SystemFamily;
   boardInfo: BoardInfo | null;
   connType: ConnType;
   /** The board profile a gate admin entered: null = Not set (model, MemPLUS) or Unknown (revision). */
-  boardModel: BoardModel | null; boardRevision: BoardRevision | null; memPlus: MemPlus | null;
-  dksPhone?: string; netHost?: string; netPort?: number; serialDevice?: string; serialBaud?: number; bridgeDevice?: string;
+  boardModel: BoardModel | null;
+  boardRevision: BoardRevision | null;
+  memPlus: MemPlus | null;
+  dksPhone?: string;
+  netHost?: string;
+  netPort?: number;
+  serialDevice?: string;
+  serialBaud?: number;
+  bridgeDevice?: string;
 }
 
 /** What adding a gate takes (the board profile already checked with checkBoardModel, checkBoardRevision and checkMemPlus). */
 export interface GateInput {
-  phoneNumber: unknown; masterCode: unknown; dksUser: unknown; dksPassword: unknown;
-  systemFamily: unknown; connType?: unknown;
-  dksPhone?: unknown; netHost?: unknown; netPort?: unknown; serialDevice?: unknown; serialBaud?: unknown; bridgeDevice?: unknown;
-  boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
+  phoneNumber: unknown;
+  masterCode: unknown;
+  dksUser: unknown;
+  dksPassword: unknown;
+  systemFamily: unknown;
+  connType?: unknown;
+  dksPhone?: unknown;
+  netHost?: unknown;
+  netPort?: unknown;
+  serialDevice?: unknown;
+  serialBaud?: unknown;
+  bridgeDevice?: unknown;
+  boardModel?: BoardModel | null;
+  boardRevision?: BoardRevision | null;
+  memPlus?: MemPlus | null;
 }
 
 /** The checked link fields stored with a gate (DKS login empty for direct links, target fields null for DKS Cloud). */
 interface GateLink {
-  user: string; pw: string; dksPhone: string | null; netHost: string | null; netPort: number | null;
-  serialDevice: string | null; serialBaud: number | null; bridgeDevice: string | null;
+  user: string;
+  pw: string;
+  dksPhone: string | null;
+  netHost: string | null;
+  netPort: number | null;
+  serialDevice: string | null;
+  serialBaud: number | null;
+  bridgeDevice: string | null;
 }
 
 /** Synthetic gate keys (gates without a System Phone of their own) start with this prefix. */
 export const SYNTHETIC_GATE_PREFIX = '900';
 
 interface GateUserRow {
-  username: string; email: string | null; pending_email: string | null; phone: string | null; invited: boolean; role: GateRole;
-  granted_by: string; granted_at: string; last_sign_in: string | null;
-  sso_provider_id: string | null; sso_mode: SsoAccessMode;
+  username: string;
+  email: string | null;
+  pending_email: string | null;
+  phone: string | null;
+  invited: boolean;
+  role: GateRole;
+  granted_by: string;
+  granted_at: string;
+  last_sign_in: string | null;
+  sso_provider_id: string | null;
+  sso_mode: SsoAccessMode;
 }
 interface GateRow {
-  phone: string; master_code: string; dks_user: string; dks_password: string; added_by: string; added_at: string;
-  system_family?: string | null; board_info?: BoardInfo | null; conn_type?: string | null;
-  board_model?: string | null; board_revision?: string | null; mem_plus?: string | null;
-  dks_phone?: string | null; net_host?: string | null; net_port?: number | null; serial_device?: string | null; serial_baud?: number | null;
+  phone: string;
+  master_code: string;
+  dks_user: string;
+  dks_password: string;
+  added_by: string;
+  added_at: string;
+  system_family?: string | null;
+  board_info?: BoardInfo | null;
+  conn_type?: string | null;
+  board_model?: string | null;
+  board_revision?: string | null;
+  mem_plus?: string | null;
+  dks_phone?: string | null;
+  net_host?: string | null;
+  net_port?: number | null;
+  serial_device?: string | null;
+  serial_baud?: number | null;
   bridge_device?: string | null;
 }
 
@@ -93,14 +177,17 @@ const rowBoardModel = (value: unknown, models: readonly BoardModelProfile[]): Bo
 
 /** A stored board_revision; anything but one uppercase letter reads as Unknown. */
 const rowBoardRevision = (value: unknown): BoardRevision | null =>
-  typeof value === 'string' && REVISION_RE.test(value) ? value as BoardRevision : null;
+  typeof value === 'string' && REVISION_RE.test(value) ? (value as BoardRevision) : null;
 
 /** A stored mem_plus; anything but 'Y' or 'N', or any value on a family without MemPLUS, reads as Not set. */
 const rowMemPlus = (value: unknown, supported: boolean): MemPlus | null =>
   supported && (value === 'Y' || value === 'N') ? value : null;
 
 /** The three profile inputs of a stored gate row of the given family. */
-const rowBoardProfile = (row: Pick<GateRow, 'board_model' | 'board_revision' | 'mem_plus'>, systemFamily: SystemFamily): ProfileInputs => ({
+const rowBoardProfile = (
+  row: Pick<GateRow, 'board_model' | 'board_revision' | 'mem_plus'>,
+  systemFamily: SystemFamily,
+): ProfileInputs => ({
   boardModel: rowBoardModel(row.board_model, getFamilyAdapter(systemFamily).models),
   boardRevision: rowBoardRevision(row.board_revision),
   memPlus: rowMemPlus(row.mem_plus, familySupportsMemPlus(systemFamily)),
@@ -117,9 +204,22 @@ export function parseBoardInfo(raw: unknown): BoardInfo | null {
   const obj = raw as Record<string, unknown>;
   if (typeof obj.boardId !== 'number' || typeof obj.fwRev !== 'number') return null;
   const { boardId, fwRev } = obj;
-  if (!Number.isInteger(boardId) || boardId < 1000 || boardId > 9999 || !Number.isInteger(fwRev) || fwRev < 0 || fwRev > 999) return null;
+  if (
+    !Number.isInteger(boardId) ||
+    boardId < 1000 ||
+    boardId > 9999 ||
+    !Number.isInteger(fwRev) ||
+    fwRev < 0 ||
+    fwRev > 999
+  )
+    return null;
 
-  if (obj.compatSuffix !== undefined && obj.compatSuffix !== null && typeof obj.compatSuffix !== 'string') return null;
+  if (
+    obj.compatSuffix !== undefined &&
+    obj.compatSuffix !== null &&
+    typeof obj.compatSuffix !== 'string'
+  )
+    return null;
   const compatSuffix = typeof obj.compatSuffix === 'string' ? obj.compatSuffix : '';
   if (compatSuffix.length > 8) return null;
   return { boardId, fwRev, compatSuffix };
@@ -139,7 +239,8 @@ export function checkSystemFamily(value: unknown): SystemFamily {
   return value as SystemFamily;
 }
 
-const blankInput = (value: unknown): boolean => value === undefined || value === null || toText(value).trim() === '';
+const blankInput = (value: unknown): boolean =>
+  value === undefined || value === null || toText(value).trim() === '';
 const REVISION_RE = /^[A-Z]$/;
 
 /**
@@ -150,13 +251,19 @@ const REVISION_RE = /^[A-Z]$/;
  * @returns The model, or null when blank.
  * @throws HTTP 400 when the model is not one of the family's.
  */
-export function checkBoardModel(value: unknown, models: readonly BoardModelProfile[]): BoardModel | null {
+export function checkBoardModel(
+  value: unknown,
+  models: readonly BoardModelProfile[],
+): BoardModel | null {
   if (blankInput(value)) return null;
   const model = models.find((entry) => entry.model === String(value).trim())?.model;
   if (!model) {
-    throw httpError(models.length
-      ? `Board model must be ${models.map((entry) => entry.model).join(', ')}`
-      : 'This gate family has no board model', 400);
+    throw httpError(
+      models.length
+        ? `Board model must be ${models.map((entry) => entry.model).join(', ')}`
+        : 'This gate family has no board model',
+      400,
+    );
   }
   return model;
 }
@@ -171,7 +278,8 @@ export function checkBoardModel(value: unknown, models: readonly BoardModelProfi
 export function checkBoardRevision(value: unknown): BoardRevision | null {
   if (blankInput(value)) return null;
   const revision = String(value).trim().toUpperCase();
-  if (!REVISION_RE.test(revision)) throw httpError('Board revision must be one letter from A to Z', 400);
+  if (!REVISION_RE.test(revision))
+    throw httpError('Board revision must be one letter from A to Z', 400);
   return revision as BoardRevision;
 }
 
@@ -198,8 +306,12 @@ export function checkMemPlus(value: unknown, supported: boolean): MemPlus | null
  * @param profile - The checked model and revision.
  * @throws HTTP 400 when a revision is given without a model.
  */
-export function checkProfileCombination({ boardModel, boardRevision }: Pick<ProfileInputs, 'boardModel' | 'boardRevision'>): void {
-  if (boardRevision !== null && boardModel === null) throw httpError('A board revision needs a board model', 400);
+export function checkProfileCombination({
+  boardModel,
+  boardRevision,
+}: Pick<ProfileInputs, 'boardModel' | 'boardRevision'>): void {
+  if (boardRevision !== null && boardModel === null)
+    throw httpError('A board revision needs a board model', 400);
 }
 
 /** The connection types each family can use, and the family name of the refusal text. */
@@ -226,7 +338,8 @@ export function checkConnTypeForFamily(connType: ConnType, systemFamily: SystemF
   return connType;
 }
 
-export const ALREADY_ADDED = 'This gate is already managed here. Ask one of its gate admins to add you to it.';
+export const ALREADY_ADDED =
+  'This gate is already managed here. Ask one of its gate admins to add you to it.';
 const LAST_ADMIN = 'A gate must keep at least one admin. Make someone else an admin first.';
 
 /**
@@ -261,13 +374,14 @@ export function checkMasterCode(code: unknown): string {
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkRole(role: unknown): GateRole {
-  if (!GATE_ROLES.includes(role as GateRole)) throw httpError('Role must be admin, editor or readonly');
+  if (!GATE_ROLES.includes(role as GateRole))
+    throw httpError('Role must be admin, editor or readonly');
   return role as GateRole;
 }
 const checkDksLogin = (user: unknown, password: unknown) => {
   const name = toText(user).trim();
   const secret = toText(password);
-  if (!name || !secret) throw httpError('The gate\'s DKS user and password are required');
+  if (!name || !secret) throw httpError("The gate's DKS user and password are required");
   return { u: name, pw: secret };
 };
 
@@ -303,19 +417,42 @@ export function checkGateLink(
 ): GateLink {
   checkConnTypeForFamily(connType, systemFamily);
   const baudFallback = highestSerialBaud(serialBauds);
-  const none = { user: '', pw: '', dksPhone: null, netHost: null, netPort: null, serialDevice: null, serialBaud: null, bridgeDevice: null };
+  const none = {
+    user: '',
+    pw: '',
+    dksPhone: null,
+    netHost: null,
+    netPort: null,
+    serialDevice: null,
+    serialBaud: null,
+    bridgeDevice: null,
+  };
   if (connType === 'network_tcp') {
-    return { ...none, netHost: checkNetHost(input.netHost), netPort: checkNetPort(input.netPort, defaultNetPortFor(systemFamily)) };
+    return {
+      ...none,
+      netHost: checkNetHost(input.netHost),
+      netPort: checkNetPort(input.netPort, defaultNetPortFor(systemFamily)),
+    };
   }
   if (connType === 'rs232') {
-    return { ...none, serialDevice: checkSerialDevice(input.serialDevice), serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
+    return {
+      ...none,
+      serialDevice: checkSerialDevice(input.serialDevice),
+      serialBaud: checkSerialBaud(input.serialBaud, baudFallback),
+    };
   }
   if (connType === 'serial_bridge') {
     return { ...none, bridgeDevice: normalizeDeviceId(input.bridgeDevice) };
   }
-  if (isClientConnType(connType)) return { ...none, serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
+  if (isClientConnType(connType))
+    return { ...none, serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
   const login = checkDksLogin(input.dksUser, input.dksPassword);
-  return { ...none, user: login.u, pw: login.pw, dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone) };
+  return {
+    ...none,
+    user: login.u,
+    pw: login.pw,
+    dksPhone: blank(input.dksPhone) ? null : checkPhone(input.dksPhone),
+  };
 }
 
 /** A pending bridge whose claim code was verified, to be registered to a gate as it is created. */
@@ -332,7 +469,14 @@ export interface BridgeClaim {
  * Registers the claimed bridge to the just-inserted gate (`gate_phone`) and makes it the gate's active bridge.
  * A `serial_bridge` gate can only be created together with its claimed bridge.
  */
-async function attachClaimedBridge(tx: Store, phone: string, connType: ConnType, link: GateLink, admin: string, bridge?: BridgeClaim): Promise<void> {
+async function attachClaimedBridge(
+  tx: Store,
+  phone: string,
+  connType: ConnType,
+  link: GateLink,
+  admin: string,
+  bridge?: BridgeClaim,
+): Promise<void> {
   if (connType !== 'serial_bridge') return;
   if (!bridge || bridge.id !== link.bridgeDevice) {
     throw httpError('Claim the bridge for this gate first (bridge ID and claim code).', 400);
@@ -353,8 +497,12 @@ function throwBridgeConstraintError(err: unknown): never {
 }
 
 const fromRow = (store: Store, row: GateRow): GateRecord => ({
-  phoneNumber: row.phone, masterCode: decrypt(store, row.master_code), dksUser: row.dks_user,
-  dksPassword: row.dks_password ? decrypt(store, row.dks_password) : '', addedBy: row.added_by, addedAt: row.added_at,
+  phoneNumber: row.phone,
+  masterCode: decrypt(store, row.master_code),
+  dksUser: row.dks_user,
+  dksPassword: row.dks_password ? decrypt(store, row.dks_password) : '',
+  addedBy: row.added_by,
+  addedAt: row.added_at,
   systemFamily: rowSystemFamily(row.system_family),
   boardInfo: parseBoardInfo(row.board_info),
   connType: rowConnType(row.conn_type),
@@ -367,11 +515,18 @@ const fromRow = (store: Store, row: GateRow): GateRecord => ({
   ...(row.bridge_device && { bridgeDevice: row.bridge_device }),
 });
 
-const encryptOrBlank = (store: Store, value: string): string => (value ? encrypt(store, value) : '');
+const encryptOrBlank = (store: Store, value: string): string =>
+  value ? encrypt(store, value) : '';
 
 /** The board profile a new gate is stored with (each input optional, Not set / Unknown when omitted). */
-function profileOf(gate: Pick<GateInput, 'boardModel' | 'boardRevision' | 'memPlus'>): ProfileInputs {
-  const profile = { boardModel: gate.boardModel ?? null, boardRevision: gate.boardRevision ?? null, memPlus: gate.memPlus ?? null };
+function profileOf(
+  gate: Pick<GateInput, 'boardModel' | 'boardRevision' | 'memPlus'>,
+): ProfileInputs {
+  const profile = {
+    boardModel: gate.boardModel ?? null,
+    boardRevision: gate.boardRevision ?? null,
+    memPlus: gate.memPlus ?? null,
+  };
   checkProfileCombination(profile);
   return profile;
 }
@@ -386,7 +541,7 @@ function profileOf(gate: Pick<GateInput, 'boardModel' | 'boardRevision' | 'memPl
 export async function allocateSyntheticGateKey(store: Store): Promise<string> {
   for (let attempt = 0; attempt < 50; attempt++) {
     const key = `${SYNTHETIC_GATE_PREFIX}${String(randomInt(0, 10_000_000)).padStart(7, '0')}`;
-    if (!await gatePhoneInUse(store, key)) return key;
+    if (!(await gatePhoneInUse(store, key))) return key;
   }
   throw httpError('Could not allocate a gate key; try again', 503);
 }
@@ -400,7 +555,9 @@ export async function allocateSyntheticGateKey(store: Store): Promise<string> {
  */
 export async function gatePhoneInUse(store: Store, phone: string): Promise<boolean> {
   const key = phoneDigits(phone);
-  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 OR dks_phone = $1', [key]));
+  return Boolean(
+    await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 OR dks_phone = $1', [key]),
+  );
 }
 
 /**
@@ -411,7 +568,11 @@ export async function gatePhoneInUse(store: Store, phone: string): Promise<boole
  * @returns Promise resolving to `GateRecord | null`.
  */
 export async function getGate(store: Store, phone: string): Promise<GateRecord | null> {
-  const row = await one<GateRow>(store, 'SELECT * FROM managed_gates WHERE phone = $1 AND verified = true', [phoneDigits(phone)]);
+  const row = await one<GateRow>(
+    store,
+    'SELECT * FROM managed_gates WHERE phone = $1 AND verified = true',
+    [phoneDigits(phone)],
+  );
   return row ? fromRow(store, row) : null;
 }
 
@@ -466,12 +627,15 @@ export async function getGateAuthMeta(
  * @param phone - Gate system phone number (digits or formatted).
  * @param boardInfo - Board metadata to persist, or `null` to clear.
  */
-export async function setGateBoardInfo(store: Store, phone: string, boardInfo: BoardInfo | null): Promise<void> {
-  await run(
-    store,
-    'UPDATE managed_gates SET board_info = $2 WHERE phone = $1',
-    [phoneDigits(phone), boardInfo ? JSON.stringify(boardInfo) : null],
-  );
+export async function setGateBoardInfo(
+  store: Store,
+  phone: string,
+  boardInfo: BoardInfo | null,
+): Promise<void> {
+  await run(store, 'UPDATE managed_gates SET board_info = $2 WHERE phone = $1', [
+    phoneDigits(phone),
+    boardInfo ? JSON.stringify(boardInfo) : null,
+  ]);
 }
 
 /**
@@ -483,7 +647,11 @@ export async function setGateBoardInfo(store: Store, phone: string, boardInfo: B
  * @param profile - The checked inputs (checkBoardModel, checkBoardRevision, checkMemPlus).
  * @throws HTTP 400 when a revision is given without a model.
  */
-export async function setGateBoardProfile(store: Store, phone: string, profile: ProfileInputs): Promise<void> {
+export async function setGateBoardProfile(
+  store: Store,
+  phone: string,
+  profile: ProfileInputs,
+): Promise<void> {
   checkProfileCombination(profile);
   await run(
     store,
@@ -500,7 +668,11 @@ export async function setGateBoardProfile(store: Store, phone: string, profile: 
  * @returns Promise resolving to `true` when the condition holds.
  */
 export async function gateExists(store: Store, phone: string): Promise<boolean> {
-  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 AND verified = true', [phoneDigits(phone)]));
+  return Boolean(
+    await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 AND verified = true', [
+      phoneDigits(phone),
+    ]),
+  );
 }
 
 /**
@@ -511,7 +683,9 @@ export async function gateExists(store: Store, phone: string): Promise<boolean> 
  * @returns `true` when the key is taken.
  */
 export async function gateKeyTaken(store: Store, phone: string): Promise<boolean> {
-  return Boolean(await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phoneDigits(phone)]));
+  return Boolean(
+    await one(store, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1', [phoneDigits(phone)]),
+  );
 }
 
 /**
@@ -523,7 +697,12 @@ export async function gateKeyTaken(store: Store, phone: string): Promise<boolean
  * @param admin - Username of the user adding the gate.
  * @throws HTTP 400 on invalid input, or 409 if the gate is already managed or currently being added.
  */
-export async function beginAddGate(store: Store, gate: GateInput, admin: string, bridge?: BridgeClaim): Promise<void> {
+export async function beginAddGate(
+  store: Store,
+  gate: GateInput,
+  admin: string,
+  bridge?: BridgeClaim,
+): Promise<void> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
   const systemFamily = checkSystemFamily(gate.systemFamily);
@@ -534,18 +713,45 @@ export async function beginAddGate(store: Store, gate: GateInput, admin: string,
   await transaction(store, async (tx) => {
     let added = 0;
     try {
-      added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
+      added = await run(
+        tx,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
         system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
         VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
-      [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
-        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
-        profile.boardModel, profile.boardRevision, profile.memPlus]);
+        [
+          phone,
+          encrypt(tx, code),
+          link.user,
+          encryptOrBlank(tx, link.pw),
+          userKey(admin),
+          now,
+          connType,
+          systemFamily,
+          link.dksPhone,
+          link.netHost,
+          link.netPort,
+          link.serialDevice,
+          link.serialBaud,
+          profile.boardModel,
+          profile.boardRevision,
+          profile.memPlus,
+        ],
+      );
     } catch (err) {
       throwBridgeConstraintError(err);
     }
     if (!added) {
-      const existing = await one<{ verified: boolean }>(tx, 'SELECT verified FROM managed_gates WHERE phone = $1', [phone]);
-      throw httpError(existing?.verified ? ALREADY_ADDED : 'This gate is already being added. Try again in a moment.', 409);
+      const existing = await one<{ verified: boolean }>(
+        tx,
+        'SELECT verified FROM managed_gates WHERE phone = $1',
+        [phone],
+      );
+      throw httpError(
+        existing?.verified
+          ? ALREADY_ADDED
+          : 'This gate is already being added. Try again in a moment.',
+        409,
+      );
     }
     await attachClaimedBridge(tx, phone, connType, link, admin, bridge);
   });
@@ -565,10 +771,18 @@ export async function confirmGate(store: Store, phone: string, admin: string): P
   const name = userKey(admin);
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
-    const updated = await run(tx, 'UPDATE managed_gates SET verified = true, added_at = $2 WHERE phone = $1 AND verified = false', [phoneKey, now]);
+    const updated = await run(
+      tx,
+      'UPDATE managed_gates SET verified = true, added_at = $2 WHERE phone = $1 AND verified = false',
+      [phoneKey, now],
+    );
     if (!updated) throw httpError('Gate add was cancelled or already completed.', 409);
-    await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
-      ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phoneKey, name, now]);
+    await run(
+      tx,
+      `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
+      ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`,
+      [phoneKey, name, now],
+    );
   });
   const gate = await getGate(store, phoneKey);
   if (!gate) throw httpError('Gate not found after update', 500);
@@ -585,7 +799,11 @@ export async function confirmGate(store: Store, phone: string, admin: string): P
 export async function deletePendingGate(store: Store, phone: string): Promise<boolean> {
   const phoneKey = phoneDigits(phone);
   if (!phoneKey) return false;
-  return (await run(store, 'DELETE FROM managed_gates WHERE phone = $1 AND verified = false', [phoneKey])) > 0;
+  return (
+    (await run(store, 'DELETE FROM managed_gates WHERE phone = $1 AND verified = false', [
+      phoneKey,
+    ])) > 0
+  );
 }
 
 /**
@@ -595,7 +813,10 @@ export async function deletePendingGate(store: Store, phone: string): Promise<bo
  * @returns Promise resolving to the cleaned phone numbers.
  */
 export async function cleanupPendingGates(store: Store): Promise<string[]> {
-  const rows = await all<{ phone: string }>(store, 'DELETE FROM managed_gates WHERE verified = false RETURNING phone');
+  const rows = await all<{ phone: string }>(
+    store,
+    'DELETE FROM managed_gates WHERE verified = false RETURNING phone',
+  );
   return rows.map((row) => row.phone).sort();
 }
 
@@ -607,7 +828,12 @@ export async function cleanupPendingGates(store: Store): Promise<string[]> {
  * @param admin - PostgreSQL admin connection config.
  * @returns Promise resolving to `GateRecord`.
  */
-export async function registerGate(store: Store, gate: GateInput, admin: string, bridge?: BridgeClaim): Promise<GateRecord> {
+export async function registerGate(
+  store: Store,
+  gate: GateInput,
+  admin: string,
+  bridge?: BridgeClaim,
+): Promise<GateRecord> {
   const phone = checkPhone(gate.phoneNumber);
   const code = checkMasterCode(gate.masterCode);
   const systemFamily = checkSystemFamily(gate.systemFamily);
@@ -618,18 +844,39 @@ export async function registerGate(store: Store, gate: GateInput, admin: string,
   await transaction(store, async (tx) => {
     let added = 0;
     try {
-      added = await run(tx, `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
+      added = await run(
+        tx,
+        `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
         system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
-      [phone, encrypt(tx, code), link.user, encryptOrBlank(tx, link.pw), userKey(admin), now, connType,
-        systemFamily, link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud,
-        profile.boardModel, profile.boardRevision, profile.memPlus]);
+        [
+          phone,
+          encrypt(tx, code),
+          link.user,
+          encryptOrBlank(tx, link.pw),
+          userKey(admin),
+          now,
+          connType,
+          systemFamily,
+          link.dksPhone,
+          link.netHost,
+          link.netPort,
+          link.serialDevice,
+          link.serialBaud,
+          profile.boardModel,
+          profile.boardRevision,
+          profile.memPlus,
+        ],
+      );
     } catch (err) {
       throwBridgeConstraintError(err);
     }
     if (!added) throw httpError(ALREADY_ADDED, 409);
-    await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
-      [phone, userKey(admin), now]);
+    await run(
+      tx,
+      `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)`,
+      [phone, userKey(admin), now],
+    );
     await attachClaimedBridge(tx, phone, connType, link, admin, bridge);
   });
   const created = await getGate(store, phone);
@@ -649,21 +896,32 @@ export type GateLoginChange = Partial<Omit<GateInput, 'phoneNumber'>>;
  * @returns The checked master code, connection type and link fields.
  * @throws HTTP 400 on a missing or malformed field.
  */
-export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serialBauds?: readonly number[]): { code: string; type: ConnType; link: GateLink } {
+export function mergeGateLogin(
+  gate: GateRecord,
+  change: GateLoginChange,
+  serialBauds?: readonly number[],
+): { code: string; type: ConnType; link: GateLink } {
   if (!blank(change.systemFamily) && checkSystemFamily(change.systemFamily) !== gate.systemFamily) {
-    throw httpError('A gate\'s system family cannot be changed after creation', 400);
+    throw httpError("A gate's system family cannot be changed after creation", 400);
   }
   const pick = (value: unknown, saved: unknown): unknown => (value === undefined ? saved : value);
   const code = !blank(change.masterCode) ? checkMasterCode(change.masterCode) : gate.masterCode;
   const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
-  const link = checkGateLink({
-    dksUser: change.dksUser !== undefined ? toText(change.dksUser).trim() : gate.dksUser,
-    dksPassword: change.dksPassword ? toText(change.dksPassword) : gate.dksPassword,
-    dksPhone: pick(change.dksPhone, gate.dksPhone), netHost: pick(change.netHost, gate.netHost),
-    netPort: pick(change.netPort, gate.netPort), serialDevice: pick(change.serialDevice, gate.serialDevice),
-    serialBaud: pick(change.serialBaud, gate.serialBaud),
-    bridgeDevice: pick(change.bridgeDevice, gate.bridgeDevice),
-  }, type, gate.systemFamily, serialBauds);
+  const link = checkGateLink(
+    {
+      dksUser: change.dksUser !== undefined ? toText(change.dksUser).trim() : gate.dksUser,
+      dksPassword: change.dksPassword ? toText(change.dksPassword) : gate.dksPassword,
+      dksPhone: pick(change.dksPhone, gate.dksPhone),
+      netHost: pick(change.netHost, gate.netHost),
+      netPort: pick(change.netPort, gate.netPort),
+      serialDevice: pick(change.serialDevice, gate.serialDevice),
+      serialBaud: pick(change.serialBaud, gate.serialBaud),
+      bridgeDevice: pick(change.bridgeDevice, gate.bridgeDevice),
+    },
+    type,
+    gate.systemFamily,
+    serialBauds,
+  );
   if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
   return { code, type, link };
 }
@@ -677,8 +935,13 @@ export function mergeGateLogin(gate: GateRecord, change: GateLoginChange, serial
  * @param change - The requested login change.
  * @returns `change`, with `bridgeDevice` filled in when it could be auto-selected.
  */
-export async function withAutoBridge(store: Store, gate: GateRecord, change: GateLoginChange): Promise<GateLoginChange> {
-  if (change.connType !== 'serial_bridge' || change.bridgeDevice !== undefined || gate.bridgeDevice) return change;
+export async function withAutoBridge(
+  store: Store,
+  gate: GateRecord,
+  change: GateLoginChange,
+): Promise<GateLoginChange> {
+  if (change.connType !== 'serial_bridge' || change.bridgeDevice !== undefined || gate.bridgeDevice)
+    return change;
   const sole = await soleGateBridge(store, gate.phoneNumber);
   return sole ? { ...change, bridgeDevice: sole } : change;
 }
@@ -716,10 +979,24 @@ export async function updateGateLogin(
       }
     }
     try {
-      await run(target, `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
+      await run(
+        target,
+        `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
         dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10, bridge_device = $11 WHERE phone = $1`,
-      [gate.phoneNumber, encrypt(target, code), link.user, encryptOrBlank(target, link.pw), type,
-        link.dksPhone, link.netHost, link.netPort, link.serialDevice, link.serialBaud, link.bridgeDevice]);
+        [
+          gate.phoneNumber,
+          encrypt(target, code),
+          link.user,
+          encryptOrBlank(target, link.pw),
+          type,
+          link.dksPhone,
+          link.netHost,
+          link.netPort,
+          link.serialDevice,
+          link.serialBaud,
+          link.bridgeDevice,
+        ],
+      );
     } catch (err) {
       throwBridgeConstraintError(err);
     }
@@ -741,9 +1018,16 @@ export async function updateGateLogin(
  * @param username - Local account username.
  * @returns Promise resolving to `GateRole | null`.
  */
-export async function accessOf(store: Store, phone: string, username: string): Promise<GateRole | null> {
-  const row = await one<{ role: GateRole }>(store, 'SELECT role FROM gate_access WHERE phone = $1 AND username = $2',
-    [phoneDigits(phone), userKey(username)]);
+export async function accessOf(
+  store: Store,
+  phone: string,
+  username: string,
+): Promise<GateRole | null> {
+  const row = await one<{ role: GateRole }>(
+    store,
+    'SELECT role FROM gate_access WHERE phone = $1 AND username = $2',
+    [phoneDigits(phone), userKey(username)],
+  );
   return row ? row.role : null;
 }
 
@@ -754,25 +1038,45 @@ export async function accessOf(store: Store, phone: string, username: string): P
  * @param username - Local account username.
  * @returns Promise resolving to `{ phoneNumber: string; role: GateRole; addedAt: string; connType: ConnType }[]`.
  */
-export async function userGates(store: Store, username: string):
-  Promise<({ phoneNumber: string; role: GateRole; addedAt: string; systemFamily: SystemFamily; boardInfo: BoardInfo | null; connType: ConnType }
-    & ProfileInputs)[]> {
-  return (await all<{
-    phone: string; system_family: string | null; board_info: BoardInfo | null; conn_type: string | null; role: GateRole; added_at: string;
-    board_model: string | null; board_revision: string | null; mem_plus: string | null;
-  }>(store,
-    `SELECT g.phone, g.system_family, g.board_info, g.conn_type, g.board_model, g.board_revision, g.mem_plus, a.role, g.added_at
+export async function userGates(
+  store: Store,
+  username: string,
+): Promise<
+  ({
+    phoneNumber: string;
+    role: GateRole;
+    addedAt: string;
+    systemFamily: SystemFamily;
+    boardInfo: BoardInfo | null;
+    connType: ConnType;
+  } & ProfileInputs)[]
+> {
+  return (
+    await all<{
+      phone: string;
+      system_family: string | null;
+      board_info: BoardInfo | null;
+      conn_type: string | null;
+      role: GateRole;
+      added_at: string;
+      board_model: string | null;
+      board_revision: string | null;
+      mem_plus: string | null;
+    }>(
+      store,
+      `SELECT g.phone, g.system_family, g.board_info, g.conn_type, g.board_model, g.board_revision, g.mem_plus, a.role, g.added_at
     FROM gate_access a JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 AND g.verified = true ORDER BY g.added_at, a.phone`,
-    [userKey(username)]))
-    .map((row) => ({
-      phoneNumber: row.phone,
-      role: row.role,
-      addedAt: row.added_at,
-      systemFamily: rowSystemFamily(row.system_family),
-      boardInfo: parseBoardInfo(row.board_info),
-      connType: rowConnType(row.conn_type),
-      ...rowBoardProfile(row, rowSystemFamily(row.system_family)),
-    }));
+      [userKey(username)],
+    )
+  ).map((row) => ({
+    phoneNumber: row.phone,
+    role: row.role,
+    addedAt: row.added_at,
+    systemFamily: rowSystemFamily(row.system_family),
+    boardInfo: parseBoardInfo(row.board_info),
+    connType: rowConnType(row.conn_type),
+    ...rowBoardProfile(row, rowSystemFamily(row.system_family)),
+  }));
 }
 
 function formatResidentPhone(areaCode: string, phoneNumber: string): string {
@@ -793,10 +1097,13 @@ function formatResidentPhone(areaCode: string, phoneNumber: string): string {
  */
 export async function gateUsers(store: Store, phone: string): Promise<GateUser[]> {
   const phoneKey = phoneDigits(phone);
-  const rows = await all<GateUserRow>(store,
+  const rows = await all<GateUserRow>(
+    store,
     `SELECT a.username, u.email, u.pending_email, u.phone, u.password_hash = '!' AS invited, a.role, a.granted_by, a.granted_at, u.last_sign_in,
         a.sso_provider_id, a.sso_mode
-      FROM gate_access a JOIN users u ON u.username = a.username WHERE a.phone = $1 ORDER BY a.role, a.username`, [phoneKey]);
+      FROM gate_access a JOIN users u ON u.username = a.username WHERE a.phone = $1 ORDER BY a.role, a.username`,
+    [phoneKey],
+  );
   const usernames = rows.map((row) => row.username);
   const ssoByUser = new Map<string, string[]>();
   const passkeyByUser = new Map<string, number>();
@@ -805,14 +1112,26 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
   const residentPhoneByCode = new Map<string, string>();
   if (usernames.length) {
     const [ids, passkeys, biometrics, portals] = await Promise.all([
-      all<{ username: string; provider: string }>(store,
-        'SELECT username, provider FROM user_identities WHERE username = ANY($1::text[]) ORDER BY provider', [usernames]),
-      all<{ username: string; n: number }>(store,
-        'SELECT username, COUNT(*)::int AS n FROM passkeys WHERE username = ANY($1::text[]) GROUP BY username', [usernames]),
-      all<{ username: string; n: number }>(store,
-        'SELECT username, COUNT(*)::int AS n FROM biometric_keys WHERE username = ANY($1::text[]) GROUP BY username', [usernames]),
-      all<{ username: string; code: string }>(store,
-        'SELECT username, code FROM resident_portal WHERE phone = $1 AND enabled = TRUE AND username = ANY($2::text[]) ORDER BY code', [phoneKey, usernames]),
+      all<{ username: string; provider: string }>(
+        store,
+        'SELECT username, provider FROM user_identities WHERE username = ANY($1::text[]) ORDER BY provider',
+        [usernames],
+      ),
+      all<{ username: string; n: number }>(
+        store,
+        'SELECT username, COUNT(*)::int AS n FROM passkeys WHERE username = ANY($1::text[]) GROUP BY username',
+        [usernames],
+      ),
+      all<{ username: string; n: number }>(
+        store,
+        'SELECT username, COUNT(*)::int AS n FROM biometric_keys WHERE username = ANY($1::text[]) GROUP BY username',
+        [usernames],
+      ),
+      all<{ username: string; code: string }>(
+        store,
+        'SELECT username, code FROM resident_portal WHERE phone = $1 AND enabled = TRUE AND username = ANY($2::text[]) ORDER BY code',
+        [phoneKey, usernames],
+      ),
     ]);
     for (const id of ids) {
       const list = ssoByUser.get(id.username) || [];
@@ -828,7 +1147,12 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
     }
     const portalCodes = [...new Set(portals.map((row) => row.code))];
     if (portalCodes.length) {
-      const residentRows = await all<{ directory_code: string; area_code: string; phone_number: string }>(store,
+      const residentRows = await all<{
+        directory_code: string;
+        area_code: string;
+        phone_number: string;
+      }>(
+        store,
         `SELECT directory_code, area_code, phone_number FROM gate_residents
           WHERE phone = $1
             AND (
@@ -836,7 +1160,8 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
               OR COALESCE(NULLIF(ltrim(regexp_replace(directory_code, '[^0-9]', '', 'g'), '0'), ''), '0') = ANY($2::text[])
             )
           ORDER BY seq`,
-        [phoneKey, portalCodes]);
+        [phoneKey, portalCodes],
+      );
       for (const res of residentRows) {
         const formatted = formatResidentPhone(res.area_code || '', res.phone_number || '');
         if (!formatted) continue;
@@ -851,8 +1176,15 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
       ? portalUnits.map((code) => residentPhoneByCode.get(code) || '').find(Boolean) || ''
       : '';
     return {
-      username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || linkedPhone, invited: row.invited, role: row.role,
-      grantedBy: row.granted_by, grantedAt: row.granted_at, lastSignIn: row.last_sign_in,
+      username: row.username,
+      email: row.email || '',
+      pendingEmail: row.pending_email || '',
+      phone: row.phone || linkedPhone,
+      invited: row.invited,
+      role: row.role,
+      grantedBy: row.granted_by,
+      grantedAt: row.granted_at,
+      lastSignIn: row.last_sign_in,
       ssoProviders: ssoByUser.get(row.username) || [],
       ssoProviderId: row.sso_provider_id ?? null,
       ssoMode: row.sso_mode || 'off',
@@ -872,15 +1204,22 @@ export async function gateUsers(store: Store, phone: string): Promise<GateUser[]
  * @param [category] - Specific alert category to filter by.
  * @returns Promise resolving to admin usernames.
  */
-export async function pushAlertRecipients(store: Store, phone: string, category?: AlertCategory): Promise<string[]> {
-  const rows = await all<{ username: string; notify_alerts: boolean; alert_prefs: unknown }>(store,
+export async function pushAlertRecipients(
+  store: Store,
+  phone: string,
+  category?: AlertCategory,
+): Promise<string[]> {
+  const rows = await all<{ username: string; notify_alerts: boolean; alert_prefs: unknown }>(
+    store,
     `SELECT DISTINCT a.username, u.notify_alerts, u.alert_prefs FROM gate_access a
       JOIN users u ON u.username = a.username
       WHERE a.phone = $1 AND a.role = 'admin'
         AND (
           EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.username = a.username)
           OR EXISTS (SELECT 1 FROM fcm_tokens f WHERE f.username = a.username)
-        )`, [phoneDigits(phone)]);
+        )`,
+    [phoneDigits(phone)],
+  );
   return rows
     .filter((row) => {
       const prefs = normalizeAlertPrefs(row.alert_prefs, row.notify_alerts);
@@ -893,11 +1232,13 @@ export async function pushAlertRecipients(store: Store, phone: string, category?
  * Every user with access to `phone` (staff or resident) who has at least one registered Android FCM token.
  */
 export async function fcmGateRecipients(store: Store, phone: string): Promise<string[]> {
-  const rows = await all<{ username: string }>(store,
+  const rows = await all<{ username: string }>(
+    store,
     `SELECT DISTINCT a.username FROM gate_access a
       WHERE a.phone = $1
         AND EXISTS (SELECT 1 FROM fcm_tokens f WHERE f.username = a.username)`,
-    [phoneDigits(phone)]);
+    [phoneDigits(phone)],
+  );
   return rows.map((row) => row.username);
 }
 
@@ -913,21 +1254,38 @@ export async function fcmGateRecipients(store: Store, phone: string): Promise<st
  * @returns Promise resolving to the matched account's canonical username.
  * @throws HTTP 400/404/409 error on invalid input or conflict.
  */
-export async function grantAccess(store: Store, phone: string, username: string, role: unknown, by: string): Promise<string> {
+export async function grantAccess(
+  store: Store,
+  phone: string,
+  username: string,
+  role: unknown,
+  by: string,
+): Promise<string> {
   const phoneKey = phoneDigits(phone);
   const lookup = userKey(username);
   const checkedRole = checkRole(role);
-  const found = lookup ? await one<{ username: string }>(store,
-    'SELECT username FROM users WHERE username = $1 OR LOWER(email) = $1 OR LOWER(pending_email) = $1 LIMIT 1',
-    [lookup]) : null;
+  const found = lookup
+    ? await one<{ username: string }>(
+        store,
+        'SELECT username FROM users WHERE username = $1 OR LOWER(email) = $1 OR LOWER(pending_email) = $1 LIMIT 1',
+        [lookup],
+      )
+    : null;
   if (!found) throw httpError(`There is no user "${lookup}"`, 404);
   const name = found.username;
-  const added = await run(store, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, $3, $4, $5)
+  const added = await run(
+    store,
+    `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (phone, username) DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by, granted_at = excluded.granted_at
-    WHERE gate_access.role = 'resident'`, [phoneKey, name, checkedRole, userKey(by), new Date().toISOString()]);
+    WHERE gate_access.role = 'resident'`,
+    [phoneKey, name, checkedRole, userKey(by), new Date().toISOString()],
+  );
   if (!added) {
     const existing = await accessOf(store, phoneKey, name);
-    throw httpError(`"${name}" already has access to this gate (${existing === 'admin' ? 'admin' : existing === 'editor' ? 'editor' : 'read only'})`, 409);
+    throw httpError(
+      `"${name}" already has access to this gate (${existing === 'admin' ? 'admin' : existing === 'editor' ? 'editor' : 'read only'})`,
+      409,
+    );
   }
   return name;
 }
@@ -941,7 +1299,13 @@ export async function grantAccess(store: Store, phone: string, username: string,
  */
 const lockedAdmins = async (tx: Store, phone: string) => {
   await one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [phone]);
-  return (await all<{ username: string }>(tx, "SELECT username FROM gate_access WHERE phone = $1 AND role = 'admin'", [phone])).map((row) => row.username);
+  return (
+    await all<{ username: string }>(
+      tx,
+      "SELECT username FROM gate_access WHERE phone = $1 AND role = 'admin'",
+      [phone],
+    )
+  ).map((row) => row.username);
 };
 
 /**
@@ -953,24 +1317,46 @@ const lockedAdmins = async (tx: Store, phone: string) => {
  * @param username - Local account username.
  * @param role - Gate access role (`admin`, `editor`, `readonly`, or `resident` for linked portal users).
  */
-export async function setRole(store: Store, phone: string, username: string, role: unknown): Promise<void> {
+export async function setRole(
+  store: Store,
+  phone: string,
+  username: string,
+  role: unknown,
+): Promise<void> {
   const phoneKey = phoneDigits(phone);
   const name = userKey(username);
   const checkedRole: GateRole = role === 'resident' ? 'resident' : checkRole(role);
   await transaction(store, async (tx) => {
     const admins = await lockedAdmins(tx, phoneKey);
-    if (checkedRole !== 'admin' && admins.length === 1 && admins[0] === name) throw httpError(LAST_ADMIN, 409);
+    if (checkedRole !== 'admin' && admins.length === 1 && admins[0] === name)
+      throw httpError(LAST_ADMIN, 409);
     if (checkedRole === 'resident') {
-      const hasPortal = Boolean(await one(tx,
-        'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE LIMIT 1',
-        [phoneKey, name]));
+      const hasPortal = Boolean(
+        await one(
+          tx,
+          'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE LIMIT 1',
+          [phoneKey, name],
+        ),
+      );
       if (!hasPortal) {
-        throw httpError('Role "resident" is only available for users with an enabled resident portal unit on this gate.', 400);
+        throw httpError(
+          'Role "resident" is only available for users with an enabled resident portal unit on this gate.',
+          400,
+        );
       }
     }
-    const updated = checkedRole === 'resident'
-      ? await run(tx, "UPDATE gate_access SET role = $3, sso_provider_id = NULL, sso_mode = 'off' WHERE phone = $1 AND username = $2", [phoneKey, name, checkedRole])
-      : await run(tx, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [phoneKey, name, checkedRole]);
+    const updated =
+      checkedRole === 'resident'
+        ? await run(
+            tx,
+            "UPDATE gate_access SET role = $3, sso_provider_id = NULL, sso_mode = 'off' WHERE phone = $1 AND username = $2",
+            [phoneKey, name, checkedRole],
+          )
+        : await run(tx, 'UPDATE gate_access SET role = $3 WHERE phone = $1 AND username = $2', [
+            phoneKey,
+            name,
+            checkedRole,
+          ]);
     if (!updated) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
@@ -994,18 +1380,48 @@ export async function revokeAccess(
   return transaction(store, async (tx) => {
     const admins = await lockedAdmins(tx, phoneKey);
     if (admins.length === 1 && admins[0] === name) throw httpError(LAST_ADMIN, 409);
-    const accessRow = await one<{ role: GateRole }>(tx, 'SELECT role FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name]);
+    const accessRow = await one<{ role: GateRole }>(
+      tx,
+      'SELECT role FROM gate_access WHERE phone = $1 AND username = $2',
+      [phoneKey, name],
+    );
     const prevRole = accessRow?.role ?? null;
-    const hadPortal = Boolean(await one(tx, 'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 LIMIT 1', [phoneKey, name]));
-    if (!await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name])) {
+    const hadPortal = Boolean(
+      await one(
+        tx,
+        'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 LIMIT 1',
+        [phoneKey, name],
+      ),
+    );
+    if (
+      !(await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [
+        phoneKey,
+        name,
+      ]))
+    ) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
-    const portalCleared = await run(tx, 'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2', [phoneKey, name]);
-    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [name, phoneKey]);
+    const portalCleared = await run(
+      tx,
+      'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2',
+      [phoneKey, name],
+    );
+    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
+      name,
+      phoneKey,
+    ]);
     let userDeleted = false;
     if (prevRole === 'resident' || hadPortal || portalCleared > 0) {
-      const anyAccess = await one(tx, 'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1', [name]);
-      const anyPortal = await one(tx, 'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE LIMIT 1', [name]);
+      const anyAccess = await one(
+        tx,
+        'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1',
+        [name],
+      );
+      const anyPortal = await one(
+        tx,
+        'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE LIMIT 1',
+        [name],
+      );
       if (!anyAccess && !anyPortal) {
         await deleteUserCompletely(tx, name);
         userDeleted = true;
@@ -1027,11 +1443,20 @@ export async function adoptAdminlessGates(store: Store, username: string): Promi
   const name = userKey(username);
   const now = new Date().toISOString();
   return transaction(store, async (tx) => {
-    const phones = (await all<{ phone: string }>(tx, `SELECT phone FROM managed_gates g WHERE g.verified = true AND NOT EXISTS
-      (SELECT 1 FROM gate_access a WHERE a.phone = g.phone AND a.role = 'admin') ORDER BY phone FOR UPDATE`)).map((row) => row.phone);
+    const phones = (
+      await all<{ phone: string }>(
+        tx,
+        `SELECT phone FROM managed_gates g WHERE g.verified = true AND NOT EXISTS
+      (SELECT 1 FROM gate_access a WHERE a.phone = g.phone AND a.role = 'admin') ORDER BY phone FOR UPDATE`,
+      )
+    ).map((row) => row.phone);
     for (const phone of phones) {
-      await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
-        ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`, [phone, name, now]);
+      await run(
+        tx,
+        `INSERT INTO gate_access (phone, username, role, granted_by, granted_at) VALUES ($1, $2, 'admin', $2, $3)
+        ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`,
+        [phone, name, now],
+      );
     }
     return phones;
   });
@@ -1046,20 +1471,33 @@ export async function adoptAdminlessGates(store: Store, username: string): Promi
  */
 export async function isResidentOnlyUser(store: Store, username: string): Promise<boolean> {
   const name = userKey(username);
-  const staff = await one(store, "SELECT 1 AS x FROM gate_access WHERE username = $1 AND role IN ('admin', 'editor', 'readonly') LIMIT 1", [name]);
+  const staff = await one(
+    store,
+    "SELECT 1 AS x FROM gate_access WHERE username = $1 AND role IN ('admin', 'editor', 'readonly') LIMIT 1",
+    [name],
+  );
   if (staff) return false;
-  const res = await one(store, "SELECT 1 AS x FROM gate_access WHERE username = $1 AND role = 'resident' LIMIT 1", [name]);
+  const res = await one(
+    store,
+    "SELECT 1 AS x FROM gate_access WHERE username = $1 AND role = 'resident' LIMIT 1",
+    [name],
+  );
   return Boolean(res);
 }
 
 // Deletes a gate and all dependent rows via PostgreSQL ON DELETE CASCADE / SET NULL (sessions.gate).
-export async function deleteGateData(store: Store, phoneNumber: string): Promise<{ managedGates: number; userIdentities: number }> {
+export async function deleteGateData(
+  store: Store,
+  phoneNumber: string,
+): Promise<{ managedGates: number; userIdentities: number }> {
   const phoneKey = phoneDigits(phoneNumber);
   if (!phoneKey) throw httpError('Gate phone number required');
   return transaction(store, async (tx) => {
-    const userIdentities = await run(tx,
+    const userIdentities = await run(
+      tx,
       'DELETE FROM user_identities WHERE provider IN (SELECT id FROM gate_sso_providers WHERE phone = $1)',
-      [phoneKey]);
+      [phoneKey],
+    );
     const managedGates = await run(tx, 'DELETE FROM managed_gates WHERE phone = $1', [phoneKey]);
     return { managedGates, userIdentities };
   });

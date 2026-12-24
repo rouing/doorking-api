@@ -201,9 +201,18 @@ test('TalkTime edges (0:10, 0:49, 0:50, 0:59, 1:00, 4:15) encode true wire secon
     assert.equal(encodeTalkTime1812(min, sec), expected);
     assert.equal(decodeTalkTime1812(expected).text, text);
   }
-  assert.throws(() => encodeTalkTime1812(0, 9), (err: { status?: number }) => err.status === 400);
-  assert.throws(() => encodeTalkTime1812(4, 16), (err: { status?: number }) => err.status === 400);
-  assert.throws(() => encodeTalkTime1812(5, 0), (err: { status?: number }) => err.status === 400);
+  assert.throws(
+    () => encodeTalkTime1812(0, 9),
+    (err: { status?: number }) => err.status === 400,
+  );
+  assert.throws(
+    () => encodeTalkTime1812(4, 16),
+    (err: { status?: number }) => err.status === 400,
+  );
+  assert.throws(
+    () => encodeTalkTime1812(5, 0),
+    (err: { status?: number }) => err.status === 400,
+  );
   const buf = blankData1812();
   buf[TALK_TIME_OFFSET] = 0x3c;
   assert.equal(decodeTalkTime1812(buf[TALK_TIME_OFFSET]).totalSeconds, 60);
@@ -327,7 +336,10 @@ test('coveredOffsets1812 and extraBytes1812 preserve every unmapped gap and slot
   const buf = handBuiltVector();
   const covered = coveredOffsets1812();
   // Unmapped regions and read-only board bytes (0x0041 TCPSupport, 0x17C0 RebootRequired) stay uncovered
-  for (const offset of [0x0002, 0x0005, 0x0006, 0x000a, 0x0041, 0x0049, 0x010f, 0x0239, 0x023a, 0x0270, 0x02d0, 0x17c0, 0x17d2, 0x17d4, 0x17e8, 0x17ff]) {
+  for (const offset of [
+    0x0002, 0x0005, 0x0006, 0x000a, 0x0041, 0x0049, 0x010f, 0x0239, 0x023a, 0x0270, 0x02d0, 0x17c0,
+    0x17d2, 0x17d4, 0x17e8, 0x17ff,
+  ]) {
     assert.equal(covered[offset], 0, `expected offset 0x${offset.toString(16)} uncovered`);
   }
   // Empty resident slot with DirCode=0x00 and stale name bytes stays uncovered when buf is passed (G-3)
@@ -342,7 +354,20 @@ test('coveredOffsets1812 and extraBytes1812 preserve every unmapped gap and slot
   assert.equal(covered[RESIDENTS_OFFSET + RESIDENT_PAD_OFF], 0);
   assert.equal(covered[RESIDENTS_OFFSET + 99 * RESIDENT_STRIDE + RESIDENT_PAD_OFF + 1], 0);
   // Covered regions are marked
-  for (const offset of [MASTER_CODE_OFFSET, INTERCOM_MODE_OFFSET, PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE - 1, ACTIVE_FC_OFFSET, RELAYS_OFFSET, TX_NOTIFY_OFFSET, DEV_NOTIFY_OFFSET, CALL_FORWARD_OFFSET, RESIDENTS_OFFSET, DSL_PASSWORD_OFFSET, CALLER_ID_ENABLED_OFFSET]) {
+  for (const offset of [
+    MASTER_CODE_OFFSET,
+    INTERCOM_MODE_OFFSET,
+    PASSWORD_OFFSET,
+    PASSWORD_OFFSET + PASSWORD_SIZE - 1,
+    ACTIVE_FC_OFFSET,
+    RELAYS_OFFSET,
+    TX_NOTIFY_OFFSET,
+    DEV_NOTIFY_OFFSET,
+    CALL_FORWARD_OFFSET,
+    RESIDENTS_OFFSET,
+    DSL_PASSWORD_OFFSET,
+    CALLER_ID_ENABLED_OFFSET,
+  ]) {
     assert.equal(covered[offset], 1, `expected offset 0x${offset.toString(16)} covered`);
   }
 

@@ -5,29 +5,72 @@
  * data), wait for the gate to finish, download the files and always end the session.
  */
 import {
-  isTransientDksError, isTransientDksReply, type DksCloudClient, type Session1812Params,
-  type SessionSeries30Params, type SessionSeries4eParams,
+  isTransientDksError,
+  isTransientDksReply,
+  type DksCloudClient,
+  type Session1812Params,
+  type SessionSeries30Params,
+  type SessionSeries4eParams,
 } from './dks-cloud.ts';
 import {
-  ALLOW_TT_OFFSET, DATA1812_FILE, decode1812RelayBytes, EMAIL_DSBL_OFFSET, EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE,
-  readAscii1812, SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
+  ALLOW_TT_OFFSET,
+  DATA1812_FILE,
+  decode1812RelayBytes,
+  EMAIL_DSBL_OFFSET,
+  EMAIL_SMTP_OFFSET,
+  EMAIL_TEXT_SIZE,
+  readAscii1812,
+  SERIES1812_BUILT_IN_RELAYS,
+  SERIES1812_ENTRY_CODE_DIGITS,
+  SERIES1812_IMAGE_SIZE,
+  SERIES1812_MAX_RELAYS,
 } from './board-1812.ts';
-import { FULLHTTP_SIZE, isBlankStampPair, packFullHttpBin, readDownloadStamps, unpackFullHttpBin } from './board-files.ts';
+import {
+  FULLHTTP_SIZE,
+  isBlankStampPair,
+  packFullHttpBin,
+  readDownloadStamps,
+  unpackFullHttpBin,
+} from './board-files.ts';
 import { httpError, LIVE_RELAYS_UNAVAILABLE, liveRelaysError } from './errors.ts';
-import { applyBoardProfile, familyLabel, profileRules, profileUnsupportedMessage, removedBy } from './board-profiles.ts';
+import {
+  applyBoardProfile,
+  familyLabel,
+  profileRules,
+  profileUnsupportedMessage,
+  removedBy,
+} from './board-profiles.ts';
 import { pad2 } from './shared.ts';
 import { relayCommandLetter } from '@rouing/doorking-protocol/series30';
 import { SERIAL_BAUDS } from './transports/link-target.ts';
 import {
-  CONN_TYPES, isClientConnType, type AreaCodeMode, type BoardModel, type BoardRevision, type ConnType, type GateCapabilities, type MemPlus, type SystemFamily,
+  CONN_TYPES,
+  isClientConnType,
+  type AreaCodeMode,
+  type BoardModel,
+  type BoardRevision,
+  type ConnType,
+  type GateCapabilities,
+  type MemPlus,
+  type SystemFamily,
 } from './types.ts';
 
 export { isClientConnType };
 
 export const SERIES30_CONN_TYPES: readonly ConnType[] = [...CONN_TYPES];
-export const SERIES1812_CONN_TYPES: readonly ConnType[] = ['dks_cellular', 'im_server_modem', 'network_tcp', 'rs232', 'local_serial'];
+export const SERIES1812_CONN_TYPES: readonly ConnType[] = [
+  'dks_cellular',
+  'im_server_modem',
+  'network_tcp',
+  'rs232',
+  'local_serial',
+];
 /** Series 4E boards have no TCP/IP link: IM Server Modem through DKS Cloud, RS-232 Direct or Web Serial only. */
-export const SERIES4E_CONN_TYPES: readonly ConnType[] = ['im_server_modem', 'rs232', 'local_serial'];
+export const SERIES4E_CONN_TYPES: readonly ConnType[] = [
+  'im_server_modem',
+  'rs232',
+  'local_serial',
+];
 export const SERIES30_IMAGE_SIZE = FULLHTTP_SIZE;
 export const SERIES30_MAX_RELAYS = 19;
 export const SERIES30_BUILT_IN_RELAYS = 3;
@@ -60,22 +103,49 @@ export function maxRelaysForFamily(systemFamily: SystemFamily): number {
 }
 
 // Whether a hardware family supports MemPLUS independent of connection type.
-export const familySupportsMemPlus = (systemFamily: SystemFamily): boolean => FAMILY_SUPPORTS_MEM_PLUS[systemFamily];
+export const familySupportsMemPlus = (systemFamily: SystemFamily): boolean =>
+  FAMILY_SUPPORTS_MEM_PLUS[systemFamily];
 
 // Area-code modes supported by a hardware family independent of connection type.
-export const familyAreaCodeModes = (systemFamily: SystemFamily): AreaCodeMode[] => [...FAMILY_AREA_CODE_MODES[systemFamily]];
+export const familyAreaCodeModes = (systemFamily: SystemFamily): AreaCodeMode[] => [
+  ...FAMILY_AREA_CODE_MODES[systemFamily],
+];
 
 // Connection types allowed for a hardware family independent of a specific gate row.
-export const familyAllowedConnTypes = (systemFamily: SystemFamily): ConnType[] => [...FAMILY_CAPABILITIES[systemFamily].connTypes];
+export const familyAllowedConnTypes = (systemFamily: SystemFamily): ConnType[] => [
+  ...FAMILY_CAPABILITIES[systemFamily].connTypes,
+];
 
 export type PullKind = 'transactions' | 'residents';
-type Client = Pick<DksCloudClient, 'startSessionSeries30' | 'startSessionSeries4e' | 'receiveTransactionData' | 'receiveResidentData'
-  | 'waitForSession' | 'getDataFile' | 'endSession' | 'sendResidentData' | 'getRelays' | 'setRelays'>
-  & Partial<Pick<DksCloudClient, 'cancelSession'>>;
+type Client = Pick<
+  DksCloudClient,
+  | 'startSessionSeries30'
+  | 'startSessionSeries4e'
+  | 'receiveTransactionData'
+  | 'receiveResidentData'
+  | 'waitForSession'
+  | 'getDataFile'
+  | 'endSession'
+  | 'sendResidentData'
+  | 'getRelays'
+  | 'setRelays'
+> &
+  Partial<Pick<DksCloudClient, 'cancelSession'>>;
 
-type Client1812 = Pick<DksCloudClient, 'startSessionSystem1812' | 'startSessionSystem1812Cell' | 'receiveTransactionData'
-  | 'receiveResidentData' | 'waitForSession' | 'getDataFile' | 'endSession' | 'send1812' | 'getRelays1812' | 'setRelays1812'>
-  & Partial<Pick<DksCloudClient, 'cancelSession'>>;
+type Client1812 = Pick<
+  DksCloudClient,
+  | 'startSessionSystem1812'
+  | 'startSessionSystem1812Cell'
+  | 'receiveTransactionData'
+  | 'receiveResidentData'
+  | 'waitForSession'
+  | 'getDataFile'
+  | 'endSession'
+  | 'send1812'
+  | 'getRelays1812'
+  | 'setRelays1812'
+> &
+  Partial<Pick<DksCloudClient, 'cancelSession'>>;
 
 /** What a session is started with: the StartSessionSeries30 parameters, and the MemPLUS flag StartSessionSeries4e also sends. */
 export type SessionParams = SessionSeries30Params & { memPlus?: MemPlus };
@@ -86,7 +156,10 @@ export type SessionParams = SessionSeries30Params & { memPlus?: MemPlus };
 export type StartSession =
   | { operation: 'StartSessionSeries30'; params(request: SessionParams): SessionSeries30Params }
   | { operation: 'StartSessionSeries4e'; params(request: SessionParams): SessionSeries4eParams };
-const startSessionSeries30: StartSession = { operation: 'StartSessionSeries30', params: (request) => request };
+const startSessionSeries30: StartSession = {
+  operation: 'StartSessionSeries30',
+  params: (request) => request,
+};
 
 /**
  * Starts a session and checks the id it answers. A refusal names the SOAP operation of `startSession`.
@@ -97,55 +170,127 @@ const startSessionSeries30: StartSession = { operation: 'StartSessionSeries30', 
  * @returns Promise resolving to the session id.
  * @throws Error when the reply is not a session id.
  */
-async function openSession(client: Client, request: SessionParams, startSession: StartSession): Promise<string> {
-  const reply = startSession.operation === 'StartSessionSeries4e'
-    ? client.startSessionSeries4e(startSession.params(request))
-    : client.startSessionSeries30(startSession.params(request));
+async function openSession(
+  client: Client,
+  request: SessionParams,
+  startSession: StartSession,
+): Promise<string> {
+  const reply =
+    startSession.operation === 'StartSessionSeries4e'
+      ? client.startSessionSeries4e(startSession.params(request))
+      : client.startSessionSeries30(startSession.params(request));
   const sessionId = String(await reply).trim();
-  if (!sessionId || /error|fail|invalid/i.test(sessionId)) throw new Error(`${startSession.operation}: ${sessionId}`);
+  if (!sessionId || /error|fail|invalid/i.test(sessionId))
+    throw new Error(`${startSession.operation}: ${sessionId}`);
   return sessionId;
 }
 
 /** How each connection type talks to the gate (DoorKing32's communication types + browser Web Serial). */
 export const CONN_TYPE_META = {
   dks_cellular: {
-    label: 'DKS Cellular', isClientMode: false, supportsLiveRelays: true, fullImageSync: false, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Cellular' as const,
+    label: 'DKS Cellular',
+    isClientMode: false,
+    supportsLiveRelays: true,
+    fullImageSync: false,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: 'DKS Cellular' as const,
   },
   dks_data_ip: {
-    label: 'DKS Data over IP', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS Data over IP' as const,
+    label: 'DKS Data over IP',
+    isClientMode: true,
+    supportsLiveRelays: true,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: 'DKS Data over IP' as const,
   },
   dks_voip: {
-    label: 'DKS VoIP Voice + Data', isClientMode: true, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: 'DKS VoIP Voice + Data' as const,
+    label: 'DKS VoIP Voice + Data',
+    isClientMode: true,
+    supportsLiveRelays: true,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: 'DKS VoIP Voice + Data' as const,
   },
   im_server_modem: {
-    label: 'IM Server Modem', isClientMode: false, supportsLiveRelays: false, fullImageSync: false, incrementalTransactions: true,
-    serverInitiated: true, defaultDialDelay: '20', sessionTimeoutMinutes: 20, relayComType: null,
+    label: 'IM Server Modem',
+    isClientMode: false,
+    supportsLiveRelays: false,
+    fullImageSync: false,
+    incrementalTransactions: true,
+    serverInitiated: true,
+    defaultDialDelay: '20',
+    sessionTimeoutMinutes: 20,
+    relayComType: null,
   },
   // Direct links (Series-30 raw stream from this server, see src/transports); the SOAP-only fields do not apply.
   network_tcp: {
-    label: 'Network (TCP)', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    label: 'Network (TCP)',
+    isClientMode: false,
+    supportsLiveRelays: true,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: null,
   },
   rs232: {
-    label: 'RS-232 Direct', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    label: 'RS-232 Direct',
+    isClientMode: false,
+    supportsLiveRelays: true,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: null,
   },
   serial_bridge: {
-    label: 'Serial Bridge', isClientMode: false, supportsLiveRelays: true, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: true, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    label: 'Serial Bridge',
+    isClientMode: false,
+    supportsLiveRelays: true,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: true,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: null,
   },
   // Client-bridged RS-232 over browser Web Serial API (no server-initiated transfers).
   local_serial: {
-    label: 'Local RS-232 (Web Serial)', isClientMode: false, supportsLiveRelays: false, fullImageSync: true, incrementalTransactions: false,
-    serverInitiated: false, defaultDialDelay: '3', sessionTimeoutMinutes: 15, relayComType: null,
+    label: 'Local RS-232 (Web Serial)',
+    isClientMode: false,
+    supportsLiveRelays: false,
+    fullImageSync: true,
+    incrementalTransactions: false,
+    serverInitiated: false,
+    defaultDialDelay: '3',
+    sessionTimeoutMinutes: 15,
+    relayComType: null,
   },
-} as const satisfies Record<ConnType, {
-  label: string; isClientMode: boolean; supportsLiveRelays: boolean; fullImageSync: boolean; incrementalTransactions: boolean;
-  serverInitiated: boolean; defaultDialDelay: string; sessionTimeoutMinutes: number; relayComType: string | null;
-}>;
+} as const satisfies Record<
+  ConnType,
+  {
+    label: string;
+    isClientMode: boolean;
+    supportsLiveRelays: boolean;
+    fullImageSync: boolean;
+    incrementalTransactions: boolean;
+    serverInitiated: boolean;
+    defaultDialDelay: string;
+    sessionTimeoutMinutes: number;
+    relayComType: string | null;
+  }
+>;
 
 /**
  * The non-IP DKS Cloud links: they carry names.bin as its own file (63,104 bytes in 10-area-code mode, as DoorKing32
@@ -153,16 +298,23 @@ export const CONN_TYPE_META = {
  */
 export const NON_IP_DKS_CONN_TYPES: readonly ConnType[] = ['dks_cellular', 'im_server_modem'];
 
-export const LIVE_RELAYS_UNSUPPORTED = 'Live relay control is not supported for IM Server Modem connections.';
-export const LOCAL_SERIAL_ONLY = 'This gate uses Local RS-232 (Web Serial). Connect from a desktop Chrome or Edge browser with a USB-to-RS-232 adapter to sync or test relays.';
+export const LIVE_RELAYS_UNSUPPORTED =
+  'Live relay control is not supported for IM Server Modem connections.';
+export const LOCAL_SERIAL_ONLY =
+  'This gate uses Local RS-232 (Web Serial). Connect from a desktop Chrome or Edge browser with a USB-to-RS-232 adapter to sync or test relays.';
 
-const LIVE_RELAYS_UNSUPPORTED_BY_FAMILY: Record<SystemFamily, (connType: ConnType | null | undefined) => string> = {
-  series30: (connType) => (isClientConnType(connType)
-    ? 'Server-side live relays are not available for Local RS-232 gates. Plug in via Web Serial from a desktop browser to test relays on-site.'
-    : LIVE_RELAYS_UNSUPPORTED),
+const LIVE_RELAYS_UNSUPPORTED_BY_FAMILY: Record<
+  SystemFamily,
+  (connType: ConnType | null | undefined) => string
+> = {
+  series30: (connType) =>
+    isClientConnType(connType)
+      ? 'Server-side live relays are not available for Local RS-232 gates. Plug in via Web Serial from a desktop browser to test relays on-site.'
+      : LIVE_RELAYS_UNSUPPORTED,
   series4e: () => 'Live relay control is not supported on Series 4E gates.',
   series1812: (connType) => {
-    if (isClientConnType(connType)) return 'Live relay control is not supported over Local RS-232 (Web Serial) for DoorKing 1812 gates.';
+    if (isClientConnType(connType))
+      return 'Live relay control is not supported over Local RS-232 (Web Serial) for DoorKing 1812 gates.';
     if (connType === 'rs232') {
       return 'Live relay control is not supported over RS-232 Direct for DoorKing 1812 gates. Use DKS Cellular or Network (TCP) for live relays.';
     }
@@ -171,14 +323,20 @@ const LIVE_RELAYS_UNSUPPORTED_BY_FAMILY: Record<SystemFamily, (connType: ConnTyp
 };
 
 /** Returns the appropriate 409 message when server-side live relays are not supported for a gate's family & connection type. */
-export function liveRelaysUnsupportedMessage(connType: ConnType | null | undefined, systemFamily: SystemFamily): string {
+export function liveRelaysUnsupportedMessage(
+  connType: ConnType | null | undefined,
+  systemFamily: SystemFamily,
+): string {
   return LIVE_RELAYS_UNSUPPORTED_BY_FAMILY[systemFamily](connType);
 }
 
 /** A gate as the relay refusal texts read it: its connection, family and board profile (an omitted input is Not set). */
 interface ProfiledGate {
-  connType?: ConnType | null; systemFamily: SystemFamily;
-  boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
+  connType?: ConnType | null;
+  systemFamily: SystemFamily;
+  boardModel?: BoardModel | null;
+  boardRevision?: BoardRevision | null;
+  memPlus?: MemPlus | null;
 }
 
 /**
@@ -189,7 +347,10 @@ interface ProfiledGate {
  * @param caps - The capabilities that refused (profiled or base).
  * @returns The text of the refusal.
  */
-export function liveRelaysRefusal(gate: ProfiledGate, caps: Pick<GateCapabilities, 'liveRelaysReason'>): string {
+export function liveRelaysRefusal(
+  gate: ProfiledGate,
+  caps: Pick<GateCapabilities, 'liveRelaysReason'>,
+): string {
   return caps.liveRelaysReason === 'boardRevision'
     ? profileUnsupportedMessage(gate, 'liveRelays')
     : liveRelaysUnsupportedMessage(gate.connType, gate.systemFamily);
@@ -200,11 +361,14 @@ export function liveRelaysReply(
   gate: ProfiledGate,
   caps: Pick<GateCapabilities, 'liveRelaysReason'>,
 ): [409, { error: string; code: typeof LIVE_RELAYS_UNAVAILABLE; reason: string }] {
-  return [409, {
-    error: liveRelaysRefusal(gate, caps),
-    code: LIVE_RELAYS_UNAVAILABLE,
-    reason: caps.liveRelaysReason ?? 'connection',
-  }];
+  return [
+    409,
+    {
+      error: liveRelaysRefusal(gate, caps),
+      code: LIVE_RELAYS_UNAVAILABLE,
+      reason: caps.liveRelaysReason ?? 'connection',
+    },
+  ];
 }
 
 /**
@@ -215,7 +379,11 @@ export function liveRelaysReply(
  * @returns The text of the refusal.
  */
 export function localRelaysRefusal(gate: ProfiledGate): string {
-  const inputs = { boardModel: gate.boardModel ?? null, boardRevision: gate.boardRevision ?? null, memPlus: gate.memPlus ?? null };
+  const inputs = {
+    boardModel: gate.boardModel ?? null,
+    boardRevision: gate.boardRevision ?? null,
+    memPlus: gate.memPlus ?? null,
+  };
   return removedBy(gate.systemFamily, inputs, 'localRelays') === 'boardRevision'
     ? profileUnsupportedMessage(gate, 'liveRelays')
     : `Local serial relay control is not supported on ${familyLabel(gate.systemFamily)} gates.`;
@@ -231,7 +399,10 @@ export function localRelaysRefusal(gate: ProfiledGate): string {
 export function checkConnType(value: unknown): ConnType {
   if (value === undefined || value === null || value === '') return 'dks_cellular';
   if (!(CONN_TYPES as readonly unknown[]).includes(value)) {
-    throw httpError('Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, serial_bridge, or local_serial', 400);
+    throw httpError(
+      'Connection type must be dks_cellular, dks_data_ip, dks_voip, im_server_modem, network_tcp, rs232, serial_bridge, or local_serial',
+      400,
+    );
   }
   return value as ConnType;
 }
@@ -288,7 +459,11 @@ function series30Values(connType: ConnType): FamilyCapabilities {
 }
 
 const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
-  series30: { connTypes: SERIES30_CONN_TYPES, liveRelaysOn: (connType) => metaOf(connType).supportsLiveRelays, values: series30Values },
+  series30: {
+    connTypes: SERIES30_CONN_TYPES,
+    liveRelaysOn: (connType) => metaOf(connType).supportsLiveRelays,
+    values: series30Values,
+  },
   // No Series 4E live or Web Serial relay path is known, so both stay off; APB editing is hidden until it is verified.
   series4e: {
     connTypes: SERIES4E_CONN_TYPES,
@@ -354,8 +529,11 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
  */
 export function capabilitiesFor(
   gate: {
-    connType: ConnType; systemFamily: SystemFamily;
-    boardModel?: BoardModel | null; boardRevision?: BoardRevision | null; memPlus?: MemPlus | null;
+    connType: ConnType;
+    systemFamily: SystemFamily;
+    boardModel?: BoardModel | null;
+    boardRevision?: BoardRevision | null;
+    memPlus?: MemPlus | null;
   },
   opts: { enable1812Writes: boolean },
 ): GateCapabilities {
@@ -364,12 +542,24 @@ export function capabilitiesFor(
   const base: GateCapabilities = {
     systemFamily: gate.systemFamily,
     liveRelays,
-    ...(!liveRelays && { liveRelaysReason: family.connTypes.some((connType) => family.liveRelaysOn(connType)) ? 'connection' as const : 'family' as const }),
+    ...(!liveRelays && {
+      liveRelaysReason: family.connTypes.some((connType) => family.liveRelaysOn(connType))
+        ? ('connection' as const)
+        : ('family' as const),
+    }),
     ...family.values(gate.connType, opts),
     allowedConnTypes: [...family.connTypes],
   };
-  const inputs = { boardModel: gate.boardModel ?? null, boardRevision: gate.boardRevision ?? null, memPlus: gate.memPlus ?? null };
-  const profiled = applyBoardProfile(base, profileRules(gate.systemFamily, inputs.boardModel), inputs);
+  const inputs = {
+    boardModel: gate.boardModel ?? null,
+    boardRevision: gate.boardRevision ?? null,
+    memPlus: gate.memPlus ?? null,
+  };
+  const profiled = applyBoardProfile(
+    base,
+    profileRules(gate.systemFamily, inputs.boardModel),
+    inputs,
+  );
   return {
     ...profiled,
     liveRelaysMessage: profiled.liveRelays ? null : liveRelaysRefusal(gate, profiled),
@@ -384,11 +574,20 @@ type OnStatus = (status: string) => void;
  * send the resident counts.
  */
 export type SessionOptions = Partial<Record<keyof typeof GATE_DEFAULTS, string | undefined>> & {
-  user?: string; password?: string; masterCode?: string; phoneNumber?: string; residentCounts?: number[]; connType?: ConnType;
+  user?: string;
+  password?: string;
+  masterCode?: string;
+  phoneNumber?: string;
+  residentCounts?: number[];
+  connType?: ConnType;
   memPlus?: MemPlus;
 };
 
-interface RelayStatus { relay: number; code: string; state: string }
+interface RelayStatus {
+  relay: number;
+  code: string;
+  state: string;
+}
 
 interface ControlRelaysOptions {
   knownCurrent?: RelayStatus[];
@@ -396,8 +595,16 @@ interface ControlRelaysOptions {
 }
 
 interface RelayCredentials {
-  user?: string; password?: string; phoneNumber?: string; masterCode?: string; comType?: string; connType: ConnType;
-  systemFamily?: SystemFamily; attempts?: number; retryMs?: number; onStatus?: OnStatus;
+  user?: string;
+  password?: string;
+  phoneNumber?: string;
+  masterCode?: string;
+  comType?: string;
+  connType: ConnType;
+  systemFamily?: SystemFamily;
+  attempts?: number;
+  retryMs?: number;
+  onStatus?: OnStatus;
 }
 
 const PULL_FILES: Record<PullKind, string[]> = {
@@ -420,8 +627,16 @@ const MEMORY_SIZES = ['1000', '2000', '3000'];
 export const ZERO_MARKER = '000000000000000000000000';
 
 /** Communication types offered by DoorKing32. Only the DKS ones go through DKS Cloud. */
-const COM_TYPES = ['DKS Cellular', 'DKS Data over IP', 'DKS VoIP Voice + Data', 'IM Server Modem',
-  'Modem-to-Modem', 'Network', 'RS232', 'Diagnostics'];
+const COM_TYPES = [
+  'DKS Cellular',
+  'DKS Data over IP',
+  'DKS VoIP Voice + Data',
+  'IM Server Modem',
+  'Modem-to-Modem',
+  'Network',
+  'RS232',
+  'Diagnostics',
+];
 const CLOUD_COM_TYPES = COM_TYPES.slice(0, 3);
 
 /**
@@ -435,7 +650,11 @@ const CLOUD_COM_TYPES = COM_TYPES.slice(0, 3);
 function sessionTag(what: string, residentCounts: unknown): string {
   if (what === 'transactions') return '-1,-2';
   if (what === 'residents') return '-1,-1';
-  if (!Array.isArray(residentCounts) || residentCounts.length !== 2 || !residentCounts.every(Number.isInteger)) {
+  if (
+    !Array.isArray(residentCounts) ||
+    residentCounts.length !== 2 ||
+    !residentCounts.every(Number.isInteger)
+  ) {
     throw new Error('A send needs residentCounts [a, b]');
   }
   return residentCounts.join(',');
@@ -451,15 +670,26 @@ function sessionTag(what: string, residentCounts: unknown): string {
  * @returns `SessionParams & { userId: string }` result (`memPlus` only when given).
  * @throws Error when validation or the underlying operation fails.
  */
-export function buildSessionRequest(what: string, options: SessionOptions & { connType: ConnType }): SessionParams & { userId: string } {
-  if (!PULL_FILES[what as PullKind] && what !== 'send') throw new Error('what must be "transactions", "residents" or "send"');
+export function buildSessionRequest(
+  what: string,
+  options: SessionOptions & { connType: ConnType },
+): SessionParams & { userId: string } {
+  if (!PULL_FILES[what as PullKind] && what !== 'send')
+    throw new Error('what must be "transactions", "residents" or "send"');
   for (const k of ['user', 'password', 'masterCode', 'phoneNumber'] as const) {
     if (!options[k]) throw new Error(`Missing ${k}`);
   }
   const meta = metaOf(options.connType);
-  const given = Object.fromEntries(Object.entries(options).filter(([k, v]) => k !== 'connType' && v !== null && v !== undefined && v !== '')
-    .map(([k, v]) => [k, String(v)]));
-  const gate: Record<string, string> = { ...GATE_DEFAULTS, dialDelay: meta.defaultDialDelay, ...given };
+  const given = Object.fromEntries(
+    Object.entries(options)
+      .filter(([k, v]) => k !== 'connType' && v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => [k, String(v)]),
+  );
+  const gate: Record<string, string> = {
+    ...GATE_DEFAULTS,
+    dialDelay: meta.defaultDialDelay,
+    ...given,
+  };
   if (!MEMORY_SIZES.includes(String(gate.memorySize))) {
     throw new Error(`System memory must be ${MEMORY_SIZES.join(', ')} (got "${gate.memorySize}")`);
   }
@@ -507,17 +737,27 @@ export function maskRequest<T extends { userId: string }>(request: T, user?: str
  */
 async function closeSession(
   client: Pick<DksCloudClient, 'endSession'> & Partial<Pick<DksCloudClient, 'cancelSession'>>,
-  sessionId: string, failed: boolean, onStatus: OnStatus,
+  sessionId: string,
+  failed: boolean,
+  onStatus: OnStatus,
 ): Promise<void> {
   if (failed && client.cancelSession) {
-    onStatus(`CancelSession: ${await client.cancelSession(sessionId).catch((error: Error) => error.message)}`);
+    onStatus(
+      `CancelSession: ${await client.cancelSession(sessionId).catch((error: Error) => error.message)}`,
+    );
   }
-  onStatus(`EndSession: ${await client.endSession(sessionId).catch((error: Error) => error.message)}`);
+  onStatus(
+    `EndSession: ${await client.endSession(sessionId).catch((error: Error) => error.message)}`,
+  );
 }
 
 /** How a pull runs: the transaction marker, progress callback, wait settings and connection type. */
 interface PullFromGateOptions {
-  marker?: string; transactionBytes?: string; onStatus?: OnStatus; waitOptions?: WaitOptions; connType: ConnType;
+  marker?: string;
+  transactionBytes?: string;
+  onStatus?: OnStatus;
+  waitOptions?: WaitOptions;
+  connType: ConnType;
   startSession?: StartSession;
 }
 
@@ -540,20 +780,33 @@ interface PullFromGateOptions {
  * @throws Error when validation or the underlying operation fails.
  */
 export async function pullFromGate(
-  client: Client, what: PullKind, request: SessionParams,
-  { marker = ZERO_MARKER, transactionBytes, onStatus = () => {}, waitOptions, connType, startSession = startSessionSeries30 }: PullFromGateOptions,
+  client: Client,
+  what: PullKind,
+  request: SessionParams,
+  {
+    marker = ZERO_MARKER,
+    transactionBytes,
+    onStatus = () => {},
+    waitOptions,
+    connType,
+    startSession = startSessionSeries30,
+  }: PullFromGateOptions,
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
   const meta = metaOf(connType);
   const sessionId = await openSession(client, request, startSession);
   onStatus(`Session ${sessionId}`);
   let failed = true;
   try {
-    const reply = what === 'transactions'
-      ? await client.receiveTransactionData(sessionId, transactionBytes || marker)
-      : await client.receiveResidentData(sessionId);
+    const reply =
+      what === 'transactions'
+        ? await client.receiveTransactionData(sessionId, transactionBytes || marker)
+        : await client.receiveResidentData(sessionId);
     onStatus(`Request reply: ${reply}`);
-    const { status, success } = await client.waitForSession(sessionId,
-      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId, {
+      timeoutMs: meta.sessionTimeoutMinutes * 60_000,
+      ...waitOptions,
+      onStatus,
+    });
     if (!success) throw new Error(`Session finished without success: ${status}`);
     let files: Record<string, Buffer> = {};
     if (what === 'residents' && meta.fullImageSync) {
@@ -574,7 +827,8 @@ export async function pullFromGate(
  * @param reply - Fastify reply object.
  * @returns True when the condition holds.
  */
-const sendAccepted = (reply: string): boolean => !/Error/.test(reply) || /already in progress/.test(reply);
+const sendAccepted = (reply: string): boolean =>
+  !/Error/.test(reply) || /already in progress/.test(reply);
 
 /**
  * The OldSendStamp of a send, as DoorKing32 builds it: the decimal value of download stamp 2 (high 32 bits) and stamp 1
@@ -593,8 +847,15 @@ const STAMP_FAILURE_HINT = 'If this system was programmed from another PC, pull 
 
 /** What a send writes (files and their change maps) and how it waits and retries. */
 interface PushToGateOptions {
-  files?: Record<string, Buffer>; maps?: Record<string, Buffer>; oldSendStamp?: string; onStatus?: OnStatus;
-  waitOptions?: WaitOptions; attempts?: number; retryMs?: number; connType: ConnType; startSession?: StartSession;
+  files?: Record<string, Buffer>;
+  maps?: Record<string, Buffer>;
+  oldSendStamp?: string;
+  onStatus?: OnStatus;
+  waitOptions?: WaitOptions;
+  attempts?: number;
+  retryMs?: number;
+  connType: ConnType;
+  startSession?: StartSession;
 }
 
 /**
@@ -617,10 +878,21 @@ interface PushToGateOptions {
  * @returns Promise resolving to `{ sessionId: string; status: string }`.
  * @throws Error when validation or the underlying operation fails.
  */
-export async function pushToGate(client: Client, request: SessionParams, {
-  files, maps, oldSendStamp = '', onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType,
-  startSession = startSessionSeries30,
-}: PushToGateOptions): Promise<{ sessionId: string; status: string }> {
+export async function pushToGate(
+  client: Client,
+  request: SessionParams,
+  {
+    files,
+    maps,
+    oldSendStamp = '',
+    onStatus = () => {},
+    waitOptions,
+    attempts = 1,
+    retryMs = 1000,
+    connType,
+    startSession = startSessionSeries30,
+  }: PushToGateOptions,
+): Promise<{ sessionId: string; status: string }> {
   if (!files || !PULL_FILES.residents.every((resident) => Buffer.isBuffer(files[resident]))) {
     throw new Error(`A send needs ${PULL_FILES.residents.join(', ')}`);
   }
@@ -629,7 +901,8 @@ export async function pushToGate(client: Client, request: SessionParams, {
     ? packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer })
     : undefined;
   // The DKS server's answer to a stamp the board no longer holds is not known, so a failure only names the likely cause.
-  const failure = (text: string) => new Error(oldSendStamp ? `${text}. ${STAMP_FAILURE_HINT}` : text);
+  const failure = (text: string) =>
+    new Error(oldSendStamp ? `${text}. ${STAMP_FAILURE_HINT}` : text);
   const sessionId = await openSession(client, request, startSession);
   onStatus(`Session ${sessionId}`);
   let failed = true;
@@ -637,13 +910,20 @@ export async function pushToGate(client: Client, request: SessionParams, {
     let reply: string;
     for (let i = 1; ; i++) {
       try {
-        reply = String(await client.sendResidentData(sessionId, fullImage
-          ? { files: { 'names.bin': fullImage }, maps: {}, oldSendStamp, fullImage }
-          : { files, maps, oldSendStamp }));
+        reply = String(
+          await client.sendResidentData(
+            sessionId,
+            fullImage
+              ? { files: { 'names.bin': fullImage }, maps: {}, oldSendStamp, fullImage }
+              : { files, maps, oldSendStamp },
+          ),
+        );
         onStatus(`SendResidentData reply: ${reply}`);
         if (sendAccepted(reply)) break;
         if (i >= attempts || !isTransientDksReply(reply)) {
-          throw failure(`SendResidentData not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`);
+          throw failure(
+            `SendResidentData not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`,
+          );
         }
       } catch (err) {
         if (i >= attempts || !isTransientDksError(err)) throw err;
@@ -652,8 +932,11 @@ export async function pushToGate(client: Client, request: SessionParams, {
       }
       await new Promise((resolve) => setTimeout(resolve, retryMs));
     }
-    const { status, success } = await client.waitForSession(sessionId,
-      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId, {
+      timeoutMs: meta.sessionTimeoutMinutes * 60_000,
+      ...waitOptions,
+      onStatus,
+    });
     if (!success) throw failure(`Session finished without success: ${status}`);
     failed = false;
     return { sessionId, status };
@@ -679,7 +962,11 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
   if (text.length !== RELAY_COUNT) {
     throw new Error(`GetRelays: Error: String is ${text.length} bytes, should be ${RELAY_COUNT}.`);
   }
-  return [...text].map((code, relay) => ({ relay, code, state: RELAY_STATES[code] || `Code ${code}` }));
+  return [...text].map((code, relay) => ({
+    relay,
+    code,
+    state: RELAY_STATES[code] || `Code ${code}`,
+  }));
 }
 
 /**
@@ -698,18 +985,26 @@ export function parseRelayStatus(reply: unknown): RelayStatus[] {
  * @returns `string` result.
  * @throws Error when validation or the underlying operation fails.
  */
-function relayUserId({ user, password, phoneNumber, masterCode, comType, connType, systemFamily }: RelayCredentials, what: string): string {
+function relayUserId(
+  { user, password, phoneNumber, masterCode, comType, connType, systemFamily }: RelayCredentials,
+  what: string,
+): string {
   if (!systemFamily) throw new Error('relayUserId requires systemFamily');
   const meta = metaOf(connType);
-  if (!meta.supportsLiveRelays) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
+  if (!meta.supportsLiveRelays)
+    throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
   if (!comType) {
-    if (!meta.relayComType) throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
+    if (!meta.relayComType)
+      throw liveRelaysError(liveRelaysUnsupportedMessage(connType, systemFamily), 409);
     comType = meta.relayComType;
   }
   for (const [key, value] of Object.entries({ user, password, phoneNumber, masterCode })) {
     if (!value) throw new Error(`Missing ${key}`);
   }
-  if (!CLOUD_COM_TYPES.includes(comType)) throw new Error(`Relay ${what} through DKS Cloud needs a DKS communication type, not "${comType}"`);
+  if (!CLOUD_COM_TYPES.includes(comType))
+    throw new Error(
+      `Relay ${what} through DKS Cloud needs a DKS communication type, not "${comType}"`,
+    );
   return `${user}${comType === 'DKS Cellular' ? '/cellular' : '/client'}`;
 }
 
@@ -720,8 +1015,18 @@ function relayUserId({ user, password, phoneNumber, masterCode, comType, connTyp
  * @param cred - `RelayCredentials` value.
  * @returns Promise resolving to `RelayStatus[]`.
  */
-export async function checkRelays(client: Pick<Client, 'getRelays'>, cred: RelayCredentials): Promise<RelayStatus[]> {
-  return parseRelayStatus(await client.getRelays(relayUserId(cred, 'check'), cred.password, cred.phoneNumber, cred.masterCode));
+export async function checkRelays(
+  client: Pick<Client, 'getRelays'>,
+  cred: RelayCredentials,
+): Promise<RelayStatus[]> {
+  return parseRelayStatus(
+    await client.getRelays(
+      relayUserId(cred, 'check'),
+      cred.password,
+      cred.phoneNumber,
+      cred.masterCode,
+    ),
+  );
 }
 
 /**
@@ -748,7 +1053,9 @@ export async function controlRelays(
     ? knownCurrent.map((relay) => ({ ...relay }))
     : parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode));
   if (before.length !== RELAY_COUNT) {
-    throw new Error(`GetRelays: Error: String is ${before.length} bytes, should be ${RELAY_COUNT}.`);
+    throw new Error(
+      `GetRelays: Error: String is ${before.length} bytes, should be ${RELAY_COUNT}.`,
+    );
   }
   /**
    * SetRelays wants a 20-char Settings string: a leading mode letter + 19 relay states (DoorKing32 FUN_004f3dd0).
@@ -759,14 +1066,18 @@ export async function controlRelays(
    * '2' with '0').
    */
   const cur = before.map((relay) => relay.code).join('');
-  const wanted = before.map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code)).join('');
+  const wanted = before
+    .map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code))
+    .join('');
   const des = wanted.replaceAll('2', '0');
   const settings = relayCommandLetter(cur, wanted) + des;
   /** DKS reaching the gate over cellular can time out; retry the same (idempotent) command a few times. */
   const { attempts = 4, retryMs = 2500, onStatus = () => {} } = cred;
   let reply: string;
   for (let i = 1; ; i++) {
-    reply = String(await client.setRelays(userId, password, phoneNumber, masterCode, settings)).trim();
+    reply = String(
+      await client.setRelays(userId, password, phoneNumber, masterCode, settings),
+    ).trim();
     if (!/^error/i.test(reply)) break;
     onStatus(`SetRelays attempt ${i}: ${reply}`);
     if (i >= attempts) throw new Error(`SetRelays failed after ${i} tries: ${reply}`);
@@ -779,7 +1090,20 @@ export async function controlRelays(
 }
 
 const CTIME_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-const CTIME_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const CTIME_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
 
 // Formats a Date like C `ctime()` without the trailing newline (e.g. "Sat Dec  5 12:34:56 2026").
 export function formatCtime(date: Date = new Date()): string {
@@ -816,8 +1140,12 @@ export function build1812ModelNumber(
   if (!send) return '012AA000';
   const fromBuf = Buffer.isBuffer(state);
   const dns2 = fromBuf ? '' : (state.dns2 ?? '');
-  const smtp = fromBuf ? readAscii1812(state, EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE) : (state.smtp ?? '');
-  const emailEnabled = fromBuf ? state[EMAIL_DSBL_OFFSET] === 0x00 : String(state.emailDsbl ?? '') !== '0';
+  const smtp = fromBuf
+    ? readAscii1812(state, EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE)
+    : (state.smtp ?? '');
+  const emailEnabled = fromBuf
+    ? state[EMAIL_DSBL_OFFSET] === 0x00
+    : String(state.emailDsbl ?? '') !== '0';
   const allowTT = fromBuf ? (state[ALLOW_TT_OFFSET] === 0 ? 0 : 1) : state.allowTT;
   const clockFlag = fromBuf ? setClock : (state.setClock ?? setClock);
 
@@ -841,10 +1169,15 @@ export interface Session1812Options {
 }
 
 // Builds Session1812Params (raw UserID, unpadded decimal MasterCode, ctime UserTime without newline, DialDelay = 3*rings+8 on modem).
-export function buildSession1812Request(what: string, options: Session1812Options): Session1812Params {
-  if (!PULL_FILES[what as PullKind] && what !== 'send') throw new Error('what must be "transactions", "residents" or "send"');
+export function buildSession1812Request(
+  what: string,
+  options: Session1812Options,
+): Session1812Params {
+  if (!PULL_FILES[what as PullKind] && what !== 'send')
+    throw new Error('what must be "transactions", "residents" or "send"');
   for (const key of ['user', 'password', 'masterCode', 'phoneNumber'] as const) {
-    if (options[key] === undefined || options[key] === null || options[key] === '') throw new Error(`Missing ${key}`);
+    if (options[key] === undefined || options[key] === null || options[key] === '')
+      throw new Error(`Missing ${key}`);
   }
   const numberRings = options.numberRings ?? 3;
   const isModem = options.connType === 'im_server_modem';
@@ -854,20 +1187,28 @@ export function buildSession1812Request(what: string, options: Session1812Option
     userTime: formatCtime(options.now),
     ...(isModem && { dialDelay: String(3 * numberRings + 8) }),
     masterCode: formatMasterCode1812(options.masterCode),
-    modelNumber: build1812ModelNumber(options.modelState, { send: what === 'send', setClock: options.setClock }),
+    modelNumber: build1812ModelNumber(options.modelState, {
+      send: what === 'send',
+      setClock: options.setClock,
+    }),
     phoneNumber: options.phoneNumber,
   };
 }
 
 // Starts a 1812 DKS Cloud session using StartSessionSystem1812 (modem) or StartSessionSystem1812Cell (cellular).
-async function openSession1812(client: Client1812, request: Session1812Params, connType: ConnType): Promise<string> {
+async function openSession1812(
+  client: Client1812,
+  request: Session1812Params,
+  connType: ConnType,
+): Promise<string> {
   const isModem = connType === 'im_server_modem';
   const operation = isModem ? 'StartSessionSystem1812' : 'StartSessionSystem1812Cell';
   const reply = isModem
     ? client.startSessionSystem1812(request)
     : client.startSessionSystem1812Cell(request);
   const sessionId = String(await reply).trim();
-  if (!sessionId || /error|fail|invalid/i.test(sessionId)) throw new Error(`${operation}: ${sessionId}`);
+  if (!sessionId || /error|fail|invalid/i.test(sessionId))
+    throw new Error(`${operation}: ${sessionId}`);
   return sessionId;
 }
 
@@ -889,16 +1230,21 @@ export async function pullFromGate1812(
   onStatus(`Session ${sessionId}`);
   let failed = true;
   try {
-    const reply = what === 'transactions'
-      ? await client.receiveTransactionData(sessionId, '500')
-      : await client.receiveResidentData(sessionId);
+    const reply =
+      what === 'transactions'
+        ? await client.receiveTransactionData(sessionId, '500')
+        : await client.receiveResidentData(sessionId);
     onStatus(`Request reply: ${reply}`);
-    const { status, success } = await client.waitForSession(sessionId,
-      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId, {
+      timeoutMs: meta.sessionTimeoutMinutes * 60_000,
+      ...waitOptions,
+      onStatus,
+    });
     if (!success) throw new Error(`Session finished without success: ${status}`);
-    const files: Record<string, Buffer> = what === 'transactions'
-      ? { 'rcv_out.bin': await client.getDataFile(sessionId, 'RCV_OUT.BIN') }
-      : { [DATA1812_FILE]: await client.getDataFile(sessionId, 'data1812.BIN') };
+    const files: Record<string, Buffer> =
+      what === 'transactions'
+        ? { 'rcv_out.bin': await client.getDataFile(sessionId, 'RCV_OUT.BIN') }
+        : { [DATA1812_FILE]: await client.getDataFile(sessionId, 'data1812.BIN') };
     failed = false;
     return { sessionId, status, files };
   } finally {
@@ -916,7 +1262,8 @@ interface PushToGate1812Options {
   connType: ConnType;
 }
 
-export const WRITES_1812_DISABLED_MESSAGE = 'Flash writes are disabled for Series 1812 gates until hardware verification is complete (enable dks.enable1812Writes).';
+export const WRITES_1812_DISABLED_MESSAGE =
+  'Flash writes are disabled for Series 1812 gates until hardware verification is complete (enable dks.enable1812Writes).';
 
 // Fails closed with HTTP 409 unless Series 1812 flash writes are explicitly enabled.
 export function assert1812WritesEnabled(enabled: boolean): void {
@@ -927,12 +1274,23 @@ export function assert1812WritesEnabled(enabled: boolean): void {
 export async function pushToGate1812(
   client: Client1812,
   request: Session1812Params,
-  { files, enable1812Writes = false, onStatus = () => {}, waitOptions, attempts = 1, retryMs = 1000, connType }: PushToGate1812Options,
+  {
+    files,
+    enable1812Writes = false,
+    onStatus = () => {},
+    waitOptions,
+    attempts = 1,
+    retryMs = 1000,
+    connType,
+  }: PushToGate1812Options,
 ): Promise<{ sessionId: string; status: string }> {
   assert1812WritesEnabled(enable1812Writes);
   const image = files?.[DATA1812_FILE];
   if (!Buffer.isBuffer(image) || image.length !== SERIES1812_IMAGE_SIZE) {
-    throw httpError(`${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`, 400);
+    throw httpError(
+      `${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`,
+      400,
+    );
   }
   const meta = metaOf(connType);
   const sessionId = await openSession1812(client, request, connType);
@@ -946,7 +1304,9 @@ export async function pushToGate1812(
         onStatus(`Send1812 reply: ${reply}`);
         if (sendAccepted(reply)) break;
         if (i >= attempts || !isTransientDksReply(reply)) {
-          throw new Error(`Send1812 not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`);
+          throw new Error(
+            `Send1812 not accepted after ${i} ${i === 1 ? 'try' : 'tries'}: ${reply}`,
+          );
         }
       } catch (err) {
         if (i >= attempts || !isTransientDksError(err)) throw err;
@@ -955,8 +1315,11 @@ export async function pushToGate1812(
       }
       await new Promise((resolve) => setTimeout(resolve, retryMs));
     }
-    const { status, success } = await client.waitForSession(sessionId,
-      { timeoutMs: meta.sessionTimeoutMinutes * 60_000, ...waitOptions, onStatus });
+    const { status, success } = await client.waitForSession(sessionId, {
+      timeoutMs: meta.sessionTimeoutMinutes * 60_000,
+      ...waitOptions,
+      onStatus,
+    });
     if (!success) throw new Error(`Session finished without success: ${status}`);
     failed = false;
     return { sessionId, status };
@@ -966,8 +1329,12 @@ export async function pushToGate1812(
 }
 
 // Parses a GetRelays1812 reply (>= 12 chars, MSB-first stateByte at chars 8..9 and errorByte at 10..11).
-export function parseRelayStatus1812(reply: unknown, maxRelays = SERIES1812_MAX_RELAYS): RelayStatus[] {
-  if (typeof reply !== 'string' && typeof reply !== 'number') throw new Error('GetRelays1812: empty reply');
+export function parseRelayStatus1812(
+  reply: unknown,
+  maxRelays = SERIES1812_MAX_RELAYS,
+): RelayStatus[] {
+  if (typeof reply !== 'string' && typeof reply !== 'number')
+    throw new Error('GetRelays1812: empty reply');
   const text = String(reply).trim();
   if (!text) throw new Error('GetRelays1812: empty reply');
   if (/error/i.test(text)) throw new Error(`GetRelays1812: ${text}`);
@@ -980,7 +1347,11 @@ export function parseRelayStatus1812(reply: unknown, maxRelays = SERIES1812_MAX_
   }
   const stateByte = parseInt(text.slice(8, 10), 16);
   const errorByte = parseInt(text.slice(10, 12), 16);
-  return decode1812RelayBytes(stateByte, errorByte, maxRelays).map(({ relay, code, state }) => ({ relay, code, state }));
+  return decode1812RelayBytes(stateByte, errorByte, maxRelays).map(({ relay, code, state }) => ({
+    relay,
+    code,
+    state,
+  }));
 }
 
 const hex2 = (value: number): string => (value & 0xff).toString(16).padStart(2, '0');
@@ -1026,10 +1397,14 @@ export interface Relay1812Credentials {
 }
 
 function requireRelay1812Creds(cred: Relay1812Credentials): {
-  userId: string; password: string; phoneNumber: string; masterCode: string;
+  userId: string;
+  password: string;
+  phoneNumber: string;
+  masterCode: string;
 } {
   for (const key of ['user', 'password', 'phoneNumber', 'masterCode'] as const) {
-    if (cred[key] === undefined || cred[key] === null || cred[key] === '') throw new Error(`Missing ${key}`);
+    if (cred[key] === undefined || cred[key] === null || cred[key] === '')
+      throw new Error(`Missing ${key}`);
   }
   return {
     userId: String(cred.user),
@@ -1039,7 +1414,8 @@ function requireRelay1812Creds(cred: Relay1812Credentials): {
   };
 }
 
-const defaultRelaySleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const defaultRelaySleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 // Retries a sessionless 1812 relay SOAP call on transient errors/replies (4 attempts, 2.5 s backoff by default).
 // Reply classification runs outside try/catch so non-transient error replies fail immediately on attempt 1.
@@ -1048,8 +1424,12 @@ async function callRelay1812WithRetry<T>(
   fn: () => Promise<T>,
   isErrorReply: (value: T) => boolean,
   isTransientReply: (value: T) => boolean,
-  { attempts = 4, retryMs = 2500, onStatus = () => {}, sleep = defaultRelaySleep }:
-  Pick<Relay1812Credentials, 'attempts' | 'retryMs' | 'onStatus' | 'sleep'>,
+  {
+    attempts = 4,
+    retryMs = 2500,
+    onStatus = () => {},
+    sleep = defaultRelaySleep,
+  }: Pick<Relay1812Credentials, 'attempts' | 'retryMs' | 'onStatus' | 'sleep'>,
 ): Promise<T> {
   for (let i = 1; ; i++) {
     let outcome: { ok: true; value: T } | { ok: false; reason: string };
@@ -1060,7 +1440,8 @@ async function callRelay1812WithRetry<T>(
       outcome = { ok: false, reason: (err as Error).message };
     }
     if (outcome.ok && !isErrorReply(outcome.value)) return outcome.value;
-    if (outcome.ok && !isTransientReply(outcome.value)) throw new Error(`${operation}: ${String(outcome.value)}`);
+    if (outcome.ok && !isTransientReply(outcome.value))
+      throw new Error(`${operation}: ${String(outcome.value)}`);
     const reason = outcome.ok ? String(outcome.value) : outcome.reason;
     onStatus(`${operation} attempt ${i}: ${reason}`);
     if (i >= attempts) throw new Error(`${operation} failed after ${i} tries: ${reason}`);
@@ -1115,17 +1496,25 @@ export async function controlRelays1812(
   if (settings === null) {
     return { before, settings: '', reply: 'NOOP', after: before.map((relay) => ({ ...relay })) };
   }
-  const reply = String(await callRelay1812WithRetry(
-    'SetRelays1812',
-    () => client.setRelays1812(userId, password, phoneNumber, masterCode, settings),
-    (text) => /^error/i.test(String(text).trim()),
-    (text) => isTransientDksReply(String(text)),
-    cred,
-  )).trim();
+  const reply = String(
+    await callRelay1812WithRetry(
+      'SetRelays1812',
+      () => client.setRelays1812(userId, password, phoneNumber, masterCode, settings),
+      (text) => /^error/i.test(String(text).trim()),
+      (text) => isTransientDksReply(String(text)),
+      cred,
+    ),
+  ).trim();
   const after = verifyAfter
     ? await checkRelays1812(client, cred)
-    : before.map((relay) => (relay.relay in diff
-      ? { ...relay, code: diff[relay.relay] ? '1' : '0', state: diff[relay.relay] ? 'On' : 'Off' }
-      : { ...relay }));
+    : before.map((relay) =>
+        relay.relay in diff
+          ? {
+              ...relay,
+              code: diff[relay.relay] ? '1' : '0',
+              state: diff[relay.relay] ? 'On' : 'Off',
+            }
+          : { ...relay },
+      );
   return { before, settings, reply, after };
 }

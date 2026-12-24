@@ -19,9 +19,16 @@ import type { BridgeState } from './state.ts';
 export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
   const { bridgeLinks, logged, PUBLIC_HOST, store } = deps;
   const {
-    consoleSessions, getPending, otaRequestLimiter, otaTracker,
-    pendingConsoleAuthAddrLimiter, pendingConsoleAuthLimiter, pendingDevices, pushState,
-    registeredConsoleAuthLimiter, schedulePendingExpiry,
+    consoleSessions,
+    getPending,
+    otaRequestLimiter,
+    otaTracker,
+    pendingConsoleAuthAddrLimiter,
+    pendingConsoleAuthLimiter,
+    pendingDevices,
+    pushState,
+    registeredConsoleAuthLimiter,
+    schedulePendingExpiry,
   } = state;
 
   function challengeUrl(hostOverride?: string | null): string {
@@ -33,7 +40,10 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     return `${code.slice(0, 4)}-${code.slice(4)}`;
   }
 
-  async function pushLocalUserSet(deviceId: string, record: dk.BreakGlassUserRecord): Promise<void> {
+  async function pushLocalUserSet(
+    deviceId: string,
+    record: dk.BreakGlassUserRecord,
+  ): Promise<void> {
     if (!bridgeLinks.isOnline(deviceId)) return;
     try {
       await bridgeLinks.adminCall(deviceId, 'local_user_set', {
@@ -43,22 +53,31 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
         generation: record.generation,
       });
     } catch (err) {
-      logger('bridge').warn`Bridge ${deviceId} local_user_set RPC failed: ${(err as Error).message}`;
+      logger('bridge')
+        .warn`Bridge ${deviceId} local_user_set RPC failed: ${(err as Error).message}`;
     }
   }
 
-  async function syncBreakGlassOnHello(deviceId: string, localUserGen: number, features: string[]): Promise<void> {
+  async function syncBreakGlassOnHello(
+    deviceId: string,
+    localUserGen: number,
+    features: string[],
+  ): Promise<void> {
     if (!features.includes('local_auth')) return;
     let record = await dk.ensureBreakGlassUser(store, deviceId);
     if (record.pendingReroll) {
       record = await dk.rerollBreakGlassUser(store, deviceId);
-      const row = await dk.getBridgeDevice(store, deviceId).catch(logged('bridge', 'Bridge lookup failed during break-glass rotation'));
+      const row = await dk
+        .getBridgeDevice(store, deviceId)
+        .catch(logged('bridge', 'Bridge lookup failed during break-glass rotation'));
       if (row?.gate_phone) {
-        await dk.addEvent(store, row.gate_phone, {
-          user: 'app',
-          action: 'bridge',
-          summary: `Rotated break-glass local user for bridge ${dk.displayIdOf(deviceId)} (generation ${record.generation})`,
-        }).catch(logged('bridge', 'Break-glass rotation history failed'));
+        await dk
+          .addEvent(store, row.gate_phone, {
+            user: 'app',
+            action: 'bridge',
+            summary: `Rotated break-glass local user for bridge ${dk.displayIdOf(deviceId)} (generation ${record.generation})`,
+          })
+          .catch(logged('bridge', 'Break-glass rotation history failed'));
       }
       await pushLocalUserSet(deviceId, record);
       return;
@@ -68,7 +87,9 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     }
   }
 
-  async function getPendingConsoleAuth(rawCode: string): Promise<(dk.ConsoleAuthRecord & { pending: PendingBridgeSnapshot | null }) | null> {
+  async function getPendingConsoleAuth(
+    rawCode: string,
+  ): Promise<(dk.ConsoleAuthRecord & { pending: PendingBridgeSnapshot | null }) | null> {
     const record = await dk.getConsoleAuth(store, rawCode);
     if (!record) return null;
     const pending = getPending(record.deviceId);
@@ -148,14 +169,22 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
         [deviceId],
       );
       if (active) {
-        sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
+        sendToBridgeOrPending(deviceId, {
+          type: 'console_auth_result',
+          id: requestId,
+          status: 'denied',
+        });
         return;
       }
       try {
         await pendingConsoleAuthLimiter.consume(deviceId);
         await pendingConsoleAuthAddrLimiter.consume(addrKey);
       } catch {
-        sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
+        sendToBridgeOrPending(deviceId, {
+          type: 'console_auth_result',
+          id: requestId,
+          status: 'denied',
+        });
         return;
       }
       const ttlS = CONSOLE_AUTH_TTL_MS / 1000;
@@ -176,7 +205,11 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     try {
       await registeredConsoleAuthLimiter.consume(deviceId);
     } catch {
-      sendToBridgeOrPending(deviceId, { type: 'console_auth_result', id: requestId, status: 'denied' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_auth_result',
+        id: requestId,
+        status: 'denied',
+      });
       return;
     }
 
@@ -191,10 +224,19 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     });
   }
 
-  async function handleConsoleGateAssign(deviceId: string, requestId: number, rawGatePhone: string): Promise<void> {
+  async function handleConsoleGateAssign(
+    deviceId: string,
+    requestId: number,
+    rawGatePhone: string,
+  ): Promise<void> {
     const authSession = consoleSessions.get(deviceId);
     if (!authSession || Date.now() >= authSession.expiresAt) {
-      sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: false, error: 'not_authenticated' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'not_authenticated',
+      });
       return;
     }
     const gatePhone = dk.phoneDigits(rawGatePhone);
@@ -203,42 +245,66 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       dk.accessOf(store, gatePhone, authSession.user),
     ]);
     if (!rec || targetRole !== 'admin') {
-      sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: false, error: 'forbidden' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'forbidden',
+      });
       return;
     }
     try {
       dk.checkConnTypeForFamily('serial_bridge', rec.systemFamily);
     } catch {
-      sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: false, error: 'unsupported_family' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'unsupported_family',
+      });
       return;
     }
 
-    const outcome = await dk.transaction(store, async (tx): Promise<{ ok: true; name: string } | { ok: false; error: string }> => {
-      const row = await dk.getBridgeDevice(tx, deviceId);
-      if (!row || row.revoked_at !== null) {
-        return { ok: false, error: 'revoked' };
-      }
-      const [ownerRole, txTargetRole] = await Promise.all([
-        dk.accessOf(tx, row.gate_phone, authSession.user),
-        dk.accessOf(tx, gatePhone, authSession.user),
-      ]);
-      if (ownerRole !== 'admin' || txTargetRole !== 'admin') {
-        return { ok: false, error: 'forbidden' };
-      }
-      if (row.gate_phone !== gatePhone) {
-        await dk.run(
-          tx,
-          'UPDATE managed_gates SET bridge_device = NULL WHERE phone = $1 AND bridge_device = $2',
-          [row.gate_phone, deviceId],
-        );
-        await dk.run(tx, 'UPDATE bridge_devices SET gate_phone = $2 WHERE id = $1', [deviceId, gatePhone]);
-      }
-      await dk.updateGateLogin(tx, gatePhone, { connType: 'serial_bridge', bridgeDevice: deviceId });
-      return { ok: true, name: row.name };
-    });
+    const outcome = await dk.transaction(
+      store,
+      async (tx): Promise<{ ok: true; name: string } | { ok: false; error: string }> => {
+        const row = await dk.getBridgeDevice(tx, deviceId);
+        if (!row || row.revoked_at !== null) {
+          return { ok: false, error: 'revoked' };
+        }
+        const [ownerRole, txTargetRole] = await Promise.all([
+          dk.accessOf(tx, row.gate_phone, authSession.user),
+          dk.accessOf(tx, gatePhone, authSession.user),
+        ]);
+        if (ownerRole !== 'admin' || txTargetRole !== 'admin') {
+          return { ok: false, error: 'forbidden' };
+        }
+        if (row.gate_phone !== gatePhone) {
+          await dk.run(
+            tx,
+            'UPDATE managed_gates SET bridge_device = NULL WHERE phone = $1 AND bridge_device = $2',
+            [row.gate_phone, deviceId],
+          );
+          await dk.run(tx, 'UPDATE bridge_devices SET gate_phone = $2 WHERE id = $1', [
+            deviceId,
+            gatePhone,
+          ]);
+        }
+        await dk.updateGateLogin(tx, gatePhone, {
+          connType: 'serial_bridge',
+          bridgeDevice: deviceId,
+        });
+        return { ok: true, name: row.name };
+      },
+    );
 
     if (!outcome.ok) {
-      sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: false, error: outcome.error });
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: outcome.error,
+      });
       return;
     }
 
@@ -255,32 +321,39 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       action: 'bridge',
       summary: `Assigned bridge device "${outcome.name}" (${dk.displayIdOf(deviceId)}) via console sign-in`,
     });
-    sendToBridgeOrPending(deviceId, { type: 'console_gate_assign_result', id: requestId, ok: true });
+    sendToBridgeOrPending(deviceId, {
+      type: 'console_gate_assign_result',
+      id: requestId,
+      ok: true,
+    });
   }
 
   async function handleOtaRequest(deviceId: string, rawVersion: string): Promise<void> {
     try {
       await otaRequestLimiter.consume(deviceId);
     } catch {
-      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'rate_limited' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'ota_request_ack',
+        ok: false,
+        error: 'rate_limited',
+      });
       return;
     }
 
     const live = bridgeLinks.statusOf(deviceId);
     const currentOta = otaTracker.get(deviceId);
     const otaActive = Boolean(
-      currentOta && (
-        currentOta.state === 'starting'
-        || currentOta.state === 'downloading'
-        || currentOta.state === 'verifying'
-        || currentOta.state === 'rebooting'
-      ),
+      currentOta &&
+      (currentOta.state === 'starting' ||
+        currentOta.state === 'downloading' ||
+        currentOta.state === 'verifying' ||
+        currentOta.state === 'rebooting'),
     );
     if (
-      bridgeLinks.hasActiveSession(deviceId)
-      || bridgeLinks.isBridgeAdminInFlight(deviceId)
-      || live?.stickUpdate?.state === 'running'
-      || otaActive
+      bridgeLinks.hasActiveSession(deviceId) ||
+      bridgeLinks.isBridgeAdminInFlight(deviceId) ||
+      live?.stickUpdate?.state === 'running' ||
+      otaActive
     ) {
       sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'busy' });
       return;
@@ -291,10 +364,16 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       return;
     }
 
-    const row = await dk.getBridgeDevice(store, deviceId).catch(logged('bridge', 'Bridge lookup failed during OTA request'));
+    const row = await dk
+      .getBridgeDevice(store, deviceId)
+      .catch(logged('bridge', 'Bridge lookup failed during OTA request'));
     const boardVariant = live.boardVariant ?? row?.board_variant ?? null;
     if (!boardVariant) {
-      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'ota_request_ack',
+        ok: false,
+        error: 'release_not_found',
+      });
       return;
     }
 
@@ -306,7 +385,11 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       fetchImpl: deps.otaFetch,
     });
     if (!release) {
-      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'release_not_found' });
+      sendToBridgeOrPending(deviceId, {
+        type: 'ota_request_ack',
+        ok: false,
+        error: 'release_not_found',
+      });
       return;
     }
 
@@ -321,7 +404,11 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     });
 
     try {
-      await bridgeLinks.adminCall(deviceId, 'ota_start', payload as unknown as Record<string, unknown>);
+      await bridgeLinks.adminCall(
+        deviceId,
+        'ota_start',
+        payload as unknown as Record<string, unknown>,
+      );
     } catch (err) {
       dk.revokeOtaTokensForDevice(deviceId);
       otaTracker.reset(deviceId);
@@ -334,14 +421,25 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       gatePhone: row?.gate_phone ?? null,
       actor: 'bridge_console',
       action: 'ota_start',
-      detail: { releaseId: release.id, version: release.version, boardVariant: release.boardVariant },
+      detail: {
+        releaseId: release.id,
+        version: release.version,
+        boardVariant: release.boardVariant,
+      },
     });
   }
 
   return {
-    challengeUrl, formatConsoleCode, pushLocalUserSet, syncBreakGlassOnHello,
-    getPendingConsoleAuth, sendToBridgeOrPending, resolveConsoleAuthChallenge,
-    handleConsoleAuthStart, handleConsoleGateAssign, handleOtaRequest,
+    challengeUrl,
+    formatConsoleCode,
+    pushLocalUserSet,
+    syncBreakGlassOnHello,
+    getPendingConsoleAuth,
+    sendToBridgeOrPending,
+    resolveConsoleAuthChallenge,
+    handleConsoleAuthStart,
+    handleConsoleGateAssign,
+    handleOtaRequest,
   };
 }
 export type ConsoleAuth = ReturnType<typeof createConsoleAuth>;

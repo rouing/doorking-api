@@ -10,7 +10,13 @@ import type { CameraChannel, SnapshotMinute } from './types.ts';
 import { channelsForRelays, footageApplies, frameJobs } from './snapshot-files.ts';
 export { footageApplies };
 import { pad2 } from './shared.ts';
-import { type CameraConfig, type PendingMinute, SETTLE_MS, type Shifts, type TxRow } from './camera-settings.ts';
+import {
+  type CameraConfig,
+  type PendingMinute,
+  SETTLE_MS,
+  type Shifts,
+  type TxRow,
+} from './camera-settings.ts';
 
 /**
  * Pieces of a video being fetched (grabClipOnce parts, grabClip's best try, saveClip's new video) and their pictures,
@@ -38,7 +44,16 @@ export function minuteKey(ts: number | string | Date): string {
  * @returns `string` result.
  */
 export function playbackTime(date: Date): string {
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()].map(pad2).join('_');
+  return [
+    date.getFullYear(),
+    date.getMonth() + 1,
+    date.getDate(),
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+  ]
+    .map(pad2)
+    .join('_');
 }
 
 /**
@@ -47,7 +62,8 @@ export function playbackTime(date: Date): string {
  * @param cfg - Configuration or settings object.
  * @returns `number` result.
  */
-export const afterMs = (cfg: CameraConfig): number => (cfg.mode === 'video' || cfg.framesAfter ? 60000 : 0);
+export const afterMs = (cfg: CameraConfig): number =>
+  cfg.mode === 'video' || cfg.framesAfter ? 60000 : 0;
 
 /**
  * Transactions that never get camera footage: the gate's data transfers (RS232, modem), its hold-open schedule
@@ -55,7 +71,8 @@ export const afterMs = (cfg: CameraConfig): number => (cfg.mode === 'video' || c
  * 1 hour, H/U) except a momentary open (System Admit, someone let in). They aren't fetched, even with events 'all',
  * nor for one minute on request.
  */
-export const NO_FOOTAGE_MSG = 'Gate data transfers, hold-open events and other gate commands don\'t get camera footage';
+export const NO_FOOTAGE_MSG =
+  "Gate data transfers, hold-open events and other gate commands don't get camera footage";
 /**
  * A minute whose transactions (rows) are all ones that never get footage (a minute with none isn't).
  *
@@ -83,12 +100,20 @@ export function noFootageMinutes(rows: TxRow[]): Set<string> {
   return new Set([...footage].filter(([, gets]) => !gets).map(([minute]) => minute));
 }
 
-const wantsSnapshot = (cfg: CameraConfig, row: TxRow): boolean => footageApplies(row)
-  && (cfg.events === 'all' || row.access === 'Admit' || row.access === 'Deny');
+const wantsSnapshot = (cfg: CameraConfig, row: TxRow): boolean =>
+  footageApplies(row) && (cfg.events === 'all' || row.access === 'Admit' || row.access === 'Deny');
 
 interface SnapshotRow {
-  phone: string; minute: string; status: string; files: string[]; error: string | null; attempts: number;
-  video_attempts: number | null; at: string; shifts: Shifts | null; short: Shifts | null;
+  phone: string;
+  minute: string;
+  status: string;
+  files: string[];
+  error: string | null;
+  attempts: number;
+  video_attempts: number | null;
+  at: string;
+  shifts: Shifts | null;
+  short: Shifts | null;
 }
 
 /**
@@ -100,11 +125,28 @@ interface SnapshotRow {
  * @param phone - Gate system phone number (digits or formatted).
  * @returns Promise resolving to `Record<string, SnapshotMinute>`.
  */
-export async function listSnapshots(store: Store, phone: string): Promise<Record<string, SnapshotMinute>> {
-  const rows = await all<SnapshotRow>(store, 'SELECT * FROM snapshots WHERE phone = $1', [phoneDigits(phone)]);
-  return Object.fromEntries(rows.map((row) => [row.minute,
-    { status: row.status, files: row.files, error: row.error, attempts: row.attempts, videoAttempts: row.video_attempts || 0, at: row.at,
-      shifts: row.shifts || {}, short: row.short || {} }]));
+export async function listSnapshots(
+  store: Store,
+  phone: string,
+): Promise<Record<string, SnapshotMinute>> {
+  const rows = await all<SnapshotRow>(store, 'SELECT * FROM snapshots WHERE phone = $1', [
+    phoneDigits(phone),
+  ]);
+  return Object.fromEntries(
+    rows.map((row) => [
+      row.minute,
+      {
+        status: row.status,
+        files: row.files,
+        error: row.error,
+        attempts: row.attempts,
+        videoAttempts: row.video_attempts || 0,
+        at: row.at,
+        shifts: row.shifts || {},
+        short: row.short || {},
+      },
+    ]),
+  );
 }
 
 /**
@@ -122,7 +164,14 @@ export const shiftsOf = (files: string[] | undefined, shifts: Shifts = {}): Shif
     }),
   );
 
-interface SnapshotRecord { status: string; files?: string[]; error?: string | null; shifts?: Shifts; short?: Shifts; video?: boolean }
+interface SnapshotRecord {
+  status: string;
+  files?: string[];
+  error?: string | null;
+  shifts?: Shifts;
+  short?: Shifts;
+  video?: boolean;
+}
 
 /**
  * video: the run was in video mode (counted in video_attempts too).
@@ -138,15 +187,31 @@ interface SnapshotRecord { status: string; files?: string[]; error?: string | nu
  * @param options.short - Map of short video filenames to recorded durations in seconds.
  * @param [options.video] - When `true`, the run was in video mode (also counted in `video_attempts`).
  */
-export async function recordSnapshot(store: Store, phone: string, minute: string,
-  { status, files, error, shifts, short, video = false }: SnapshotRecord): Promise<void> {
-  await run(store, `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, video_attempts, short)
+export async function recordSnapshot(
+  store: Store,
+  phone: string,
+  minute: string,
+  { status, files, error, shifts, short, video = false }: SnapshotRecord,
+): Promise<void> {
+  await run(
+    store,
+    `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, video_attempts, short)
     VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9)
     ON CONFLICT (phone, minute) DO UPDATE SET status = excluded.status, files = excluded.files, error = excluded.error,
     attempts = snapshots.attempts + 1, at = excluded.at, shifts = excluded.shifts,
     video_attempts = snapshots.video_attempts + excluded.video_attempts, short = excluded.short`,
-  [phoneDigits(phone), minute, status, JSON.stringify(files || []), error || null, new Date().toISOString(),
-    JSON.stringify(shiftsOf(files, shifts)), video ? 1 : 0, JSON.stringify(shiftsOf(files, short))]);
+    [
+      phoneDigits(phone),
+      minute,
+      status,
+      JSON.stringify(files || []),
+      error || null,
+      new Date().toISOString(),
+      JSON.stringify(shiftsOf(files, shifts)),
+      video ? 1 : 0,
+      JSON.stringify(shiftsOf(files, short)),
+    ],
+  );
 }
 
 /**
@@ -163,12 +228,23 @@ function mediaIn(folder: string): { files: number; bytes: number } {
   for (const name of names) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- entry enumerated from server-managed snapshot directory
     bytes += fs.statSync(path.join(folder, name)).size;
-    if (name.endsWith('.mp4') || (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4')))) files++;
+    if (
+      name.endsWith('.mp4') ||
+      (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4')))
+    )
+      files++;
   }
   return { files, bytes };
 }
 
-interface TidyResult { minutes: number; files: number; bytes: number; leftovers: number; leftoverBytes: number; missing: number }
+interface TidyResult {
+  minutes: number;
+  files: number;
+  bytes: number;
+  leftovers: number;
+  leftoverBytes: number;
+  missing: number;
+}
 
 /**
  * Tidies a gate's saved snapshots (<dir>/snapshots): deletes leftover pieces of videos whose fetch was cut off
@@ -184,10 +260,26 @@ interface TidyResult { minutes: number; files: number; bytes: number; leftovers:
  * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
  * @returns Promise resolving to `TidyResult`.
  */
-export async function tidySnapshots(store: Store, phone: string, dir: string, keepDays = 0, now = Date.now()): Promise<TidyResult> {
-  const out: TidyResult = { minutes: 0, files: 0, bytes: 0, leftovers: 0, leftoverBytes: 0, missing: 0 };
+export async function tidySnapshots(
+  store: Store,
+  phone: string,
+  dir: string,
+  keepDays = 0,
+  now = Date.now(),
+): Promise<TidyResult> {
+  const out: TidyResult = {
+    minutes: 0,
+    files: 0,
+    bytes: 0,
+    leftovers: 0,
+    leftoverBytes: 0,
+    missing: 0,
+  };
   const cutoff = keepDays ? now - keepDays * DAY_MS : null;
-  const old = (minute: string) => { const start = minuteStart(minute); return cutoff !== null && start !== null && start < cutoff; };
+  const old = (minute: string) => {
+    const start = minuteStart(minute);
+    return cutoff !== null && start !== null && start < cutoff;
+  };
   const folder = path.join(dir, 'snapshots');
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
   if (fs.existsSync(folder)) {
@@ -216,7 +308,11 @@ export async function tidySnapshots(store: Store, phone: string, dir: string, ke
     }
   }
   const phoneKey = phoneDigits(phone);
-  for (const row of await all<SnapshotRow>(store, "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'", [phoneKey])) {
+  for (const row of await all<SnapshotRow>(
+    store,
+    "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'",
+    [phoneKey],
+  )) {
     if (!row.files.length) continue;
     const left = old(row.minute)
       ? []
@@ -226,13 +322,30 @@ export async function tidySnapshots(store: Store, phone: string, dir: string, ke
         });
     if (left.length === row.files.length) continue;
     if (left.length) {
-      await run(store, 'UPDATE snapshots SET files = $3, shifts = $4, short = $5 WHERE phone = $1 AND minute = $2',
-        [phoneKey, row.minute, JSON.stringify(left), JSON.stringify(shiftsOf(left, row.shifts || {})), JSON.stringify(shiftsOf(left, row.short || {}))]);
+      await run(
+        store,
+        'UPDATE snapshots SET files = $3, shifts = $4, short = $5 WHERE phone = $1 AND minute = $2',
+        [
+          phoneKey,
+          row.minute,
+          JSON.stringify(left),
+          JSON.stringify(shiftsOf(left, row.shifts || {})),
+          JSON.stringify(shiftsOf(left, row.short || {})),
+        ],
+      );
       continue;
     }
     if (!old(row.minute)) out.missing++;
-    await run(store, `UPDATE snapshots SET status = 'removed', files = '[]', shifts = '{}', short = '{}', error = $3
-      WHERE phone = $1 AND minute = $2`, [phoneKey, row.minute, old(row.minute) ? `Deleted after ${keepDays} days` : 'The files are no longer on disk']);
+    await run(
+      store,
+      `UPDATE snapshots SET status = 'removed', files = '[]', shifts = '{}', short = '{}', error = $3
+      WHERE phone = $1 AND minute = $2`,
+      [
+        phoneKey,
+        row.minute,
+        old(row.minute) ? `Deleted after ${keepDays} days` : 'The files are no longer on disk',
+      ],
+    );
   }
   return out;
 }
@@ -248,12 +361,20 @@ export async function tidySnapshots(store: Store, phone: string, dir: string, ke
  * @param rows - List of data rows.
  * @returns Promise resolving to `{ minutes: number; files: number; bytes: number }`.
  */
-export async function removeNoFootageSnapshots(store: Store, phone: string, dir: string, rows: TxRow[]):
-  Promise<{ minutes: number; files: number; bytes: number }> {
+export async function removeNoFootageSnapshots(
+  store: Store,
+  phone: string,
+  dir: string,
+  rows: TxRow[],
+): Promise<{ minutes: number; files: number; bytes: number }> {
   const phoneKey = phoneDigits(phone);
   const out = { minutes: 0, files: 0, bytes: 0 };
   const noFootage = noFootageMinutes(rows);
-  for (const row of await all<SnapshotRow>(store, "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'", [phoneKey])) {
+  for (const row of await all<SnapshotRow>(
+    store,
+    "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'",
+    [phoneKey],
+  )) {
     if (!noFootage.has(row.minute)) continue;
     const sub = path.join(dir, 'snapshots', row.minute);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- DB-recorded minute folder under gate snapshots directory
@@ -263,8 +384,12 @@ export async function removeNoFootageSnapshots(store: Store, phone: string, dir:
       out.bytes += media.bytes;
       fs.rmSync(sub, { recursive: true, force: true });
     }
-    await run(store, `UPDATE snapshots SET status = 'removed', files = '[]', shifts = '{}', short = '{}', error = $3
-      WHERE phone = $1 AND minute = $2`, [phoneKey, row.minute, NO_FOOTAGE_MSG]);
+    await run(
+      store,
+      `UPDATE snapshots SET status = 'removed', files = '[]', shifts = '{}', short = '{}', error = $3
+      WHERE phone = $1 AND minute = $2`,
+      [phoneKey, row.minute, NO_FOOTAGE_MSG],
+    );
     out.minutes++;
   }
   return out;
@@ -279,7 +404,11 @@ export async function removeNoFootageSnapshots(store: Store, phone: string, dir:
  * @param dir - Per-gate media directory on disk.
  * @returns Promise resolving to `{ minutes: number; files: number }`.
  */
-export async function deleteSnapshots(store: Store, phone: string, dir: string): Promise<{ minutes: number; files: number }> {
+export async function deleteSnapshots(
+  store: Store,
+  phone: string,
+  dir: string,
+): Promise<{ minutes: number; files: number }> {
   const minutes = await run(store, 'DELETE FROM snapshots WHERE phone = $1', [phoneDigits(phone)]);
   const folder = path.join(dir, 'snapshots');
   let files = 0;
@@ -290,7 +419,11 @@ export async function deleteSnapshots(store: Store, phone: string, dir: string):
       if (!entry.isDirectory()) continue;
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- subdirectory enumerated under gate snapshots directory
       const names = fs.readdirSync(path.join(folder, entry.name));
-      files += names.filter((name) => name.endsWith('.mp4') || (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4')))).length;
+      files += names.filter(
+        (name) =>
+          name.endsWith('.mp4') ||
+          (name.endsWith('.jpg') && !names.includes(name.replace(/\.jpg$/, '.mp4'))),
+      ).length;
     }
     fs.rmSync(folder, { recursive: true, force: true });
   }
@@ -309,7 +442,11 @@ export const NO_RECORDING_MSG = 'No recording at this time';
  * @param snapshot - `{ error?: string | null }` value.
  * @returns True when the condition holds.
  */
-export const finished = (snapshot: { error?: string | null }): boolean => !snapshot.error || String(snapshot.error).split('; ').every((part) => NO_RECORDING.test(part));
+export const finished = (snapshot: { error?: string | null }): boolean =>
+  !snapshot.error ||
+  String(snapshot.error)
+    .split('; ')
+    .every((part) => NO_RECORDING.test(part));
 
 /**
  * Relays triggered in each wanted transaction minute (used to filter camera channels mapped to specific relays).
@@ -324,7 +461,10 @@ export function minuteRelays(cfg: CameraConfig, rows: TxRow[]): Map<string, Set<
     if (!wantsSnapshot(cfg, row)) continue;
     const minute = minuteKey(row.ts);
     let set = out.get(minute);
-    if (!set) { set = new Set(); out.set(minute, set); }
+    if (!set) {
+      set = new Set();
+      out.set(minute, set);
+    }
     if (row.relays?.length) {
       for (const r of row.relays) set.add(r);
     } else {
@@ -343,11 +483,20 @@ export function minuteRelays(cfg: CameraConfig, rows: TxRow[]): Map<string, Set<
  * @param [channels] - Filtered channel subset for this minute (defaults to `cfg.channels`).
  * @returns True when the condition holds.
  */
-function needsRun(cfg: CameraConfig, snapshot: SnapshotMinute, channels: CameraChannel[] = cfg.channels): boolean {
+function needsRun(
+  cfg: CameraConfig,
+  snapshot: SnapshotMinute,
+  channels: CameraChannel[] = cfg.channels,
+): boolean {
   if (snapshot.status === 'removed') return false;
   if (!channels.length) return false;
   if (cfg.mode !== 'video') return !finished(snapshot) && snapshot.attempts < MAX_ATTEMPTS;
-  if (frameJobs(cfg, channels).every(({ file }) => snapshot.files.includes(file) && !(snapshot.short || {})[file])) return false;
+  if (
+    frameJobs(cfg, channels).every(
+      ({ file }) => snapshot.files.includes(file) && !(snapshot.short || {})[file],
+    )
+  )
+    return false;
   return !snapshot.videoAttempts || (!finished(snapshot) && snapshot.videoAttempts < MAX_ATTEMPTS);
 }
 
@@ -361,12 +510,21 @@ function needsRun(cfg: CameraConfig, snapshot: SnapshotMinute, channels: CameraC
  * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
  * @returns `PendingMinute[]` result.
  */
-export function pendingMinutes(cfg: CameraConfig, rows: TxRow[], done: Record<string, SnapshotMinute>, now = Date.now()): PendingMinute[] {
-  const since = Math.max(now - cfg.backfillHours * 3600000, cfg.keepDays ? now - cfg.keepDays * DAY_MS : -Infinity);
+export function pendingMinutes(
+  cfg: CameraConfig,
+  rows: TxRow[],
+  done: Record<string, SnapshotMinute>,
+  now = Date.now(),
+): PendingMinute[] {
+  const since = Math.max(
+    now - cfg.backfillHours * 3600000,
+    cfg.keepDays ? now - cfg.keepDays * DAY_MS : -Infinity,
+  );
   const relaysByMinute = minuteRelays(cfg, rows);
   const seen = new Map<string, PendingMinute>();
   for (const row of rows) {
-    if (!wantsSnapshot(cfg, row) || row.ts < since || row.ts > now - SETTLE_MS - afterMs(cfg)) continue;
+    if (!wantsSnapshot(cfg, row) || row.ts < since || row.ts > now - SETTLE_MS - afterMs(cfg))
+      continue;
     const minute = minuteKey(row.ts);
     if (seen.has(minute)) continue;
     const channels = channelsForRelays(cfg.channels, relaysByMinute.get(minute) || new Set());
@@ -385,9 +543,14 @@ export function pendingMinutes(cfg: CameraConfig, rows: TxRow[], done: Record<st
  * @param file - File path or filename.
  * @returns `{ channel: number; off: number; video?: boolean } | null` result.
  */
-export function frameOfFile(file: unknown): { channel: number; off: number; video?: boolean } | null {
+export function frameOfFile(
+  file: unknown,
+): { channel: number; off: number; video?: boolean } | null {
   const video = /^ch(\d{1,2})\.mp4$/.exec(String(file));
-  if (video) return Number(video[1]) >= 1 && Number(video[1]) <= 64 ? { channel: Number(video[1]), off: 0, video: true } : null;
+  if (video)
+    return Number(video[1]) >= 1 && Number(video[1]) <= 64
+      ? { channel: Number(video[1]), off: 0, video: true }
+      : null;
   const match = /^ch(\d{1,2})-(a?)(\d{2})\.jpg$/.exec(String(file));
   if (!match || Number(match[1]) < 1 || Number(match[1]) > 64 || Number(match[3]) > 59) return null;
   return { channel: Number(match[1]), off: (match[2] ? 60 : 0) + Number(match[3]) };
@@ -401,12 +564,24 @@ export function frameOfFile(file: unknown): { channel: number; off: number; vide
  */
 export function minuteStart(minute: unknown): number | null {
   const match = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)$/.exec(String(minute));
-  return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5])).getTime() : null;
+  return match
+    ? new Date(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3]),
+        Number(match[4]),
+        Number(match[5]),
+      ).getTime()
+    : null;
 }
 
 /** Saved snapshot or video path, or null when the names are not snapshot names or the file is missing. */
 export function snapshotFile(dir: string, minute: string, file: string): string | null {
-  if (!/^(\d{8}-\d{4}|live)$/.test(minute) || !/^ch\d{1,2}(?:\.jpg|-a?\d{2}\.jpg|\.mp4)$/.test(file)) return null;
+  if (
+    !/^(\d{8}-\d{4}|live)$/.test(minute) ||
+    !/^ch\d{1,2}(?:\.jpg|-a?\d{2}\.jpg|\.mp4)$/.test(file)
+  )
+    return null;
   const full = path.join(dir, 'snapshots', minute, file);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- minute and file validated by strict allowlist regexes above
   return fs.existsSync(full) ? full : null;

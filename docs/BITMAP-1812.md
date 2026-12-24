@@ -9,11 +9,11 @@ confirmed in this pass; everything else is binary-observed.
 
 ## 1. Files and where they are produced
 
-| File | Role | Evidence |
-| --- | --- | --- |
-| `data1812.BIN` | settings/resident image pulled from / pushed to the board | string `0x5e2c88`; used by upload thread `FUN_004b0850` and worker pump `FUN_004aec90` case 8 |
-| `RCV_OUT.BIN` | transaction log image | string `0x5e2c7f` (same call sites) |
-| `_data1812.bin`, `_RCV_OUT.BIN` | underscore-prefixed local disk copies | strings `0x5e2a10`, `0x5e2a00`; refs at `0x4acc47`, `0x4b09cc`, `0x4ac68e` |
+| File                            | Role                                                      | Evidence                                                                                      |
+| ------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `data1812.BIN`                  | settings/resident image pulled from / pushed to the board | string `0x5e2c88`; used by upload thread `FUN_004b0850` and worker pump `FUN_004aec90` case 8 |
+| `RCV_OUT.BIN`                   | transaction log image                                     | string `0x5e2c7f` (same call sites)                                                           |
+| `_data1812.bin`, `_RCV_OUT.BIN` | underscore-prefixed local disk copies                     | strings `0x5e2a10`, `0x5e2a00`; refs at `0x4acc47`, `0x4b09cc`, `0x4ac68e`                    |
 
 `FUN_004aec90` (worker-thread pump) case `0x8` builds the **GetDataFile request**:
 a 10-byte command whose name field is overwritten with `"data1812.BIN"` (12 B)
@@ -70,15 +70,15 @@ Binary corroboration from `FUN_004a2142` (page scan loop) **and now
 - Page scan walks the DirCode column (`image + 0x6D0 + idx*0x2B` = slot
   0's `+0x0F` byte), which is why a naive reader lands 0x0F into the slot.
 
-| Slot offset | Field | Encoding (observed / plan) |
-| --- | --- | --- |
-| `+0x00..+0x0E` | Name | 15 B NUL-padded ASCII |
-| `+0x0F` | DirCode | slots 0–49: `1..50` (`_itoa`-printed); slots 50–99: `0xFF` device-only |
-| `+0x10..+0x23` | Phone | 20 B NUL-padded ASCII |
-| `+0x24` | DevType | `0=Card, 1=Transmitter, 2=Access Code, 3=Other, 0xFF=empty`; empty test `DevType==0xFF && DirCode∈{0x00,0xFF}` (binary-observed) |
-| `+0x25..+0x27` | Device | uint24 LE |
-| `+0x28` | TZ/MorH | bits 0–6 LSB-first `T0..T6`, bit 7 `MorH` 1=Hold/0=Momentary |
-| `+0x29..+0x2A` | padding | preserved |
+| Slot offset    | Field   | Encoding (observed / plan)                                                                                                       |
+| -------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `+0x00..+0x0E` | Name    | 15 B NUL-padded ASCII                                                                                                            |
+| `+0x0F`        | DirCode | slots 0–49: `1..50` (`_itoa`-printed); slots 50–99: `0xFF` device-only                                                           |
+| `+0x10..+0x23` | Phone   | 20 B NUL-padded ASCII                                                                                                            |
+| `+0x24`        | DevType | `0=Card, 1=Transmitter, 2=Access Code, 3=Other, 0xFF=empty`; empty test `DevType==0xFF && DirCode∈{0x00,0xFF}` (binary-observed) |
+| `+0x25..+0x27` | Device  | uint24 LE                                                                                                                        |
+| `+0x28`        | TZ/MorH | bits 0–6 LSB-first `T0..T6`, bit 7 `MorH` 1=Hold/0=Momentary                                                                     |
+| `+0x29..+0x2A` | padding | preserved                                                                                                                        |
 
 `0x6C1..0x0F26` = slots 0–49 (phone-capable), `0x0F27..0x178C` = slots 50–99
 (device-only). The plan's slot field map is **binary-corroborated end to
@@ -87,59 +87,59 @@ decode padding verified in §4a-2).
 
 ## 4. Field map (names from `1812PLAN.MD` §3.2; ✎ = write observed in `FUN_004944cc` and/or read in `FUN_004a2142`)
 
-| Offset(s) | Field | Notes |
-| --- | --- | --- |
-| `0x0000..0x0001` | Master Code (secret) | uint16 LE, decimal padStart(4) |
-| `0x0002..0x000A` | Header / rand stamp | `FUN_004944cc` writes `sprintf(buf+2,"  %4d",rand())` (7 B `0x0002..0x0008` when `rand()<10000`, 8 B `0x0002..0x0009` when `10000..32767`); `0x000A` untouched (`0xFF`); preserved verbatim on pull-modify-push |
-| `0x000B` ✎ | DoubleRing | |
-| `0x000C` ✎ | CallWaiting | |
-| `0x000D` ✎ | AllowTT/Speaker | fwRev < 12 cannot be 0 |
-| `0x000E..0x0022` | DialAfter + PhoneDARH | 20 B phone |
-| `0x0023` ✎ | TalkTime | true total seconds `10..255` (`0:10..4:15`); `FUN_004c8a80` deletes `"00".."09"` from the `TalkTimeSec` combo box when `min==0`, so `FUN_004944cc`/`FUN_004a2142`'s `+10`/`−10` converts only between combo-box index `0..49` and wire seconds `10..59` |
-| `0x0024` ✎ | NumberRings | 2..9; recv ≥100 → 3 |
-| `0x0025` ✎ | HangUp | recv ≥10 → 0 |
-| `0x0026` | OverrideSec | send-only |
-| `0x0027` ✎ | AnswerIn | |
-| `0x0028` ✎ | AnswerOnRings | ≤ 12 |
-| `0x0029..0x002A` | MasterCodeNeeded / Shared | |
-| `0x002B` ✎ | SystemAttNum | 1-byte uint8, `0..9` UI range (`0` = blank; Receive `004a26b4..004a26bc` dumps `>9` as `"7"`, Send `00494d8b` writes 1 byte); followed immediately by `0x002C..0x003F` `SystemPhoneNum` |
-| `0x002C..0x003F` | SystemPhoneNum | 20 B |
-| `0x0040` ✎ | IntercomMode | inverted 0=Yes, 1=No |
-| `0x0041` ✎ | TCPSupport | 1=TCP, 0=UDP |
-| `0x0042..0x0047` | Password (secret) | |
-| `0x0048` ✎ | CallForward.ActiveFC | |
-| `0x0049..0x010F` | unmapped gap | preserved |
-| `0x0110..0x0137` ✎ | SystemRelayTimes | 2 × 20 B: +0 Name 15 B, +0x0F strTime, +0x10 Momentary, +0x11 Hold, +0x12 Release, +0x13 Hold1Hour (tone 0..9 / 0x0C=None) |
-| `0x0138..0x01AF` | RelayTimes | 6 × 20 B, same layout; relay names live in the Name fields (0x110..0x1AF) |
-| `0x01B0` ✎ | StrikeTimeTries | 0..9 UI range (Send `00494f5b` accepts ≤10 else `"1"`; Receive `004a259e` clamps >9 to `"9"`, 0 = blank) |
-| `0x01B1` ✎ | SlaveMode | inverted 0=Yes, 1=No |
-| `0x01B2` ✎ | StrikeTimeMin | 0..9 UI range (Send `0049501b` accepts ≤10 else `"1"`; Receive `004a262d` clamps >9 to `"9"`, 0 = blank) |
-| `0x01B3..0x0238` ✎ | EmailInfo head | +0x1B3 Name 32 B, +0x1D3 OtherInfo 32 B, +0x1F3 EmailAddress, +0x213 SMTP 32 B, +0x233 DNS1 IPv4, +0x237 SMTP port u16 LE dflt 25 |
-| `0x0239..0x023A` | unmapped gap | 2 B, preserved |
-| `0x023B..0x026F` ✎ | TransactionstoNotifyOn | 53 × 0/1 |
-| `0x0270..0x02D0` | unmapped gap | preserved |
-| `0x02D1..0x0320` ✎ | DevicestoNotifyOn | 20 × 4 B (DevType + uint24 LE; empty 0xFF) |
-| `0x0321..0x053C` ✎ | Holiday | 30 × 18 B: Name 15 B, Month, Day, Year(2-digit) |
-| `0x053D..0x0558` ✎ | TimeZones | 4 × 7 B: Active, Begin[min,hr24], End, Days+Hol MSB-first (0x80=Sun..0x02=Sat, 0x01=Hol), Relays mask |
-| `0x0559..0x0581` ✎ | CallForward | +0x559 CallFrwrd 0/1/2, Name 15 B, Number 20 B, Begin 2 B (`0x57D..0x57E`), End 2 B (`0x57F..0x580`), +0x581 Days+Hol |
-| `0x0582..0x0587` ✎ | DoNotDisturb | Choice 0/1, Begin, End, Days+Hol |
-| `0x0588..0x05A3` | HoldOpen | 4 × 7 B (TimeZones layout) |
-| `0x05A4..0x05B7` ✎ | FacilityCode | 10 × uint16 LE, 0xFFFF empty |
-| `0x05B8..0x06A7` ✎ | FlashCodes | 10 × 24 B: Name 15 B, Begin/End Month/Day, DevType, Device u24 |
-| `0x06A8..0x06C0` ✎ | Accounts CallerID | `+0x6A8` CallerID Number 10 B (ASCII digits, `isdigit`-validated) + `+0x6B2` CallerID Text 15 B |
-| `0x06C1..0x178C` | Residents | 100 × 43 B, §3 |
-| `0x178D` ✎ | GMT_offset | int8 |
-| `0x178E` ✎ | EmailAuthenticationEnb | |
-| `0x178F..0x17AE` | DSLUserID | 32 B |
-| `0x17AF..0x17BE` ✎ | DSLUserPsswrd (secret) | 16 B; writer stores a 16-char string (`0x496986` site) |
-| `0x17BF` ✎ | EmailDsbl | default write `1` |
-| `0x17C0` | RebootRequired | `0x07` / `0x00` |
-| `0x17C1` ✎ | CallerID On/Off | binary-named: 0/1 flag set from the "CallerID OnOff" control in `FUN_004944cc` (not the plan's unnamed byte) |
-| `0x17C2` ✎ | RS-485 expansion relay count | 8 expansion relays `0..6` |
-| `0x17C3..0x17D1` ✎ | Account Name | binary-named: 15-char ASCII pack (`0xf` length) read as CSV column "Account Name" in `FUN_004944cc` |
-| `0x17D2..0x17D3` | slack | 2 B, `0xFF` |
+| Offset(s)          | Field                                           | Notes                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------ | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x0000..0x0001`   | Master Code (secret)                            | uint16 LE, decimal padStart(4)                                                                                                                                                                                                                                                                                                                                                      |
+| `0x0002..0x000A`   | Header / rand stamp                             | `FUN_004944cc` writes `sprintf(buf+2,"  %4d",rand())` (7 B `0x0002..0x0008` when `rand()<10000`, 8 B `0x0002..0x0009` when `10000..32767`); `0x000A` untouched (`0xFF`); preserved verbatim on pull-modify-push                                                                                                                                                                     |
+| `0x000B` ✎         | DoubleRing                                      |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x000C` ✎         | CallWaiting                                     |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x000D` ✎         | AllowTT/Speaker                                 | fwRev < 12 cannot be 0                                                                                                                                                                                                                                                                                                                                                              |
+| `0x000E..0x0022`   | DialAfter + PhoneDARH                           | 20 B phone                                                                                                                                                                                                                                                                                                                                                                          |
+| `0x0023` ✎         | TalkTime                                        | true total seconds `10..255` (`0:10..4:15`); `FUN_004c8a80` deletes `"00".."09"` from the `TalkTimeSec` combo box when `min==0`, so `FUN_004944cc`/`FUN_004a2142`'s `+10`/`−10` converts only between combo-box index `0..49` and wire seconds `10..59`                                                                                                                             |
+| `0x0024` ✎         | NumberRings                                     | 2..9; recv ≥100 → 3                                                                                                                                                                                                                                                                                                                                                                 |
+| `0x0025` ✎         | HangUp                                          | recv ≥10 → 0                                                                                                                                                                                                                                                                                                                                                                        |
+| `0x0026`           | OverrideSec                                     | send-only                                                                                                                                                                                                                                                                                                                                                                           |
+| `0x0027` ✎         | AnswerIn                                        |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x0028` ✎         | AnswerOnRings                                   | ≤ 12                                                                                                                                                                                                                                                                                                                                                                                |
+| `0x0029..0x002A`   | MasterCodeNeeded / Shared                       |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x002B` ✎         | SystemAttNum                                    | 1-byte uint8, `0..9` UI range (`0` = blank; Receive `004a26b4..004a26bc` dumps `>9` as `"7"`, Send `00494d8b` writes 1 byte); followed immediately by `0x002C..0x003F` `SystemPhoneNum`                                                                                                                                                                                             |
+| `0x002C..0x003F`   | SystemPhoneNum                                  | 20 B                                                                                                                                                                                                                                                                                                                                                                                |
+| `0x0040` ✎         | IntercomMode                                    | inverted 0=Yes, 1=No                                                                                                                                                                                                                                                                                                                                                                |
+| `0x0041` ✎         | TCPSupport                                      | 1=TCP, 0=UDP                                                                                                                                                                                                                                                                                                                                                                        |
+| `0x0042..0x0047`   | Password (secret)                               |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x0048` ✎         | CallForward.ActiveFC                            |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x0049..0x010F`   | unmapped gap                                    | preserved                                                                                                                                                                                                                                                                                                                                                                           |
+| `0x0110..0x0137` ✎ | SystemRelayTimes                                | 2 × 20 B: +0 Name 15 B, +0x0F strTime, +0x10 Momentary, +0x11 Hold, +0x12 Release, +0x13 Hold1Hour (tone 0..9 / 0x0C=None)                                                                                                                                                                                                                                                          |
+| `0x0138..0x01AF`   | RelayTimes                                      | 6 × 20 B, same layout; relay names live in the Name fields (0x110..0x1AF)                                                                                                                                                                                                                                                                                                           |
+| `0x01B0` ✎         | StrikeTimeTries                                 | 0..9 UI range (Send `00494f5b` accepts ≤10 else `"1"`; Receive `004a259e` clamps >9 to `"9"`, 0 = blank)                                                                                                                                                                                                                                                                            |
+| `0x01B1` ✎         | SlaveMode                                       | inverted 0=Yes, 1=No                                                                                                                                                                                                                                                                                                                                                                |
+| `0x01B2` ✎         | StrikeTimeMin                                   | 0..9 UI range (Send `0049501b` accepts ≤10 else `"1"`; Receive `004a262d` clamps >9 to `"9"`, 0 = blank)                                                                                                                                                                                                                                                                            |
+| `0x01B3..0x0238` ✎ | EmailInfo head                                  | +0x1B3 Name 32 B, +0x1D3 OtherInfo 32 B, +0x1F3 EmailAddress, +0x213 SMTP 32 B, +0x233 DNS1 IPv4, +0x237 SMTP port u16 LE dflt 25                                                                                                                                                                                                                                                   |
+| `0x0239..0x023A`   | unmapped gap                                    | 2 B, preserved                                                                                                                                                                                                                                                                                                                                                                      |
+| `0x023B..0x026F` ✎ | TransactionstoNotifyOn                          | 53 × 0/1                                                                                                                                                                                                                                                                                                                                                                            |
+| `0x0270..0x02D0`   | unmapped gap                                    | preserved                                                                                                                                                                                                                                                                                                                                                                           |
+| `0x02D1..0x0320` ✎ | DevicestoNotifyOn                               | 20 × 4 B (DevType + uint24 LE; empty 0xFF)                                                                                                                                                                                                                                                                                                                                          |
+| `0x0321..0x053C` ✎ | Holiday                                         | 30 × 18 B: Name 15 B, Month, Day, Year(2-digit)                                                                                                                                                                                                                                                                                                                                     |
+| `0x053D..0x0558` ✎ | TimeZones                                       | 4 × 7 B: Active, Begin[min,hr24], End, Days+Hol MSB-first (0x80=Sun..0x02=Sat, 0x01=Hol), Relays mask                                                                                                                                                                                                                                                                               |
+| `0x0559..0x0581` ✎ | CallForward                                     | +0x559 CallFrwrd 0/1/2, Name 15 B, Number 20 B, Begin 2 B (`0x57D..0x57E`), End 2 B (`0x57F..0x580`), +0x581 Days+Hol                                                                                                                                                                                                                                                               |
+| `0x0582..0x0587` ✎ | DoNotDisturb                                    | Choice 0/1, Begin, End, Days+Hol                                                                                                                                                                                                                                                                                                                                                    |
+| `0x0588..0x05A3`   | HoldOpen                                        | 4 × 7 B (TimeZones layout)                                                                                                                                                                                                                                                                                                                                                          |
+| `0x05A4..0x05B7` ✎ | FacilityCode                                    | 10 × uint16 LE, 0xFFFF empty                                                                                                                                                                                                                                                                                                                                                        |
+| `0x05B8..0x06A7` ✎ | FlashCodes                                      | 10 × 24 B: Name 15 B, Begin/End Month/Day, DevType, Device u24                                                                                                                                                                                                                                                                                                                      |
+| `0x06A8..0x06C0` ✎ | Accounts CallerID                               | `+0x6A8` CallerID Number 10 B (ASCII digits, `isdigit`-validated) + `+0x6B2` CallerID Text 15 B                                                                                                                                                                                                                                                                                     |
+| `0x06C1..0x178C`   | Residents                                       | 100 × 43 B, §3                                                                                                                                                                                                                                                                                                                                                                      |
+| `0x178D` ✎         | GMT_offset                                      | int8                                                                                                                                                                                                                                                                                                                                                                                |
+| `0x178E` ✎         | EmailAuthenticationEnb                          |                                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x178F..0x17AE`   | DSLUserID                                       | 32 B                                                                                                                                                                                                                                                                                                                                                                                |
+| `0x17AF..0x17BE` ✎ | DSLUserPsswrd (secret)                          | 16 B; writer stores a 16-char string (`0x496986` site)                                                                                                                                                                                                                                                                                                                              |
+| `0x17BF` ✎         | EmailDsbl                                       | default write `1`                                                                                                                                                                                                                                                                                                                                                                   |
+| `0x17C0`           | RebootRequired                                  | `0x07` / `0x00`                                                                                                                                                                                                                                                                                                                                                                     |
+| `0x17C1` ✎         | CallerID On/Off                                 | binary-named: 0/1 flag set from the "CallerID OnOff" control in `FUN_004944cc` (not the plan's unnamed byte)                                                                                                                                                                                                                                                                        |
+| `0x17C2` ✎         | RS-485 expansion relay count                    | 8 expansion relays `0..6`                                                                                                                                                                                                                                                                                                                                                           |
+| `0x17C3..0x17D1` ✎ | Account Name                                    | binary-named: 15-char ASCII pack (`0xf` length) read as CSV column "Account Name" in `FUN_004944cc`                                                                                                                                                                                                                                                                                 |
+| `0x17D2..0x17D3`   | slack                                           | 2 B, `0xFF`                                                                                                                                                                                                                                                                                                                                                                         |
 | `0x17D4..0x17E8` ✎ | Network / MAC config (opcode `0x19` tail, 21 B) | Pulled by `FUN_0049de70`, unpacked by `FUN_004a2142` (`L1821–1973`): `0x17D4..0x17D7` `IPAddress` (4 B IPv4), `0x17D8..0x17DB` `GateWayAddress` (4 B IPv4), `0x17DC..0x17DF` `Mask` (4 B IPv4), `0x17E0..0x17E1` `PortNumber` (BE16), `0x17E2` `MultipleSystem` (`0x00`=Yes, non-zero=No), `0x17E3..0x17E8` `MAC_Address` (6 B **reverse byte order**: `buf[0x17E8]:…:buf[0x17E3]`) |
-| `0x17E9..0x17FF` | slack | 23 B, `0xFF` |
+| `0x17E9..0x17FF`   | slack                                           | 23 B, `0xFF`                                                                                                                                                                                                                                                                                                                                                                        |
 
 Note on `0x17D4..0x17E8`: `FUN_0049de70` fills these 21 bytes from opcode `0x19` (`DAT_005e0cc4`) after the 96 data blocks complete. `FUN_004944cc` (upload writer) writes settings through `0x17D1`; `FUN_004a2142` reads the image back into the Access DB (`Accounts` table).
 
@@ -248,14 +248,14 @@ mechanics:
   header (`0x99` is Series-30 only).
   The plan's "102×64" is fully verified, and its "check addr `0x4C80`" is
   confirmed as the BE16 constant at `DAT_005e0cec` (see §4a-2).
-**uint24 device bounds (`0xF423F`/`0x3D08FF`) — REFUTED for this exe.**
-Full-byte searches of `.text`/`.rdata` (ev_2d2e7d3e, ev_9e478e8d, ev_8d9a167):
-neither dword immediate (`3f 42 0f 00`, `ff 08 3d 00`) nor the decimal
-validation strings (`"999999"`, which would also match inside `"3999999"`)
-appear anywhere. The plan's bound constants do not exist in DKS1812.exe —
-treat the Device field as an unbounded uint24 at the file level, with any
-range limiting done in the UI by other means. Do not implement range checks
-against those constants for 1812 files.
+  **uint24 device bounds (`0xF423F`/`0x3D08FF`) — REFUTED for this exe.**
+  Full-byte searches of `.text`/`.rdata` (ev_2d2e7d3e, ev_9e478e8d, ev_8d9a167):
+  neither dword immediate (`3f 42 0f 00`, `ff 08 3d 00`) nor the decimal
+  validation strings (`"999999"`, which would also match inside `"3999999"`)
+  appear anywhere. The plan's bound constants do not exist in DKS1812.exe —
+  treat the Device field as an unbounded uint24 at the file level, with any
+  range limiting done in the UI by other means. Do not implement range checks
+  against those constants for 1812 files.
 
 **Resolved this pass:** `CellPass` is **a magic-password check, not an
 image field and not a dialog control**: `Ordinal_1546` is MFC
@@ -278,46 +278,47 @@ the `0x0E` framing byte (grep miss), the `0x4C80` BE16 constant, the
 password substitution. The plan doc had already replaced the stale uint24
 device bounds (`0xF423F`/`0x3D08FF`) with ≤ 65535 Card/Transmitter and
 0..16777214 Access Code ranges.
+
 ## 8. Source functions
 
-| Address | Role |
-| --- | --- |
-| `FUN_004aec90` | worker-thread pump; case 8 = GetDataFile request builder |
-| `FUN_004ac414` | receive state machine; sets transfer mode `DAT_0060babc` |
-| `FUN_004b0850` | upload thread; `malloc(0x6600)` / `memset(0xFF, 0x1980)` |
-| `FUN_0049de70` | pull collector; 96×64-B blocks, −6 rewind at 0x60, tail to `0x17D4` |
-| `FUN_004a2142` | settings/resident page; in-place image edits, resident scan loop |
-| `FUN_0048dc00` | RCV_OUT processor: header/head-tail walk, record munging, 11-B dedup memcmp |
+| Address        | Role                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| `FUN_004aec90` | worker-thread pump; case 8 = GetDataFile request builder                                                 |
+| `FUN_004ac414` | receive state machine; sets transfer mode `DAT_0060babc`                                                 |
+| `FUN_004b0850` | upload thread; `malloc(0x6600)` / `memset(0xFF, 0x1980)`                                                 |
+| `FUN_0049de70` | pull collector; 96×64-B blocks, −6 rewind at 0x60, tail to `0x17D4`                                      |
+| `FUN_004a2142` | settings/resident page; in-place image edits, resident scan loop                                         |
+| `FUN_0048dc00` | RCV_OUT processor: header/head-tail walk, record munging, 11-B dedup memcmp                              |
 | `FUN_004750d0` | Write/send thread: `0x6E5` message pump, Buffer[2] size check, send/sendto, `0x10/0x11/0x16` ACK framing |
-| `FUN_0049e430` | RCV_OUT pull collector: 102×64-B blocks, −2 rewind (`0x99` branch sets dead locals only) |
+| `FUN_0049e430` | RCV_OUT pull collector: 102×64-B blocks, −2 rewind (`0x99` branch sets dead locals only)                 |
 
 ### §4a. Binary-named settings fields (control names from the writers themselves)
 
 Source: string literals adjacent to each image write in `FUN_004944cc` /
 `FUN_004a2142` (dialog control names). "Conflicts" = differs from plan doc.
 
-| Offset | Binary name | Notes |
-| --- | --- | --- |
-| `0x0B` | Double Ring | ✔ verifies plan (`.text:004947ea–00494927` write order: 0x0B Double Ring, 0x0C Call Waiting, 0x0D AllowTT, 0x0E DialAfter) |
-| `0x0C` | Call Waiting | ✔ verifies plan |
-| `0x0D` | AllowTT (allow TouchTone) | ✔ verifies plan |
-| `0x0E` | DialAfter | ✔ verifies plan |
-| `0x2B` | SystemAttNum | `atoi` of control → count/index of system phone numbers (`SystemPhoneNum` follows at `0x2C..0x3F`) |
-| `0x40` | Intercom mode | ✔ verifies plan (Intercom/Slave) |
-| `0x41` | TCPSupport | ✔ verifies plan (`1=TCP, 0=UDP`; Speaker/AllowTT is verified at `0x0D`) |
-| `0x237/0x238` | SMTP Port | u16 LE, default `0x19` (25); `atoi` of the port control (`.text:004961c7–0049621b`). An earlier revision of this doc called this RebootRequired — that flag is `0x17C0`, after `JMP LAB_00496295` |
-| `0x23B` | Notify | flag |
-| `0x2D1` | DevType / DevNumber | device page fields |
-| `0x321` | Holiday table start | Holiday/Month labels — ✔ plan's holidays |
-| `0x53D..0x558` | Time-Zone schedule, 4 entries × 7 B | BeginTime/Select labels; entry stride 7 |
-| `0x559..0x581` | CallForward | `0x559` = `CallFrwrd` (`0/1/2`), `0x55A..0x568` = `Name` (15 B), `0x569..0x57C` = `Number` (20 B), `0x57D..0x580` = Begin/End (2+2 B), `0x581` = Days+Hol |
-| `0x582..0x587` | DoNotDisturb | `0x582` Choice (`0/1`), `0x583..0x586` Begin/End, `0x587` Days+Hol |
-| `0x588..0x5A3` | HoldOpen schedule cluster | 4 × 7 B (TimeZones layout); SQL `UPDATE HoldOpen SET` builder adjacent |
-| `0x5B8..0x6A7` | 10-entry × 24-B named-device table (FlashCodes, 240 B) | Name 15 B at +0x00..+0x0E; Begin/End Month/Day (0xFF = blank) at +0x0F..+0x12; DevType +0x13; Device u24 +0x14..+0x16; TZ/Hold +0x17 |
-| `0x178E` | EmailAuthenticationEnb (flag) | cluster also shows the CellPass magic-password check + GMT_offset |
-| `0x17BF` | EmailDsbl (email disabled flag) | ✔ plan's email region |
+| Offset         | Binary name                                            | Notes                                                                                                                                                                                             |
+| -------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x0B`         | Double Ring                                            | ✔ verifies plan (`.text:004947ea–00494927` write order: 0x0B Double Ring, 0x0C Call Waiting, 0x0D AllowTT, 0x0E DialAfter)                                                                        |
+| `0x0C`         | Call Waiting                                           | ✔ verifies plan                                                                                                                                                                                   |
+| `0x0D`         | AllowTT (allow TouchTone)                              | ✔ verifies plan                                                                                                                                                                                   |
+| `0x0E`         | DialAfter                                              | ✔ verifies plan                                                                                                                                                                                   |
+| `0x2B`         | SystemAttNum                                           | `atoi` of control → count/index of system phone numbers (`SystemPhoneNum` follows at `0x2C..0x3F`)                                                                                                |
+| `0x40`         | Intercom mode                                          | ✔ verifies plan (Intercom/Slave)                                                                                                                                                                  |
+| `0x41`         | TCPSupport                                             | ✔ verifies plan (`1=TCP, 0=UDP`; Speaker/AllowTT is verified at `0x0D`)                                                                                                                           |
+| `0x237/0x238`  | SMTP Port                                              | u16 LE, default `0x19` (25); `atoi` of the port control (`.text:004961c7–0049621b`). An earlier revision of this doc called this RebootRequired — that flag is `0x17C0`, after `JMP LAB_00496295` |
+| `0x23B`        | Notify                                                 | flag                                                                                                                                                                                              |
+| `0x2D1`        | DevType / DevNumber                                    | device page fields                                                                                                                                                                                |
+| `0x321`        | Holiday table start                                    | Holiday/Month labels — ✔ plan's holidays                                                                                                                                                          |
+| `0x53D..0x558` | Time-Zone schedule, 4 entries × 7 B                    | BeginTime/Select labels; entry stride 7                                                                                                                                                           |
+| `0x559..0x581` | CallForward                                            | `0x559` = `CallFrwrd` (`0/1/2`), `0x55A..0x568` = `Name` (15 B), `0x569..0x57C` = `Number` (20 B), `0x57D..0x580` = Begin/End (2+2 B), `0x581` = Days+Hol                                         |
+| `0x582..0x587` | DoNotDisturb                                           | `0x582` Choice (`0/1`), `0x583..0x586` Begin/End, `0x587` Days+Hol                                                                                                                                |
+| `0x588..0x5A3` | HoldOpen schedule cluster                              | 4 × 7 B (TimeZones layout); SQL `UPDATE HoldOpen SET` builder adjacent                                                                                                                            |
+| `0x5B8..0x6A7` | 10-entry × 24-B named-device table (FlashCodes, 240 B) | Name 15 B at +0x00..+0x0E; Begin/End Month/Day (0xFF = blank) at +0x0F..+0x12; DevType +0x13; Device u24 +0x14..+0x16; TZ/Hold +0x17                                                              |
+| `0x178E`       | EmailAuthenticationEnb (flag)                          | cluster also shows the CellPass magic-password check + GMT_offset                                                                                                                                 |
+| `0x17BF`       | EmailDsbl (email disabled flag)                        | ✔ plan's email region                                                                                                                                                                             |
 
-*(All previously-unnamed single bytes from the ±15-line string scan — `0x23..0x28` TalkTime..AnswerOnRings, `0x48` CallForward.ActiveFC, `0x1B0..0x1B2` StrikeTimeTries/SlaveMode/StrikeTimeMin, `0x582..0x587` DoNotDisturb, `0x5A4..0x5B7` FacilityCode, `0x178D` GMT_offset — are mapped in §4 and decoded in §4a-2 below.)*
+_(All previously-unnamed single bytes from the ±15-line string scan — `0x23..0x28` TalkTime..AnswerOnRings, `0x48` CallForward.ActiveFC, `0x1B0..0x1B2` StrikeTimeTries/SlaveMode/StrikeTimeMin, `0x582..0x587` DoNotDisturb, `0x5A4..0x5B7` FacilityCode, `0x178D` GMT_offset — are mapped in §4 and decoded in §4a-2 below.)_
 
 ### §4a-2. Final decode pass (`FUN_004a2142`, gap dump) — last ⚠ items
 
@@ -332,7 +333,7 @@ Source: string literals adjacent to each image write in `FUN_004944cc` /
 - **`0x1B0`/`0x1B2` = single-digit counts (displayed only `< 10`)**;
   **`0x1B1` = 0/1 flag** (two-branch display).
 - **`0x178D` = GMT offset, signed byte** — decode does `if (v > 0x7F)
-  v -= 0x100`; sits in the EmailInfo/CellPass cluster next to
+v -= 0x100`; sits in the EmailInfo/CellPass cluster next to
   `0x178E` (EmailAuthenticationEnb).
 - **Resident `+0x29..+0x2A` (“padding”)** — no reader or writer anywhere in
   the decompiled set touches `0x6EA/0x6EB` (slot+0x29/+0x2A); the plan's

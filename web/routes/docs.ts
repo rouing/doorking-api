@@ -13,9 +13,13 @@ import type { Modules } from '../modules.ts';
 
 const PKG_VERSION: string = (() => {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')) as { version?: string };
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8'),
+    ) as { version?: string };
     return pkg.version || '1.0.0';
-  } catch { return '1.0.0'; }
+  } catch {
+    return '1.0.0';
+  }
 })();
 
 /**
@@ -26,7 +30,8 @@ const PKG_VERSION: string = (() => {
  */
 export function docsRoutes(modules: Modules): Route[] {
   const { config, HERE, store } = modules.context;
-  const { allAllowedPublicHosts, isInternalRequest, isPublicHost, verifiedDomainsSnapshot } = modules.auth;
+  const { allAllowedPublicHosts, isInternalRequest, isPublicHost, verifiedDomainsSnapshot } =
+    modules.auth;
   const MANUAL = path.join(HERE, '..', 'docs', 'MANUAL.md');
   const PRIVACY = path.join(HERE, '..', 'docs', 'PRIVACY.md');
   /**
@@ -36,7 +41,10 @@ export function docsRoutes(modules: Modules): Route[] {
   const DOCS_DIR = path.join(HERE, '..', 'docs');
   const SWAGGER_DIR = path.join(HERE, '..', 'node_modules', 'swagger-ui-dist');
   const SWAGGER_FILES: Record<string, string> = {
-    'swagger-ui.css': 'text/css', 'swagger-ui-bundle.js': 'text/javascript', 'favicon-32x32.png': 'image/png', 'favicon-16x16.png': 'image/png',
+    'swagger-ui.css': 'text/css',
+    'swagger-ui-bundle.js': 'text/javascript',
+    'favicon-32x32.png': 'image/png',
+    'favicon-16x16.png': 'image/png',
   };
   const DOCS_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -46,7 +54,10 @@ export function docsRoutes(modules: Modules): Route[] {
   const DOCS_INIT = `window.ui = SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#swagger-ui', deepLinking: true, persistAuthorization: false,
   tryItOutEnabled: false, displayRequestDuration: true, defaultModelsExpandDepth: 0 });`;
   const noCacheFile = (reply: FastifyReply, file: string, dir: string, type: string) =>
-    reply.header('Cache-Control', 'no-cache').type(type).sendFile(file, dir, { cacheControl: false });
+    reply
+      .header('Cache-Control', 'no-cache')
+      .type(type)
+      .sendFile(file, dir, { cacheControl: false });
   const renderedDocs = new Map<string, { mtimeMs: number; html: string }>();
   async function cachedHelpPage(file: string, title?: string): Promise<string> {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers only pass static repo-relative markdown constants
@@ -79,15 +90,18 @@ export function docsRoutes(modules: Modules): Route[] {
       await store.db.query('SELECT 1');
       return [200, { ok: true, service: 'doorking-api', version: PKG_VERSION }];
     }),
-    route('GET', '/api/version', 'public', () => [200, {
-      service: 'doorking-api',
-      version: PKG_VERSION,
-      apiVersion: 'v1',
-      passwordMinLength: dk.PASSWORD_MIN,
-      noteMaxLength: dk.NOTE_MAX,
-      maxCardsPerEntry: dk.MAX_CARDS_PER_ENTRY,
-      apiKeyScopes: dk.API_KEY_SCOPES,
-    }]),
+    route('GET', '/api/version', 'public', () => [
+      200,
+      {
+        service: 'doorking-api',
+        version: PKG_VERSION,
+        apiVersion: 'v1',
+        passwordMinLength: dk.PASSWORD_MIN,
+        noteMaxLength: dk.NOTE_MAX,
+        maxCardsPerEntry: dk.MAX_CARDS_PER_ENTRY,
+        apiKeyScopes: dk.API_KEY_SCOPES,
+      },
+    ]),
     // Introspects a gate API key (`Authorization: Bearer dkg_...`) so remote MCP / clients discover the key's gate, role & scopes.
     route('GET', '/api/key-info', 'public', ({ session }) => {
       if (!session?.apiKey) return [401, { error: 'Invalid or expired API key' }];
@@ -97,11 +111,26 @@ export function docsRoutes(modules: Modules): Route[] {
     // Android Digital Asset Links for App Links & Credential Manager passkey verification.
     route('GET', '/.well-known/assetlinks.json', 'public', ({ reply }) => {
       const { packageName, sha256CertFingerprints } = config.android;
-      const body = packageName && sha256CertFingerprints.length ? [{
-        relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.get_login_creds'],
-        target: { namespace: 'android_app', package_name: packageName, sha256_cert_fingerprints: sha256CertFingerprints },
-      }] : [];
-      return reply.header('Cache-Control', 'no-cache').type('application/json; charset=utf-8').send(body);
+      const body =
+        packageName && sha256CertFingerprints.length
+          ? [
+              {
+                relation: [
+                  'delegate_permission/common.handle_all_urls',
+                  'delegate_permission/common.get_login_creds',
+                ],
+                target: {
+                  namespace: 'android_app',
+                  package_name: packageName,
+                  sha256_cert_fingerprints: sha256CertFingerprints,
+                },
+              },
+            ]
+          : [];
+      return reply
+        .header('Cache-Control', 'no-cache')
+        .type('application/json; charset=utf-8')
+        .send(body);
     }),
 
     // Direct signed Android APK download (configured via `android.apkPath` in config.json).
@@ -114,20 +143,42 @@ export function docsRoutes(modules: Modules): Route[] {
         return [404, { error: 'Android APK is not available on this server' }];
       }
       reply.header('Content-Disposition', 'attachment; filename="doorking-gate.apk"');
-      return noCacheFile(reply, path.basename(apkPath), path.dirname(apkPath), 'application/vnd.android.package-archive');
+      return noCacheFile(
+        reply,
+        path.basename(apkPath),
+        path.dirname(apkPath),
+        'application/vnd.android.package-archive',
+      );
     }),
 
     // The user guide (docs/MANUAL.md) and privacy policy (docs/PRIVACY.md) as pages, cached by mtime so edits show at once. Public: no gate data.
-    route('GET', '/help', 'public', async ({ reply }) => reply.type('text/html; charset=utf-8').send(await cachedHelpPage(MANUAL))),
-    route('GET', '/privacy', 'public', async ({ reply }) => reply.type('text/html; charset=utf-8').send(await cachedHelpPage(PRIVACY, 'Privacy Policy · DoorKing Gate Manager'))),
+    route('GET', '/help', 'public', async ({ reply }) =>
+      reply.type('text/html; charset=utf-8').send(await cachedHelpPage(MANUAL)),
+    ),
+    route('GET', '/privacy', 'public', async ({ reply }) =>
+      reply
+        .type('text/html; charset=utf-8')
+        .send(await cachedHelpPage(PRIVACY, 'Privacy Policy · DoorKing Gate Manager')),
+    ),
 
     // The API-key routes as OpenAPI (public: it holds no data) and the browsable docs page.
-    route('GET', '/api/openapi.json', 'public', ({ reply }) => noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8')),
-    route('GET', '/api/docs', 'public', ({ reply }) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE)),
-    route('GET', '/api/docs/', 'public', ({ reply }) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE)),
+    route('GET', '/api/openapi.json', 'public', ({ reply }) =>
+      noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8'),
+    ),
+    route('GET', '/api/docs', 'public', ({ reply }) =>
+      reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE),
+    ),
+    route('GET', '/api/docs/', 'public', ({ reply }) =>
+      reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE),
+    ),
     route('GET', '/api/docs/:file', 'public', ({ params, reply }) => {
-      if (params.file === 'openapi.json') return noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8');
-      if (params.file === 'init.js') return reply.header('Cache-Control', 'no-cache').type('text/javascript; charset=utf-8').send(DOCS_INIT);
+      if (params.file === 'openapi.json')
+        return noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8');
+      if (params.file === 'init.js')
+        return reply
+          .header('Cache-Control', 'no-cache')
+          .type('text/javascript; charset=utf-8')
+          .send(DOCS_INIT);
       const type = SWAGGER_FILES[params.file];
       if (!type) return [404, { error: 'Not found' }];
       return noCacheFile(reply, params.file, SWAGGER_DIR, type);

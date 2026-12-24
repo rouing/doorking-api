@@ -32,8 +32,8 @@ It pulls residents and transactions from the gate, maintains a local working cop
 
 The screenshots below show the companion Web UI running against sample data (a fictional "Maple Court HOA" gate with `555-01xx` numbers).
 
-| Residents | Transactions |
-|---|---|
+| Residents                                         | Transactions                                            |
+| ------------------------------------------------- | ------------------------------------------------------- |
 | ![Residents page](docs/screenshots/residents.png) | ![Transactions page](docs/screenshots/transactions.png) |
 
 ![Sign-in page](docs/screenshots/login.png)
@@ -41,6 +41,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 ## Features
 
 ### Gate Synchronization & Hardware Control
+
 - **Eight connection types, on-site Web Serial fallback & dual-panel support:** Supports DKS Cloud SOAP (**DKS Cellular** `dks_cellular`, **DKS Data over IP** `dks_data_ip`, **DKS VoIP Voice + Data** `dks_voip`, and **IM Server Modem** `im_server_modem` with incremental `last_tx_marker` transaction pulls), opt-in server-side direct streams (**Network (TCP)** `network_tcp` for 1830-185 TCP/IP adapters on Series 30 or direct TCP on 1812, **RS-232 Direct** `rs232` for server-attached serial ports across Series 30, Series 4E, and 1812, and **Serial Bridge** `serial_bridge` on Series 30 only), client-bridged **Local RS-232 (Web Serial)** (`local_serial`, syncing `131,072`-byte `FULLHTTP.BIN` board images, `100,006`-byte `rcv_out.bin` transaction buffers, and live relay commands from a desktop Chromium browser with a USB-to-RS-232 adapter—both for offline `local_serial` gates and as an on-site fallback on any existing gate), and dual-panel sites sharing one DKS System Phone (`dksPhone` with synthetic `900...` gate keys).
 - **Series 4E & per-gate board profiles:** Supports **Series 4E** controllers (`1803PC`, `1815`, `1817`, `1818`) over `im_server_modem`, `rs232`, and `local_serial` with server-published capabilities. Each gate can store an optional board profile (`boardModel`, `boardRevision`, and `memPlus` on Series 4E) used to determine available features, relay availability, baud rates, and send-time `profileBlockers`.
 - **DoorKing 1812 Access Plus support:** The handshake accepts any 4-digit system ID (`1000`–`9999`; `1971` on known boards, logging a warning for others), and requires compatibility code `AA`. The standalone 1812 Plus and keypad-only 1812 Classic cannot be programmed from a computer and are not supported. Supports `series1812` gates over **DKS Cellular**, **IM Server Modem**, direct **Network (TCP)** (default port `1500`), **RS-232 Direct** (flow control off by default), and browser **Web Serial** (`local_serial`)—with 100 slots (50 directory + 50 device-only, auto-allocated on import when omitted), server-suggested 5-digit entry codes, 8 relays (`0`–`7`, board-derived relay names, Hold/Release live relays over `dks_cellular` and `network_tcp` including `'Unknown'` communication-error state), and 12 firmware-gated settings groups. Relays are tap-to-act with a manual refresh and are never polled in the background, because a direct `network_tcp` connection pauses the board's own transaction emails while it is open. Sending changes to a 1812 board is off by default (`dks.enable1812Writes: false`, env `DKS_ENABLE_1812_WRITES`): `POST /send` and `send` schedules return `409` and clients disable **Send**, while pulls, live relays, and working-copy edits keep working. The switch stays off by default until sends have been verified on physical 1812 hardware.
@@ -52,10 +53,12 @@ The screenshots below show the companion Web UI running against sample data (a f
 - **Scheduled jobs:** Automate sends, resident pulls, transaction pulls, and camera clip downloads on recurring schedules.
 
 ### Cameras & Media
+
 - **Dahua / Amcrest P2P integration:** Reaches recorders by serial number over Dahua's P2P cloud without port forwarding.
 - **Event snapshots & clips:** Automatically grabs still images or 2-minute video clips for gate transactions, with optional per-channel relay mapping (`channels[].relays`) so each event only records cameras covering the triggered entrance, plus on-demand live snapshots.
 
 ### Multi-Tenant Domains, Identity & Branding
+
 - **Authentication & step-up security:** Local scrypt accounts, WebAuthn passkeys, push-notification passkey approval with 2-digit number matching, and Android Keystore ECDSA P-256 hardware biometric verification (`biometric_keys`).
 - **Per-gate custom domains (`gate_domains`):** Bind custom hostnames (`GET/PUT/DELETE /api/gates/:phone/domain` and `POST /api/gates/:phone/domain/verify`) with CNAME/A/AAAA and `_doorking-verify` TXT ownership checks, zero-restart Caddy On-Demand TLS validation (`GET /internal/caddy/ask`), and dynamic MCP host allowlisting (`GET /internal/allowed-hosts`).
 - **Per-gate OIDC Single Sign-On (`gate_sso_providers`):** Email-first discovery (`POST /api/auth/lookup` and `POST /api/sso/discover`), SSRF-hardened DNS-pinned OIDC discovery, multi-domain `redirectUris`, per-user `sso_mode` (`off` / `optional` / `required`), and strict per-gate tenant isolation.
@@ -64,10 +67,12 @@ The screenshots below show the companion Web UI running against sample data (a f
 - **Role-based access:** Per-gate `admin`, `editor`, `read-only`, and `resident` roles, email invitations, password resets, and full audit history with field-level before/after diffs and one-click revert.
 
 ### Outbound Email & Notifications
+
 - **Per-gate outbound email (`gate_email_settings`):** Each gate can send mail through the shared platform SMTP server or its own Bring-Your-Own (BYO) SMTP server (`GET/PUT/DELETE /api/gates/:phone/email-settings`). Per-gate SMTP credentials are encrypted at rest with AES-256-GCM, sent over a DNS-pinned SSRF-safe transport, support custom `fromName` and `replyTo` headers, and include a live verification endpoint (`POST /api/gates/:phone/email-settings/test`) and delivery log (`GET /api/gates/:phone/emails`).
 - **Push & email alerts:** Web Push and FCM notifications, per-user Email & Push `alertPrefs`, and per-gate `alerts` rules (extra recipients, repeated denied entry code thresholds, admin audit alerts, and `POST /api/gates/:phone/alerts/test`).
 
 ### Resident Portal, MCP & REST API
+
 - **Resident Self-Service Portal:** Fast non-blocking "Buzz Me In" momentary relay pulse (`POST /api/portal/gates/:phone/buzz`, returning in ~1.5–2.2s with `cooldownSeconds` while background release is guarded by `relay_timers`; supports admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, self-service directory change requests, and `residentSelfService` auto-send routing (sending self-service code reroll and directory visibility auto-sends to `residentChanges` alerts rather than `adminAudit`).
 - **Delegated AI / MCP access:** Mint scoped, revocable bearer tokens (`POST /api/session/mint-bearer`) with per-gate and per-relay permissions (`social_resident` sessions restricted strictly to `doorking:portal`), manageable under Connected AI Clients.
 - **OpenAPI 3.1 & Swagger UI:** Per-gate API keys, interactive Swagger UI at `/api/docs`, and machine-readable specification at `/api/openapi.json`.
@@ -121,14 +126,14 @@ For a Compose build, [docker-compose.yml](docker-compose.yml) supplies the `npmr
 
 Settings live in `config.json` (see [INSTALL.md](docs/INSTALL.md) for every field). For container and service deployments, database and network settings can also be supplied via environment variables:
 
-| Variable | Description |
-|---|---|
-| `DATABASE_URL` | Full PostgreSQL connection string (overrides `database.*` in `config.json`) |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Discrete PostgreSQL connection parameters |
-| `PUBLIC_HOST` | Canonical public hostname (e.g., `gate.example.com`) for WebAuthn, OIDC, and links |
-| `PUBLIC_IP` | Public IPv4/IPv6 address (e.g., `203.0.113.10`) verified by Caddy On-Demand TLS when matching custom domains |
-| `DKS_SEND_OLD_STAMP` | `true` or `false` (default `true`; overrides `dks.sendOldStamp`). On DKS Cloud sends to Series 30 and Series 4E gates, writes fresh download stamps so other DoorKing software can tell the board was changed; DKS Cellular and IM Server Modem sends also carry the last pull's stamps as `OldSendStamp`. Does not affect direct-link or Web Serial stamp checks. Set `false` to skip sending stamps |
-| `DKS_ENABLE_1812_WRITES` | `true` or `false` (default `false`; overrides `dks.enable1812Writes`). Operator kill switch for sending changes to DoorKing 1812 boards: while `false`, `POST /send` and `send` schedules on 1812 gates return `409` and clients disable **Send**; the working copy can still be edited and saved |
+| Variable                                                 | Description                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                           | Full PostgreSQL connection string (overrides `database.*` in `config.json`)                                                                                                                                                                                                                                                                                                                           |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Discrete PostgreSQL connection parameters                                                                                                                                                                                                                                                                                                                                                             |
+| `PUBLIC_HOST`                                            | Canonical public hostname (e.g., `gate.example.com`) for WebAuthn, OIDC, and links                                                                                                                                                                                                                                                                                                                    |
+| `PUBLIC_IP`                                              | Public IPv4/IPv6 address (e.g., `203.0.113.10`) verified by Caddy On-Demand TLS when matching custom domains                                                                                                                                                                                                                                                                                          |
+| `DKS_SEND_OLD_STAMP`                                     | `true` or `false` (default `true`; overrides `dks.sendOldStamp`). On DKS Cloud sends to Series 30 and Series 4E gates, writes fresh download stamps so other DoorKing software can tell the board was changed; DKS Cellular and IM Server Modem sends also carry the last pull's stamps as `OldSendStamp`. Does not affect direct-link or Web Serial stamp checks. Set `false` to skip sending stamps |
+| `DKS_ENABLE_1812_WRITES`                                 | `true` or `false` (default `false`; overrides `dks.enable1812Writes`). Operator kill switch for sending changes to DoorKing 1812 boards: while `false`, `POST /send` and `send` schedules on 1812 gates return `409` and clients disable **Send**; the working copy can still be edited and saved                                                                                                     |
 
 ## Usage
 
@@ -159,17 +164,17 @@ node cli.ts emails           # inspect outbound email delivery history
 
 ## Documentation
 
-| Document | Audience | Contents |
-|---|---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | Administrators | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
-| [docs/MANUAL.md](docs/MANUAL.md) | Operators & Residents | Plain-language user guide (also served in-app under **Help**) |
-| [docs/API.md](docs/API.md) | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Contributors | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure |
-| [docs/DB.md](docs/DB.md) | Contributors | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference |
-| [docs/BITMAP.md](docs/BITMAP.md) | Hardware Developers | Byte-level layout of Series-30 controller memory blocks |
-| [docs/BITMAP-1812.md](docs/BITMAP-1812.md) | Hardware Developers | Byte-level layout of DoorKing 1812 `data1812.BIN` images |
-| [docs/PRIVACY.md](docs/PRIVACY.md) | Users & Administrators | Privacy policy, telemetry opt-in details, and data retention |
-| [docs/openapi.json](docs/openapi.json) | Tooling & Codegen | Complete OpenAPI 3.1 specification |
+| Document                                     | Audience                 | Contents                                                                                                                                     |
+| -------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [docs/INSTALL.md](docs/INSTALL.md)           | Administrators           | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
+| [docs/MANUAL.md](docs/MANUAL.md)             | Operators & Residents    | Plain-language user guide (also served in-app under **Help**)                                                                                |
+| [docs/API.md](docs/API.md)                   | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples                                                               |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Contributors             | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure                                         |
+| [docs/DB.md](docs/DB.md)                     | Contributors             | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference                                                                    |
+| [docs/BITMAP.md](docs/BITMAP.md)             | Hardware Developers      | Byte-level layout of Series-30 controller memory blocks                                                                                      |
+| [docs/BITMAP-1812.md](docs/BITMAP-1812.md)   | Hardware Developers      | Byte-level layout of DoorKing 1812 `data1812.BIN` images                                                                                     |
+| [docs/PRIVACY.md](docs/PRIVACY.md)           | Users & Administrators   | Privacy policy, telemetry opt-in details, and data retention                                                                                 |
+| [docs/openapi.json](docs/openapi.json)       | Tooling & Codegen        | Complete OpenAPI 3.1 specification                                                                                                           |
 
 ## Security
 
@@ -183,16 +188,16 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 
 ## Related Repositories
 
-| Repository | Description |
-|---|---|
-| **[`rouing/doorking-api`](https://github.com/rouing/doorking-api)** | Headless Fastify REST API, PostgreSQL 18 store, DKS Cloud SOAP & direct transports, Series 30 / 4E / 1812 binary codecs, and OpenAPI docs |
-| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui) | React 19 + Material 3 (`floor/material`) + Vite 8 PWA with Web Serial (`local_serial`) and live bridge provisioning |
-| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp) | REST-backed MCP server (`@rouing/doorking-mcp`) with stdio & Streamable HTTP, OAuth 2.1, and per-relay scopes |
-| [`rouing/doorking-protocol`](https://github.com/rouing/doorking-protocol) | Shared browser-safe TypeScript package (`@rouing/doorking-protocol`) for Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts |
-| [`rouing/doorking-android`](https://github.com/rouing/doorking-android) | Native Kotlin + Jetpack Compose Material 3 app for Android, Wear OS widgets, Android Auto, and AppFunctions |
-| [`rouing/doorking-win`](https://github.com/rouing/doorking-win) | Native Windows 11 WinUI 3 + Windows App SDK + .NET 10 desktop client (ARM64 & x64) |
-| [`rouing/doorking-lora-bridge`](https://github.com/rouing/doorking-lora-bridge) | ESP32-P4 Rev 3.x RS-232/LoRa USB-to-WSS bridge firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`) |
-| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker) | Public Docker Compose + Caddy On-Demand TLS deployment consuming multi-arch GHCR images |
+| Repository                                                                      | Description                                                                                                                                       |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **[`rouing/doorking-api`](https://github.com/rouing/doorking-api)**             | Headless Fastify REST API, PostgreSQL 18 store, DKS Cloud SOAP & direct transports, Series 30 / 4E / 1812 binary codecs, and OpenAPI docs         |
+| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui)             | React 19 + Material 3 (`floor/material`) + Vite 8 PWA with Web Serial (`local_serial`) and live bridge provisioning                               |
+| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp)                 | REST-backed MCP server (`@rouing/doorking-mcp`) with stdio & Streamable HTTP, OAuth 2.1, and per-relay scopes                                     |
+| [`rouing/doorking-protocol`](https://github.com/rouing/doorking-protocol)       | Shared browser-safe TypeScript package (`@rouing/doorking-protocol`) for Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts |
+| [`rouing/doorking-android`](https://github.com/rouing/doorking-android)         | Native Kotlin + Jetpack Compose Material 3 app for Android, Wear OS widgets, Android Auto, and AppFunctions                                       |
+| [`rouing/doorking-win`](https://github.com/rouing/doorking-win)                 | Native Windows 11 WinUI 3 + Windows App SDK + .NET 10 desktop client (ARM64 & x64)                                                                |
+| [`rouing/doorking-lora-bridge`](https://github.com/rouing/doorking-lora-bridge) | ESP32-P4 Rev 3.x RS-232/LoRa USB-to-WSS bridge firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`)                                         |
+| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)           | Public Docker Compose + Caddy On-Demand TLS deployment consuming multi-arch GHCR images                                                           |
 
 ## Contributing
 
@@ -210,6 +215,7 @@ npm start                        # start the API server on http://127.0.0.1:8080
 ```
 
 Before opening a pull request:
+
 1. Run `npm run typecheck` and `npm test` and confirm both pass.
 2. Update `docs/openapi.json` and `docs/API.md` if you add or modify any `/api/*` route, parameter, or response schema.
 
@@ -221,4 +227,4 @@ This is an independent open-source project and is not affiliated with, endorsed 
 
 Licensed under the [MIT License](LICENSE).
 
-*Last reviewed: 2026-12-22*
+_Last reviewed: 2026-12-22_

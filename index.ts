@@ -54,21 +54,54 @@ export * from './src/logging.ts';
 export * from './src/errors.ts';
 export * from './src/text.ts';
 export {
-  assertSafeUrl, BLOCKED_HOSTNAME_RE, createPinnedLookup, createSafeFetch, isBlockedHost,
-  isBlockedHostname, isBlockedIp, isLoopbackHost, pinnedNodeFetch, resolveSafeTarget,
-  type DnsLookupFn, type ResolvedAddress, type ResolvedTarget, type ResolveSafeTargetOptions,
+  assertSafeUrl,
+  BLOCKED_HOSTNAME_RE,
+  createPinnedLookup,
+  createSafeFetch,
+  isBlockedHost,
+  isBlockedHostname,
+  isBlockedIp,
+  isLoopbackHost,
+  pinnedNodeFetch,
+  resolveSafeTarget,
+  type DnsLookupFn,
+  type ResolvedAddress,
+  type ResolvedTarget,
+  type ResolveSafeTargetOptions,
   type SafeFetchOptions,
 } from './src/net-safety.ts';
 export { boardNoticesFor1812 } from './src/settings-1812.ts';
 export { attachBoardNotices } from './src/families/index.ts';
 export {
-  CONN_TYPES, SOAP_CONN_TYPES, DIRECT_CONN_TYPES, CLIENT_CONN_TYPES, SYSTEM_FAMILIES,
-  isDirectConnType, isSoapConnType, isClientConnType, isSystemFamily,
+  CONN_TYPES,
+  SOAP_CONN_TYPES,
+  DIRECT_CONN_TYPES,
+  CLIENT_CONN_TYPES,
+  SYSTEM_FAMILIES,
+  isDirectConnType,
+  isSoapConnType,
+  isClientConnType,
+  isSystemFamily,
 } from './src/types.ts';
 export type {
-  ConnType, SoapConnType, DirectConnType, ClientConnType, SystemFamily, BoardInfo, BoardNotice, BoardFiles, AreaCodeMode,
-  BoardModel, BoardRevision, MemPlus, RelayHold,
-  GateCapabilities, GateLoginInfo, GateSettingKind, GateSettingOption, TransportsInfo,
+  ConnType,
+  SoapConnType,
+  DirectConnType,
+  ClientConnType,
+  SystemFamily,
+  BoardInfo,
+  BoardNotice,
+  BoardFiles,
+  AreaCodeMode,
+  BoardModel,
+  BoardRevision,
+  MemPlus,
+  RelayHold,
+  GateCapabilities,
+  GateLoginInfo,
+  GateSettingKind,
+  GateSettingOption,
+  TransportsInfo,
 } from './src/types.ts';
 export * from './src/families/index.ts';
 export * from './src/transports/index.ts';

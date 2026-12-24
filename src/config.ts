@@ -19,7 +19,11 @@ import type { Series30Timing } from '@rouing/doorking-protocol/series30';
 
 interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used
-  host: string; port: number; name: string; user: string; password: string;
+  host: string;
+  port: number;
+  name: string;
+  user: string;
+  password: string;
   poolSize: number;
   testName: string; // database the tests use (one throwaway schema per test), same login
 }
@@ -39,8 +43,15 @@ export interface SsoRoleMap {
   map: Record<string, StaffGateRole>;
 }
 export interface SsoProvider {
-  id: string; name: string; issuer: string; clientId: string; clientSecret: string;
-  allowedDomains: string[]; autoCreate: boolean; passwords: boolean; maxAgeHours: number;
+  id: string;
+  name: string;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  allowedDomains: string[];
+  autoCreate: boolean;
+  passwords: boolean;
+  maxAgeHours: number;
   strongAcrs?: string[];
   roleMap?: SsoRoleMap;
   /** Gate phone digits this per-gate DB SSO provider is scoped to. */
@@ -80,28 +91,66 @@ export interface CustomDomainsConfig {
 }
 /** Direct (non-DKS-Cloud) gate links: Series-30 raw stream over TCP (e.g. a 1830-185) or a local RS-232 port. Off by default. */
 export interface TransportsConfig {
-  network: { enabled: boolean; allowPrivateIps: boolean; allowedCidrs: string[]; allowedPorts: number[] };
+  network: {
+    enabled: boolean;
+    allowPrivateIps: boolean;
+    allowedCidrs: string[];
+    allowedPorts: number[];
+  };
   serial: { enabled: boolean; allowedDevices: string[] };
-  bridge: { enabled: boolean; timing: Partial<Series30Timing>; creditWindowBytes: number; radioQueries: boolean };
+  bridge: {
+    enabled: boolean;
+    timing: Partial<Series30Timing>;
+    creditWindowBytes: number;
+    radioQueries: boolean;
+  };
 }
 export interface ServerConfig {
   file: string | null; // the config file read, or null when there was none
-  server: { host: string; port: number; publicHost: string; internalHosts: string[]; customDomains: CustomDomainsConfig; trustProxy: boolean };
+  server: {
+    host: string;
+    port: number;
+    publicHost: string;
+    internalHosts: string[];
+    customDomains: CustomDomainsConfig;
+    trustProxy: boolean;
+  };
   paths: { media: string; logs: string; keyFile: string }; // absolute
   database: DatabaseConfig;
   /** sendOldStamp: send the last pull's download stamps as OldSendStamp and write new ones on DKS Cloud sends. */
   dks: { url: string; enable1812Writes: boolean; sendOldStamp: boolean };
   /** stepUpMinutes: how long a passkey confirmation covers the sensitive actions (see STEP_UP in requests.ts). */
-  security: { sessionIdleMinutes: number; sessionMaxHours: number; nativeSessionIdleDays: number; nativeSessionMaxDays: number; maxFailedSignIns: number; signInWindowMinutes: number; stepUpMinutes: number };
+  security: {
+    sessionIdleMinutes: number;
+    sessionMaxHours: number;
+    nativeSessionIdleDays: number;
+    nativeSessionMaxDays: number;
+    maxFailedSignIns: number;
+    signInWindowMinutes: number;
+    stepUpMinutes: number;
+  };
   schedules: { checkSeconds: number };
   cameras: { ffmpeg: string; tidyMinutes: number }; // ffmpeg: '' = tools/bin, else ffmpeg on the PATH; a path is absolute
   /**
    * SMTP for account emails and gate alerts; host '' = email off. security: 'starttls' (port 587), 'tls' (465) or
    * 'none'. appUrl: the address links in emails point to ('' = https://<server.publicHost>).
    */
-  email: { host: string; port: number; security: string; user: string; password: string; from: string; appUrl: string };
+  email: {
+    host: string;
+    port: number;
+    security: string;
+    user: string;
+    password: string;
+    from: string;
+    appUrl: string;
+  };
   /** Optional VAPID keys for Web Push and optional Firebase Service Account JSON path for Android FCM HTTP v1. */
-  push: { vapidPublicKey: string; vapidPrivateKey: string; subject: string; fcmServiceAccountPath: string };
+  push: {
+    vapidPublicKey: string;
+    vapidPrivateKey: string;
+    subject: string;
+    fcmServiceAccountPath: string;
+  };
   /** Optional native Android app verification (`/.well-known/assetlinks.json`, WebAuthn `android:apk-key-hash:` origins, and `/download` APK path). */
   android: { packageName: string; sha256CertFingerprints: string[]; apkPath: string };
   /** Optional public app store and download URLs surfaced on `/api/session` and in welcome emails. */
@@ -115,10 +164,13 @@ export interface ServerConfig {
 const ROOT = path.join(import.meta.dirname, '..');
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 
-function fail(msg: string): never { throw new Error(msg); }
+function fail(msg: string): never {
+  throw new Error(msg);
+}
 const textField = (def: string) => z.string({ error: 'must be text (in quotes)' }).default(def);
 const intRange = (min: number, max: number, def: number) =>
-  z.int({ error: `must be a whole number from ${min} to ${max}` })
+  z
+    .int({ error: `must be a whole number from ${min} to ${max}` })
     .min(min, { error: `must be a whole number from ${min} to ${max}` })
     .max(max, { error: `must be a whole number from ${min} to ${max}` })
     .default(def);
@@ -134,38 +186,68 @@ const SOCIAL_DEFAULT_NAMES: Record<SocialProviderKind, string> = {
   linkedin: 'LinkedIn',
 };
 
-const SocialProviderSchema = z.strictObject({
-  id: z.string({ error: 'must be text (in quotes)' }).trim().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, {
-    error: 'must be 1-32 lowercase letters, digits, underscores, or hyphens starting with a letter or digit',
-  }),
-  kind: z.enum(SOCIAL_PROVIDER_KINDS, { error: 'must be one of google, microsoft, apple, facebook, linkedin' }),
-  name: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
-  clientId: z.string({ error: 'must be text (in quotes)' }).trim().min(1, { error: 'must not be empty' }),
-  clientSecret: z.string({ error: 'must be text (in quotes)' }).default(''),
-  tenant: z.enum(['consumers', 'common'], { error: 'must be "consumers" or "common"' }).optional(),
-  teamId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
-  keyId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
-  privateKey: z.string({ error: 'must be text (in quotes)' }).optional(),
-  privateKeyPath: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
-  graphVersion: z.string({ error: 'must be text (in quotes)' }).trim().regex(/^v\d+\.\d+$/, {
-    error: 'must match "v<major>.<minor>" (e.g. "v24.0")',
-  }).optional(),
-  pkce: z.boolean({ error: 'must be true or false' }).optional(),
-  allowEmailAutoLink: z.boolean({ error: 'must be true or false' }).optional(),
-  nativeGoogle: z.boolean({ error: 'must be true or false' }).optional(),
-}, objError);
+const SocialProviderSchema = z.strictObject(
+  {
+    id: z
+      .string({ error: 'must be text (in quotes)' })
+      .trim()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, {
+        error:
+          'must be 1-32 lowercase letters, digits, underscores, or hyphens starting with a letter or digit',
+      }),
+    kind: z.enum(SOCIAL_PROVIDER_KINDS, {
+      error: 'must be one of google, microsoft, apple, facebook, linkedin',
+    }),
+    name: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+    clientId: z
+      .string({ error: 'must be text (in quotes)' })
+      .trim()
+      .min(1, { error: 'must not be empty' }),
+    clientSecret: z.string({ error: 'must be text (in quotes)' }).default(''),
+    tenant: z
+      .enum(['consumers', 'common'], { error: 'must be "consumers" or "common"' })
+      .optional(),
+    teamId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+    keyId: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+    privateKey: z.string({ error: 'must be text (in quotes)' }).optional(),
+    privateKeyPath: z.string({ error: 'must be text (in quotes)' }).trim().optional(),
+    graphVersion: z
+      .string({ error: 'must be text (in quotes)' })
+      .trim()
+      .regex(/^v\d+\.\d+$/, {
+        error: 'must match "v<major>.<minor>" (e.g. "v24.0")',
+      })
+      .optional(),
+    pkce: z.boolean({ error: 'must be true or false' }).optional(),
+    allowEmailAutoLink: z.boolean({ error: 'must be true or false' }).optional(),
+    nativeGoogle: z.boolean({ error: 'must be true or false' }).optional(),
+  },
+  objError,
+);
 
-const SocialLoginSchema = z.strictObject({
-  enabled: z.boolean({ error: 'must be true or false' }).default(false),
-  providers: z.array(SocialProviderSchema, { error: 'must be a list of social providers' }).default([]),
-}, objError).prefault({});
+const SocialLoginSchema = z
+  .strictObject(
+    {
+      enabled: z.boolean({ error: 'must be true or false' }).default(false),
+      providers: z
+        .array(SocialProviderSchema, { error: 'must be a list of social providers' })
+        .default([]),
+    },
+    objError,
+  )
+  .prefault({});
 
-const CustomDomainsSchema = z.strictObject({
-  enabled: z.boolean({ error: 'must be true or false' }).optional(),
-  cnameTarget: textField(''),
-  aTargets: z.array(textField('')).default([]),
-  requireTxt: z.boolean({ error: 'must be true or false' }).default(true),
-}, objError).prefault({});
+const CustomDomainsSchema = z
+  .strictObject(
+    {
+      enabled: z.boolean({ error: 'must be true or false' }).optional(),
+      cnameTarget: textField(''),
+      aTargets: z.array(textField('')).default([]),
+      requireTxt: z.boolean({ error: 'must be true or false' }).default(true),
+    },
+    objError,
+  )
+  .prefault({});
 
 // eslint-disable-next-line security/detect-unsafe-regex -- linear-time disjoint dot-separated package identifier segments
 const ANDROID_PACKAGE_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -173,126 +255,269 @@ const ANDROID_PACKAGE_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 const SHA256_CERT_FINGERPRINT_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i;
 
 const ConfigSchema = z.strictObject({
-  server: z.strictObject({
-    host: textField('127.0.0.1'),
-    port: intRange(1, 65535, 8080),
-    publicHost: textField(''),
-    internalHosts: z.array(textField('')).default([]),
-    customDomains: CustomDomainsSchema,
-    trustProxy: z.boolean({ error: 'must be true or false' }).default(false),
-  }, objError).prefault({}),
-  paths: z.strictObject({
-    media: textField('media'),
-    logs: textField('logs'),
-    keyFile: textField('doorking.key'),
-  }, objError).prefault({}),
-  database: z.strictObject({
-    url: textField(''),
-    host: textField('127.0.0.1'),
-    port: intRange(1, 65535, 5432),
-    name: textField('doorking'),
-    user: textField('doorking'),
-    password: textField(''),
-    poolSize: intRange(1, 100, 5),
-    testName: textField('doorking_test'),
-  }, objError).prefault({}),
-  dks: z.strictObject({
-    url: textField(DEFAULT_URL),
-    enable1812Writes: z.boolean({ error: 'must be true or false' }).default(false),
-    sendOldStamp: z.boolean({ error: 'must be true or false' }).default(true),
-  }, objError).prefault({}),
-  security: z.strictObject({
-    sessionIdleMinutes: intRange(1, 1440, 30),
-    sessionMaxHours: intRange(1, 8760, 168),
-    nativeSessionIdleDays: intRange(1, 365, 90),
-    nativeSessionMaxDays: intRange(1, 3650, 365),
-    maxFailedSignIns: intRange(1, 100, 5),
-    signInWindowMinutes: intRange(1, 1440, 15),
-    stepUpMinutes: intRange(5, 1440, 180),
-  }, objError).prefault({}),
-  schedules: z.strictObject({
-    checkSeconds: intRange(5, 3600, 30),
-  }, objError).prefault({}),
-  cameras: z.strictObject({
-    ffmpeg: textField(''),
-    tidyMinutes: intRange(5, 1440, 60),
-  }, objError).prefault({}),
-  email: z.strictObject({
-    host: textField(''),
-    port: intRange(1, 65535, 587),
-    security: textField('starttls'),
-    user: textField(''),
-    password: textField(''),
-    from: textField(''),
-    appUrl: textField(''),
-  }, objError).prefault({}),
-  push: z.strictObject({
-    vapidPublicKey: textField(''),
-    vapidPrivateKey: textField(''),
-    subject: textField(''),
-    fcmServiceAccountPath: textField(''),
-  }, objError).prefault({}),
-  android: z.strictObject({
-    packageName: textField('').refine((value) => !value || ANDROID_PACKAGE_RE.test(value), {
-      error: 'must be a valid Android applicationId such as "com.doorking.gate"',
-    }),
-    sha256CertFingerprints: z.array(
-      z.string().trim().regex(SHA256_CERT_FINGERPRINT_RE, {
-        error: 'must be colon-separated SHA-256 hex (32 bytes, e.g. "AA:BB:...")',
-      }).transform((value) => value.toUpperCase()),
-      { error: 'must be a list of SHA-256 certificate fingerprints' },
-    ).default([]),
-    apkPath: textField(''),
-  }, objError).prefault({}),
-  apps: z.strictObject({
-    androidPlayUrl: textField('https://play.google.com/store/apps/details?id=com.doorking.gate'),
-    windowsStoreUrl: textField(''),
-    windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
-  }, objError).prefault({}),
+  server: z
+    .strictObject(
+      {
+        host: textField('127.0.0.1'),
+        port: intRange(1, 65535, 8080),
+        publicHost: textField(''),
+        internalHosts: z.array(textField('')).default([]),
+        customDomains: CustomDomainsSchema,
+        trustProxy: z.boolean({ error: 'must be true or false' }).default(false),
+      },
+      objError,
+    )
+    .prefault({}),
+  paths: z
+    .strictObject(
+      {
+        media: textField('media'),
+        logs: textField('logs'),
+        keyFile: textField('doorking.key'),
+      },
+      objError,
+    )
+    .prefault({}),
+  database: z
+    .strictObject(
+      {
+        url: textField(''),
+        host: textField('127.0.0.1'),
+        port: intRange(1, 65535, 5432),
+        name: textField('doorking'),
+        user: textField('doorking'),
+        password: textField(''),
+        poolSize: intRange(1, 100, 5),
+        testName: textField('doorking_test'),
+      },
+      objError,
+    )
+    .prefault({}),
+  dks: z
+    .strictObject(
+      {
+        url: textField(DEFAULT_URL),
+        enable1812Writes: z.boolean({ error: 'must be true or false' }).default(false),
+        sendOldStamp: z.boolean({ error: 'must be true or false' }).default(true),
+      },
+      objError,
+    )
+    .prefault({}),
+  security: z
+    .strictObject(
+      {
+        sessionIdleMinutes: intRange(1, 1440, 30),
+        sessionMaxHours: intRange(1, 8760, 168),
+        nativeSessionIdleDays: intRange(1, 365, 90),
+        nativeSessionMaxDays: intRange(1, 3650, 365),
+        maxFailedSignIns: intRange(1, 100, 5),
+        signInWindowMinutes: intRange(1, 1440, 15),
+        stepUpMinutes: intRange(5, 1440, 180),
+      },
+      objError,
+    )
+    .prefault({}),
+  schedules: z
+    .strictObject(
+      {
+        checkSeconds: intRange(5, 3600, 30),
+      },
+      objError,
+    )
+    .prefault({}),
+  cameras: z
+    .strictObject(
+      {
+        ffmpeg: textField(''),
+        tidyMinutes: intRange(5, 1440, 60),
+      },
+      objError,
+    )
+    .prefault({}),
+  email: z
+    .strictObject(
+      {
+        host: textField(''),
+        port: intRange(1, 65535, 587),
+        security: textField('starttls'),
+        user: textField(''),
+        password: textField(''),
+        from: textField(''),
+        appUrl: textField(''),
+      },
+      objError,
+    )
+    .prefault({}),
+  push: z
+    .strictObject(
+      {
+        vapidPublicKey: textField(''),
+        vapidPrivateKey: textField(''),
+        subject: textField(''),
+        fcmServiceAccountPath: textField(''),
+      },
+      objError,
+    )
+    .prefault({}),
+  android: z
+    .strictObject(
+      {
+        packageName: textField('').refine((value) => !value || ANDROID_PACKAGE_RE.test(value), {
+          error: 'must be a valid Android applicationId such as "com.doorking.gate"',
+        }),
+        sha256CertFingerprints: z
+          .array(
+            z
+              .string()
+              .trim()
+              .regex(SHA256_CERT_FINGERPRINT_RE, {
+                error: 'must be colon-separated SHA-256 hex (32 bytes, e.g. "AA:BB:...")',
+              })
+              .transform((value) => value.toUpperCase()),
+            { error: 'must be a list of SHA-256 certificate fingerprints' },
+          )
+          .default([]),
+        apkPath: textField(''),
+      },
+      objError,
+    )
+    .prefault({}),
+  apps: z
+    .strictObject(
+      {
+        androidPlayUrl: textField(
+          'https://play.google.com/store/apps/details?id=com.doorking.gate',
+        ),
+        windowsStoreUrl: textField(''),
+        windowsDownloadUrl: textField('https://github.com/rouing/doorking-win/releases/latest'),
+      },
+      objError,
+    )
+    .prefault({}),
   socialLogin: SocialLoginSchema,
-  transports: z.strictObject({
-    network: z.strictObject({
-      enabled: z.boolean({ error: 'must be true or false' }).default(false),
-      allowPrivateIps: z.boolean({ error: 'must be true or false' }).default(false),
-      allowedCidrs: z.array(z.string({ error: 'must be text (in quotes)' }).trim().refine((cidr) => ipaddr.isValidCIDR(cidr), {
-        error: 'must be a CIDR range such as "192.168.1.0/24"',
-      }), { error: 'must be a list of CIDR ranges' }).default([]),
-      allowedPorts: z.array(z.int({ error: 'must be a whole number from 1 to 65535' }).min(1).max(65535), {
-        error: 'must be a list of TCP ports',
-      }).default([...DEFAULT_ALLOWED_PORTS]),
-    }, objError).prefault({}),
-    serial: z.strictObject({
-      enabled: z.boolean({ error: 'must be true or false' }).default(false),
-      allowedDevices: z.array(z.string({ error: 'must be text (in quotes)' }).trim().min(1), { error: 'must be a list of device paths' }).default([]),
-    }, objError).prefault({}),
-    bridge: z.strictObject({
-      enabled: z.boolean({ error: 'must be true or false' }).default(false),
-      timing: z.strictObject({
-        preFlushMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        handshakeMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        commMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        retryTimeoutMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        idleTimeoutMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        relayPreFlushMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        relaySetDelayMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        relayResponseMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        sendWireMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        abortDelayMs: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-        sessionRetries: z.int({ error: 'must be a non-negative whole number' }).min(0).optional(),
-      }, objError).prefault({}),
-      creditWindowBytes: intRange(2048, 16384, 2048),
-      radioQueries: z.boolean({ error: 'must be true or false' }).default(false),
-    }, objError).prefault({}),
-  }, objError).prefault({}),
-  gateDefaults: z.strictObject({
-    siteName: textField(GATE_DEFAULTS.siteName),
-    memorySize: textField(GATE_DEFAULTS.memorySize),
-    areaCodes: textField(GATE_DEFAULTS.areaCodes),
-    modelNumber: textField(GATE_DEFAULTS.modelNumber),
-    antiPassBack: textField(GATE_DEFAULTS.antiPassBack),
-    interface1816: textField(GATE_DEFAULTS.interface1816),
-    dialDelay: textField(GATE_DEFAULTS.dialDelay),
-  }, objError).prefault({}),
+  transports: z
+    .strictObject(
+      {
+        network: z
+          .strictObject(
+            {
+              enabled: z.boolean({ error: 'must be true or false' }).default(false),
+              allowPrivateIps: z.boolean({ error: 'must be true or false' }).default(false),
+              allowedCidrs: z
+                .array(
+                  z
+                    .string({ error: 'must be text (in quotes)' })
+                    .trim()
+                    .refine((cidr) => ipaddr.isValidCIDR(cidr), {
+                      error: 'must be a CIDR range such as "192.168.1.0/24"',
+                    }),
+                  { error: 'must be a list of CIDR ranges' },
+                )
+                .default([]),
+              allowedPorts: z
+                .array(
+                  z.int({ error: 'must be a whole number from 1 to 65535' }).min(1).max(65535),
+                  {
+                    error: 'must be a list of TCP ports',
+                  },
+                )
+                .default([...DEFAULT_ALLOWED_PORTS]),
+            },
+            objError,
+          )
+          .prefault({}),
+        serial: z
+          .strictObject(
+            {
+              enabled: z.boolean({ error: 'must be true or false' }).default(false),
+              allowedDevices: z
+                .array(z.string({ error: 'must be text (in quotes)' }).trim().min(1), {
+                  error: 'must be a list of device paths',
+                })
+                .default([]),
+            },
+            objError,
+          )
+          .prefault({}),
+        bridge: z
+          .strictObject(
+            {
+              enabled: z.boolean({ error: 'must be true or false' }).default(false),
+              timing: z
+                .strictObject(
+                  {
+                    preFlushMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    handshakeMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    commMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    retryTimeoutMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    idleTimeoutMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    relayPreFlushMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    relaySetDelayMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    relayResponseMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    sendWireMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    abortDelayMs: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                    sessionRetries: z
+                      .int({ error: 'must be a non-negative whole number' })
+                      .min(0)
+                      .optional(),
+                  },
+                  objError,
+                )
+                .prefault({}),
+              creditWindowBytes: intRange(2048, 16384, 2048),
+              radioQueries: z.boolean({ error: 'must be true or false' }).default(false),
+            },
+            objError,
+          )
+          .prefault({}),
+      },
+      objError,
+    )
+    .prefault({}),
+  gateDefaults: z
+    .strictObject(
+      {
+        siteName: textField(GATE_DEFAULTS.siteName),
+        memorySize: textField(GATE_DEFAULTS.memorySize),
+        areaCodes: textField(GATE_DEFAULTS.areaCodes),
+        modelNumber: textField(GATE_DEFAULTS.modelNumber),
+        antiPassBack: textField(GATE_DEFAULTS.antiPassBack),
+        interface1816: textField(GATE_DEFAULTS.interface1816),
+        dialDelay: textField(GATE_DEFAULTS.dialDelay),
+      },
+      objError,
+    )
+    .prefault({}),
 });
 
 function formatPath(parts: PropertyKey[]): string {
@@ -323,16 +548,22 @@ export function checkPrivate(file: string): void {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server config/key path permission check
   if (process.platform === 'win32' || !fs.existsSync(file)) return;
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server config/key path permission check
-  if (fs.statSync(file).mode & 0o077) fail(`${file} can be read by other users. Run: chmod 600 ${file}`);
+  if (fs.statSync(file).mode & 0o077)
+    fail(`${file} can be read by other users. Run: chmod 600 ${file}`);
 }
 
-interface LoadOptions { file?: string; env?: NodeJS.ProcessEnv; args?: string[] }
+interface LoadOptions {
+  file?: string;
+  env?: NodeJS.ProcessEnv;
+  args?: string[];
+}
 
 type ParsedSections = z.infer<typeof ConfigSchema>;
 
 const parsePort = (value: string, key: string): number => {
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`${key} must be a whole number from 0 to 65535`);
+  if (!Number.isInteger(port) || port < 0 || port > 65535)
+    fail(`${key} must be a whole number from 0 to 65535`);
   return port;
 };
 
@@ -343,7 +574,10 @@ const parseBool = (value: string, key: string): boolean => {
   fail(`${key} must be true or false`);
 };
 
-function readRawConfigFile(configFile: string, explicit: boolean): { raw: unknown; exists: boolean } {
+function readRawConfigFile(
+  configFile: string,
+  explicit: boolean,
+): { raw: unknown; exists: boolean } {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit config file path from CLI/env
   if (!fs.existsSync(configFile)) {
     if (explicit) fail(`Config file ${configFile} not found`);
@@ -354,56 +588,277 @@ function readRawConfigFile(configFile: string, explicit: boolean): { raw: unknow
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit config file path from CLI/env
     const text = fs.readFileSync(configFile, 'utf8');
     raw = JSON.parse(text);
-  } catch (err) { fail(`${configFile} is not valid JSON: ${(err as Error).message}`); }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${configFile} must hold a JSON object`);
+  } catch (err) {
+    fail(`${configFile} is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    fail(`${configFile} must hold a JSON object`);
   checkPrivate(configFile);
   return { raw, exists: true };
 }
 
-const OVERRIDES: [string | null, string | null, (s: ParsedSections, v: string, k: string) => void, boolean?][] = [
-  ['HOST', '--host', (s, v) => { s.server.host = v; }, true],
-  ['PORT', '--port', (s, v, k) => { s.server.port = parsePort(v, k); }],
-  ['PUBLIC_HOST', '--public-host', (s, v) => { s.server.publicHost = v; }, true],
-  ['INTERNAL_HOSTS', null, (s, v) => {
-    s.server.internalHosts = v.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
-  }, true],
-  ['CUSTOM_DOMAINS_ENABLED', null, (s, v, k) => { s.server.customDomains.enabled = parseBool(v, k); }],
-  ['CUSTOM_DOMAIN_CNAME_TARGET', null, (s, v) => { s.server.customDomains.cnameTarget = v; }, true],
-  ['PUBLIC_IP', null, (s, v) => {
-    s.server.customDomains.aTargets = v.split(',').map((ip) => ip.trim()).filter(Boolean);
-  }],
-  ['CUSTOM_DOMAIN_A_TARGETS', null, (s, v) => {
-    s.server.customDomains.aTargets = v.split(',').map((ip) => ip.trim()).filter(Boolean);
-  }],
-  ['CUSTOM_DOMAIN_REQUIRE_TXT', null, (s, v, k) => { s.server.customDomains.requireTxt = parseBool(v, k); }],
-  ['TRUST_PROXY', null, (s, v, k) => { s.server.trustProxy = parseBool(v, k); }, true],
-  ['ANDROID_PLAY_URL', null, (s, v) => { s.apps.androidPlayUrl = v; }, true],
-  ['WINDOWS_STORE_URL', null, (s, v) => { s.apps.windowsStoreUrl = v; }, true],
-  ['WINDOWS_DOWNLOAD_URL', null, (s, v) => { s.apps.windowsDownloadUrl = v; }, true],
-  ['MEDIA_DIR', '--media', (s, v) => { s.paths.media = v; }],
-  ['LOGS_DIR', '--logs', (s, v) => { s.paths.logs = v; }],
-  ['KEY_FILE', '--key-file', (s, v) => { s.paths.keyFile = v; }],
-  ['DATABASE_URL', null, (s, v) => { s.database.url = v; }],
-  ['PGHOST', null, (s, v) => { s.database.host = v; }],
-  ['PGPORT', null, (s, v, k) => { s.database.port = parsePort(v, k); }],
-  ['PGDATABASE', null, (s, v) => { s.database.name = v; }],
-  ['PGUSER', null, (s, v) => { s.database.user = v; }],
-  ['PGPASSWORD', null, (s, v) => { s.database.password = v; }],
-  ['DKS_URL', null, (s, v) => { s.dks.url = v; }],
-  ['DKS_ENABLE_1812_WRITES', null, (s, v, k) => { s.dks.enable1812Writes = parseBool(v, k); }],
-  ['DKS_SEND_OLD_STAMP', null, (s, v, k) => { s.dks.sendOldStamp = parseBool(v, k); }],
-  ['BRIDGE_ENABLED', null, (s, v, k) => { s.transports.bridge.enabled = parseBool(v, k); }],
-  ['FFMPEG_PATH', null, (s, v) => { s.cameras.ffmpeg = v; }, true],
-  [null, '--site-name', (s, v) => { s.gateDefaults.siteName = v; }],
-  [null, '--memory', (s, v) => { s.gateDefaults.memorySize = v; }],
-  [null, '--area-codes', (s, v) => { s.gateDefaults.areaCodes = v; }],
-  [null, '--anti-passback', (s, v) => { s.gateDefaults.antiPassBack = v; }],
-  [null, '--interface-1816', (s, v) => { s.gateDefaults.interface1816 = v; }],
-  [null, '--model', (s, v) => { s.gateDefaults.modelNumber = v; }],
+const OVERRIDES: [
+  string | null,
+  string | null,
+  (s: ParsedSections, v: string, k: string) => void,
+  boolean?,
+][] = [
+  [
+    'HOST',
+    '--host',
+    (s, v) => {
+      s.server.host = v;
+    },
+    true,
+  ],
+  [
+    'PORT',
+    '--port',
+    (s, v, k) => {
+      s.server.port = parsePort(v, k);
+    },
+  ],
+  [
+    'PUBLIC_HOST',
+    '--public-host',
+    (s, v) => {
+      s.server.publicHost = v;
+    },
+    true,
+  ],
+  [
+    'INTERNAL_HOSTS',
+    null,
+    (s, v) => {
+      s.server.internalHosts = v
+        .split(',')
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+    },
+    true,
+  ],
+  [
+    'CUSTOM_DOMAINS_ENABLED',
+    null,
+    (s, v, k) => {
+      s.server.customDomains.enabled = parseBool(v, k);
+    },
+  ],
+  [
+    'CUSTOM_DOMAIN_CNAME_TARGET',
+    null,
+    (s, v) => {
+      s.server.customDomains.cnameTarget = v;
+    },
+    true,
+  ],
+  [
+    'PUBLIC_IP',
+    null,
+    (s, v) => {
+      s.server.customDomains.aTargets = v
+        .split(',')
+        .map((ip) => ip.trim())
+        .filter(Boolean);
+    },
+  ],
+  [
+    'CUSTOM_DOMAIN_A_TARGETS',
+    null,
+    (s, v) => {
+      s.server.customDomains.aTargets = v
+        .split(',')
+        .map((ip) => ip.trim())
+        .filter(Boolean);
+    },
+  ],
+  [
+    'CUSTOM_DOMAIN_REQUIRE_TXT',
+    null,
+    (s, v, k) => {
+      s.server.customDomains.requireTxt = parseBool(v, k);
+    },
+  ],
+  [
+    'TRUST_PROXY',
+    null,
+    (s, v, k) => {
+      s.server.trustProxy = parseBool(v, k);
+    },
+    true,
+  ],
+  [
+    'ANDROID_PLAY_URL',
+    null,
+    (s, v) => {
+      s.apps.androidPlayUrl = v;
+    },
+    true,
+  ],
+  [
+    'WINDOWS_STORE_URL',
+    null,
+    (s, v) => {
+      s.apps.windowsStoreUrl = v;
+    },
+    true,
+  ],
+  [
+    'WINDOWS_DOWNLOAD_URL',
+    null,
+    (s, v) => {
+      s.apps.windowsDownloadUrl = v;
+    },
+    true,
+  ],
+  [
+    'MEDIA_DIR',
+    '--media',
+    (s, v) => {
+      s.paths.media = v;
+    },
+  ],
+  [
+    'LOGS_DIR',
+    '--logs',
+    (s, v) => {
+      s.paths.logs = v;
+    },
+  ],
+  [
+    'KEY_FILE',
+    '--key-file',
+    (s, v) => {
+      s.paths.keyFile = v;
+    },
+  ],
+  [
+    'DATABASE_URL',
+    null,
+    (s, v) => {
+      s.database.url = v;
+    },
+  ],
+  [
+    'PGHOST',
+    null,
+    (s, v) => {
+      s.database.host = v;
+    },
+  ],
+  [
+    'PGPORT',
+    null,
+    (s, v, k) => {
+      s.database.port = parsePort(v, k);
+    },
+  ],
+  [
+    'PGDATABASE',
+    null,
+    (s, v) => {
+      s.database.name = v;
+    },
+  ],
+  [
+    'PGUSER',
+    null,
+    (s, v) => {
+      s.database.user = v;
+    },
+  ],
+  [
+    'PGPASSWORD',
+    null,
+    (s, v) => {
+      s.database.password = v;
+    },
+  ],
+  [
+    'DKS_URL',
+    null,
+    (s, v) => {
+      s.dks.url = v;
+    },
+  ],
+  [
+    'DKS_ENABLE_1812_WRITES',
+    null,
+    (s, v, k) => {
+      s.dks.enable1812Writes = parseBool(v, k);
+    },
+  ],
+  [
+    'DKS_SEND_OLD_STAMP',
+    null,
+    (s, v, k) => {
+      s.dks.sendOldStamp = parseBool(v, k);
+    },
+  ],
+  [
+    'BRIDGE_ENABLED',
+    null,
+    (s, v, k) => {
+      s.transports.bridge.enabled = parseBool(v, k);
+    },
+  ],
+  [
+    'FFMPEG_PATH',
+    null,
+    (s, v) => {
+      s.cameras.ffmpeg = v;
+    },
+    true,
+  ],
+  [
+    null,
+    '--site-name',
+    (s, v) => {
+      s.gateDefaults.siteName = v;
+    },
+  ],
+  [
+    null,
+    '--memory',
+    (s, v) => {
+      s.gateDefaults.memorySize = v;
+    },
+  ],
+  [
+    null,
+    '--area-codes',
+    (s, v) => {
+      s.gateDefaults.areaCodes = v;
+    },
+  ],
+  [
+    null,
+    '--anti-passback',
+    (s, v) => {
+      s.gateDefaults.antiPassBack = v;
+    },
+  ],
+  [
+    null,
+    '--interface-1816',
+    (s, v) => {
+      s.gateDefaults.interface1816 = v;
+    },
+  ],
+  [
+    null,
+    '--model',
+    (s, v) => {
+      s.gateDefaults.modelNumber = v;
+    },
+  ],
 ];
 
 function applyOverrides(sections: ParsedSections, env: NodeJS.ProcessEnv, args: string[]): void {
-  const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+  const flag = (name: string): string | undefined => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
   for (const [envKey, , apply, allowEmpty] of OVERRIDES) {
     const val = envKey ? env[envKey] : undefined;
     if (envKey && val !== undefined && (allowEmpty || val)) apply(sections, val, envKey);
@@ -430,14 +885,19 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
   sections.server.internalHosts = internalHosts;
   const cd = sections.server.customDomains;
   if (cd.enabled === undefined) cd.enabled = Boolean(sections.server.publicHost);
-  cd.cnameTarget = String(cd.cnameTarget || sections.server.publicHost).trim().toLowerCase().replace(/\.+$/, '');
+  cd.cnameTarget = String(cd.cnameTarget || sections.server.publicHost)
+    .trim()
+    .toLowerCase()
+    .replace(/\.+$/, '');
   const seenIps = new Set<string>();
   const aTargets: string[] = [];
   for (const rawIp of cd.aTargets) {
     const trimmed = String(rawIp).trim();
     if (!trimmed) continue;
     if (!ipaddr.isValid(trimmed)) {
-      fail(`${configFile}: "server.customDomains.aTargets" contains invalid IP address "${trimmed}"`);
+      fail(
+        `${configFile}: "server.customDomains.aTargets" contains invalid IP address "${trimmed}"`,
+      );
     }
     const normalizedIp = ipaddr.parse(trimmed).toString();
     if (seenIps.has(normalizedIp)) continue;
@@ -449,24 +909,45 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
     const value = String(sections.apps[key]).trim();
     if (value) {
       let parsedUrl: URL;
-      try { parsedUrl = new URL(value); } catch { fail(`${configFile}: "apps.${key}" must be an https:// URL`); }
+      try {
+        parsedUrl = new URL(value);
+      } catch {
+        fail(`${configFile}: "apps.${key}" must be an https:// URL`);
+      }
       if (parsedUrl.protocol !== 'https:' || !value.startsWith('https://')) {
         fail(`${configFile}: "apps.${key}" must be an https:// URL`);
       }
     }
     sections.apps[key] = value;
   }
-  for (const key of ['media', 'logs', 'keyFile'] as const) sections.paths[key] = path.resolve(dir, sections.paths[key]);
-  if (!['starttls', 'tls', 'none'].includes(sections.email.security)) fail(`${configFile}: "email.security" must be starttls, tls or none`);
-  if (sections.email.host && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$|<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>$/.test(sections.email.from)) {
-    fail(`${configFile}: "email.from" must be an address such as "DoorKing Gate Manager <gate@example.com>" when email.host is set`);
+  for (const key of ['media', 'logs', 'keyFile'] as const)
+    sections.paths[key] = path.resolve(dir, sections.paths[key]);
+  if (!['starttls', 'tls', 'none'].includes(sections.email.security))
+    fail(`${configFile}: "email.security" must be starttls, tls or none`);
+  if (
+    sections.email.host &&
+    !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$|<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>$/.test(sections.email.from)
+  ) {
+    fail(
+      `${configFile}: "email.from" must be an address such as "DoorKing Gate Manager <gate@example.com>" when email.host is set`,
+    );
   }
-  sections.email.appUrl = String(sections.email.appUrl || (sections.server.publicHost ? `https://${sections.server.publicHost}` : `http://localhost:${sections.server.port}`)).replace(/\/+$/, '');
+  sections.email.appUrl = String(
+    sections.email.appUrl ||
+      (sections.server.publicHost
+        ? `https://${sections.server.publicHost}`
+        : `http://localhost:${sections.server.port}`),
+  ).replace(/\/+$/, '');
   // A path (with a folder) is relative to the config file's folder; a bare name such as "ffmpeg" is looked up on the PATH.
-  if (/[\\/]/.test(sections.cameras.ffmpeg)) sections.cameras.ffmpeg = path.resolve(dir, sections.cameras.ffmpeg);
-  if (sections.android.apkPath.trim()) sections.android.apkPath = path.resolve(dir, sections.android.apkPath.trim());
+  if (/[\\/]/.test(sections.cameras.ffmpeg))
+    sections.cameras.ffmpeg = path.resolve(dir, sections.cameras.ffmpeg);
+  if (sections.android.apkPath.trim())
+    sections.android.apkPath = path.resolve(dir, sections.android.apkPath.trim());
   if (sections.push.fcmServiceAccountPath.trim()) {
-    sections.push.fcmServiceAccountPath = path.resolve(dir, sections.push.fcmServiceAccountPath.trim());
+    sections.push.fcmServiceAccountPath = path.resolve(
+      dir,
+      sections.push.fcmServiceAccountPath.trim(),
+    );
     checkPrivate(sections.push.fcmServiceAccountPath);
   }
   finalizeSocialLogin(sections.socialLogin, dir, configFile);
@@ -504,12 +985,15 @@ function finalizeSocialLogin(
       fail(`${configFile}: "${at}.nativeGoogle" is only valid for google providers`);
     }
     if (kind !== 'apple' && (raw.teamId || raw.keyId || raw.privateKey || raw.privateKeyPath)) {
-      fail(`${configFile}: "${at}" teamId/keyId/privateKey/privateKeyPath are only valid for apple providers`);
+      fail(
+        `${configFile}: "${at}" teamId/keyId/privateKey/privateKeyPath are only valid for apple providers`,
+      );
     }
     let resolvedPrivateKey: string | undefined;
     let resolvedPrivateKeyPath: string | undefined;
     if (kind === 'apple') {
-      if (!raw.teamId?.trim()) fail(`${configFile}: "${at}.teamId" is required for apple providers`);
+      if (!raw.teamId?.trim())
+        fail(`${configFile}: "${at}.teamId" is required for apple providers`);
       if (!raw.keyId?.trim()) fail(`${configFile}: "${at}.keyId" is required for apple providers`);
       let pem = String(raw.privateKey || '').trim();
       if (raw.privateKeyPath?.trim()) {
@@ -523,7 +1007,9 @@ function finalizeSocialLogin(
         pem = fs.readFileSync(resolvedPrivateKeyPath, 'utf8').trim();
       }
       if (!pem) {
-        fail(`${configFile}: "${at}" requires either "privateKey" or "privateKeyPath" for apple providers`);
+        fail(
+          `${configFile}: "${at}" requires either "privateKey" or "privateKeyPath" for apple providers`,
+        );
       }
       let keyObj: crypto.KeyObject;
       try {
@@ -531,7 +1017,10 @@ function finalizeSocialLogin(
       } catch (err) {
         fail(`${configFile}: "${at}" has an invalid Apple private key: ${(err as Error).message}`);
       }
-      if (keyObj.asymmetricKeyType !== 'ec' || keyObj.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+      if (
+        keyObj.asymmetricKeyType !== 'ec' ||
+        keyObj.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+      ) {
         fail(`${configFile}: "${at}" Apple private key must be an EC P-256 (prime256v1) key`);
       }
       resolvedPrivateKey = pem;
@@ -552,7 +1041,13 @@ function finalizeSocialLogin(
       clientId,
       clientSecret,
       ...(tenant ? { tenant } : {}),
-      ...(kind === 'apple' ? { teamId: (raw.teamId ?? '').trim(), keyId: (raw.keyId ?? '').trim(), privateKey: resolvedPrivateKey } : {}),
+      ...(kind === 'apple'
+        ? {
+            teamId: (raw.teamId ?? '').trim(),
+            keyId: (raw.keyId ?? '').trim(),
+            privateKey: resolvedPrivateKey,
+          }
+        : {}),
       ...(resolvedPrivateKeyPath ? { privateKeyPath: resolvedPrivateKeyPath } : {}),
       ...(graphVersion ? { graphVersion } : {}),
       pkce,
@@ -574,14 +1069,21 @@ function deepFreeze<T>(value: T): T {
  * Returns the canonical HTTPS hub origin for `config.server.publicHost`, or null when running locally without one.
  */
 export function hubOriginForConfig(config: Pick<ServerConfig, 'server'>): string | null {
-  const host = String(config.server.publicHost || '').trim().toLowerCase().replace(/\/+$/, '');
+  const host = String(config.server.publicHost || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, '');
   return host ? `https://${host}` : null;
 }
 
 /**
  * Loads and validates the effective server configuration: defaults < config file < environment variables < CLI flags.
  */
-export function loadConfig({ file: given, env = process.env, args = process.argv.slice(2) }: LoadOptions = {}): ServerConfig {
+export function loadConfig({
+  file: given,
+  env = process.env,
+  args = process.argv.slice(2),
+}: LoadOptions = {}): ServerConfig {
   const flagIdx = args.indexOf('--config');
   const chosen = given || (flagIdx >= 0 ? args[flagIdx + 1] : undefined) || env.DOORKING_CONFIG;
   const configFile = path.resolve(chosen || CONFIG_FILE);
@@ -602,14 +1104,18 @@ export function loadConfig({ file: given, env = process.env, args = process.argv
  * @param [name] - Display name or filename.
  * @returns `{ connectionString: string } | Record<string, unknown>` result.
  */
-export function connectionSettings(db: DatabaseConfig, name = db.name): { connectionString: string } | Record<string, unknown> {
+export function connectionSettings(
+  db: DatabaseConfig,
+  name = db.name,
+): { connectionString: string } | Record<string, unknown> {
   if (db.url) {
     if (name === db.name) return { connectionString: db.url };
     const url = new URL(db.url);
     url.pathname = `/${name}`;
     return { connectionString: url.toString() };
   }
-  if (!db.password) fail('No database password: set PGPASSWORD, DATABASE_URL, or database.password in config.json');
+  if (!db.password)
+    fail('No database password: set PGPASSWORD, DATABASE_URL, or database.password in config.json');
   return { host: db.host, port: db.port, user: db.user, password: db.password, database: name };
 }
 
@@ -619,10 +1125,18 @@ export function connectionSettings(db: DatabaseConfig, name = db.name): { connec
  * @param db - Database configuration.
  * @returns `{ user: string; password: string; name: string }` result.
  */
-export function databaseLogin(db: DatabaseConfig): { user: string; password: string; name: string } {
+export function databaseLogin(db: DatabaseConfig): {
+  user: string;
+  password: string;
+  name: string;
+} {
   if (!db.url) return { user: db.user, password: db.password, name: db.name };
   const url = new URL(db.url);
-  return { user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), name: decodeURIComponent(url.pathname.slice(1)) };
+  return {
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    name: decodeURIComponent(url.pathname.slice(1)),
+  };
 }
 
 /**
@@ -634,7 +1148,11 @@ export function databaseLogin(db: DatabaseConfig): { user: string; password: str
 export function maskedConfig(config: ServerConfig): ServerConfig {
   return {
     ...config,
-    database: { ...config.database, password: config.database.password ? '***' : '', url: config.database.url ? config.database.url.replace(/:[^:@/]*@/, ':***@') : '' },
+    database: {
+      ...config.database,
+      password: config.database.password ? '***' : '',
+      url: config.database.url ? config.database.url.replace(/:[^:@/]*@/, ':***@') : '',
+    },
     email: { ...config.email, password: config.email.password ? '***' : '' },
     push: { ...config.push, vapidPrivateKey: config.push.vapidPrivateKey ? '***' : '' },
     socialLogin: {

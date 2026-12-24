@@ -20,7 +20,11 @@ export const TCP_CONNECT_TIMEOUT_MS = 5_000;
 export const TCP_OPERATION_TIMEOUT_MS = 15_000;
 
 /** A vetted connection target. */
-export interface NetworkTarget { ip: string; family: 4 | 6; port: number }
+export interface NetworkTarget {
+  ip: string;
+  family: 4 | 6;
+  port: number;
+}
 
 export type LookupFn = (host: string) => Promise<{ address: string; family: number }[]>;
 
@@ -28,8 +32,24 @@ const defaultLookup: LookupFn = (host) => dns.lookup(host, { all: true, verbatim
 
 /** Ranges no configuration can open: loopback, link-local (incl. cloud metadata), unspecified, multicast, broadcast, reserved, tunnels. */
 const HARD_BLOCKED = new Set([
-  'unspecified', 'broadcast', 'multicast', 'linkLocal', 'loopback', 'reserved',
-  'rfc6145', 'rfc6052', '6to4', 'teredo', 'deprecatedSiteLocal', 'discard', 'benchmarking', 'amt', 'as112', 'as112v6', 'orchid2', 'droneRemoteIdProtocolEntityTags',
+  'unspecified',
+  'broadcast',
+  'multicast',
+  'linkLocal',
+  'loopback',
+  'reserved',
+  'rfc6145',
+  'rfc6052',
+  '6to4',
+  'teredo',
+  'deprecatedSiteLocal',
+  'discard',
+  'benchmarking',
+  'amt',
+  'as112',
+  'as112v6',
+  'orchid2',
+  'droneRemoteIdProtocolEntityTags',
 ]);
 /** Cloud metadata addresses outside the link-local ranges (AWS IPv6 IMDS). */
 const METADATA = [ipaddr.parseCIDR('fd00:ec2::254/128')];
@@ -38,7 +58,8 @@ const PRIVATE = new Set(['private', 'uniqueLocal']);
 
 type Address = ipaddr.IPv4 | ipaddr.IPv6;
 
-const matches = (addr: Address, cidr: [Address, number]): boolean => addr.kind() === cidr[0].kind() && addr.match(cidr);
+const matches = (addr: Address, cidr: [Address, number]): boolean =>
+  addr.kind() === cidr[0].kind() && addr.match(cidr);
 
 /**
  * Checks one resolved address against the network rules.
@@ -48,17 +69,26 @@ const matches = (addr: Address, cidr: [Address, number]): boolean => addr.kind()
  * @param cidrs - Parsed allowedCidrs.
  * @throws 403 when the address is not allowed.
  */
-function checkAddress(addr: Address, cfg: TransportsConfig['network'], cidrs: [Address, number][]): void {
+function checkAddress(
+  addr: Address,
+  cfg: TransportsConfig['network'],
+  cidrs: [Address, number][],
+): void {
   const range = addr.range();
   const shown = addr.toString();
   if (HARD_BLOCKED.has(range) || METADATA.some((cidr) => matches(addr, cidr))) {
     throw linkError(`The gate address is not allowed (${range} addresses are blocked)`, 403, shown);
   }
   const inCidr = cidrs.some((cidr) => matches(addr, cidr));
-  if (cidrs.length && !inCidr) throw linkError('The gate address is outside the allowed networks', 403, shown);
+  if (cidrs.length && !inCidr)
+    throw linkError('The gate address is outside the allowed networks', 403, shown);
   if (inCidr || range === 'unicast') return;
   if (PRIVATE.has(range) && cfg.allowPrivateIps) return;
-  throw linkError(`The gate address is not allowed (${range} addresses need to be allowed in the server's transports settings)`, 403, shown);
+  throw linkError(
+    `The gate address is not allowed (${range} addresses need to be allowed in the server's transports settings)`,
+    403,
+    shown,
+  );
 }
 
 /**
@@ -72,17 +102,30 @@ function checkAddress(addr: Address, cfg: TransportsConfig['network'], cidrs: [A
  * @returns The address to connect to (the first resolved one).
  * @throws 403 when network links are off or the address is blocked; 400 for a bad host or port.
  */
-export async function validateNetworkTarget(host: string, port: number, cfg: TransportsConfig['network'],
-  lookupFn: LookupFn = defaultLookup): Promise<NetworkTarget> {
+export async function validateNetworkTarget(
+  host: string,
+  port: number,
+  cfg: TransportsConfig['network'],
+  lookupFn: LookupFn = defaultLookup,
+): Promise<NetworkTarget> {
   if (!cfg.enabled) throw httpError('Network gate connections are turned off on this server', 403);
   const checkedPort = checkNetPort(port);
-  if (!cfg.allowedPorts.includes(checkedPort)) throw linkError('The gate port is not allowed for gate connections', 403, `port ${checkedPort} (allowed: ${cfg.allowedPorts.join(', ')})`);
+  if (!cfg.allowedPorts.includes(checkedPort))
+    throw linkError(
+      'The gate port is not allowed for gate connections',
+      403,
+      `port ${checkedPort} (allowed: ${cfg.allowedPorts.join(', ')})`,
+    );
   const name = checkNetHost(host);
   let resolved: { address: string; family: number }[];
   if (ipaddr.isValid(name)) {
     resolved = [{ address: name, family: name.includes(':') ? 6 : 4 }];
   } else {
-    try { resolved = await lookupFn(name); } catch { throw linkError('The gate host could not be resolved', 400, name); }
+    try {
+      resolved = await lookupFn(name);
+    } catch {
+      throw linkError('The gate host could not be resolved', 400, name);
+    }
     if (!resolved.length) throw linkError('The gate host could not be resolved', 400, name);
   }
   const cidrs = cfg.allowedCidrs.map((cidr) => ipaddr.parseCIDR(cidr));
@@ -102,7 +145,11 @@ export async function validateNetworkTarget(host: string, port: number, cfg: Tra
 export function openTcpStream(target: NetworkTarget): Promise<ByteStream> {
   const shown = `${target.ip}:${target.port}`;
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host: target.ip, port: target.port, family: target.family });
+    const socket = net.createConnection({
+      host: target.ip,
+      port: target.port,
+      family: target.family,
+    });
     socket.setNoDelay(true);
     const timer = setTimeout(() => {
       socket.destroy();
@@ -112,17 +159,40 @@ export function openTcpStream(target: NetworkTarget): Promise<ByteStream> {
     socket.once('error', (err) => {
       clearTimeout(timer);
       const code = (err as { code?: string }).code;
-      reject(linkError(`Could not connect to the gate${code ? ` (${code})` : ''}`, 502, `${shown}: ${err.message}`));
+      reject(
+        linkError(
+          `Could not connect to the gate${code ? ` (${code})` : ''}`,
+          502,
+          `${shown}: ${err.message}`,
+        ),
+      );
     });
     socket.once('connect', () => {
       clearTimeout(timer);
       socket.removeAllListeners('error');
-      resolve(byteStreamOf(socket, () => new Promise<void>((done) => {
-        if (socket.destroyed) { done(); return; }
-        const fallback = setTimeout(() => { socket.destroy(); done(); }, 1000);
-        fallback.unref();
-        socket.end(() => { clearTimeout(fallback); socket.destroy(); done(); });
-      }), TCP_OPERATION_TIMEOUT_MS));
+      resolve(
+        byteStreamOf(
+          socket,
+          () =>
+            new Promise<void>((done) => {
+              if (socket.destroyed) {
+                done();
+                return;
+              }
+              const fallback = setTimeout(() => {
+                socket.destroy();
+                done();
+              }, 1000);
+              fallback.unref();
+              socket.end(() => {
+                clearTimeout(fallback);
+                socket.destroy();
+                done();
+              });
+            }),
+          TCP_OPERATION_TIMEOUT_MS,
+        ),
+      );
     });
   });
 }

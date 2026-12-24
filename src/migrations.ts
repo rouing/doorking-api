@@ -14,11 +14,18 @@ import type { BoardModel, SystemFamily } from './types.ts';
 
 const MIGRATIONS_DIR = new URL('../sql/migrations/', import.meta.url);
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-bundled migration SQL resolved from import.meta.url
-const MIGRATION_0001_SQL = fs.readFileSync(fileURLToPath(new URL('0001_backfill_pull_archive_files.sql', MIGRATIONS_DIR)), 'utf8');
+const MIGRATION_0001_SQL = fs.readFileSync(
+  fileURLToPath(new URL('0001_backfill_pull_archive_files.sql', MIGRATIONS_DIR)),
+  'utf8',
+);
 // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-bundled migration SQL resolved from import.meta.url
-const MIGRATION_0004_SQL = fs.readFileSync(fileURLToPath(new URL('0004_step_up_and_console_auth.sql', MIGRATIONS_DIR)), 'utf8');
+const MIGRATION_0004_SQL = fs.readFileSync(
+  fileURLToPath(new URL('0004_step_up_and_console_auth.sql', MIGRATIONS_DIR)),
+  'utf8',
+);
 
-const ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))";
+const ADVISORY_LOCK_SQL =
+  "SELECT pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))";
 const CREATE_SCHEMA_MIGRATIONS_SQL = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -41,13 +48,17 @@ interface Migration {
 }
 
 async function tableExists(tx: Store, name: string): Promise<boolean> {
-  const row = await one<{ reg: string | null }>(tx, "SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) AS reg", [name]);
+  const row = await one<{ reg: string | null }>(
+    tx,
+    "SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) AS reg",
+    [name],
+  );
   return Boolean(row?.reg);
 }
 
 // Migration 0002: split legacy encrypted `{__dk_mime:1}` JSON envelopes into `emails.body` and `emails.body_html`.
 async function migrateEmailsBodyHtml(tx: Store): Promise<void> {
-  if (!await tableExists(tx, 'emails')) return;
+  if (!(await tableExists(tx, 'emails'))) return;
   await tx.db.query('ALTER TABLE emails ADD COLUMN IF NOT EXISTS body_html TEXT');
   const rows = await all<{ id: number; body: string }>(
     tx,
@@ -62,8 +73,14 @@ async function migrateEmailsBodyHtml(tx: Store): Promise<void> {
     } catch {
       continue;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-      || parsed.__dk_mime !== 1 || typeof parsed.text !== 'string' || typeof parsed.html !== 'string') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      parsed.__dk_mime !== 1 ||
+      typeof parsed.text !== 'string' ||
+      typeof parsed.html !== 'string'
+    ) {
       continue;
     }
     await run(tx, 'UPDATE emails SET body = $2, body_html = $3 WHERE id = $1', [
@@ -131,9 +148,13 @@ async function upgradeLegacyColumnsAndConstraints(tx: Store): Promise<void> {
         FOREIGN KEY (bridge_device) REFERENCES bridge_devices(id) ON DELETE SET NULL;
       UPDATE bridge_devices b SET gate_phone = g.phone FROM managed_gates g WHERE g.bridge_device = b.id AND b.gate_phone IS NULL;
     `);
-    const orphanedBridges = await all<{ id: string }>(tx, 'DELETE FROM bridge_devices WHERE gate_phone IS NULL RETURNING id');
+    const orphanedBridges = await all<{ id: string }>(
+      tx,
+      'DELETE FROM bridge_devices WHERE gate_phone IS NULL RETURNING id',
+    );
     if (orphanedBridges.length > 0) {
-      logger('server').warn`Migration 0003: removed ${orphanedBridges.length} orphaned bridge_devices row(s) with NULL gate_phone`;
+      logger('server')
+        .warn`Migration 0003: removed ${orphanedBridges.length} orphaned bridge_devices row(s) with NULL gate_phone`;
     }
     await tx.db.query(`
       ALTER TABLE bridge_devices DROP CONSTRAINT IF EXISTS bridge_devices_gate_phone_fkey;
@@ -175,7 +196,9 @@ async function upgradeLegacyColumnsAndConstraints(tx: Store): Promise<void> {
     await tx.db.query('ALTER TABLE gate_residents ADD COLUMN IF NOT EXISTS slot_meta JSONB');
   }
   if (await tableExists(tx, 'sessions')) {
-    await tx.db.query("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident'))");
+    await tx.db.query(
+      "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident'))",
+    );
   }
   if (await tableExists(tx, 'relay_timers')) {
     await tx.db.query('ALTER TABLE relay_timers ALTER COLUMN release_at DROP NOT NULL');
@@ -277,7 +300,11 @@ async function migrateHistoryPrefsBoardModelAndSecrets(tx: Store): Promise<void>
          AND data->'gateConfig'->>'antiPassBack' <> UPPER(BTRIM(data->'gateConfig'->>'antiPassBack'))`,
     );
 
-    const modelRows = await all<{ phone: string; system_family: SystemFamily; model_number: string }>(
+    const modelRows = await all<{
+      phone: string;
+      system_family: SystemFamily;
+      model_number: string;
+    }>(
       tx,
       `SELECT g.phone, g.system_family, p.data->'gateConfig'->>'modelNumber' AS model_number
        FROM managed_gates g
@@ -287,17 +314,27 @@ async function migrateHistoryPrefsBoardModelAndSecrets(tx: Store): Promise<void>
          AND BTRIM(p.data->'gateConfig'->>'modelNumber') <> ''`,
     );
     for (const row of modelRows) {
-      const normalized = VALID_MODELS_BY_FAMILY[row.system_family]?.get(row.model_number.trim().toLowerCase());
+      const normalized = VALID_MODELS_BY_FAMILY[row.system_family]?.get(
+        row.model_number.trim().toLowerCase(),
+      );
       if (!normalized) {
-        logger('server').warn`Migration 0003: leaving board_model NULL for gate ${row.phone} (${row.system_family}) with unknown modelNumber "${row.model_number}"`;
+        logger('server')
+          .warn`Migration 0003: leaving board_model NULL for gate ${row.phone} (${row.system_family}) with unknown modelNumber "${row.model_number}"`;
         continue;
       }
-      await run(tx, 'UPDATE managed_gates SET board_model = $2 WHERE phone = $1 AND board_model IS NULL', [row.phone, normalized]);
+      await run(
+        tx,
+        'UPDATE managed_gates SET board_model = $2 WHERE phone = $1 AND board_model IS NULL',
+        [row.phone, normalized],
+      );
     }
   }
 
   if (await tableExists(tx, 'gate_pull_archive')) {
-    await run(tx, "UPDATE gate_pull_archive SET area_code_mode = NULL WHERE system_family = 'series1812' AND area_code_mode IS NOT NULL");
+    await run(
+      tx,
+      "UPDATE gate_pull_archive SET area_code_mode = NULL WHERE system_family = 'series1812' AND area_code_mode IS NOT NULL",
+    );
     const hasWorking = await tableExists(tx, 'gate_working');
     const hasFiles = await tableExists(tx, 'gate_files');
     const hasPrefs = await tableExists(tx, 'prefs');
@@ -349,11 +386,13 @@ async function migrateHistoryPrefsBoardModelAndSecrets(tx: Store): Promise<void>
       try {
         decoded = JSON.parse(decryptBytes(tx, row.data).toString('utf8'));
       } catch (err) {
-        logger('server').warn`Migration 0003: skipping corrupt secrets1812.json (${row.copy}) for gate ${row.phone}: ${(err as Error).message}`;
+        logger('server')
+          .warn`Migration 0003: skipping corrupt secrets1812.json (${row.copy}) for gate ${row.phone}: ${(err as Error).message}`;
         continue;
       }
       if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-        logger('server').warn`Migration 0003: skipping non-object secrets1812.json (${row.copy}) for gate ${row.phone}`;
+        logger('server')
+          .warn`Migration 0003: skipping non-object secrets1812.json (${row.copy}) for gate ${row.phone}`;
         continue;
       }
       for (const [key, value] of Object.entries(decoded as Record<string, unknown>)) {
@@ -369,7 +408,9 @@ async function migrateHistoryPrefsBoardModelAndSecrets(tx: Store): Promise<void>
       migratedSecretPhones.push(row.phone);
     }
     if (migratedSecretPhones.length > 0) {
-      await run(tx, "DELETE FROM gate_files WHERE name = 'secrets1812.json' AND phone = ANY($1)", [migratedSecretPhones]);
+      await run(tx, "DELETE FROM gate_files WHERE name = 'secrets1812.json' AND phone = ANY($1)", [
+        migratedSecretPhones,
+      ]);
     }
   }
 }
@@ -378,7 +419,9 @@ const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
     name: '0001_backfill_pull_archive_files',
-    apply: async (tx) => { await tx.db.query(MIGRATION_0001_SQL); },
+    apply: async (tx) => {
+      await tx.db.query(MIGRATION_0001_SQL);
+    },
   },
   {
     version: 2,
@@ -393,7 +436,9 @@ const MIGRATIONS: readonly Migration[] = [
   {
     version: 4,
     name: '0004_step_up_and_console_auth',
-    apply: async (tx) => { await tx.db.query(MIGRATION_0004_SQL); },
+    apply: async (tx) => {
+      await tx.db.query(MIGRATION_0004_SQL);
+    },
   },
   {
     version: 5,
@@ -403,29 +448,38 @@ const MIGRATIONS: readonly Migration[] = [
   {
     version: 6,
     name: '0006_normalize_sql_naming_and_identity',
-    apply: async (tx) => { await tx.db.query(MIGRATION_0006_SQL); },
+    apply: async (tx) => {
+      await tx.db.query(MIGRATION_0006_SQL);
+    },
   },
 ];
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
 async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
-  if (!await tableExists(tx, 'history')) return;
+  if (!(await tableExists(tx, 'history'))) return;
   const rows = await all<{ id: string; data: Record<string, unknown> }>(
     tx,
     "SELECT id, data FROM history WHERE jsonb_typeof(data->'details') = 'array'",
   );
   if (rows.length === 0) return;
 
-  const [{ RESIDENT_FIELD_LABELS }, { RESIDENT_1812_FIELD_LABELS }, { GATE_SETTING_FIELDS }, { settingFields1812 }] =
-    await Promise.all([
-      import('./gate-state.ts'),
-      import('./families/series1812.ts'),
-      import('./gate-settings.ts'),
-      import('./settings-1812.ts'),
-    ]);
+  const [
+    { RESIDENT_FIELD_LABELS },
+    { RESIDENT_1812_FIELD_LABELS },
+    { GATE_SETTING_FIELDS },
+    { settingFields1812 },
+  ] = await Promise.all([
+    import('./gate-state.ts'),
+    import('./families/series1812.ts'),
+    import('./gate-settings.ts'),
+    import('./settings-1812.ts'),
+  ]);
 
   const residentKeyByLabel = new Map<string, string>();
-  for (const [key, label] of [...Object.entries(RESIDENT_FIELD_LABELS), ...Object.entries(RESIDENT_1812_FIELD_LABELS)]) {
+  for (const [key, label] of [
+    ...Object.entries(RESIDENT_FIELD_LABELS),
+    ...Object.entries(RESIDENT_1812_FIELD_LABELS),
+  ]) {
     residentKeyByLabel.set(label, key);
   }
   const settingMetaByName = new Map<string, { key: string; secret: boolean }>();
@@ -444,7 +498,8 @@ async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
       const change = entry as Record<string, unknown>;
       const fields = change.fields;
       if (!Array.isArray(fields)) continue;
-      const isSetting = typeof change.label === 'string' && change.label.startsWith(GATE_SETTING_CHANGE_LABEL);
+      const isSetting =
+        typeof change.label === 'string' && change.label.startsWith(GATE_SETTING_CHANGE_LABEL);
       for (const rawField of fields) {
         if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) continue;
         const field = rawField as Record<string, unknown>;
@@ -465,7 +520,10 @@ async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {
       }
     }
     if (changed) {
-      await run(tx, 'UPDATE history SET data = $2::jsonb WHERE id = $1', [row.id, JSON.stringify(row.data)]);
+      await run(tx, 'UPDATE history SET data = $2::jsonb WHERE id = $1', [
+        row.id,
+        JSON.stringify(row.data),
+      ]);
     }
   }
 }
@@ -586,7 +644,10 @@ END $$;
 export async function runMigrations(store: Store, schemaSql: string): Promise<void> {
   const isGreenfield = await transaction(store, async (tx) => {
     await run(tx, ADVISORY_LOCK_SQL);
-    const existing = await one<{ reg: string | null }>(tx, "SELECT to_regclass(format('%I.managed_gates', current_schema())) AS reg");
+    const existing = await one<{ reg: string | null }>(
+      tx,
+      "SELECT to_regclass(format('%I.managed_gates', current_schema())) AS reg",
+    );
     if (existing?.reg === null) {
       await tx.db.query(schemaSql);
       for (const migration of MIGRATIONS) {
@@ -606,7 +667,9 @@ export async function runMigrations(store: Store, schemaSql: string): Promise<vo
   for (const migration of MIGRATIONS) {
     await transaction(store, async (tx) => {
       await run(tx, ADVISORY_LOCK_SQL);
-      const alreadyApplied = await one(tx, 'SELECT 1 FROM schema_migrations WHERE version = $1', [migration.version]);
+      const alreadyApplied = await one(tx, 'SELECT 1 FROM schema_migrations WHERE version = $1', [
+        migration.version,
+      ]);
       if (alreadyApplied) return;
       await migration.apply(tx);
       await run(

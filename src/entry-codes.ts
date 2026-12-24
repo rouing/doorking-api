@@ -8,7 +8,19 @@ import { httpError } from './errors.ts';
 // Keypad-pattern codes that no generic rule catches, by code length.
 const WEAK_ENTRY_CODES: Record<number, ReadonlySet<string>> = {
   4: new Set(['0001', '1000', '2000', '2580', '0852', '1999', '1230', '4321', '1357', '2468']),
-  5: new Set(['00001', '10000', '20000', '12340', '13579', '24680', '02468', '97531', '25800', '02580', '08520']),
+  5: new Set([
+    '00001',
+    '10000',
+    '20000',
+    '12340',
+    '13579',
+    '24680',
+    '02468',
+    '97531',
+    '25800',
+    '02580',
+    '08520',
+  ]),
 };
 
 // True when every digit steps by exactly +1 or exactly -1 from the previous one.

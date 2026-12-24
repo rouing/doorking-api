@@ -1,5 +1,10 @@
 import { allFF, bcd, BLOCK_SIZE } from './board-files.ts';
-import { DISPLAY_LINES_OFFSET, HOLIDAY_OFFSET, HOLIDAY_ROWS, RELAY1_RANGE_TO_MIRROR } from './board-offsets.ts';
+import {
+  DISPLAY_LINES_OFFSET,
+  HOLIDAY_OFFSET,
+  HOLIDAY_ROWS,
+  RELAY1_RANGE_TO_MIRROR,
+} from './board-offsets.ts';
 import { settingRequires } from './board-profiles.ts';
 import { httpError } from './errors.ts';
 import type { GateCapabilities, GateSettingKind, GateSettingOption } from './types.ts';
@@ -26,11 +31,26 @@ interface FieldType {
   checkEdit?: (v: string) => void;
 }
 interface GateSettingField {
-  key: string; group: string; name: string; offset: number; type: FieldType; editable?: boolean; secret?: boolean; note?: string;
+  key: string;
+  group: string;
+  name: string;
+  offset: number;
+  type: FieldType;
+  editable?: boolean;
+  secret?: boolean;
+  note?: string;
 }
 export interface GateSetting {
-  key: string; group: string; name: string; offset: number; size: number; value: string;
-  editable: boolean; secret: boolean; note: string | null; maxLength: number | null;
+  key: string;
+  group: string;
+  name: string;
+  offset: number;
+  size: number;
+  value: string;
+  editable: boolean;
+  secret: boolean;
+  note: string | null;
+  maxLength: number | null;
   kind: GateSettingKind;
   min?: number;
   max?: number;
@@ -42,7 +62,7 @@ export interface GateSetting {
   requires?: keyof GateCapabilities;
 }
 
-const toBcd = (value: number): number => ((Math.floor(value / 10) << 4) | (value % 10));
+const toBcd = (value: number): number => (Math.floor(value / 10) << 4) | (value % 10);
 const fieldType = (type: FieldType): FieldType => type;
 /**
  * The bytes of a "? (0x7)" or "? (005da0013491)" value (shown for bytes a type can't name), or null.
@@ -55,7 +75,8 @@ function rawValue(v: string, size: number): Buffer | null {
   const match = /^\? \((0x)?([0-9a-f]+)\)$/i.exec(v);
   const digits = match?.[2];
   if (!match || !digits) return null;
-  if (match[1]) return size === 1 && digits.length <= 2 ? Buffer.from([parseInt(digits, 16)]) : null;
+  if (match[1])
+    return size === 1 && digits.length <= 2 ? Buffer.from([parseInt(digits, 16)]) : null;
   return digits.length === size * 2 ? Buffer.from(digits, 'hex') : null;
 }
 
@@ -68,7 +89,8 @@ const TYPES = {
     maxLength: max,
     decode: (buffer) => buffer.toString('latin1').trimEnd(),
     encode: (value) => {
-      if (value.length > max || !/^[\x20-\x7e]*$/.test(value)) throw new Error(`up to ${max} printable characters`);
+      if (value.length > max || !/^[\x20-\x7e]*$/.test(value))
+        throw new Error(`up to ${max} printable characters`);
       return Buffer.from(value.padEnd(size), 'latin1');
     },
   }),
@@ -105,7 +127,7 @@ const TYPES = {
   code4: fieldType({
     size: 2,
     kind: 'text',
-    decode: (buffer) => (allFF(buffer) ? '' : bcd(buffer) ?? `? (${buffer.toString('hex')})`),
+    decode: (buffer) => (allFF(buffer) ? '' : (bcd(buffer) ?? `? (${buffer.toString('hex')})`)),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       if (!/^\d{4}$/.test(value)) throw new Error('4 digits, or blank');
@@ -126,11 +148,17 @@ const TYPES = {
       const match = /^(\d{1,2})\/(\d{1,2})$/.exec(value);
       const m = match?.[1];
       const d = match?.[2];
-      if (!m || !d || +m < 1 || +m > 12 || +d < 1 || +d > 31) throw new Error('month/day such as 12/25, or blank');
+      if (!m || !d || +m < 1 || +m > 12 || +d < 1 || +d > 31)
+        throw new Error('month/day such as 12/25, or blank');
       return Buffer.from([toBcd(+m), toBcd(+d)]);
     },
   }),
-  digits: (size: number): FieldType => ({ size, kind: 'text', decode: (buffer) => [...buffer].map((byte) => (byte <= 9 ? String(byte) : byte === 0x0a ? '0' : '')).join('') }),
+  digits: (size: number): FieldType => ({
+    size,
+    kind: 'text',
+    decode: (buffer) =>
+      [...buffer].map((byte) => (byte <= 9 ? String(byte) : byte === 0x0a ? '0' : '')).join(''),
+  }),
   /** Talk time: one byte of seconds (DoorKing32 writes minutes * 60 + seconds), shown as m:ss. 0xFF = unset. */
   seconds: fieldType({
     size: 1,
@@ -144,7 +172,11 @@ const TYPES = {
       // eslint-disable-next-line security/detect-unsafe-regex -- bounded m:ss duration regex
       const match = /^(?:(\d{1,2}):)?(\d{1,3})$/.exec(value.trim());
       const secs = match ? Number(match[1] || 0) * 60 + Number(match[2]) : NaN;
-      if (!match || (match[1] !== undefined && Number(match[2]) > 59) || !(secs >= 0 && secs <= 254)) {
+      if (
+        !match ||
+        (match[1] !== undefined && Number(match[2]) > 59) ||
+        !(secs >= 0 && secs <= 254)
+      ) {
         throw new Error('m:ss (or seconds) from 0:00 to 4:14');
       }
       return Buffer.from([secs]);
@@ -174,7 +206,8 @@ const TYPES = {
     decode: (buffer) => (allFF(buffer) ? '' : String(((buffer[0] ?? 0) << 8) | (buffer[1] ?? 0))),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
-      if (!/^\d{1,5}$/.test(value) || Number(value) > 65535) throw new Error('a number 0-65535, or blank');
+      if (!/^\d{1,5}$/.test(value) || Number(value) > 65535)
+        throw new Error('a number 0-65535, or blank');
       return Buffer.from([(Number(value) >> 8) & 0xff, Number(value) & 0xff]);
     },
   }),
@@ -187,7 +220,8 @@ const TYPES = {
     decode: (buffer) => (allFF(buffer) ? '' : String(((buffer[0] ?? 0) << 8) | (buffer[1] ?? 0))),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
-      if (!/^\d{1,3}$/.test(value) || Number(value) > 255) throw new Error('a facility code 0-255, or blank');
+      if (!/^\d{1,3}$/.test(value) || Number(value) > 255)
+        throw new Error('a facility code 0-255, or blank');
       return Buffer.from([0, Number(value)]);
     },
   }),
@@ -208,7 +242,7 @@ const TYPES = {
       const h12 = bcd(Buffer.from([b0 & 0x1f]));
       const min = bcd(buffer.subarray(1, 2));
       if (h12 === null || min === null) return '';
-      const h24 = (Number(h12) % 12) + ((b0 & 0x20) ? 12 : 0);
+      const h24 = (Number(h12) % 12) + (b0 & 0x20 ? 12 : 0);
       return `${String(h24).padStart(2, '0')}:${min.padStart(2, '0')}`;
     },
     encode: (value) => {
@@ -218,7 +252,7 @@ const TYPES = {
       const mm = match?.[2];
       if (!hh || !mm || +hh > 23 || +mm > 59) throw new Error('time as HH:MM (24-hour), or blank');
       const h24 = +hh;
-      const h12 = (h24 % 12) || 12;
+      const h12 = h24 % 12 || 12;
       return Buffer.from([0x80 | (h24 >= 12 ? 0x20 : 0) | toBcd(h12), toBcd(+mm)]);
     },
   }),
@@ -230,7 +264,9 @@ const TYPES = {
     kind: 'bitMask',
     decode: (buffer) => {
       const b0 = buffer[0] ?? 0xff;
-      return b0 === 0xff ? '' : Array.from({ length: 7 }, (_, day) => ((b0 & (1 << (7 - day))) ? '1' : '0')).join('');
+      return b0 === 0xff
+        ? ''
+        : Array.from({ length: 7 }, (_, day) => (b0 & (1 << (7 - day)) ? '1' : '0')).join('');
     },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -239,7 +275,8 @@ const TYPES = {
       return Buffer.from([byte]);
     },
     checkEdit: (value) => {
-      if (value !== '' && !/^[01]{7}$/.test(value)) throw new Error('7 characters of 0 and 1, Sun to Sat, or blank');
+      if (value !== '' && !/^[01]{7}$/.test(value))
+        throw new Error('7 characters of 0 and 1, Sun to Sat, or blank');
     },
   }),
   /** Elevator bitmap: elevator e (1-8) is bit (e-1). Value is an 8-char "0"/"1" string. 0x00 = none. */
@@ -248,7 +285,9 @@ const TYPES = {
     kind: 'bitMask',
     decode: (buffer) => {
       const b0 = buffer[0] ?? 0;
-      return Array.from({ length: 8 }, (_, elevator) => ((b0 & (1 << elevator)) ? '1' : '0')).join('');
+      return Array.from({ length: 8 }, (_, elevator) => (b0 & (1 << elevator) ? '1' : '0')).join(
+        '',
+      );
     },
     encode: (value) => {
       let byte = 0;
@@ -268,7 +307,8 @@ const TYPES = {
     decode: (buffer) => (buffer[0] === 0xff ? '' : String(buffer[0])),
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
-      if (!/^\d{1,3}$/.test(value) || Number(value) > 254) throw new Error('seconds 0-254, or blank');
+      if (!/^\d{1,3}$/.test(value) || Number(value) > 254)
+        throw new Error('seconds 0-254, or blank');
       return Buffer.from([Number(value)]);
     },
   }),
@@ -282,7 +322,9 @@ const TYPES = {
     decode: (buffer) => {
       if (buffer[0] === 0xff && buffer[1] === 0xff && buffer[2] === 0xff) return '0'.repeat(19);
       const v = ((buffer[0] ?? 0) << 16) | ((buffer[1] ?? 0) << 8) | (buffer[2] ?? 0);
-      return Array.from({ length: 19 }, (_, relay) => ((v & (1 << (relay + 5))) ? '1' : '0')).join('');
+      return Array.from({ length: 19 }, (_, relay) => (v & (1 << (relay + 5)) ? '1' : '0')).join(
+        '',
+      );
     },
     encode: (value) => {
       let bits = 0;
@@ -303,14 +345,19 @@ const TYPES = {
     decode: (buffer) => {
       if (buffer.every((byte) => byte === 0xff)) return '';
       const floors: number[] = [];
-      for (let f = 1; f <= 64; f++) if ((buffer[7 - ((f - 1) >> 3)] ?? 0) & (1 << ((f - 1) & 7))) floors.push(f);
+      for (let f = 1; f <= 64; f++)
+        if ((buffer[7 - ((f - 1) >> 3)] ?? 0) & (1 << ((f - 1) & 7))) floors.push(f);
       return floors.join(',');
     },
     encode: (value) => {
       const buf = Buffer.alloc(8, 0);
-      for (const part of value.split(',').map((piece) => piece.trim()).filter(Boolean)) {
+      for (const part of value
+        .split(',')
+        .map((piece) => piece.trim())
+        .filter(Boolean)) {
         const floor = Number(part);
-        if (!Number.isInteger(floor) || floor < 1 || floor > 64) throw new Error('floors 1-64, comma-separated');
+        if (!Number.isInteger(floor) || floor < 1 || floor > 64)
+          throw new Error('floors 1-64, comma-separated');
         const idx = 7 - ((floor - 1) >> 3);
         buf[idx] = (buf[idx] ?? 0) | (1 << ((floor - 1) & 7));
       }
@@ -345,7 +392,14 @@ const TYPES = {
       return b0 === 0x01 ? on : b0 === 0x0a ? off : b0 === 0xff ? '' : `? (0x${b0.toString(16)})`;
     },
     encode: (value) => {
-      const b = value === on ? Buffer.from([0x01]) : value === off ? Buffer.from([0x0a]) : value === '' ? Buffer.from([0xff]) : rawValue(value, 1);
+      const b =
+        value === on
+          ? Buffer.from([0x01])
+          : value === off
+            ? Buffer.from([0x0a])
+            : value === ''
+              ? Buffer.from([0xff])
+              : rawValue(value, 1);
       if (!b) throw new Error(`${on}, ${off} or blank`);
       return b;
     },
@@ -360,7 +414,12 @@ const TYPES = {
     },
     encode: (value) => {
       const i = Object.entries(names).find(([, label]) => label === value)?.[0];
-      const b = i !== undefined ? Buffer.from([Number(i)]) : value === '' ? Buffer.from([0xff]) : rawValue(value, 1);
+      const b =
+        i !== undefined
+          ? Buffer.from([Number(i)])
+          : value === ''
+            ? Buffer.from([0xff])
+            : rawValue(value, 1);
       if (!b) throw new Error(`one of ${Object.values(names).join(', ')}, or blank`);
       return b;
     },
@@ -379,7 +438,10 @@ const TYPES = {
       if (value === '') return Buffer.alloc(4, 0xff);
       const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/.exec(value);
       const seconds = match ? Date.parse(`${match[1]}T${match[2]}Z`) / 1000 : NaN;
-      const b = Number.isInteger(seconds) && seconds >= 946684800 && seconds < 4102444800 ? Buffer.alloc(4) : rawValue(value, 4);
+      const b =
+        Number.isInteger(seconds) && seconds >= 946684800 && seconds < 4102444800
+          ? Buffer.alloc(4)
+          : rawValue(value, 4);
       if (!b) throw new Error('a time as YYYY-MM-DD HH:MM:SS UTC, or blank');
       if (match) b.writeUInt32LE(seconds, 0);
       return b;
@@ -395,7 +457,11 @@ const TYPES = {
     decode: (buffer) => {
       if (allFF(buffer)) return '';
       const index = (buffer.readUIntBE(0, 3) - 0xf80) / 20;
-      return Number.isInteger(index) && index > 0 && buffer.readUIntBE(3, 3) === 0x10d80 + index * 10 ? String(index) : `? (${buffer.toString('hex')})`;
+      return Number.isInteger(index) &&
+        index > 0 &&
+        buffer.readUIntBE(3, 3) === 0x10d80 + index * 10
+        ? String(index)
+        : `? (${buffer.toString('hex')})`;
     },
     encode: (value) => {
       if (value === '') return Buffer.alloc(6, 0xff);
@@ -422,11 +488,24 @@ const TYPES = {
       return [...new Set(list)].sort((a, b) => a - b).join(',');
     },
     encode: (value) => {
-      const list = [...new Set(value.split(',').map((part) => part.trim()).filter(Boolean).map(Number))];
-      if (list.some((relay) => !Number.isInteger(relay) || relay < 0 || relay > 18)) throw new Error('relays 0-18, comma-separated');
+      const list = [
+        ...new Set(
+          value
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .map(Number),
+        ),
+      ];
+      if (list.some((relay) => !Number.isInteger(relay) || relay < 0 || relay > 18))
+        throw new Error('relays 0-18, comma-separated');
       if (list.length > 10) throw new Error('up to 10 relays');
       const buf = Buffer.alloc(10, 0xff);
-      list.sort((a, b) => a - b).forEach((relay, i) => { buf[i] = relay; });
+      list
+        .sort((a, b) => a - b)
+        .forEach((relay, i) => {
+          buf[i] = relay;
+        });
       return buf;
     },
   }),
@@ -437,18 +516,23 @@ const TYPES = {
   resyncList: fieldType({
     size: 11,
     kind: 'text',
-    decode: (buffer) => (buffer[0] === 0xff ? '' : Array.from({ length: 5 }, (_, i) => {
-      const number = ((buffer[1 + i * 2] ?? 0) << 8) | (buffer[2 + i * 2] ?? 0);
-      return number && number !== 0xffff ? String(number) : '';
-    }).join(',')),
+    decode: (buffer) =>
+      buffer[0] === 0xff
+        ? ''
+        : Array.from({ length: 5 }, (_, i) => {
+            const number = ((buffer[1 + i * 2] ?? 0) << 8) | (buffer[2 + i * 2] ?? 0);
+            return number && number !== 0xffff ? String(number) : '';
+          }).join(','),
     encode: (value) => {
       const buf = Buffer.alloc(11, 0xff);
       if (value === '') return buf;
       const slots = value.split(',').map((part) => part.trim());
-      if (slots.length !== 5) throw new Error('5 comma-separated boxes (blank allowed), or blank for off');
+      if (slots.length !== 5)
+        throw new Error('5 comma-separated boxes (blank allowed), or blank for off');
       buf[0] = 0;
       slots.forEach((slot, i) => {
-        if (slot !== '' && (!/^\d{1,5}$/.test(slot) || +slot < 1 || +slot > 65535)) throw new Error('numbers 1-65535, or blank');
+        if (slot !== '' && (!/^\d{1,5}$/.test(slot) || +slot < 1 || +slot > 65535))
+          throw new Error('numbers 1-65535, or blank');
         const number = slot === '' ? 0 : +slot;
         buf[1 + i * 2] = number >> 8;
         buf[2 + i * 2] = number & 0xff;
@@ -464,9 +548,10 @@ const TYPES = {
   dayList: fieldType({
     size: 7,
     kind: 'bitMask',
-    decode: (buffer) => (buffer.every((byte, day) => byte === 0xff || byte === day + 1)
-      ? Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join('')
-      : `? (${buffer.toString('hex')})`),
+    decode: (buffer) =>
+      buffer.every((byte, day) => byte === 0xff || byte === day + 1)
+        ? Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join('')
+        : `? (${buffer.toString('hex')})`,
     encode: (value) => {
       const raw = rawValue(value, 7);
       if (raw) return raw;
@@ -480,119 +565,430 @@ const TYPES = {
   }),
 };
 
-const DISPLAY_LINE_NAMES = ['User message line 1', 'User message line 2', 'User message line 3', 'User message line 4',
-  'Instructions line 1', 'Instructions line 2', 'Instructions line 3', 'Instructions line 4'];
-const TONES = [['Momentary', 'ToneMomentary'], ['Hold', 'ToneHold'], ['Release', 'ToneRelease'], ['Hold 1 Hr', 'ToneHold1Hr']];
+const DISPLAY_LINE_NAMES = [
+  'User message line 1',
+  'User message line 2',
+  'User message line 3',
+  'User message line 4',
+  'Instructions line 1',
+  'Instructions line 2',
+  'Instructions line 3',
+  'Instructions line 4',
+];
+const TONES = [
+  ['Momentary', 'ToneMomentary'],
+  ['Hold', 'ToneHold'],
+  ['Release', 'ToneRelease'],
+  ['Hold 1 Hr', 'ToneHold1Hr'],
+];
 const TONE_OFFSETS: Record<number, number> = { 0: 0x58, 1: 0x07, 2: 0x0b };
 
 /** key, group, name, offset, type, editable, secret, note. */
 const FIELDS: GateSettingField[] = [
-  { key: 'masterCode', group: 'System', name: 'Master code', offset: 0x00, type: TYPES.digits(4), secret: true },
-  { key: 'talkTime', group: 'System', name: 'Talk time (m:ss)', offset: 0x10, type: TYPES.seconds, editable: true },
+  {
+    key: 'masterCode',
+    group: 'System',
+    name: 'Master code',
+    offset: 0x00,
+    type: TYPES.digits(4),
+    secret: true,
+  },
+  {
+    key: 'talkTime',
+    group: 'System',
+    name: 'Talk time (m:ss)',
+    offset: 0x10,
+    type: TYPES.seconds,
+    editable: true,
+  },
   // "Dial _ First, then Dial Phone Number": 0xFF = none, else the digit 0-9 (confirmed with 9, 0 and blank).
-  { key: 'outsideLineDigit', group: 'System', name: 'Outside line digit (dialed before the phone number)', offset: 0x1d,
-    type: TYPES.digit, editable: true },
+  {
+    key: 'outsideLineDigit',
+    group: 'System',
+    name: 'Outside line digit (dialed before the phone number)',
+    offset: 0x1d,
+    type: TYPES.digit,
+    editable: true,
+  },
   // From the decompiled DoorKing32 (send builders FUN_004aad40 / FUN_004b0020, settings report FUN_0050e9d0, receive
   // checks FUN_0045b490), checked against a pull; read-only until confirmed by one-change diffs.
-  { key: 'dialType', group: 'System', name: 'Dial type', offset: 0x0f, type: TYPES.digitFlag('Rotary', 'Tone') },
-  { key: 'multipleSystems', group: 'System', name: 'Multiple systems (sharing the resident database)', offset: 0x06,
-    type: TYPES.digitFlag('Yes', 'No') },
-  { key: 'systemMemory', group: 'System', name: 'System memory', offset: 0xbf, type: TYPES.memorySize },
+  {
+    key: 'dialType',
+    group: 'System',
+    name: 'Dial type',
+    offset: 0x0f,
+    type: TYPES.digitFlag('Rotary', 'Tone'),
+  },
+  {
+    key: 'multipleSystems',
+    group: 'System',
+    name: 'Multiple systems (sharing the resident database)',
+    offset: 0x06,
+    type: TYPES.digitFlag('Yes', 'No'),
+  },
+  {
+    key: 'systemMemory',
+    group: 'System',
+    name: 'System memory',
+    offset: 0xbf,
+    type: TYPES.memorySize,
+  },
   // The board's memory chips; DoorKing32 writes its MemPLUS choice (0/1) here, and on a receive expects 0x05 for an
   // anti-pass back account, 0x01 for MemPLUS, 0x00 otherwise.
-  { key: 'memoryChips', group: 'System', name: 'Memory chips (reported by the gate)', offset: 0xfb,
-    type: TYPES.named({ 0: 'Standard', 1: 'MemPLUS', 5: 'Anti-pass back' }) },
+  {
+    key: 'memoryChips',
+    group: 'System',
+    name: 'Memory chips (reported by the gate)',
+    offset: 0xfb,
+    type: TYPES.named({ 0: 'Standard', 1: 'MemPLUS', 5: 'Anti-pass back' }),
+  },
   // Written by the program that last sent to the gate; DoorKing32 compares them on a receive and switches to
   // "Send All Data because another PC has downloaded to this System" when they differ from its own copy.
-  { key: 'downloadStamp1', group: 'System', name: 'Last download stamp 1', offset: 0x15, type: TYPES.unixTime },
-  { key: 'downloadStamp2', group: 'System', name: 'Last download stamp 2', offset: 0x19, type: TYPES.unixTime },
+  {
+    key: 'downloadStamp1',
+    group: 'System',
+    name: 'Last download stamp 1',
+    offset: 0x15,
+    type: TYPES.unixTime,
+  },
+  {
+    key: 'downloadStamp2',
+    group: 'System',
+    name: 'Last download stamp 2',
+    offset: 0x19,
+    type: TYPES.unixTime,
+  },
   // Relay strike times (seconds). Confirmed by setting distinct values: relay 0 lives at 0x11 (after talk
   // time 0x10), relays 1 and 2 at 0x04/0x05.
-  ...([[0, 0x11], [1, 0x04], [2, 0x05]] as const).map(([relay, offset]) => ({
-    key: `relay${relay}Time`, group: 'Relays', name: `Relay ${relay} strike time (seconds)`, offset, type: TYPES.byte, editable: true,
+  ...(
+    [
+      [0, 0x11],
+      [1, 0x04],
+      [2, 0x05],
+    ] as const
+  ).map(([relay, offset]) => ({
+    key: `relay${relay}Time`,
+    group: 'Relays',
+    name: `Relay ${relay} strike time (seconds)`,
+    offset,
+    type: TYPES.byte,
+    editable: true,
   })),
-  ...[0, 1, 2].flatMap((relay) => TONES.map(([name, suffix], i) => ({
-    key: `relay${relay}${suffix}`, group: 'Relays', name: `Relay ${relay} tone open: ${name}`, offset: (TONE_OFFSETS[relay] ?? 0) + i,
-    type: TYPES.tone, editable: true,
-  }))),
+  ...[0, 1, 2].flatMap((relay) =>
+    TONES.map(([name, suffix], i) => ({
+      key: `relay${relay}${suffix}`,
+      group: 'Relays',
+      name: `Relay ${relay} tone open: ${name}`,
+      offset: (TONE_OFFSETS[relay] ?? 0) + i,
+      type: TYPES.tone,
+      editable: true,
+    })),
+  ),
   // Postal switch and rotary dial 9: which relays they activate, a bitmask byte each (bit r = relay r), confirmed
   // by one-change diffs of DoorKing32's output (BAK\ACCT0001_tracker5/6). Same 8-bit layout as elevatorMask.
-  { key: 'relayPostalSwitch', group: 'Relays', name: 'Postal switch activates relays', offset: 0x41, type: TYPES.elevatorMask, editable: true },
-  { key: 'relayRotaryDial9', group: 'Relays', name: 'Rotary dial 9 activates relays', offset: 0x42, type: TYPES.elevatorMask, editable: true },
+  {
+    key: 'relayPostalSwitch',
+    group: 'Relays',
+    name: 'Postal switch activates relays',
+    offset: 0x41,
+    type: TYPES.elevatorMask,
+    editable: true,
+  },
+  {
+    key: 'relayRotaryDial9',
+    group: 'Relays',
+    name: 'Rotary dial 9 activates relays',
+    offset: 0x42,
+    type: TYPES.elevatorMask,
+    editable: true,
+  },
   // Entry code ranges, one per relay, 4 bytes apart: relay 0 at 0xac, relay 1 at 0xb0, relay 2 at 0xb4 (From, then
   // To, 2-byte BCD each; confirmed by one-change diffs, BAK\ACCT0001_tracker7/8).
-  ...([[0, 0xac], [1, 0xb0], [2, 0xb4]] as const).flatMap(([relay, base]) => ['From', 'To'].map((end, i) => ({
-    key: `relay${relay}EntryCodeRange${end}`, group: 'Relays', name: `Relay ${relay} entry code range: ${end.toLowerCase()}`,
-    offset: base + i * 2, type: TYPES.code4, editable: true,
-  }))),
+  ...(
+    [
+      [0, 0xac],
+      [1, 0xb0],
+      [2, 0xb4],
+    ] as const
+  ).flatMap(([relay, base]) =>
+    ['From', 'To'].map((end, i) => ({
+      key: `relay${relay}EntryCodeRange${end}`,
+      group: 'Relays',
+      name: `Relay ${relay} entry code range: ${end.toLowerCase()}`,
+      offset: base + i * 2,
+      type: TYPES.code4,
+      editable: true,
+    })),
+  ),
   ...DISPLAY_LINE_NAMES.map((name, i) => ({
-    key: `displayLine${i + 1}`, group: 'Display (8 line)', name, offset: DISPLAY_LINES_OFFSET + i * 20, type: TYPES.text(20),
+    key: `displayLine${i + 1}`,
+    group: 'Display (8 line)',
+    name,
+    offset: DISPLAY_LINES_OFFSET + i * 20,
+    type: TYPES.text(20),
     editable: true,
   })),
   // Single-line mode: System Message (48-byte slot, 27 chars max, space-padded to 48 bytes because the gate
   // scrolls it as a marquee) and System Instruction (52 bytes).
-  { key: 'systemMessage', group: 'Display (single line)', name: 'System message', offset: 0x114, type: TYPES.text(48, 27), editable: true },
-  { key: 'systemInstruction', group: 'Display (single line)', name: 'System instruction', offset: 0x145, type: TYPES.text(52), editable: true },
+  {
+    key: 'systemMessage',
+    group: 'Display (single line)',
+    name: 'System message',
+    offset: 0x114,
+    type: TYPES.text(48, 27),
+    editable: true,
+  },
+  {
+    key: 'systemInstruction',
+    group: 'Display (single line)',
+    name: 'System instruction',
+    offset: 0x145,
+    type: TYPES.text(52),
+    editable: true,
+  },
   ...Array.from({ length: HOLIDAY_ROWS }, (_, i) => ({
-    key: `holiday${i + 1}`, group: 'Holidays', name: `Holiday row ${i + 1}`, offset: HOLIDAY_OFFSET + i * 2,
-    type: TYPES.holiday, editable: true,
+    key: `holiday${i + 1}`,
+    group: 'Holidays',
+    name: `Holiday row ${i + 1}`,
+    offset: HOLIDAY_OFFSET + i * 2,
+    type: TYPES.holiday,
+    editable: true,
   })),
   // "Holidays for Security Levels": TZ4 of every security level becomes the Holiday time zone. Right after the 32
   // holiday rows; 0x00 = on, 0xFF = off (confirmed by a one-change diff, BAK\ACCT0001_hol1).
-  { key: 'holidaysForSecurity', group: 'Holidays', name: 'Holidays for Security Levels', offset: 0xa03, type: TYPES.onoff, editable: true },
-  { key: 'facilityEnabled', group: 'Facility Codes', name: 'Facility codes enabled', offset: 0x32, type: TYPES.onoff, editable: true },
+  {
+    key: 'holidaysForSecurity',
+    group: 'Holidays',
+    name: 'Holidays for Security Levels',
+    offset: 0xa03,
+    type: TYPES.onoff,
+    editable: true,
+  },
+  {
+    key: 'facilityEnabled',
+    group: 'Facility Codes',
+    name: 'Facility codes enabled',
+    offset: 0x32,
+    type: TYPES.onoff,
+    editable: true,
+  },
   ...Array.from({ length: 10 }, (_, i) => ({
-    key: `facilityCode${i + 1}`, group: 'Facility Codes', name: `Facility code ${i + 1}`, offset: 0x1e + i * 2,
-    type: TYPES.facility, editable: true,
+    key: `facilityCode${i + 1}`,
+    group: 'Facility Codes',
+    name: `Facility code ${i + 1}`,
+    offset: 0x1e + i * 2,
+    type: TYPES.facility,
+    editable: true,
   })),
   // Hold-open: 8 rows (1-7 + Holiday), 5 bytes each at 0x6f — begin (2), end (2), day bitmap (1).
-  ...([['1', 0], ['2', 1], ['3', 2], ['4', 3], ['5', 4], ['6', 5], ['7', 6], ['Hol', 7]] as [string, number][]).flatMap(([label, i]) => [
-    { key: `holdOpen${label}Begin`, group: 'Hold Open', name: `Row ${label} begin`, offset: 0x6f + i * 5, type: TYPES.holdTime, editable: true },
-    { key: `holdOpen${label}End`, group: 'Hold Open', name: `Row ${label} end`, offset: 0x6f + i * 5 + 2, type: TYPES.holdTime, editable: true },
-    { key: `holdOpen${label}Days`, group: 'Hold Open', name: `Row ${label} days`, offset: 0x6f + i * 5 + 4, type: TYPES.dayMask, editable: true },
+  ...(
+    [
+      ['1', 0],
+      ['2', 1],
+      ['3', 2],
+      ['4', 3],
+      ['5', 4],
+      ['6', 5],
+      ['7', 6],
+      ['Hol', 7],
+    ] as [string, number][]
+  ).flatMap(([label, i]) => [
+    {
+      key: `holdOpen${label}Begin`,
+      group: 'Hold Open',
+      name: `Row ${label} begin`,
+      offset: 0x6f + i * 5,
+      type: TYPES.holdTime,
+      editable: true,
+    },
+    {
+      key: `holdOpen${label}End`,
+      group: 'Hold Open',
+      name: `Row ${label} end`,
+      offset: 0x6f + i * 5 + 2,
+      type: TYPES.holdTime,
+      editable: true,
+    },
+    {
+      key: `holdOpen${label}Days`,
+      group: 'Hold Open',
+      name: `Row ${label} days`,
+      offset: 0x6f + i * 5 + 4,
+      type: TYPES.dayMask,
+      editable: true,
+    },
   ]),
   // Hold-open relays: one byte per relay 0-18 at 0x5c, bit i = row i (bit 7 = Holiday). Same 8-bit layout
   // as elevatorMask: value is an 8-char "0"/"1" string, rows 1-7 then Hol.
   ...Array.from({ length: 19 }, (_, relay) => ({
-    key: `holdOpenRelay${relay}`, group: 'Hold Open', name: `Relay ${relay} hold-open rows`, offset: 0x5c + relay, type: TYPES.elevatorMask, editable: true,
+    key: `holdOpenRelay${relay}`,
+    group: 'Hold Open',
+    name: `Relay ${relay} hold-open rows`,
+    offset: 0x5c + relay,
+    type: TYPES.elevatorMask,
+    editable: true,
   })),
   // Elevator Reference table (ER1-ER8, the resident's "Elevator reference"): elevators a visitor may use (bitmap at
   // 0xc6) and how long the floor button stays active (seconds at 0x97). Keys keep their original elevatorN names.
   ...Array.from({ length: 8 }, (_, i) => [
-    { key: `elevator${i + 1}Elevators`, group: 'Elevator', name: `ER${i + 1} elevators`, offset: 0xc6 + i, type: TYPES.elevatorMask, editable: true },
-    { key: `elevator${i + 1}Time`, group: 'Elevator', name: `ER${i + 1} floor button time (s)`, offset: 0x97 + i, type: TYPES.elevatorSeconds, editable: true },
+    {
+      key: `elevator${i + 1}Elevators`,
+      group: 'Elevator',
+      name: `ER${i + 1} elevators`,
+      offset: 0xc6 + i,
+      type: TYPES.elevatorMask,
+      editable: true,
+    },
+    {
+      key: `elevator${i + 1}Time`,
+      group: 'Elevator',
+      name: `ER${i + 1} floor button time (s)`,
+      offset: 0x97 + i,
+      type: TYPES.elevatorSeconds,
+      editable: true,
+    },
   ]).flat(),
   // Relay / Elevator table: which elevators (bit e-1 = elevator e) each relay 0-18 controls. Relay 0 at 0xf7, relays
   // 1-18 at 0x230 + relay (0x230 itself is not part of it). Confirmed for relays 0, 2 and 5 by one-change diffs
   // (BAK\ACCT0001_elev1-3); the other relays follow the spacing.
   ...Array.from({ length: 19 }, (_, relay) => ({
-    key: `relay${relay}Elevators`, group: 'Relay Elevator', name: `Relay ${relay} elevators`, offset: relay === 0 ? 0xf7 : 0x230 + relay,
-    type: TYPES.elevatorMask, editable: true,
+    key: `relay${relay}Elevators`,
+    group: 'Relay Elevator',
+    name: `Relay ${relay} elevators`,
+    offset: relay === 0 ? 0xf7 : 0x230 + relay,
+    type: TYPES.elevatorMask,
+    editable: true,
   })),
   // Security levels: 116 records (levels 2-30, TZ1-4) of 16 bytes at 0x243 — begin (2), end (2), days (1), relays (3), floors (8).
   ...Array.from({ length: 116 }, (_, i) => {
-    const level = 2 + (i >> 2); const tz = (i & 3) + 1; const offset = 0x243 + i * 16; const k = `sec${level}tz${tz}`;
+    const level = 2 + (i >> 2);
+    const tz = (i & 3) + 1;
+    const offset = 0x243 + i * 16;
+    const k = `sec${level}tz${tz}`;
     return [
-      { key: `${k}Begin`, group: 'Security', name: `L${level} TZ${tz} begin`, offset: offset, type: TYPES.holdTime, editable: true },
-      { key: `${k}End`, group: 'Security', name: `L${level} TZ${tz} end`, offset: offset + 2, type: TYPES.holdTime, editable: true },
-      { key: `${k}Days`, group: 'Security', name: `L${level} TZ${tz} days`, offset: offset + 4, type: TYPES.dayMask, editable: true },
-      { key: `${k}Relays`, group: 'Security', name: `L${level} TZ${tz} relays`, offset: offset + 5, type: TYPES.relayMask, editable: true },
-      { key: `${k}Floors`, group: 'Security', name: `L${level} TZ${tz} floors`, offset: offset + 8, type: TYPES.floorMask, editable: true },
+      {
+        key: `${k}Begin`,
+        group: 'Security',
+        name: `L${level} TZ${tz} begin`,
+        offset: offset,
+        type: TYPES.holdTime,
+        editable: true,
+      },
+      {
+        key: `${k}End`,
+        group: 'Security',
+        name: `L${level} TZ${tz} end`,
+        offset: offset + 2,
+        type: TYPES.holdTime,
+        editable: true,
+      },
+      {
+        key: `${k}Days`,
+        group: 'Security',
+        name: `L${level} TZ${tz} days`,
+        offset: offset + 4,
+        type: TYPES.dayMask,
+        editable: true,
+      },
+      {
+        key: `${k}Relays`,
+        group: 'Security',
+        name: `L${level} TZ${tz} relays`,
+        offset: offset + 5,
+        type: TYPES.relayMask,
+        editable: true,
+      },
+      {
+        key: `${k}Floors`,
+        group: 'Security',
+        name: `L${level} TZ${tz} floors`,
+        offset: offset + 8,
+        type: TYPES.floorMask,
+        editable: true,
+      },
     ];
   }).flat(),
   // Anti-Pass Back (block 20), confirmed by diffing DoorKing32's output one change at a time.
-  { key: 'apbMode', group: 'Anti-Pass Back', name: 'True Anti Passback', offset: 0xa04,
-    type: TYPES.choice(['Off', 'Passive', 'Active', 'Trap']), editable: true },
-  { key: 'apbRelaysIn', group: 'Anti-Pass Back', name: 'Relays In', offset: 0xa05, type: TYPES.relayList, editable: true },
-  { key: 'apbRelaysOut', group: 'Anti-Pass Back', name: 'Relays Out', offset: 0xa0f, type: TYPES.relayList, editable: true },
-  { key: 'apbCounterEvery', group: 'Anti-Pass Back', name: 'Record Facility Counter Every', offset: 0xa19,
-    type: TYPES.choice(['Off', '15 Mins', '30 Mins', 'Hour']), editable: true },
-  { key: 'apbCounterReset', group: 'Anti-Pass Back', name: 'Reset Facility Counter to', offset: 0xa29, type: TYPES.code16, editable: true },
-  { key: 'apbResyncAll', group: 'Anti-Pass Back', name: 'Re-Sync All Devices', offset: 0xa2b, type: TYPES.onoff, editable: true },
-  { key: 'apbResyncList', group: 'Anti-Pass Back', name: 'Re-Sync List', offset: 0xa2c, type: TYPES.resyncList, editable: true },
-  { key: 'apbScheduleEnabled', group: 'Anti-Pass Back', name: 'Enable Scheduled Re-Sync All', offset: 0xa37, type: TYPES.onoff, editable: true },
-  { key: 'apbScheduleDays', group: 'Anti-Pass Back', name: 'Scheduled Re-Sync All days', offset: 0xa38, type: TYPES.dayList, editable: true },
-  { key: 'apbScheduleTime', group: 'Anti-Pass Back', name: 'Scheduled Re-Sync All time', offset: 0xa3f, type: TYPES.holdTime, editable: true },
+  {
+    key: 'apbMode',
+    group: 'Anti-Pass Back',
+    name: 'True Anti Passback',
+    offset: 0xa04,
+    type: TYPES.choice(['Off', 'Passive', 'Active', 'Trap']),
+    editable: true,
+  },
+  {
+    key: 'apbRelaysIn',
+    group: 'Anti-Pass Back',
+    name: 'Relays In',
+    offset: 0xa05,
+    type: TYPES.relayList,
+    editable: true,
+  },
+  {
+    key: 'apbRelaysOut',
+    group: 'Anti-Pass Back',
+    name: 'Relays Out',
+    offset: 0xa0f,
+    type: TYPES.relayList,
+    editable: true,
+  },
+  {
+    key: 'apbCounterEvery',
+    group: 'Anti-Pass Back',
+    name: 'Record Facility Counter Every',
+    offset: 0xa19,
+    type: TYPES.choice(['Off', '15 Mins', '30 Mins', 'Hour']),
+    editable: true,
+  },
+  {
+    key: 'apbCounterReset',
+    group: 'Anti-Pass Back',
+    name: 'Reset Facility Counter to',
+    offset: 0xa29,
+    type: TYPES.code16,
+    editable: true,
+  },
+  {
+    key: 'apbResyncAll',
+    group: 'Anti-Pass Back',
+    name: 'Re-Sync All Devices',
+    offset: 0xa2b,
+    type: TYPES.onoff,
+    editable: true,
+  },
+  {
+    key: 'apbResyncList',
+    group: 'Anti-Pass Back',
+    name: 'Re-Sync List',
+    offset: 0xa2c,
+    type: TYPES.resyncList,
+    editable: true,
+  },
+  {
+    key: 'apbScheduleEnabled',
+    group: 'Anti-Pass Back',
+    name: 'Enable Scheduled Re-Sync All',
+    offset: 0xa37,
+    type: TYPES.onoff,
+    editable: true,
+  },
+  {
+    key: 'apbScheduleDays',
+    group: 'Anti-Pass Back',
+    name: 'Scheduled Re-Sync All days',
+    offset: 0xa38,
+    type: TYPES.dayList,
+    editable: true,
+  },
+  {
+    key: 'apbScheduleTime',
+    group: 'Anti-Pass Back',
+    name: 'Scheduled Re-Sync All time',
+    offset: 0xa3f,
+    type: TYPES.holdTime,
+    editable: true,
+  },
 ];
 const BY_KEY = new Map(FIELDS.map((field) => [field.key, field]));
 /**
@@ -603,7 +999,8 @@ export const WRITTEN_FIELDS = FIELDS.filter((field) => field.type.encode && !fie
 const MIN_SIZE = Math.max(...FIELDS.map((field) => field.offset + field.type.size));
 
 function checkSize(buf: Buffer): void {
-  if (buf.length < MIN_SIZE) throw new Error(`names.bin is too short (${buf.length} bytes) to contain the settings`);
+  if (buf.length < MIN_SIZE)
+    throw new Error(`names.bin is too short (${buf.length} bytes) to contain the settings`);
 }
 
 /**
@@ -617,9 +1014,16 @@ export function decodeGateSettings(buf: Buffer): GateSetting[] {
   return FIELDS.map((field) => {
     const [requires] = settingRequires(field.key, field.group);
     return {
-      key: field.key, group: field.group, name: field.name, offset: field.offset, size: field.type.size,
+      key: field.key,
+      group: field.group,
+      name: field.name,
+      offset: field.offset,
+      size: field.type.size,
       value: field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)),
-      editable: Boolean(field.editable), secret: Boolean(field.secret), note: field.note || null, maxLength: field.type.maxLength ?? null,
+      editable: Boolean(field.editable),
+      secret: Boolean(field.secret),
+      note: field.note || null,
+      maxLength: field.type.maxLength ?? null,
       kind: field.type.kind,
       ...(field.type.min !== undefined && { min: field.type.min }),
       ...(field.type.max !== undefined && { max: field.type.max }),
@@ -647,20 +1051,35 @@ function checkEntryCodeRanges(buf: Buffer, changedKeys: Set<string>): void {
   const ranges = [0, 1, 2].map((relay) => {
     const [from = '', to = ''] = ['From', 'To'].map((end) => {
       const field = BY_KEY.get(`relay${relay}EntryCodeRange${end}`);
-      return field ? field.type.decode(buf.subarray(field.offset, field.offset + field.type.size)) : '';
+      return field
+        ? field.type.decode(buf.subarray(field.offset, field.offset + field.type.size))
+        : '';
     });
     return { relay, from, to, valid: isCode(from) && isCode(to) && Number(from) <= Number(to) };
   });
   for (const range of ranges) {
     const { relay, from, to } = range;
-    if (!changedKeys.has(`relay${relay}EntryCodeRangeFrom`) && !changedKeys.has(`relay${relay}EntryCodeRangeTo`)) continue;
+    if (
+      !changedKeys.has(`relay${relay}EntryCodeRangeFrom`) &&
+      !changedKeys.has(`relay${relay}EntryCodeRangeTo`)
+    )
+      continue;
     if (from === '' && to === '') continue;
     const name = `Relay ${relay} entry code range`;
-    if (!isCode(from) || !isCode(to)) throw httpError(`${name}: set both from and to, or clear both`);
+    if (!isCode(from) || !isCode(to))
+      throw httpError(`${name}: set both from and to, or clear both`);
     if (Number(from) > Number(to)) throw httpError(`${name}: from (${from}) is after to (${to})`);
-    const peer = ranges.find((other) => other !== range && other.valid
-      && Number(from) <= Number(other.to) && Number(other.from) <= Number(to));
-    if (peer) throw httpError(`${name} ${from}-${to} overlaps relay ${peer.relay}'s range ${peer.from}-${peer.to}`);
+    const peer = ranges.find(
+      (other) =>
+        other !== range &&
+        other.valid &&
+        Number(from) <= Number(other.to) &&
+        Number(other.from) <= Number(to),
+    );
+    if (peer)
+      throw httpError(
+        `${name} ${from}-${to} overlaps relay ${peer.relay}'s range ${peer.from}-${peer.to}`,
+      );
   }
 }
 
@@ -677,7 +1096,11 @@ function checkEntryCodeRanges(buf: Buffer, changedKeys: Set<string>): void {
  * @returns Operation result.
  * @throws HTTP 400 error on invalid input or conflict.
  */
-export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> | null | undefined, { restore = false } = {}) {
+export function applyGateSettings(
+  buf: Buffer,
+  changes: Record<string, unknown> | null | undefined,
+  { restore = false } = {},
+) {
   checkSize(buf);
   const out = Buffer.from(buf);
   const changed: { key: string; name: string; from: string; to: string }[] = [];
@@ -695,11 +1118,17 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
     if (!encode) throw httpError(`${field.name} is read-only`);
     try {
       let encoded: Buffer | null = null;
-      try { encoded = encode(value); } catch { /* reported below, after the edit rule */ }
+      try {
+        encoded = encode(value);
+      } catch {
+        /* reported below, after the edit rule */
+      }
       // A value sent back as stored is not an edit, so a byte above an edit limit survives a save of other fields.
       if (!restore && !encoded?.equals(stored)) field.type.checkEdit?.(value);
       bytes = encoded ?? encode(value);
-    } catch (err) { throw httpError(`${field.name}: ${(err as Error).message}`); }
+    } catch (err) {
+      throw httpError(`${field.name}: ${(err as Error).message}`);
+    }
     const from = field.type.decode(stored);
     bytes.copy(out, field.offset);
     if (bytes.equals(stored)) continue;
@@ -708,7 +1137,8 @@ export function applyGateSettings(buf: Buffer, changes: Record<string, unknown> 
   }
   if (!restore) checkEntryCodeRanges(out, new Set(changed.map((change) => change.key)));
   const bytes: { offset: number; from: number; to: number }[] = [];
-  for (let i = 0; i < out.length; i++) if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i] ?? 0, to: out[i] ?? 0 });
+  for (let i = 0; i < out.length; i++)
+    if (out[i] !== buf[i]) bytes.push({ offset: i, from: buf[i] ?? 0, to: out[i] ?? 0 });
   const map = Buffer.alloc(Math.ceil(out.length / BLOCK_SIZE));
   for (const b of bytes) map[Math.floor(b.offset / BLOCK_SIZE)] = 1;
   return { buffer: out, changed, bytes, map };

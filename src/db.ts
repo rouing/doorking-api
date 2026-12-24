@@ -27,13 +27,24 @@ import { toText } from './text.ts';
 export const phoneDigits = (phone: unknown): string => toText(phone).replace(/\D/g, '');
 
 /** Timestamps come back as ISO strings (as stored before), bigints (COUNT, identities) as numbers. */
-const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (value: string) => Date;
-pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value: string) => parseTimestamptz(value).toISOString());
+const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (
+  value: string,
+) => Date;
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value: string) =>
+  parseTimestamptz(value).toISOString(),
+);
 pg.types.setTypeParser(pg.types.builtins.INT8, (value: string) => Number(value));
 
-interface Queryable { query(text: string, values?: unknown[]): Promise<pg.QueryResult> }
+interface Queryable {
+  query(text: string, values?: unknown[]): Promise<pg.QueryResult>;
+}
 /** db: the pool, or inside transaction() the transaction's client. */
-export interface Store { pool: pg.Pool; db: Queryable; key: Buffer; schema: string }
+export interface Store {
+  pool: pg.Pool;
+  db: Queryable;
+  key: Buffer;
+  schema: string;
+}
 
 /** The schema (tables, indexes), applied every time a store opens; every statement is idempotent. */
 export const SCHEMA_FILE = fileURLToPath(new URL('../sql/schema.sql', import.meta.url));
@@ -69,9 +80,18 @@ export interface StoreOptions {
   poolSize?: number;
 }
 
-async function connect({ connection, keyFile, schema = 'public', poolSize = 5 }: StoreOptions): Promise<Store> {
+async function connect({
+  connection,
+  keyFile,
+  schema = 'public',
+  poolSize = 5,
+}: StoreOptions): Promise<Store> {
   const key = readKey(keyFile);
-  const pool = new pg.Pool({ ...connection, max: poolSize, ...(schema !== 'public' && { options: `-c search_path=${schema}` }) });
+  const pool = new pg.Pool({
+    ...connection,
+    max: poolSize,
+    ...(schema !== 'public' && { options: `-c search_path=${schema}` }),
+  });
   // An idle connection that fails (PostgreSQL restarted, network lost) is reported here; unhandled, it ends the process.
   // The pool drops that connection and opens a new one when next needed.
   pool.on('error', (error) => logger('server').error`Database connection lost: ${error.message}`);
@@ -129,7 +149,11 @@ export async function all<T>(store: Store, sql: string, params: unknown[] = []):
  * @param [params] - Route path parameters or call parameters.
  * @returns Promise resolving to `T | undefined`.
  */
-export async function one<T>(store: Store, sql: string, params: unknown[] = []): Promise<T | undefined> {
+export async function one<T>(
+  store: Store,
+  sql: string,
+  params: unknown[] = [],
+): Promise<T | undefined> {
   return (await store.db.query(sql, params)).rows[0] as T | undefined;
 }
 
@@ -180,7 +204,9 @@ export function encrypt(store: Store, text: unknown): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', store.key, iv);
   const data = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
-  return ['v1', iv, cipher.getAuthTag(), data].map((part) => (Buffer.isBuffer(part) ? part.toString('base64') : part)).join(':');
+  return ['v1', iv, cipher.getAuthTag(), data]
+    .map((part) => (Buffer.isBuffer(part) ? part.toString('base64') : part))
+    .join(':');
 }
 
 /**
@@ -220,10 +246,13 @@ export function decryptBytes(store: Store, data: Buffer): Buffer {
  */
 export function decrypt(store: Store, value: unknown): string {
   const [version, iv, tag, data] = String(value).split(':');
-  if (version !== 'v1' || iv === undefined || tag === undefined || data === undefined) throw new Error('Not an encrypted value');
+  if (version !== 'v1' || iv === undefined || tag === undefined || data === undefined)
+    throw new Error('Not an encrypted value');
   const decipher = crypto.createDecipheriv('aes-256-gcm', store.key, Buffer.from(iv, 'base64'));
   decipher.setAuthTag(Buffer.from(tag, 'base64'));
-  return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+  return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString(
+    'utf8',
+  );
 }
 
 /**
@@ -246,47 +275,88 @@ export async function getMeta(store: Store, key: string): Promise<string | null>
  * @param value - Input value.
  */
 export async function setMeta(store: Store, key: string, value: unknown): Promise<void> {
-  await run(store, 'INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
-    [key, String(value)]);
+  await run(
+    store,
+    'INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+    [key, String(value)],
+  );
 }
 
-type OutboxOutcome = { ok: true; status?: number | null } | { ok: false; error: string; status?: number | null } | { drop: string };
+type OutboxOutcome =
+  | { ok: true; status?: number | null }
+  | { ok: false; error: string; status?: number | null }
+  | { drop: string };
 
 interface OutboxOptions<Row extends { id: number; attempts: number }> {
-  table: string; selectSql?: string; payloadCol: string; extraClearCols?: readonly string[]; errorCol: string; statusCol?: string;
-  retryMinutes: readonly number[]; batch?: number;
+  table: string;
+  selectSql?: string;
+  payloadCol: string;
+  extraClearCols?: readonly string[];
+  errorCol: string;
+  statusCol?: string;
+  retryMinutes: readonly number[];
+  batch?: number;
   deliver: (row: Row) => Promise<OutboxOutcome | void>;
   onFailure?: (row: Row, error: string, wait: number | undefined) => void;
 }
 
 // Processes due queued rows from a PostgreSQL outbox table with retry backoff, clearing encrypted payloads on completion.
 export async function processOutbox<Row extends { id: number; attempts: number }>(
-  store: Store, opts: OutboxOptions<Row>,
+  store: Store,
+  opts: OutboxOptions<Row>,
 ): Promise<{ sent: number; failed: number }> {
-  const { table, payloadCol, extraClearCols, errorCol, statusCol, retryMinutes, batch = 20, deliver, onFailure } = opts;
+  const {
+    table,
+    payloadCol,
+    extraClearCols,
+    errorCol,
+    statusCol,
+    retryMinutes,
+    batch = 20,
+    deliver,
+    onFailure,
+  } = opts;
   const clearSet = [payloadCol, ...(extraClearCols ?? [])].map((col) => `${col} = NULL`).join(', ');
-  const selectSql = opts.selectSql ?? `SELECT * FROM ${table} WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1`;
+  const selectSql =
+    opts.selectSql ??
+    `SELECT * FROM ${table} WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1`;
   const out = { sent: 0, failed: 0 };
   for (const row of await all<Row>(store, selectSql, [batch])) {
     let res: OutboxOutcome;
-    try { res = (await deliver(row)) ?? { ok: true }; } catch (err) {
+    try {
+      res = (await deliver(row)) ?? { ok: true };
+    } catch (err) {
       res = { ok: false, error: String((err as Error).message || err).slice(0, 300) };
     }
     if ('drop' in res) {
-      await run(store, `UPDATE ${table} SET status = 'failed', ${clearSet}, ${errorCol} = $2 WHERE id = $1`, [row.id, res.drop]);
+      await run(
+        store,
+        `UPDATE ${table} SET status = 'failed', ${clearSet}, ${errorCol} = $2 WHERE id = $1`,
+        [row.id, res.drop],
+      );
       continue;
     }
     if (res.ok) {
-      await run(store, `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${clearSet}, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
-        statusCol ? [row.id, res.status ?? null] : [row.id]);
+      await run(
+        store,
+        `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${clearSet}, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
+        statusCol ? [row.id, res.status ?? null] : [row.id],
+      );
       out.sent++;
       continue;
     }
     const wait = retryMinutes[row.attempts];
     const params: unknown[] = [row.id, res.error];
     const statusSet = statusCol ? `, ${statusCol} = $${params.push(res.status ?? null)}` : '';
-    const tail = wait === undefined ? `status = 'failed', ${clearSet}` : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
-    await run(store, `UPDATE ${table} SET attempts = attempts + 1, ${errorCol} = $2${statusSet}, ${tail} WHERE id = $1`, params);
+    const tail =
+      wait === undefined
+        ? `status = 'failed', ${clearSet}`
+        : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
+    await run(
+      store,
+      `UPDATE ${table} SET attempts = attempts + 1, ${errorCol} = $2${statusSet}, ${tail} WHERE id = $1`,
+      params,
+    );
     onFailure?.(row, res.error, wait);
     out.failed++;
   }
@@ -303,9 +373,15 @@ export async function processOutbox<Row extends { id: number; attempts: number }
  * @throws Error when validation or the underlying operation fails.
  */
 async function ensureRole(client: pg.Client, user: string, password: string): Promise<string> {
-  if ((await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [user])).rowCount) return `Login role ${user}: already exists (password left unchanged)`;
-  if (!password) throw new Error(`No password for the new login role ${user}: set database.password in config.json`);
-  await client.query(`CREATE ROLE ${client.escapeIdentifier(user)} LOGIN PASSWORD ${client.escapeLiteral(password)}`);
+  if ((await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [user])).rowCount)
+    return `Login role ${user}: already exists (password left unchanged)`;
+  if (!password)
+    throw new Error(
+      `No password for the new login role ${user}: set database.password in config.json`,
+    );
+  await client.query(
+    `CREATE ROLE ${client.escapeIdentifier(user)} LOGIN PASSWORD ${client.escapeLiteral(password)}`,
+  );
   return `Login role ${user}: created`;
 }
 
@@ -318,9 +394,17 @@ async function ensureRole(client: pg.Client, user: string, password: string): Pr
  * @param user - Local account username (or actor name for audit logs).
  * @returns Promise resolving to `string`.
  */
-async function ensureDatabase(client: pg.Client, admin: pg.ClientConfig, database: string, user: string): Promise<string> {
+async function ensureDatabase(
+  client: pg.Client,
+  admin: pg.ClientConfig,
+  database: string,
+  user: string,
+): Promise<string> {
   const id = (name: string) => client.escapeIdentifier(name);
-  const existing = await client.query<{ owner: string }>('SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1', [database]);
+  const existing = await client.query<{ owner: string }>(
+    'SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1',
+    [database],
+  );
   const firstRow = existing.rows[0];
   if (firstRow) {
     const owner = firstRow.owner;
@@ -329,13 +413,25 @@ async function ensureDatabase(client: pg.Client, admin: pg.ClientConfig, databas
   await client.query(`CREATE DATABASE ${id(database)} OWNER ${id(user)}`);
   await client.query(`REVOKE ALL ON DATABASE ${id(database)} FROM PUBLIC`);
   /** In the new database: only the app's login may use its public schema. */
-  const inDb = new pg.Client(admin.connectionString
-    ? { ...admin, connectionString: Object.assign(new URL(admin.connectionString), { pathname: `/${database}` }).toString() }
-    : { ...admin, database: database });
-  inDb.on('error', (err) => logger('server').error`Database setup connection error: ${err.message}`);
+  const inDb = new pg.Client(
+    admin.connectionString
+      ? {
+          ...admin,
+          connectionString: Object.assign(new URL(admin.connectionString), {
+            pathname: `/${database}`,
+          }).toString(),
+        }
+      : { ...admin, database: database },
+  );
+  inDb.on(
+    'error',
+    (err) => logger('server').error`Database setup connection error: ${err.message}`,
+  );
   await inDb.connect();
   try {
-    await inDb.query(`REVOKE ALL ON SCHEMA public FROM PUBLIC; ALTER SCHEMA public OWNER TO ${id(user)}`);
+    await inDb.query(
+      `REVOKE ALL ON SCHEMA public FROM PUBLIC; ALTER SCHEMA public OWNER TO ${id(user)}`,
+    );
   } finally {
     await inDb.end().catch(() => {});
   }
@@ -356,13 +452,21 @@ async function ensureDatabase(client: pg.Client, admin: pg.ClientConfig, databas
  * @returns Promise resolving to `string[]`.
  * @throws Error when validation or the underlying operation fails.
  */
-export async function setupDatabase(admin: pg.ClientConfig, { user, password, databases }:
-  { user: string; password: string; databases: string[] }): Promise<string[]> {
+export async function setupDatabase(
+  admin: pg.ClientConfig,
+  { user, password, databases }: { user: string; password: string; databases: string[] },
+): Promise<string[]> {
   for (const name of [user, ...databases]) {
-    if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Invalid name "${name}": use lower-case letters, digits and _ (starting with a letter or _)`);
+    if (!/^[a-z_][a-z0-9_]*$/.test(name))
+      throw new Error(
+        `Invalid name "${name}": use lower-case letters, digits and _ (starting with a letter or _)`,
+      );
   }
   const client = new pg.Client(admin);
-  client.on('error', (err) => logger('server').error`Database setup connection error: ${err.message}`);
+  client.on(
+    'error',
+    (err) => logger('server').error`Database setup connection error: ${err.message}`,
+  );
   await client.connect();
   const steps: string[] = [];
   try {
@@ -374,13 +478,22 @@ export async function setupDatabase(admin: pg.ClientConfig, { user, password, da
      *
      * @returns Computed result.
      */
-    const canSet = async () => (await client.query<{ ok: boolean }>(`SELECT rolsuper OR pg_has_role(current_user, $1, 'SET') AS ok
-      FROM pg_roles WHERE rolname = current_user`, [user])).rows[0]?.ok;
-    if (databases.length && !await canSet()) {
+    const canSet = async () =>
+      (
+        await client.query<{ ok: boolean }>(
+          `SELECT rolsuper OR pg_has_role(current_user, $1, 'SET') AS ok
+      FROM pg_roles WHERE rolname = current_user`,
+          [user],
+        )
+      ).rows[0]?.ok;
+    if (databases.length && !(await canSet())) {
       await client.query(`GRANT ${id(user)} TO CURRENT_USER`);
-      steps.push(`Admin connection: made a member of ${user} (needed to make it the owner of new databases)`);
+      steps.push(
+        `Admin connection: made a member of ${user} (needed to make it the owner of new databases)`,
+      );
     }
-    for (const database of databases) steps.push(await ensureDatabase(client, admin, database, user));
+    for (const database of databases)
+      steps.push(await ensureDatabase(client, admin, database, user));
   } finally {
     await client.end().catch(() => {});
   }

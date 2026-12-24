@@ -19,7 +19,11 @@ export { noteKey };
  * @returns Promise resolving to `Record<string, string>`.
  */
 export async function getNotes(store: Store, phone: string): Promise<Record<string, string>> {
-  const rows = await all<{ code: string; note: string }>(store, 'SELECT code, note FROM notes WHERE phone = $1', [phoneDigits(phone)]);
+  const rows = await all<{ code: string; note: string }>(
+    store,
+    'SELECT code, note FROM notes WHERE phone = $1',
+    [phoneDigits(phone)],
+  );
   return Object.fromEntries(rows.map((row) => [row.code, row.note]));
 }
 
@@ -32,7 +36,11 @@ export async function getNotes(store: Store, phone: string): Promise<Record<stri
  * @returns Promise resolving to `string`.
  */
 export async function getNote(store: Store, phone: string, code: string): Promise<string> {
-  const row = await one<{ note: string }>(store, 'SELECT note FROM notes WHERE phone = $1 AND code = $2', [phoneDigits(phone), noteKey(code)]);
+  const row = await one<{ note: string }>(
+    store,
+    'SELECT note FROM notes WHERE phone = $1 AND code = $2',
+    [phoneDigits(phone), noteKey(code)],
+  );
   return row ? row.note : '';
 }
 
@@ -47,15 +55,27 @@ export async function getNote(store: Store, phone: string, code: string): Promis
  * @returns Promise resolving to `string`.
  * @throws HTTP 400 error on invalid input or conflict.
  */
-export async function setNote(store: Store, phone: string, code: string, note: unknown, user: string): Promise<string> {
+export async function setNote(
+  store: Store,
+  phone: string,
+  code: string,
+  note: unknown,
+  user: string,
+): Promise<string> {
   const text = toText(note).trim();
   if (text.length > NOTE_MAX) throw httpError(`A note is at most ${NOTE_MAX} characters`);
   if (!text) {
-    await run(store, 'DELETE FROM notes WHERE phone = $1 AND code = $2', [phoneDigits(phone), noteKey(code)]);
+    await run(store, 'DELETE FROM notes WHERE phone = $1 AND code = $2', [
+      phoneDigits(phone),
+      noteKey(code),
+    ]);
     return '';
   }
-  await run(store, `INSERT INTO notes (phone, code, note, saved_by, saved_at) VALUES ($1, $2, $3, $4, $5)
+  await run(
+    store,
+    `INSERT INTO notes (phone, code, note, saved_by, saved_at) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (phone, code) DO UPDATE SET note = excluded.note, saved_by = excluded.saved_by, saved_at = excluded.saved_at`,
-  [phoneDigits(phone), noteKey(code), text, String(user), new Date().toISOString()]);
+    [phoneDigits(phone), noteKey(code), text, String(user), new Date().toISOString()],
+  );
   return text;
 }

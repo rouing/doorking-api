@@ -16,7 +16,11 @@ import { getFamilyAdapter, series30Adapter } from './families/index.ts';
 import { getGateFamily } from './gate-list.ts';
 import type { SystemFamily } from './types.ts';
 
-interface TxMerge { added: number; kept: number; gap: boolean }
+interface TxMerge {
+  added: number;
+  kept: number;
+  gap: boolean;
+}
 
 /**
  * The 12-byte Series-30 TransactionBytes marker (24 hex digits, as sent to ReceiveTransactionData) after a
@@ -39,7 +43,11 @@ export function buildTxMarker(buf: Buffer, prevMarker?: string | null): string |
  * @returns Promise resolving to the marker or `null`.
  */
 export async function txLastMarker(store: Store, phone: string): Promise<string | null> {
-  const row = await one<{ last_tx_marker: string | null }>(store, 'SELECT last_tx_marker FROM tx_pulls WHERE phone = $1', [phoneDigits(phone)]);
+  const row = await one<{ last_tx_marker: string | null }>(
+    store,
+    'SELECT last_tx_marker FROM tx_pulls WHERE phone = $1',
+    [phoneDigits(phone)],
+  );
   return row?.last_tx_marker ?? null;
 }
 
@@ -62,18 +70,32 @@ export async function txLastMarker(store: Store, phone: string): Promise<string 
  * @param [opts.systemFamily] - Optional explicit hardware family (resolved via `getGateFamily` when omitted).
  * @returns Promise resolving to `TxMerge`.
  */
-export async function mergeTransactions(store: Store, phone: string, buf: Buffer, pulledAt: Date = new Date(),
-  opts: { incremental?: boolean; nextMarker?: string | null; systemFamily?: SystemFamily } = {}): Promise<TxMerge> {
+export async function mergeTransactions(
+  store: Store,
+  phone: string,
+  buf: Buffer,
+  pulledAt: Date = new Date(),
+  opts: { incremental?: boolean; nextMarker?: string | null; systemFamily?: SystemFamily } = {},
+): Promise<TxMerge> {
   const phoneKey = phoneDigits(phone);
-  const systemFamily: SystemFamily = opts.systemFamily ?? await getGateFamily(store, phoneKey);
+  const systemFamily: SystemFamily = opts.systemFamily ?? (await getGateFamily(store, phoneKey));
   const adapter = getFamilyAdapter(systemFamily);
-  const pulled = adapter.transactions.orderPull(buf, pulledAt).filter((rec) => adapter.transactions.hasValidDate(rec));
+  const pulled = adapter.transactions
+    .orderPull(buf, pulledAt)
+    .filter((rec) => adapter.transactions.hasValidDate(rec));
   const pulledKeys = pulled.map((rec) => adapter.transactions.dedupKey(rec.raw));
   return transaction(store, async (tx) => {
     // One merge per gate at a time: the lock is held until the transaction ends.
     await one(tx, 'SELECT pg_advisory_xact_lock(hashtext($1))', [`tx_history:${phoneKey}`]);
-    const tail = (await all<{ raw: string }>(tx, 'SELECT raw FROM tx_history WHERE phone = $1 ORDER BY seq DESC LIMIT $2',
-      [phoneKey, pulled.length])).map((row) => adapter.transactions.dedupKey(row.raw)).reverse();
+    const tail = (
+      await all<{ raw: string }>(
+        tx,
+        'SELECT raw FROM tx_history WHERE phone = $1 ORDER BY seq DESC LIMIT $2',
+        [phoneKey, pulled.length],
+      )
+    )
+      .map((row) => adapter.transactions.dedupKey(row.raw))
+      .reverse();
     let kept = 0;
     for (let i = 0; i < tail.length && !kept; i++) {
       const length = tail.length - i;
@@ -82,20 +104,40 @@ export async function mergeTransactions(store: Store, phone: string, buf: Buffer
       if (j === length) kept = length;
     }
     const fresh = pulled.slice(kept);
-    const last = await one<{ seq: number | null }>(tx, 'SELECT MAX(seq) AS seq FROM tx_history WHERE phone = $1', [phoneKey]);
+    const last = await one<{ seq: number | null }>(
+      tx,
+      'SELECT MAX(seq) AS seq FROM tx_history WHERE phone = $1',
+      [phoneKey],
+    );
     const at = new Date().toISOString();
     const first = (last?.seq ?? 0) + 1;
     for (let i = 0; i < fresh.length; i += 1000) {
       const part = fresh.slice(i, i + 1000);
-      await run(tx, `INSERT INTO tx_history (phone, seq, raw, year, added_at)
+      await run(
+        tx,
+        `INSERT INTO tx_history (phone, seq, raw, year, added_at)
         SELECT $1::text, s, r, y, $2::timestamptz FROM unnest($3::int[], $4::text[], $5::int[]) AS t(s, r, y)`,
-      [phoneKey, at, part.map((_, j) => first + i + j), part.map((record) => record.raw), part.map((record) => record.year as number)]);
+        [
+          phoneKey,
+          at,
+          part.map((_, j) => first + i + j),
+          part.map((record) => record.raw),
+          part.map((record) => record.year as number),
+        ],
+      );
     }
-    await run(tx, `INSERT INTO tx_pulls (phone, pulled_at, last_tx_marker) VALUES ($1, $2, $3)
+    await run(
+      tx,
+      `INSERT INTO tx_pulls (phone, pulled_at, last_tx_marker) VALUES ($1, $2, $3)
       ON CONFLICT (phone) DO UPDATE SET pulled_at = GREATEST(tx_pulls.pulled_at, excluded.pulled_at),
         last_tx_marker = COALESCE(excluded.last_tx_marker, tx_pulls.last_tx_marker)`,
-    [phoneKey, pulledAt.toISOString(), opts.nextMarker ?? null]);
-    return { added: fresh.length, kept, gap: !opts.incremental && tail.length > 0 && kept === 0 && pulled.length > 0 };
+      [phoneKey, pulledAt.toISOString(), opts.nextMarker ?? null],
+    );
+    return {
+      added: fresh.length,
+      kept,
+      gap: !opts.incremental && tail.length > 0 && kept === 0 && pulled.length > 0,
+    };
   });
 }
 
@@ -107,7 +149,11 @@ export async function mergeTransactions(store: Store, phone: string, buf: Buffer
  * @returns Promise resolving to `Date | null`.
  */
 export async function txPulledAt(store: Store, phone: string): Promise<Date | null> {
-  const row = await one<{ pulled_at: string }>(store, 'SELECT pulled_at FROM tx_pulls WHERE phone = $1', [phoneDigits(phone)]);
+  const row = await one<{ pulled_at: string }>(
+    store,
+    'SELECT pulled_at FROM tx_pulls WHERE phone = $1',
+    [phoneDigits(phone)],
+  );
   return row ? new Date(row.pulled_at) : null;
 }
 
@@ -127,15 +173,21 @@ export async function txPulledAt(store: Store, phone: string): Promise<Date | nu
 export async function readTransactionPage(
   store: Store,
   phone: string,
-  { before, limit, systemFamily }: { before?: number; limit?: number; systemFamily?: SystemFamily } = {},
+  {
+    before,
+    limit,
+    systemFamily,
+  }: { before?: number; limit?: number; systemFamily?: SystemFamily } = {},
 ): Promise<{ records: RcvRecord[]; next: number | null }> {
   const phoneKey = phoneDigits(phone);
-  const family: SystemFamily = systemFamily ?? await getGateFamily(store, phoneKey);
+  const family: SystemFamily = systemFamily ?? (await getGateFamily(store, phoneKey));
   const adapter = getFamilyAdapter(family);
-  const rows = await all<{ raw: string; year: number; seq: number }>(store,
+  const rows = await all<{ raw: string; year: number; seq: number }>(
+    store,
     `SELECT raw, year, seq FROM tx_history WHERE phone = $1 AND ($2::integer IS NULL OR seq < $2)
       AND NOT (raw LIKE ANY($4::text[])) ORDER BY seq DESC LIMIT $3`,
-    [phoneKey, before ?? null, limit ? limit + 1 : null, adapter.transactions.hiddenRawPatterns]);
+    [phoneKey, before ?? null, limit ? limit + 1 : null, adapter.transactions.hiddenRawPatterns],
+  );
   const more = limit !== undefined && limit > 0 && rows.length > limit;
   if (more) rows.pop();
   rows.reverse();
@@ -168,24 +220,29 @@ export async function readTransactionsForMinute(
   const day = Number(minute.slice(6, 8));
   const hour = Number(minute.slice(9, 11));
   const min = Number(minute.slice(11, 13));
-  const systemFamily: SystemFamily = opts?.systemFamily ?? await getGateFamily(store, phoneKey);
+  const systemFamily: SystemFamily = opts?.systemFamily ?? (await getGateFamily(store, phoneKey));
   const adapter = getFamilyAdapter(systemFamily);
   const prefix = adapter.transactions.minuteRawPrefix({ month, day, hour, minute: min });
-  const rows = prefix !== null
-    ? await all<{ raw: string; year: number }>(
-      store,
-      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND raw LIKE $3 AND NOT (raw LIKE ANY($4::text[]))',
-      [phoneKey, year, `${prefix}%`, adapter.transactions.hiddenRawPatterns],
-    )
-    : await all<{ raw: string; year: number }>(
-      store,
-      'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND NOT (raw LIKE ANY($3::text[]))',
-      [phoneKey, year, adapter.transactions.hiddenRawPatterns],
-    );
+  const rows =
+    prefix !== null
+      ? await all<{ raw: string; year: number }>(
+          store,
+          'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND raw LIKE $3 AND NOT (raw LIKE ANY($4::text[]))',
+          [phoneKey, year, `${prefix}%`, adapter.transactions.hiddenRawPatterns],
+        )
+      : await all<{ raw: string; year: number }>(
+          store,
+          'SELECT raw, year FROM tx_history WHERE phone = $1 AND year = $2 AND NOT (raw LIKE ANY($3::text[]))',
+          [phoneKey, year, adapter.transactions.hiddenRawPatterns],
+        );
   const matched: RcvRecord[] = [];
   for (const row of rows) {
     const rec = adapter.transactions.parseRaw(row.raw, row.year);
-    if (adapter.transactions.hasValidDate(rec) && minuteKey(adapter.transactions.recordTime(rec)) === minute) matched.push(rec);
+    if (
+      adapter.transactions.hasValidDate(rec) &&
+      minuteKey(adapter.transactions.recordTime(rec)) === minute
+    )
+      matched.push(rec);
   }
   return matched;
 }

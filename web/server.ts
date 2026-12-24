@@ -20,7 +20,9 @@ import { logger } from '../src/logging.ts';
  * exits at once.
  */
 let config: dk.ServerConfig;
-try { config = dk.loadConfig(); } catch (err) {
+try {
+  config = dk.loadConfig();
+} catch (err) {
   console.error(`Configuration error: ${(err as Error).message}`);
   process.exit(1);
 }
@@ -29,21 +31,40 @@ if (process.argv.includes('--check-config')) {
   process.exit(0);
 }
 await dk.configureLogging({ logsDir: config.paths.logs }); // console and logs/server.jsonl
-const cameras = dk.createCameraRunner({ ffmpegPath: config.cameras.ffmpeg, log: dk.logMessages('camera') });
+const cameras = dk.createCameraRunner({
+  ffmpegPath: config.cameras.ffmpeg,
+  log: dk.logMessages('camera'),
+});
 const app = new Application({
-  config, cameras, mailer: dk.createMailer(config.email),
-  storeOptions: { connection: dk.connectionSettings(config.database), keyFile: config.paths.keyFile, poolSize: config.database.poolSize },
+  config,
+  cameras,
+  mailer: dk.createMailer(config.email),
+  storeOptions: {
+    connection: dk.connectionSettings(config.database),
+    keyFile: config.paths.keyFile,
+    poolSize: config.database.poolSize,
+  },
 });
 
 // Camera bridges are child processes; stop them with the server.
 process.on('exit', () => cameras.stopAll());
-process.on('uncaughtExceptionMonitor', (error, origin) => logger('server').error`${origin}: ${error && error.stack ? error.stack : error}`);
+process.on(
+  'uncaughtExceptionMonitor',
+  (error, origin) =>
+    logger('server').error`${origin}: ${error && error.stack ? error.stack : error}`,
+);
 let signalled = false;
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     if (signalled) process.exit(1);
     signalled = true;
-    app.stop(signal).then(dk.closeLogging).then(() => process.exit(0), () => process.exit(1));
+    app
+      .stop(signal)
+      .then(dk.closeLogging)
+      .then(
+        () => process.exit(0),
+        () => process.exit(1),
+      );
   });
 }
 try {

@@ -12,9 +12,7 @@
  *   +0x46         (1 B): next index byte
  * Valid ranges: `0x00..0x34` (53 codes) and `0x64..0x6A` (7 codes); all others -> "Undefined Event!".
  */
-import {
-  formatDeviceNumber1812, readUint24LE, SERIES1812_MAX_RELAYS,
-} from './board-1812.ts';
+import { formatDeviceNumber1812, readUint24LE, SERIES1812_MAX_RELAYS } from './board-1812.ts';
 import { hasValidDate, type RcvEvent, type RcvRecord, type RelayLabels } from './board-files.ts';
 import { pad2 } from './shared.ts';
 
@@ -27,7 +25,8 @@ export const RCV_1812_DEDUP_BYTES = 11; // +0x00..+0x0A meaningful; +0x0B..+0x0C
 export const RCV_1812_DEDUP_HEX_LEN = RCV_1812_DEDUP_BYTES * 2;
 
 const hex2 = (value: number): string => (value & 0xff).toString(16).padStart(2, '0');
-const readRawUint24LE = (buf: Buffer, offset: number): number => readUint24LE(buf, offset) ?? 0xffffff;
+const readRawUint24LE = (buf: Buffer, offset: number): number =>
+  readUint24LE(buf, offset) ?? 0xffffff;
 
 export interface EventDef1812 {
   readonly eventType: string;
@@ -111,7 +110,9 @@ function isEmptyRecord(buf: Buffer, offset: number): boolean {
 
 // Normalizes a 13-byte record hex string to lowercase with padding bytes +0x0B..+0x0C zeroed.
 export function normalizeRaw1812(raw: Buffer | string): string {
-  const hex = (Buffer.isBuffer(raw) ? raw.subarray(0, RCV_1812_RECORD_SIZE).toString('hex') : raw).toLowerCase();
+  const hex = (
+    Buffer.isBuffer(raw) ? raw.subarray(0, RCV_1812_RECORD_SIZE).toString('hex') : raw
+  ).toLowerCase();
   if (hex.length < RCV_1812_DEDUP_HEX_LEN) return hex;
   return `${hex.slice(0, RCV_1812_DEDUP_HEX_LEN)}0000`;
 }
@@ -129,7 +130,8 @@ export function isEmailSent1812(transaction: { raw: string } | Buffer): boolean 
 
 // Maps an event code to its canonical lookup number (2-digit DirCode for 0x26/0x27, 5-digit padded Access Code for 0x1E..0x21).
 function eventCodeValue(eventCode: number, dirCode: number, device: number): string | null {
-  if (eventCode === 0x26 || eventCode === 0x27) return dirCode >= 1 && dirCode <= 50 ? pad2(dirCode) : String(dirCode);
+  if (eventCode === 0x26 || eventCode === 0x27)
+    return dirCode >= 1 && dirCode <= 50 ? pad2(dirCode) : String(dirCode);
   if (eventCode >= 0x1e && eventCode <= 0x21) return formatDeviceNumber1812('access_code', device);
   if (eventCode > 0x19 && eventCode < 0x26) return String(device);
   return null;
@@ -170,7 +172,9 @@ export function parseRcv1812Record(buf: Buffer, offset = 0, year?: number): RcvR
 export function parseRcv1812Raw(rawHex: string, year?: number): RcvRecord {
   const buf = Buffer.from(rawHex, 'hex');
   if (buf.length < RCV_1812_RECORD_SIZE) {
-    throw new Error(`1812 transaction record must be ${RCV_1812_RECORD_SIZE} bytes (got ${buf.length})`);
+    throw new Error(
+      `1812 transaction record must be ${RCV_1812_RECORD_SIZE} bytes (got ${buf.length})`,
+    );
   }
   return parseRcv1812Record(buf, 0, year);
 }
@@ -238,49 +242,127 @@ export function decodeRcv1812RelayNumbers(transaction: { raw: string }): number[
 }
 
 // Decodes a 13-byte 1812 transaction record into the shared RcvEvent display shape.
-export function decodeRcv1812Event(transaction: { raw: string; eventFlags?: number }, relayLabels?: RelayLabels): RcvEvent {
+export function decodeRcv1812Event(
+  transaction: { raw: string; eventFlags?: number },
+  relayLabels?: RelayLabels,
+): RcvEvent {
   const rec = Buffer.from(transaction.raw, 'hex');
-  const emailSent = transaction.eventFlags !== undefined ? transaction.eventFlags === 1 : rec.length > 3 && ((rec[3] ?? 0) & 0x80) !== 0;
+  const emailSent =
+    transaction.eventFlags !== undefined
+      ? transaction.eventFlags === 1
+      : rec.length > 3 && ((rec[3] ?? 0) & 0x80) !== 0;
   if (rec.length < RCV_1812_DEDUP_BYTES) {
-    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
+    return {
+      eventType: 'Undefined Event!',
+      number: null,
+      name: '',
+      access: '',
+      relay: '',
+      apb: '',
+      lookup: null,
+      emailSent,
+    };
   }
   const eventCode = rec[9];
   if (eventCode === undefined) {
-    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
+    return {
+      eventType: 'Undefined Event!',
+      number: null,
+      name: '',
+      access: '',
+      relay: '',
+      apb: '',
+      lookup: null,
+      emailSent,
+    };
   }
   const def = EVENT_TABLE_1812[eventCode];
   if (!def) {
-    return { eventType: 'Undefined Event!', number: null, name: '', access: '', relay: '', apb: '', lookup: null, emailSent };
+    return {
+      eventType: 'Undefined Event!',
+      number: null,
+      name: '',
+      access: '',
+      relay: '',
+      apb: '',
+      lookup: null,
+      emailSent,
+    };
   }
   const relay = shouldShowRelays(eventCode, rec[0x0a] ?? 0)
-    ? decodeRcv1812RelayNumbers(transaction).map((r) => relayLabels?.[String(r)] || `Relay ${r}`).join(', ')
+    ? decodeRcv1812RelayNumbers(transaction)
+        .map((r) => relayLabels?.[String(r)] || `Relay ${r}`)
+        .join(', ')
     : '';
 
   if (eventCode === 0x26 || eventCode === 0x27) {
     const number = eventCodeValue(eventCode, rec[4] ?? 0, 0);
-    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup: 'directory', emailSent };
+    return {
+      eventType: def.eventType,
+      number,
+      name: def.name,
+      access: def.access,
+      relay,
+      apb: '',
+      lookup: 'directory',
+      emailSent,
+    };
   }
   if (eventCode > 0x19 && eventCode < 0x26) {
     const lookup = eventCode >= 0x1e && eventCode <= 0x21 ? 'entryCode' : 'card';
     const number = eventCodeValue(eventCode, 0, readRawUint24LE(rec, 6));
-    return { eventType: def.eventType, number, name: def.name, access: def.access, relay, apb: '', lookup, emailSent };
+    return {
+      eventType: def.eventType,
+      number,
+      name: def.name,
+      access: def.access,
+      relay,
+      apb: '',
+      lookup,
+      emailSent,
+    };
   }
-  return { eventType: def.eventType, number: null, name: def.name, access: def.access, relay, apb: '', lookup: null, emailSent };
+  return {
+    eventType: def.eventType,
+    number: null,
+    name: def.name,
+    access: def.access,
+    relay,
+    apb: '',
+    lookup: null,
+    emailSent,
+  };
 }
 
 // Builds the lowercase SQL LIKE prefix matching bytes [month, day, minute] of raw hex.
-export function minuteRawPrefix1812({ month, day, minute }: { month: number; day: number; minute: number }): string {
+export function minuteRawPrefix1812({
+  month,
+  day,
+  minute,
+}: {
+  month: number;
+  day: number;
+  minute: number;
+}): string {
   return `${hex2(month)}${hex2(day)}${hex2(minute)}`;
 }
 
 // Returns the 24-hour hour (0..23) or null when out of range.
 export function hour241812(record: Pick<RcvRecord, 'hour' | 'pm'>): number | null {
-  return Number.isInteger(record.hour) && record.hour >= 0 && record.hour <= 23 ? record.hour : null;
+  return Number.isInteger(record.hour) && record.hour >= 0 && record.hour <= 23
+    ? record.hour
+    : null;
 }
 
 // Returns the local timestamp in milliseconds for a 24-hour 1812 RcvRecord (`year` must be set).
 export function recordTime1812(record: RcvRecord): number {
-  return new Date(record.year as number, record.month - 1, record.day, record.hour, record.minute).getTime();
+  return new Date(
+    record.year as number,
+    record.month - 1,
+    record.day,
+    record.hour,
+    record.minute,
+  ).getTime();
 }
 
 // Formats a 1812 transaction time as 24-hour `HH:MM`.

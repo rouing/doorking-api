@@ -6,18 +6,54 @@
  */
 
 import type {
-  ApiKeyScope, BoardInfo, BoardModel, BoardRevision, ConnType, GateCapabilities, GateRole, GateSettingKind,
-  GateSettingOption, LogoMode, MemPlus, SystemFamily,
+  ApiKeyScope,
+  BoardInfo,
+  BoardModel,
+  BoardRevision,
+  ConnType,
+  GateCapabilities,
+  GateRole,
+  GateSettingKind,
+  GateSettingOption,
+  LogoMode,
+  MemPlus,
+  SystemFamily,
 } from '@rouing/doorking-protocol/contracts';
 import type { BridgeDeviceInfo } from './bridge-devices.ts';
 
 export {
-  CLIENT_CONN_TYPES, CONN_TYPES, DIRECT_CONN_TYPES, SOAP_CONN_TYPES, SYSTEM_FAMILIES,
-  isClientConnType, isDirectConnType, isSoapConnType, isSystemFamily,
-  type ApiKeyScope, type AreaCodeMode, type BoardInfo, type BoardModel, type BoardNotice, type BoardRevision,
-  type ClientConnType, type ConnType, type DirectConnType, type GateCapabilities, type GateInfo, type GateRole,
-  type GateSettingKind, type GateSettingOption, type Job, type JobErrorCode, type LiveRelaysReason, type LogoMode,
-  type LogoSlot, type MemPlus, type SendChange, type SendDiffItem, type SoapConnType,
+  CLIENT_CONN_TYPES,
+  CONN_TYPES,
+  DIRECT_CONN_TYPES,
+  SOAP_CONN_TYPES,
+  SYSTEM_FAMILIES,
+  isClientConnType,
+  isDirectConnType,
+  isSoapConnType,
+  isSystemFamily,
+  type ApiKeyScope,
+  type AreaCodeMode,
+  type BoardInfo,
+  type BoardModel,
+  type BoardNotice,
+  type BoardRevision,
+  type ClientConnType,
+  type ConnType,
+  type DirectConnType,
+  type GateCapabilities,
+  type GateInfo,
+  type GateRole,
+  type GateSettingKind,
+  type GateSettingOption,
+  type Job,
+  type JobErrorCode,
+  type LiveRelaysReason,
+  type LogoMode,
+  type LogoSlot,
+  type MemPlus,
+  type SendChange,
+  type SendDiffItem,
+  type SoapConnType,
   type SystemFamily,
 } from '@rouing/doorking-protocol/contracts';
 import type { SendDiffField } from '@rouing/doorking-protocol/contracts';
@@ -74,12 +110,19 @@ export interface GateConfig {
   interface1816: 'Y' | 'N';
 }
 
-export interface DeviceRange { name: string; from: string; to: string }
+export interface DeviceRange {
+  name: string;
+  from: string;
+  to: string;
+}
 
 /**
  * Which optional data the page shows for this gate (missing = shown). Page only; nothing on the gate changes.
  */
-export interface GateFeatures { floors: boolean; elevators: boolean }
+export interface GateFeatures {
+  floors: boolean;
+  elevators: boolean;
+}
 
 /**
  * Tracker expansion boards, as in DoorKing32: the System Info "Tracker" box, and on the Relays screen "Additional
@@ -88,7 +131,13 @@ export interface GateFeatures { floors: boolean; elevators: boolean }
  * prevTime1/prevTime2: written only by the server: the command relay's strike time read when its switch was turned on,
  * put back when it is turned off if the time still reads 0; never taken from a request, and not in the prefs replies.
  */
-export interface GateTracker { enabled: boolean; tracker1: boolean; tracker2: boolean; prevTime1?: string; prevTime2?: string }
+export interface GateTracker {
+  enabled: boolean;
+  tracker1: boolean;
+  tracker2: boolean;
+  prevTime1?: string;
+  prevTime2?: string;
+}
 
 export type SessionAuthClass = 'full' | 'social_resident';
 export type SocialProviderKind = 'google' | 'microsoft' | 'apple' | 'facebook' | 'linkedin';
@@ -256,15 +305,30 @@ export interface TransactionRow {
  * An item changed differently at the gate and in the working copy since the last pull: decided with Keep mine or
  * Take the gate's (POST G/working-copy/conflicts). gate / mine: how the two values differ, in words.
  */
-export interface ConflictView { kind: 'resident' | 'card' | 'setting'; key: string; label: string; gate: string; mine: string }
+export interface ConflictView {
+  kind: 'resident' | 'card' | 'setting';
+  key: string;
+  label: string;
+  gate: string;
+  mine: string;
+}
 
 /**
  * GET G/settings: gate settings in the working copy's names.bin (value) and the last pull (gate). Secret values are
  * masked.
  */
 export interface GateSettingRow {
-  key: string; group: string; name: string; offset: number; size: number; value: string; gate: string;
-  editable: boolean; secret: boolean; note: string | null; maxLength: number | null; // maxLength: text settings only
+  key: string;
+  group: string;
+  name: string;
+  offset: number;
+  size: number;
+  value: string;
+  gate: string;
+  editable: boolean;
+  secret: boolean;
+  note: string | null;
+  maxLength: number | null; // maxLength: text settings only
   kind: GateSettingKind;
   min?: number;
   max?: number;
@@ -293,7 +357,15 @@ export type SsoAccessMode = 'off' | 'optional' | 'required';
  * email: confirmed; pendingEmail: waiting for its confirmation link; invited: hasn't accepted their invitation yet.
  */
 export interface GateUser {
-  username: string; email: string; pendingEmail: string; phone: string; invited: boolean; role: GateRole; grantedBy: string; grantedAt: string; lastSignIn: string | null;
+  username: string;
+  email: string;
+  pendingEmail: string;
+  phone: string;
+  invited: boolean;
+  role: GateRole;
+  grantedBy: string;
+  grantedAt: string;
+  lastSignIn: string | null;
   ssoProviders?: string[];
   ssoProviderId?: string | null;
   ssoMode?: SsoAccessMode;
@@ -303,20 +375,38 @@ export interface GateUser {
 }
 /** G/api-keys: an API key of the gate (never the key itself, which is shown once when created). */
 export interface ApiKeyInfo {
-  id: string; name: string; role: GateRole; scopes: ApiKeyScope[] | null; createdBy: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null;
+  id: string;
+  name: string;
+  role: GateRole;
+  scopes: ApiKeyScope[] | null;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
 }
 /**
  * /api/me/passkeys: one of the user's passkeys. site: the name it works on (the public name, or localhost); synced:
  * backed up by a passkey provider (iCloud Keychain, Google Password Manager, …), so it is on the user's other devices too.
  */
-export interface PasskeyInfo { id: string; name: string; site: string; synced: boolean; createdAt: string; lastUsedAt: string | null }
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  site: string;
+  synced: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
 
 /**
  * setup: no account exists yet, so the page offers to create the first one.
  * A single sign-on provider ("Sign in with <name>") and a sign-in linked to the account.
  */
-export interface SsoProviderInfo { id: string; name: string; googleClientId?: string; hostedDomain?: string }
-
+export interface SsoProviderInfo {
+  id: string;
+  name: string;
+  googleClientId?: string;
+  hostedDomain?: string;
+}
 
 export interface HistoryEvent {
   id: string;
@@ -334,7 +424,12 @@ export interface HistoryEvent {
 
 /** GET G/residents/:code/history: one History change of a directory code (see entryHistory in audit.ts). */
 export interface EntryChange {
-  id: string; time: string; user: string; action: string; summary: string; change: string;
+  id: string;
+  time: string;
+  user: string;
+  action: string;
+  summary: string;
+  change: string;
   fields: SendDiffField[];
   revertedBy: { id: string; user: string; time: string } | null;
 }
@@ -361,7 +456,11 @@ export interface Schedule extends ScheduleInput {
   queued?: boolean;
 }
 
-export interface CameraChannel { channel: number; name: string; relays?: number[] }
+export interface CameraChannel {
+  channel: number;
+  name: string;
+  relays?: number[];
+}
 
 export interface CameraSettings {
   enabled: boolean;
@@ -401,13 +500,29 @@ export interface SnapshotRun {
   stopping?: boolean;
   error?: string;
   progress?: {
-    minutes: number; minutesDone: number; frames: number; framesDone: number; current: string | null;
+    minutes: number;
+    minutesDone: number;
+    frames: number;
+    framesDone: number;
+    current: string | null;
     byMinute: Record<string, { frames: number; done: number }>;
   };
-  result?: { minutes: number; done: number; partial: number; failed: number; stopped: boolean; error?: string } | null;
+  result?: {
+    minutes: number;
+    done: number;
+    partial: number;
+    failed: number;
+    stopped: boolean;
+    error?: string;
+  } | null;
 }
 
-export interface Relay { relay: number; code: string; state: string; name: string }
+export interface Relay {
+  relay: number;
+  code: string;
+  state: string;
+  name: string;
+}
 
 /** Active auto-release timer for a held-open relay (Safe Hold-Open). */
 export interface RelayTimer {
@@ -427,7 +542,10 @@ export type RelayHold = Omit<RelayTimer, 'releaseAt'> & { releaseAt: string | nu
  * Whether the Memory chips byte (names.bin 0xFB) of the last residents pull agrees with the gate's board model
  * (Series 30) or MemPLUS input (Series 4E). chip is that byte, null when there is no base or the family has no check.
  */
-export interface ProfileCheck { state: 'ok' | 'mismatch' | 'unknown'; chip: number | null }
+export interface ProfileCheck {
+  state: 'ok' | 'mismatch' | 'unknown';
+  chip: number | null;
+}
 
 /** One archived residents pull available for diffing and rollback. */
 export interface PullArchiveEntry {
@@ -513,11 +631,7 @@ export interface AccessAuditReply {
 }
 
 export type WebhookEvent =
-  | 'pull.completed'
-  | 'send.completed'
-  | 'send.failed'
-  | 'relay.changed'
-  | 'suspicious.reported';
+  'pull.completed' | 'send.completed' | 'send.failed' | 'relay.changed' | 'suspicious.reported';
 
 /** Configured outbound webhook (signing secret never returned after creation). */
 export interface WebhookInfo {
@@ -639,7 +753,13 @@ export interface PortalMeReply {
     allBuzzRelayLabels?: { relay: number; name: string }[];
     hiddenRelays?: number[];
   };
-  reroll: { usedToday: number; maxPerDay: number; remainingToday: number; pendingSend: boolean; nextScheduledSend: string | null };
+  reroll: {
+    usedToday: number;
+    maxPerDay: number;
+    remainingToday: number;
+    pendingSend: boolean;
+    nextScheduledSend: string | null;
+  };
 }
 
 /** GET /api/portal/gates/:phone/status response. */

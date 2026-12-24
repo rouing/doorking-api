@@ -125,7 +125,11 @@ test('OpenAPI contract: all documented error code enums, route error replies, an
           : ts.isPropertyAccessExpression(expr)
             ? expr.name.text
             : '';
-        if (ctorName === 'BridgeOtaValidationError' && node.arguments && node.arguments.length >= 2) {
+        if (
+          ctorName === 'BridgeOtaValidationError' &&
+          node.arguments &&
+          node.arguments.length >= 2
+        ) {
           const codeArg = node.arguments[1];
           if (codeArg && ts.isStringLiteralLike(codeArg)) {
             matched++;

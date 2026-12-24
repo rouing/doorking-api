@@ -10,7 +10,11 @@ import type { ContextModule } from '../context.ts';
 import type { MailModule } from '../mail.ts';
 import type { PushModule } from '../push.ts';
 import type { SnapshotsModule } from '../snapshots.ts';
-import { BRIDGE_BUSY, BRIDGE_TRIGGER_MODE, scanBridgeImageForTrigger } from '../../src/transports/bridge-stream.ts';
+import {
+  BRIDGE_BUSY,
+  BRIDGE_TRIGGER_MODE,
+  scanBridgeImageForTrigger,
+} from '../../src/transports/bridge-stream.ts';
 import type { JobState } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 import type { LockManager } from './lock-manager.ts';
@@ -24,13 +28,46 @@ import type { Transfers } from './transfers.ts';
  * @param transfers - `Transfers` value.
  * @returns Operation result.
  */
-export function createScheduler(deps: ContextModule & PushModule & SnapshotsModule & MailModule, connections: LockManager, transfers: Transfers) {
-  const { asGate, baseCapsOf, bridgeLinks, capsOf, config, effectiveRelayLabels, gateAlert, gateEvents, logged, scheduledSnapshots, store } = deps;
+export function createScheduler(
+  deps: ContextModule & PushModule & SnapshotsModule & MailModule,
+  connections: LockManager,
+  transfers: Transfers,
+) {
+  const {
+    asGate,
+    baseCapsOf,
+    bridgeLinks,
+    capsOf,
+    config,
+    effectiveRelayLabels,
+    gateAlert,
+    gateEvents,
+    logged,
+    scheduledSnapshots,
+    store,
+  } = deps;
   const { transportFor } = deps;
-  const { accountBusy, lockKeyOf, connectionsIdle, isDeleting, isStopping, runningSchedules, sameConnection, withAccount } = connections;
-  const { broadcastRelayChange, jobStatusFor, prepareGateSend, publicJobFor, startPull, startSend } = transfers;
+  const {
+    accountBusy,
+    lockKeyOf,
+    connectionsIdle,
+    isDeleting,
+    isStopping,
+    runningSchedules,
+    sameConnection,
+    withAccount,
+  } = connections;
+  const {
+    broadcastRelayChange,
+    jobStatusFor,
+    prepareGateSend,
+    publicJobFor,
+    startPull,
+    startSend,
+  } = transfers;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const scheduleText = (schedule: Schedule) => `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
+  const scheduleText = (schedule: Schedule) =>
+    `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
   /**
    * Scheduled transfers: checked every 30 s and once at startup, so a time missed while the server was stopped
    * runs once. Due entries queue up per DKS account and run one at a time on it, each transfer waiting until the
@@ -38,18 +75,24 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   const SCHEDULE_TICK_MS = config.schedules.checkSeconds * 1000;
   const scheduleQueue: { schedule: Schedule; account: string; now: boolean }[] = []; // now: queued by Run now
-  const isScheduleQueued = (id: string): boolean => scheduleQueue.some((queued) => queued.schedule.id === id)
-    || [...runningSchedules.values()].some((schedule) => schedule.id === id);
-  const scheduleRunningFor = (phone: string): boolean => [...runningSchedules.values()].some((schedule) => schedule.phoneNumber === phone);
+  const isScheduleQueued = (id: string): boolean =>
+    scheduleQueue.some((queued) => queued.schedule.id === id) ||
+    [...runningSchedules.values()].some((schedule) => schedule.id === id);
+  const scheduleRunningFor = (phone: string): boolean =>
+    [...runningSchedules.values()].some((schedule) => schedule.phoneNumber === phone);
   /**
    * Takes the gate's waiting entries off the queue (its stored data is being deleted).
    *
    * @param phone - Gate system phone number (digits or formatted).
    */
   function dropQueuedSchedules(phone: string): void {
-    for (let i = scheduleQueue.length - 1; i >= 0; i--) if (scheduleQueue[i]?.schedule.phoneNumber === phone) scheduleQueue.splice(i, 1);
+    for (let i = scheduleQueue.length - 1; i >= 0; i--)
+      if (scheduleQueue[i]?.schedule.phoneNumber === phone) scheduleQueue.splice(i, 1);
   }
-  const sleep = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  const sleep = (ms: number) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
   /**
    * Idle once every running connection and schedule ended (server shutdown).
    *
@@ -57,11 +100,14 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   const jobsIdle = (): boolean => connectionsIdle() && !runningSchedules.size;
   async function queueSchedule(schedule: Schedule, now = false): Promise<boolean> {
-    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) return false;
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id))
+      return false;
     const rec = await dk.getGate(store, schedule.phoneNumber);
-    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) return false;
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id))
+      return false;
     scheduleQueue.push({ schedule, account: lockKeyOf(rec), now });
-    for (const { account } of scheduleQueue) if (!runningSchedules.has(account)) void runAccountQueue(account);
+    for (const { account } of scheduleQueue)
+      if (!runningSchedules.has(account)) void runAccountQueue(account);
     return true;
   }
   let checkingSchedules = false;
@@ -70,24 +116,41 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
   const timerAlertAt = new Map<string, number>();
   const runningTimers = new Set<string>();
 
-  async function bridgeTimerUnusableReason(rec: dk.GateRecord): Promise<{ reason: string; silent?: boolean } | null> {
+  async function bridgeTimerUnusableReason(
+    rec: dk.GateRecord,
+  ): Promise<{ reason: string; silent?: boolean } | null> {
     if (!config.transports.bridge.enabled) {
-      return { reason: 'serial bridge connections are turned off on this server. The relay is released once they are turned on again.' };
+      return {
+        reason:
+          'serial bridge connections are turned off on this server. The relay is released once they are turned on again.',
+      };
     }
     if (!rec.bridgeDevice) {
-      return { reason: 'this gate has no bridge device. Choose one in System Settings → Gate login; the relay is released as soon as that bridge is connected.' };
+      return {
+        reason:
+          'this gate has no bridge device. Choose one in System Settings → Gate login; the relay is released as soon as that bridge is connected.',
+      };
     }
     const bridgeRow = await dk.getBridgeDevice(store, rec.bridgeDevice);
     if (!bridgeRow || bridgeRow.revoked_at !== null) {
-      return { reason: 'this gate\'s bridge device was revoked. Choose a replacement in System Settings → Gate login; the relay is released as soon as it is connected.' };
+      return {
+        reason:
+          "this gate's bridge device was revoked. Choose a replacement in System Settings → Gate login; the relay is released as soon as it is connected.",
+      };
     }
     const live = bridgeLinks?.statusOf(rec.bridgeDevice);
     if (live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed') {
-      return { reason: 'the gate\'s bridge is updating its radio stick. It will be released as soon as the update ends.' };
+      return {
+        reason:
+          "the gate's bridge is updating its radio stick. It will be released as soon as the update ends.",
+      };
     }
     if (!bridgeLinks?.isReady(rec.bridgeDevice)) {
       if (bridgeLinks?.isInStartupGrace()) return { reason: '', silent: true };
-      return { reason: 'the gate\'s bridge device is offline. It will be released as soon as the bridge reconnects.' };
+      return {
+        reason:
+          "the gate's bridge device is offline. It will be released as soon as the bridge reconnects.",
+      };
     }
     return null;
   }
@@ -145,7 +208,9 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     runningTimers.add(key);
     try {
       const sent = await withAccount(gate, async () => {
-        const row = (await dk.listRelayHolds(store, gate.phoneNumber)).find((hold) => hold.relay === timer.relay);
+        const row = (await dk.listRelayHolds(store, gate.phoneNumber)).find(
+          (hold) => hold.relay === timer.relay,
+        );
         if (!row || row.releaseAt !== timer.releaseAt) return false;
         await transportFor(gate).controlRelays({ [timer.relay]: false });
         await dk.clearRelayHold(store, gate.phoneNumber, timer.relay);
@@ -156,18 +221,30 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
       timerAlertAt.delete(alertKey);
       const summary = `${label} auto-released (timed hold ended)`;
       logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
-      await dk.addEvent(store, gate.phoneNumber, { user: 'app', action: 'relay', summary, result: 'done' });
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: 'app',
+        action: 'relay',
+        summary,
+        result: 'done',
+      });
       broadcastRelayChange(gate, 'relay_changed');
     } catch (err) {
       if ((err as { status?: number }).status === 409) return;
       if (gate.connType === 'serial_bridge' && (err as Error).message === BRIDGE_BUSY) return;
       const message = dk.scrubLinkTargets((err as Error).message);
-      const attempts = await dk.recordRelayTimerFailure(store, gate.phoneNumber, timer.relay, timer.releaseAt, message);
+      const attempts = await dk.recordRelayTimerFailure(
+        store,
+        gate.phoneNumber,
+        timer.relay,
+        timer.releaseAt,
+        message,
+      );
       if (!attempts) return;
       const failures = (timerBackoff.get(key)?.failures || 0) + 1;
-      const delayMs = Math.min(30 * 60_000, 30_000 * (2 ** Math.min(failures - 1, 6)));
+      const delayMs = Math.min(30 * 60_000, 30_000 * 2 ** Math.min(failures - 1, 6));
       timerBackoff.set(key, { nextTryAt: Date.now() + delayMs, failures });
-      logger('gate').error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
+      logger('gate')
+        .error`Gate ${gate.phoneNumber}: auto-release of ${label} failed (try ${attempts}): ${message}`;
       const now = Date.now();
       if (attempts === 3) {
         timerAlertAt.set(alertKey, now);
@@ -204,16 +281,22 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     for (const key of timerAlertAt.keys()) if (!dueAlertKeys.has(key)) timerAlertAt.delete(key);
     const byGate = new Map<string, RelayTimer[]>();
     for (const timer of due) byGate.set(timer.phone, [...(byGate.get(timer.phone) || []), timer]);
-    await Promise.allSettled([...byGate.values()].map(async (timers) => {
-      for (const timer of timers) await runOneRelayTimer(timer);
-    }));
+    await Promise.allSettled(
+      [...byGate.values()].map(async (timers) => {
+        for (const timer of timers) await runOneRelayTimer(timer);
+      }),
+    );
   }
 
   bridgeLinks?.onReady((deviceId) => {
     if (isStopping()) return;
     void (async () => {
       try {
-        const row = await dk.one<{ phone: string }>(store, 'SELECT phone FROM managed_gates WHERE bridge_device = $1', [deviceId]);
+        const row = await dk.one<{ phone: string }>(
+          store,
+          'SELECT phone FROM managed_gates WHERE bridge_device = $1',
+          [deviceId],
+        );
         if (!row || isStopping()) return;
         const rec = await dk.getGate(store, row.phone);
         if (!rec || isStopping()) return;
@@ -222,7 +305,11 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
           if (key.startsWith(prefix)) timerBackoff.delete(key);
         }
         const gate = asGate(rec, 'admin', 'bridge');
-        gateEvents.emit(rec.phoneNumber, { type: 'job', job: publicJobFor(gate), status: jobStatusFor(gate) });
+        gateEvents.emit(rec.phoneNumber, {
+          type: 'job',
+          job: publicJobFor(gate),
+          status: jobStatusFor(gate),
+        });
         await checkRelayTimers();
       } catch (err) {
         logger('gate').error`Bridge ready handler failed (${deviceId}): ${(err as Error).message}`;
@@ -242,8 +329,11 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
         await dk.updateScheduleRun(store, sch.id, { lastDue: dueAt.toISOString() });
         await queueSchedule(sch);
       }
-    } catch (err) { logger('schedule').error`Schedule check failed: ${(err as Error).message}`; }
-    finally { checkingSchedules = false; }
+    } catch (err) {
+      logger('schedule').error`Schedule check failed: ${(err as Error).message}`;
+    } finally {
+      checkingSchedules = false;
+    }
   }
   /**
    * Runs the account's queued entries one after another.
@@ -252,15 +342,19 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    */
   async function runAccountQueue(account: string) {
     if (runningSchedules.has(account)) return;
-    for (let i = scheduleQueue.findIndex((queued) => queued.account === account); i >= 0 && !isStopping();
-      i = scheduleQueue.findIndex((queued) => queued.account === account)) {
+    for (
+      let i = scheduleQueue.findIndex((queued) => queued.account === account);
+      i >= 0 && !isStopping();
+      i = scheduleQueue.findIndex((queued) => queued.account === account)
+    ) {
       const [entry] = scheduleQueue.splice(i, 1);
       if (!entry) continue;
       const { schedule: queued, now } = entry;
       runningSchedules.set(account, queued); // the login is busy from here, also while the schedule is reread
       try {
         if (isDeleting(queued.phoneNumber)) {
-          logger('schedule').info`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (gate data being deleted)`;
+          logger('schedule')
+            .info`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (gate data being deleted)`;
           continue;
         }
         /**
@@ -271,16 +365,20 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
         try {
           schedule = await dk.getSchedule(store, queued.phoneNumber, queued.id);
         } catch (err) {
-          logger('schedule').error`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (failed to re-read schedule: ${(err as Error).message})`;
+          logger('schedule')
+            .error`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (failed to re-read schedule: ${(err as Error).message})`;
           continue;
         }
         if (!schedule || (!schedule.enabled && !now)) {
-          logger('schedule').info`Gate ${queued.phoneNumber}: schedule ${queued.id} not run (${schedule ? 'turned off' : 'deleted'} while it waited)`;
+          logger('schedule')
+            .info`Gate ${queued.phoneNumber}: schedule ${queued.id} not run (${schedule ? 'turned off' : 'deleted'} while it waited)`;
           continue;
         }
         runningSchedules.set(account, schedule);
         await runSchedule(schedule);
-      } finally { runningSchedules.delete(account); }
+      } finally {
+        runningSchedules.delete(account);
+      }
     }
   }
   /**
@@ -295,17 +393,24 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     const errors: string[] = [];
     const notes: string[] = [];
     const since = new Date();
-    logger('schedule').info`Gate ${sch.phoneNumber}: schedule ${sch.id} started for ${sch.user} (${sch.actions.join(', ')})`;
+    logger('schedule')
+      .info`Gate ${sch.phoneNumber}: schedule ${sch.id} started for ${sch.user} (${sch.actions.join(', ')})`;
     try {
       const rec = await dk.getGate(store, sch.phoneNumber);
       if (!rec) throw new Error('The gate is no longer managed here');
       const gate = asGate(rec, 'admin', sch.user);
       for (const what of dk.SCHEDULE_ACTIONS.filter((action) => sch.actions.includes(action))) {
-        const outcome = await runScheduledAction(gate, what, since).catch((err: Error): { error?: string; note?: string } => ({ error: dk.scrubLinkTargets(err.message) }));
+        const outcome = await runScheduledAction(gate, what, since).catch(
+          (err: Error): { error?: string; note?: string } => ({
+            error: dk.scrubLinkTargets(err.message),
+          }),
+        );
         if (outcome.error) errors.push(`${what}: ${outcome.error}`);
         if (outcome.note) notes.push(outcome.note);
       }
-    } catch (err) { errors.push(dk.scrubLinkTargets((err as Error).message)); }
+    } catch (err) {
+      errors.push(dk.scrubLinkTargets((err as Error).message));
+    }
     await recordScheduleOutcome(sch, errors, notes);
   }
   /**
@@ -316,21 +421,31 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    * @param since - Lower-bound timestamp.
    * @returns Promise resolving to `{ error?: string; note?: string }`.
    */
-  async function runScheduledAction(gate: Gate, what: ScheduleAction, since: Date): Promise<{ error?: string; note?: string }> {
+  async function runScheduledAction(
+    gate: Gate,
+    what: ScheduleAction,
+    since: Date,
+  ): Promise<{ error?: string; note?: string }> {
     if (isStopping()) return { error: 'not run, the server was stopping' };
-    if (isDeleting(gate.phoneNumber)) return { error: 'not run, the gate\'s data is being deleted' };
+    if (isDeleting(gate.phoneNumber)) return { error: "not run, the gate's data is being deleted" };
     if (what === 'snapshots') return scheduledSnapshots(gate.phoneNumber, gate.dir, since);
     const caps = capsOf(gate);
-    if (!caps.serverInitiated) return { note: 'Skipped: Local RS-232 gates require a connected browser' };
-    if (what === 'send' && !caps.writesEnabled) return { note: 'Send skipped: 1812 writes are disabled' };
-    if (what === 'send' && !(await dk.cacheStatus(store, gate.phoneNumber)).edited) return { note: 'Send skipped: no changes' };
+    if (!caps.serverInitiated)
+      return { note: 'Skipped: Local RS-232 gates require a connected browser' };
+    if (what === 'send' && !caps.writesEnabled)
+      return { note: 'Send skipped: 1812 writes are disabled' };
+    if (what === 'send' && !(await dk.cacheStatus(store, gate.phoneNumber)).edited)
+      return { note: 'Send skipped: no changes' };
     if (gate.connType === 'serial_bridge') {
       const live = gate.bridgeDevice ? bridgeLinks?.statusOf(gate.bridgeDevice) : null;
       if (live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed') {
         return { note: "Skipped: the gate's bridge was updating its radio stick" };
       }
-      if (!config.transports.bridge.enabled || !gate.bridgeDevice
-        || (!bridgeLinks?.isReady(gate.bridgeDevice) && !(bridgeLinks?.isInStartupGrace() ?? false))) {
+      if (
+        !config.transports.bridge.enabled ||
+        !gate.bridgeDevice ||
+        (!bridgeLinks?.isReady(gate.bridgeDevice) && !(bridgeLinks?.isInStartupGrace() ?? false))
+      ) {
         return { note: "Skipped: the gate's bridge device was offline" };
       }
     }
@@ -342,23 +457,35 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
     }
     // Claimed with no await since the busy test, and held while the send is prepared; it ends once the job is
     // registered, or on a refusal. The gate record was read when the schedule started.
-    const started = await withAccount(gate, async (): Promise<{ error?: string; note?: string; job?: Promise<JobState> }> => {
-      if (!(await sameConnection(gate, { boardProfile: true }))) {
-        return { note: 'Send skipped: the gate\'s connection or board profile changed while the schedule ran' };
-      }
-      const prepared = await prepareGateSend(gate, { preview: true });
-      if (isStopping()) return { error: 'not run, the server was stopping' };
-      if (prepared.profileBlockers.length) {
-        return { note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have` };
-      }
-      if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
-        const image = dk.packFullHttpBin(prepared.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
-        if (scanBridgeImageForTrigger(image)) {
-          return { note: "Send skipped: the directory contains a byte sequence that the gate's radio link cannot carry" };
+    const started = await withAccount(
+      gate,
+      async (): Promise<{ error?: string; note?: string; job?: Promise<JobState> }> => {
+        if (!(await sameConnection(gate, { boardProfile: true }))) {
+          return {
+            note: "Send skipped: the gate's connection or board profile changed while the schedule ran",
+          };
         }
-      }
-      return { job: startSend(gate, prepared, { scheduled: true }) };
-    }, { send: true });
+        const prepared = await prepareGateSend(gate, { preview: true });
+        if (isStopping()) return { error: 'not run, the server was stopping' };
+        if (prepared.profileBlockers.length) {
+          return {
+            note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have`,
+          };
+        }
+        if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
+          const image = dk.packFullHttpBin(
+            prepared.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer },
+          );
+          if (scanBridgeImageForTrigger(image)) {
+            return {
+              note: "Send skipped: the directory contains a byte sequence that the gate's radio link cannot carry",
+            };
+          }
+        }
+        return { job: startSend(gate, prepared, { scheduled: true }) };
+      },
+      { send: true },
+    );
     if (!started.job) return started;
     const job = await started.job;
     return job.state === 'failed' ? { error: job.error } : {};
@@ -370,10 +497,21 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
    * @param errors - `string[]` value.
    * @param notes - `string[]` value.
    */
-  async function recordScheduleOutcome(sch: Schedule, errors: string[], notes: string[]): Promise<void> {
-    logger('schedule')[errors.length ? 'error' : 'info']`Gate ${sch.phoneNumber}: schedule ${sch.id} ${errors.length ? `failed: ${errors.join('; ')}` : 'done'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  async function recordScheduleOutcome(
+    sch: Schedule,
+    errors: string[],
+    notes: string[],
+  ): Promise<void> {
+    logger('schedule')[
+      errors.length ? 'error' : 'info'
+    ]`Gate ${sch.phoneNumber}: schedule ${sch.id} ${errors.length ? `failed: ${errors.join('; ')}` : 'done'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
     if (errors.length) {
-      await gateAlert(sch.phoneNumber, 'Scheduled transfer failed', `Schedule ${sch.days.map((day) => DAY_NAMES[day]).join(' ')} ${sch.time} (${sch.actions.join(', ')}).\nErrors: ${errors.join('; ')}`, 'gateFailures').catch(logged('email', 'Gate alert not sent'));
+      await gateAlert(
+        sch.phoneNumber,
+        'Scheduled transfer failed',
+        `Schedule ${sch.days.map((day) => DAY_NAMES[day]).join(' ')} ${sch.time} (${sch.actions.join(', ')}).\nErrors: ${errors.join('; ')}`,
+        'gateFailures',
+      ).catch(logged('email', 'Gate alert not sent'));
     }
     try {
       await dk.updateScheduleRun(store, sch.id, {
@@ -381,8 +519,20 @@ export function createScheduler(deps: ContextModule & PushModule & SnapshotsModu
         lastResult: errors.length ? 'failed' : 'done',
         lastError: [...errors, ...notes].join('; ') || null,
       });
-    } catch (err) { logger('schedule').error`Schedule result not saved: ${(err as Error).message}`; }
+    } catch (err) {
+      logger('schedule').error`Schedule result not saved: ${(err as Error).message}`;
+    }
   }
 
-  return { scheduleText, SCHEDULE_TICK_MS, isScheduleQueued, scheduleRunningFor, dropQueuedSchedules, jobsIdle, queueSchedule, checkSchedules, checkRelayTimers };
+  return {
+    scheduleText,
+    SCHEDULE_TICK_MS,
+    isScheduleQueued,
+    scheduleRunningFor,
+    dropQueuedSchedules,
+    jobsIdle,
+    queueSchedule,
+    checkSchedules,
+    checkRelayTimers,
+  };
 }

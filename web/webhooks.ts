@@ -24,13 +24,19 @@ export function createWebhooks(deps: ContextModule) {
   let delivering: Promise<unknown> | null = null;
   let deliverAgain = false;
   function deliverWebhooks(): void {
-    if (delivering) { deliverAgain = true; return; }
+    if (delivering) {
+      deliverAgain = true;
+      return;
+    }
     delivering = (async () => {
       try {
         do {
           deliverAgain = false;
           try {
-            await dk.deliverQueuedWebhooks(store, { fetchFn: webhookFetch, log: logMessages('server') });
+            await dk.deliverQueuedWebhooks(store, {
+              fetchFn: webhookFetch,
+              log: logMessages('server'),
+            });
           } catch (err) {
             logger('server').error`Webhook outbox failed: ${(err as Error).message}`;
           }
@@ -50,8 +56,13 @@ export function createWebhooks(deps: ContextModule) {
    */
   function emitWebhook(phone: string, event: WebhookEvent, data: Record<string, unknown>): void {
     dk.queueWebhookEvent(store, phone, event, data)
-      .then((count) => { if (count > 0) deliverWebhooks(); })
-      .catch((err) => logger('server').warn`Webhook enqueue failed (${event}): ${(err as Error).message}`);
+      .then((count) => {
+        if (count > 0) deliverWebhooks();
+      })
+      .catch(
+        (err) =>
+          logger('server').warn`Webhook enqueue failed (${event}): ${(err as Error).message}`,
+      );
   }
 
   /** Resolves when no webhook delivery batch is in flight (waited for during shutdown). */

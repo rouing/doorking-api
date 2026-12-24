@@ -9,32 +9,142 @@
  * all untouched bytes verbatim from the input buffer.
  */
 import {
-  ACCOUNT_NAME_OFFSET, ACCOUNT_NAME_SIZE, ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET,
-  assertData1812, blockMap1812, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_DAYS_OFFSET,
-  CALL_FORWARD_END_OFFSET, CALL_FORWARD_NAME_OFFSET, CALL_FORWARD_NAME_SIZE, CALL_FORWARD_NUMBER_OFFSET,
-  CALL_FORWARD_NUMBER_SIZE, CALL_FORWARD_OFFSET, CALLER_ID_ENABLED_OFFSET, CALLER_ID_NUMBER_OFFSET,
-  CALLER_ID_NUMBER_SIZE, CALLER_ID_TEXT_OFFSET, CALLER_ID_TEXT_SIZE, CALL_WAITING_OFFSET, CONFIGURE_TBL_OFFSET,
-  DATA1812_FILE, DATA1812_FILL_BYTE, decodeBool1812, decodeCellPass1812, decodeDayMask1812, decodeDevType1812,
-  decodeInvertedBool1812, decodeMasterCode1812, decodeTalkTime1812, decodeTroubleshooting1812, decodeTzMorh1812,
-  DEV_NOTIFY_COUNT, DEV_NOTIFY_OFFSET, DEV_NOTIFY_STRIDE, DIAL_AFTER_OFFSET, DND_BEGIN_OFFSET, DND_DAYS_OFFSET,
-  DND_END_OFFSET, DND_OFFSET, DOUBLE_RING_OFFSET, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, DSL_USER_ID_OFFSET,
-  DSL_USER_ID_SIZE, EMAIL_ADDRESS_OFFSET, EMAIL_AUTH_OFFSET, EMAIL_DNS1_OFFSET, EMAIL_DSBL_OFFSET, EMAIL_NAME_OFFSET,
-  EMAIL_OTHER_OFFSET, EMAIL_SMTP_OFFSET, EMAIL_SMTP_PORT_OFFSET, EMAIL_TEXT_SIZE, EMPTY_UINT16_1812,
-  encodeBool1812, encodeCellPass1812, encodeDayMask1812, encodeDevType1812, encodeInvertedBool1812,
-  encodeTalkTime1812, encodeTzMorh1812, EXPANSION_RELAY_COUNT_OFFSET, FACILITY_CODE_COUNT, FACILITY_CODE_OFFSET,
-  FLASH_CODE_BEGIN_MONTH_OFF, FLASH_CODE_COUNT, FLASH_CODE_DEV_TYPE_OFF,
-  FLASH_CODE_END_MONTH_OFF, FLASH_CODE_NAME_SIZE, FLASH_CODE_STRIDE,
-  FLASH_CODE_TZ_MORH_OFF,   FLASH_CODES_OFFSET, formatDeviceNumber1812, formatRelayMask1812, GMT_OFFSET_OFFSET,
-  HANG_UP_OFFSET, HOLD_OPEN_COUNT, HOLD_OPEN_OFFSET, HOLD_OPEN_STRIDE, HOLIDAY_COUNT,
-  HOLIDAY_MONTH_OFF, HOLIDAY_NAME_SIZE, HOLIDAY_STRIDE, HOLIDAY_YEAR_OFF, HOLIDAYS_OFFSET, INTERCOM_MODE_OFFSET,
-  isDevType1812, MASTER_CODE_NEEDED_OFFSET, MASTER_CODE_OFFSET, MASTER_CODE_SIZE, NUMBER_RINGS_OFFSET, OVERRIDE_SEC_OFFSET,
-  parseDeviceNumber1812, parseRelayMask1812, PASSWORD_OFFSET, PASSWORD_SIZE, PHONE_DARH_OFFSET, PHONE_DARH_SIZE,
-  readAscii1812, readIpv41812, readTimeRange1812, readUint24LE, REBOOT_REQUIRED_OFFSET, RELAY_COUNT,
-  RELAY_HOLD_1HR_OFF, RELAY_HOLD_OFF, RELAY_MOMENTARY_OFF, RELAY_NAME_SIZE, RELAY_RELEASE_OFF, RELAY_STRIDE,
-  RELAY_TIME_OFF, RELAY_TONE_NONE, RELAYS_OFFSET, scalarInputText1812, SERIES1812_BUILT_IN_RELAYS, SHARED_OFFSET, SLAVE_MODE_OFFSET,
-  STRIKE_TIME_MIN_OFFSET, STRIKE_TIME_TRIES_OFFSET, SYSTEM_ATT_NUM_OFFSET, SYSTEM_PHONE_NUM_OFFSET,
-  SYSTEM_PHONE_NUM_SIZE, TALK_TIME_OFFSET, TCP_SUPPORT_OFFSET, TIME_ZONE_COUNT, TIME_ZONE_STRIDE, TIME_ZONES_OFFSET,
-  TROUBLESHOOTING_OFFSET, TX_NOTIFY_COUNT, TX_NOTIFY_OFFSET, writeAscii1812, writeIpv41812, writeTimeRange1812,
+  ACCOUNT_NAME_OFFSET,
+  ACCOUNT_NAME_SIZE,
+  ACTIVE_FC_OFFSET,
+  ALLOW_TT_OFFSET,
+  ANSWER_IN_OFFSET,
+  ANSWER_ON_RINGS_OFFSET,
+  assertData1812,
+  blockMap1812,
+  CALL_FORWARD_BEGIN_OFFSET,
+  CALL_FORWARD_DAYS_OFFSET,
+  CALL_FORWARD_END_OFFSET,
+  CALL_FORWARD_NAME_OFFSET,
+  CALL_FORWARD_NAME_SIZE,
+  CALL_FORWARD_NUMBER_OFFSET,
+  CALL_FORWARD_NUMBER_SIZE,
+  CALL_FORWARD_OFFSET,
+  CALLER_ID_ENABLED_OFFSET,
+  CALLER_ID_NUMBER_OFFSET,
+  CALLER_ID_NUMBER_SIZE,
+  CALLER_ID_TEXT_OFFSET,
+  CALLER_ID_TEXT_SIZE,
+  CALL_WAITING_OFFSET,
+  CONFIGURE_TBL_OFFSET,
+  DATA1812_FILE,
+  DATA1812_FILL_BYTE,
+  decodeBool1812,
+  decodeCellPass1812,
+  decodeDayMask1812,
+  decodeDevType1812,
+  decodeInvertedBool1812,
+  decodeMasterCode1812,
+  decodeTalkTime1812,
+  decodeTroubleshooting1812,
+  decodeTzMorh1812,
+  DEV_NOTIFY_COUNT,
+  DEV_NOTIFY_OFFSET,
+  DEV_NOTIFY_STRIDE,
+  DIAL_AFTER_OFFSET,
+  DND_BEGIN_OFFSET,
+  DND_DAYS_OFFSET,
+  DND_END_OFFSET,
+  DND_OFFSET,
+  DOUBLE_RING_OFFSET,
+  DSL_PASSWORD_OFFSET,
+  DSL_PASSWORD_SIZE,
+  DSL_USER_ID_OFFSET,
+  DSL_USER_ID_SIZE,
+  EMAIL_ADDRESS_OFFSET,
+  EMAIL_AUTH_OFFSET,
+  EMAIL_DNS1_OFFSET,
+  EMAIL_DSBL_OFFSET,
+  EMAIL_NAME_OFFSET,
+  EMAIL_OTHER_OFFSET,
+  EMAIL_SMTP_OFFSET,
+  EMAIL_SMTP_PORT_OFFSET,
+  EMAIL_TEXT_SIZE,
+  EMPTY_UINT16_1812,
+  encodeBool1812,
+  encodeCellPass1812,
+  encodeDayMask1812,
+  encodeDevType1812,
+  encodeInvertedBool1812,
+  encodeTalkTime1812,
+  encodeTzMorh1812,
+  EXPANSION_RELAY_COUNT_OFFSET,
+  FACILITY_CODE_COUNT,
+  FACILITY_CODE_OFFSET,
+  FLASH_CODE_BEGIN_MONTH_OFF,
+  FLASH_CODE_COUNT,
+  FLASH_CODE_DEV_TYPE_OFF,
+  FLASH_CODE_END_MONTH_OFF,
+  FLASH_CODE_NAME_SIZE,
+  FLASH_CODE_STRIDE,
+  FLASH_CODE_TZ_MORH_OFF,
+  FLASH_CODES_OFFSET,
+  formatDeviceNumber1812,
+  formatRelayMask1812,
+  GMT_OFFSET_OFFSET,
+  HANG_UP_OFFSET,
+  HOLD_OPEN_COUNT,
+  HOLD_OPEN_OFFSET,
+  HOLD_OPEN_STRIDE,
+  HOLIDAY_COUNT,
+  HOLIDAY_MONTH_OFF,
+  HOLIDAY_NAME_SIZE,
+  HOLIDAY_STRIDE,
+  HOLIDAY_YEAR_OFF,
+  HOLIDAYS_OFFSET,
+  INTERCOM_MODE_OFFSET,
+  isDevType1812,
+  MASTER_CODE_NEEDED_OFFSET,
+  MASTER_CODE_OFFSET,
+  MASTER_CODE_SIZE,
+  NUMBER_RINGS_OFFSET,
+  OVERRIDE_SEC_OFFSET,
+  parseDeviceNumber1812,
+  parseRelayMask1812,
+  PASSWORD_OFFSET,
+  PASSWORD_SIZE,
+  PHONE_DARH_OFFSET,
+  PHONE_DARH_SIZE,
+  readAscii1812,
+  readIpv41812,
+  readTimeRange1812,
+  readUint24LE,
+  REBOOT_REQUIRED_OFFSET,
+  RELAY_COUNT,
+  RELAY_HOLD_1HR_OFF,
+  RELAY_HOLD_OFF,
+  RELAY_MOMENTARY_OFF,
+  RELAY_NAME_SIZE,
+  RELAY_RELEASE_OFF,
+  RELAY_STRIDE,
+  RELAY_TIME_OFF,
+  RELAY_TONE_NONE,
+  RELAYS_OFFSET,
+  scalarInputText1812,
+  SERIES1812_BUILT_IN_RELAYS,
+  SHARED_OFFSET,
+  SLAVE_MODE_OFFSET,
+  STRIKE_TIME_MIN_OFFSET,
+  STRIKE_TIME_TRIES_OFFSET,
+  SYSTEM_ATT_NUM_OFFSET,
+  SYSTEM_PHONE_NUM_OFFSET,
+  SYSTEM_PHONE_NUM_SIZE,
+  TALK_TIME_OFFSET,
+  TCP_SUPPORT_OFFSET,
+  TIME_ZONE_COUNT,
+  TIME_ZONE_STRIDE,
+  TIME_ZONES_OFFSET,
+  TROUBLESHOOTING_OFFSET,
+  TX_NOTIFY_COUNT,
+  TX_NOTIFY_OFFSET,
+  writeAscii1812,
+  writeIpv41812,
+  writeTimeRange1812,
   writeUint24LE,
 } from './board-1812.ts';
 import { EVENT_TABLE_1812 } from './board-1812-events.ts';
@@ -42,7 +152,13 @@ import { httpError } from './errors.ts';
 import type { FamilyApplySettingsResult } from './families/types.ts';
 import type { GateSetting } from './gate-settings.ts';
 import { pad2 } from './shared.ts';
-import type { BoardFiles, BoardInfo, BoardNotice, GateSettingKind, GateSettingOption } from './types.ts';
+import type {
+  BoardFiles,
+  BoardInfo,
+  BoardNotice,
+  GateSettingKind,
+  GateSettingOption,
+} from './types.ts';
 
 export const SETTING_GROUPS_1812 = [
   'General',
@@ -94,7 +210,8 @@ const TONE_FIELDS = [
   { suffix: 'ToneHold1Hour', label: '1-hour hold tone', off: RELAY_HOLD_1HR_OFF },
 ] as const;
 
-const FW20_WARNING = 'Firmware revision above 20 detected; verify board compatibility before writing.';
+const FW20_WARNING =
+  'Firmware revision above 20 detected; verify board compatibility before writing.';
 
 interface SettingDef1812 {
   key: string;
@@ -128,14 +245,17 @@ function data1812Buffer(files: BoardFiles): Buffer {
 
 function parseBoolText(value: string, label: string): boolean {
   const normalized = value.trim().toLowerCase();
-  if (normalized === 'yes' || normalized === 'true' || normalized === '1' || normalized === 'on') return true;
-  if (normalized === 'no' || normalized === 'false' || normalized === '0' || normalized === 'off') return false;
+  if (normalized === 'yes' || normalized === 'true' || normalized === '1' || normalized === 'on')
+    return true;
+  if (normalized === 'no' || normalized === 'false' || normalized === '0' || normalized === 'off')
+    return false;
   throw httpError(`${label} must be Yes or No.`, 400);
 }
 
 function parseIntInRange(value: string, min: number, max: number, label: string): number {
   const trimmed = value.trim();
-  if (!/^-?\d+$/.test(trimmed)) throw httpError(`${label} must be an integer between ${min} and ${max}.`, 400);
+  if (!/^-?\d+$/.test(trimmed))
+    throw httpError(`${label} must be an integer between ${min} and ${max}.`, 400);
   const num = Number(trimmed);
   if (!Number.isInteger(num) || num < min || num > max) {
     throw httpError(`${label} must be between ${min} and ${max}.`, 400);
@@ -143,7 +263,12 @@ function parseIntInRange(value: string, min: number, max: number, label: string)
   return num;
 }
 
-function parseOptionalIntInRange(value: string, min: number, max: number, label: string): number | null {
+function parseOptionalIntInRange(
+  value: string,
+  min: number,
+  max: number,
+  label: string,
+): number | null {
   if (value.trim() === '') return null;
   return parseIntInRange(value, min, max, label);
 }
@@ -209,7 +334,8 @@ function decodeTone1812(byte: number): string {
 function encodeTone1812(value: string, label: string): number {
   const trimmed = value.trim();
   if (!trimmed) return RELAY_TONE_NONE;
-  if (!/^[0-9]$/.test(trimmed)) throw httpError(`${label} must be a digit 0-9 or blank for none.`, 400);
+  if (!/^[0-9]$/.test(trimmed))
+    throw httpError(`${label} must be a digit 0-9 or blank for none.`, 400);
   return Number(trimmed);
 }
 
@@ -228,7 +354,9 @@ function asciiField(
   name: string,
   offset: number,
   size: number,
-  opts: Partial<Pick<SettingDef1812, 'editable' | 'secret' | 'help' | 'note' | 'minFwRev' | 'maxFwRev'>> = {},
+  opts: Partial<
+    Pick<SettingDef1812, 'editable' | 'secret' | 'help' | 'note' | 'minFwRev' | 'maxFwRev'>
+  > = {},
 ): SettingDef1812 {
   const editable = opts.editable ?? true;
   return {
@@ -248,9 +376,10 @@ function asciiField(
     decode: (buf) => readAscii1812(buf, offset, size),
     encode: editable
       ? (buf, value) => {
-        if (value.length > size) throw httpError(`${name} cannot exceed ${size} characters.`, 400);
-        writeAscii1812(buf, offset, size, value);
-      }
+          if (value.length > size)
+            throw httpError(`${name} cannot exceed ${size} characters.`, 400);
+          writeAscii1812(buf, offset, size, value);
+        }
       : undefined,
   };
 }
@@ -274,12 +403,15 @@ function boolField(
     editable,
     minFwRev: opts.minFwRev,
     help: opts.help,
-    decode: (buf) => boolText(inverted ? decodeInvertedBool1812(buf[offset] ?? 0) : decodeBool1812(buf[offset] ?? 0)),
+    decode: (buf) =>
+      boolText(
+        inverted ? decodeInvertedBool1812(buf[offset] ?? 0) : decodeBool1812(buf[offset] ?? 0),
+      ),
     encode: editable
       ? (buf, value) => {
-        const flag = parseBoolText(value, name);
-        buf[offset] = inverted ? encodeInvertedBool1812(flag) : encodeBool1812(flag);
-      }
+          const flag = parseBoolText(value, name);
+          buf[offset] = inverted ? encodeInvertedBool1812(flag) : encodeBool1812(flag);
+        }
       : undefined,
   };
 }
@@ -312,16 +444,19 @@ function byteNumberField(
     max,
     help: opts.help,
     note: opts.note,
-    decode: (buf) => { const b = buf[offset] ?? 0; return opts.decode ? opts.decode(b) : String(b); },
+    decode: (buf) => {
+      const b = buf[offset] ?? 0;
+      return opts.decode ? opts.decode(b) : String(b);
+    },
     encode: editable
       ? (buf, value) => {
-        if (opts.allowBlank) {
-          const parsed = parseOptionalIntInRange(value, min, max, name);
-          buf[offset] = parsed === null ? 0 : parsed;
-          return;
+          if (opts.allowBlank) {
+            const parsed = parseOptionalIntInRange(value, min, max, name);
+            buf[offset] = parsed === null ? 0 : parsed;
+            return;
+          }
+          buf[offset] = parseIntInRange(value, min, max, name);
         }
-        buf[offset] = parseIntInRange(value, min, max, name);
-      }
       : undefined,
   };
 }
@@ -416,11 +551,45 @@ function buildFieldDefs(): SettingDef1812[] {
       help: 'Update Master Code in Gate Login settings.',
       decode: (buf) => decodeMasterCode1812(buf),
     },
-    byteNumberField('configVersionNo', 'General', 'Board version', CONFIGURE_TBL_OFFSET, 0, 255, { editable: false }),
-    byteNumberField('configMinorVerNo', 'General', 'Board minor version', CONFIGURE_TBL_OFFSET + 1, 0, 255, { editable: false }),
-    byteNumberField('configSwRevLetter', 'General', 'Software revision byte', CONFIGURE_TBL_OFFSET + 2, 0, 255, { editable: false }),
-    byteNumberField('configHwVersion', 'General', 'Hardware version', CONFIGURE_TBL_OFFSET + 3, 0, 255, { editable: false }),
-    byteNumberField('configHwRevLetter', 'General', 'Hardware revision byte', CONFIGURE_TBL_OFFSET + 4, 0, 255, { editable: false }),
+    byteNumberField('configVersionNo', 'General', 'Board version', CONFIGURE_TBL_OFFSET, 0, 255, {
+      editable: false,
+    }),
+    byteNumberField(
+      'configMinorVerNo',
+      'General',
+      'Board minor version',
+      CONFIGURE_TBL_OFFSET + 1,
+      0,
+      255,
+      { editable: false },
+    ),
+    byteNumberField(
+      'configSwRevLetter',
+      'General',
+      'Software revision byte',
+      CONFIGURE_TBL_OFFSET + 2,
+      0,
+      255,
+      { editable: false },
+    ),
+    byteNumberField(
+      'configHwVersion',
+      'General',
+      'Hardware version',
+      CONFIGURE_TBL_OFFSET + 3,
+      0,
+      255,
+      { editable: false },
+    ),
+    byteNumberField(
+      'configHwRevLetter',
+      'General',
+      'Hardware revision byte',
+      CONFIGURE_TBL_OFFSET + 4,
+      0,
+      255,
+      { editable: false },
+    ),
     boolField('doubleRing', 'General', 'Double ring', DOUBLE_RING_OFFSET),
     boolField('callWaiting', 'General', 'Call waiting', CALL_WAITING_OFFSET),
     boolField('speakerDuringDialing', 'General', 'Speaker during dialing', ALLOW_TT_OFFSET, {
@@ -453,15 +622,29 @@ function buildFieldDefs(): SettingDef1812[] {
     byteNumberField('answerOnRings', 'General', 'Answer on rings', ANSWER_ON_RINGS_OFFSET, 0, 12),
     boolField('masterCodeNeeded', 'General', 'Master Code needed', MASTER_CODE_NEEDED_OFFSET),
     boolField('shared', 'General', 'Shared phone line', SHARED_OFFSET),
-    byteNumberField('systemAttNum', 'General', 'System attendant number', SYSTEM_ATT_NUM_OFFSET, 0, 9, {
-      allowBlank: true,
-      decode: (byte) => {
-        if (byte === 0) return '';
-        return byte > 9 ? '7' : String(byte);
+    byteNumberField(
+      'systemAttNum',
+      'General',
+      'System attendant number',
+      SYSTEM_ATT_NUM_OFFSET,
+      0,
+      9,
+      {
+        allowBlank: true,
+        decode: (byte) => {
+          if (byte === 0) return '';
+          return byte > 9 ? '7' : String(byte);
+        },
+        help: '0 or blank disables; values above 9 decode as 7.',
       },
-      help: '0 or blank disables; values above 9 decode as 7.',
-    }),
-    asciiField('systemPhoneNum', 'General', 'System phone number', SYSTEM_PHONE_NUM_OFFSET, SYSTEM_PHONE_NUM_SIZE),
+    ),
+    asciiField(
+      'systemPhoneNum',
+      'General',
+      'System phone number',
+      SYSTEM_PHONE_NUM_OFFSET,
+      SYSTEM_PHONE_NUM_SIZE,
+    ),
     boolField('intercomMode', 'General', 'Intercom mode', INTERCOM_MODE_OFFSET, { inverted: true }),
     {
       key: 'tcpSupport',
@@ -475,19 +658,37 @@ function buildFieldDefs(): SettingDef1812[] {
       help: 'Read-only board flag; direct network connections always use TCP.',
       decode: (buf) => (buf[TCP_SUPPORT_OFFSET] === 0 ? '0' : '1'),
     },
-    asciiField('password', 'General', 'Board password', PASSWORD_OFFSET, PASSWORD_SIZE, { secret: true }),
+    asciiField('password', 'General', 'Board password', PASSWORD_OFFSET, PASSWORD_SIZE, {
+      secret: true,
+    }),
     byteNumberField('activeFc', 'General', 'Active flash code', ACTIVE_FC_OFFSET, 0, 255),
-    byteNumberField('strikeTimeTries', 'General', 'Strike time tries', STRIKE_TIME_TRIES_OFFSET, 0, 9, {
-      allowBlank: true,
-      decode: (byte) => (byte > 9 ? '9' : String(byte)),
-      help: '0 disables; values above 9 clamp to 9.',
-    }),
+    byteNumberField(
+      'strikeTimeTries',
+      'General',
+      'Strike time tries',
+      STRIKE_TIME_TRIES_OFFSET,
+      0,
+      9,
+      {
+        allowBlank: true,
+        decode: (byte) => (byte > 9 ? '9' : String(byte)),
+        help: '0 disables; values above 9 clamp to 9.',
+      },
+    ),
     boolField('slaveMode', 'General', 'Slave mode', SLAVE_MODE_OFFSET, { inverted: true }),
-    byteNumberField('strikeTimeMin', 'General', 'Strike time minutes', STRIKE_TIME_MIN_OFFSET, 0, 9, {
-      allowBlank: true,
-      decode: (byte) => (byte > 9 ? '9' : String(byte)),
-      help: '0 disables; values above 9 clamp to 9.',
-    }),
+    byteNumberField(
+      'strikeTimeMin',
+      'General',
+      'Strike time minutes',
+      STRIKE_TIME_MIN_OFFSET,
+      0,
+      9,
+      {
+        allowBlank: true,
+        decode: (byte) => (byte > 9 ? '9' : String(byte)),
+        help: '0 disables; values above 9 clamp to 9.',
+      },
+    ),
     {
       key: 'callerIdNumber',
       group: 'General',
@@ -500,31 +701,56 @@ function buildFieldDefs(): SettingDef1812[] {
       decode: (buf) => readAscii1812(buf, CALLER_ID_NUMBER_OFFSET, CALLER_ID_NUMBER_SIZE),
       encode: (buf, value) => {
         const trimmed = value.trim();
-        if (trimmed && !/^\d+$/.test(trimmed)) throw httpError('Caller ID number must be digits only.', 400);
+        if (trimmed && !/^\d+$/.test(trimmed))
+          throw httpError('Caller ID number must be digits only.', 400);
         if (trimmed.length > CALLER_ID_NUMBER_SIZE) {
           throw httpError(`Caller ID number cannot exceed ${CALLER_ID_NUMBER_SIZE} digits.`, 400);
         }
         writeAscii1812(buf, CALLER_ID_NUMBER_OFFSET, CALLER_ID_NUMBER_SIZE, trimmed);
       },
     },
-    asciiField('callerIdText', 'General', 'Caller ID text', CALLER_ID_TEXT_OFFSET, CALLER_ID_TEXT_SIZE),
+    asciiField(
+      'callerIdText',
+      'General',
+      'Caller ID text',
+      CALLER_ID_TEXT_OFFSET,
+      CALLER_ID_TEXT_SIZE,
+    ),
     boolField('callerIdEnabled', 'General', 'Caller ID enabled', CALLER_ID_ENABLED_OFFSET),
     asciiField('accountName', 'General', 'Account name', ACCOUNT_NAME_OFFSET, ACCOUNT_NAME_SIZE),
-    boolField('rebootRequired', 'General', 'Reboot required', REBOOT_REQUIRED_OFFSET, { editable: false }),
+    boolField('rebootRequired', 'General', 'Reboot required', REBOOT_REQUIRED_OFFSET, {
+      editable: false,
+    }),
 
     // 2. Relays
-    byteNumberField('expansionRelayCount', 'Relays', 'Expansion relay count', EXPANSION_RELAY_COUNT_OFFSET, 0, 6, {
-      decode: (byte) => String(byte <= 6 ? byte : 6),
-    }),
+    byteNumberField(
+      'expansionRelayCount',
+      'Relays',
+      'Expansion relay count',
+      EXPANSION_RELAY_COUNT_OFFSET,
+      0,
+      6,
+      {
+        decode: (byte) => String(byte <= 6 ? byte : 6),
+      },
+    ),
   ];
 
   for (let i = 0; i < RELAY_COUNT; i++) {
     const base = RELAYS_OFFSET + i * RELAY_STRIDE;
     fields.push(
       asciiField(`relay${i}Name`, 'Relays', `Relay ${i} name`, base, RELAY_NAME_SIZE),
-      byteNumberField(`relay${i}StrikeTime`, 'Relays', `Relay ${i} strike time (s)`, base + RELAY_TIME_OFF, 0, 99, {
-        decode: (byte) => String(Math.min(99, byte)),
-      }),
+      byteNumberField(
+        `relay${i}StrikeTime`,
+        'Relays',
+        `Relay ${i} strike time (s)`,
+        base + RELAY_TIME_OFF,
+        0,
+        99,
+        {
+          decode: (byte) => String(Math.min(99, byte)),
+        },
+      ),
     );
     for (const tone of TONE_FIELDS) {
       fields.push({
@@ -546,12 +772,26 @@ function buildFieldDefs(): SettingDef1812[] {
 
   // 3. Time Zones 1..4
   for (let i = 0; i < TIME_ZONE_COUNT; i++) {
-    fields.push(...scheduleGroupFields(`timeZone${i + 1}`, 'Time Zones', `Time Zone ${i + 1}`, TIME_ZONES_OFFSET + i * TIME_ZONE_STRIDE));
+    fields.push(
+      ...scheduleGroupFields(
+        `timeZone${i + 1}`,
+        'Time Zones',
+        `Time Zone ${i + 1}`,
+        TIME_ZONES_OFFSET + i * TIME_ZONE_STRIDE,
+      ),
+    );
   }
 
   // 4. Hold Open 1..4
   for (let i = 0; i < HOLD_OPEN_COUNT; i++) {
-    fields.push(...scheduleGroupFields(`holdOpen${i + 1}`, 'Hold Open', `Hold Open ${i + 1}`, HOLD_OPEN_OFFSET + i * HOLD_OPEN_STRIDE));
+    fields.push(
+      ...scheduleGroupFields(
+        `holdOpen${i + 1}`,
+        'Hold Open',
+        `Hold Open ${i + 1}`,
+        HOLD_OPEN_OFFSET + i * HOLD_OPEN_STRIDE,
+      ),
+    );
   }
 
   // 5. Call Forward
@@ -576,8 +816,20 @@ function buildFieldDefs(): SettingDef1812[] {
         buf[CALL_FORWARD_OFFSET] = Number(trimmed);
       },
     },
-    asciiField('callForwardName', 'Call Forward', 'Call forward name', CALL_FORWARD_NAME_OFFSET, CALL_FORWARD_NAME_SIZE),
-    asciiField('callForwardNumber', 'Call Forward', 'Call forward number', CALL_FORWARD_NUMBER_OFFSET, CALL_FORWARD_NUMBER_SIZE),
+    asciiField(
+      'callForwardName',
+      'Call Forward',
+      'Call forward name',
+      CALL_FORWARD_NAME_OFFSET,
+      CALL_FORWARD_NAME_SIZE,
+    ),
+    asciiField(
+      'callForwardNumber',
+      'Call Forward',
+      'Call forward number',
+      CALL_FORWARD_NUMBER_OFFSET,
+      CALL_FORWARD_NUMBER_SIZE,
+    ),
     {
       key: 'callForwardTime',
       group: 'Call Forward',
@@ -587,9 +839,15 @@ function buildFieldDefs(): SettingDef1812[] {
       kind: 'timeRange',
       editable: true,
       decode: (buf) => readTimeRange1812(buf, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_END_OFFSET),
-      encode: (buf, value) => writeTimeRange1812(buf, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_END_OFFSET, value),
+      encode: (buf, value) =>
+        writeTimeRange1812(buf, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_END_OFFSET, value),
     },
-    ...daysAndHolidayFields('callForward', 'Call Forward', 'Call forward', CALL_FORWARD_DAYS_OFFSET),
+    ...daysAndHolidayFields(
+      'callForward',
+      'Call Forward',
+      'Call forward',
+      CALL_FORWARD_DAYS_OFFSET,
+    ),
   );
 
   // 6. Do Not Disturb
@@ -613,7 +871,13 @@ function buildFieldDefs(): SettingDef1812[] {
   for (let i = 0; i < HOLIDAY_COUNT; i++) {
     const base = HOLIDAYS_OFFSET + i * HOLIDAY_STRIDE;
     fields.push(
-      asciiField(`holiday${i + 1}Name`, 'Holidays', `Holiday ${i + 1} name`, base, HOLIDAY_NAME_SIZE),
+      asciiField(
+        `holiday${i + 1}Name`,
+        'Holidays',
+        `Holiday ${i + 1} name`,
+        base,
+        HOLIDAY_NAME_SIZE,
+      ),
       {
         key: `holiday${i + 1}Date`,
         group: 'Holidays',
@@ -623,7 +887,8 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'date',
         editable: true,
         decode: (buf) => decodeDate1812(buf, base + HOLIDAY_MONTH_OFF),
-        encode: (buf, value) => writeDate1812(buf, base + HOLIDAY_MONTH_OFF, value, `Holiday ${i + 1} date`),
+        encode: (buf, value) =>
+          writeDate1812(buf, base + HOLIDAY_MONTH_OFF, value, `Holiday ${i + 1} date`),
       },
       {
         key: `holiday${i + 1}Year`,
@@ -665,7 +930,12 @@ function buildFieldDefs(): SettingDef1812[] {
         return raw === EMPTY_UINT16_1812 ? '' : String(raw);
       },
       encode: (buf, value) => {
-        const parsed = parseOptionalIntInRange(value, 0, EMPTY_UINT16_1812 - 1, `Facility code ${i + 1}`);
+        const parsed = parseOptionalIntInRange(
+          value,
+          0,
+          EMPTY_UINT16_1812 - 1,
+          `Facility code ${i + 1}`,
+        );
         buf.writeUInt16LE(parsed === null ? EMPTY_UINT16_1812 : parsed, offset);
       },
     });
@@ -675,7 +945,13 @@ function buildFieldDefs(): SettingDef1812[] {
   for (let i = 0; i < FLASH_CODE_COUNT; i++) {
     const base = FLASH_CODES_OFFSET + i * FLASH_CODE_STRIDE;
     fields.push(
-      asciiField(`flashCode${i + 1}Name`, 'Flash Codes', `Flash code ${i + 1} name`, base, FLASH_CODE_NAME_SIZE),
+      asciiField(
+        `flashCode${i + 1}Name`,
+        'Flash Codes',
+        `Flash code ${i + 1} name`,
+        base,
+        FLASH_CODE_NAME_SIZE,
+      ),
       {
         key: `flashCode${i + 1}BeginDate`,
         group: 'Flash Codes',
@@ -685,7 +961,13 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'date',
         editable: true,
         decode: (buf) => decodeDate1812(buf, base + FLASH_CODE_BEGIN_MONTH_OFF),
-        encode: (buf, value) => writeDate1812(buf, base + FLASH_CODE_BEGIN_MONTH_OFF, value, `Flash code ${i + 1} begin date`),
+        encode: (buf, value) =>
+          writeDate1812(
+            buf,
+            base + FLASH_CODE_BEGIN_MONTH_OFF,
+            value,
+            `Flash code ${i + 1} begin date`,
+          ),
       },
       {
         key: `flashCode${i + 1}EndDate`,
@@ -696,7 +978,13 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'date',
         editable: true,
         decode: (buf) => decodeDate1812(buf, base + FLASH_CODE_END_MONTH_OFF),
-        encode: (buf, value) => writeDate1812(buf, base + FLASH_CODE_END_MONTH_OFF, value, `Flash code ${i + 1} end date`),
+        encode: (buf, value) =>
+          writeDate1812(
+            buf,
+            base + FLASH_CODE_END_MONTH_OFF,
+            value,
+            `Flash code ${i + 1} end date`,
+          ),
       },
       {
         key: `flashCode${i + 1}Device`,
@@ -707,7 +995,8 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'device',
         editable: true,
         decode: (buf) => decodeDevice1812(buf, base + FLASH_CODE_DEV_TYPE_OFF),
-        encode: (buf, value) => writeDevice1812(buf, base + FLASH_CODE_DEV_TYPE_OFF, value, `Flash code ${i + 1} device`),
+        encode: (buf, value) =>
+          writeDevice1812(buf, base + FLASH_CODE_DEV_TYPE_OFF, value, `Flash code ${i + 1} device`),
       },
       {
         key: `flashCode${i + 1}RelayMode`,
@@ -738,11 +1027,14 @@ function buildFieldDefs(): SettingDef1812[] {
         kind: 'text',
         editable: true,
         maxLength: 13,
-        decode: (buf) => decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF] ?? 0xff).timeZones.join(','),
+        decode: (buf) =>
+          decodeTzMorh1812(buf[base + FLASH_CODE_TZ_MORH_OFF] ?? 0xff).timeZones.join(','),
         encode: (buf, value) => {
           const trimmed = value.trim();
           const tzs = trimmed
-            ? trimmed.split(',').map((part) => parseIntInRange(part, 0, 6, `Flash code ${i + 1} time zones`))
+            ? trimmed
+                .split(',')
+                .map((part) => parseIntInRange(part, 0, 6, `Flash code ${i + 1} time zones`))
             : [];
           const prev = buf[base + FLASH_CODE_TZ_MORH_OFF] ?? DATA1812_FILL_BYTE;
           const mode = prev !== DATA1812_FILL_BYTE && (prev & 0x80) !== 0 ? 'hold' : 'momentary';
@@ -754,8 +1046,20 @@ function buildFieldDefs(): SettingDef1812[] {
   // 10. Board Email
   fields.push(
     asciiField('emailName', 'Board Email', 'Email sender name', EMAIL_NAME_OFFSET, EMAIL_TEXT_SIZE),
-    asciiField('emailOtherInfo', 'Board Email', 'Email other info', EMAIL_OTHER_OFFSET, EMAIL_TEXT_SIZE),
-    asciiField('emailAddress', 'Board Email', 'Email address', EMAIL_ADDRESS_OFFSET, EMAIL_TEXT_SIZE),
+    asciiField(
+      'emailOtherInfo',
+      'Board Email',
+      'Email other info',
+      EMAIL_OTHER_OFFSET,
+      EMAIL_TEXT_SIZE,
+    ),
+    asciiField(
+      'emailAddress',
+      'Board Email',
+      'Email address',
+      EMAIL_ADDRESS_OFFSET,
+      EMAIL_TEXT_SIZE,
+    ),
     asciiField('emailSmtp', 'Board Email', 'SMTP server', EMAIL_SMTP_OFFSET, EMAIL_TEXT_SIZE, {
       minFwRev: 12,
       help: 'Firmware revision 12 or newer is required for 192.168.* cellular email addresses.',
@@ -824,7 +1128,8 @@ function buildFieldDefs(): SettingDef1812[] {
       editable: true,
       secret: true,
       maxLength: DSL_PASSWORD_SIZE,
-      decode: (buf) => decodeCellPass1812(readAscii1812(buf, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE)),
+      decode: (buf) =>
+        decodeCellPass1812(readAscii1812(buf, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE)),
       encode: (buf, value) => {
         const mapped = encodeCellPass1812(value);
         if (mapped.length > DSL_PASSWORD_SIZE) {
@@ -857,8 +1162,17 @@ function buildFieldDefs(): SettingDef1812[] {
   for (let i = 0; i < TX_NOTIFY_COUNT; i++) {
     const def = EVENT_TABLE_1812[i];
     if (!def) continue;
-    const label = [def.eventType.trim(), def.name.trim(), def.access.trim()].filter(Boolean).join(' — ');
-    fields.push(boolField(`notifyTx${i.toString(16).padStart(2, '0')}`, 'Email Notifications', label, TX_NOTIFY_OFFSET + i));
+    const label = [def.eventType.trim(), def.name.trim(), def.access.trim()]
+      .filter(Boolean)
+      .join(' — ');
+    fields.push(
+      boolField(
+        `notifyTx${i.toString(16).padStart(2, '0')}`,
+        'Email Notifications',
+        label,
+        TX_NOTIFY_OFFSET + i,
+      ),
+    );
   }
   for (let i = 0; i < DEV_NOTIFY_COUNT; i++) {
     const offset = DEV_NOTIFY_OFFSET + i * DEV_NOTIFY_STRIDE;
@@ -948,8 +1262,13 @@ function buildFieldDefs(): SettingDef1812[] {
 const FIELDS_1812 = buildFieldDefs();
 const FIELD_BY_KEY_1812 = new Map(FIELDS_1812.map((field) => [field.key, field]));
 
-function toGateSetting(field: SettingDef1812, value: string, boardInfo?: BoardInfo | null): GateSetting {
-  const fwWarning = boardInfo && boardInfo.fwRev > 20 && field.key === 'accountName' ? FW20_WARNING : undefined;
+function toGateSetting(
+  field: SettingDef1812,
+  value: string,
+  boardInfo?: BoardInfo | null,
+): GateSetting {
+  const fwWarning =
+    boardInfo && boardInfo.fwRev > 20 && field.key === 'accountName' ? FW20_WARNING : undefined;
   const help = fwWarning ? (field.help ? `${field.help} ${fwWarning}` : fwWarning) : field.help;
   return {
     key: field.key,
@@ -1006,7 +1325,9 @@ export function decodeWorkingSettings1812(files: BoardFiles): Record<string, str
 }
 
 // Derives structured firmware compatibility notices for Series 1812 panels based on `fwRev`.
-export function boardNoticesFor1812(boardInfo: Pick<BoardInfo, 'fwRev'> | null | undefined): BoardNotice[] {
+export function boardNoticesFor1812(
+  boardInfo: Pick<BoardInfo, 'fwRev'> | null | undefined,
+): BoardNotice[] {
   if (!boardInfo || typeof boardInfo.fwRev !== 'number') return [];
   const { fwRev } = boardInfo;
   const notices: BoardNotice[] = [];
@@ -1032,24 +1353,34 @@ export function boardNoticesFor1812(boardInfo: Pick<BoardInfo, 'fwRev'> | null |
   return notices;
 }
 
-
 function checkFirmwareGate(key: string, value: string, boardInfo?: BoardInfo | null): void {
   if (!boardInfo || typeof boardInfo.fwRev !== 'number') return;
   const { fwRev } = boardInfo;
   if (fwRev <= 5 && key === 'emailSmtpPort' && value.trim() !== '25') {
     throw httpError(`SMTP port must be 25 on firmware revision ${fwRev}.`, 400);
   }
-  if (fwRev < 12 && key === 'speakerDuringDialing' && !parseBoolText(value, 'Speaker during dialing')) {
-    throw httpError(`Speaker during dialing cannot be turned off on firmware revision ${fwRev} (requires 12 or newer).`, 400);
+  if (
+    fwRev < 12 &&
+    key === 'speakerDuringDialing' &&
+    !parseBoolText(value, 'Speaker during dialing')
+  ) {
+    throw httpError(
+      `Speaker during dialing cannot be turned off on firmware revision ${fwRev} (requires 12 or newer).`,
+      400,
+    );
   }
   if (fwRev < 12 && key === 'emailSmtp' && value.includes('192.168.')) {
-    throw httpError(`Cellular email addresses using 192.168.* are not supported on firmware revision ${fwRev} (requires 12 or newer).`, 400);
+    throw httpError(
+      `Cellular email addresses using 192.168.* are not supported on firmware revision ${fwRev} (requires 12 or newer).`,
+      400,
+    );
   }
 }
 
 function checkUniqueRelayTones(buf: Buffer, changedKeys: Set<string>): void {
-  const touchesToneOrCount = changedKeys.has('expansionRelayCount')
-    || [...changedKeys].some((key) => key.startsWith('relay') && key.includes('Tone'));
+  const touchesToneOrCount =
+    changedKeys.has('expansionRelayCount') ||
+    [...changedKeys].some((key) => key.startsWith('relay') && key.includes('Tone'));
   if (!touchesToneOrCount) return;
   const rawExp = buf[EXPANSION_RELAY_COUNT_OFFSET] ?? 0;
   const expansion = rawExp <= 6 ? rawExp : 6;
@@ -1062,7 +1393,10 @@ function checkUniqueRelayTones(buf: Buffer, changedKeys: Set<string>): void {
       if (!val) continue;
       const existing = seen.get(val);
       if (existing) {
-        throw httpError(`Tone ${val} is already used by ${existing} and cannot also be assigned to Relay ${i} ${tone.label}.`, 409);
+        throw httpError(
+          `Tone ${val} is already used by ${existing} and cannot also be assigned to Relay ${i} ${tone.label}.`,
+          409,
+        );
       }
       seen.set(val, `Relay ${i} ${tone.label}`);
     }
@@ -1070,10 +1404,7 @@ function checkUniqueRelayTones(buf: Buffer, changedKeys: Set<string>): void {
 }
 
 // Validates relay-tone uniqueness across active 1812 relays when tone keys or expansionRelayCount actually changed.
-export function validateRelayToneEdits1812(
-  files: BoardFiles,
-  changedKeys: Iterable<string>,
-): void {
+export function validateRelayToneEdits1812(files: BoardFiles, changedKeys: Iterable<string>): void {
   checkUniqueRelayTones(data1812Buffer(files), new Set(changedKeys));
 }
 
@@ -1099,7 +1430,10 @@ export function applySettings1812(
     if (field.secret && value.length > 0 && ALL_BULLETS_RE.test(value)) continue;
     if (!field.editable || !field.encode) throw httpError(`${field.name} is read-only.`, 400);
     if (!skipValidation && field.secret && value.trim().length === 0) {
-      throw httpError(`${field.name} cannot be cleared to blank. Enter a new value or omit it to keep the current value.`, 400);
+      throw httpError(
+        `${field.name} cannot be cleared to blank. Enter a new value or omit it to keep the current value.`,
+        400,
+      );
     }
     if (!skipValidation) checkFirmwareGate(key, value, boardInfo);
     const fromRaw = field.decode(out);
@@ -1131,4 +1465,3 @@ export function applySettings1812(
     map: blockMap1812(base, out),
   };
 }
-

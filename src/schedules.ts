@@ -18,27 +18,40 @@ import { SCHEDULE_ACTIONS } from './shared.ts';
 // camera snapshots.
 
 interface ScheduleRow {
-  id: string; phone: string; username: string; data: ScheduleInput; created_at: string;
-  last_due: string | null; last_run: string | null; last_result: string | null; last_error: string | null;
+  id: string;
+  phone: string;
+  username: string;
+  data: ScheduleInput;
+  created_at: string;
+  last_due: string | null;
+  last_run: string | null;
+  last_result: string | null;
+  last_error: string | null;
 }
 
 type Timed = Pick<ScheduleInput, 'days' | 'time'>;
 type RunFields = Partial<Record<'lastDue' | 'lastRun' | 'lastResult' | 'lastError', string | null>>;
 
-
 /** Validates and normalizes a schedule payload (`days`: 0–6 = Sun–Sat, `time`: 24-hour `HH:MM`, `actions`, `enabled`). */
 export function normalizeSchedule(body: unknown): ScheduleInput {
   const input = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as {
-    days?: unknown; time?: unknown; actions?: unknown; enabled?: unknown;
+    days?: unknown;
+    time?: unknown;
+    actions?: unknown;
+    enabled?: unknown;
   };
   const days = [...new Set((Array.isArray(input.days) ? input.days : []).map(Number))]
-    .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6).sort();
+    .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+    .sort();
   if (!days.length) throw httpError('Pick at least one day');
   const match = /^(\d{1,2}):(\d{2})$/.exec(toText(input.time).trim());
   const hourStr = match?.[1];
   const minuteStr = match?.[2];
-  if (!hourStr || !minuteStr || Number(hourStr) > 23 || Number(minuteStr) > 59) throw httpError('Time must be HH:MM (24-hour)');
-  const actions = SCHEDULE_ACTIONS.filter((action) => Array.isArray(input.actions) && input.actions.includes(action));
+  if (!hourStr || !minuteStr || Number(hourStr) > 23 || Number(minuteStr) > 59)
+    throw httpError('Time must be HH:MM (24-hour)');
+  const actions = SCHEDULE_ACTIONS.filter(
+    (action) => Array.isArray(input.actions) && input.actions.includes(action),
+  );
   if (!actions.length) throw httpError('Pick at least one transfer');
   const time = `${hourStr.padStart(2, '0')}:${minuteStr}`;
   return { days, time, actions, enabled: input.enabled !== false };
@@ -91,15 +104,27 @@ export function nextDue(schedule: Timed, now: Date = new Date()): Date | null {
  * Due when enabled and its latest due time is after the one last handled (set to the save time on each save,
  * so a new or edited entry waits for its next time).
  */
-export function scheduleIsDue(schedule: Timed & { enabled?: boolean; lastDue?: string | null }, now: Date = new Date()): boolean {
+export function scheduleIsDue(
+  schedule: Timed & { enabled?: boolean; lastDue?: string | null },
+  now: Date = new Date(),
+): boolean {
   if (!schedule.enabled) return false;
   const due = lastDue(schedule, now);
   return due !== null && due > new Date(schedule.lastDue || 0);
 }
 
 function fromRow(row: ScheduleRow, now: Date = new Date()): Schedule {
-  const schedule = { id: row.id, phoneNumber: row.phone, user: row.username, ...row.data, createdAt: row.created_at,
-    lastDue: row.last_due, lastRun: row.last_run, lastResult: row.last_result, lastError: row.last_error };
+  const schedule = {
+    id: row.id,
+    phoneNumber: row.phone,
+    user: row.username,
+    ...row.data,
+    createdAt: row.created_at,
+    lastDue: row.last_due,
+    lastRun: row.last_run,
+    lastResult: row.last_result,
+    lastError: row.last_error,
+  };
   const next = schedule.enabled ? nextDue(schedule, now) : null;
   return { ...schedule, nextRun: next ? next.toISOString() : null };
 }
@@ -113,7 +138,11 @@ function fromRow(row: ScheduleRow, now: Date = new Date()): Schedule {
  */
 export async function listSchedules(store: Store, phone?: string): Promise<Schedule[]> {
   const rows = phone
-    ? await all<ScheduleRow>(store, 'SELECT * FROM schedules WHERE phone = $1 ORDER BY created_at', [phoneDigits(phone)])
+    ? await all<ScheduleRow>(
+        store,
+        'SELECT * FROM schedules WHERE phone = $1 ORDER BY created_at',
+        [phoneDigits(phone)],
+      )
     : await all<ScheduleRow>(store, 'SELECT * FROM schedules ORDER BY created_at');
   return rows.map((row) => fromRow(row)).sort((a, b) => a.time.localeCompare(b.time));
 }
@@ -126,8 +155,16 @@ export async function listSchedules(store: Store, phone?: string): Promise<Sched
  * @param id - Unique record identifier.
  * @returns Promise resolving to `Schedule | null`.
  */
-export async function getSchedule(store: Store, phone: string, id: string): Promise<Schedule | null> {
-  const row = await one<ScheduleRow>(store, 'SELECT * FROM schedules WHERE phone = $1 AND id = $2', [phoneDigits(phone), String(id)]);
+export async function getSchedule(
+  store: Store,
+  phone: string,
+  id: string,
+): Promise<Schedule | null> {
+  const row = await one<ScheduleRow>(
+    store,
+    'SELECT * FROM schedules WHERE phone = $1 AND id = $2',
+    [phoneDigits(phone), String(id)],
+  );
   return row ? fromRow(row) : null;
 }
 
@@ -142,19 +179,31 @@ export async function getSchedule(store: Store, phone: string, id: string): Prom
  * @returns Promise resolving to `Schedule | null`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
-export async function saveSchedule(store: Store, phone: string, user: string, body: unknown, id: string | null = null): Promise<Schedule | null> {
+export async function saveSchedule(
+  store: Store,
+  phone: string,
+  user: string,
+  body: unknown,
+  id: string | null = null,
+): Promise<Schedule | null> {
   const schedule = normalizeSchedule(body);
   const now = new Date().toISOString();
   const data = JSON.stringify(schedule);
   if (id) {
-    const changes = await run(store, 'UPDATE schedules SET username = $1, data = $2, last_due = $3 WHERE phone = $4 AND id = $5',
-      [String(user), data, now, phoneDigits(phone), String(id)]);
+    const changes = await run(
+      store,
+      'UPDATE schedules SET username = $1, data = $2, last_due = $3 WHERE phone = $4 AND id = $5',
+      [String(user), data, now, phoneDigits(phone), String(id)],
+    );
     if (!changes) throw httpError('Schedule not found', 404);
     return getSchedule(store, phone, id);
   }
   const newId = crypto.randomBytes(8).toString('hex');
-  await run(store, 'INSERT INTO schedules (id, phone, username, data, created_at, last_due) VALUES ($1, $2, $3, $4, $5, $6)',
-    [newId, phoneDigits(phone), String(user), data, now, now]);
+  await run(
+    store,
+    'INSERT INTO schedules (id, phone, username, data, created_at, last_due) VALUES ($1, $2, $3, $4, $5, $6)',
+    [newId, phoneDigits(phone), String(user), data, now, now],
+  );
   return getSchedule(store, phone, newId);
 }
 
@@ -167,15 +216,30 @@ export async function saveSchedule(store: Store, phone: string, user: string, bo
  * @throws HTTP 404 error on invalid input or conflict.
  */
 export async function deleteSchedule(store: Store, phone: string, id: string): Promise<void> {
-  const changes = await run(store, 'DELETE FROM schedules WHERE phone = $1 AND id = $2', [phoneDigits(phone), String(id)]);
+  const changes = await run(store, 'DELETE FROM schedules WHERE phone = $1 AND id = $2', [
+    phoneDigits(phone),
+    String(id),
+  ]);
   if (!changes) throw httpError('Schedule not found', 404);
 }
 
 /** Updates the run fields: lastDue, lastRun, lastResult, lastError (only those given). */
-export async function updateScheduleRun(store: Store, id: string, fields: RunFields): Promise<void> {
-  const cols = { lastDue: 'last_due', lastRun: 'last_run', lastResult: 'last_result', lastError: 'last_error' } as const;
+export async function updateScheduleRun(
+  store: Store,
+  id: string,
+  fields: RunFields,
+): Promise<void> {
+  const cols = {
+    lastDue: 'last_due',
+    lastRun: 'last_run',
+    lastResult: 'last_result',
+    lastError: 'last_error',
+  } as const;
   const keys = (Object.keys(cols) as (keyof typeof cols)[]).filter((key) => key in fields);
   if (!keys.length) return;
-  await run(store, `UPDATE schedules SET ${keys.map((key, i) => `${cols[key]} = $${i + 1}`).join(', ')} WHERE id = $${keys.length + 1}`,
-    [...keys.map((key) => fields[key] ?? null), String(id)]);
+  await run(
+    store,
+    `UPDATE schedules SET ${keys.map((key, i) => `${cols[key]} = $${i + 1}`).join(', ')} WHERE id = $${keys.length + 1}`,
+    [...keys.map((key) => fields[key] ?? null), String(id)],
+  );
 }

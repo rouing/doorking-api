@@ -48,13 +48,35 @@ export function createWsUpgrade(
 ) {
   const { bridgeLinks, config, logged, PUBLIC_HOST, store } = deps;
   const {
-    allSockets, configTrials, evictOldestPending, isAuthRateLimited, lastConnectedAt, liveSockets,
-    makeConnHandle, offlineAlertSent, offlineSince, otaTracker, pendingDevices, pingForDuplicate,
-    recordAuthFailure, removePending, schedulePendingExpiry, unauthByAddr, upgradeLimiter, usedNonces, wss,
+    allSockets,
+    configTrials,
+    evictOldestPending,
+    isAuthRateLimited,
+    lastConnectedAt,
+    liveSockets,
+    makeConnHandle,
+    offlineAlertSent,
+    offlineSince,
+    otaTracker,
+    pendingDevices,
+    pingForDuplicate,
+    recordAuthFailure,
+    removePending,
+    schedulePendingExpiry,
+    unauthByAddr,
+    upgradeLimiter,
+    usedNonces,
+    wss,
   } = state;
   const { checkTrialAfterReconnect, finalizeConfigTrial } = configTrialsMod;
-  const { handleConsoleAuthStart, handleConsoleGateAssign, handleOtaRequest, syncBreakGlassOnHello } = consoleAuth;
-  const { maybeRecordAuthFailHistory, maybeRecordDupHistory, maybeSendRadioCommandModeAlert } = health;
+  const {
+    handleConsoleAuthStart,
+    handleConsoleGateAssign,
+    handleOtaRequest,
+    syncBreakGlassOnHello,
+  } = consoleAuth;
+  const { maybeRecordAuthFailHistory, maybeRecordDupHistory, maybeSendRadioCommandModeAlert } =
+    health;
 
   async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     let decrementUnauth = () => {};
@@ -77,17 +99,19 @@ export function createWsUpgrade(
 
       const reqHost = bridgeHostOf(req.headers.host);
       const allowedHost = Boolean(
-        reqHost && (
-          (PUBLIC_HOST && reqHost === bridgeHostOf(PUBLIC_HOST))
-          || deps.isPublicHost?.(reqHost)
-        ),
+        reqHost &&
+        ((PUBLIC_HOST && reqHost === bridgeHostOf(PUBLIC_HOST)) || deps.isPublicHost?.(reqHost)),
       );
       if (!allowedHost) {
         abortHandshake(socket, 403, 'Forbidden host');
         return;
       }
 
-      const clientIp = dk.clientAddress(req.socket.remoteAddress, req.headers['x-forwarded-for'], config.server.trustProxy);
+      const clientIp = dk.clientAddress(
+        req.socket.remoteAddress,
+        req.headers['x-forwarded-for'],
+        config.server.trustProxy,
+      );
       const addrKey = addressKeyOf(clientIp);
 
       try {
@@ -102,7 +126,10 @@ export function createWsUpgrade(
         return;
       }
 
-      if ((unauthByAddr.get(addrKey) ?? 0) >= MAX_UNAUTH_PER_ADDR || state.getUnauthTotal() >= MAX_UNAUTH_TOTAL) {
+      if (
+        (unauthByAddr.get(addrKey) ?? 0) >= MAX_UNAUTH_PER_ADDR ||
+        state.getUnauthTotal() >= MAX_UNAUTH_TOTAL
+      ) {
         abortHandshake(socket, 429, 'Too many requests');
         return;
       }
@@ -149,7 +176,8 @@ export function createWsUpgrade(
         }
 
         allSockets.add(ws);
-        logger('bridge').debug`Bridge upgrade from ${addrKey} device=${headerDeviceId} ua=${String(req.headers['user-agent'] ?? '')}`;
+        logger('bridge')
+          .debug`Bridge upgrade from ${addrKey} device=${headerDeviceId} ua=${String(req.headers['user-agent'] ?? '')}`;
 
         const nonce = crypto.randomBytes(32).toString('base64url');
         let welcomed = false;
@@ -213,12 +241,14 @@ export function createWsUpgrade(
         });
 
         try {
-          ws.send(JSON.stringify({
-            type: 'challenge',
-            v: 1,
-            nonce,
-            serverTime: new Date().toISOString(),
-          }));
+          ws.send(
+            JSON.stringify({
+              type: 'challenge',
+              v: 1,
+              nonce,
+              serverTime: new Date().toISOString(),
+            }),
+          );
         } catch {
           ws.terminate();
           return;
@@ -251,7 +281,10 @@ export function createWsUpgrade(
 
           if (isBinary) {
             const buf = rawDataToBuffer(data);
-            if (liveSockets.get(headerDeviceId) === ws && bridgeLinks.handleBinary(headerDeviceId, buf, connHandle ?? undefined)) {
+            if (
+              liveSockets.get(headerDeviceId) === ws &&
+              bridgeLinks.handleBinary(headerDeviceId, buf, connHandle ?? undefined)
+            ) {
               return;
             }
             // Outside an active session: drop and enforce 64 KiB/min cap (`SB-9`)
@@ -335,14 +368,16 @@ export function createWsUpgrade(
             try {
               row = await dk.getBridgeDevice(store, verified.deviceId);
             } catch (err) {
-              logger('bridge').warn`Bridge ${verified.deviceId} DB lookup failed: ${(err as Error).message}`;
+              logger('bridge')
+                .warn`Bridge ${verified.deviceId} DB lookup failed: ${(err as Error).message}`;
               if (ws.readyState === ws.OPEN) {
                 ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
               }
               return;
             }
             if (ws.readyState !== ws.OPEN || state.isStopping()) {
-              if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+              if (state.isStopping() && ws.readyState === ws.OPEN)
+                ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
               return;
             }
 
@@ -361,7 +396,11 @@ export function createWsUpgrade(
 
               const existingLive = liveSockets.get(verified.deviceId);
               if (existingLive && existingLive !== ws) {
-                const freshRow = await replaceExistingLive(verified.deviceId, row.gate_phone, existingLive);
+                const freshRow = await replaceExistingLive(
+                  verified.deviceId,
+                  row.gate_phone,
+                  existingLive,
+                );
                 if (!freshRow) return;
                 row = freshRow;
               }
@@ -383,15 +422,18 @@ export function createWsUpgrade(
               offlineSince.delete(verified.deviceId);
               if (offlineAlertSent.delete(verified.deviceId) && prevOfflineSince !== undefined) {
                 const mins = Math.max(1, Math.round((Date.now() - prevOfflineSince) / 60_000));
-                await dk.addEvent(store, row.gate_phone, {
-                  user: 'app',
-                  action: 'bridge',
-                  summary: `Bridge device back online after ${mins} min`,
-                }).catch(logged('bridge', 'Back online history failed'));
+                await dk
+                  .addEvent(store, row.gate_phone, {
+                    user: 'app',
+                    action: 'bridge',
+                    summary: `Bridge device back online after ${mins} min`,
+                  })
+                  .catch(logged('bridge', 'Back online history failed'));
               }
 
               if (ws.readyState !== ws.OPEN || state.isStopping()) {
-                if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+                if (state.isStopping() && ws.readyState === ws.OPEN)
+                  ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
                 return;
               }
 
@@ -403,7 +445,11 @@ export function createWsUpgrade(
               }
               otaTracker.markRebooted(verified.deviceId);
               const pendingTrial = configTrials.get(verified.deviceId);
-              if (pendingTrial && pendingTrial.status === 'pending' && connHandle !== pendingTrial.connAtStart) {
+              if (
+                pendingTrial &&
+                pendingTrial.status === 'pending' &&
+                connHandle !== pendingTrial.connAtStart
+              ) {
                 pendingTrial.reconnected = true;
               }
               startHeartbeat();
@@ -415,10 +461,15 @@ export function createWsUpgrade(
             if (existingPending && existingPending.ws !== ws) {
               const oldAlive = await pingForDuplicate(existingPending.ws);
               if (ws.readyState !== ws.OPEN || state.isStopping()) {
-                if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+                if (state.isStopping() && ws.readyState === ws.OPEN)
+                  ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
                 return;
               }
-              if (liveSockets.has(verified.deviceId) || (pendingDevices.has(verified.deviceId) && pendingDevices.get(verified.deviceId) !== existingPending)) {
+              if (
+                liveSockets.has(verified.deviceId) ||
+                (pendingDevices.has(verified.deviceId) &&
+                  pendingDevices.get(verified.deviceId) !== existingPending)
+              ) {
                 ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
                 return;
               }
@@ -483,7 +534,9 @@ export function createWsUpgrade(
               pingTimer: timers.pingTimer,
               inactivityTimer: timers.inactivityTimer,
               expiryTimer: undefined,
-              onPromoted: (handle) => { connHandle = handle; },
+              onPromoted: (handle) => {
+                connHandle = handle;
+              },
             };
             pendingDevices.set(verified.deviceId, pendingEntry);
             schedulePendingExpiry(pendingEntry);
@@ -511,7 +564,8 @@ export function createWsUpgrade(
           await maybeRecordDupHistory(deviceId, gatePhone);
           const oldAlive = await pingForDuplicate(existingLive);
           if (ws.readyState !== ws.OPEN || state.isStopping()) {
-            if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+            if (state.isStopping() && ws.readyState === ws.OPEN)
+              ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
             return null;
           }
           const currentLive = liveSockets.get(deviceId);
@@ -536,7 +590,8 @@ export function createWsUpgrade(
           try {
             const freshRow = await dk.getBridgeDevice(store, deviceId);
             if (ws.readyState !== ws.OPEN || state.isStopping()) {
-              if (state.isStopping() && ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+              if (state.isStopping() && ws.readyState === ws.OPEN)
+                ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
               return null;
             }
             if (!freshRow || freshRow.revoked_at !== null) {
@@ -551,7 +606,10 @@ export function createWsUpgrade(
           }
         }
 
-        function startHeartbeat(): { pingTimer: ReturnType<typeof setInterval>; inactivityTimer: ReturnType<typeof setTimeout> } {
+        function startHeartbeat(): {
+          pingTimer: ReturnType<typeof setInterval>;
+          inactivityTimer: ReturnType<typeof setTimeout>;
+        } {
           const ping = setInterval(() => {
             if (ws.readyState === ws.OPEN) {
               ws.ping();
@@ -563,9 +621,16 @@ export function createWsUpgrade(
           return { pingTimer: ping, inactivityTimer: inactivity };
         }
 
-        function handleRegisteredMessage(deviceId: string, parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>): void {
+        function handleRegisteredMessage(
+          deviceId: string,
+          parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>,
+        ): void {
           if (parsed.kind === 'admin_result') {
-            const { radioChangedToUnknown } = bridgeLinks.handleAdminResult(deviceId, parsed.msg, connHandle ?? undefined);
+            const { radioChangedToUnknown } = bridgeLinks.handleAdminResult(
+              deviceId,
+              parsed.msg,
+              connHandle ?? undefined,
+            );
             if (radioChangedToUnknown) {
               void maybeSendRadioCommandModeAlert(deviceId);
             }
@@ -574,27 +639,35 @@ export function createWsUpgrade(
 
           if (parsed.kind === 'hello') {
             bridgeLinks.updateHello(deviceId, parsed.msg, connHandle ?? undefined);
-            void syncBreakGlassOnHello(deviceId, parsed.msg.localUserGen, parsed.msg.features).catch(
-              logged('bridge', 'Break-glass hello sync failed'),
-            );
-            void dk.syncBridgeHardwareIdentity(store, deviceId, {
-              boardVariant: parsed.msg.boardVariant,
-              keySource: parsed.msg.keySource,
-              firmware: parsed.msg.firmware,
-            }).then(async (sync) => {
-              if (sync.mismatch) {
-                logger('bridge').warn`Bridge ${deviceId} reported boardVariant=${sync.reportedVariant} vs stored=${sync.storedVariant}`;
-                const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
-                if (row?.gate_phone) {
-                  await dk.addEvent(store, row.gate_phone, {
-                    user: 'app',
-                    action: 'bridge',
-                    summary: `Bridge device ${dk.displayIdOf(deviceId)} reported a different board variant (${sync.reportedVariant} vs stored ${sync.storedVariant})`,
-                  });
+            void syncBreakGlassOnHello(
+              deviceId,
+              parsed.msg.localUserGen,
+              parsed.msg.features,
+            ).catch(logged('bridge', 'Break-glass hello sync failed'));
+            void dk
+              .syncBridgeHardwareIdentity(store, deviceId, {
+                boardVariant: parsed.msg.boardVariant,
+                keySource: parsed.msg.keySource,
+                firmware: parsed.msg.firmware,
+              })
+              .then(async (sync) => {
+                if (sync.mismatch) {
+                  logger('bridge')
+                    .warn`Bridge ${deviceId} reported boardVariant=${sync.reportedVariant} vs stored=${sync.storedVariant}`;
+                  const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
+                  if (row?.gate_phone) {
+                    await dk.addEvent(store, row.gate_phone, {
+                      user: 'app',
+                      action: 'bridge',
+                      summary: `Bridge device ${dk.displayIdOf(deviceId)} reported a different board variant (${sync.reportedVariant} vs stored ${sync.storedVariant})`,
+                    });
+                  }
                 }
-              }
-            }).catch(logged('bridge', 'Sync bridge hardware identity failed'));
-            void dk.touchBridgeSeen(store, deviceId, parsed.msg.firmware).catch(logged('bridge', 'Touch bridge seen failed'));
+              })
+              .catch(logged('bridge', 'Sync bridge hardware identity failed'));
+            void dk
+              .touchBridgeSeen(store, deviceId, parsed.msg.firmware)
+              .catch(logged('bridge', 'Touch bridge seen failed'));
             const trial = configTrials.get(deviceId);
             if (trial && trial.status === 'pending' && connHandle !== trial.connAtStart) {
               trial.reconnected = true;
@@ -604,7 +677,11 @@ export function createWsUpgrade(
           }
 
           if (parsed.kind === 'status') {
-            const { radioChangedToUnknown } = bridgeLinks.updateStatus(deviceId, parsed.msg, connHandle ?? undefined);
+            const { radioChangedToUnknown } = bridgeLinks.updateStatus(
+              deviceId,
+              parsed.msg,
+              connHandle ?? undefined,
+            );
             if (radioChangedToUnknown) {
               void maybeSendRadioCommandModeAlert(deviceId);
             }
@@ -637,7 +714,10 @@ export function createWsUpgrade(
           }
 
           if (parsed.kind === 'error') {
-            if (parsed.msg.code === 'serial_unavailable' || parsed.msg.code === 'usb_disconnected') {
+            if (
+              parsed.msg.code === 'serial_unavailable' ||
+              parsed.msg.code === 'usb_disconnected'
+            ) {
               bridgeLinks.markSerialUnavailable(deviceId, false);
             } else if (parsed.msg.code === 'radio_command_mode') {
               const becameUnknown = bridgeLinks.markSerialUnavailable(deviceId, true);
@@ -650,9 +730,13 @@ export function createWsUpgrade(
           }
 
           if (parsed.kind === 'console_auth_start') {
-            void handleConsoleAuthStart(deviceId, parsed.msg.id, false, addrKey, connectedHost).catch(
-              logged('bridge', 'Console auth start failed'),
-            );
+            void handleConsoleAuthStart(
+              deviceId,
+              parsed.msg.id,
+              false,
+              addrKey,
+              connectedHost,
+            ).catch(logged('bridge', 'Console auth start failed'));
             return;
           }
 
@@ -684,7 +768,9 @@ export function createWsUpgrade(
               const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);
               const action = parsed.msg.ok
                 ? 'ota_completed'
-                : (otaStatus.state === 'aborted' ? 'ota_aborted' : 'ota_failed');
+                : otaStatus.state === 'aborted'
+                  ? 'ota_aborted'
+                  : 'ota_failed';
               await dk.writeBridgeAudit(store, {
                 deviceId,
                 gatePhone: row?.gate_phone ?? null,
@@ -709,7 +795,10 @@ export function createWsUpgrade(
           }
         }
 
-        function handlePendingMessage(deviceId: string, parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>): void {
+        function handlePendingMessage(
+          deviceId: string,
+          parsed: Exclude<dk.ParsedDeviceMsg, { kind: 'auth' | 'invalid' | 'unknown' }>,
+        ): void {
           const entry = pendingDevices.get(deviceId);
           if (!entry || entry.ws !== ws) return;
 
@@ -720,14 +809,20 @@ export function createWsUpgrade(
             entry.firmware = parsed.msg.firmware;
             entry.features = [...parsed.msg.features];
             entry.linked = parsed.msg.linked;
-            entry.claimCodeHash = parsed.msg.linked ? null : (parsed.msg.claimCodeHash ?? entry.claimCodeHash);
+            entry.claimCodeHash = parsed.msg.linked
+              ? null
+              : (parsed.msg.claimCodeHash ?? entry.claimCodeHash);
             return;
           }
 
           if (parsed.kind === 'console_auth_start') {
-            void handleConsoleAuthStart(deviceId, parsed.msg.id, true, addrKey, connectedHost).catch(
-              logged('bridge', 'Pending console auth start failed'),
-            );
+            void handleConsoleAuthStart(
+              deviceId,
+              parsed.msg.id,
+              true,
+              addrKey,
+              connectedHost,
+            ).catch(logged('bridge', 'Pending console auth start failed'));
             return;
           }
 

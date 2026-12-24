@@ -17,7 +17,10 @@ test('maskSecrets redacts RTSP credentials and raw/URI-encoded secrets', () => {
 
 test('ffmpegExe picks platform- and arch-specific binary names', () => {
   assert.equal(ffmpegExe('/bin/dir', 'x64', 'win32'), path.join('/bin/dir', 'ffmpeg.exe'));
-  assert.equal(ffmpegExe('/bin/dir', 'arm64', 'linux'), path.join('/bin/dir', 'ffmpeg-linux-arm64'));
+  assert.equal(
+    ffmpegExe('/bin/dir', 'arm64', 'linux'),
+    path.join('/bin/dir', 'ffmpeg-linux-arm64'),
+  );
   assert.equal(ffmpegExe('/bin/dir', 'x64', 'linux'), path.join('/bin/dir', 'ffmpeg-linux-x64'));
 });
 

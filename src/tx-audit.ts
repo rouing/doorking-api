@@ -11,7 +11,17 @@ import { getGateFamily } from './gate-list.ts';
 import { loadWorkingState, type WorkingState } from './gate-state.ts';
 import { readTransactionPage } from './tx-history.ts';
 import type { Store } from './db.ts';
-import type { AccessAuditReply, DormantCardEntry, DormantCodeEntry, DormantEntry, EntryCodeUsage, RepeatedDeniedRule, SnapshotMinute, SystemFamily, UnknownCardActivity } from './types.ts';
+import type {
+  AccessAuditReply,
+  DormantCardEntry,
+  DormantCodeEntry,
+  DormantEntry,
+  EntryCodeUsage,
+  RepeatedDeniedRule,
+  SnapshotMinute,
+  SystemFamily,
+  UnknownCardActivity,
+} from './types.ts';
 
 const DAY_MS = 86400000;
 
@@ -36,7 +46,10 @@ interface CollectedStats {
   residentLastSeen: Map<string, ActivityRecord>;
   cardLastSeen: Map<string, ActivityRecord>;
   codeLastSeen: Map<string, ActivityRecord>;
-  unknownCards: Map<string, { uses: number; admits: number; denies: number; lastSeen: number; lastMinute: string }>;
+  unknownCards: Map<
+    string,
+    { uses: number; admits: number; denies: number; lastSeen: number; lastMinute: string }
+  >;
   entryStats: Map<string, { uses: number; days: Set<string>; offHours: number; lastSeen: number }>;
   byHour: number[];
   byDayMap: Map<string, { admits: number; denies: number }>;
@@ -70,7 +83,11 @@ function indexWorkingCopy(residents: ResidentState[], cards: CardState[]): Worki
       cardsByCode.set(res.directoryCode, list);
       if (!seenCardNumbers.has(res.deviceNumber)) {
         seenCardNumbers.add(res.deviceNumber);
-        allCards.push({ slot: res.slotIndex ?? -1, cardNumber: res.deviceNumber, directoryCode: res.directoryCode });
+        allCards.push({
+          slot: res.slotIndex ?? -1,
+          cardNumber: res.deviceNumber,
+          directoryCode: res.directoryCode,
+        });
       }
     }
   }
@@ -85,12 +102,22 @@ function resolveRecordDirCode(event: RcvEvent, index: WorkingIndex): string {
   return '';
 }
 
-function recordTrafficEvent(stats: CollectedStats, event: RcvEvent, hour24: number, dateKey: string, inTrafficWindow: boolean): void {
+function recordTrafficEvent(
+  stats: CollectedStats,
+  event: RcvEvent,
+  hour24: number,
+  dateKey: string,
+  inTrafficWindow: boolean,
+): void {
   stats.totalEvents++;
-  if (hour24 >= 0 && hour24 < stats.byHour.length) stats.byHour[hour24] = (stats.byHour[hour24] ?? 0) + 1;
+  if (hour24 >= 0 && hour24 < stats.byHour.length)
+    stats.byHour[hour24] = (stats.byHour[hour24] ?? 0) + 1;
   const isAdmit = event.access === 'Admit' || event.access === 'Open';
   const isDeny = event.access === 'Deny';
-  if (isAdmit) { stats.admits++; stats.openCycles++; }
+  if (isAdmit) {
+    stats.admits++;
+    stats.openCycles++;
+  }
   if (isDeny) stats.denies++;
   if (event.eventType === 'Hold Begin') stats.holds++;
   if (event.eventType === 'Open Request') stats.openCycles++;
@@ -101,19 +128,44 @@ function recordTrafficEvent(stats: CollectedStats, event: RcvEvent, hour24: numb
   stats.byDayMap.set(dateKey, dayBucket);
 }
 
-function recordUnknownCardEvent(stats: CollectedStats, index: WorkingIndex, event: RcvEvent, ts: number): void {
+function recordUnknownCardEvent(
+  stats: CollectedStats,
+  index: WorkingIndex,
+  event: RcvEvent,
+  ts: number,
+): void {
   if (event.lookup !== 'card' || !event.number || index.ownerByCard.has(event.number)) return;
-  const cur = stats.unknownCards.get(event.number) || { uses: 0, admits: 0, denies: 0, lastSeen: 0, lastMinute: '' };
+  const cur = stats.unknownCards.get(event.number) || {
+    uses: 0,
+    admits: 0,
+    denies: 0,
+    lastSeen: 0,
+    lastMinute: '',
+  };
   cur.uses++;
   if (event.access === 'Admit' || event.access === 'Open') cur.admits++;
   if (event.access === 'Deny') cur.denies++;
-  if (ts >= cur.lastSeen) { cur.lastSeen = ts; cur.lastMinute = minuteKey(ts); }
+  if (ts >= cur.lastSeen) {
+    cur.lastSeen = ts;
+    cur.lastMinute = minuteKey(ts);
+  }
   stats.unknownCards.set(event.number, cur);
 }
 
-function recordEntryCodeEvent(stats: CollectedStats, event: RcvEvent, dateKey: string, hour24: number, ts: number): void {
+function recordEntryCodeEvent(
+  stats: CollectedStats,
+  event: RcvEvent,
+  dateKey: string,
+  hour24: number,
+  ts: number,
+): void {
   if (event.lookup !== 'entryCode' || !event.number || event.access !== 'Admit') return;
-  const cur = stats.entryStats.get(event.number) || { uses: 0, days: new Set<string>(), offHours: 0, lastSeen: 0 };
+  const cur = stats.entryStats.get(event.number) || {
+    uses: 0,
+    days: new Set<string>(),
+    offHours: 0,
+    lastSeen: 0,
+  };
   cur.uses++;
   cur.days.add(dateKey);
   if (hour24 >= 23 || hour24 < 5) cur.offHours++;
@@ -161,8 +213,10 @@ function collectTransactionStats(
 
     const dirCode = resolveRecordDirCode(event, index);
     if (dirCode) recordLastSeen(stats.residentLastSeen, dirCode, ts);
-    if (event.number && event.lookup === 'card') recordLastSeen(stats.cardLastSeen, event.number, ts);
-    if (event.number && event.lookup === 'entryCode') recordLastSeen(stats.codeLastSeen, event.number, ts);
+    if (event.number && event.lookup === 'card')
+      recordLastSeen(stats.cardLastSeen, event.number, ts);
+    if (event.number && event.lookup === 'entryCode')
+      recordLastSeen(stats.codeLastSeen, event.number, ts);
     if (ts < cutoff) continue;
 
     recordTrafficEvent(stats, event, hour24, dateKey, ts >= trafficCutoff);
@@ -172,7 +226,11 @@ function collectTransactionStats(
   return stats;
 }
 
-function findDormantEntries(index: WorkingIndex, stats: CollectedStats, cutoff: number): DormantEntry[] {
+function findDormantEntries(
+  index: WorkingIndex,
+  stats: CollectedStats,
+  cutoff: number,
+): DormantEntry[] {
   const dormant: DormantEntry[] = [];
   for (const res of index.residents) {
     if (!res.name.trim()) continue;
@@ -190,12 +248,19 @@ function findDormantEntries(index: WorkingIndex, stats: CollectedStats, cutoff: 
       totalEvents: activity?.totalEvents || 0,
     });
   }
-  return dormant.sort((a, b) =>
-    (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) - (b.lastSeen ? new Date(b.lastSeen).getTime() : 0)
-    || a.directoryCode.localeCompare(b.directoryCode));
+  return dormant.sort(
+    (a, b) =>
+      (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) -
+        (b.lastSeen ? new Date(b.lastSeen).getTime() : 0) ||
+      a.directoryCode.localeCompare(b.directoryCode),
+  );
 }
 
-function findDormantCards(index: WorkingIndex, stats: CollectedStats, cutoff: number): DormantCardEntry[] {
+function findDormantCards(
+  index: WorkingIndex,
+  stats: CollectedStats,
+  cutoff: number,
+): DormantCardEntry[] {
   const dormant: DormantCardEntry[] = [];
   for (const card of index.cards) {
     if (!card.directoryCode) continue;
@@ -212,13 +277,20 @@ function findDormantCards(index: WorkingIndex, stats: CollectedStats, cutoff: nu
       totalEvents: activity?.totalEvents || 0,
     });
   }
-  return dormant.sort((a, b) =>
-    (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) - (b.lastSeen ? new Date(b.lastSeen).getTime() : 0)
-    || a.directoryCode.localeCompare(b.directoryCode)
-    || a.cardNumber.localeCompare(b.cardNumber));
+  return dormant.sort(
+    (a, b) =>
+      (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) -
+        (b.lastSeen ? new Date(b.lastSeen).getTime() : 0) ||
+      a.directoryCode.localeCompare(b.directoryCode) ||
+      a.cardNumber.localeCompare(b.cardNumber),
+  );
 }
 
-function findDormantCodes(index: WorkingIndex, stats: CollectedStats, cutoff: number): DormantCodeEntry[] {
+function findDormantCodes(
+  index: WorkingIndex,
+  stats: CollectedStats,
+  cutoff: number,
+): DormantCodeEntry[] {
   const dormant: DormantCodeEntry[] = [];
   for (const res of index.residents) {
     if (!res.name.trim() || !res.entryCode.trim()) continue;
@@ -233,12 +305,18 @@ function findDormantCodes(index: WorkingIndex, stats: CollectedStats, cutoff: nu
       totalEvents: activity?.totalEvents || 0,
     });
   }
-  return dormant.sort((a, b) =>
-    (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) - (b.lastSeen ? new Date(b.lastSeen).getTime() : 0)
-    || a.directoryCode.localeCompare(b.directoryCode));
+  return dormant.sort(
+    (a, b) =>
+      (a.lastSeen ? new Date(a.lastSeen).getTime() : 0) -
+        (b.lastSeen ? new Date(b.lastSeen).getTime() : 0) ||
+      a.directoryCode.localeCompare(b.directoryCode),
+  );
 }
 
-function summarizeUnknownCards(stats: CollectedStats, snapshots: Record<string, SnapshotMinute>): UnknownCardActivity[] {
+function summarizeUnknownCards(
+  stats: CollectedStats,
+  snapshots: Record<string, SnapshotMinute>,
+): UnknownCardActivity[] {
   return [...stats.unknownCards.entries()]
     .map(([cardNumber, info]) => ({
       cardNumber,
@@ -276,9 +354,13 @@ function summarizeEntryCodes(index: WorkingIndex, stats: CollectedStats): EntryC
 export async function buildAccessAudit(
   store: Store,
   phone: string,
-  { days = 90, now = Date.now(), systemFamily }: { days?: number; now?: number; systemFamily?: SystemFamily } = {},
+  {
+    days = 90,
+    now = Date.now(),
+    systemFamily,
+  }: { days?: number; now?: number; systemFamily?: SystemFamily } = {},
 ): Promise<AccessAuditReply> {
-  const resolvedFamily = systemFamily ?? await getGateFamily(store, phone);
+  const resolvedFamily = systemFamily ?? (await getGateFamily(store, phone));
   const [{ records }, working, snapshots] = await Promise.all([
     readTransactionPage(store, phone, { systemFamily: resolvedFamily }),
     loadWorkingState(store, phone),

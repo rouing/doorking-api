@@ -94,10 +94,18 @@ export function extractMode(
 }
 
 // Throws HTTP 409 when the gate's working files contain duplicate directory codes, entry codes, or credentials.
-export function refuseDuplicates(adapter: GateFamilyAdapter, files: BoardFiles, mode: AreaCodeMode | null): void {
+export function refuseDuplicates(
+  adapter: GateFamilyAdapter,
+  files: BoardFiles,
+  mode: AreaCodeMode | null,
+): void {
   const dups = adapter.directory.findDuplicates(files, mode);
   if (dups.length) {
-    throw httpError(`Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`, 409, 'SEND_BLOCKED_DUPLICATES');
+    throw httpError(
+      `Fix these before sending: ${dups.map((duplicate) => duplicate.text).join('; ')}`,
+      409,
+      'SEND_BLOCKED_DUPLICATES',
+    );
   }
 }
 
@@ -107,5 +115,8 @@ export function attachBoardNotices(
   systemFamily: SystemFamily,
 ): BoardInfo | null {
   if (!boardInfo) return null;
-  return { ...boardInfo, notices: systemFamily === 'series1812' ? boardNoticesFor1812(boardInfo) : [] };
+  return {
+    ...boardInfo,
+    notices: systemFamily === 'series1812' ? boardNoticesFor1812(boardInfo) : [],
+  };
 }

@@ -10,7 +10,12 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type RGB }
 import { fmtPhone } from './shared.ts';
 import { toText } from './text.ts';
 
-const RESIDENT_INSTRUCTIONS_TEMPLATE = path.join(import.meta.dirname, '..', 'docs', 'ResidentInstructions.pdf');
+const RESIDENT_INSTRUCTIONS_TEMPLATE = path.join(
+  import.meta.dirname,
+  '..',
+  'docs',
+  'ResidentInstructions.pdf',
+);
 
 interface ResidentPdfFields {
   /** Resident name (optional, stamped in top-right summary box). */
@@ -47,7 +52,11 @@ const toPdfAscii = (raw: unknown, maxLen: number): string =>
     .trim()
     .slice(0, maxLen);
 
-interface PdfFonts { font: PDFFont; bold: PDFFont; ink: RGB }
+interface PdfFonts {
+  font: PDFFont;
+  bold: PDFFont;
+  ink: RGB;
+}
 
 function drawAdminPhone(page: PDFPage, rawPhone: unknown, { bold, ink }: PdfFonts): void {
   const cleaned = toPdfAscii(rawPhone, 28);
@@ -59,15 +68,25 @@ function drawAdminPhone(page: PDFPage, rawPhone: unknown, { bold, ink }: PdfFont
   page.drawText(display, { x: 186.75 - width / 2, y: 622, size, font: bold, color: ink });
 }
 
-function drawResidentSummaryBox(page: PDFPage, rawName: unknown, rawDirCode: unknown, { font, bold, ink }: PdfFonts): void {
+function drawResidentSummaryBox(
+  page: PDFPage,
+  rawName: unknown,
+  rawDirCode: unknown,
+  { font, bold, ink }: PdfFonts,
+): void {
   const name = toPdfAscii(rawName, 30);
   const dirCode = toPdfAscii(rawDirCode, 8);
   if (!name && !dirCode) return;
   const [boxX, boxY, boxW, boxH] = [324, 605, 234, 34];
   const muted = rgb(0.35, 0.38, 0.45);
   page.drawRectangle({
-    x: boxX, y: boxY, width: boxW, height: boxH,
-    color: rgb(0.965, 0.975, 0.995), borderColor: rgb(0.75, 0.8, 0.88), borderWidth: 0.75,
+    x: boxX,
+    y: boxY,
+    width: boxW,
+    height: boxH,
+    color: rgb(0.965, 0.975, 0.995),
+    borderColor: rgb(0.75, 0.8, 0.88),
+    borderWidth: 0.75,
   });
   if (name && dirCode) {
     page.drawText('Resident:', { x: boxX + 8, y: boxY + 21, size: 8.5, font, color: muted });

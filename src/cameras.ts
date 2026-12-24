@@ -15,9 +15,36 @@ import path from 'node:path';
 import { phoneDigits, run, type Store } from './db.ts';
 import type { CameraChannel, SnapshotMinute } from './types.ts';
 import { channelsForRelays, frameJobs, posterFile, type FrameJob } from './snapshot-files.ts';
-import { afterMs, finished, footageApplies, frameOfFile, listSnapshots, minuteKey, minuteStart, NO_FOOTAGE_MSG, NO_RECORDING_MSG, noFootageMinute, pendingMinutes, playbackTime, recordSnapshot, shiftsOf } from './camera-log.ts';
+import {
+  afterMs,
+  finished,
+  footageApplies,
+  frameOfFile,
+  listSnapshots,
+  minuteKey,
+  minuteStart,
+  NO_FOOTAGE_MSG,
+  NO_RECORDING_MSG,
+  noFootageMinute,
+  pendingMinutes,
+  playbackTime,
+  recordSnapshot,
+  shiftsOf,
+} from './camera-log.ts';
 import { createCameraRunner, NO_CONNECTION, STOPPED_MSG } from './camera-runner.ts';
-import { type CameraConfig, CLIP_TRIES, recorderSettings, type Log, NO_VIDEO_MSG, type PendingMinute, type Recorder, SETTLE_MS, type Shifts, type TxRow, type WithPassword } from './camera-settings.ts';
+import {
+  type CameraConfig,
+  CLIP_TRIES,
+  recorderSettings,
+  type Log,
+  NO_VIDEO_MSG,
+  type PendingMinute,
+  type Recorder,
+  SETTLE_MS,
+  type Shifts,
+  type TxRow,
+  type WithPassword,
+} from './camera-settings.ts';
 import { httpError } from './errors.ts';
 
 type CameraRunner = ReturnType<typeof createCameraRunner>;
@@ -51,7 +78,11 @@ async function settleAll<T>(fns: (() => Promise<T>)[], limit: number): Promise<S
       const i = next++;
       const fn = fns[i];
       if (!fn) continue;
-      try { out[i] = { value: await fn() }; } catch (err) { out[i] = { error: err as CodedError }; }
+      try {
+        out[i] = { value: await fn() };
+      } catch (err) {
+        out[i] = { error: err as CodedError };
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, fns.length) }, worker));
@@ -84,7 +115,8 @@ function missingFrames(
   return { kept, jobs };
 }
 
-const playbackQuery = (channel: number, at: number): string => `/cam/playback?channel=${channel}&starttime=${playbackTime(new Date(at))}`;
+const playbackQuery = (channel: number, at: number): string =>
+  `/cam/playback?channel=${channel}&starttime=${playbackTime(new Date(at))}`;
 const clipQuery = (channel: number, at: number, secs = VIDEO_SECS): string =>
   `${playbackQuery(channel, at)}&endtime=${playbackTime(new Date(at + secs * 1000))}`;
 
@@ -109,10 +141,20 @@ const moveClip = (from: string, to: string): void => {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic poster rename within server-managed snapshot folder
   if (fs.existsSync(posterFile(from))) fs.renameSync(posterFile(from), posterFile(to));
 };
-const dropClip = (file: string): void => { fs.rmSync(file, { force: true }); fs.rmSync(posterFile(file), { force: true }); };
+const dropClip = (file: string): void => {
+  fs.rmSync(file, { force: true });
+  fs.rmSync(posterFile(file), { force: true });
+};
 
-interface ClipOptions { signal?: AbortSignal; onRetry?: (error: Error) => void; log?: Log }
-interface ClipResult { secs: number; error: CodedError | null }
+interface ClipOptions {
+  signal?: AbortSignal;
+  onRetry?: (error: Error) => void;
+  log?: Log;
+}
+interface ClipResult {
+  secs: number;
+  error: CodedError | null;
+}
 
 /**
  * Saves channel's VIDEO_SECS of video from time at (ms) to outFile (.mp4) and its first frame to
@@ -132,8 +174,14 @@ interface ClipResult { secs: number; error: CodedError | null }
  * @returns Promise resolving to `ClipResult`.
  * @throws Error when validation or the underlying operation fails.
  */
-async function grabClip(runner: CameraRunner, cfg: RecorderConfig, channel: number, at: number, outFile: string,
-  opts: ClipOptions = {}): Promise<ClipResult> {
+async function grabClip(
+  runner: CameraRunner,
+  cfg: RecorderConfig,
+  channel: number,
+  at: number,
+  outFile: string,
+  opts: ClipOptions = {},
+): Promise<ClipResult> {
   const name = path.basename(outFile);
   const { log = () => {} } = opts;
   const tries = cfg.clipTries || CLIP_TRIES;
@@ -145,13 +193,21 @@ async function grabClip(runner: CameraRunner, cfg: RecorderConfig, channel: numb
     try {
       secs = await grabClipOnce(runner, cfg, channel, at, outFile, opts);
     } catch (err) {
-      if (!bestSecs || (err as Error).message === STOPPED_MSG) { dropClip(best); throw err; }
+      if (!bestSecs || (err as Error).message === STOPPED_MSG) {
+        dropClip(best);
+        throw err;
+      }
       error = err as CodedError;
       break;
     }
-    if (!isShort(secs)) { dropClip(best); return { secs, error: null }; }
+    if (!isShort(secs)) {
+      dropClip(best);
+      return { secs, error: null };
+    }
     const longer = secs > bestSecs;
-    log(`${name}: the recorder sent ${Math.round(secs)} s of ${VIDEO_SECS} s, ${longer ? 'kept it' : 'deleted it (not longer than the one kept)'}${i < tries ? ', trying again' : ''}`);
+    log(
+      `${name}: the recorder sent ${Math.round(secs)} s of ${VIDEO_SECS} s, ${longer ? 'kept it' : 'deleted it (not longer than the one kept)'}${i < tries ? ', trying again' : ''}`,
+    );
     if (!longer) {
       dropClip(outFile);
       continue;
@@ -160,7 +216,12 @@ async function grabClip(runner: CameraRunner, cfg: RecorderConfig, channel: numb
     bestSecs = secs;
   }
   moveClip(best, outFile);
-  return { secs: bestSecs, error: error || new Error(`The recorder sent only ${Math.round(bestSecs)} s of ${VIDEO_SECS} s of video`) };
+  return {
+    secs: bestSecs,
+    error:
+      error ||
+      new Error(`The recorder sent only ${Math.round(bestSecs)} s of ${VIDEO_SECS} s of video`),
+  };
 }
 
 /**
@@ -178,20 +239,33 @@ async function grabClip(runner: CameraRunner, cfg: RecorderConfig, channel: numb
  * @returns Promise resolving to `ClipResult & { saved: boolean }`.
  * @throws Error when validation or the underlying operation fails.
  */
-async function saveClip(runner: CameraRunner, cfg: RecorderConfig, channel: number, at: number, file: string, have: number,
-  opts: ClipOptions = {}): Promise<ClipResult & { saved: boolean }> {
+async function saveClip(
+  runner: CameraRunner,
+  cfg: RecorderConfig,
+  channel: number,
+  at: number,
+  file: string,
+  have: number,
+  opts: ClipOptions = {},
+): Promise<ClipResult & { saved: boolean }> {
   /** Always fetched beside the video and moved in when done, so a crash never leaves a cut-off ch<N>.mp4. */
   const tmp = file.replace(/\.mp4$/, '.new.mp4');
   const { log = () => {} } = opts;
   let result: ClipResult;
   try {
-    result = await grabClip(runner, cfg, channel, at, tmp, { ...opts, log: (message) => log(message.replace(path.basename(tmp), path.basename(file))) });
+    result = await grabClip(runner, cfg, channel, at, tmp, {
+      ...opts,
+      log: (message) => log(message.replace(path.basename(tmp), path.basename(file))),
+    });
   } catch (err) {
     dropClip(tmp);
     if (!have || (err as Error).message === STOPPED_MSG) throw err;
     return { secs: have, error: err as CodedError, saved: false };
   }
-  if (have && result.error && result.secs <= have) { dropClip(tmp); return { secs: have, error: result.error, saved: false }; }
+  if (have && result.error && result.secs <= have) {
+    dropClip(tmp);
+    return { secs: have, error: result.error, saved: false };
+  }
   moveClip(tmp, file);
   return { ...result, saved: true };
 }
@@ -207,8 +281,8 @@ async function saveClip(runner: CameraRunner, cfg: RecorderConfig, channel: numb
  * @returns `number` result.
  */
 const clipHave = (folder: string, file: string, logged: boolean, short: Shifts = {}): number =>
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filename inside gate snapshot folder
-    (logged && fs.existsSync(path.join(folder, file)) ? short[file] || VIDEO_SECS : 0);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filename inside gate snapshot folder
+  logged && fs.existsSync(path.join(folder, file)) ? short[file] || VIDEO_SECS : 0;
 
 /**
  * One try of grabClip; returns the saved video's seconds plus the seconds the recorder has no recording of.
@@ -229,8 +303,14 @@ const clipHave = (folder: string, file: string, logged: boolean, short: Shifts =
  * @returns Promise resolving to `number`.
  * @throws Error when validation or the underlying operation fails.
  */
-async function grabClipOnce(runner: CameraRunner, cfg: RecorderConfig, channel: number, at: number, outFile: string,
-  { signal, onRetry, log = () => {} }: ClipOptions = {}): Promise<number> {
+async function grabClipOnce(
+  runner: CameraRunner,
+  cfg: RecorderConfig,
+  channel: number,
+  at: number,
+  outFile: string,
+  { signal, onRetry, log = () => {} }: ClipOptions = {},
+): Promise<number> {
   const name = path.basename(outFile);
   const files: string[] = [];
   const parts: string[] = [];
@@ -238,15 +318,28 @@ async function grabClipOnce(runner: CameraRunner, cfg: RecorderConfig, channel: 
   let skipped = 0; // of those, not recorded
   let gap = 0; // not recorded since the last part
   let empty = 0; // requests that brought no video
-  const logGap = (end: string) => log(`${name}: no recording from +${got - gap} s to ${end}, skipped it`);
+  const logGap = (end: string) =>
+    log(`${name}: no recording from +${got - gap} s to ${end}, skipped it`);
   try {
-    for (let n = 0; empty <= CLIP_RESUMES && parts.length < CLIP_MAX_PARTS && got < VIDEO_SECS - CLIP_SHORT_SECS; n++) {
+    for (
+      let n = 0;
+      empty <= CLIP_RESUMES && parts.length < CLIP_MAX_PARTS && got < VIDEO_SECS - CLIP_SHORT_SECS;
+      n++
+    ) {
       const part = outFile.replace(/\.mp4$/, `.rec${n}.mp4`);
       const secs = VIDEO_SECS - got;
       files.push(part);
-      if (n && !gap) log(`${name}: ${got ? `the recorder stopped after ${got} s, asking for the rest` : 'no video received, asking again'}`);
+      if (n && !gap)
+        log(
+          `${name}: ${got ? `the recorder stopped after ${got} s, asking for the rest` : 'no video received, asking again'}`,
+        );
       try {
-        await runner.grabFrame(cfg, clipQuery(channel, at + got * 1000, secs), part, { signal, onRetry, video: secs, once: gap > 0 });
+        await runner.grabFrame(cfg, clipQuery(channel, at + got * 1000, secs), part, {
+          signal,
+          onRetry,
+          video: secs,
+          once: gap > 0,
+        });
       } catch (err) {
         const { message } = err as Error;
         if (message === STOPPED_MSG) throw err;
@@ -261,9 +354,15 @@ async function grabClipOnce(runner: CameraRunner, cfg: RecorderConfig, channel: 
         log(`${name}: the rest from +${got} s failed: ${message}`);
         break;
       }
-      if (gap) { logGap(`+${got} s`); gap = 0; }
+      if (gap) {
+        logGap(`+${got} s`);
+        gap = 0;
+      }
       const seconds = Math.floor(await runner.clipSeconds(part));
-      if (seconds < 1) { empty++; continue; }
+      if (seconds < 1) {
+        empty++;
+        continue;
+      }
       parts.push(part);
       got += seconds;
     }
@@ -291,8 +390,14 @@ async function grabClipOnce(runner: CameraRunner, cfg: RecorderConfig, channel: 
  * @returns Promise resolving to `number`.
  * @throws Error when validation or the underlying operation fails.
  */
-async function grabNearby(runner: CameraRunner, cfg: Recorder, channel: number, at: number, outFile: string,
-  { signal, onRetry, log = () => {} }: ClipOptions = {}): Promise<number> {
+async function grabNearby(
+  runner: CameraRunner,
+  cfg: Recorder,
+  channel: number,
+  at: number,
+  outFile: string,
+  { signal, onRetry, log = () => {} }: ClipOptions = {},
+): Promise<number> {
   try {
     await runner.grabFrame(cfg, playbackQuery(channel, at), outFile, { signal, onRetry });
     return 0;
@@ -302,7 +407,9 @@ async function grabNearby(runner: CameraRunner, cfg: Recorder, channel: number, 
       const query = playbackQuery(channel, at + second * 1000);
       try {
         await runner.grabFrame(cfg, query, outFile, { signal, once: true });
-        log(`${path.basename(outFile)}: no recording at the planned time, took ${second > 0 ? '+' : ''}${second} s instead (${query})`);
+        log(
+          `${path.basename(outFile)}: no recording at the planned time, took ${second > 0 ? '+' : ''}${second} s instead (${query})`,
+        );
         return second;
       } catch (retryError) {
         const err = retryError as CodedError;
@@ -335,8 +442,19 @@ async function grabNearby(runner: CameraRunner, cfg: Recorder, channel: number, 
  * @param [options6.short] - Map of short video filenames to recorded durations in seconds.
  * @returns Promise resolving to the operation result.
  */
-async function snapshotMinute(runner: CameraRunner, cfg: RecorderConfig, dir: string, { minute, ts, channels }: PendingMinute, have: string[] = [],
-  { signal, onFrame = () => {}, log = () => {}, short: given = {} }: { signal?: AbortSignal; onFrame?: () => void; log?: Log; short?: Shifts } = {}) {
+async function snapshotMinute(
+  runner: CameraRunner,
+  cfg: RecorderConfig,
+  dir: string,
+  { minute, ts, channels }: PendingMinute,
+  have: string[] = [],
+  {
+    signal,
+    onFrame = () => {},
+    log = () => {},
+    short: given = {},
+  }: { signal?: AbortSignal; onFrame?: () => void; log?: Log; short?: Shifts } = {},
+) {
   const folder = path.join(dir, 'snapshots', minute);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
@@ -345,41 +463,76 @@ async function snapshotMinute(runner: CameraRunner, cfg: RecorderConfig, dir: st
   const shifts: Shifts = {};
   const short: Shifts = { ...given };
   const partialErrors: string[] = [];
-  const results = await settleAll(jobs.map(({ channel, off, file, video }) => async () => {
-    if (signal && signal.aborted) throw new Error(STOPPED_MSG);
-    if (unreachable) throw unreachable;
-    const at = ts + (cfg.clockOffset + off) * 1000;
-    const query = video ? clipQuery(channel, at) : playbackQuery(channel, at);
-    const onRetry = (error: Error) => log(`${minute}/${file} failed, trying again (${query}): ${error.message}`);
-    try {
-      if (!video) {
-        const shift = await grabNearby(runner, cfg, channel, at, path.join(folder, file), { signal, onRetry, log: (message) => log(`${minute}/${message}`) });
-        if (shift) shifts[file] = shift;
-        return file;
+  const results = await settleAll(
+    jobs.map(({ channel, off, file, video }) => async () => {
+      if (signal && signal.aborted) throw new Error(STOPPED_MSG);
+      if (unreachable) throw unreachable;
+      const at = ts + (cfg.clockOffset + off) * 1000;
+      const query = video ? clipQuery(channel, at) : playbackQuery(channel, at);
+      const onRetry = (error: Error) =>
+        log(`${minute}/${file} failed, trying again (${query}): ${error.message}`);
+      try {
+        if (!video) {
+          const shift = await grabNearby(runner, cfg, channel, at, path.join(folder, file), {
+            signal,
+            onRetry,
+            log: (message) => log(`${minute}/${message}`),
+          });
+          if (shift) shifts[file] = shift;
+          return file;
+        }
+        const clip = await saveClip(
+          runner,
+          cfg,
+          channel,
+          at,
+          path.join(folder, file),
+          clipHave(folder, file, have.includes(file), given),
+          { signal, onRetry, log: (message) => log(`${minute}/${message}`) },
+        );
+        noteShort(short, file, clip.secs);
+        if (clip.error) {
+          if (clip.error.code === NO_CONNECTION) unreachable = clip.error;
+          partialErrors.push(clip.error.message);
+          log(
+            `${minute}/${file} partial video kept (${Math.round(clip.secs)} s, ${query}): ${clip.error.message}`,
+          );
+        }
+      } catch (caught) {
+        const err = caught as CodedError;
+        if (err.code === NO_CONNECTION) unreachable = err;
+        if (err.message !== STOPPED_MSG) log(`${minute}/${file} failed (${query}): ${err.message}`);
+        throw err;
+      } finally {
+        if (!(signal && signal.aborted)) onFrame();
       }
-      const clip = await saveClip(runner, cfg, channel, at, path.join(folder, file), clipHave(folder, file, have.includes(file), given),
-        { signal, onRetry, log: (message) => log(`${minute}/${message}`) });
-      noteShort(short, file, clip.secs);
-      if (clip.error) {
-        if (clip.error.code === NO_CONNECTION) unreachable = clip.error;
-        partialErrors.push(clip.error.message);
-        log(`${minute}/${file} partial video kept (${Math.round(clip.secs)} s, ${query}): ${clip.error.message}`);
-      }
-    } catch (caught) {
-      const err = caught as CodedError;
-      if (err.code === NO_CONNECTION) unreachable = err;
-      if (err.message !== STOPPED_MSG) log(`${minute}/${file} failed (${query}): ${err.message}`);
-      throw err;
-    } finally {
-      if (!(signal && signal.aborted)) onFrame();
-    }
-    return file;
-  }), 1);
+      return file;
+    }),
+    1,
+  );
   const stopped = Boolean(signal && signal.aborted);
-  const files = [...new Set([...kept, ...results.filter((result) => result.value).map((result) => result.value as string)])];
-  const errors = [...new Set([...results.filter((result) => result.error && result.error.message !== STOPPED_MSG).map((result) => (result.error as CodedError).message),
-    ...partialErrors])];
-  return { files, errors, stopped, unreachable: unreachable ? unreachable.message : null, shifts, short };
+  const files = [
+    ...new Set([
+      ...kept,
+      ...results.filter((result) => result.value).map((result) => result.value as string),
+    ]),
+  ];
+  const errors = [
+    ...new Set([
+      ...results
+        .filter((result) => result.error && result.error.message !== STOPPED_MSG)
+        .map((result) => (result.error as CodedError).message),
+      ...partialErrors,
+    ]),
+  ];
+  return {
+    files,
+    errors,
+    stopped,
+    unreachable: unreachable ? unreachable.message : null,
+    shifts,
+    short,
+  };
 }
 
 /**
@@ -390,7 +543,12 @@ async function snapshotMinute(runner: CameraRunner, cfg: RecorderConfig, dir: st
  * when longer than the saved one. log(message) gets retries and failures.
  * Which saved picture or video: the gate, its media folder, the minute and the file name.
  */
-interface SnapshotFileRef { phone: string; dir: string; minute: string; file: string }
+interface SnapshotFileRef {
+  phone: string;
+  dir: string;
+  minute: string;
+  file: string;
+}
 
 /**
  * Refresh snapshot.
@@ -402,8 +560,12 @@ interface SnapshotFileRef { phone: string; dir: string; minute: string; file: st
  * @param [options.log] - Callback receiving progress or diagnostic messages.
  * @returns Promise resolving to `SnapshotMinute | undefined`.
  */
-export async function refreshSnapshot(store: Store, runner: CameraRunner, ref: SnapshotFileRef,
-  { log: logTo = () => {} }: { log?: Log } = {}): Promise<SnapshotMinute | undefined> {
+export async function refreshSnapshot(
+  store: Store,
+  runner: CameraRunner,
+  ref: SnapshotFileRef,
+  { log: logTo = () => {} }: { log?: Log } = {},
+): Promise<SnapshotMinute | undefined> {
   const target = await refreshTarget(store, ref);
   const log = (message: string) => logTo(`Gate ${ref.phone}: ${message}`);
   const short: Shifts = { ...target.snapshot.short };
@@ -417,7 +579,11 @@ export async function refreshSnapshot(store: Store, runner: CameraRunner, ref: S
  * minute's log entry and folder. Only a minute in the snapshot log, from one of the configured cameras.
  */
 interface RefreshTarget extends SnapshotFileRef {
-  cfg: RecorderConfig; frame: { channel: number; off: number; video?: boolean }; at: number; snapshot: SnapshotMinute; folder: string;
+  cfg: RecorderConfig;
+  frame: { channel: number; off: number; video?: boolean };
+  at: number;
+  snapshot: SnapshotMinute;
+  folder: string;
 }
 async function refreshTarget(store: Store, ref: SnapshotFileRef): Promise<RefreshTarget> {
   const cfg = await recorderSettings(store, ref.phone);
@@ -426,7 +592,8 @@ async function refreshTarget(store: Store, ref: SnapshotFileRef): Promise<Refres
   const start = minuteStart(ref.minute);
   if (!frame || start === null) throw httpError('Not a snapshot picture');
   const snapshot = (await listSnapshots(store, ref.phone))[ref.minute];
-  if (!snapshot || !cfg.channels.some((channel) => channel.channel === frame.channel)) throw httpError('Snapshot not found', 404);
+  if (!snapshot || !cfg.channels.some((channel) => channel.channel === frame.channel))
+    throw httpError('Snapshot not found', 404);
   const folder = path.join(ref.dir, 'snapshots', ref.minute);
   return { ...ref, cfg, frame, at: start + (cfg.clockOffset + frame.off) * 1000, snapshot, folder };
 }
@@ -449,14 +616,19 @@ async function refreshTarget(store: Store, ref: SnapshotFileRef): Promise<Refres
  * @returns Promise resolving to `{ shift: number; clipError: CodedError | null }`.
  * @throws HTTP 502 error on invalid input or conflict.
  */
-async function fetchAgain(runner: CameraRunner, { cfg, frame, at, snapshot, folder, minute, file }: RefreshTarget, short: Shifts,
-  log: (message: string) => void): Promise<{ shift: number; clipError: CodedError | null }> {
+async function fetchAgain(
+  runner: CameraRunner,
+  { cfg, frame, at, snapshot, folder, minute, file }: RefreshTarget,
+  short: Shifts,
+  log: (message: string) => void,
+): Promise<{ shift: number; clipError: CodedError | null }> {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
   const tmp = path.join(folder, file.replace(/\.(jpg|mp4)$/, '.new.$1'));
   const query = frame.video ? clipQuery(frame.channel, at) : playbackQuery(frame.channel, at);
   const opts: ClipOptions = {
-    onRetry: (error) => log(`${minute}/${file} refresh failed, trying again (${query}): ${error.message}`),
+    onRetry: (error) =>
+      log(`${minute}/${file} refresh failed, trying again (${query}): ${error.message}`),
     log: (message) => log(`${minute}/${message.replace(path.basename(tmp), file)}`),
   };
   try {
@@ -466,11 +638,22 @@ async function fetchAgain(runner: CameraRunner, { cfg, frame, at, snapshot, fold
       fs.renameSync(tmp, path.join(folder, file));
       return { shift, clipError: null };
     }
-    const clip = await saveClip(runner, cfg, frame.channel, at, path.join(folder, file),
-      clipHave(folder, file, snapshot.files.includes(file), short), { ...opts, log: (message) => log(`${minute}/${message}`) });
-    if (!clip.saved) throw clip.error instanceof Error ? clip.error : new Error('Failed to save video clip');
+    const clip = await saveClip(
+      runner,
+      cfg,
+      frame.channel,
+      at,
+      path.join(folder, file),
+      clipHave(folder, file, snapshot.files.includes(file), short),
+      { ...opts, log: (message) => log(`${minute}/${message}`) },
+    );
+    if (!clip.saved)
+      throw clip.error instanceof Error ? clip.error : new Error('Failed to save video clip');
     noteShort(short, file, clip.secs);
-    if (clip.error) log(`${minute}/${file} refresh saved a partial video (${Math.round(clip.secs)} s, ${query}): ${clip.error.message}`);
+    if (clip.error)
+      log(
+        `${minute}/${file} refresh saved a partial video (${Math.round(clip.secs)} s, ${query}): ${clip.error.message}`,
+      );
     return { shift: 0, clipError: clip.error };
   } catch (err) {
     const { message } = err as Error;
@@ -489,7 +672,11 @@ async function fetchAgain(runner: CameraRunner, { cfg, frame, at, snapshot, fold
  * @param previous - `string` value.
  * @returns `string` result.
  */
-function refreshedStatus(complete: boolean, clipError: CodedError | null, previous: string): string {
+function refreshedStatus(
+  complete: boolean,
+  clipError: CodedError | null,
+  previous: string,
+): string {
   if (complete) return 'done';
   if (clipError || previous === 'failed') return 'partial';
   return previous;
@@ -512,22 +699,36 @@ function refreshedStatus(complete: boolean, clipError: CodedError | null, previo
  * @param options3.clipError - Clip error.
  * @param options3.short - Map of short video filenames to recorded durations in seconds.
  */
-async function saveRefreshed(store: Store, { cfg, snapshot, folder, phone, dir, minute, file }: RefreshTarget,
-  { shift, clipError, short }: { shift: number; clipError: CodedError | null; short: Shifts }): Promise<void> {
-    const files = [...new Set([...snapshot.files, file])].filter((name) => {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
-      return fs.existsSync(path.join(folder, name));
-    });
+async function saveRefreshed(
+  store: Store,
+  { cfg, snapshot, folder, phone, dir, minute, file }: RefreshTarget,
+  { shift, clipError, short }: { shift: number; clipError: CodedError | null; short: Shifts },
+): Promise<void> {
+  const files = [...new Set([...snapshot.files, file])].filter((name) => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
+    return fs.existsSync(path.join(folder, name));
+  });
   const complete = !missingFrames(cfg, dir, minute, files, short).jobs.length;
   const status = refreshedStatus(complete, clipError, snapshot.status);
   const shifts = { ...snapshot.shifts, [file]: shift };
   const error = complete ? null : clipError ? clipError.message : snapshot.error || null;
-  await run(store, `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, short)
+  await run(
+    store,
+    `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, short)
     VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8)
     ON CONFLICT (phone, minute) DO UPDATE SET status = excluded.status, files = excluded.files, error = excluded.error, at = excluded.at,
     shifts = excluded.shifts, short = excluded.short`,
-  [phoneDigits(phone), minute, status, JSON.stringify(files), error, new Date().toISOString(),
-    JSON.stringify(shiftsOf(files, shifts)), JSON.stringify(shiftsOf(files, short))]);
+    [
+      phoneDigits(phone),
+      minute,
+      status,
+      JSON.stringify(files),
+      error,
+      new Date().toISOString(),
+      JSON.stringify(shiftsOf(files, shifts)),
+      JSON.stringify(shiftsOf(files, short)),
+    ],
+  );
 }
 
 /**
@@ -538,26 +739,58 @@ async function saveRefreshed(store: Store, { cfg, snapshot, folder, phone, dir, 
  * @param dir - Per-gate media directory on disk.
  * @returns Promise resolving to `(CameraChannel & { error?: string; file?: string })[]`.
  */
-export async function liveSnapshots(runner: CameraRunner, cfg: RecorderConfig, dir: string):
-  Promise<(CameraChannel & { error?: string; file?: string })[]> {
+export async function liveSnapshots(
+  runner: CameraRunner,
+  cfg: RecorderConfig,
+  dir: string,
+): Promise<(CameraChannel & { error?: string; file?: string })[]> {
   const folder = path.join(dir, 'snapshots', 'live');
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
   fs.mkdirSync(folder, { recursive: true });
-  const results = await settleAll(cfg.channels.map(({ channel }) => () => runner.grabFrame(cfg,
-    `/cam/realmonitor?channel=${channel}&subtype=0`, path.join(folder, `ch${channel}.jpg`))), 3);
+  const results = await settleAll(
+    cfg.channels.map(
+      ({ channel }) =>
+        () =>
+          runner.grabFrame(
+            cfg,
+            `/cam/realmonitor?channel=${channel}&subtype=0`,
+            path.join(folder, `ch${channel}.jpg`),
+          ),
+    ),
+    3,
+  );
   return cfg.channels.map((channel, i) => {
     const res = results[i];
-    return { ...channel, ...(res?.error ? { error: res.error.message } : { file: `ch${channel.channel}.jpg` }) };
+    return {
+      ...channel,
+      ...(res?.error ? { error: res.error.message } : { file: `ch${channel.channel}.jpg` }),
+    };
   });
 }
 
 export interface SnapshotProgress {
-  minutes: number; minutesDone: number; frames: number; framesDone: number; current: string | null;
+  minutes: number;
+  minutesDone: number;
+  frames: number;
+  framesDone: number;
+  current: string | null;
   byMinute: Record<string, { frames: number; done: number }>;
 }
-export interface SnapshotResult { minutes: number; done: number; partial: number; failed: number; stopped: boolean; error?: string }
+export interface SnapshotResult {
+  minutes: number;
+  done: number;
+  partial: number;
+  failed: number;
+  stopped: boolean;
+  error?: string;
+}
 interface RunSnapshotsOptions {
-  now?: number; onStatus?: Log; onProgress?: (progress: SnapshotProgress) => void; signal?: AbortSignal; log?: Log; minute?: string;
+  now?: number;
+  onStatus?: Log;
+  onProgress?: (progress: SnapshotProgress) => void;
+  signal?: AbortSignal;
+  log?: Log;
+  minute?: string;
 }
 
 /**
@@ -587,31 +820,95 @@ interface RunSnapshotsOptions {
  * @param [options.minute] - Transaction minute key (`YYYYMMDD-HHMM`).
  * @returns Promise resolving to `SnapshotResult | null`.
  */
-export async function runSnapshots(store: Store, runner: CameraRunner, phone: string, dir: string, rows: TxRow[],
-  { now = Date.now(), onStatus = () => {}, onProgress = () => {}, signal, log: logTo = () => {}, minute }: RunSnapshotsOptions = {}):
-  Promise<SnapshotResult | null> {
+export async function runSnapshots(
+  store: Store,
+  runner: CameraRunner,
+  phone: string,
+  dir: string,
+  rows: TxRow[],
+  {
+    now = Date.now(),
+    onStatus = () => {},
+    onProgress = () => {},
+    signal,
+    log: logTo = () => {},
+    minute,
+  }: RunSnapshotsOptions = {},
+): Promise<SnapshotResult | null> {
   const log = (message: string) => logTo(`Gate ${phone}: ${message}`);
   const cfg = await recorderSettings(store, phone);
   if (!cfg || !cfg.enabled) return null;
   const known = await listSnapshots(store, phone);
   const { pending, tooRecent } = minutesToFetch(cfg, rows, known, minute, now);
-  const out: SnapshotResult = { minutes: pending.length, done: 0, partial: 0, failed: 0, stopped: false };
+  const out: SnapshotResult = {
+    minutes: pending.length,
+    done: 0,
+    partial: 0,
+    failed: 0,
+    stopped: false,
+  };
   if (tooRecent) out.error = 'This minute may not be recorded yet; try again in a few minutes';
-  const progress = snapshotProgress(pending, (item) => missingFrames(cfg, dir, item.minute, known[item.minute]?.files, known[item.minute]?.short, item.channels).jobs.length, onProgress);
+  const progress = snapshotProgress(
+    pending,
+    (item) =>
+      missingFrames(
+        cfg,
+        dir,
+        item.minute,
+        known[item.minute]?.files,
+        known[item.minute]?.short,
+        item.channels,
+      ).jobs.length,
+    onProgress,
+  );
   for (const item of pending) {
-    if (signal && signal.aborted) { out.stopped = true; break; }
+    if (signal && signal.aborted) {
+      out.stopped = true;
+      break;
+    }
     progress.starting(item.minute);
-    const { files, errors, stopped, unreachable, shifts, short } = await snapshotMinute(runner, cfg, dir, item, known[item.minute]?.files,
-      { signal, onFrame: () => progress.frameSaved(item.minute), log, short: known[item.minute]?.short });
-    if (stopped) { out.stopped = true; break; }
+    const { files, errors, stopped, unreachable, shifts, short } = await snapshotMinute(
+      runner,
+      cfg,
+      dir,
+      item,
+      known[item.minute]?.files,
+      {
+        signal,
+        onFrame: () => progress.frameSaved(item.minute),
+        log,
+        short: known[item.minute]?.short,
+      },
+    );
+    if (stopped) {
+      out.stopped = true;
+      break;
+    }
     progress.finished(item.minute);
-    const status: 'failed' | 'done' | 'partial' = !files.length ? 'failed' : finished({ error: errors.join('; ') }) ? 'done' : 'partial';
-    await recordSnapshot(store, phone, item.minute, { status, files, error: errors.join('; '), shifts: { ...known[item.minute]?.shifts, ...shifts },
-      short, video: cfg.mode === 'video' });
+    const status: 'failed' | 'done' | 'partial' = !files.length
+      ? 'failed'
+      : finished({ error: errors.join('; ') })
+        ? 'done'
+        : 'partial';
+    await recordSnapshot(store, phone, item.minute, {
+      status,
+      files,
+      error: errors.join('; '),
+      shifts: { ...known[item.minute]?.shifts, ...shifts },
+      short,
+      video: cfg.mode === 'video',
+    });
     out[status]++;
-    onStatus(`${item.minute}: ${files.length} frames${errors.length ? ` (${errors.join('; ')})` : ''}`);
-    if (errors.length) log(`${item.minute} ${status}: ${files.length} frames saved (${errors.join('; ')})`);
-    if (unreachable) { out.error = unreachable; log(`Snapshot run ended early: ${unreachable}`); break; }
+    onStatus(
+      `${item.minute}: ${files.length} frames${errors.length ? ` (${errors.join('; ')})` : ''}`,
+    );
+    if (errors.length)
+      log(`${item.minute} ${status}: ${files.length} frames saved (${errors.join('; ')})`);
+    if (unreachable) {
+      out.error = unreachable;
+      log(`Snapshot run ended early: ${unreachable}`);
+      break;
+    }
   }
   return out;
 }
@@ -627,8 +924,13 @@ export async function runSnapshots(store: Store, runner: CameraRunner, phone: st
  * @returns `{ pending: PendingMinute[]; tooRecent: boolean }` result.
  * @throws HTTP 400 error on invalid input or conflict.
  */
-function minutesToFetch(cfg: RecorderConfig, rows: TxRow[], known: Record<string, SnapshotMinute>, minute: string | undefined, now: number):
-  { pending: PendingMinute[]; tooRecent: boolean } {
+function minutesToFetch(
+  cfg: RecorderConfig,
+  rows: TxRow[],
+  known: Record<string, SnapshotMinute>,
+  minute: string | undefined,
+  now: number,
+): { pending: PendingMinute[]; tooRecent: boolean } {
   if (!minute) return { pending: pendingMinutes(cfg, rows, known, now), tooRecent: false };
   const start = minuteStart(minute);
   if (start === null) throw httpError('Not a transaction minute');
@@ -642,7 +944,10 @@ function minutesToFetch(cfg: RecorderConfig, rows: TxRow[], known: Record<string
     else relays.add(row.relay ?? null);
   }
   const matched = channelsForRelays(cfg.channels, relays);
-  return { pending: [{ minute, ts: start, channels: matched.length ? matched : cfg.channels }], tooRecent: false };
+  return {
+    pending: [{ minute, ts: start, channels: matched.length ? matched : cfg.channels }],
+    tooRecent: false,
+  };
 }
 
 /**
@@ -654,22 +959,45 @@ function minutesToFetch(cfg: RecorderConfig, rows: TxRow[], known: Record<string
  * @param onProgress - Callback receiving snapshot progress updates.
  * @returns Operation result.
  */
-function snapshotProgress(pending: PendingMinute[], framesOf: (item: PendingMinute) => number, onProgress: (progress: SnapshotProgress) => void) {
-  const byMinute: SnapshotProgress['byMinute'] = Object.fromEntries(pending.map((item) => [item.minute, { frames: framesOf(item), done: 0 }]));
+function snapshotProgress(
+  pending: PendingMinute[],
+  framesOf: (item: PendingMinute) => number,
+  onProgress: (progress: SnapshotProgress) => void,
+) {
+  const byMinute: SnapshotProgress['byMinute'] = Object.fromEntries(
+    pending.map((item) => [item.minute, { frames: framesOf(item), done: 0 }]),
+  );
   const state = {
-    minutes: pending.length, minutesDone: 0, framesDone: 0,
-    frames: Object.values(byMinute).reduce((total, counts) => total + counts.frames, 0), current: null as string | null,
+    minutes: pending.length,
+    minutesDone: 0,
+    framesDone: 0,
+    frames: Object.values(byMinute).reduce((total, counts) => total + counts.frames, 0),
+    current: null as string | null,
   };
-  const report = () => onProgress({ ...state, byMinute: Object.fromEntries(Object.entries(byMinute).map(([key, counts]) => [key, { ...counts }])) });
+  const report = () =>
+    onProgress({
+      ...state,
+      byMinute: Object.fromEntries(
+        Object.entries(byMinute).map(([key, counts]) => [key, { ...counts }]),
+      ),
+    });
   report();
   return {
-    starting: (minute: string) => { state.current = minute; report(); },
+    starting: (minute: string) => {
+      state.current = minute;
+      report();
+    },
     frameSaved: (minute: string) => {
       state.framesDone++;
       const entry = byMinute[minute];
       if (entry) entry.done++;
       report();
     },
-    finished: (minute: string) => { state.minutesDone++; state.current = null; delete byMinute[minute]; report(); },
+    finished: (minute: string) => {
+      state.minutesDone++;
+      state.current = null;
+      delete byMinute[minute];
+      report();
+    },
   };
 }

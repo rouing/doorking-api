@@ -21,8 +21,18 @@ const MAX_SUGGEST_CODES = 100;
 export function residentsRoutes(modules: Modules): Route[] {
   const { baseCapsOf, capsOf, config, logged, prefsOf, store } = modules.context;
   const {
-    applyFilesToCache, applyToCache, dropNote, editOpts, editResidentInCache, editorResidents, profileEditRefusal, refuseProfileEdit, saveNote,
-    sendInstructionsPdf, withHistory, workingFiles,
+    applyFilesToCache,
+    applyToCache,
+    dropNote,
+    editOpts,
+    editResidentInCache,
+    editorResidents,
+    profileEditRefusal,
+    refuseProfileEdit,
+    saveNote,
+    sendInstructionsPdf,
+    withHistory,
+    workingFiles,
   } = modules.editing;
   const { notifyResidentCodeChanged, sendPortalBoundEmail, sendResidentInvite } = modules.mail;
 
@@ -33,15 +43,25 @@ export function residentsRoutes(modules: Modules): Route[] {
       await dk.ensureCache(store, phone);
       digits = await dk.workingDirDigits(store, phone);
     }
-    if (digits === null) throw dk.httpError('names.bin is not in the working copy. Pull residents from the gate.', 404);
+    if (digits === null)
+      throw dk.httpError(
+        'names.bin is not in the working copy. Pull residents from the gate.',
+        404,
+      );
     return digits;
   }
 
   /** Syncs a resident's email / Resident Portal toggle and dispatches invite or bound-access email. */
-  async function applyPortalUpdate(phone: string, code: string, body: Record<string, unknown>, actor: string) {
+  async function applyPortalUpdate(
+    phone: string,
+    code: string,
+    body: Record<string, unknown>,
+    actor: string,
+  ) {
     if (body.email === undefined && body.portalEnabled === undefined) return null;
     const synced = await dk.syncResidentPortal(store, {
-      phone, code,
+      phone,
+      code,
       ...(body.email !== undefined && { email: body.email }),
       ...(body.portalEnabled !== undefined && { enabled: body.portalEnabled === true }),
       actor,
@@ -57,23 +77,32 @@ export function residentsRoutes(modules: Modules): Route[] {
   }
 
   // Canonicalizes a `:code` route parameter through the gate's family adapter (`strict: false` returns null on invalid syntax).
-  function resolveCode(gate: { phoneNumber: string; systemFamily: dk.SystemFamily }, rawCode: string, strict: true): Promise<string>;
-  function resolveCode(gate: { phoneNumber: string; systemFamily: dk.SystemFamily }, rawCode: string, strict: false): Promise<string | null>;
+  function resolveCode(
+    gate: { phoneNumber: string; systemFamily: dk.SystemFamily },
+    rawCode: string,
+    strict: true,
+  ): Promise<string>;
+  function resolveCode(
+    gate: { phoneNumber: string; systemFamily: dk.SystemFamily },
+    rawCode: string,
+    strict: false,
+  ): Promise<string | null>;
   async function resolveCode(
     gate: { phoneNumber: string; systemFamily: dk.SystemFamily },
     rawCode: string,
     strict: boolean,
   ): Promise<string | null> {
     const { directory } = dk.getFamilyAdapter(gate.systemFamily);
-    const dirDigits = directory.needsWorkingDirDigits ? await workingDirDigitsOf(gate.phoneNumber) : null;
+    const dirDigits = directory.needsWorkingDirDigits
+      ? await workingDirDigitsOf(gate.phoneNumber)
+      : null;
     return directory.canonicalCode(rawCode, { dirDigits, strict });
   }
 
-  const checkImportProfileRefusal = (gate: Gate) => (
-    before: dk.BoardBuffers,
-    after: dk.BoardBuffers,
-    fields: Record<string, unknown>,
-  ) => profileEditRefusal(gate, before, after, fields);
+  const checkImportProfileRefusal =
+    (gate: Gate) =>
+    (before: dk.BoardBuffers, after: dk.BoardBuffers, fields: Record<string, unknown>) =>
+      profileEditRefusal(gate, before, after, fields);
 
   return [
     // Residents/vendors in the working copy, keyed by directory code.
@@ -92,7 +121,9 @@ export function residentsRoutes(modules: Modules): Route[] {
       }
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const working = await workingFiles(gate.phoneNumber, gate.systemFamily);
-      const rows = working ? adapter.directory.parseDirectory(working.files, working.mode).rows : [];
+      const rows = working
+        ? adapter.directory.parseDirectory(working.files, working.mode).rows
+        : [];
       const taken = new Set<string>();
       for (const row of rows) {
         if (row.entryCode) taken.add(row.entryCode);
@@ -113,15 +144,24 @@ export function residentsRoutes(modules: Modules): Route[] {
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const maxCodeLen = adapter.directory.maxEntryCodeLength;
       const prefs = await prefsOf(gate.phoneNumber);
-      const adminPhone = body.adminPhone !== undefined ? dk.toText(body.adminPhone).trim().slice(0, 30) : (prefs.adminPhone || '');
-      if (body.saveAdminPhone === true && gate.role !== 'readonly' && adminPhone !== (prefs.adminPhone || '')) {
+      const adminPhone =
+        body.adminPhone !== undefined
+          ? dk.toText(body.adminPhone).trim().slice(0, 30)
+          : prefs.adminPhone || '';
+      if (
+        body.saveAdminPhone === true &&
+        gate.role !== 'readonly' &&
+        adminPhone !== (prefs.adminPhone || '')
+      ) {
         await dk.setPrefs(store, gate.phoneNumber, { adminPhone });
       }
       let grantAccessDigit = dk.toText(body.grantAccessDigit).trim().slice(0, 4);
       if (!grantAccessDigit) {
         try {
           const cache = await dk.readCacheFiles(store, gate.phoneNumber);
-          grantAccessDigit = adapter.directory.grantAccessDigit(dk.extractFiles(adapter, cache, 'data'));
+          grantAccessDigit = adapter.directory.grantAccessDigit(
+            dk.extractFiles(adapter, cache, 'data'),
+          );
         } catch {
           grantAccessDigit = adapter.directory.grantAccessDigit();
         }
@@ -137,12 +177,26 @@ export function residentsRoutes(modules: Modules): Route[] {
           const match = list.rows?.find((r) => dk.noteKey(r.directoryCode) === wanted);
           if (match) {
             directoryCode = match.directoryCode;
-            if (!residentName) residentName = String(match.name ?? '').trim().slice(0, 30);
-            if (body.entryCode === undefined) entryCode = String(match.entryCode ?? '').replace(/\D/g, '').slice(0, maxCodeLen);
+            if (!residentName)
+              residentName = String(match.name ?? '')
+                .trim()
+                .slice(0, 30);
+            if (body.entryCode === undefined)
+              entryCode = String(match.entryCode ?? '')
+                .replace(/\D/g, '')
+                .slice(0, maxCodeLen);
           }
-        } catch { /* fall through with provided fields */ }
+        } catch {
+          /* fall through with provided fields */
+        }
       }
-      return sendInstructionsPdf(reply, { residentName, directoryCode, entryCode, adminPhone, grantAccessDigit });
+      return sendInstructionsPdf(reply, {
+        residentName,
+        directoryCode,
+        entryCode,
+        adminPhone,
+        grantAccessDigit,
+      });
     }),
 
     route('POST', `${G}/residents`, 'gate-editor', async ({ session, gate, body }) => {
@@ -155,14 +209,19 @@ export function residentsRoutes(modules: Modules): Route[] {
       const historyEntry = { summary: previewSummary };
       const out = await withHistory(session, gate, historyEntry, async (ctx) => {
         let profileFields: Record<string, unknown> = {};
-        const [, saved] = await applyFilesToCache(gate.phoneNumber, gate.systemFamily, (files, mode) => {
-          const created = adapter.directory.createResident(files, mode, body, opts);
-          createdCode = created.createdCode;
-          portalEligible = created.portalEligible;
-          historyEntry.summary = created.summary;
-          profileFields = created.profileFields;
-          return { files: created.files, mode: created.mode };
-        }, ctx);
+        const [, saved] = await applyFilesToCache(
+          gate.phoneNumber,
+          gate.systemFamily,
+          (files, mode) => {
+            const created = adapter.directory.createResident(files, mode, body, opts);
+            createdCode = created.createdCode;
+            portalEligible = created.portalEligible;
+            historyEntry.summary = created.summary;
+            profileFields = created.profileFields;
+            return { files: created.files, mode: created.mode };
+          },
+          ctx,
+        );
         refuseProfileEdit(gate, ctx, profileFields);
         return [201, { ...saved, ...(createdCode && { directoryCode: createdCode }) }];
       });
@@ -178,8 +237,13 @@ export function residentsRoutes(modules: Modules): Route[] {
     route('POST', `${G}/residents/bulk`, 'gate-editor', async ({ session, gate, body }) => {
       const parsed = parseInput(
         z.object({
-          action: z.enum(['setSecurityLevel', 'delete', 'removeCode'], { message: 'action must be setSecurityLevel, delete or removeCode' }),
-          codes: z.array(z.unknown(), { message: `codes must be a list of 1-${MAX_BULK} directory codes` })
+          action: z.enum(['setSecurityLevel', 'delete', 'removeCode'], {
+            message: 'action must be setSecurityLevel, delete or removeCode',
+          }),
+          codes: z
+            .array(z.unknown(), {
+              message: `codes must be a list of 1-${MAX_BULK} directory codes`,
+            })
             .min(1, `codes must be a list of 1-${MAX_BULK} directory codes`)
             .max(MAX_BULK, `codes must be a list of 1-${MAX_BULK} directory codes`),
           securityLevel: z.unknown().optional(),
@@ -191,36 +255,51 @@ export function residentsRoutes(modules: Modules): Route[] {
       if (action === 'setSecurityLevel' && !baseCapsOf(gate).supportsSecurityLevels) {
         return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsSecurityLevels') }];
       }
-      const level = action === 'setSecurityLevel'
-        ? parseInput(
-            z.preprocess(
-              (v) => Number(v),
-              z.number({ message: 'securityLevel must be a whole number from 0 to 30' })
-                .int('securityLevel must be a whole number from 0 to 30')
-                .min(0, 'securityLevel must be a whole number from 0 to 30')
-                .max(30, 'securityLevel must be a whole number from 0 to 30'),
-            ),
-            parsed.securityLevel,
-          )
-        : undefined;
+      const level =
+        action === 'setSecurityLevel'
+          ? parseInput(
+              z.preprocess(
+                (v) => Number(v),
+                z
+                  .number({ message: 'securityLevel must be a whole number from 0 to 30' })
+                  .int('securityLevel must be a whole number from 0 to 30')
+                  .min(0, 'securityLevel must be a whole number from 0 to 30')
+                  .max(30, 'securityLevel must be a whole number from 0 to 30'),
+              ),
+              parsed.securityLevel,
+            )
+          : undefined;
       const opts = await editOpts(gate);
       const historyEntry = { summary: `Bulk ${action}` };
       return withHistory(session, gate, historyEntry, async (ctx) => {
         let codes: string[] = [];
         let profileFields: Record<string, unknown> | undefined;
-        const [, saved] = await applyFilesToCache(gate.phoneNumber, gate.systemFamily, (files, mode) => {
-          const result = adapter.directory.bulkResidents(files, mode, action, parsed.codes, { securityLevel: level, editOpts: opts });
-          codes = result.codes;
-          historyEntry.summary = result.summary;
-          profileFields = result.profileFields;
-          return { files: result.files, mode: result.mode };
-        }, ctx);
+        const [, saved] = await applyFilesToCache(
+          gate.phoneNumber,
+          gate.systemFamily,
+          (files, mode) => {
+            const result = adapter.directory.bulkResidents(files, mode, action, parsed.codes, {
+              securityLevel: level,
+              editOpts: opts,
+            });
+            codes = result.codes;
+            historyEntry.summary = result.summary;
+            profileFields = result.profileFields;
+            return { files: result.files, mode: result.mode };
+          },
+          ctx,
+        );
         if (profileFields) refuseProfileEdit(gate, ctx, profileFields);
         const out: [number, unknown] = [200, { action, count: codes.length, ...saved }];
         if (action === 'delete' || action === 'removeCode') {
           for (const code of codes) {
             await dropNote(session, gate, code, out, ctx.tx);
-            await dk.syncResidentPortal(ctx.tx, { phone: gate.phoneNumber, code, actor: session.user, remove: true });
+            await dk.syncResidentPortal(ctx.tx, {
+              phone: gate.phoneNumber,
+              code,
+              actor: session.user,
+              remove: true,
+            });
           }
         }
         return out;
@@ -229,45 +308,93 @@ export function residentsRoutes(modules: Modules): Route[] {
 
     // Bulk CSV / JSON import of residents/vendors: { rows: [...], dryRun?: boolean }.
     // dryRun previews added/updated/errors and From -> To changes without saving anything.
-    route('POST', `${G}/residents/import`, 'gate-editor', async ({ session, gate, body }) => {
-      const { rows, dryRun } = parseInput(
-        z.object({
-          rows: z.array(z.unknown(), { message: `rows must be a list of 1-${MAX_BULK} entries` })
-            .min(1, `rows must be a list of 1-${MAX_BULK} entries`)
-            .max(MAX_BULK, `rows must be a list of 1-${MAX_BULK} entries`),
-          dryRun: z.boolean().optional(),
-        }),
-        body,
-      );
-      const adapter = dk.getFamilyAdapter(gate.systemFamily);
-      const opts = await editOpts(gate);
-      const importOpts = { editOpts: opts, checkProfileRefusal: checkImportProfileRefusal(gate) };
-      if (dryRun === true) {
-        const before = await workingFiles(gate.phoneNumber, gate.systemFamily);
-        if (!before) return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
-        const { files: simulated, mode: simMode, added, updated, errors } = adapter.directory.importResidents(
-          before.files, before.mode, rows, importOpts,
+    route(
+      'POST',
+      `${G}/residents/import`,
+      'gate-editor',
+      async ({ session, gate, body }) => {
+        const { rows, dryRun } = parseInput(
+          z.object({
+            rows: z
+              .array(z.unknown(), { message: `rows must be a list of 1-${MAX_BULK} entries` })
+              .min(1, `rows must be a list of 1-${MAX_BULK} entries`)
+              .max(MAX_BULK, `rows must be a list of 1-${MAX_BULK} entries`),
+            dryRun: z.boolean().optional(),
+          }),
+          body,
         );
-        return [200, {
-          dryRun: true, added, updated, errors,
-          changes: adapter.directory.changeDetails(before.files, before.mode, simulated, simMode),
-        }];
-      }
-      return withHistory(session, gate, { summary: `Imported ${rows.length} entries` }, async (ctx) => {
-        if (!ctx.beforeFiles) return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
-        const result = adapter.directory.importResidents(ctx.beforeFiles, ctx.beforeMode, rows, importOpts);
-        if (result.errors.length) {
-          return [400, { error: `Import has ${result.errors.length} error(s); fix them before applying`, errors: result.errors }];
+        const adapter = dk.getFamilyAdapter(gate.systemFamily);
+        const opts = await editOpts(gate);
+        const importOpts = { editOpts: opts, checkProfileRefusal: checkImportProfileRefusal(gate) };
+        if (dryRun === true) {
+          const before = await workingFiles(gate.phoneNumber, gate.systemFamily);
+          if (!before)
+            return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
+          const {
+            files: simulated,
+            mode: simMode,
+            added,
+            updated,
+            errors,
+          } = adapter.directory.importResidents(before.files, before.mode, rows, importOpts);
+          return [
+            200,
+            {
+              dryRun: true,
+              added,
+              updated,
+              errors,
+              changes: adapter.directory.changeDetails(
+                before.files,
+                before.mode,
+                simulated,
+                simMode,
+              ),
+            },
+          ];
         }
-        const [, saved] = await applyFilesToCache(gate.phoneNumber, gate.systemFamily, () => ({ files: result.files, mode: result.mode }), ctx);
-        for (const [code, note] of result.notesToSave) await saveNote(session, gate, code, note, '', ctx.tx);
-        return [200, { added: result.added, updated: result.updated, ...saved }];
-      });
-    }, { bodyLimit: 256 * 1024 }),
+        return withHistory(
+          session,
+          gate,
+          { summary: `Imported ${rows.length} entries` },
+          async (ctx) => {
+            if (!ctx.beforeFiles)
+              return [404, { error: 'There is no working copy. Pull residents from the gate.' }];
+            const result = adapter.directory.importResidents(
+              ctx.beforeFiles,
+              ctx.beforeMode,
+              rows,
+              importOpts,
+            );
+            if (result.errors.length) {
+              return [
+                400,
+                {
+                  error: `Import has ${result.errors.length} error(s); fix them before applying`,
+                  errors: result.errors,
+                },
+              ];
+            }
+            const [, saved] = await applyFilesToCache(
+              gate.phoneNumber,
+              gate.systemFamily,
+              () => ({ files: result.files, mode: result.mode }),
+              ctx,
+            );
+            for (const [code, note] of result.notesToSave)
+              await saveNote(session, gate, code, note, '', ctx.tx);
+            return [200, { added: result.added, updated: result.updated, ...saved }];
+          },
+        );
+      },
+      { bodyLimit: 256 * 1024 },
+    ),
 
     route('GET', `${G}/residents/:code`, 'gate', async ({ gate, params }) => {
       const [, list] = await editorResidents(gate);
-      const want = dk.getFamilyAdapter(gate.systemFamily).directory.canonicalCode(params.code, { dirDigits: list.dirDigits, strict: false });
+      const want = dk
+        .getFamilyAdapter(gate.systemFamily)
+        .directory.canonicalCode(params.code, { dirDigits: list.dirDigits, strict: false });
       const row = want ? list.rows.find((resident) => resident.directoryCode === want) : undefined;
       return row ? [200, row] : [404, { error: 'Directory code not found' }];
     }),
@@ -280,19 +407,36 @@ export function residentsRoutes(modules: Modules): Route[] {
       let prevEntryCode = '';
       let afterEntryCode = '';
       let sawAfterRow = false;
-      const out = await withHistory(session, gate,
-        { summary: `Edited directory code ${params.code}` }, async (ctx) => {
+      const out = await withHistory(
+        session,
+        gate,
+        { summary: `Edited directory code ${params.code}` },
+        async (ctx) => {
           adapter.directory.validateUpdateBody(body);
           if (ctx.beforeFiles) {
-            const prev = adapter.directory.matchResidentRow(ctx.beforeFiles, ctx.beforeMode, params.code);
+            const prev = adapter.directory.matchResidentRow(
+              ctx.beforeFiles,
+              ctx.beforeMode,
+              params.code,
+            );
             wantCode = prev.code;
             prevEntryCode = prev.row?.entryCode ?? '';
           }
-          const { email: _email, portalEnabled: _portal, slotIndex: _slotIndex, directoryCode: _directoryCode, ...fields } = body;
+          const {
+            email: _email,
+            portalEnabled: _portal,
+            slotIndex: _slotIndex,
+            directoryCode: _directoryCode,
+            ...fields
+          } = body;
           const reply = await editResidentInCache(gate.phoneNumber, wantCode, fields, opts, ctx);
           refuseProfileEdit(gate, ctx, fields);
           if (reply[0] < 300 && ctx.afterFiles) {
-            const after = adapter.directory.matchResidentRow(ctx.afterFiles, ctx.afterMode ?? null, params.code);
+            const after = adapter.directory.matchResidentRow(
+              ctx.afterFiles,
+              ctx.afterMode ?? null,
+              params.code,
+            );
             wantCode = after.code;
             if (after.row) {
               sawAfterRow = true;
@@ -300,13 +444,18 @@ export function residentsRoutes(modules: Modules): Route[] {
             }
           }
           return reply;
-        });
+        },
+      );
       if (out[0] < 300) {
         const portal = await applyPortalUpdate(gate.phoneNumber, wantCode, body, session.user);
         if (sawAfterRow && afterEntryCode !== prevEntryCode) {
-          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, { enable1812Writes: config.dks.enable1812Writes });
-          await notifyResidentCodeChanged(gate.phoneNumber, wantCode, { synced: false, nextScheduledSend: nextSend })
-            .catch(logged('gates', `Gate ${gate.phoneNumber}: resident code-change notice failed`));
+          const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, {
+            enable1812Writes: config.dks.enable1812Writes,
+          });
+          await notifyResidentCodeChanged(gate.phoneNumber, wantCode, {
+            synced: false,
+            nextScheduledSend: nextSend,
+          }).catch(logged('gates', `Gate ${gate.phoneNumber}: resident code-change notice failed`));
         }
         if (portal) return [out[0], { ...(out[1] as object), portal }];
       }
@@ -314,15 +463,22 @@ export function residentsRoutes(modules: Modules): Route[] {
     }),
 
     // Resends a Resident Portal invitation email for an invited resident unit.
-    webOnly(route('POST', `${G}/residents/:code/resend-invite`, 'gate-editor', async ({ gate, params }) => {
-      const code = await resolveCode(gate, params.code, true);
-      const portal = await dk.getResidentPortal(store, gate.phoneNumber, code);
-      if (!portal || !portal.enabled || !portal.username || !portal.invited) {
-        return [404, { error: 'No pending Resident Portal invitation for this unit.' }];
-      }
-      await sendResidentInvite(portal.username, gate.phoneNumber, code);
-      return [200, { ok: true }];
-    })),
+    webOnly(
+      route(
+        'POST',
+        `${G}/residents/:code/resend-invite`,
+        'gate-editor',
+        async ({ gate, params }) => {
+          const code = await resolveCode(gate, params.code, true);
+          const portal = await dk.getResidentPortal(store, gate.phoneNumber, code);
+          if (!portal || !portal.enabled || !portal.username || !portal.invited) {
+            return [404, { error: 'No pending Resident Portal invitation for this unit.' }];
+          }
+          await sendResidentInvite(portal.username, gate.phoneNumber, code);
+          return [200, { ok: true }];
+        },
+      ),
+    ),
 
     // What History recorded for a directory code, newest first: { changes: [EntryChange] }.
     route('GET', `${G}/residents/:code/history`, 'gate', async ({ gate, params }) => {
@@ -331,47 +487,101 @@ export function residentsRoutes(modules: Modules): Route[] {
     }),
 
     // The local note of a directory code (never sent to the gate). Body: { note } (blank clears it).
-    route('PUT', `${G}/residents/:code/note`, 'gate-editor', async ({ session, gate, params, body }) => {
-      const want = await resolveCode(gate, params.code, true);
-      if (!await dk.getResidentCredentials(store, gate.phoneNumber, want)) return [404, { error: 'Directory code not found' }];
-      return [200, { note: await saveNote(session, gate, want, body.note) }];
-    }),
+    route(
+      'PUT',
+      `${G}/residents/:code/note`,
+      'gate-editor',
+      async ({ session, gate, params, body }) => {
+        const want = await resolveCode(gate, params.code, true);
+        if (!(await dk.getResidentCredentials(store, gate.phoneNumber, want)))
+          return [404, { error: 'Directory code not found' }];
+        return [200, { note: await saveNote(session, gate, want, body.note) }];
+      },
+    ),
 
     // Blanks the slot (the code stays on the gate as an empty unit). The code may be sent without its leading zeros.
     route('DELETE', `${G}/residents/:code`, 'gate-editor', async ({ session, gate, params }) => {
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const code = await resolveCode(gate, params.code, true);
-      return withHistory(session, gate, { summary: `Deleted the entry at directory code ${code}` }, async (ctx) => {
-        const out = await applyFilesToCache(gate.phoneNumber, gate.systemFamily, (files, mode) => adapter.directory.deleteResident(files, mode, code), ctx);
-        await dropNote(session, gate, code, out, ctx.tx);
-        await dk.syncResidentPortal(ctx.tx, { phone: gate.phoneNumber, code, actor: session.user, remove: true });
-        return out;
-      });
+      return withHistory(
+        session,
+        gate,
+        { summary: `Deleted the entry at directory code ${code}` },
+        async (ctx) => {
+          const out = await applyFilesToCache(
+            gate.phoneNumber,
+            gate.systemFamily,
+            (files, mode) => adapter.directory.deleteResident(files, mode, code),
+            ctx,
+          );
+          await dropNote(session, gate, code, out, ctx.tx);
+          await dk.syncResidentPortal(ctx.tx, {
+            phone: gate.phoneNumber,
+            code,
+            actor: session.user,
+            remove: true,
+          });
+          return out;
+        },
+      );
     }),
 
     // Takes the directory code off the gate entirely.
-    route('DELETE', `${G}/directory-codes/:code`, 'gate-editor', async ({ session, gate, params }) => {
-      const adapter = dk.getFamilyAdapter(gate.systemFamily);
-      const code = await resolveCode(gate, params.code, true);
-      return withHistory(session, gate, { summary: `Removed directory code ${code}` }, async (ctx) => {
-        const out = await applyFilesToCache(gate.phoneNumber, gate.systemFamily, (files, mode) => adapter.directory.removeDirectoryCode(files, mode, code), ctx);
-        await dropNote(session, gate, code, out, ctx.tx);
-        await dk.syncResidentPortal(ctx.tx, { phone: gate.phoneNumber, code, actor: session.user, remove: true });
-        return out;
-      });
-    }),
+    route(
+      'DELETE',
+      `${G}/directory-codes/:code`,
+      'gate-editor',
+      async ({ session, gate, params }) => {
+        const adapter = dk.getFamilyAdapter(gate.systemFamily);
+        const code = await resolveCode(gate, params.code, true);
+        return withHistory(
+          session,
+          gate,
+          { summary: `Removed directory code ${code}` },
+          async (ctx) => {
+            const out = await applyFilesToCache(
+              gate.phoneNumber,
+              gate.systemFamily,
+              (files, mode) => adapter.directory.removeDirectoryCode(files, mode, code),
+              ctx,
+            );
+            await dropNote(session, gate, code, out, ctx.tx);
+            await dk.syncResidentPortal(ctx.tx, {
+              phone: gate.phoneNumber,
+              code,
+              actor: session.user,
+              remove: true,
+            });
+            return out;
+          },
+        );
+      },
+    ),
 
     // "Num of Digits in Dir Code". Decreasing wipes all resident data, so it needs confirm: true.
     route('PUT', `${G}/dir-digits`, 'gate-editor', async ({ session, gate, body }) => {
       if (!capsOf(gate).supportsDirDigits) {
         return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsDirDigits') }];
       }
-      const from = dk.namesDirDigits((await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data);
+      const from = dk.namesDirDigits(
+        (await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data,
+      );
       if (Number(body.digits) < from && body.confirm !== true) {
-        return [400, { error: 'Decreasing the directory code digits destroys all resident data; confirm is required' }];
+        return [
+          400,
+          {
+            error:
+              'Decreasing the directory code digits destroys all resident data; confirm is required',
+          },
+        ];
       }
-      return withHistory(session, gate, { summary: `Changed directory code digits from ${from} to ${Number(body.digits)}` },
-        (ctx) => applyToCache(gate.phoneNumber, (bufs) => dk.convertDirDigits(bufs, body.digits), ctx));
+      return withHistory(
+        session,
+        gate,
+        { summary: `Changed directory code digits from ${from} to ${Number(body.digits)}` },
+        (ctx) =>
+          applyToCache(gate.phoneNumber, (bufs) => dk.convertDirDigits(bufs, body.digits), ctx),
+      );
     }),
   ];
 }

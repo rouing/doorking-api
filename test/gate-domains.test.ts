@@ -19,7 +19,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -33,8 +35,20 @@ function testConnection() {
 }
 
 const TEST_DB = testConnection();
-const GATE_A = { phoneNumber: '5550100', masterCode: '1234', dksUser: 'DKS1', dksPassword: 'pw1', systemFamily: 'series30' as const };
-const GATE_B = { phoneNumber: '5550200', masterCode: '5678', dksUser: 'DKS2', dksPassword: 'pw2', systemFamily: 'series30' as const };
+const GATE_A = {
+  phoneNumber: '5550100',
+  masterCode: '1234',
+  dksUser: 'DKS1',
+  dksPassword: 'pw1',
+  systemFamily: 'series30' as const,
+};
+const GATE_B = {
+  phoneNumber: '5550200',
+  masterCode: '5678',
+  dksUser: 'DKS2',
+  dksPassword: 'pw2',
+  systemFamily: 'series30' as const,
+};
 const PW = 'StrongPass!1234';
 const VALID_PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -110,16 +124,43 @@ function withStore(fn: (store: dk.Store) => Promise<void>) {
 }
 
 async function seedTwoGates(store: dk.Store) {
-  await dk.createUser(store, { username: 'admina', password: PW, email: 'admina@oakridge.org', createdBy: 'setup', mustChangePassword: false });
-  await dk.createUser(store, { username: 'adminb', password: PW, email: 'adminb@pinecrest.org', createdBy: 'setup', mustChangePassword: false });
-  await dk.createUser(store, { username: 'both', password: PW, email: 'both@example.org', createdBy: 'setup', mustChangePassword: false });
+  await dk.createUser(store, {
+    username: 'admina',
+    password: PW,
+    email: 'admina@oakridge.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  await dk.createUser(store, {
+    username: 'adminb',
+    password: PW,
+    email: 'adminb@pinecrest.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  await dk.createUser(store, {
+    username: 'both',
+    password: PW,
+    email: 'both@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
   await dk.registerGate(store, GATE_A, 'admina');
   await dk.registerGate(store, GATE_B, 'adminb');
   await dk.grantAccess(store, GATE_A.phoneNumber, 'both', 'editor', 'admina');
   await dk.grantAccess(store, GATE_B.phoneNumber, 'both', 'editor', 'adminb');
-  await dk.run(store, "UPDATE users SET email = 'admina@oakridge.org', pending_email = NULL WHERE username = 'admina'");
-  await dk.run(store, "UPDATE users SET email = 'adminb@pinecrest.org', pending_email = NULL WHERE username = 'adminb'");
-  await dk.run(store, "UPDATE users SET email = 'both@example.org', pending_email = NULL WHERE username = 'both'");
+  await dk.run(
+    store,
+    "UPDATE users SET email = 'admina@oakridge.org', pending_email = NULL WHERE username = 'admina'",
+  );
+  await dk.run(
+    store,
+    "UPDATE users SET email = 'adminb@pinecrest.org', pending_email = NULL WHERE username = 'adminb'",
+  );
+  await dk.run(
+    store,
+    "UPDATE users SET email = 'both@example.org', pending_email = NULL WHERE username = 'both'",
+  );
 }
 
 function withServer(
@@ -136,8 +177,17 @@ function withServer(
     call: (
       method: string,
       url: string,
-      reqOpts?: { body?: Record<string, unknown>; cookie?: string; headers?: Record<string, string> },
-    ) => Promise<{ status: number; body: Record<string, unknown>; raw: Buffer; headers: Record<string, string> }>;
+      reqOpts?: {
+        body?: Record<string, unknown>;
+        cookie?: string;
+        headers?: Record<string, string>;
+      },
+    ) => Promise<{
+      status: number;
+      body: Record<string, unknown>;
+      raw: Buffer;
+      headers: Record<string, string>;
+    }>;
     sessionCookieFor: (username: string, sOpts?: { strong?: boolean }) => Promise<string>;
   }) => Promise<void>,
 ) {
@@ -146,26 +196,35 @@ function withServer(
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
     const port = await freePort();
     const file = path.join(dir, 'config.json');
-    fs.writeFileSync(file, JSON.stringify({
-      server: {
-        port,
-        publicHost: 'hub.example.com',
-        internalHosts: opts.internalHosts ?? ['api:8080'],
-        customDomains: {
-          enabled: true,
-          cnameTarget: 'hub.example.com',
-          aTargets: ['203.0.113.10', '2001:db8::1'],
-          requireTxt: true,
-          ...opts.customDomains,
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        server: {
+          port,
+          publicHost: 'hub.example.com',
+          internalHosts: opts.internalHosts ?? ['api:8080'],
+          customDomains: {
+            enabled: true,
+            cnameTarget: 'hub.example.com',
+            aTargets: ['203.0.113.10', '2001:db8::1'],
+            requireTxt: true,
+            ...opts.customDomains,
+          },
         },
-      },
-      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-    }), { mode: 0o600 });
+        paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      }),
+      { mode: 0o600 },
+    );
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const mailer: dk.Mailer | null = opts.sentEmails
       ? {
           async sendMail(msg) {
-            must(opts.sentEmails).push({ to: msg.to, subject: msg.subject, text: msg.text, html: msg.html });
+            must(opts.sentEmails).push({
+              to: msg.to,
+              subject: msg.subject,
+              text: msg.text,
+              html: msg.html,
+            });
           },
         }
       : null;
@@ -178,14 +237,27 @@ function withServer(
     });
     const origLog = console.log;
     console.log = () => {};
-    try { await app.start(); } finally { console.log = origLog; }
+    try {
+      await app.start();
+    } finally {
+      console.log = origLog;
+    }
     const store = app.db();
 
     const call = (
       method: string,
       reqUrl: string,
-      reqOpts: { body?: Record<string, unknown>; cookie?: string; headers?: Record<string, string> } = {},
-    ): Promise<{ status: number; body: Record<string, unknown>; raw: Buffer; headers: Record<string, string> }> =>
+      reqOpts: {
+        body?: Record<string, unknown>;
+        cookie?: string;
+        headers?: Record<string, string>;
+      } = {},
+    ): Promise<{
+      status: number;
+      body: Record<string, unknown>;
+      raw: Buffer;
+      headers: Record<string, string>;
+    }> =>
       new Promise((resolve, reject) => {
         const payload = reqOpts.body === undefined ? null : JSON.stringify(reqOpts.body);
         const headers: Record<string, string | number> = {
@@ -200,28 +272,39 @@ function withServer(
           headers['Content-Type'] = 'application/json';
           headers['Content-Length'] = Buffer.byteLength(payload);
         }
-        const req = http.request({ host: '127.0.0.1', port, method, path: reqUrl, headers }, (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => { chunks.push(chunk); });
-          res.on('end', () => {
-            const raw = Buffer.concat(chunks);
-            const resHeaders: Record<string, string> = {};
-            for (const [k, v] of Object.entries(res.headers)) {
-              resHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
-            }
-            let parsed: Record<string, unknown> = {};
-            if ((resHeaders['content-type'] || '').includes('application/json') && raw.length > 0) {
-              parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
-            }
-            resolve({ status: res.statusCode || 0, body: parsed, raw, headers: resHeaders });
-          });
-        });
+        const req = http.request(
+          { host: '127.0.0.1', port, method, path: reqUrl, headers },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => {
+              chunks.push(chunk);
+            });
+            res.on('end', () => {
+              const raw = Buffer.concat(chunks);
+              const resHeaders: Record<string, string> = {};
+              for (const [k, v] of Object.entries(res.headers)) {
+                resHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
+              }
+              let parsed: Record<string, unknown> = {};
+              if (
+                (resHeaders['content-type'] || '').includes('application/json') &&
+                raw.length > 0
+              ) {
+                parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+              }
+              resolve({ status: res.statusCode || 0, body: parsed, raw, headers: resHeaders });
+            });
+          },
+        );
         req.on('error', reject);
         if (payload !== null) req.write(payload);
         req.end();
       });
 
-    const sessionCookieFor = async (username: string, sOpts: { strong?: boolean } = {}): Promise<string> => {
+    const sessionCookieFor = async (
+      username: string,
+      sOpts: { strong?: boolean } = {},
+    ): Promise<string> => {
       const token = await dk.createSession(store, username, { strong: Boolean(sOpts.strong) });
       return `sid=${token}`;
     };
@@ -245,10 +328,19 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
   test('1. FQDN normalization, IDN/punycode rejection, IP literals, reserved suffixes, and reserved host + subdomain denylist', () => {
     const reserved = ['hub.example.org', 'legacy.example.net'];
 
-    assert.strictEqual(dk.normalizeCustomDomain('  Gate.OakRidge.ORG.  ', reserved), 'gate.oakridge.org');
-    assert.strictEqual(dk.normalizeCustomDomain('hoa-1.sub.community.co.uk', reserved), 'hoa-1.sub.community.co.uk');
+    assert.strictEqual(
+      dk.normalizeCustomDomain('  Gate.OakRidge.ORG.  ', reserved),
+      'gate.oakridge.org',
+    );
+    assert.strictEqual(
+      dk.normalizeCustomDomain('hoa-1.sub.community.co.uk', reserved),
+      'hoa-1.sub.community.co.uk',
+    );
     assert.strictEqual(dk.normalizeCustomDomain('a1.b2.com', reserved), 'a1.b2.com');
-    assert.strictEqual(dk.normalizeCustomDomain('gate--east.example.org', reserved), 'gate--east.example.org');
+    assert.strictEqual(
+      dk.normalizeCustomDomain('gate--east.example.org', reserved),
+      'gate--east.example.org',
+    );
 
     const invalidInputs: unknown[] = [
       '',
@@ -303,153 +395,253 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
       assert.throws(
         () => dk.normalizeCustomDomain(punycode, reserved),
         (err: Error & { status?: number }) =>
-          err.status === 400 && err.message === 'Punycode (xn--) internationalized domains are not allowed',
+          err.status === 400 &&
+          err.message === 'Punycode (xn--) internationalized domains are not allowed',
         `expected punycode error for ${punycode}`,
       );
     }
   });
 
-  test('2. Anti-squatting: competing pending claims, first-to-verify wins & cleans loser, verified domain rejects 409, expiry sweep', withStore(async (store) => {
-    await seedTwoGates(store);
-    const cfg: dk.CustomDomainsConfig = {
-      enabled: true,
-      cnameTarget: 'hub.example.com',
-      aTargets: ['203.0.113.10'],
-      requireTxt: true,
-    };
+  test(
+    '2. Anti-squatting: competing pending claims, first-to-verify wins & cleans loser, verified domain rejects 409, expiry sweep',
+    withStore(async (store) => {
+      await seedTwoGates(store);
+      const cfg: dk.CustomDomainsConfig = {
+        enabled: true,
+        cnameTarget: 'hub.example.com',
+        aTargets: ['203.0.113.10'],
+        requireTxt: true,
+      };
 
-    // Both Gate A and Gate B can stage the same pending domain without locking out the legitimate owner.
-    const a1 = await dk.setGateDomain(store, GATE_A.phoneNumber, 'gate.hoa.org', ['hub.example.com'], cfg);
-    assert.strictEqual(a1.domain?.status, 'pending');
-    assert.strictEqual(a1.expected.txtName, '_doorking-verify.gate.hoa.org');
-    assert.ok(a1.expected.txtValue?.startsWith('doorking-verify='));
+      // Both Gate A and Gate B can stage the same pending domain without locking out the legitimate owner.
+      const a1 = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'gate.hoa.org',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(a1.domain?.status, 'pending');
+      assert.strictEqual(a1.expected.txtName, '_doorking-verify.gate.hoa.org');
+      assert.ok(a1.expected.txtValue?.startsWith('doorking-verify='));
 
-    // Re-saving the SAME pending domain preserves its verification token.
-    const a1Same = await dk.setGateDomain(store, GATE_A.phoneNumber, 'GATE.HOA.ORG.', ['hub.example.com'], cfg);
-    assert.strictEqual(a1Same.expected.txtValue, a1.expected.txtValue);
+      // Re-saving the SAME pending domain preserves its verification token.
+      const a1Same = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'GATE.HOA.ORG.',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(a1Same.expected.txtValue, a1.expected.txtValue);
 
-    const b1 = await dk.setGateDomain(store, GATE_B.phoneNumber, 'gate.hoa.org', ['hub.example.com'], cfg);
-    assert.strictEqual(b1.domain?.status, 'pending');
-    assert.notStrictEqual(b1.expected.txtValue, a1.expected.txtValue, 'distinct gates get distinct TXT tokens');
+      const b1 = await dk.setGateDomain(
+        store,
+        GATE_B.phoneNumber,
+        'gate.hoa.org',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(b1.domain?.status, 'pending');
+      assert.notStrictEqual(
+        b1.expected.txtValue,
+        a1.expected.txtValue,
+        'distinct gates get distinct TXT tokens',
+      );
 
-    // Gate A verifies first (with Gate A's TXT token) -> promoted to verified, Gate B's pending claim is deleted!
-    const resolver = makeMockResolver({
-      cname: { 'gate.hoa.org': ['hub.example.com'] },
-      txt: { '_doorking-verify.gate.hoa.org': [[must(a1.expected.txtValue)]] },
-    });
-    const verifiedA = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfg, resolver);
-    assert.strictEqual(verifiedA.ok, true);
-    assert.strictEqual(verifiedA.domain?.status, 'verified');
-    assert.strictEqual(verifiedA.domain?.recordType, 'cname');
-    assert.ok(verifiedA.domain?.verifiedAt);
+      // Gate A verifies first (with Gate A's TXT token) -> promoted to verified, Gate B's pending claim is deleted!
+      const resolver = makeMockResolver({
+        cname: { 'gate.hoa.org': ['hub.example.com'] },
+        txt: { '_doorking-verify.gate.hoa.org': [[must(a1.expected.txtValue)]] },
+      });
+      const verifiedA = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfg, resolver);
+      assert.strictEqual(verifiedA.ok, true);
+      assert.strictEqual(verifiedA.domain?.status, 'verified');
+      assert.strictEqual(verifiedA.domain?.recordType, 'cname');
+      assert.ok(verifiedA.domain?.verifiedAt);
 
-    // F2: Re-saving the SAME already-verified domain is an idempotent no-op (keeps verified status, verifiedAt, token).
-    const a1Idempotent = await dk.setGateDomain(store, GATE_A.phoneNumber, 'GATE.HOA.ORG.', ['hub.example.com'], cfg);
-    assert.strictEqual(a1Idempotent.domain?.status, 'verified');
-    assert.strictEqual(a1Idempotent.domain?.verifiedAt, verifiedA.domain?.verifiedAt);
-    assert.strictEqual(a1Idempotent.domain?.recordType, 'cname');
-    assert.strictEqual(a1Idempotent.expected.txtValue, a1.expected.txtValue);
+      // F2: Re-saving the SAME already-verified domain is an idempotent no-op (keeps verified status, verifiedAt, token).
+      const a1Idempotent = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'GATE.HOA.ORG.',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(a1Idempotent.domain?.status, 'verified');
+      assert.strictEqual(a1Idempotent.domain?.verifiedAt, verifiedA.domain?.verifiedAt);
+      assert.strictEqual(a1Idempotent.domain?.recordType, 'cname');
+      assert.strictEqual(a1Idempotent.expected.txtValue, a1.expected.txtValue);
 
-    // Gate B's competing pending claim was evicted upon Gate A verification.
-    const bAfter = await dk.getGateDomain(store, GATE_B.phoneNumber, cfg);
-    assert.strictEqual(bAfter.domain, null);
+      // Gate B's competing pending claim was evicted upon Gate A verification.
+      const bAfter = await dk.getGateDomain(store, GATE_B.phoneNumber, cfg);
+      assert.strictEqual(bAfter.domain, null);
 
-    // Gate B trying to claim the verified domain now fails with 409.
-    await assert.rejects(
-      () => dk.setGateDomain(store, GATE_B.phoneNumber, 'gate.hoa.org', ['hub.example.com'], cfg),
-      (err: Error & { status?: number }) => err.status === 409,
-    );
+      // Gate B trying to claim the verified domain now fails with 409.
+      await assert.rejects(
+        () => dk.setGateDomain(store, GATE_B.phoneNumber, 'gate.hoa.org', ['hub.example.com'], cfg),
+        (err: Error & { status?: number }) => err.status === 409,
+      );
 
-    // Changing Gate A from verified to a new domain resets status to pending with a fresh TXT token.
-    const a2 = await dk.setGateDomain(store, GATE_A.phoneNumber, 'portal.hoa.org', ['hub.example.com'], cfg);
-    assert.strictEqual(a2.domain?.status, 'pending');
-    assert.notStrictEqual(a2.expected.txtValue, a1.expected.txtValue);
+      // Changing Gate A from verified to a new domain resets status to pending with a fresh TXT token.
+      const a2 = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'portal.hoa.org',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(a2.domain?.status, 'pending');
+      assert.notStrictEqual(a2.expected.txtValue, a1.expected.txtValue);
 
-    // Expired pending sweep removes stale pending domains (> 7 days based on created_at) while keeping fresh pending domains.
-    await dk.setGateDomain(store, GATE_B.phoneNumber, 'stale.hoa.org', ['hub.example.com'], cfg);
-    await dk.run(store, "UPDATE gate_domains SET created_at = now() - interval '8 days' WHERE phone = $1", [GATE_B.phoneNumber]);
-    const swept = await dk.sweepExpiredPendingDomains(store);
-    assert.strictEqual(swept, 1);
-    assert.strictEqual((await dk.getGateDomain(store, GATE_B.phoneNumber, cfg)).domain, null);
-    assert.strictEqual((await dk.getGateDomain(store, GATE_A.phoneNumber, cfg)).domain?.domain, 'portal.hoa.org');
-  }));
+      // Expired pending sweep removes stale pending domains (> 7 days based on created_at) while keeping fresh pending domains.
+      await dk.setGateDomain(store, GATE_B.phoneNumber, 'stale.hoa.org', ['hub.example.com'], cfg);
+      await dk.run(
+        store,
+        "UPDATE gate_domains SET created_at = now() - interval '8 days' WHERE phone = $1",
+        [GATE_B.phoneNumber],
+      );
+      const swept = await dk.sweepExpiredPendingDomains(store);
+      assert.strictEqual(swept, 1);
+      assert.strictEqual((await dk.getGateDomain(store, GATE_B.phoneNumber, cfg)).domain, null);
+      assert.strictEqual(
+        (await dk.getGateDomain(store, GATE_A.phoneNumber, cfg)).domain?.domain,
+        'portal.hoa.org',
+      );
+    }),
+  );
 
-  test('3. DNS verification: CNAME chain, A/AAAA strict subset, stray AAAA & proxy diagnostics, chunked TXT, requireTxt on/off', withStore(async (store) => {
-    await seedTwoGates(store);
-    const cfgTxtOn: dk.CustomDomainsConfig = {
-      enabled: true,
-      cnameTarget: 'hub.example.com',
-      aTargets: ['203.0.113.10', '2001:db8::1'],
-      requireTxt: true,
-    };
-    const cfgTxtOff: dk.CustomDomainsConfig = { ...cfgTxtOn, requireTxt: false };
+  test(
+    '3. DNS verification: CNAME chain, A/AAAA strict subset, stray AAAA & proxy diagnostics, chunked TXT, requireTxt on/off',
+    withStore(async (store) => {
+      await seedTwoGates(store);
+      const cfgTxtOn: dk.CustomDomainsConfig = {
+        enabled: true,
+        cnameTarget: 'hub.example.com',
+        aTargets: ['203.0.113.10', '2001:db8::1'],
+        requireTxt: true,
+      };
+      const cfgTxtOff: dk.CustomDomainsConfig = { ...cfgTxtOn, requireTxt: false };
 
-    const set = await dk.setGateDomain(store, GATE_A.phoneNumber, 'gate.oakridge.org', ['hub.example.com'], cfgTxtOn);
-    const tok = must(set.expected.txtValue);
+      const set = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'gate.oakridge.org',
+        ['hub.example.com'],
+        cfgTxtOn,
+      );
+      const tok = must(set.expected.txtValue);
 
-    // 3a. Multi-hop CNAME chain + chunked TXT record succeeds.
-    const cnameRes = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOn, makeMockResolver({
-      cname: {
-        'gate.oakridge.org': ['alias1.oakridge.org.'],
-        'alias1.oakridge.org': ['HUB.EXAMPLE.COM.'],
-      },
-      txt: {
-        '_doorking-verify.gate.oakridge.org': [[tok.slice(0, 16), tok.slice(16)]],
-      },
-    }));
-    assert.strictEqual(cnameRes.ok, true);
-    assert.strictEqual(cnameRes.domain?.recordType, 'cname');
+      // 3a. Multi-hop CNAME chain + chunked TXT record succeeds.
+      const cnameRes = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOn,
+        makeMockResolver({
+          cname: {
+            'gate.oakridge.org': ['alias1.oakridge.org.'],
+            'alias1.oakridge.org': ['HUB.EXAMPLE.COM.'],
+          },
+          txt: {
+            '_doorking-verify.gate.oakridge.org': [[tok.slice(0, 16), tok.slice(16)]],
+          },
+        }),
+      );
+      assert.strictEqual(cnameRes.ok, true);
+      assert.strictEqual(cnameRes.domain?.recordType, 'cname');
 
-    // Reset to pending for A/AAAA tests.
-    await dk.setGateDomain(store, GATE_A.phoneNumber, 'apex.oakridge.org', ['hub.example.com'], cfgTxtOn);
-    const apexTok = must((await dk.getGateDomain(store, GATE_A.phoneNumber, cfgTxtOn)).expected.txtValue);
+      // Reset to pending for A/AAAA tests.
+      await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'apex.oakridge.org',
+        ['hub.example.com'],
+        cfgTxtOn,
+      );
+      const apexTok = must(
+        (await dk.getGateDomain(store, GATE_A.phoneNumber, cfgTxtOn)).expected.txtValue,
+      );
 
-    // 3b. Missing TXT fails when requireTxt=true.
-    const noTxt = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOn, makeMockResolver({
-      a: { 'apex.oakridge.org': ['203.0.113.10'] },
-    }));
-    assert.strictEqual(noTxt.ok, false);
-    assert.match(noTxt.error || '', /TXT record/i);
-    assert.ok(noTxt.domain?.lastCheckedAt);
-    assert.strictEqual(noTxt.domain?.status, 'pending');
+      // 3b. Missing TXT fails when requireTxt=true.
+      const noTxt = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOn,
+        makeMockResolver({
+          a: { 'apex.oakridge.org': ['203.0.113.10'] },
+        }),
+      );
+      assert.strictEqual(noTxt.ok, false);
+      assert.match(noTxt.error || '', /TXT record/i);
+      assert.ok(noTxt.domain?.lastCheckedAt);
+      assert.strictEqual(noTxt.domain?.status, 'pending');
 
-    // 3c. Stray AAAA pointing elsewhere while A matches fails with explicit AAAA diagnostic!
-    const strayAaaa = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOff, makeMockResolver({
-      a: { 'apex.oakridge.org': ['203.0.113.10'] },
-      aaaa: { 'apex.oakridge.org': ['2606:4700::1111'] },
-    }));
-    assert.strictEqual(strayAaaa.ok, false);
-    assert.match(strayAaaa.error || '', /AAAA/i);
-    assert.match(strayAaaa.error || '', /2606:4700::1111/);
+      // 3c. Stray AAAA pointing elsewhere while A matches fails with explicit AAAA diagnostic!
+      const strayAaaa = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOff,
+        makeMockResolver({
+          a: { 'apex.oakridge.org': ['203.0.113.10'] },
+          aaaa: { 'apex.oakridge.org': ['2606:4700::1111'] },
+        }),
+      );
+      assert.strictEqual(strayAaaa.ok, false);
+      assert.match(strayAaaa.error || '', /AAAA/i);
+      assert.match(strayAaaa.error || '', /2606:4700::1111/);
 
-    // 3d. Proxied / mismatched IPv4 produces Cloudflare DNS-only diagnostic.
-    const proxied = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOff, makeMockResolver({
-      a: { 'apex.oakridge.org': ['104.21.55.12'] },
-    }));
-    assert.strictEqual(proxied.ok, false);
-    assert.match(proxied.error || '', /104\.21\.55\.12/);
-    assert.match(proxied.error || '', /DNS only/i);
+      // 3d. Proxied / mismatched IPv4 produces Cloudflare DNS-only diagnostic.
+      const proxied = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOff,
+        makeMockResolver({
+          a: { 'apex.oakridge.org': ['104.21.55.12'] },
+        }),
+      );
+      assert.strictEqual(proxied.ok, false);
+      assert.match(proxied.error || '', /104\.21\.55\.12/);
+      assert.match(proxied.error || '', /DNS only/i);
 
-    // 3e. Matching A + IPv6 (uncompressed form normalized) with requireTxt=false succeeds without TXT!
-    const aBoth = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOff, makeMockResolver({
-      a: { 'apex.oakridge.org': ['203.0.113.10'] },
-      aaaa: { 'apex.oakridge.org': ['2001:0db8:0000:0000:0000:0000:0000:0001'] },
-    }));
-    assert.strictEqual(aBoth.ok, true);
-    assert.strictEqual(aBoth.domain?.recordType, 'a');
-    assert.strictEqual(aBoth.domain?.status, 'verified');
+      // 3e. Matching A + IPv6 (uncompressed form normalized) with requireTxt=false succeeds without TXT!
+      const aBoth = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOff,
+        makeMockResolver({
+          a: { 'apex.oakridge.org': ['203.0.113.10'] },
+          aaaa: { 'apex.oakridge.org': ['2001:0db8:0000:0000:0000:0000:0000:0001'] },
+        }),
+      );
+      assert.strictEqual(aBoth.ok, true);
+      assert.strictEqual(aBoth.domain?.recordType, 'a');
+      assert.strictEqual(aBoth.domain?.status, 'verified');
 
-    // 3f. With requireTxt=true and exact TXT token, A record also succeeds.
-    await dk.setGateDomain(store, GATE_A.phoneNumber, 'apex2.oakridge.org', ['hub.example.com'], cfgTxtOn);
-    const apex2Tok = must((await dk.getGateDomain(store, GATE_A.phoneNumber, cfgTxtOn)).expected.txtValue);
-    const aWithTxt = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfgTxtOn, makeMockResolver({
-      a: { 'apex2.oakridge.org': ['203.0.113.10'] },
-      txt: { '_doorking-verify.apex2.oakridge.org': [[apex2Tok]] },
-    }));
-    assert.strictEqual(aWithTxt.ok, true);
-    assert.strictEqual(aWithTxt.domain?.recordType, 'a');
-    assert.ok(apexTok.startsWith('doorking-verify='));
-  }));
+      // 3f. With requireTxt=true and exact TXT token, A record also succeeds.
+      await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'apex2.oakridge.org',
+        ['hub.example.com'],
+        cfgTxtOn,
+      );
+      const apex2Tok = must(
+        (await dk.getGateDomain(store, GATE_A.phoneNumber, cfgTxtOn)).expected.txtValue,
+      );
+      const aWithTxt = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfgTxtOn,
+        makeMockResolver({
+          a: { 'apex2.oakridge.org': ['203.0.113.10'] },
+          txt: { '_doorking-verify.apex2.oakridge.org': [[apex2Tok]] },
+        }),
+      );
+      assert.strictEqual(aWithTxt.ok, true);
+      assert.strictEqual(aWithTxt.domain?.recordType, 'a');
+      assert.ok(apexTok.startsWith('doorking-verify='));
+    }),
+  );
 
   test('4. Full HTTP integration: CRUD, step-up, /internal/* guards, dynamic Host/Origin/RP/redirectUris, host-scoped branding & SSO, per-gate email URLs, delete eviction', async () => {
     const dnsState: MockDnsRecords = { cname: {}, a: {}, aaaa: {}, txt: {} };
@@ -457,7 +649,12 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
 
     await withServer(
       {
-        customDomains: { enabled: true, cnameTarget: 'hub.example.com', aTargets: ['203.0.113.10'], requireTxt: true },
+        customDomains: {
+          enabled: true,
+          cnameTarget: 'hub.example.com',
+          aTargets: ['203.0.113.10'],
+          requireTxt: true,
+        },
         internalHosts: ['api:8080'],
         domainResolver: makeMockResolver(dnsState),
         sentEmails,
@@ -469,15 +666,22 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         const weakACookie = await sessionCookieFor('admina', { strong: false });
 
         // Add passkey to admina so step-up enforcement triggers on weak sessions.
-        await dk.run(store,
+        await dk.run(
+          store,
           `INSERT INTO passkeys (id, username, rp_id, name, public_key, counter, transports, device_type, backed_up, created_at)
            VALUES ('pk-dom', 'admina', 'hub.example.com', 'Key', $1, 0, '[]', 'singleDevice', false, now())`,
-          [Buffer.from([1, 2, 3])]);
+          [Buffer.from([1, 2, 3])],
+        );
 
         // Upload branding + slug for Gate A; create SSO provider A (showOnLogin=false) on Gate A and SSO provider B (showOnLogin=true) on Gate B.
         const logoRes = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
           cookie: adminACookie,
-          body: { data: VALID_PNG_1X1.toString('base64'), contentType: 'image/png', logoMode: 'with_name', slug: 'oak-ridge' },
+          body: {
+            data: VALID_PNG_1X1.toString('base64'),
+            contentType: 'image/png',
+            logoMode: 'with_name',
+            slug: 'oak-ridge',
+          },
         });
         assert.strictEqual(logoRes.status, 200);
 
@@ -512,7 +716,9 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         const provBId = String((ssoBRes.body.provider as Record<string, unknown>).id);
 
         // Step-up check: GET /domain works with weak session; PUT /domain requires step-up.
-        const getWeak = await call('GET', `/api/gates/${GATE_A.phoneNumber}/domain`, { cookie: weakACookie });
+        const getWeak = await call('GET', `/api/gates/${GATE_A.phoneNumber}/domain`, {
+          cookie: weakACookie,
+        });
         assert.strictEqual(getWeak.status, 200);
         assert.strictEqual(getWeak.body.enabled, true);
         assert.strictEqual(getWeak.body.domain, null);
@@ -531,11 +737,16 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         });
         assert.strictEqual(setRes.status, 200);
         const expected = setRes.body.expected as Record<string, unknown>;
-        assert.strictEqual((setRes.body.domain as Record<string, unknown>).domain, 'gate.oakridge.org');
+        assert.strictEqual(
+          (setRes.body.domain as Record<string, unknown>).domain,
+          'gate.oakridge.org',
+        );
         assert.strictEqual((setRes.body.domain as Record<string, unknown>).status, 'pending');
 
         // Before verification: custom domain Host is rejected (403) and /internal/caddy/ask rejects it (403).
-        const preHost = await call('GET', '/api/session', { headers: { Host: 'gate.oakridge.org' } });
+        const preHost = await call('GET', '/api/session', {
+          headers: { Host: 'gate.oakridge.org' },
+        });
         assert.strictEqual(preHost.status, 403);
 
         const askPending = await call('GET', '/internal/caddy/ask?domain=gate.oakridge.org', {
@@ -583,15 +794,23 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(allowedRes.status, 200);
         assert.ok((allowedRes.body.hosts as string[]).includes('hub.example.com'));
         assert.ok((allowedRes.body.hosts as string[]).includes('gate.oakridge.org'));
-        assert.strictEqual((allowedRes.body.hosts as string[]).includes('api:8080'), false, 'internalHosts excluded from public hosts');
-        assert.deepStrictEqual(allowedRes.body.gateDomains, [{
-          phone: GATE_A.phoneNumber,
-          domain: 'gate.oakridge.org',
-          slug: 'oak-ridge',
-        }]);
+        assert.strictEqual(
+          (allowedRes.body.hosts as string[]).includes('api:8080'),
+          false,
+          'internalHosts excluded from public hosts',
+        );
+        assert.deepStrictEqual(allowedRes.body.gateDomains, [
+          {
+            phone: GATE_A.phoneNumber,
+            domain: 'gate.oakridge.org',
+            slug: 'oak-ridge',
+          },
+        ]);
 
         // GET /api/gates/:phone/sso on Gate A returns BOTH custom domain and hub callback in redirectUris, and NO globalProviders!
-        const ssoListA = await call('GET', `/api/gates/${GATE_A.phoneNumber}/sso`, { cookie: adminACookie });
+        const ssoListA = await call('GET', `/api/gates/${GATE_A.phoneNumber}/sso`, {
+          cookie: adminACookie,
+        });
         assert.strictEqual(ssoListA.status, 200);
         assert.strictEqual('globalProviders' in ssoListA.body, false);
         const dtoA = must((ssoListA.body.providers as Array<Record<string, unknown>>)[0]);
@@ -599,13 +818,21 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           `https://gate.oakridge.org/api/sso/${provAId}/callback`,
           `https://hub.example.com/api/sso/${provAId}/callback`,
         ]);
-        assert.strictEqual(dtoA.redirectUri, `https://gate.oakridge.org/api/sso/${provAId}/callback`);
+        assert.strictEqual(
+          dtoA.redirectUri,
+          `https://gate.oakridge.org/api/sso/${provAId}/callback`,
+        );
 
         // Host-based Sign-In auto-branding & strict custom-domain SSO isolation:
         // On bare hub.example.com: NEVER expose any gate's SSO buttons before email lookup, even when provB has showOnLogin=true.
-        const hubSession = await call('GET', '/api/session', { headers: { Host: 'hub.example.com' } });
+        const hubSession = await call('GET', '/api/session', {
+          headers: { Host: 'hub.example.com' },
+        });
         assert.strictEqual(hubSession.status, 200);
-        assert.deepStrictEqual((hubSession.body.sso as Array<{ id: string }>).map((p) => p.id), []);
+        assert.deepStrictEqual(
+          (hubSession.body.sso as Array<{ id: string }>).map((p) => p.id),
+          [],
+        );
 
         // On hub.example.com: email-first lookup with adminb@pinecrest.org dynamically reveals provB.
         const hubLookupB = await call('POST', '/api/auth/lookup', {
@@ -613,21 +840,38 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: { identifier: 'adminb@pinecrest.org' },
         });
         assert.strictEqual(hubLookupB.status, 200);
-        assert.deepStrictEqual((hubLookupB.body.providers as Array<{ id: string }>).map((p) => p.id), [provBId]);
+        assert.deepStrictEqual(
+          (hubLookupB.body.providers as Array<{ id: string }>).map((p) => p.id),
+          [provBId],
+        );
 
         // On gate.oakridge.org: auto-brands as Gate A and exposes ONLY provA (NEVER provB)!
-        const customSession = await call('GET', '/api/session', { headers: { Host: 'gate.oakridge.org' } });
+        const customSession = await call('GET', '/api/session', {
+          headers: { Host: 'gate.oakridge.org' },
+        });
         assert.strictEqual(customSession.status, 200);
-        assert.strictEqual((customSession.body.branding as Record<string, unknown>).slug, 'oak-ridge');
-        assert.deepStrictEqual((customSession.body.sso as Array<{ id: string }>).map((p) => p.id), [provAId]);
+        assert.strictEqual(
+          (customSession.body.branding as Record<string, unknown>).slug,
+          'oak-ridge',
+        );
+        assert.deepStrictEqual(
+          (customSession.body.sso as Array<{ id: string }>).map((p) => p.id),
+          [provAId],
+        );
 
         // Via internal Host with ?domain=gate.oakridge.org (used by doorking-mcp): also resolves Gate A branding & provA only!
         const mcpDomainSession = await call('GET', '/api/session?domain=gate.oakridge.org', {
           headers: { Host: 'api:8080' },
         });
         assert.strictEqual(mcpDomainSession.status, 200);
-        assert.strictEqual((mcpDomainSession.body.branding as Record<string, unknown>).slug, 'oak-ridge');
-        assert.deepStrictEqual((mcpDomainSession.body.sso as Array<{ id: string }>).map((p) => p.id), [provAId]);
+        assert.strictEqual(
+          (mcpDomainSession.body.branding as Record<string, unknown>).slug,
+          'oak-ridge',
+        );
+        assert.deepStrictEqual(
+          (mcpDomainSession.body.sso as Array<{ id: string }>).map((p) => p.id),
+          [provAId],
+        );
 
         // POST /api/auth/lookup & POST /api/sso/discover on gate.oakridge.org strictly filter to Gate A!
         const lookupOther = await call('POST', '/api/auth/lookup', {
@@ -635,7 +879,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: { identifier: 'adminb@pinecrest.org' },
         });
         assert.strictEqual(lookupOther.status, 200);
-        assert.strictEqual((lookupOther.body.branding as Record<string, unknown>).slug, 'oak-ridge');
+        assert.strictEqual(
+          (lookupOther.body.branding as Record<string, unknown>).slug,
+          'oak-ridge',
+        );
         assert.deepStrictEqual(lookupOther.body.providers, []);
 
         const lookupOwn = await call('POST', '/api/auth/lookup', {
@@ -643,7 +890,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: { identifier: 'admina@oakridge.org' },
         });
         assert.strictEqual(lookupOwn.status, 200);
-        assert.deepStrictEqual((lookupOwn.body.providers as Array<{ id: string }>).map((p) => p.id), [provAId]);
+        assert.deepStrictEqual(
+          (lookupOwn.body.providers as Array<{ id: string }>).map((p) => p.id),
+          [provAId],
+        );
 
         // POST /api/sso/start & /api/sso/google-nonce on gate.oakridge.org refuse Gate B's provider (403)!
         const crossNonce = await call('POST', '/api/sso/google-nonce', {
@@ -679,9 +929,14 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         });
         assert.strictEqual(afterSignIn.status, 200);
         assert.strictEqual(afterSignIn.body.loggedIn, true);
-        assert.strictEqual((afterSignIn.body.gate as Record<string, unknown>).phoneNumber, GATE_A.phoneNumber);
+        assert.strictEqual(
+          (afterSignIn.body.gate as Record<string, unknown>).phoneNumber,
+          GATE_A.phoneNumber,
+        );
 
-        const waitForEmail = async (pred: (m: { to: string; subject: string; text: string; html?: string }) => boolean) => {
+        const waitForEmail = async (
+          pred: (m: { to: string; subject: string; text: string; html?: string }) => boolean,
+        ) => {
           const deadline = Date.now() + 3000;
           while (Date.now() < deadline) {
             const hit = sentEmails.find(pred);
@@ -695,12 +950,22 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         sentEmails.length = 0;
         const shareA = await call('POST', `/api/gates/${GATE_A.phoneNumber}/users`, {
           cookie: adminACookie,
-          body: { username: 'inviteea', email: 'inviteea@oakridge.org', role: 'editor', invite: true },
+          body: {
+            username: 'inviteea',
+            email: 'inviteea@oakridge.org',
+            role: 'editor',
+            invite: true,
+          },
         });
         assert.strictEqual(shareA.status, 201);
         const shareB = await call('POST', `/api/gates/${GATE_B.phoneNumber}/users`, {
           cookie: adminBCookie,
-          body: { username: 'inviteeb', email: 'inviteeb@pinecrest.org', role: 'editor', invite: true },
+          body: {
+            username: 'inviteeb',
+            email: 'inviteeb@pinecrest.org',
+            role: 'editor',
+            invite: true,
+          },
         });
         assert.strictEqual(shareB.status, 201);
 
@@ -708,8 +973,14 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         const emailB = await waitForEmail((m) => m.to === 'inviteeb@pinecrest.org');
         assert.ok(emailA, 'Gate A invite email delivered');
         assert.ok(emailB, 'Gate B invite email delivered');
-        assert.ok(emailA.text.includes('https://gate.oakridge.org/'), 'Gate A email uses verified custom domain');
-        assert.ok(emailB.text.includes('https://hub.example.com/'), 'Gate B email falls back to hub domain');
+        assert.ok(
+          emailA.text.includes('https://gate.oakridge.org/'),
+          'Gate A email uses verified custom domain',
+        );
+        assert.ok(
+          emailB.text.includes('https://hub.example.com/'),
+          'Gate B email falls back to hub domain',
+        );
 
         // Password reset requested on gate.oakridge.org uses https://gate.oakridge.org!
         sentEmails.length = 0;
@@ -719,13 +990,20 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         });
         assert.strictEqual(resetRes.status, 200);
         const resetEmail = await waitForEmail((m) => m.to === 'admina@oakridge.org');
-        assert.ok(resetEmail?.text.includes('https://gate.oakridge.org/'), 'password reset uses custom domain');
+        assert.ok(
+          resetEmail?.text.includes('https://gate.oakridge.org/'),
+          'password reset uses custom domain',
+        );
 
         // DELETE /api/gates/:phone/domain immediately evicts the custom domain from Host allowlist and /internal/caddy/ask!
-        const delRes = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/domain`, { cookie: adminACookie });
+        const delRes = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/domain`, {
+          cookie: adminACookie,
+        });
         assert.strictEqual(delRes.status, 200);
 
-        const afterDelHost = await call('GET', '/api/session', { headers: { Host: 'gate.oakridge.org' } });
+        const afterDelHost = await call('GET', '/api/session', {
+          headers: { Host: 'gate.oakridge.org' },
+        });
         assert.strictEqual(afterDelHost.status, 403);
         const afterDelAsk = await call('GET', '/internal/caddy/ask?domain=gate.oakridge.org', {
           headers: { Host: 'api:8080' },
@@ -740,8 +1018,14 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(setAgain.status, 200);
         let saw429 = false;
         for (let i = 0; i < 11; i++) {
-          const r = await call('POST', `/api/gates/${GATE_A.phoneNumber}/domain/verify`, { cookie: adminACookie, body: {} });
-          if (r.status === 429) { saw429 = true; break; }
+          const r = await call('POST', `/api/gates/${GATE_A.phoneNumber}/domain/verify`, {
+            cookie: adminACookie,
+            body: {},
+          });
+          if (r.status === 429) {
+            saw429 = true;
+            break;
+          }
         }
         assert.strictEqual(saw429, true, 'verify endpoint must rate-limit at 10 per 15m');
 
@@ -752,18 +1036,37 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         });
         assert.strictEqual(setB.status, 200);
         must(dnsState.cname)['gate.pinecrest.org'] = ['hub.example.com'];
-        must(dnsState.txt)['_doorking-verify.gate.pinecrest.org'] = [[dk.toText((setB.body.expected as Record<string, unknown>).txtValue)]];
-        const verB = await call('POST', `/api/gates/${GATE_B.phoneNumber}/domain/verify`, { cookie: adminBCookie, body: {} });
+        must(dnsState.txt)['_doorking-verify.gate.pinecrest.org'] = [
+          [dk.toText((setB.body.expected as Record<string, unknown>).txtValue)],
+        ];
+        const verB = await call('POST', `/api/gates/${GATE_B.phoneNumber}/domain/verify`, {
+          cookie: adminBCookie,
+          body: {},
+        });
         assert.strictEqual(verB.status, 200);
         assert.strictEqual(verB.body.ok, true);
-        assert.strictEqual((await call('GET', '/internal/caddy/ask?domain=gate.pinecrest.org', { headers: { Host: 'api:8080' } })).status, 200);
+        assert.strictEqual(
+          (
+            await call('GET', '/internal/caddy/ask?domain=gate.pinecrest.org', {
+              headers: { Host: 'api:8080' },
+            })
+          ).status,
+          200,
+        );
 
         const delGateB = await call('POST', `/api/gates/${GATE_B.phoneNumber}/delete-data`, {
           cookie: adminBCookie,
           body: { confirm: true },
         });
         assert.strictEqual(delGateB.status, 200);
-        assert.strictEqual((await call('GET', '/internal/caddy/ask?domain=gate.pinecrest.org', { headers: { Host: 'api:8080' } })).status, 403);
+        assert.strictEqual(
+          (
+            await call('GET', '/internal/caddy/ask?domain=gate.pinecrest.org', {
+              headers: { Host: 'api:8080' },
+            })
+          ).status,
+          403,
+        );
       },
     )();
   });
@@ -772,85 +1075,138 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cfg-f1-'));
     try {
       const file = path.join(dir, 'config.json');
-      fs.writeFileSync(file, JSON.stringify({
-        server: { publicHost: 'hub.example.com' },
-        sso: { providers: [{ id: 'legacy', clientSecret: 'super-secret-legacy-value' }] },
-      }), { mode: 0o600 });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          server: { publicHost: 'hub.example.com' },
+          sso: { providers: [{ id: 'legacy', clientSecret: 'super-secret-legacy-value' }] },
+        }),
+        { mode: 0o600 },
+      );
       assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown section "sso"/);
 
-      fs.writeFileSync(file, JSON.stringify({
-        server: { publicHost: 'hub.example.com', extraPublicHosts: ['alt.example.net'] },
-      }), { mode: 0o600 });
-      assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown setting "server\.extraPublicHosts"/);
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          server: { publicHost: 'hub.example.com', extraPublicHosts: ['alt.example.net'] },
+        }),
+        { mode: 0o600 },
+      );
+      assert.throws(
+        () => dk.loadConfig({ file, env: {}, args: [] }),
+        /unknown setting "server\.extraPublicHosts"/,
+      );
 
       // Other unknown top-level sections remain strictly rejected.
       fs.writeFileSync(file, JSON.stringify({ unknownSection: {} }), { mode: 0o600 });
-      assert.throws(() => dk.loadConfig({ file, env: {}, args: [] }), /unknown section "unknownSection"/);
+      assert.throws(
+        () => dk.loadConfig({ file, env: {}, args: [] }),
+        /unknown section "unknownSection"/,
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('6. F7: verification failure and re-saving the same pending domain do not extend the 7-day expiry clock', withStore(async (store) => {
-    await seedTwoGates(store);
-    const cfg: dk.CustomDomainsConfig = {
-      enabled: true,
-      cnameTarget: 'hub.example.com',
-      aTargets: ['203.0.113.10'],
-      requireTxt: true,
-    };
+  test(
+    '6. F7: verification failure and re-saving the same pending domain do not extend the 7-day expiry clock',
+    withStore(async (store) => {
+      await seedTwoGates(store);
+      const cfg: dk.CustomDomainsConfig = {
+        enabled: true,
+        cnameTarget: 'hub.example.com',
+        aTargets: ['203.0.113.10'],
+        requireTxt: true,
+      };
 
-    const initial = await dk.setGateDomain(store, GATE_A.phoneNumber, 'expiring.hoa.org', ['hub.example.com'], cfg);
-    await dk.run(
-      store,
-      "UPDATE gate_domains SET created_at = now() - interval '8 days', updated_at = now() - interval '8 days' WHERE phone = $1",
-      [GATE_A.phoneNumber],
-    );
-    const beforeFail = await dk.one<{ created_at: Date | string; updated_at: Date | string }>(
-      store,
-      'SELECT created_at, updated_at FROM gate_domains WHERE phone = $1',
-      [GATE_A.phoneNumber],
-    );
-    assert.ok(beforeFail);
+      const initial = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'expiring.hoa.org',
+        ['hub.example.com'],
+        cfg,
+      );
+      await dk.run(
+        store,
+        "UPDATE gate_domains SET created_at = now() - interval '8 days', updated_at = now() - interval '8 days' WHERE phone = $1",
+        [GATE_A.phoneNumber],
+      );
+      const beforeFail = await dk.one<{ created_at: Date | string; updated_at: Date | string }>(
+        store,
+        'SELECT created_at, updated_at FROM gate_domains WHERE phone = $1',
+        [GATE_A.phoneNumber],
+      );
+      assert.ok(beforeFail);
 
-    // Failed verification records last_checked_at & last_error without touching updated_at or created_at.
-    const failed = await dk.verifyGateDomain(store, GATE_A.phoneNumber, cfg, makeMockResolver({}));
-    assert.strictEqual(failed.ok, false);
-    assert.ok(failed.domain?.lastCheckedAt);
-    assert.ok(failed.domain?.lastError);
+      // Failed verification records last_checked_at & last_error without touching updated_at or created_at.
+      const failed = await dk.verifyGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        cfg,
+        makeMockResolver({}),
+      );
+      assert.strictEqual(failed.ok, false);
+      assert.ok(failed.domain?.lastCheckedAt);
+      assert.ok(failed.domain?.lastError);
 
-    const afterFail = await dk.one<{ created_at: Date | string; updated_at: Date | string }>(
-      store,
-      'SELECT created_at, updated_at FROM gate_domains WHERE phone = $1',
-      [GATE_A.phoneNumber],
-    );
-    const beforeRow = must(beforeFail);
-    const afterRow = must(afterFail);
-    assert.strictEqual(new Date(afterRow.created_at).getTime(), new Date(beforeRow.created_at).getTime(), 'created_at unchanged after failed verify');
-    assert.strictEqual(new Date(afterRow.updated_at).getTime(), new Date(beforeRow.updated_at).getTime(), 'updated_at unchanged after failed verify');
+      const afterFail = await dk.one<{ created_at: Date | string; updated_at: Date | string }>(
+        store,
+        'SELECT created_at, updated_at FROM gate_domains WHERE phone = $1',
+        [GATE_A.phoneNumber],
+      );
+      const beforeRow = must(beforeFail);
+      const afterRow = must(afterFail);
+      assert.strictEqual(
+        new Date(afterRow.created_at).getTime(),
+        new Date(beforeRow.created_at).getTime(),
+        'created_at unchanged after failed verify',
+      );
+      assert.strictEqual(
+        new Date(afterRow.updated_at).getTime(),
+        new Date(beforeRow.updated_at).getTime(),
+        'updated_at unchanged after failed verify',
+      );
 
-    // Re-saving the same pending domain preserves verify_token and created_at (does not reset expiry clock).
-    const resaved = await dk.setGateDomain(store, GATE_A.phoneNumber, 'EXPIRING.HOA.ORG.', ['hub.example.com'], cfg);
-    assert.strictEqual(resaved.expected.txtValue, initial.expected.txtValue);
-    const afterResave = await dk.one<{ created_at: Date | string }>(
-      store,
-      'SELECT created_at FROM gate_domains WHERE phone = $1',
-      [GATE_A.phoneNumber],
-    );
-    assert.strictEqual(new Date(must(afterResave).created_at).getTime(), new Date(beforeRow.created_at).getTime(), 'created_at preserved on same-domain pending re-save');
+      // Re-saving the same pending domain preserves verify_token and created_at (does not reset expiry clock).
+      const resaved = await dk.setGateDomain(
+        store,
+        GATE_A.phoneNumber,
+        'EXPIRING.HOA.ORG.',
+        ['hub.example.com'],
+        cfg,
+      );
+      assert.strictEqual(resaved.expected.txtValue, initial.expected.txtValue);
+      const afterResave = await dk.one<{ created_at: Date | string }>(
+        store,
+        'SELECT created_at FROM gate_domains WHERE phone = $1',
+        [GATE_A.phoneNumber],
+      );
+      assert.strictEqual(
+        new Date(must(afterResave).created_at).getTime(),
+        new Date(beforeRow.created_at).getTime(),
+        'created_at preserved on same-domain pending re-save',
+      );
 
-    // Sweep expires it based on created_at < cutoff even after failed verify and same-domain re-save!
-    const swept = await dk.sweepExpiredPendingDomains(store);
-    assert.strictEqual(swept, 1);
-    assert.strictEqual((await dk.getGateDomain(store, GATE_A.phoneNumber, cfg)).domain, null);
+      // Sweep expires it based on created_at < cutoff even after failed verify and same-domain re-save!
+      const swept = await dk.sweepExpiredPendingDomains(store);
+      assert.strictEqual(swept, 1);
+      assert.strictEqual((await dk.getGateDomain(store, GATE_A.phoneNumber, cfg)).domain, null);
 
-    // Changing a stale pending domain to a DIFFERENT domain starts a fresh created_at window.
-    await dk.setGateDomain(store, GATE_B.phoneNumber, 'old.hoa.org', ['hub.example.com'], cfg);
-    await dk.run(store, "UPDATE gate_domains SET created_at = now() - interval '8 days' WHERE phone = $1", [GATE_B.phoneNumber]);
-    await dk.setGateDomain(store, GATE_B.phoneNumber, 'fresh.hoa.org', ['hub.example.com'], cfg);
-    assert.strictEqual(await dk.sweepExpiredPendingDomains(store), 0);
-    assert.strictEqual((await dk.getGateDomain(store, GATE_B.phoneNumber, cfg)).domain?.domain, 'fresh.hoa.org');
-  }));
+      // Changing a stale pending domain to a DIFFERENT domain starts a fresh created_at window.
+      await dk.setGateDomain(store, GATE_B.phoneNumber, 'old.hoa.org', ['hub.example.com'], cfg);
+      await dk.run(
+        store,
+        "UPDATE gate_domains SET created_at = now() - interval '8 days' WHERE phone = $1",
+        [GATE_B.phoneNumber],
+      );
+      await dk.setGateDomain(store, GATE_B.phoneNumber, 'fresh.hoa.org', ['hub.example.com'], cfg);
+      assert.strictEqual(await dk.sweepExpiredPendingDomains(store), 0);
+      assert.strictEqual(
+        (await dk.getGateDomain(store, GATE_B.phoneNumber, cfg)).domain?.domain,
+        'fresh.hoa.org',
+      );
+    }),
+  );
 
   test('7. F3: CUSTOM_DOMAINS_ENABLED=false acts as a true kill switch even when verified rows exist in DB', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-dom-killswitch-'));
@@ -873,20 +1229,24 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
       }
 
       const file = path.join(dir, 'config.json');
-      fs.writeFileSync(file, JSON.stringify({
-        server: {
-          port,
-          publicHost: 'hub.example.com',
-          internalHosts: ['api:8080'],
-          customDomains: {
-            enabled: false,
-            cnameTarget: 'hub.example.com',
-            aTargets: ['203.0.113.10'],
-            requireTxt: true,
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          server: {
+            port,
+            publicHost: 'hub.example.com',
+            internalHosts: ['api:8080'],
+            customDomains: {
+              enabled: false,
+              cnameTarget: 'hub.example.com',
+              aTargets: ['203.0.113.10'],
+              requireTxt: true,
+            },
           },
-        },
-        paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-      }), { mode: 0o600 });
+          paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+        }),
+        { mode: 0o600 },
+      );
       const config = dk.loadConfig({ file, env: {}, args: [] });
       assert.strictEqual(config.server.customDomains.enabled, false);
 
@@ -898,32 +1258,54 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
       });
       const origLog = console.log;
       console.log = () => {};
-      try { await app.start(); } finally { console.log = origLog; }
+      try {
+        await app.start();
+      } finally {
+        console.log = origLog;
+      }
 
       const reqJson = (method: string, reqPath: string, headers: Record<string, string>) =>
         new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
-          const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
-            const chunks: Buffer[] = [];
-            res.on('data', (c: Buffer) => { chunks.push(c); });
-            res.on('end', () => {
-              const raw = Buffer.concat(chunks).toString('utf8');
-              const isJson = String(res.headers['content-type'] || '').includes('application/json');
-              resolve({ status: res.statusCode || 0, body: isJson && raw ? JSON.parse(raw) as Record<string, unknown> : {} });
-            });
-          });
+          const req = http.request(
+            { host: '127.0.0.1', port, method, path: reqPath, headers },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c: Buffer) => {
+                chunks.push(c);
+              });
+              res.on('end', () => {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                const isJson = String(res.headers['content-type'] || '').includes(
+                  'application/json',
+                );
+                resolve({
+                  status: res.statusCode || 0,
+                  body: isJson && raw ? (JSON.parse(raw) as Record<string, unknown>) : {},
+                });
+              });
+            },
+          );
           req.on('error', reject);
           req.end();
         });
 
       try {
         // Custom domain Host is refused (403) even though DB has a verified row.
-        const customHostRes = await reqJson('GET', '/api/session', { Host: 'killswitch.oakridge.org' });
+        const customHostRes = await reqJson('GET', '/api/session', {
+          Host: 'killswitch.oakridge.org',
+        });
         assert.strictEqual(customHostRes.status, 403);
 
         // /internal/caddy/ask refuses custom domain (403) while still allowing hub.example.com (200).
-        const askCustom = await reqJson('GET', '/internal/caddy/ask?domain=killswitch.oakridge.org', { Host: 'api:8080' });
+        const askCustom = await reqJson(
+          'GET',
+          '/internal/caddy/ask?domain=killswitch.oakridge.org',
+          { Host: 'api:8080' },
+        );
         assert.strictEqual(askCustom.status, 403);
-        const askHub = await reqJson('GET', '/internal/caddy/ask?domain=hub.example.com', { Host: 'api:8080' });
+        const askHub = await reqJson('GET', '/internal/caddy/ask?domain=hub.example.com', {
+          Host: 'api:8080',
+        });
         assert.strictEqual(askHub.status, 200);
 
         // /internal/allowed-hosts returns hub-only hosts and empty gateDomains.
@@ -951,7 +1333,12 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
 
     await withServer(
       {
-        customDomains: { enabled: true, cnameTarget: 'edge.example.com', aTargets: ['203.0.113.10'], requireTxt: true },
+        customDomains: {
+          enabled: true,
+          cnameTarget: 'edge.example.com',
+          aTargets: ['203.0.113.10'],
+          requireTxt: true,
+        },
         internalHosts: ['api:8080'],
         domainResolver: makeMockResolver(dnsState),
         sentEmails,
@@ -968,10 +1355,20 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         const adminBCookie = await sessionCookieFor('adminb', { strong: true });
 
         // Upload branding + slug for Gate A; create SSO provA (showOnLogin=false) on Gate A and provB (showOnLogin=true) on Gate B.
-        assert.strictEqual((await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
-          cookie: adminACookie,
-          body: { data: VALID_PNG_1X1.toString('base64'), contentType: 'image/png', logoMode: 'with_name', slug: 'oak-ridge' },
-        })).status, 200);
+        assert.strictEqual(
+          (
+            await call('PUT', `/api/gates/${GATE_A.phoneNumber}/logo`, {
+              cookie: adminACookie,
+              body: {
+                data: VALID_PNG_1X1.toString('base64'),
+                contentType: 'image/png',
+                logoMode: 'with_name',
+                slug: 'oak-ridge',
+              },
+            })
+          ).status,
+          200,
+        );
 
         const ssoA = await call('POST', `/api/gates/${GATE_A.phoneNumber}/sso`, {
           cookie: adminACookie,
@@ -1041,21 +1438,42 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           body: { domain: 'GATE.OAKRIDGE.ORG.' },
         });
         assert.strictEqual(resaveVerified.status, 200);
-        assert.strictEqual((resaveVerified.body.domain as Record<string, unknown>).status, 'verified');
-        assert.strictEqual((resaveVerified.body.domain as Record<string, unknown>).verifiedAt, verifiedAtBefore);
-        assert.strictEqual((resaveVerified.body.expected as Record<string, unknown>).txtValue, txtVal);
+        assert.strictEqual(
+          (resaveVerified.body.domain as Record<string, unknown>).status,
+          'verified',
+        );
+        assert.strictEqual(
+          (resaveVerified.body.domain as Record<string, unknown>).verifiedAt,
+          verifiedAtBefore,
+        );
+        assert.strictEqual(
+          (resaveVerified.body.expected as Record<string, unknown>).txtValue,
+          txtVal,
+        );
 
         await new Promise((r) => setTimeout(r, 50));
         const histAfter = (await dk.listHistory(store, GATE_A.phoneNumber, 50)).length;
-        assert.strictEqual(histAfter, histBefore, 'idempotent PUT on verified domain must not add audit log');
-        assert.strictEqual(sentEmails.length, 0, 'idempotent PUT on verified domain must not send domain-changed email alert');
+        assert.strictEqual(
+          histAfter,
+          histBefore,
+          'idempotent PUT on verified domain must not add audit log',
+        );
+        assert.strictEqual(
+          sentEmails.length,
+          0,
+          'idempotent PUT on verified domain must not send domain-changed email alert',
+        );
 
         // F4: Public request to /api/session?domain=gate.oakridge.org on hub Host MUST ignore ?domain=.
         const publicQueryDomain = await call('GET', '/api/session?domain=gate.oakridge.org', {
           headers: { Host: 'hub.example.com' },
         });
         assert.strictEqual(publicQueryDomain.status, 200);
-        assert.strictEqual(publicQueryDomain.body.branding, null, 'public ?domain= must be ignored');
+        assert.strictEqual(
+          publicQueryDomain.body.branding,
+          null,
+          'public ?domain= must be ignored',
+        );
         assert.deepStrictEqual(
           (publicQueryDomain.body.sso as Array<{ id: string }>).map((p) => p.id),
           [],
@@ -1067,7 +1485,11 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           headers: { Host: 'api:8080', 'X-Forwarded-For': '203.0.113.5' },
         });
         assert.strictEqual(proxiedQueryDomain.status, 200);
-        assert.strictEqual(proxiedQueryDomain.body.branding, null, 'proxied ?domain= must be ignored');
+        assert.strictEqual(
+          proxiedQueryDomain.body.branding,
+          null,
+          'proxied ?domain= must be ignored',
+        );
         assert.deepStrictEqual(
           (proxiedQueryDomain.body.sso as Array<{ id: string }>).map((p) => p.id),
           [],
@@ -1078,7 +1500,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           headers: { Host: 'api:8080' },
         });
         assert.strictEqual(internalQueryDomain.status, 200);
-        assert.strictEqual((internalQueryDomain.body.branding as Record<string, unknown>).slug, 'oak-ridge');
+        assert.strictEqual(
+          (internalQueryDomain.body.branding as Record<string, unknown>).slug,
+          'oak-ridge',
+        );
         assert.deepStrictEqual(
           (internalQueryDomain.body.sso as Array<{ id: string }>).map((p) => p.id),
           [provAId],
@@ -1095,7 +1520,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           `https://hub.example.com/api/sso/${provBId}/callback`,
         ]);
         assert.strictEqual(
-          (provBDto.redirectUris).some((u) => u.includes('gate.oakridge.org')),
+          provBDto.redirectUris.some((u) => u.includes('gate.oakridge.org')),
           false,
           'cross-gate host must never leak into gateSsoRedirectUris',
         );
@@ -1123,9 +1548,18 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(sanValid?.origin, 'https://gate.oakridge.org');
         const sanLocal = dk.sanitizeMcpGrant({ origin: `http://localhost:${port}/path` });
         assert.strictEqual(sanLocal?.origin, `http://localhost:${port}`);
-        assert.strictEqual(dk.sanitizeMcpGrant({ origin: 'http://evil.example.org' })?.origin, undefined);
-        assert.strictEqual(dk.sanitizeMcpGrant({ origin: 'javascript:alert(1)' })?.origin, undefined);
-        assert.strictEqual(dk.sanitizeMcpGrant({ origin: `https://${'a'.repeat(250)}.com` })?.origin, undefined);
+        assert.strictEqual(
+          dk.sanitizeMcpGrant({ origin: 'http://evil.example.org' })?.origin,
+          undefined,
+        );
+        assert.strictEqual(
+          dk.sanitizeMcpGrant({ origin: 'javascript:alert(1)' })?.origin,
+          undefined,
+        );
+        assert.strictEqual(
+          dk.sanitizeMcpGrant({ origin: `https://${'a'.repeat(250)}.com` })?.origin,
+          undefined,
+        );
 
         // Mint bearer via top-level body.origin with verified custom domain origin -> 200 & persisted on session!
         const mintCustom = await call('POST', '/api/session/mint-bearer', {
@@ -1137,7 +1571,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           },
         });
         assert.strictEqual(mintCustom.status, 200);
-        assert.strictEqual((mintCustom.body.mcpGrant as Record<string, unknown>).origin, 'https://gate.oakridge.org');
+        assert.strictEqual(
+          (mintCustom.body.mcpGrant as Record<string, unknown>).origin,
+          'https://gate.oakridge.org',
+        );
         const mintedToken = String(mintCustom.body.token);
 
         // Persisted origin is returned by GET /api/session for that Bearer token (survives MCP restart).
@@ -1145,7 +1582,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           headers: { Authorization: `Bearer ${mintedToken}` },
         });
         assert.strictEqual(sessionWithOrigin.status, 200);
-        assert.strictEqual((sessionWithOrigin.body.mcpGrant as Record<string, unknown>).origin, 'https://gate.oakridge.org');
+        assert.strictEqual(
+          (sessionWithOrigin.body.mcpGrant as Record<string, unknown>).origin,
+          'https://gate.oakridge.org',
+        );
 
         // Mint bearer via top-level body.origin with hub origin -> 200 & persisted.
         const mintHub = await call('POST', '/api/session/mint-bearer', {
@@ -1157,7 +1597,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           },
         });
         assert.strictEqual(mintHub.status, 200);
-        assert.strictEqual((mintHub.body.mcpGrant as Record<string, unknown>).origin, 'https://hub.example.com');
+        assert.strictEqual(
+          (mintHub.body.mcpGrant as Record<string, unknown>).origin,
+          'https://hub.example.com',
+        );
 
         // Mint bearer rejects disallowed origin (400) and insecure/malformed origin (400).
         const mintDisallowed = await call('POST', '/api/session/mint-bearer', {
@@ -1197,7 +1640,10 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
             cookie: adminBCookie,
             body: { domain: `rl-${i}.pinecrest.org` },
           });
-          if (r.status === 429) { sawSet429 = true; break; }
+          if (r.status === 429) {
+            sawSet429 = true;
+            break;
+          }
         }
         assert.strictEqual(sawSet429, true, 'PUT /domain must rate-limit at 10 per window');
       },

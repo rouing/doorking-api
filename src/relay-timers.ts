@@ -36,7 +36,10 @@ const holdFromRow = (row: RelayTimerRow): RelayHold => ({
 });
 
 /** A row read by a query that only returns timed rows. */
-const fromRow = (row: RelayTimerRow): RelayTimer => ({ ...holdFromRow(row), releaseAt: row.release_at as string });
+const fromRow = (row: RelayTimerRow): RelayTimer => ({
+  ...holdFromRow(row),
+  releaseAt: row.release_at as string,
+});
 
 /**
  * Validates `holdMinutes` (1–1440) or an ISO `releaseAt` timestamp (up to 24 hours from `now`) and returns the release `Date`.
@@ -74,20 +77,44 @@ export function parseHoldDuration(
  * Records that a relay is held: upsert resetting attempts and last_error. With `ifAbsent`, leaves an existing row
  * (and its timer) unchanged.
  */
-export async function recordRelayHold(store: Store, phone: string, relay: number, releaseAt: Date | null, setBy: string,
-  opts: { ifAbsent?: boolean } = {}): Promise<RelayHold> {
+export async function recordRelayHold(
+  store: Store,
+  phone: string,
+  relay: number,
+  releaseAt: Date | null,
+  setBy: string,
+  opts: { ifAbsent?: boolean } = {},
+): Promise<RelayHold> {
   const phoneKey = phoneDigits(phone);
-  const values = [phoneKey, relay, releaseAt ? releaseAt.toISOString() : null, setBy, new Date().toISOString()];
+  const values = [
+    phoneKey,
+    relay,
+    releaseAt ? releaseAt.toISOString() : null,
+    setBy,
+    new Date().toISOString(),
+  ];
   if (opts.ifAbsent) {
-    await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
-      VALUES ($1, $2, $3, $4, $5, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`, values);
+    await run(
+      store,
+      `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+      VALUES ($1, $2, $3, $4, $5, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`,
+      values,
+    );
   } else {
-    await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+    await run(
+      store,
+      `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
       VALUES ($1, $2, $3, $4, $5, 0, NULL)
       ON CONFLICT (phone, relay) DO UPDATE SET release_at = excluded.release_at, set_by = excluded.set_by,
-      created_at = excluded.created_at, attempts = 0, last_error = NULL`, values);
+      created_at = excluded.created_at, attempts = 0, last_error = NULL`,
+      values,
+    );
   }
-  const row = await one<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneKey, relay]);
+  const row = await one<RelayTimerRow>(
+    store,
+    'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2',
+    [phoneKey, relay],
+  );
   if (!row) throw new Error('Failed to load recorded relay hold');
   return holdFromRow(row);
 }
@@ -101,7 +128,12 @@ export async function recordRelayHold(store: Store, phone: string, relay: number
  * @returns Promise resolving to `true` if a row existed and was removed.
  */
 export async function clearRelayHold(store: Store, phone: string, relay: number): Promise<boolean> {
-  return (await run(store, 'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2', [phoneDigits(phone), relay])) > 0;
+  return (
+    (await run(store, 'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2', [
+      phoneDigits(phone),
+      relay,
+    ])) > 0
+  );
 }
 
 /**
@@ -113,9 +145,17 @@ export async function clearRelayHold(store: Store, phone: string, relay: number)
  * @param [relay] - One relay (0–18); all of the gate's when omitted.
  * @returns Promise resolving to the number of timers cancelled.
  */
-export async function cancelRelayTimers(store: Store, phone: string, relay?: number): Promise<number> {
-  return run(store, `UPDATE relay_timers SET release_at = NULL, attempts = 0, last_error = NULL
-    WHERE phone = $1 AND release_at IS NOT NULL AND ($2::integer IS NULL OR relay = $2)`, [phoneDigits(phone), relay ?? null]);
+export async function cancelRelayTimers(
+  store: Store,
+  phone: string,
+  relay?: number,
+): Promise<number> {
+  return run(
+    store,
+    `UPDATE relay_timers SET release_at = NULL, attempts = 0, last_error = NULL
+    WHERE phone = $1 AND release_at IS NOT NULL AND ($2::integer IS NULL OR relay = $2)`,
+    [phoneDigits(phone), relay ?? null],
+  );
 }
 
 /**
@@ -126,8 +166,11 @@ export async function cancelRelayTimers(store: Store, phone: string, relay?: num
  * @returns Promise resolving to `RelayTimer[]`.
  */
 export async function listRelayTimers(store: Store, phone: string): Promise<RelayTimer[]> {
-  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 AND release_at IS NOT NULL ORDER BY relay',
-    [phoneDigits(phone)]);
+  const rows = await all<RelayTimerRow>(
+    store,
+    'SELECT * FROM relay_timers WHERE phone = $1 AND release_at IS NOT NULL ORDER BY relay',
+    [phoneDigits(phone)],
+  );
   return rows.map(fromRow);
 }
 
@@ -139,7 +182,11 @@ export async function listRelayTimers(store: Store, phone: string): Promise<Rela
  * @returns Promise resolving to `RelayHold[]`.
  */
 export async function listRelayHolds(store: Store, phone: string): Promise<RelayHold[]> {
-  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE phone = $1 ORDER BY relay', [phoneDigits(phone)]);
+  const rows = await all<RelayTimerRow>(
+    store,
+    'SELECT * FROM relay_timers WHERE phone = $1 ORDER BY relay',
+    [phoneDigits(phone)],
+  );
   return rows.map(holdFromRow);
 }
 
@@ -155,20 +202,36 @@ export async function listRelayHolds(store: Store, phone: string): Promise<Relay
  * @param [madeBy] - The relay this request held, and who held it.
  * @returns Promise resolving to the relays whose row was written and those whose row was removed.
  */
-export async function reconcileRelayHolds(store: Store, phone: string, status: readonly { relay: number; code: string }[],
-  madeBy?: { relay: number; setBy: string }): Promise<{ recorded: number[]; removed: number[] }> {
+export async function reconcileRelayHolds(
+  store: Store,
+  phone: string,
+  status: readonly { relay: number; code: string }[],
+  madeBy?: { relay: number; setBy: string },
+): Promise<{ recorded: number[]; removed: number[] }> {
   const phoneKey = phoneDigits(phone);
   const recorded: number[] = [];
   const removed: number[] = [];
   for (const { relay, code } of status) {
     if (code === '0') {
-      if (await run(store, 'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at IS NULL', [phoneKey, relay])) {
+      if (
+        await run(
+          store,
+          'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at IS NULL',
+          [phoneKey, relay],
+        )
+      ) {
         removed.push(relay);
       }
     } else if (code === '1') {
       const setBy = madeBy && madeBy.relay === relay ? madeBy.setBy : RELAY_HOLD_SEEN_ON_BOARD;
-      if (await run(store, `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
-        VALUES ($1, $2, NULL, $3, $4, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`, [phoneKey, relay, setBy, new Date().toISOString()])) {
+      if (
+        await run(
+          store,
+          `INSERT INTO relay_timers (phone, relay, release_at, set_by, created_at, attempts, last_error)
+        VALUES ($1, $2, NULL, $3, $4, 0, NULL) ON CONFLICT (phone, relay) DO NOTHING`,
+          [phoneKey, relay, setBy, new Date().toISOString()],
+        )
+      ) {
         recorded.push(relay);
       }
     }
@@ -184,7 +247,11 @@ export async function reconcileRelayHolds(store: Store, phone: string, status: r
  * @returns Promise resolving to due `RelayTimer[]`.
  */
 export async function dueRelayTimers(store: Store, now = new Date()): Promise<RelayTimer[]> {
-  const rows = await all<RelayTimerRow>(store, 'SELECT * FROM relay_timers WHERE release_at <= $1 ORDER BY release_at', [now.toISOString()]);
+  const rows = await all<RelayTimerRow>(
+    store,
+    'SELECT * FROM relay_timers WHERE release_at <= $1 ORDER BY release_at',
+    [now.toISOString()],
+  );
   return rows.map(fromRow);
 }
 
@@ -199,11 +266,19 @@ export async function dueRelayTimers(store: Store, now = new Date()): Promise<Re
  * @param error - Failure message from DKS Cloud.
  * @returns Promise resolving to the new `attempts` count, or 0 when the relay no longer has that timer.
  */
-export async function recordRelayTimerFailure(store: Store, phone: string, relay: number, releaseAt: string, error: string): Promise<number> {
-  const row = await one<{ attempts: number }>(store,
+export async function recordRelayTimerFailure(
+  store: Store,
+  phone: string,
+  relay: number,
+  releaseAt: string,
+  error: string,
+): Promise<number> {
+  const row = await one<{ attempts: number }>(
+    store,
     `UPDATE relay_timers SET attempts = attempts + 1, last_error = $4
       WHERE phone = $1 AND relay = $2 AND release_at = $3 RETURNING attempts`,
-    [phoneDigits(phone), relay, releaseAt, error.slice(0, 300)]);
+    [phoneDigits(phone), relay, releaseAt, error.slice(0, 300)],
+  );
   return row ? row.attempts : 0;
 }
 
@@ -214,8 +289,18 @@ export async function recordRelayTimerFailure(store: Store, phone: string, relay
  * @param labels - Relay display labels (effectiveRelayLabels).
  * @returns The text of the refusal.
  */
-export function relayHoldRefusal(holds: readonly Pick<RelayHold, 'relay' | 'setBy'>[], labels: Partial<Record<string, string>>): string {
-  const lines = holds.map(({ relay, setBy }) => `${labels[String(relay)] || `Relay ${relay}`} is recorded as held open (${
-    setBy === RELAY_HOLD_SEEN_ON_BOARD ? 'seen held at the gate' : `set by ${setBy}`}).`);
-  return [...lines, 'Release it first. If it is not held any more, remove the record in Gate login.'].join(' ');
+export function relayHoldRefusal(
+  holds: readonly Pick<RelayHold, 'relay' | 'setBy'>[],
+  labels: Partial<Record<string, string>>,
+): string {
+  const lines = holds.map(
+    ({ relay, setBy }) =>
+      `${labels[String(relay)] || `Relay ${relay}`} is recorded as held open (${
+        setBy === RELAY_HOLD_SEEN_ON_BOARD ? 'seen held at the gate' : `set by ${setBy}`
+      }).`,
+  );
+  return [
+    ...lines,
+    'Release it first. If it is not held any more, remove the record in Gate login.',
+  ].join(' ');
 }

@@ -56,9 +56,11 @@ export class SimDevice {
     if (options.url !== undefined && !dialTarget) {
       throw new Error(`Invalid simulator URL: ${options.url}`);
     }
-    this.serverHost = options.serverHost ?? (dialTarget
-      ? `${dialTarget.host}${dialTarget.hasPort ? ':443' : ''}`
-      : 'bridge.example.test');
+    this.serverHost =
+      options.serverHost ??
+      (dialTarget
+        ? `${dialTarget.host}${dialTarget.hasPort ? ':443' : ''}`
+        : 'bridge.example.test');
     this.connectHost = options.connectHost ?? null;
     this.connectPort = options.connectPort ?? null;
     this.ca = options.ca ?? undefined;
@@ -68,18 +70,15 @@ export class SimDevice {
     this.boardVariant = options.boardVariant ?? 'p4-eth';
     this.chipRev = options.chipRev ?? '3.0';
     this.keySource = options.keySource ?? 'nvs_sw';
-    this.link =
-      options.link ?? (this._isWirelessVariant() ? 'wifi' : 'ethernet');
+    this.link = options.link ?? (this._isWirelessVariant() ? 'wifi' : 'ethernet');
     this.serialReady = options.serialReady ?? true;
     this.linked = options.linked ?? false;
     this.localUserGen = options.localUserGen ?? 0;
-    this.features =
-      options.features ?? this._defaultFeatures(this.boardVariant, this.keySource);
+    this.features = options.features ?? this._defaultFeatures(this.boardVariant, this.keySource);
 
     this.keys = options.keys ?? generateDeviceKeyPair();
     this.deviceId = this.keys.deviceId;
-    this.claimCode =
-      options.claimCode ?? (this.linked ? null : generateClaimCode());
+    this.claimCode = options.claimCode ?? (this.linked ? null : generateClaimCode());
 
     this.ws = null;
     this.activeSessionId = null;
@@ -323,8 +322,10 @@ export class SimDevice {
         if (msg.type === 'challenge') {
           if (this.challengeCount > 0) return;
           this.challengeCount += 1;
-          if (typeof msg.serverTime === 'string' &&
-              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(msg.serverTime)) {
+          if (
+            typeof msg.serverTime === 'string' &&
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(msg.serverTime)
+          ) {
             const ms = Date.parse(msg.serverTime);
             if (Number.isFinite(ms)) {
               pendingServerTime = Math.floor(ms / 1000);
@@ -965,7 +966,7 @@ export class SimDevice {
   _finishOta(releaseId, ok, extra = {}) {
     this.ota.state = 'idle';
     this.ota.req = null;
-    this.ota.lastResult = ok ? 'ok' : extra.error ?? 'ota_download_failed';
+    this.ota.lastResult = ok ? 'ok' : (extra.error ?? 'ota_download_failed');
     const msg = {
       type: 'ota_result',
       releaseId,
@@ -1156,8 +1157,7 @@ export class SimDevice {
       linked: this.linked,
       sec2Required: this.linked,
       identifying: false,
-      bleReason:
-        this._isWirelessVariant() ? (this.linked ? null : 'unlinked') : null,
+      bleReason: this._isWirelessVariant() ? (this.linked ? null : 'unlinked') : null,
       features: [...this.features],
       network: {
         link: this.link,
@@ -1202,10 +1202,25 @@ export class SimDevice {
     }
     if (body.op === 'configure') {
       for (const field of Object.keys(body)) {
-        if (['op', 'serverHost', 'hostname', 'ethUseStatic', 'ethIp', 'ethNetmask', 'ethGateway', 'ethDns'].includes(field)) {
+        if (
+          [
+            'op',
+            'serverHost',
+            'hostname',
+            'ethUseStatic',
+            'ethIp',
+            'ethNetmask',
+            'ethGateway',
+            'ethDns',
+          ].includes(field)
+        ) {
           continue;
         }
-        if (['wifiSsid', 'wifiPass', 'wifiClear'].includes(field) && this._isWirelessVariant() && carrier !== 'lan_plain') {
+        if (
+          ['wifiSsid', 'wifiPass', 'wifiClear'].includes(field) &&
+          this._isWirelessVariant() &&
+          carrier !== 'lan_plain'
+        ) {
           continue;
         }
         return {
@@ -1213,7 +1228,11 @@ export class SimDevice {
           body: { ok: false, error: 'field_not_allowed', field },
         };
       }
-      if (body.serverHost !== undefined && body.serverHost !== '' && !parseBridgeHost(body.serverHost)) {
+      if (
+        body.serverHost !== undefined &&
+        body.serverHost !== '' &&
+        !parseBridgeHost(body.serverHost)
+      ) {
         return { status: 400, body: { ok: false, error: 'invalid_server_host' } };
       }
       if (body.hostname !== undefined && !isValidHostname(body.hostname)) {
@@ -1293,8 +1312,7 @@ export class SimDevice {
         verifier: cred.verifier,
       });
       const noncePrefix = crypto.randomBytes(8);
-      const newId =
-        transportName === 'ble' ? sessionId : (this._nextSec2SessionId += 1);
+      const newId = transportName === 'ble' ? sessionId : (this._nextSec2SessionId += 1);
       t.session = {
         id: newId,
         credKind: cred.kind,
@@ -1544,10 +1562,7 @@ export class SimDevice {
   async disconnect(code = 1000) {
     this.localAuthGrant = null;
     if (!this.ws) return;
-    if (
-      this.ws.readyState === WebSocket.OPEN ||
-      this.ws.readyState === WebSocket.CONNECTING
-    ) {
+    if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
       await new Promise((resolve) => {
         this.ws.once('close', resolve);
         this.ws.close(code);

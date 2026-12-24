@@ -10,9 +10,13 @@ const csvCell = (value: unknown): string => {
   const text = value === null || value === undefined ? '' : dk.toText(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
-const toCsv = (columns: [string, string][], rows: object[]): string => [columns.map((column) => column[0]),
-  ...rows.map((row) => columns.map((column) => (row as Record<string, unknown>)[column[1]]))]
-  .map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+const toCsv = (columns: [string, string][], rows: object[]): string =>
+  [
+    columns.map((column) => column[0]),
+    ...rows.map((row) => columns.map((column) => (row as Record<string, unknown>)[column[1]])),
+  ]
+    .map((row) => row.map(csvCell).join(','))
+    .join('\r\n') + '\r\n';
 
 /**
  * Area-code mode of a phone.bin, from the names.bin in the same folder (255 when there is none).
@@ -45,7 +49,8 @@ function cloudClient() {
 
 function credentials(): [string, string] {
   const { DKS_USER, DKS_PASSWORD } = process.env;
-  if (!DKS_USER || !DKS_PASSWORD) throw new Error('Set DKS_USER and DKS_PASSWORD environment variables');
+  if (!DKS_USER || !DKS_PASSWORD)
+    throw new Error('Set DKS_USER and DKS_PASSWORD environment variables');
   return [DKS_USER, DKS_PASSWORD];
 }
 
@@ -61,7 +66,9 @@ async function askHidden(message: string): Promise<string> {
     return new Promise((resolve, reject) => {
       let data = '';
       process.stdin.setEncoding('utf8');
-      process.stdin.on('data', (chunk: string | Buffer) => { data += chunk.toString(); });
+      process.stdin.on('data', (chunk: string | Buffer) => {
+        data += chunk.toString();
+      });
       process.stdin.on('end', () => resolve(data.split(/\r?\n/)[0] ?? ''));
       process.stdin.on('error', reject);
     });
@@ -83,19 +90,25 @@ async function askHidden(message: string): Promise<string> {
 async function newPassword(): Promise<string> {
   const password = await askHidden(`New password (at least ${dk.PASSWORD_MIN} characters):`);
   dk.checkPassword(password);
-  if (process.stdin.isTTY && await askHidden('Again:') !== password) throw new Error('The two passwords differ');
+  if (process.stdin.isTTY && (await askHidden('Again:')) !== password)
+    throw new Error('The two passwords differ');
   return password;
 }
 
 const program = new Command()
   .name('node cli.ts')
-  .description('DoorKing Gate Manager CLI — local board parsers, DKS Cloud tools, database setup and account management')
+  .description(
+    'DoorKing Gate Manager CLI — local board parsers, DKS Cloud tools, database setup and account management',
+  )
   .option('--config <file>', 'Server config file (default config.json)')
   .option('--out <file>', 'Write command output to a file instead of stdout')
-  .addHelpText('after', '\nWeb UI and REST API: node web/server.ts [--config config.json] [--check-config] [--port 8080] [--public-host <name>]\n'
-    + '                           [--media media] [--logs logs] [--site-name <tag>] [--memory 1000|2000|3000]\n'
-    + '                           [--area-codes "255 Area Codes"|"10 Area Codes"] [--anti-passback Y|N]\n'
-    + '                           [--interface-1816 Y|N] [--model 1834]   (see docs/INSTALL.md)');
+  .addHelpText(
+    'after',
+    '\nWeb UI and REST API: node web/server.ts [--config config.json] [--check-config] [--port 8080] [--public-host <name>]\n' +
+      '                           [--media media] [--logs logs] [--site-name <tag>] [--memory 1000|2000|3000]\n' +
+      '                           [--area-codes "255 Area Codes"|"10 Area Codes"] [--anti-passback Y|N]\n' +
+      '                           [--interface-1816 Y|N] [--model 1834]   (see docs/INSTALL.md)',
+  );
 
 const serverConfig = () => {
   const cfgPath = program.opts<{ config?: string }>().config;
@@ -106,164 +119,316 @@ const outOpt = () => program.opts<{ out?: string }>().out;
 
 async function withDatabase(fn: (store: dk.Store) => Promise<void>): Promise<void> {
   const cfg = serverConfig();
-  const store = await dk.openStore({ connection: dk.connectionSettings(cfg.database), keyFile: cfg.paths.keyFile, poolSize: 1 });
-  try { await fn(store); } finally { await dk.closeStore(store); }
+  const store = await dk.openStore({
+    connection: dk.connectionSettings(cfg.database),
+    keyFile: cfg.paths.keyFile,
+    poolSize: 1,
+  });
+  try {
+    await fn(store);
+  } finally {
+    await dk.closeStore(store);
+  }
 }
 
 // Database & accounts
-program.command('db-setup')
-  .description('Create config.json login role, database(s), load sql/schema.sql and create doorking.key')
+program
+  .command('db-setup')
+  .description(
+    'Create config.json login role, database(s), load sql/schema.sql and create doorking.key',
+  )
   .option('--test-db', 'Also create the test database (doorking_test)')
   .action(async (opts: { testDb?: boolean }) => {
     const cfg = serverConfig();
     const login = dk.databaseLogin(cfg.database);
-    const admin = process.env.DATABASE_ADMIN_URL
-      || await askHidden('PostgreSQL admin connection URL (for example postgres://postgres:<password>@127.0.0.1:5432/postgres):');
+    const admin =
+      process.env.DATABASE_ADMIN_URL ||
+      (await askHidden(
+        'PostgreSQL admin connection URL (for example postgres://postgres:<password>@127.0.0.1:5432/postgres):',
+      ));
     if (!admin.trim()) throw new Error('No admin connection URL');
     const databases = [login.name, ...(opts.testDb ? [cfg.database.testName] : [])];
-    for (const step of await dk.setupDatabase({ connectionString: admin.trim() }, { ...login, databases })) console.error(step);
+    for (const step of await dk.setupDatabase(
+      { connectionString: admin.trim() },
+      { ...login, databases },
+    ))
+      console.error(step);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured server keyFile path
     const hadKey = fs.existsSync(cfg.paths.keyFile);
     await withDatabase(async (store) => {
-      const tables = await dk.all<{ n: number }>(store, "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public'");
-      console.error(`Schema: ${path.relative(process.cwd(), dk.SCHEMA_FILE)} loaded into ${login.name} as ${login.user} (${tables[0]?.n ?? 0} tables)`);
+      const tables = await dk.all<{ n: number }>(
+        store,
+        "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public'",
+      );
+      console.error(
+        `Schema: ${path.relative(process.cwd(), dk.SCHEMA_FILE)} loaded into ${login.name} as ${login.user} (${tables[0]?.n ?? 0} tables)`,
+      );
     });
-    console.error(`Encryption key: ${cfg.paths.keyFile} (${hadKey ? 'already there' : 'created; back it up with the database'})`);
+    console.error(
+      `Encryption key: ${cfg.paths.keyFile} (${hadKey ? 'already there' : 'created; back it up with the database'})`,
+    );
   });
 
-program.command('create-admin <username>')
+program
+  .command('create-admin <username>')
   .description('Create an account that becomes admin of every gate without an admin')
-  .action((username: string) => withDatabase(async (store) => {
-    dk.checkUsername(username);
-    if (await dk.getUser(store, username)) throw new Error(`The username "${dk.userKey(username)}" already exists`);
-    const user = await dk.createUser(store, { username, password: await newPassword(), createdBy: 'cli', mustChangePassword: false });
-    const gates = await dk.adoptAdminlessGates(store, user.username);
-    console.error(`Created ${user.username}; admin of ${gates.length} gate(s)${gates.length ? `: ${gates.join(', ')}` : ''}`);
-  }));
+  .action((username: string) =>
+    withDatabase(async (store) => {
+      dk.checkUsername(username);
+      if (await dk.getUser(store, username))
+        throw new Error(`The username "${dk.userKey(username)}" already exists`);
+      const user = await dk.createUser(store, {
+        username,
+        password: await newPassword(),
+        createdBy: 'cli',
+        mustChangePassword: false,
+      });
+      const gates = await dk.adoptAdminlessGates(store, user.username);
+      console.error(
+        `Created ${user.username}; admin of ${gates.length} gate(s)${gates.length ? `: ${gates.join(', ')}` : ''}`,
+      );
+    }),
+  );
 
-program.command('reset-password <username>')
+program
+  .command('reset-password <username>')
   .description('Set a temporary password (the user must choose a new one at sign-in)')
-  .action((username: string) => withDatabase(async (store) => {
-    const user = await dk.getUser(store, username);
-    if (!user) throw new Error(`There is no user "${dk.userKey(username)}"`);
-    await dk.setPassword(store, user.username, await newPassword(), { mustChange: true });
-    console.error(`Password of ${user.username} reset; they must choose a new one at their next sign-in. Their sessions were ended.`);
-  }));
+  .action((username: string) =>
+    withDatabase(async (store) => {
+      const user = await dk.getUser(store, username);
+      if (!user) throw new Error(`There is no user "${dk.userKey(username)}"`);
+      await dk.setPassword(store, user.username, await newPassword(), { mustChange: true });
+      console.error(
+        `Password of ${user.username} reset; they must choose a new one at their next sign-in. Their sessions were ended.`,
+      );
+    }),
+  );
 
-program.command('grant <username> <gatePhone> <role>')
+program
+  .command('grant <username> <gatePhone> <role>')
   .description('Give an account access to a gate (admin, editor or readonly), or change its role')
-  .action((username: string, phone: string, role: string) => withDatabase(async (store) => {
-    const checked = dk.checkRole(role);
-    if (!await dk.getGate(store, phone)) throw new Error(`Gate ${phone} is not managed here`);
-    await (await dk.accessOf(store, phone, username) ? dk.setRole(store, phone, username, checked) : dk.grantAccess(store, phone, username, checked, 'cli'));
-    console.error(`${dk.userKey(username)} is now ${checked} of gate ${dk.checkPhone(phone)}`);
-  }));
+  .action((username: string, phone: string, role: string) =>
+    withDatabase(async (store) => {
+      const checked = dk.checkRole(role);
+      if (!(await dk.getGate(store, phone))) throw new Error(`Gate ${phone} is not managed here`);
+      await ((await dk.accessOf(store, phone, username))
+        ? dk.setRole(store, phone, username, checked)
+        : dk.grantAccess(store, phone, username, checked, 'cli'));
+      console.error(`${dk.userKey(username)} is now ${checked} of gate ${dk.checkPhone(phone)}`);
+    }),
+  );
 
-program.command('test-email <address>')
+program
+  .command('test-email <address>')
   .description('Send a test email now with config.json email settings')
   .action(async (to: string) => {
     const cfg = serverConfig();
     const mailer = dk.createMailer(cfg.email);
-    if (!mailer) throw new Error('Email is off: set email.host (and from, user, password) in config.json');
-    await mailer.sendMail({ from: cfg.email.from, to, subject: 'DoorKing Gate Manager test email',
-      text: `This is a test from DoorKing Gate Manager (${cfg.email.appUrl}). Email is working.` });
-    console.error(`Sent to ${to} through ${cfg.email.host}:${cfg.email.port} (${cfg.email.security})`);
+    if (!mailer)
+      throw new Error('Email is off: set email.host (and from, user, password) in config.json');
+    await mailer.sendMail({
+      from: cfg.email.from,
+      to,
+      subject: 'DoorKing Gate Manager test email',
+      text: `This is a test from DoorKing Gate Manager (${cfg.email.appUrl}). Email is working.`,
+    });
+    console.error(
+      `Sent to ${to} through ${cfg.email.host}:${cfg.email.port} (${cfg.email.security})`,
+    );
   });
 
-program.command('sso-check')
-  .description('Contact each enabled per-gate single sign-on provider and show its redirect address(es)')
-  .action(() => withDatabase(async (store) => {
-    const cfg = serverConfig();
-    const providers = await dk.loadAllEnabledGateSsoProviders(store);
-    if (!providers.length) throw new Error('No enabled per-gate single sign-on providers configured');
-    const verifiedDomains = new Map((await dk.loadAllVerifiedGateDomains(store)).map((d) => [d.phone, d.domain]));
-    const hubOrigin = cfg.server.publicHost ? `https://${cfg.server.publicHost}` : `http://localhost:${cfg.server.port}`;
-    let failed = 0;
-    for (const provider of providers) {
-      const customDomain = verifiedDomains.get(provider.scopePhone);
-      const uris = [...new Set([
-        ...(customDomain ? [`https://${customDomain}/api/sso/${provider.id}/callback`] : []),
-        `${hubOrigin}/api/sso/${provider.id}/callback`,
-      ])];
-      console.log(`${provider.name} (${provider.id}, gate ${provider.scopePhone})`);
-      console.log(`  redirect address(es) to register: ${uris.join(', ')}`);
-      try {
-        const metadata = await dk.discoverProvider(new dk.SsoFlows(), provider);
-        console.log(`  issuer ${metadata.issuer}\n  sign-in page ${metadata.authorization}\n  token endpoint ${metadata.token}`);
-        console.log(`  auth_time claim: ${metadata.authTime === null ? 'not listed (the provider lists no claims)' : metadata.authTime ? 'listed' : 'not listed in discovery (some providers still send it: check with a real sign-in)'}`
-          + (provider.maxAgeHours ? `; sign-ins older than ${provider.maxAgeHours} hours are refused` : '; no session-age limit'));
-      } catch (err) { failed++; console.log(`  NOT reachable: ${(err as Error).message}`); }
-      console.log(`  allowed domains: ${provider.allowedDomains.join(', ') || 'none (invitations and linking only)'}; new accounts: ${provider.autoCreate ? 'yes' : 'no'}; passwords: ${provider.passwords ? 'allowed' : 'off'}`);
-    }
-    if (failed) process.exitCode = 1;
-  }));
+program
+  .command('sso-check')
+  .description(
+    'Contact each enabled per-gate single sign-on provider and show its redirect address(es)',
+  )
+  .action(() =>
+    withDatabase(async (store) => {
+      const cfg = serverConfig();
+      const providers = await dk.loadAllEnabledGateSsoProviders(store);
+      if (!providers.length)
+        throw new Error('No enabled per-gate single sign-on providers configured');
+      const verifiedDomains = new Map(
+        (await dk.loadAllVerifiedGateDomains(store)).map((d) => [d.phone, d.domain]),
+      );
+      const hubOrigin = cfg.server.publicHost
+        ? `https://${cfg.server.publicHost}`
+        : `http://localhost:${cfg.server.port}`;
+      let failed = 0;
+      for (const provider of providers) {
+        const customDomain = verifiedDomains.get(provider.scopePhone);
+        const uris = [
+          ...new Set([
+            ...(customDomain ? [`https://${customDomain}/api/sso/${provider.id}/callback`] : []),
+            `${hubOrigin}/api/sso/${provider.id}/callback`,
+          ]),
+        ];
+        console.log(`${provider.name} (${provider.id}, gate ${provider.scopePhone})`);
+        console.log(`  redirect address(es) to register: ${uris.join(', ')}`);
+        try {
+          const metadata = await dk.discoverProvider(new dk.SsoFlows(), provider);
+          console.log(
+            `  issuer ${metadata.issuer}\n  sign-in page ${metadata.authorization}\n  token endpoint ${metadata.token}`,
+          );
+          console.log(
+            `  auth_time claim: ${metadata.authTime === null ? 'not listed (the provider lists no claims)' : metadata.authTime ? 'listed' : 'not listed in discovery (some providers still send it: check with a real sign-in)'}` +
+              (provider.maxAgeHours
+                ? `; sign-ins older than ${provider.maxAgeHours} hours are refused`
+                : '; no session-age limit'),
+          );
+        } catch (err) {
+          failed++;
+          console.log(`  NOT reachable: ${(err as Error).message}`);
+        }
+        console.log(
+          `  allowed domains: ${provider.allowedDomains.join(', ') || 'none (invitations and linking only)'}; new accounts: ${provider.autoCreate ? 'yes' : 'no'}; passwords: ${provider.passwords ? 'allowed' : 'off'}`,
+        );
+      }
+      if (failed) process.exitCode = 1;
+    }),
+  );
 
-program.command('emails')
+program
+  .command('emails')
   .description('Show the last 20 emails in the outbox')
-  .action(() => withDatabase(async (store) => {
-    for (const email of (await dk.listEmails(store, 20)).reverse()) {
-      console.log(`${email.createdAt}  ${email.status.padEnd(6)}  ${email.kind.padEnd(8)}  ${email.to}  "${email.subject}"${email.error ? `  (${email.attempts} tries: ${email.error})` : ''}`);
-    }
-  }));
+  .action(() =>
+    withDatabase(async (store) => {
+      for (const email of (await dk.listEmails(store, 20)).reverse()) {
+        console.log(
+          `${email.createdAt}  ${email.status.padEnd(6)}  ${email.kind.padEnd(8)}  ${email.to}  "${email.subject}"${email.error ? `  (${email.attempts} tries: ${email.error})` : ''}`,
+        );
+      }
+    }),
+  );
 
-program.command('vapid-keys')
+program
+  .command('vapid-keys')
   .description('Generate a VAPID keypair for config.json push settings')
   .action(() => {
     const keys = dk.generateVapidKeys();
-    console.log(JSON.stringify({ push: { vapidPublicKey: keys.publicKey, vapidPrivateKey: keys.privateKey, subject: 'mailto:admin@example.com' } }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          push: {
+            vapidPublicKey: keys.publicKey,
+            vapidPrivateKey: keys.privateKey,
+            subject: 'mailto:admin@example.com',
+          },
+        },
+        null,
+        2,
+      ),
+    );
   });
 
 // Local board file parsers (read-only)
-program.command('transactions <file>')
+program
+  .command('transactions <file>')
   .description('Export a TRANSnnn.TRA transaction log as CSV')
-  .action((file: string) => output(toCsv([
-    ['Timestamp', 'timestamp'], ['Date', 'date'], ['Time', 'time'], ['Type', 'type'],
-    ['Code / Card', 'code'], ['Name', 'name'], ['Result', 'result'], ['Relay', 'relay'],
-  ], dk.readTraFile(file).transactions), outOpt()));
+  .action((file: string) =>
+    output(
+      toCsv(
+        [
+          ['Timestamp', 'timestamp'],
+          ['Date', 'date'],
+          ['Time', 'time'],
+          ['Type', 'type'],
+          ['Code / Card', 'code'],
+          ['Name', 'name'],
+          ['Result', 'result'],
+          ['Relay', 'relay'],
+        ],
+        dk.readTraFile(file).transactions,
+      ),
+      outOpt(),
+    ),
+  );
 
-program.command('phones <file>')
+program
+  .command('phones <file>')
   .description('Export phone.bin as CSV')
   .action((file: string) => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
     const data = fs.readFileSync(file);
-    output(toCsv([
-      ['Directory Code', 'directoryCode'], ['Area Code Index', 'areaCodeIndex'], ['Phone', 'phone'],
-      ['Entry Code', 'entryCode'], ['Security Level', 'securityLevel'],
-    ], dk.parsePhoneBin(data, phoneModeFor(file))), outOpt());
+    output(
+      toCsv(
+        [
+          ['Directory Code', 'directoryCode'],
+          ['Area Code Index', 'areaCodeIndex'],
+          ['Phone', 'phone'],
+          ['Entry Code', 'entryCode'],
+          ['Security Level', 'securityLevel'],
+        ],
+        dk.parsePhoneBin(data, phoneModeFor(file)),
+      ),
+      outOpt(),
+    );
   });
 
-program.command('cards <file>')
+program
+  .command('cards <file>')
   .description('Export cards.bin as CSV')
   .action((file: string) => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
     const data = fs.readFileSync(file);
-    output(toCsv([
-      ['Card', 'cardNumber'], ['Directory Code', 'directoryCode'],
-    ], dk.parseCardsBin(data)), outOpt());
+    output(
+      toCsv(
+        [
+          ['Card', 'cardNumber'],
+          ['Directory Code', 'directoryCode'],
+        ],
+        dk.parseCardsBin(data),
+      ),
+      outOpt(),
+    );
   });
 
-program.command('directory <file>')
+program
+  .command('directory <file>')
   .description('Export names.bin directory as CSV')
   .action((file: string) => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
     const data = fs.readFileSync(file);
-    output(toCsv([
-      ['Directory Code', 'directoryCode'], ['Name', 'name'], ['Flag', 'flag'],
-    ], dk.parseNamesBin(data, null).directory), outOpt());
+    output(
+      toCsv(
+        [
+          ['Directory Code', 'directoryCode'],
+          ['Name', 'name'],
+          ['Flag', 'flag'],
+        ],
+        dk.parseNamesBin(data, null).directory,
+      ),
+      outOpt(),
+    );
   });
 
-program.command('rcvout <file>')
+program
+  .command('rcvout <file>')
   .description('Export raw RCV_OUT.BIN transactions as CSV')
   .action((file: string) => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified file
     const data = fs.readFileSync(file);
-    output(toCsv([
-      ['Month', 'month'], ['Day', 'day'], ['Hour', 'hour'], ['Minute', 'minute'], ['PM', 'pm'],
-      ['Event Flags', 'eventFlags'], ['Code Type', 'codeType'], ['Code', 'code'], ['Raw', 'raw'],
-    ], dk.parseRcvOut(data)), outOpt());
+    output(
+      toCsv(
+        [
+          ['Month', 'month'],
+          ['Day', 'day'],
+          ['Hour', 'hour'],
+          ['Minute', 'minute'],
+          ['PM', 'pm'],
+          ['Event Flags', 'eventFlags'],
+          ['Code Type', 'codeType'],
+          ['Code', 'code'],
+          ['Raw', 'raw'],
+        ],
+        dk.parseRcvOut(data),
+      ),
+      outOpt(),
+    );
   });
 
-program.command('board [dir]')
+program
+  .command('board [dir]')
   .description('Summary of names/phone/cards .bin and RCV_OUT.BIN in a folder')
   .action((dir: string = '.') => {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI reads user-specified directory
@@ -280,27 +445,40 @@ program.command('board [dir]')
       const data = fs.readFileSync(path.join(dir, file));
       lines.push(`${name.padEnd(12)} ${fn(data)}`);
     };
-    report('names.bin', (buffer) => `${dk.parseNamesBin(buffer, null).directory.length} directory entries`);
+    report(
+      'names.bin',
+      (buffer) => `${dk.parseNamesBin(buffer, null).directory.length} directory entries`,
+    );
     const phoneFile = find('phone.bin');
-    report('phone.bin', (buffer) => `${dk.parsePhoneBin(buffer, phoneFile ? phoneModeFor(path.join(dir, phoneFile)) : 255).filter((entry) => entry.phone).length} phone numbers`);
+    report(
+      'phone.bin',
+      (buffer) =>
+        `${dk.parsePhoneBin(buffer, phoneFile ? phoneModeFor(path.join(dir, phoneFile)) : 255).filter((entry) => entry.phone).length} phone numbers`,
+    );
     report('cards.bin', (buffer) => `${dk.parseCardsBin(buffer).length} cards`);
     report('rcv_out.bin', (buffer) => `${dk.parseRcvOut(buffer).length} raw transactions`);
     for (const mapName of ['names.map', 'phone.map', 'cards.map']) {
-      report(mapName, (buffer) => { const map = dk.parseMap(buffer); return `${map.changedBlocks.length} of ${map.blocks} blocks flagged`; });
+      report(mapName, (buffer) => {
+        const map = dk.parseMap(buffer);
+        return `${map.changedBlocks.length} of ${map.blocks} blocks flagged`;
+      });
     }
     output(`${lines.join('\r\n')}\r\n`, outOpt());
   });
 
 // DKS Cloud commands (read-only)
-program.command('cloud-login')
+program
+  .command('cloud-login')
   .description('Check DKS_USER / DKS_PASSWORD login against DKS Cloud')
   .action(async () => output(`${await cloudClient().checkLogin(...credentials())}\n`, outOpt()));
 
-program.command('cloud-status <sessionId>')
+program
+  .command('cloud-status <sessionId>')
   .description('Show a DKS Cloud session status')
   .action(async (id: string) => output(`${await cloudClient().getSessionStatus(id)}\n`, outOpt()));
 
-program.command('cloud-download <sessionId> <fileType>')
+program
+  .command('cloud-download <sessionId> <fileType>')
   .description('Download a session file (rcv_out.bin, names.bin, phone.bin, cards.bin)')
   .action(async (id: string, fileType: string) => {
     const data = await cloudClient().getDataFile(id, fileType);
@@ -325,7 +503,8 @@ interface CloudPullOptions {
   dryRun?: boolean;
 }
 
-program.command('cloud-pull <what>')
+program
+  .command('cloud-pull <what>')
   .description('Start a DKS Cloud session (transactions or residents) and download the files')
   .option('--dir <dir>', 'Output folder', 'pulls')
   .option('--phone <phone>', 'System phone number (or DKS_PHONE)')
@@ -340,7 +519,8 @@ program.command('cloud-pull <what>')
   .option('--marker <hex>', '24-hex transaction marker', dk.ZERO_MARKER)
   .option('--dry-run', 'Print the session request without calling DKS Cloud')
   .action(async (what: string, opts: CloudPullOptions) => {
-    if (!['transactions', 'residents'].includes(what)) throw new Error('Expected "transactions" or "residents"');
+    if (!['transactions', 'residents'].includes(what))
+      throw new Error('Expected "transactions" or "residents"');
     const [user, password] = credentials();
     const masterCode = process.env.DKS_MASTER_CODE;
     if (!masterCode) throw new Error('Set DKS_MASTER_CODE (the account/master code)');
@@ -369,7 +549,8 @@ program.command('cloud-pull <what>')
 
     const { files } = await dk.pullFromGate(cloudClient(), what as dk.PullKind, request, {
       connType,
-      marker, onStatus: (message) => console.error(message),
+      marker,
+      onStatus: (message) => console.error(message),
     });
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- CLI writes into user-specified --dir
     fs.mkdirSync(dir, { recursive: true });

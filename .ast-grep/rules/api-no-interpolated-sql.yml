@@ -4,10 +4,10 @@ severity: error
 message: Avoid template-string interpolation inside SQL queries; pass bound $1/$2 parameters to prevent SQL injection.
 note: Replace `${expr}` with numbered PostgreSQL placeholders (`$1`, `$2`, ...) passed in the parameter array.
 files:
-  - "src/**/*.ts"
-  - "web/**/*.ts"
+  - 'src/**/*.ts'
+  - 'web/**/*.ts'
 ignores:
-  - "src/db.ts"
+  - 'src/db.ts'
 rule:
   any:
     - pattern: $DB.query($SQL)

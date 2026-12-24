@@ -8,8 +8,12 @@
  */
 import crypto from 'node:crypto';
 import {
-  generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
-  type AuthenticationResponseJSON, type RegistrationResponseJSON,
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+  type AuthenticationResponseJSON,
+  type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { all, one, run, type Store } from './db.ts';
 import { toText } from './text.ts';
@@ -22,7 +26,11 @@ import { TtlMap } from './shared.ts';
  * `http://localhost:<port>`, and optional `android:apk-key-hash:<base64url>` for native Android apps);
  * challenges: where the challenges handed out are kept until answered.
  */
-export interface RelyingParty { rpID: string; origin: string | string[]; challenges: PasskeyChallenges }
+export interface RelyingParty {
+  rpID: string;
+  origin: string | string[];
+  challenges: PasskeyChallenges;
+}
 
 /**
  * Converts a colon-separated SHA-256 signing-certificate fingerprint (`AA:BB:...`) into the WebAuthn Android origin
@@ -42,37 +50,71 @@ const MAX_CHALLENGES = 1000;
 const NAME_MAX = 40;
 
 interface PasskeyRow {
-  id: string; username: string; rp_id: string; public_key: Buffer; counter: number; transports: string[] | null; name: string;
-  device_type: string; backed_up: boolean; created_at: string; last_used_at: string | null;
+  id: string;
+  username: string;
+  rp_id: string;
+  public_key: Buffer;
+  counter: number;
+  transports: string[] | null;
+  name: string;
+  device_type: string;
+  backed_up: boolean;
+  created_at: string;
+  last_used_at: string | null;
 }
 
 const fromRow = (row: PasskeyRow): PasskeyInfo => ({
-  id: row.id, name: row.name, site: row.rp_id, synced: row.device_type === 'multiDevice' && row.backed_up, createdAt: row.created_at, lastUsedAt: row.last_used_at,
+  id: row.id,
+  name: row.name,
+  site: row.rp_id,
+  synced: row.device_type === 'multiDevice' && row.backed_up,
+  createdAt: row.created_at,
+  lastUsedAt: row.last_used_at,
 });
 
 type Purpose = 'register' | 'register-auto' | 'signin' | 'confirm';
-interface Challenge { purpose: Purpose; username: string | null; rpID: string }
+interface Challenge {
+  purpose: Purpose;
+  username: string | null;
+  rpID: string;
+}
 
 /** The challenges handed out and not yet answered (each server keeps its own: RelyingParty.challenges). */
 export class PasskeyChallenges {
   private readonly pending = new TtlMap<Challenge>(CHALLENGE_MS, MAX_CHALLENGES);
 
-  remember(challenge: string, purpose: Purpose, username: string | null, rpID: string, now = Date.now()): void {
+  remember(
+    challenge: string,
+    purpose: Purpose,
+    username: string | null,
+    rpID: string,
+    now = Date.now(),
+  ): void {
     this.pending.set(challenge, { purpose, username, rpID }, now);
   }
 
   /** True (and forgets it) when the challenge was issued for this purpose, user and site, and hasn't expired. */
   take(challenge: string, purpose: Purpose, username: string | null, rpID: string): boolean {
     const stored = this.pending.take(challenge);
-    return Boolean(stored && stored.purpose === purpose && stored.username === username && stored.rpID === rpID);
+    return Boolean(
+      stored && stored.purpose === purpose && stored.username === username && stored.rpID === rpID,
+    );
   }
 }
 async function userHandle(store: Store, username: string): Promise<Uint8Array<ArrayBuffer>> {
-  const row = await one<{ webauthn_id: string | null }>(store, 'SELECT webauthn_id FROM users WHERE username = $1', [username]);
+  const row = await one<{ webauthn_id: string | null }>(
+    store,
+    'SELECT webauthn_id FROM users WHERE username = $1',
+    [username],
+  );
   if (!row) throw httpError(`No user "${username}"`, 404);
   if (row.webauthn_id) return new Uint8Array(Buffer.from(row.webauthn_id, 'base64url'));
   const id = crypto.randomBytes(32);
-  await run(store, 'UPDATE users SET webauthn_id = $2 WHERE username = $1 AND webauthn_id IS NULL', [username, id.toString('base64url')]);
+  await run(
+    store,
+    'UPDATE users SET webauthn_id = $2 WHERE username = $1 AND webauthn_id IS NULL',
+    [username, id.toString('base64url')],
+  );
   return userHandle(store, username);
 }
 
@@ -85,7 +127,11 @@ async function userHandle(store: Store, username: string): Promise<Uint8Array<Ar
  * @returns Promise resolving to `string | null`.
  */
 export async function passkeyUserHandle(store: Store, username: string): Promise<string | null> {
-  const row = await one<{ webauthn_id: string | null }>(store, 'SELECT webauthn_id FROM users WHERE username = $1', [userKey(username)]);
+  const row = await one<{ webauthn_id: string | null }>(
+    store,
+    'SELECT webauthn_id FROM users WHERE username = $1',
+    [userKey(username)],
+  );
   return row ? row.webauthn_id : null;
 }
 
@@ -97,28 +143,57 @@ export async function passkeyUserHandle(store: Store, username: string): Promise
  * @returns Promise resolving to `PasskeyInfo[]`.
  */
 export async function listPasskeys(store: Store, username: string): Promise<PasskeyInfo[]> {
-  return (await all<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE username = $1 ORDER BY created_at',
-    [userKey(username)])).map(fromRow);
+  return (
+    await all<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE username = $1 ORDER BY created_at', [
+      userKey(username),
+    ])
+  ).map(fromRow);
 }
 
 /**
  * The two ways a passkey is added: with the browser's prompt (the user is verified), or saved by the browser by itself
  * right after a password sign-in (no prompt, so the device may not verify the user then). Each has its own challenges.
  */
-interface Registration { purpose: 'register' | 'register-auto'; userVerification: 'required' | 'preferred' }
+interface Registration {
+  purpose: 'register' | 'register-auto';
+  userVerification: 'required' | 'preferred';
+}
 const PROMPTED: Registration = { purpose: 'register', userVerification: 'required' };
 const AUTOMATIC: Registration = { purpose: 'register-auto', userVerification: 'preferred' };
 
-async function optionsFor(store: Store, username: string, relyingParty: RelyingParty, registration: Registration) {
+async function optionsFor(
+  store: Store,
+  username: string,
+  relyingParty: RelyingParty,
+  registration: Registration,
+) {
   const name = userKey(username);
-  const existing = await all<{ id: string; transports: string[] | null }>(store, 'SELECT id, transports FROM passkeys WHERE username = $1 AND rp_id = $2',
-    [name, relyingParty.rpID]);
+  const existing = await all<{ id: string; transports: string[] | null }>(
+    store,
+    'SELECT id, transports FROM passkeys WHERE username = $1 AND rp_id = $2',
+    [name, relyingParty.rpID],
+  );
   const options = await generateRegistrationOptions({
-    rpName: RP_NAME, rpID: relyingParty.rpID, userName: name, userID: await userHandle(store, name), attestationType: 'none',
-    excludeCredentials: existing.map((credential) => ({ id: credential.id, transports: credential.transports || undefined })),
-    authenticatorSelection: { residentKey: 'required', userVerification: registration.userVerification },
+    rpName: RP_NAME,
+    rpID: relyingParty.rpID,
+    userName: name,
+    userID: await userHandle(store, name),
+    attestationType: 'none',
+    excludeCredentials: existing.map((credential) => ({
+      id: credential.id,
+      transports: credential.transports || undefined,
+    })),
+    authenticatorSelection: {
+      residentKey: 'required',
+      userVerification: registration.userVerification,
+    },
   });
-  relyingParty.challenges.remember(options.challenge, registration.purpose, name, relyingParty.rpID);
+  relyingParty.challenges.remember(
+    options.challenge,
+    registration.purpose,
+    name,
+    relyingParty.rpID,
+  );
   return options;
 }
 
@@ -130,7 +205,8 @@ async function optionsFor(store: Store, username: string, relyingParty: RelyingP
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  * @returns Computed result.
  */
-export const registrationOptions = (store: Store, username: string, relyingParty: RelyingParty) => optionsFor(store, username, relyingParty, PROMPTED);
+export const registrationOptions = (store: Store, username: string, relyingParty: RelyingParty) =>
+  optionsFor(store, username, relyingParty, PROMPTED);
 /**
  * Options for the browser saving a passkey by itself right after a password sign-in.
  *
@@ -139,27 +215,60 @@ export const registrationOptions = (store: Store, username: string, relyingParty
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  * @returns Computed result.
  */
-export const autoRegistrationOptions = (store: Store, username: string, relyingParty: RelyingParty) =>
-  optionsFor(store, username, relyingParty, AUTOMATIC);
+export const autoRegistrationOptions = (
+  store: Store,
+  username: string,
+  relyingParty: RelyingParty,
+) => optionsFor(store, username, relyingParty, AUTOMATIC);
 
-async function savePasskey(store: Store, username: string, response: unknown, label: unknown, relyingParty: RelyingParty,
-  registration: Registration): Promise<PasskeyInfo> {
+async function savePasskey(
+  store: Store,
+  username: string,
+  response: unknown,
+  label: unknown,
+  relyingParty: RelyingParty,
+  registration: Registration,
+): Promise<PasskeyInfo> {
   const name = userKey(username);
   const title = toText(label).trim() || 'Passkey';
-  if (title.length > NAME_MAX) throw httpError(`The passkey name must be at most ${NAME_MAX} characters`);
+  if (title.length > NAME_MAX)
+    throw httpError(`The passkey name must be at most ${NAME_MAX} characters`);
   let verification;
   try {
     verification = await verifyRegistrationResponse({
-      response: response as RegistrationResponseJSON, expectedChallenge: (challenge) => relyingParty.challenges.take(challenge, registration.purpose, name, relyingParty.rpID),
-      expectedOrigin: relyingParty.origin, expectedRPID: relyingParty.rpID, requireUserVerification: registration.userVerification === 'required',
+      response: response as RegistrationResponseJSON,
+      expectedChallenge: (challenge) =>
+        relyingParty.challenges.take(challenge, registration.purpose, name, relyingParty.rpID),
+      expectedOrigin: relyingParty.origin,
+      expectedRPID: relyingParty.rpID,
+      requireUserVerification: registration.userVerification === 'required',
     });
-  } catch (err) { throw httpError(`The passkey could not be added: ${(err as Error).message}`); }
+  } catch (err) {
+    throw httpError(`The passkey could not be added: ${(err as Error).message}`);
+  }
   if (!verification.verified) throw httpError('The passkey could not be added');
-  const { credential: cred, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
-  const added = await run(store, `INSERT INTO passkeys (id, username, rp_id, public_key, counter, transports, name, device_type, backed_up, created_at)
+  const {
+    credential: cred,
+    credentialDeviceType,
+    credentialBackedUp,
+  } = verification.registrationInfo;
+  const added = await run(
+    store,
+    `INSERT INTO passkeys (id, username, rp_id, public_key, counter, transports, name, device_type, backed_up, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING`,
-  [cred.id, name, relyingParty.rpID, Buffer.from(cred.publicKey), cred.counter, JSON.stringify(cred.transports || []), title, credentialDeviceType,
-    credentialBackedUp, new Date().toISOString()]);
+    [
+      cred.id,
+      name,
+      relyingParty.rpID,
+      Buffer.from(cred.publicKey),
+      cred.counter,
+      JSON.stringify(cred.transports || []),
+      title,
+      credentialDeviceType,
+      credentialBackedUp,
+      new Date().toISOString(),
+    ],
+  );
   if (!added) throw httpError('This passkey is already registered', 409);
   const row = await one<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE id = $1', [cred.id]);
   if (!row) throw httpError('Passkey could not be saved', 500);
@@ -176,8 +285,13 @@ async function savePasskey(store: Store, username: string, response: unknown, la
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  * @returns Computed result.
  */
-export const addPasskey = (store: Store, username: string, response: unknown, label: unknown, relyingParty: RelyingParty) =>
-  savePasskey(store, username, response, label, relyingParty, PROMPTED);
+export const addPasskey = (
+  store: Store,
+  username: string,
+  response: unknown,
+  label: unknown,
+  relyingParty: RelyingParty,
+) => savePasskey(store, username, response, label, relyingParty, PROMPTED);
 /**
  * Checks the browser's answer to autoRegistrationOptions and saves the passkey under `label`.
  *
@@ -188,8 +302,13 @@ export const addPasskey = (store: Store, username: string, response: unknown, la
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  * @returns Computed result.
  */
-export const addAutoPasskey = (store: Store, username: string, response: unknown, label: unknown, relyingParty: RelyingParty) =>
-  savePasskey(store, username, response, label, relyingParty, AUTOMATIC);
+export const addAutoPasskey = (
+  store: Store,
+  username: string,
+  response: unknown,
+  label: unknown,
+  relyingParty: RelyingParty,
+) => savePasskey(store, username, response, label, relyingParty, AUTOMATIC);
 
 /**
  * Options for signing in with any passkey made for this site (discoverable passkeys: no username needed).
@@ -201,7 +320,11 @@ export async function authenticationOptions(relyingParty: RelyingParty) {
   /**
    * timeout: as long as the challenge lasts, so the username box's passkey suggestions wait for it (web/ui/Login.tsx).
    */
-  const options = await generateAuthenticationOptions({ rpID: relyingParty.rpID, userVerification: 'required', timeout: CHALLENGE_MS });
+  const options = await generateAuthenticationOptions({
+    rpID: relyingParty.rpID,
+    userVerification: 'required',
+    timeout: CHALLENGE_MS,
+  });
   relyingParty.challenges.remember(options.challenge, 'signin', null, relyingParty.rpID);
   return options;
 }
@@ -216,16 +339,27 @@ export async function authenticationOptions(relyingParty: RelyingParty) {
  * @returns Promise resolving to the operation result.
  * @throws HTTP 409 error on invalid input or conflict.
  */
-export async function confirmationOptions(store: Store, username: string, relyingParty: RelyingParty) {
+export async function confirmationOptions(
+  store: Store,
+  username: string,
+  relyingParty: RelyingParty,
+) {
   const name = userKey(username);
-  const mine = await all<{ id: string }>(store, 'SELECT id FROM passkeys WHERE username = $1 AND rp_id = $2',
-    [name, relyingParty.rpID]);
-  if (!mine.length) throw httpError(`You have no passkey for ${relyingParty.rpID}. Add one in User Settings.`, 409);
+  const mine = await all<{ id: string }>(
+    store,
+    'SELECT id FROM passkeys WHERE username = $1 AND rp_id = $2',
+    [name, relyingParty.rpID],
+  );
+  if (!mine.length)
+    throw httpError(`You have no passkey for ${relyingParty.rpID}. Add one in User Settings.`, 409);
   /**
    * No transports: the browser then also offers a passkey on a phone or tablet nearby (its QR code), not only this device.
    */
-  const options = await generateAuthenticationOptions({ rpID: relyingParty.rpID, userVerification: 'required',
-    allowCredentials: mine.map((credential) => ({ id: credential.id })) });
+  const options = await generateAuthenticationOptions({
+    rpID: relyingParty.rpID,
+    userVerification: 'required',
+    allowCredentials: mine.map((credential) => ({ id: credential.id })),
+  });
   relyingParty.challenges.remember(options.challenge, 'confirm', name, relyingParty.rpID);
   return options;
 }
@@ -242,24 +376,62 @@ export async function confirmationOptions(store: Store, username: string, relyin
  * @returns Promise resolving to `string`.
  * @throws Error when validation or the underlying operation fails.
  */
-async function checkPasskey(store: Store, response: unknown, relyingParty: RelyingParty, username: string | null, refused: (why: string) => Error): Promise<string> {
+async function checkPasskey(
+  store: Store,
+  response: unknown,
+  relyingParty: RelyingParty,
+  username: string | null,
+  refused: (why: string) => Error,
+): Promise<string> {
   const res = response as AuthenticationResponseJSON;
-  const row = res && typeof res.id === 'string'
-    ? await one<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE id = $1 AND rp_id = $2', [res.id, relyingParty.rpID]) : undefined;
-  if (!row) throw new UnknownPasskeyError(refused('this passkey is not registered here (it may have been removed)').message);
-  if (username !== null && row.username !== username) throw refused('this passkey belongs to another account');
+  const row =
+    res && typeof res.id === 'string'
+      ? await one<PasskeyRow>(store, 'SELECT * FROM passkeys WHERE id = $1 AND rp_id = $2', [
+          res.id,
+          relyingParty.rpID,
+        ])
+      : undefined;
+  if (!row)
+    throw new UnknownPasskeyError(
+      refused('this passkey is not registered here (it may have been removed)').message,
+    );
+  if (username !== null && row.username !== username)
+    throw refused('this passkey belongs to another account');
   let verification;
   try {
     verification = await verifyAuthenticationResponse({
-      response: res, expectedChallenge: (challenge) => relyingParty.challenges.take(challenge, username === null ? 'signin' : 'confirm', username, relyingParty.rpID),
-      expectedOrigin: relyingParty.origin, expectedRPID: relyingParty.rpID,
-      credential: { id: row.id, publicKey: new Uint8Array(row.public_key), counter: Number(row.counter), transports: row.transports || undefined },
+      response: res,
+      expectedChallenge: (challenge) =>
+        relyingParty.challenges.take(
+          challenge,
+          username === null ? 'signin' : 'confirm',
+          username,
+          relyingParty.rpID,
+        ),
+      expectedOrigin: relyingParty.origin,
+      expectedRPID: relyingParty.rpID,
+      credential: {
+        id: row.id,
+        publicKey: new Uint8Array(row.public_key),
+        counter: Number(row.counter),
+        transports: row.transports || undefined,
+      },
       requireUserVerification: true,
     });
-  } catch (err) { throw refused((err as Error).message); }
+  } catch (err) {
+    throw refused((err as Error).message);
+  }
   if (!verification.verified) throw refused('the signature did not match');
-  await run(store, 'UPDATE passkeys SET counter = $2, last_used_at = $3, backed_up = $4 WHERE id = $1',
-    [row.id, verification.authenticationInfo.newCounter, new Date().toISOString(), verification.authenticationInfo.credentialBackedUp]);
+  await run(
+    store,
+    'UPDATE passkeys SET counter = $2, last_used_at = $3, backed_up = $4 WHERE id = $1',
+    [
+      row.id,
+      verification.authenticationInfo.newCounter,
+      new Date().toISOString(),
+      verification.authenticationInfo.credentialBackedUp,
+    ],
+  );
   return row.username;
 }
 
@@ -271,8 +443,14 @@ async function checkPasskey(store: Store, response: unknown, relyingParty: Relyi
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  * @returns Promise resolving to `string`.
  */
-export function signInWithPasskey(store: Store, response: unknown, relyingParty: RelyingParty): Promise<string> {
-  return checkPasskey(store, response, relyingParty, null, (why) => httpError(`Passkey sign-in failed: ${why}`, 401));
+export function signInWithPasskey(
+  store: Store,
+  response: unknown,
+  relyingParty: RelyingParty,
+): Promise<string> {
+  return checkPasskey(store, response, relyingParty, null, (why) =>
+    httpError(`Passkey sign-in failed: ${why}`, 401),
+  );
 }
 
 /**
@@ -283,8 +461,15 @@ export function signInWithPasskey(store: Store, response: unknown, relyingParty:
  * @param response - WebAuthn browser response payload.
  * @param relyingParty - WebAuthn relying party (`rpID`, `origin`, `challenges`).
  */
-export async function confirmWithPasskey(store: Store, username: string, response: unknown, relyingParty: RelyingParty): Promise<void> {
-  await checkPasskey(store, response, relyingParty, userKey(username), (why) => httpError(`The passkey confirmation failed: ${why}`, 401));
+export async function confirmWithPasskey(
+  store: Store,
+  username: string,
+  response: unknown,
+  relyingParty: RelyingParty,
+): Promise<void> {
+  await checkPasskey(store, response, relyingParty, userKey(username), (why) =>
+    httpError(`The passkey confirmation failed: ${why}`, 401),
+  );
 }
 
 /**
@@ -296,10 +481,22 @@ export async function confirmWithPasskey(store: Store, username: string, respons
  * @param label - Display label.
  * @throws HTTP 400/404 error on invalid input or conflict.
  */
-export async function renamePasskey(store: Store, username: string, id: string, label: unknown): Promise<void> {
+export async function renamePasskey(
+  store: Store,
+  username: string,
+  id: string,
+  label: unknown,
+): Promise<void> {
   const title = toText(label).trim();
-  if (!title || title.length > NAME_MAX) throw httpError(`Give the passkey a name of 1-${NAME_MAX} characters`);
-  if (!await run(store, 'UPDATE passkeys SET name = $3 WHERE username = $1 AND id = $2', [userKey(username), String(id), title])) {
+  if (!title || title.length > NAME_MAX)
+    throw httpError(`Give the passkey a name of 1-${NAME_MAX} characters`);
+  if (
+    !(await run(store, 'UPDATE passkeys SET name = $3 WHERE username = $1 AND id = $2', [
+      userKey(username),
+      String(id),
+      title,
+    ]))
+  ) {
     throw httpError('Passkey not found', 404);
   }
 }
@@ -314,7 +511,11 @@ export async function renamePasskey(store: Store, username: string, id: string, 
  * @throws HTTP 404 error on invalid input or conflict.
  */
 export async function removePasskey(store: Store, username: string, id: string): Promise<string> {
-  const row = await one<{ name: string }>(store, 'DELETE FROM passkeys WHERE username = $1 AND id = $2 RETURNING name', [userKey(username), String(id)]);
+  const row = await one<{ name: string }>(
+    store,
+    'DELETE FROM passkeys WHERE username = $1 AND id = $2 RETURNING name',
+    [userKey(username), String(id)],
+  );
   if (!row) throw httpError('Passkey not found', 404);
   return row.name;
 }

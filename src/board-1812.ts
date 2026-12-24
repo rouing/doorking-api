@@ -6,16 +6,31 @@
  * Offsets and encodings follow `api/docs/BITMAP-1812.md` and `plans/1812-support.md` §3.3.
  */
 import {
-  DATA1812_BLOCK_COUNT, DATA1812_BLOCK_SIZE, DATA1812_FILL_BYTE, DATA1812_SIZE,
-  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_MAX_RELAYS, TROUBLESHOOTING_OFFSET,
+  DATA1812_BLOCK_COUNT,
+  DATA1812_BLOCK_SIZE,
+  DATA1812_FILL_BYTE,
+  DATA1812_SIZE,
+  SERIES1812_BUILT_IN_RELAYS,
+  SERIES1812_ENTRY_CODE_DIGITS,
+  SERIES1812_MAX_RELAYS,
+  TROUBLESHOOTING_OFFSET,
 } from '@rouing/doorking-protocol/board-1812';
 import { httpError } from './errors.ts';
 import { pad2 } from './shared.ts';
 
 export {
-  DATA1812_BLOCK_COUNT, DATA1812_BLOCK_SIZE, DATA1812_FILE, DATA1812_FILL_BYTE, DATA1812_SIZE,
-  SERIES1812_BUILT_IN_RELAYS, SERIES1812_ENTRY_CODE_DIGITS, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
-  TROUBLESHOOTING_OFFSET, TROUBLESHOOTING_SIZE, VERIFY_IGNORE_1812,
+  DATA1812_BLOCK_COUNT,
+  DATA1812_BLOCK_SIZE,
+  DATA1812_FILE,
+  DATA1812_FILL_BYTE,
+  DATA1812_SIZE,
+  SERIES1812_BUILT_IN_RELAYS,
+  SERIES1812_ENTRY_CODE_DIGITS,
+  SERIES1812_IMAGE_SIZE,
+  SERIES1812_MAX_RELAYS,
+  TROUBLESHOOTING_OFFSET,
+  TROUBLESHOOTING_SIZE,
+  VERIFY_IGNORE_1812,
 } from '@rouing/doorking-protocol/board-1812';
 export const EMPTY_UINT24_1812 = 0xffffff;
 export const EMPTY_UINT16_1812 = 0xffff;
@@ -195,7 +210,12 @@ const DEV_TYPE_TO_BYTE: Record<DevType1812, number> = {
   access_code: 2,
   other: 3,
 };
-const BYTE_TO_DEV_TYPE: readonly (DevType1812 | '')[] = ['card', 'transmitter', 'access_code', 'other'];
+const BYTE_TO_DEV_TYPE: readonly (DevType1812 | '')[] = [
+  'card',
+  'transmitter',
+  'access_code',
+  'other',
+];
 const SCRAMBLE_BYTE = 0xaa;
 const MAX_REPORTED_OFFSETS = 10;
 const MAX_DEVICE_CARD_TX = 65_535;
@@ -227,7 +247,10 @@ export function scalarInputText1812(raw: unknown, label = 'Value'): string {
 // Throws when `buf` is not an exact 6,144-byte `data1812.bin` buffer.
 export function assertData1812(buf: Buffer | undefined): asserts buf is Buffer {
   if (!Buffer.isBuffer(buf) || buf.length !== DATA1812_SIZE) {
-    throw httpError(`data1812.bin must be ${DATA1812_SIZE} bytes (got ${buf?.length ?? 'none'}).`, 400);
+    throw httpError(
+      `data1812.bin must be ${DATA1812_SIZE} bytes (got ${buf?.length ?? 'none'}).`,
+      400,
+    );
   }
 }
 
@@ -260,7 +283,13 @@ export function readAscii1812(buf: Buffer, offset: number, length: number): stri
 }
 
 // Writes a NUL-padded ASCII string (`FUN_0049bfb0`), truncated to `length` bytes. Optional `fill` defaults to `0x00`.
-export function writeAscii1812(buf: Buffer, offset: number, length: number, value: string, fill = 0x00): void {
+export function writeAscii1812(
+  buf: Buffer,
+  offset: number,
+  length: number,
+  value: string,
+  fill = 0x00,
+): void {
   buf.fill(fill, offset, offset + length);
   if (!value) return;
   const encoded = Buffer.from(value, 'latin1');
@@ -310,7 +339,8 @@ export function writeTime1812(buf: Buffer, offset: number, value: string): void 
   if (!match) throw httpError(`Invalid 24-hour time "${trimmed}" (expected HH:MM).`, 400);
   const hour = Number(match[1]);
   const minute = Number(match[2]);
-  if (hour > 23 || minute > 59) throw httpError(`Invalid 24-hour time "${trimmed}" (expected 00:00..23:59).`, 400);
+  if (hour > 23 || minute > 59)
+    throw httpError(`Invalid 24-hour time "${trimmed}" (expected 00:00..23:59).`, 400);
   buf[offset] = minute;
   buf[offset + 1] = hour;
 }
@@ -324,7 +354,12 @@ export function readTimeRange1812(buf: Buffer, beginOffset: number, endOffset: n
 }
 
 // Writes a `HH:MM-HH:MM` pair to two `[min, hr24]` offsets; blank clears both to `[0xFF, 0xFF]`.
-export function writeTimeRange1812(buf: Buffer, beginOffset: number, endOffset: number, value: string): void {
+export function writeTimeRange1812(
+  buf: Buffer,
+  beginOffset: number,
+  endOffset: number,
+  value: string,
+): void {
   const trimmed = value.trim();
   if (!trimmed) {
     writeTime1812(buf, beginOffset, '');
@@ -333,7 +368,8 @@ export function writeTimeRange1812(buf: Buffer, beginOffset: number, endOffset: 
   }
   const parts = trimmed.split('-');
   const [begin, end] = parts;
-  if (parts.length !== 2 || begin === undefined || end === undefined) throw httpError(`Invalid time range "${trimmed}" (expected HH:MM-HH:MM).`, 400);
+  if (parts.length !== 2 || begin === undefined || end === undefined)
+    throw httpError(`Invalid time range "${trimmed}" (expected HH:MM-HH:MM).`, 400);
   writeTime1812(buf, beginOffset, begin);
   writeTime1812(buf, endOffset, end);
 }
@@ -347,7 +383,8 @@ export function decodeDevType1812(byte: number): DevType1812 | '' {
 // Encodes a 1812 `DevType` string (`''` -> `0xFF`), rejecting unknown or prototype-inherited keys.
 export function encodeDevType1812(devType: DevType1812 | ''): number {
   if (!devType) return 0xff;
-  if (!isDevType1812(devType)) throw httpError(`Unknown 1812 device type "${String(devType)}".`, 400);
+  if (!isDevType1812(devType))
+    throw httpError(`Unknown 1812 device type "${String(devType)}".`, 400);
   return DEV_TYPE_TO_BYTE[devType];
 }
 
@@ -376,16 +413,19 @@ export function writeUint24LE(buf: Buffer, offset: number, value: number | null)
 // Formats a decoded 1812 device number (`access_code`/`other` zero-padded to min 5 digits per `FUN_004a8e30`).
 export function formatDeviceNumber1812(devType: DevType1812 | '', value: number | null): string {
   if (!devType || value === null) return '';
-  if (devType === 'access_code' || devType === 'other') return String(value).padStart(SERIES1812_ENTRY_CODE_DIGITS, '0');
+  if (devType === 'access_code' || devType === 'other')
+    return String(value).padStart(SERIES1812_ENTRY_CODE_DIGITS, '0');
   return String(value);
 }
 
 // Parses and validates a 1812 device number string against its `DevType` range.
 export function parseDeviceNumber1812(devType: DevType1812, raw: string): number {
   const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) throw httpError(`Device number "${trimmed}" must be digits only.`, 400);
+  if (!/^\d+$/.test(trimmed))
+    throw httpError(`Device number "${trimmed}" must be digits only.`, 400);
   const value = Number(trimmed);
-  const max = devType === 'card' || devType === 'transmitter' ? MAX_DEVICE_CARD_TX : MAX_DEVICE_CODE_OTHER;
+  const max =
+    devType === 'card' || devType === 'transmitter' ? MAX_DEVICE_CARD_TX : MAX_DEVICE_CODE_OTHER;
   if (!Number.isSafeInteger(value) || value < 0 || value > max) {
     throw httpError(`Device number for ${devType} must be 0..${max} (got ${trimmed}).`, 400);
   }
@@ -413,7 +453,10 @@ export function encodeDayMask1812(days: string, holiday = false): number {
     const ch = normalized[i];
     if (ch === undefined || ch === '-') continue;
     if (ch.toUpperCase() !== DAY_LETTERS[i]) {
-      throw httpError(`Invalid day mask character "${ch}" at position ${i} (expected "${DAY_LETTERS[i]}" or "-").`, 400);
+      throw httpError(
+        `Invalid day mask character "${ch}" at position ${i} (expected "${DAY_LETTERS[i]}" or "-").`,
+        400,
+      );
     }
     value |= 0x80 >> i;
   }
@@ -435,7 +478,10 @@ export function encodeRelayMask1812(relays: readonly number[]): number {
   let mask = 0;
   for (const relay of relays) {
     if (!Number.isInteger(relay) || relay < 0 || relay >= SERIES1812_MAX_RELAYS) {
-      throw httpError(`1812 relay index must be 0..${SERIES1812_MAX_RELAYS - 1} (got ${relay}).`, 400);
+      throw httpError(
+        `1812 relay index must be 0..${SERIES1812_MAX_RELAYS - 1} (got ${relay}).`,
+        400,
+      );
     }
     mask |= 0x80 >> relay;
   }
@@ -463,7 +509,8 @@ const DEFAULT_EXPANSION_RELAYS_1812 = SERIES1812_MAX_RELAYS - SERIES1812_BUILT_I
 
 // Resolves total 1812 relay count (`2..8`) from base `data1812.bin[0x17C2]`; defaults to `8` (`6` expansion) when missing or out of range.
 export function maxRelaysFromData1812(base: Buffer | null | undefined): number {
-  if (!Buffer.isBuffer(base) || base.length <= EXPANSION_RELAY_COUNT_OFFSET) return SERIES1812_MAX_RELAYS;
+  if (!Buffer.isBuffer(base) || base.length <= EXPANSION_RELAY_COUNT_OFFSET)
+    return SERIES1812_MAX_RELAYS;
   const raw = base[EXPANSION_RELAY_COUNT_OFFSET];
   if (raw === undefined) return SERIES1812_MAX_RELAYS;
   const expansion = raw <= DEFAULT_EXPANSION_RELAYS_1812 ? raw : DEFAULT_EXPANSION_RELAYS_1812;
@@ -506,7 +553,8 @@ export function decodeTzMorh1812(byte: number): { timeZones: number[]; relayMode
 export function validateTimeZones1812(timeZones: readonly number[]): string | null {
   const seen = new Set<number>();
   for (const tz of timeZones) {
-    if (!Number.isInteger(tz) || tz < 0 || tz > 6) return `Time zone index must be 0..6 (got ${tz}).`;
+    if (!Number.isInteger(tz) || tz < 0 || tz > 6)
+      return `Time zone index must be 0..6 (got ${tz}).`;
     if (seen.has(tz)) return `Duplicate time zone index T${tz}.`;
     seen.add(tz);
   }
@@ -536,12 +584,21 @@ export function decodeTalkTime1812(byte: number): TalkTime1812 {
 
 // Encodes `TalkTime` at `0x0023` as true total seconds (`10..255`, i.e. `0:10..4:15`; rejects `< 0:10` and `> 4:15`).
 export function encodeTalkTime1812(minutes: number, seconds: number): number {
-  if (!Number.isInteger(minutes) || minutes < 0 || !Number.isInteger(seconds) || seconds < 0 || seconds > 59) {
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < 0 ||
+    !Number.isInteger(seconds) ||
+    seconds < 0 ||
+    seconds > 59
+  ) {
     throw httpError(`Invalid talk time ${minutes}:${pad2(seconds)} (seconds must be 0..59).`, 400);
   }
   const totalSeconds = minutes * 60 + seconds;
   if (totalSeconds < 10 || totalSeconds > 255) {
-    throw httpError(`Talk time must be between 0:10 and 4:15 (got ${minutes}:${pad2(seconds)}).`, 400);
+    throw httpError(
+      `Talk time must be between 0:10 and 4:15 (got ${minutes}:${pad2(seconds)}).`,
+      400,
+    );
   }
   return totalSeconds;
 }
@@ -560,11 +617,11 @@ export const encodeBool1812 = (value: boolean): number => (value ? 1 : 0);
 
 // Maps the board-stored magic `DSLUserPsswrd` back to `"CellPass"`.
 export const decodeCellPass1812 = (boardValue: string): string =>
-  (boardValue === CELL_PASS_BOARD ? CELL_PASS_PLAIN : boardValue);
+  boardValue === CELL_PASS_BOARD ? CELL_PASS_PLAIN : boardValue;
 
 // Maps `"CellPass"` to the 16-byte literal stored at `0x17AF..0x17BE`.
 export const encodeCellPass1812 = (plainValue: string): string =>
-  (plainValue === CELL_PASS_PLAIN ? CELL_PASS_BOARD : plainValue);
+  plainValue === CELL_PASS_PLAIN ? CELL_PASS_BOARD : plainValue;
 
 // Decodes the 2-byte LE Master Code at `0x0000..0x0001` as a zero-padded decimal string (`0x0007` -> `"0007"`).
 export function decodeMasterCode1812(buf: Buffer): string {
@@ -590,7 +647,9 @@ export function decodeTroubleshooting1812(buf: Buffer): Troubleshooting1812 {
   const macStart = TROUBLESHOOTING_OFFSET + 15;
   const macAddress = allBytesEqual(buf, macStart, macStart + 6, DATA1812_FILL_BYTE)
     ? ''
-    : Array.from({ length: 6 }, (_, i) => (buf[macStart + 5 - i] ?? 0).toString(16).padStart(2, '0').toUpperCase()).join(':');
+    : Array.from({ length: 6 }, (_, i) =>
+        (buf[macStart + 5 - i] ?? 0).toString(16).padStart(2, '0').toUpperCase(),
+      ).join(':');
   return {
     ipAddress: readIpv41812(buf, TROUBLESHOOTING_OFFSET),
     gatewayAddress: readIpv41812(buf, TROUBLESHOOTING_OFFSET + 4),
@@ -619,7 +678,11 @@ export function coveredOffsets1812(buf?: Buffer): Uint8Array {
     if (buf) {
       const devTypeByte = buf[start + RESIDENT_DEV_TYPE_OFF];
       const dirCodeByte = buf[start + RESIDENT_DIR_CODE_OFF];
-      if (devTypeByte === DATA1812_FILL_BYTE && (dirCodeByte === 0x00 || dirCodeByte === DATA1812_FILL_BYTE)) continue;
+      if (
+        devTypeByte === DATA1812_FILL_BYTE &&
+        (dirCodeByte === 0x00 || dirCodeByte === DATA1812_FILL_BYTE)
+      )
+        continue;
     }
     mark(start, start + RESIDENT_PAD_OFF); // +0x00..+0x28, leaving +0x29..+0x2A preserved
   }
@@ -633,7 +696,8 @@ export function extraBytes1812(buf: Buffer): Record<string, string> {
   assertData1812(buf);
   const covered = coveredOffsets1812(buf);
   const out: Record<string, string> = {};
-  const isOdd = (offset: number): boolean => covered[offset] === 0 && buf[offset] !== DATA1812_FILL_BYTE;
+  const isOdd = (offset: number): boolean =>
+    covered[offset] === 0 && buf[offset] !== DATA1812_FILL_BYTE;
   for (let offset = 0; offset < DATA1812_SIZE; offset++) {
     if (!isOdd(offset)) continue;
     let end = offset + 1;
@@ -655,7 +719,10 @@ export function applyExtraBytes1812(buf: Buffer, extra: Record<string, string> |
   }
 }
 
-function isIgnoredOffset(offset: number, ignoreRanges: readonly (readonly [number, number])[]): boolean {
+function isIgnoredOffset(
+  offset: number,
+  ignoreRanges: readonly (readonly [number, number])[],
+): boolean {
   for (const [start, end] of ignoreRanges) {
     if (offset >= start && offset < end) return true;
   }
@@ -687,7 +754,11 @@ export function blockMap1812(base: Buffer, built: Buffer): Buffer {
   const map = Buffer.alloc(DATA1812_BLOCK_COUNT, 0);
   for (let block = 0; block < DATA1812_BLOCK_COUNT; block++) {
     const start = block * DATA1812_BLOCK_SIZE;
-    if (!base.subarray(start, start + DATA1812_BLOCK_SIZE).equals(built.subarray(start, start + DATA1812_BLOCK_SIZE))) {
+    if (
+      !base
+        .subarray(start, start + DATA1812_BLOCK_SIZE)
+        .equals(built.subarray(start, start + DATA1812_BLOCK_SIZE))
+    ) {
       map[block] = 1;
     }
   }
@@ -695,7 +766,10 @@ export function blockMap1812(base: Buffer, built: Buffer): Buffer {
 }
 
 // Scrambles only covered offsets (leaving unmapped gaps, read-only bytes, and empty slots intact), runs `rebuild`, and asserts byte-exact equality.
-export function checkRoundTrip1812(base: Buffer, rebuild: (scrambled: Buffer) => Buffer): DiffResult1812 {
+export function checkRoundTrip1812(
+  base: Buffer,
+  rebuild: (scrambled: Buffer) => Buffer,
+): DiffResult1812 {
   assertData1812(base);
   const covered = coveredOffsets1812(base);
   const scrambled = Buffer.from(base);
@@ -707,7 +781,10 @@ export function checkRoundTrip1812(base: Buffer, rebuild: (scrambled: Buffer) =>
 }
 
 // Runs `rebuildFromBlank` against a fresh `0xFF`-filled image and asserts byte-exact equality with `base`.
-export function checkRebuild1812(base: Buffer, rebuildFromBlank: (blank: Buffer) => Buffer): DiffResult1812 {
+export function checkRebuild1812(
+  base: Buffer,
+  rebuildFromBlank: (blank: Buffer) => Buffer,
+): DiffResult1812 {
   assertData1812(base);
   const built = rebuildFromBlank(blankData1812());
   return diffBuffers1812(base, built);

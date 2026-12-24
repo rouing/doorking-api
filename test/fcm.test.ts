@@ -12,12 +12,16 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fcm-'));
   const saFile = path.join(tmpDir, 'sa.json');
-  fs.writeFileSync(saFile, JSON.stringify({
-    project_id: 'demo-doorking',
-    client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
-    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    token_uri: 'https://oauth2.googleapis.com/token',
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    saFile,
+    JSON.stringify({
+      project_id: 'demo-doorking',
+      client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
+      private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      token_uri: 'https://oauth2.googleapis.com/token',
+    }),
+    { mode: 0o600 },
+  );
 
   let tokenCalls = 0;
   const fcmBodies: Array<Record<string, unknown>> = [];
@@ -25,14 +29,22 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
   let nextFcmBody = '{"name":"projects/demo-doorking/messages/1"}';
 
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === 'https://oauth2.googleapis.com/token') {
       tokenCalls++;
-      return new Response(JSON.stringify({ access_token: 'mock-access-token', expires_in: 3600 }), { status: 200 });
+      return new Response(JSON.stringify({ access_token: 'mock-access-token', expires_in: 3600 }), {
+        status: 200,
+      });
     }
     assert.equal(url, 'https://fcm.googleapis.com/v1/projects/demo-doorking/messages:send');
-    assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer mock-access-token');
-    fcmBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>);
+    assert.equal(
+      (init?.headers as Record<string, string>).Authorization,
+      'Bearer mock-access-token',
+    );
+    fcmBodies.push(
+      JSON.parse(typeof init?.body === 'string' ? init.body : '') as Record<string, unknown>,
+    );
     return new Response(nextFcmBody, { status: nextFcmStatus });
   }) as typeof fetch;
 
@@ -51,7 +63,9 @@ test('createFcmSender signs RS256 JWT, caches OAuth2 token, and handles success 
 
     // Second send reuses cached OAuth2 token and marks UNREGISTERED cleanly.
     nextFcmStatus = 404;
-    nextFcmBody = JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'Requested entity was not found.' } });
+    nextFcmBody = JSON.stringify({
+      error: { code: 404, status: 'NOT_FOUND', message: 'Requested entity was not found.' },
+    });
     const staleRes = await sender.send('stale-token-12345678901234567890', {
       title: 'Test',
       body: 'Hello',
@@ -101,19 +115,32 @@ test('createFcmSender sends silent data-only message without notification block 
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-fcm-silent-'));
   const saFile = path.join(tmpDir, 'sa.json');
-  fs.writeFileSync(saFile, JSON.stringify({
-    project_id: 'demo-doorking',
-    client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
-    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    token_uri: 'https://oauth2.googleapis.com/token',
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    saFile,
+    JSON.stringify({
+      project_id: 'demo-doorking',
+      client_email: 'fcm@demo-doorking.iam.gserviceaccount.com',
+      private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      token_uri: 'https://oauth2.googleapis.com/token',
+    }),
+    { mode: 0o600 },
+  );
 
   const sentBodies: Array<{ message: Record<string, unknown> }> = [];
   const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    if ((typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url) === 'https://oauth2.googleapis.com/token') {
-      return new Response(JSON.stringify({ access_token: 'tok-silent-test', expires_in: 3600 }), { status: 200 });
+    if (
+      (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url) ===
+      'https://oauth2.googleapis.com/token'
+    ) {
+      return new Response(JSON.stringify({ access_token: 'tok-silent-test', expires_in: 3600 }), {
+        status: 200,
+      });
     }
-    sentBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '') as { message: Record<string, unknown> });
+    sentBodies.push(
+      JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+        message: Record<string, unknown>;
+      },
+    );
     return new Response('{"name":"projects/demo-doorking/messages/2"}', { status: 200 });
   }) as typeof fetch;
 
@@ -130,7 +157,12 @@ test('createFcmSender sends silent data-only message without notification block 
     const { message } = must(sentBodies[0]);
     assert.equal('notification' in message, false);
     const msgData = message.data as Record<string, string>;
-    assert.deepEqual(msgData, { type: 'gate_sync', gatePhone: '5550100', reason: 'buzz_done', sentAt });
+    assert.deepEqual(msgData, {
+      type: 'gate_sync',
+      gatePhone: '5550100',
+      reason: 'buzz_done',
+      sentAt,
+    });
     assert.equal(typeof msgData.sentAt, 'string');
     assert.match(must(msgData.sentAt), /^\d+$/);
     assert.deepEqual(message.android, {

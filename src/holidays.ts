@@ -5,7 +5,11 @@
  * persisted: fixed-date holidays keep the same M/D every year, while floating US holidays (MLK Day, Presidents' Day,
  * Memorial Day, Labor Day, Columbus Day, Thanksgiving) are computed for a selected calendar year.
  */
-export interface Holiday { name: string; month: number; day: number }
+export interface Holiday {
+  name: string;
+  month: number;
+  day: number;
+}
 
 export const FIXED_HOLIDAYS: Holiday[] = [
   { name: "New Year's Day", month: 1, day: 1 },

@@ -32,21 +32,44 @@ function fakeRelayStore(): { store: Store; rows: Row[] } {
       const relay = (params as [string, number])[1];
       const found = rows.find((r) => r.phone === existing && r.relay === relay);
       if (norm.includes('DO NOTHING')) {
-        const [phone, r, set_by, created_at] = params.length === 4
-          ? params as [string, number, string, string]
-          : [params[0] as string, params[1] as number, params[3] as string, params[4] as string];
-        const release_at = params.length === 4 ? null : params[2] as string | null;
+        const [phone, r, set_by, created_at] =
+          params.length === 4
+            ? (params as [string, number, string, string])
+            : [params[0] as string, params[1] as number, params[3] as string, params[4] as string];
+        const release_at = params.length === 4 ? null : (params[2] as string | null);
         if (!found) {
-          rows.push({ phone, relay: r, release_at, set_by, created_at, attempts: 0, last_error: null });
+          rows.push({
+            phone,
+            relay: r,
+            release_at,
+            set_by,
+            created_at,
+            attempts: 0,
+            last_error: null,
+          });
           return { rows: [], rowCount: 1 };
         }
         return { rows: [], rowCount: 0 };
       }
-      const [phone, r, release_at, set_by, created_at] = params as [string, number, string | null, string, string];
+      const [phone, r, release_at, set_by, created_at] = params as [
+        string,
+        number,
+        string | null,
+        string,
+        string,
+      ];
       if (found) {
         Object.assign(found, { release_at, set_by, created_at, attempts: 0, last_error: null });
       } else {
-        rows.push({ phone, relay: r, release_at, set_by, created_at, attempts: 0, last_error: null });
+        rows.push({
+          phone,
+          relay: r,
+          release_at,
+          set_by,
+          created_at,
+          attempts: 0,
+          last_error: null,
+        });
       }
       return { rows: [], rowCount: 1 };
     }
@@ -55,9 +78,15 @@ function fakeRelayStore(): { store: Store; rows: Row[] } {
       const hit = rows.find((r) => r.phone === phone && r.relay === relay);
       return { rows: hit ? [{ ...hit }] : [], rowCount: hit ? 1 : 0 };
     }
-    if (norm.startsWith('DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at IS NULL')) {
+    if (
+      norm.startsWith(
+        'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at IS NULL',
+      )
+    ) {
       const [phone, relay] = params as [string, number];
-      const idx = rows.findIndex((r) => r.phone === phone && r.relay === relay && r.release_at === null);
+      const idx = rows.findIndex(
+        (r) => r.phone === phone && r.relay === relay && r.release_at === null,
+      );
       if (idx === -1) return { rows: [], rowCount: 0 };
       rows.splice(idx, 1);
       return { rows: [], rowCount: 1 };
@@ -77,7 +106,9 @@ function fakeRelayStore(): { store: Store; rows: Row[] } {
     }
     if (norm.startsWith('UPDATE relay_timers SET attempts = attempts + 1')) {
       const [phone, relay, releaseAt, err] = params as [string, number, string, string];
-      const hit = rows.find((r) => r.phone === phone && r.relay === relay && r.release_at === releaseAt);
+      const hit = rows.find(
+        (r) => r.phone === phone && r.relay === relay && r.release_at === releaseAt,
+      );
       if (!hit) return { rows: [], rowCount: 0 };
       hit.attempts += 1;
       hit.last_error = err;
@@ -96,8 +127,13 @@ test('parseHoldDuration validates holdMinutes and releaseAt bounds', () => {
   assert.throws(() => parseHoldDuration({ holdMinutes: 0 }, now), { status: 400 });
   assert.throws(() => parseHoldDuration({ holdMinutes: 1441 }, now), { status: 400 });
   assert.throws(() => parseHoldDuration({ holdMinutes: 1.5 }, now), { status: 400 });
-  assert.throws(() => parseHoldDuration({ releaseAt: new Date(now + 10_000).toISOString() }, now), { status: 400 });
-  assert.throws(() => parseHoldDuration({ releaseAt: new Date(now + 25 * 3600_000).toISOString() }, now), { status: 400 });
+  assert.throws(() => parseHoldDuration({ releaseAt: new Date(now + 10_000).toISOString() }, now), {
+    status: 400,
+  });
+  assert.throws(
+    () => parseHoldDuration({ releaseAt: new Date(now + 25 * 3600_000).toISOString() }, now),
+    { status: 400 },
+  );
   const future = new Date(now + 30 * 60_000).toISOString();
   assert.equal(parseHoldDuration({ releaseAt: future }, now)?.toISOString(), future);
 });
@@ -115,7 +151,10 @@ test('reconcileRelayHolds keeps timed holds when board reads off, clears untimed
   ]);
   assert.deepEqual(out, { recorded: [3], removed: [2] });
   assert.equal(rows.find((r) => r.relay === 1)?.release_at, future.toISOString());
-  assert.equal(rows.find((r) => r.relay === 2), undefined);
+  assert.equal(
+    rows.find((r) => r.relay === 2),
+    undefined,
+  );
   assert.equal(rows.find((r) => r.relay === 3)?.set_by, RELAY_HOLD_SEEN_ON_BOARD);
 });
 
@@ -123,7 +162,16 @@ test('recordRelayTimerFailure ignores stale releaseAt and cancelRelayTimers clea
   const { store, rows } = fakeRelayStore();
   const t1 = new Date(Date.now() + 300_000);
   await recordRelayHold(store, '5551234', 1, t1, 'alice');
-  assert.equal(await recordRelayTimerFailure(store, '5551234', 1, new Date(Date.now() + 999_000).toISOString(), 'stale'), 0);
+  assert.equal(
+    await recordRelayTimerFailure(
+      store,
+      '5551234',
+      1,
+      new Date(Date.now() + 999_000).toISOString(),
+      'stale',
+    ),
+    0,
+  );
   assert.equal(await recordRelayTimerFailure(store, '5551234', 1, t1.toISOString(), 'timeout'), 1);
   const row0 = must(rows[0]);
   assert.equal(row0.attempts, 1);

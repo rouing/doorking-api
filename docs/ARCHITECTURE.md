@@ -7,6 +7,7 @@ real-time events and integrations, the command-line tool, tests, security and th
 for the PostgreSQL schema, [DB.md](DB.md).
 
 ## Contents
+
 1. [Multi-repository suite](#multi-repository-suite)
 2. [Signing in and gate access](#signing-in-and-gate-access)
 3. [Per-gate multi-tenancy, portal & real-time events](#per-gate-multi-tenancy-portal--real-time-events)
@@ -22,23 +23,26 @@ for the PostgreSQL schema, [DB.md](DB.md).
 13. [Project layout](#project-layout)
 
 ## Multi-repository suite
+
 DoorKing Gate Manager is split into 7 standalone repositories that share a single-origin REST API contract (`docs/openapi.json`):
 
-| Repository | Stack | Role |
-|---|---|---|
-| **`doorking-api`** (`api/`) | Fastify 5 + Node.js 24 (native TypeScript) + PostgreSQL 18 | Headless REST API, DKS Cloud SOAP client, Dahua/Amcrest P2P camera `ffmpeg` runner, and background workers (SMTP email outbox, scheduled transfers, Web Push/FCM notifications, outbound webhooks, timed relay auto-release). Also serves `/help`, `/privacy`, `/download`, `/api/docs`, `/api/openapi.json`, and `/.well-known/assetlinks.json`. |
-| **`doorking-webui`** (`web-ui/`) | React 19 + Material UI (`@mui/material` M3 Expressive) + Vite 8 PWA | Standalone browser and installable Progressive Web App served as static assets (via a `caddy:2-alpine` container or Caddy static root), talking to `doorking-api` over `/api/*`. |
-| **`doorking-mcp`** (`mcp/`) | `@rouing/doorking-mcp` (Node.js 24 + `@modelcontextprotocol/sdk`) | Model Context Protocol server supporting local `stdio` and remote Streamable HTTP (`/mcp`) with OAuth 2.1 + PKCE, dynamic client registration (`oauth-clients.json`), and origin-bound per-relay session grants (`sessions.mcp_grant`). |
-| **`doorking-android`** (`android/`) | Kotlin + Jetpack Compose Material 3 (`:app`, `:core-network`, `:wear`) | Native Android phone/tablet client (`com.doorking.gate`) and Wear OS companion (`com.doorking.gate.wear`) with Glance home-screen widgets, Wear tiles/complications, Quick Settings tiles, Android Auto (`androidx.car.app.category.IOT`), and Android 16+ AppFunctions. |
-| **`doorking-win`** (`doorking-win/`) | Windows 11 WinUI 3 + .NET 10 (`Doorking.Core`, `Doorking.WinUI`) | Native Windows desktop client (x64 & ARM64) with Windows DPAPI (`CurrentUser`) encrypted session storage, native Windows WebAuthn (`webauthn.dll`) passkey sign-in and step-up, Windows Hello app unlock, and a System Tray quick-buzz menu. |
-| **`doorking-docker`** (`docker/`) & **`doorking-docker-dev`** | Docker Compose + Caddy 2.10+ + PostgreSQL 18 | Production and development compose stacks fronting `web-ui`, `api`, and `mcp` on a single HTTPS origin with post-quantum TLS (`X25519MLKEM768`) and On-Demand TLS (`/internal/caddy/ask`) for verified per-gate custom domains. |
+| Repository                                                    | Stack                                                                  | Role                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`doorking-api`** (`api/`)                                   | Fastify 5 + Node.js 24 (native TypeScript) + PostgreSQL 18             | Headless REST API, DKS Cloud SOAP client, Dahua/Amcrest P2P camera `ffmpeg` runner, and background workers (SMTP email outbox, scheduled transfers, Web Push/FCM notifications, outbound webhooks, timed relay auto-release). Also serves `/help`, `/privacy`, `/download`, `/api/docs`, `/api/openapi.json`, and `/.well-known/assetlinks.json`. |
+| **`doorking-webui`** (`web-ui/`)                              | React 19 + Material UI (`@mui/material` M3 Expressive) + Vite 8 PWA    | Standalone browser and installable Progressive Web App served as static assets (via a `caddy:2-alpine` container or Caddy static root), talking to `doorking-api` over `/api/*`.                                                                                                                                                                  |
+| **`doorking-mcp`** (`mcp/`)                                   | `@rouing/doorking-mcp` (Node.js 24 + `@modelcontextprotocol/sdk`)      | Model Context Protocol server supporting local `stdio` and remote Streamable HTTP (`/mcp`) with OAuth 2.1 + PKCE, dynamic client registration (`oauth-clients.json`), and origin-bound per-relay session grants (`sessions.mcp_grant`).                                                                                                           |
+| **`doorking-android`** (`android/`)                           | Kotlin + Jetpack Compose Material 3 (`:app`, `:core-network`, `:wear`) | Native Android phone/tablet client (`com.doorking.gate`) and Wear OS companion (`com.doorking.gate.wear`) with Glance home-screen widgets, Wear tiles/complications, Quick Settings tiles, Android Auto (`androidx.car.app.category.IOT`), and Android 16+ AppFunctions.                                                                          |
+| **`doorking-win`** (`doorking-win/`)                          | Windows 11 WinUI 3 + .NET 10 (`Doorking.Core`, `Doorking.WinUI`)       | Native Windows desktop client (x64 & ARM64) with Windows DPAPI (`CurrentUser`) encrypted session storage, native Windows WebAuthn (`webauthn.dll`) passkey sign-in and step-up, Windows Hello app unlock, and a System Tray quick-buzz menu.                                                                                                      |
+| **`doorking-docker`** (`docker/`) & **`doorking-docker-dev`** | Docker Compose + Caddy 2.10+ + PostgreSQL 18                           | Production and development compose stacks fronting `web-ui`, `api`, and `mcp` on a single HTTPS origin with post-quantum TLS (`X25519MLKEM768`) and On-Demand TLS (`/internal/caddy/ask`) for verified per-gate custom domains.                                                                                                                   |
 
 ## Signing in and gate access
+
 ```
 Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
    ──> Your gates (admin / editor / readonly / resident)
    ──> Open a gate ──> every DKS call uses the gate's encrypted DKS login
 ```
+
 1. **Accounts & email-first lookup** (`src/users.ts`, `web/routes/auth.ts`). Users sign in with a local username or
    confirmed email address; usernames and emails are case-insensitive and unique. An optional phone number (E.164,
    not verified) is shown to admins of the user's gates. Passwords are scrypt hashes (minimum 12 characters). There is
@@ -119,7 +123,7 @@ Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
      `dks_<64-hex>` token sent as `Authorization: Bearer dks_<64-hex>`. Native sessions expire after **90 days idle**
      (`security.nativeSessionIdleDays`, default 90) or **365 days maximum age** (`security.nativeSessionMaxDays`,
      default 365). Delegated AI / MCP tokens carry a scoped `sessions.mcp_grant` (`{ clientName, scopes, relays,
-     allowActivity, origin? }`) that restricts which endpoints and gate relays the token can use.
+allowActivity, origin? }`) that restricts which endpoints and gate relays the token can use.
 6. **Step-up verification** (`STEP_UP` in `web/requests.ts`, `sessions.strong_at`). Sensitive administrative actions
    require strong verification within `security.stepUpMinutes` (default 180 minutes / 3 hours): sending working-copy
    changes to the gate, starting a browser Web Serial sync lease (`POST /api/gates/:phone/local-sync/begin`), adding or
@@ -165,6 +169,7 @@ Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
     Swagger UI at `/api/docs`.
 
 ## Per-gate multi-tenancy, portal & real-time events
+
 - **Custom domains & Caddy On-Demand TLS (`src/domains.ts`, table `gate_domains`):** A gate admin can bind a custom
   domain (e.g. `community.example.org`) via `PUT /api/gates/:phone/domain`. Verification
   (`POST /api/gates/:phone/domain/verify`) checks DNS CNAME/A/AAAA routing and `_doorking-verify.<domain>` TXT
@@ -207,9 +212,10 @@ Sign in (email-first lookup -> password, passkey, or per-gate OIDC SSO)
   - **Web Push (VAPID) & Firebase Cloud Messaging (FCM HTTP v1):** delivers gate alerts (`alert_prefs` per category:
     `gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, `adminAudit`),
     2-digit push passkey approval prompts, and coalesced silent background `gate_sync` data pushes (`collapse_key:
-    gate-sync-<phone>`) that keep Android Glance widgets, Quick Settings tiles, Wear OS, and Android Auto in sync.
+gate-sync-<phone>`) that keep Android Glance widgets, Quick Settings tiles, Wear OS, and Android Auto in sync.
 
 ## Features
+
 Every staff page works on the open gate. Edits to gate data go to the **working copy** first and reach the physical
 gate only with **Send to gate**. Anything that changes the gate hardware asks for confirmation first.
 
@@ -222,6 +228,7 @@ and Live relays), and **More** (navigation drawer with **Insights**, **Board Set
 Transfers**, and **System Settings**). Users with the `resident` role open directly into the **Resident Portal** view.
 
 **Install as an app (PWA) & native clients.**
+
 - **Web UI / PWA (`web-ui/`):** Built with React 19, Material UI (`@mui/material`), and `vite-plugin-pwa` (Workbox).
   Caches only static application shell assets (`index.html`, JS, CSS, icons); `/api/*`, `/help`, `/privacy`, and
   camera media always go to the server.
@@ -231,28 +238,29 @@ Transfers**, and **System Settings**). Users with the `resident` role open direc
 - **Windows 11 (`doorking-win/`):** Native WinUI 3 desktop app with Mica backdrop, DPAPI session encryption, native
   `webauthn.dll` passkey support, Windows Hello unlock, and System Tray quick-buzz menu.
 
-| Page | Features |
-|---|---|
-| **Residents / Vendors** | Table of the working copy: directory code, name, hidden, phone, entry code, security level, floor, elevator, cards, Resident Portal status, and notes (vendors: name, entry code, security level, cards, notes). Filter, sort by any column, bulk actions, and **Export CSV** in DoorKing's 62-column cloud format (`ResidentsExport.csv`). **Duplicates** (directory code, entry code, or card number shared by multiple entries, `findDuplicates` in `src/residents-edit.ts`) are flagged in red and block **Send to gate** until resolved. Clicking a row shows its recent transactions (with camera snapshots/clips), field-level audit history (`GET /api/gates/:phone/residents/:code/history`), Resident Portal invite/toggle controls, printable Resident Instructions PDF (`GET /api/gates/:phone/residents/:code/instructions.pdf`), and **Edit**. Every add, edit, delete, or code removal keeps the memory layout tidy (`tidyBoard`: directory sorted by name, empty slots first and vendors last; cards sorted by card number with no gaps; unused area codes dropped). |
-| **Activity** (formerly Transactions) | The gate's transaction history merged with `portal_events`, newest first, loaded 2,000 at a time (`GET /api/gates/:phone/data?before=`): filter by time range or text, sort, **Download CSV**, and inspect or fetch Dahua/Amcrest camera snapshots and 2-minute video clips. |
-| **Insights** | Security and usage analytics (`GET /api/gates/:phone/audit`, `src/tx-audit.ts`): repeated denied keypad attempts, after-hours entries, busiest entrances, and resident suspicious-activity reports (`suspicious_reports`) and directory change requests (`resident_requests`). |
-| **Relays** | **Live relay control** (momentary buzz, continuous hold/release, or timed hold-open via `relay_timers` for relays 0–2 and Tracker expansion relays 3–18) plus board relay configuration (names, strike time, open tones, entry-code range, postal switch, rotary dial 9, and Tracker 1/2 settings). |
-| **Board Settings** | **Display** (Single Line and 8 Line LCD messages), **Hold Open** (7 schedules + Holiday row), **Holidays** (32 dates + Holidays for Security Levels), **Security Levels** (levels 02–30, 4 time zones each), **Facility Codes** (enable flag + up to 10 codes), **Elevator Reference** (`ER1`–`ER8`), **Relay / Elevator**, and **Anti-Pass Back**. Each page supports **Save to working copy**, **Discard unsaved**, and **Clear**. |
-| **History** | Per-gate audit log (`history`), point-in-time **Pull Archive** snapshots (`gate_pull_archive`) with one-click restore, and admin **Login Audit** (`login_audit`). Working-copy changes show a before/after field diff with **Revert**. |
-| **Scheduled Transfers** | Recurring per-gate jobs running on selected days and times: **Send working copy to gate**, **Pull residents**, **Pull transactions**, and **Get camera snapshots**. |
-| **System Settings** | (admins) **Gate login** (DKS credentials & master code), **Gate users** (accounts, roles, invitations, per-user SSO mode, MFA reset), **Single Sign-On** (`gate_sso_providers`), **Custom domain** (`gate_domains`), **Branding & logo** (`gate_logos`), **Outbound email** (`gate_email_settings` & delivery log), **Alert rules** (`prefs.alerts`), **API keys** (`api_keys`), **Webhooks** (`webhooks`), **Gate configuration & settings**, **Working copy files** (`.bin` downloads), **Device association**, **Gate cameras** (including per-channel relay mapping), and **Delete stored gate data**. |
-| **Resident Portal** | (`resident` role and staff preview) **Buzz Me In** entrance buttons (with cooldown progress and customizable hidden relays), unit **Activity** feed (with camera snapshots and **Report suspicious activity**), **Entry code reroll** (daily limit), **Request directory change**, and **Resident Instructions PDF**. |
+| Page                                 | Features                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Residents / Vendors**              | Table of the working copy: directory code, name, hidden, phone, entry code, security level, floor, elevator, cards, Resident Portal status, and notes (vendors: name, entry code, security level, cards, notes). Filter, sort by any column, bulk actions, and **Export CSV** in DoorKing's 62-column cloud format (`ResidentsExport.csv`). **Duplicates** (directory code, entry code, or card number shared by multiple entries, `findDuplicates` in `src/residents-edit.ts`) are flagged in red and block **Send to gate** until resolved. Clicking a row shows its recent transactions (with camera snapshots/clips), field-level audit history (`GET /api/gates/:phone/residents/:code/history`), Resident Portal invite/toggle controls, printable Resident Instructions PDF (`GET /api/gates/:phone/residents/:code/instructions.pdf`), and **Edit**. Every add, edit, delete, or code removal keeps the memory layout tidy (`tidyBoard`: directory sorted by name, empty slots first and vendors last; cards sorted by card number with no gaps; unused area codes dropped). |
+| **Activity** (formerly Transactions) | The gate's transaction history merged with `portal_events`, newest first, loaded 2,000 at a time (`GET /api/gates/:phone/data?before=`): filter by time range or text, sort, **Download CSV**, and inspect or fetch Dahua/Amcrest camera snapshots and 2-minute video clips.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **Insights**                         | Security and usage analytics (`GET /api/gates/:phone/audit`, `src/tx-audit.ts`): repeated denied keypad attempts, after-hours entries, busiest entrances, and resident suspicious-activity reports (`suspicious_reports`) and directory change requests (`resident_requests`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| **Relays**                           | **Live relay control** (momentary buzz, continuous hold/release, or timed hold-open via `relay_timers` for relays 0–2 and Tracker expansion relays 3–18) plus board relay configuration (names, strike time, open tones, entry-code range, postal switch, rotary dial 9, and Tracker 1/2 settings).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Board Settings**                   | **Display** (Single Line and 8 Line LCD messages), **Hold Open** (7 schedules + Holiday row), **Holidays** (32 dates + Holidays for Security Levels), **Security Levels** (levels 02–30, 4 time zones each), **Facility Codes** (enable flag + up to 10 codes), **Elevator Reference** (`ER1`–`ER8`), **Relay / Elevator**, and **Anti-Pass Back**. Each page supports **Save to working copy**, **Discard unsaved**, and **Clear**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **History**                          | Per-gate audit log (`history`), point-in-time **Pull Archive** snapshots (`gate_pull_archive`) with one-click restore, and admin **Login Audit** (`login_audit`). Working-copy changes show a before/after field diff with **Revert**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Scheduled Transfers**              | Recurring per-gate jobs running on selected days and times: **Send working copy to gate**, **Pull residents**, **Pull transactions**, and **Get camera snapshots**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **System Settings**                  | (admins) **Gate login** (DKS credentials & master code), **Gate users** (accounts, roles, invitations, per-user SSO mode, MFA reset), **Single Sign-On** (`gate_sso_providers`), **Custom domain** (`gate_domains`), **Branding & logo** (`gate_logos`), **Outbound email** (`gate_email_settings` & delivery log), **Alert rules** (`prefs.alerts`), **API keys** (`api_keys`), **Webhooks** (`webhooks`), **Gate configuration & settings**, **Working copy files** (`.bin` downloads), **Device association**, **Gate cameras** (including per-channel relay mapping), and **Delete stored gate data**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Resident Portal**                  | (`resident` role and staff preview) **Buzz Me In** entrance buttons (with cooldown progress and customizable hidden relays), unit **Activity** feed (with camera snapshots and **Report suspicious activity**), **Entry code reroll** (daily limit), **Request directory change**, and **Resident Instructions PDF**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ## How settings are stored
+
 Settings live in one of five places, depending on what they belong to:
 
-| Where | What | Shared by |
-|---|---|---|
-| **The gate** (and its base/working copy in PostgreSQL: `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_working`, `gate_working_secrets`, `gate_state`) | Residents, vendors, cards, and every hardware board setting: Display, relay settings, Hold Open, Holidays, Security Levels, Facility Codes, Elevator, Anti-Pass Back, master code, talk time, outside line digit, directory code digits, area codes, and read-only board stamps. Read by pulls, edited in the working copy, written by **Send to gate**. | Everyone who manages the gate |
-| **Database, per gate** (PostgreSQL, keyed by phone number) | Gate configuration, Floors/Elevators switches, relay names, Device Association, alert rules (`prefs`); custom branding (`gate_logos`); custom domain (`gate_domains`); outbound email (`gate_email_settings`); per-gate OIDC SSO (`gate_sso_providers`); resident/vendor notes (`notes`); transaction history (`tx_history`, `tx_pulls`); pull archive (`gate_pull_archive`); recorded relay holds (`relay_timers`); camera settings (`cameras`, password encrypted) and snapshot log (`snapshots`); scheduled transfers (`schedules`); webhooks (`webhooks`, `webhook_deliveries`); Resident Portal tables (`resident_portal`, `resident_requests`, `portal_events`, `resident_code_rerolls`, `suspicious_reports`); audit history (`history`). | Authorized users of that gate |
-| **Database, per account** | Account (`users`: scrypt password hash, confirmed/pending email, phone, dark mode, `alert_prefs`, `hidden_relays`), linked SSO identities (`user_identities`), sessions (`sessions`, token hashes and optional `mcp_grant`), passkeys (`passkeys`), Android hardware biometric keys (`biometric_keys`), push registrations (`push_subscriptions`, `fcm_tokens`), gate access (`gate_access`: role and `sso_mode` per gate), and login audit (`login_audit`). | That user (and gate admins for access/audit) |
-| **Database, per gate (system)** | The gate's master code and DKS login (`managed_gates`, encrypted with AES-256-GCM). | The gate's operations |
-| **Client local storage** | Browser `localStorage` (remembered username, theme mode, display layout, opt-out web diagnostics toggle); Android `EncryptedSessionStore` + `BiometricKeyManager` (Android Keystore); Windows 11 DPAPI `CurrentUser` session store. Never a DKS password or gate master code. | That device |
+| Where                                                                                                                                                                       | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Shared by                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| **The gate** (and its base/working copy in PostgreSQL: `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_working`, `gate_working_secrets`, `gate_state`) | Residents, vendors, cards, and every hardware board setting: Display, relay settings, Hold Open, Holidays, Security Levels, Facility Codes, Elevator, Anti-Pass Back, master code, talk time, outside line digit, directory code digits, area codes, and read-only board stamps. Read by pulls, edited in the working copy, written by **Send to gate**.                                                                                                                                                                                                                                                                                                                                                                                         | Everyone who manages the gate                |
+| **Database, per gate** (PostgreSQL, keyed by phone number)                                                                                                                  | Gate configuration, Floors/Elevators switches, relay names, Device Association, alert rules (`prefs`); custom branding (`gate_logos`); custom domain (`gate_domains`); outbound email (`gate_email_settings`); per-gate OIDC SSO (`gate_sso_providers`); resident/vendor notes (`notes`); transaction history (`tx_history`, `tx_pulls`); pull archive (`gate_pull_archive`); recorded relay holds (`relay_timers`); camera settings (`cameras`, password encrypted) and snapshot log (`snapshots`); scheduled transfers (`schedules`); webhooks (`webhooks`, `webhook_deliveries`); Resident Portal tables (`resident_portal`, `resident_requests`, `portal_events`, `resident_code_rerolls`, `suspicious_reports`); audit history (`history`). | Authorized users of that gate                |
+| **Database, per account**                                                                                                                                                   | Account (`users`: scrypt password hash, confirmed/pending email, phone, dark mode, `alert_prefs`, `hidden_relays`), linked SSO identities (`user_identities`), sessions (`sessions`, token hashes and optional `mcp_grant`), passkeys (`passkeys`), Android hardware biometric keys (`biometric_keys`), push registrations (`push_subscriptions`, `fcm_tokens`), gate access (`gate_access`: role and `sso_mode` per gate), and login audit (`login_audit`).                                                                                                                                                                                                                                                                                     | That user (and gate admins for access/audit) |
+| **Database, per gate (system)**                                                                                                                                             | The gate's master code and DKS login (`managed_gates`, encrypted with AES-256-GCM).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | The gate's operations                        |
+| **Client local storage**                                                                                                                                                    | Browser `localStorage` (remembered username, theme mode, display layout, opt-out web diagnostics toggle); Android `EncryptedSessionStore` + `BiometricKeyManager` (Android Keystore); Windows 11 DPAPI `CurrentUser` session store. Never a DKS password or gate master code.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | That device                                  |
 
 **Encryption.** On first start the server creates `doorking.key` next to `config.json` (`paths.keyFile`): 32 random
 bytes as 64 hex digits, mode `0600`. Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO
@@ -263,7 +271,9 @@ cannot be read, and anyone with both can decrypt them. All **41 tables** (40 app
 **44 foreign keys** are defined in `sql/schema.sql` and documented in [DB.md](DB.md).
 
 ## Scheduled transfers
+
 Each gate has its own list of scheduled jobs (`src/schedules.ts`, table `schedules`):
+
 - An entry has days of the week (`0`–`6`), a 24-hour time (server local time), and any combination of: **Send working
   copy to gate**, **Pull residents**, **Pull transactions**, and **Get camera snapshots**, executed in that order.
   Send is skipped when the working copy has no unsent changes. On `local_serial` gates (`capabilities.serverInitiated === false`),
@@ -275,11 +285,13 @@ Each gate has its own list of scheduled jobs (`src/schedules.ts`, table `schedul
   Each transfer runs with the gate's stored DKS login (`managed_gates`) and records its outcome in History.
 
 ## Cameras
+
 A gate can have a **Dahua or Amcrest recorder** (NVR/DVR) watching it (`src/cameras.ts`, `src/camera-runner.ts`,
 `src/camera-settings.ts`, `src/camera-log.ts`). The server pairs gate transactions with recorder footage over
 Dahua's P2P cloud by serial number—requiring no port forwarding or VPN at the gate.
 
 ### How it connects
+
 ```
 server (dahua-p2p tunnel, in process) ──Dahua P2P cloud──> recorder
    │      127.0.0.1:<port>                (by serial)
@@ -287,6 +299,7 @@ server (dahua-p2p tunnel, in process) ──Dahua P2P cloud──> recorder
                  /cam/playback  (recorded footage, for pictures and videos)
                  /cam/realmonitor (live picture, for Test and the live view)
 ```
+
 - **The bridge** uses the in-process `dahua-p2p` tunnel bound to a free port on `127.0.0.1` only.
 - **ffmpeg** reads RTSP streams from the local tunnel port to capture JPEG keyframes (`ch<N>-<SS>.jpg`), 2-minute
   H.265/H.264 MP4 clips (`ch<N>.mp4` tagged `hvc1` + thumbnail `ch<N>.jpg`), or live MJPEG streams.
@@ -297,18 +310,21 @@ server (dahua-p2p tunnel, in process) ──Dahua P2P cloud──> recorder
   and prune minute folders older than the configured retention (`keepDays`: 15, 30, 60, 90, or forever).
 
 ## Server log
+
 Written through [LogTape](https://logtape.org) (`src/logging.ts`) to the console (`journalctl -u doorking`, info and
 above) and `logs/server.jsonl` (rotated at 5 MB across `.1`–`.5`, debug and above, structured JSON Lines with
 `requestId`, `user`, `gate`, and `job` context). Sensitive fields (passwords, master codes, tokens, secrets, API keys,
 and email addresses) are automatically masked before writing.
 
 ## How data flows
+
 ```
 gate ──pull──> gate_files 'base' (what the gate holds) ──decode──> working copy as values: gate_residents, gate_cards,
                    │      unsent changes put back on top ─┘          gate_settings, gate_working (edited by every page)
                    └──round-trip and rebuild checks──> gate_state (+ gate_pull_archive)
 base + values ──build──> files ──send──> gate ──verify pull──> base := what was sent when they match
 ```
+
 - The latest residents pull is kept encrypted in `gate_files` (`copy = 'base'`), archived in `gate_pull_archive`, and
   decoded into relational working-copy tables (`gate_residents`, `gate_cards`, `gate_settings`, `gate_working`).
 - Every pull runs a **round-trip check** and a **rebuild check** (`gate_state`, see [DB.md](DB.md)). A gate whose base
@@ -347,9 +363,11 @@ base + values ──build──> files ──send──> gate ──verify pull�
     `completing`) get a bounded ≤ 60-second drain window with continuation routes kept open in `web/requests.ts`.
 
 ## Command-line tool
+
 `node cli.ts` (`api/cli.ts`) provides local binary file parsers (`transactions`, `board`, `phones`, `cards`,
 `directory`, `rcvout`), direct DKS Cloud diagnostic commands (`cloud-login`, `cloud-status`, `cloud-download`,
 `cloud-pull`), and server administration commands:
+
 - `node cli.ts db-setup [--test-db]` — creates the PostgreSQL role and database(s), loads `sql/schema.sql`, and
   generates `doorking.key`
 - `node cli.ts create-admin <username>` — creates an admin account and grants admin on any unowned gates
@@ -360,9 +378,11 @@ base + values ──build──> files ──send──> gate ──verify pull�
 - `node cli.ts emails` — lists recent rows from the `emails` outbox
 
 ## Tests
+
 ```sh
 npm test   # runs node --test across test/*.test.ts
 ```
+
 Suites in `api/test/` include: `biometric-keys`, `board-files`, `branding-wave2`, `dual-host-wave1`, `fcm`, `features`,
 `gate-cache`, `gate-domains`, `gate-email`, `gate-sso-wave3`, `local-sync`, `relay-control`, `residents-edit`,
 `series1812-relays`, `series1812-soap`, `series1812-stream`, and `sso-native`.
@@ -370,13 +390,14 @@ Binary board encodings are verified byte-for-byte against hardware captures, and
 per-test PostgreSQL schemas (`t_<random>`) inside `doorking_test` (see [DB.md](DB.md)).
 
 ## Security
+
 - **Host, Origin & proxy hardening:** `doorking-api` binds to `127.0.0.1:8080` and validates `Host` (never
   `X-Forwarded-Host`) and `Origin` against `server.publicHost` (e.g. `gate.example.com`) and verified per-gate custom
   domains (`community.example.org`). Caddy 2.10+ terminates HTTPS with post-quantum `X25519MLKEM768` key exchange and
   validates On-Demand TLS domains via `GET /internal/caddy/ask` (restricted to loopback/internal networks with no
   forwarded headers).
 - **Content Security Policy & headers:** `doorking-api` applies `@fastify/helmet` (`default-src 'self'; style-src
-  'self' 'unsafe-inline'; img-src 'self' data:`, `frameguard: deny`, `referrer-policy: same-origin`) for API and
+'self' 'unsafe-inline'; img-src 'self' data:`, `frameguard: deny`, `referrer-policy: same-origin`) for API and
   built-in documentation pages (`/help`, `/privacy`, `/api/docs`), while `doorking-webui` serves the React 19 +
   Material UI (MUI/Emotion) SPA with strict CSP and security headers from Caddy. Public routes without gate data are
   `/api/health`, `/api/version`, `/help`, `/privacy`, `/download`, `/api/openapi.json`, `/api/docs`,
@@ -398,6 +419,7 @@ per-test PostgreSQL schemas (`t_<random>`) inside `doorking_test` (see [DB.md](D
 ## Project layout
 
 ### Workspace repositories
+
 ```
 doorkings/
   api/                   doorking-api: Fastify 5 + Node.js 24 + PostgreSQL 18 headless REST API (detailed below)
@@ -409,6 +431,7 @@ doorkings/
 ```
 
 ### `api/` (`doorking-api`) layout
+
 ```
 api/
   README.md              overview, features, quickstart, CLI and documentation links

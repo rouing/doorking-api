@@ -11,8 +11,9 @@ import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
 import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 
-const FORCE_OVERWRITE_PERSON_ONLY = 'An overwrite must be confirmed by a signed-in gate admin in the app. '
-  + 'API keys and AI clients can send without forceOverwrite.';
+const FORCE_OVERWRITE_PERSON_ONLY =
+  'An overwrite must be confirmed by a signed-in gate admin in the app. ' +
+  'API keys and AI clients can send without forceOverwrite.';
 
 /**
  * Connections routes.
@@ -23,7 +24,15 @@ const FORCE_OVERWRITE_PERSON_ONLY = 'An overwrite must be confirmed by a signed-
 export function connectionsRoutes(modules: Modules): Route[] {
   const { capsOf, store } = modules.context;
   const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
-  const { busy, prepareGateSend, publicJobFor, requireSameConnection, startPull, startSend, withAccount } = modules.jobs;
+  const {
+    busy,
+    prepareGateSend,
+    publicJobFor,
+    requireSameConnection,
+    startPull,
+    startSend,
+    withAccount,
+  } = modules.jobs;
   return [
     // The gate's current or last connection (one at a time per DKS account). While another gate on the same DKS login
     // has one running, an idle gate shows busyElsewhere.
@@ -32,11 +41,17 @@ export function connectionsRoutes(modules: Modules): Route[] {
     route('POST', `${G}/pull`, 'gate', async ({ gate, body }) => {
       if (!capsOf(gate).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       const { what } = parseInput(
-        z.object({ what: z.enum(['transactions', 'residents'], { message: 'what must be transactions or residents' }) }),
+        z.object({
+          what: z.enum(['transactions', 'residents'], {
+            message: 'what must be transactions or residents',
+          }),
+        }),
         body,
       );
       if (gate.connType === 'serial_bridge') {
-        const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, { allowStartupGrace: true });
+        const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, {
+          allowStartupGrace: true,
+        });
         if (bridgeBlocked) return bridgeBlocked;
       }
       return busy(gate) || (startPull(gate, what), [202, { ok: true }]);
@@ -44,18 +59,21 @@ export function connectionsRoutes(modules: Modules): Route[] {
 
     route('GET', `${G}/send`, 'gate', async ({ gate }) => {
       const [{ changedBlocks, counts, files, profileBlockers }, changes] = await Promise.all([
-        prepareGateSend(gate, { preview: true }), workingCopyDiff(gate.phoneNumber),
+        prepareGateSend(gate, { preview: true }),
+        workingCopyDiff(gate.phoneNumber),
       ]);
-      const bridgeUnsafeSection = gate.connType === 'serial_bridge'
-        ? scanBridgeFilesForTrigger(files)
-        : null;
-      return [200, {
-        changedBlocks,
-        residentCounts: counts,
-        changes,
-        profileBlockers,
-        ...(bridgeUnsafeSection && { bridgeUnsafeSection }),
-      }];
+      const bridgeUnsafeSection =
+        gate.connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
+      return [
+        200,
+        {
+          changedBlocks,
+          residentCounts: counts,
+          changes,
+          profileBlockers,
+          ...(bridgeUnsafeSection && { bridgeUnsafeSection }),
+        },
+      ];
     }),
 
     route('POST', `${G}/send`, 'gate-admin', async ({ session, gate, body }) => {
@@ -65,26 +83,36 @@ export function connectionsRoutes(modules: Modules): Route[] {
         return [409, { error: WRITES_1812_DISABLED }];
       }
       // forceOverwrite: send even when the board reports download stamps other than the last pull's (direct links).
-      const { forceOverwrite } = parseInput(z.object({
-        confirm: z.literal(true, { message: 'Send must be confirmed' }),
-        forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
-      }), body);
-      if (forceOverwrite && (session.apiKey || session.mcpGrant)) return [403, { error: FORCE_OVERWRITE_PERSON_ONLY }];
+      const { forceOverwrite } = parseInput(
+        z.object({
+          confirm: z.literal(true, { message: 'Send must be confirmed' }),
+          forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
+        }),
+        body,
+      );
+      if (forceOverwrite && (session.apiKey || session.mcpGrant))
+        return [403, { error: FORCE_OVERWRITE_PERSON_ONLY }];
       // The gate is claimed (busy: 409) before the send is prepared and until its job is registered.
-      return withAccount(gate, async (): Promise<Reply> => {
-        await requireSameConnection(gate, { boardProfile: true });
-        if (gate.connType === 'serial_bridge') {
-          const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, { allowStartupGrace: true });
-          if (bridgeBlocked) return bridgeBlocked;
-        }
-        const prepared = await prepareGateSend(gate);
-        if (gate.connType === 'serial_bridge') {
-          const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
-          if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];
-        }
-        void startSend(gate, prepared, {}, { forceOverwrite });
-        return [202, { ok: true }];
-      }, { send: true });
+      return withAccount(
+        gate,
+        async (): Promise<Reply> => {
+          await requireSameConnection(gate, { boardProfile: true });
+          if (gate.connType === 'serial_bridge') {
+            const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, {
+              allowStartupGrace: true,
+            });
+            if (bridgeBlocked) return bridgeBlocked;
+          }
+          const prepared = await prepareGateSend(gate);
+          if (gate.connType === 'serial_bridge') {
+            const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
+            if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];
+          }
+          void startSend(gate, prepared, {}, { forceOverwrite });
+          return [202, { ok: true }];
+        },
+        { send: true },
+      );
     }),
 
     // Transactions and settings views from the pulled files.
@@ -116,8 +144,21 @@ export function connectionsRoutes(modules: Modules): Route[] {
         query: z.string().trim().max(200).optional(),
       });
       const parsed = dataQuerySchema.safeParse(query);
-      if (!parsed.success) return [400, { error: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number` }];
-      const { limit, before, eventType, cardNumber, directoryCode, from, to, query: search } = parsed.data;
+      if (!parsed.success)
+        return [
+          400,
+          { error: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number` },
+        ];
+      const {
+        limit,
+        before,
+        eventType,
+        cardNumber,
+        directoryCode,
+        from,
+        to,
+        query: search,
+      } = parsed.data;
       const fromMs = parseBound(from);
       const toMs = parseBound(to);
       if (fromMs === null || toMs === null) {
@@ -127,18 +168,34 @@ export function connectionsRoutes(modules: Modules): Route[] {
       const cardFilter = cardNumber || '';
       const dirFilter = directoryCode ? dk.noteKey(directoryCode) : '';
       const searchFilter = search ? search.toLowerCase() : '';
-      const hasFilters = Boolean(eventTypeFilter || cardFilter || dirFilter || fromMs !== undefined || toMs !== undefined || searchFilter);
+      const hasFilters = Boolean(
+        eventTypeFilter ||
+        cardFilter ||
+        dirFilter ||
+        fromMs !== undefined ||
+        toMs !== undefined ||
+        searchFilter,
+      );
       if (!hasFilters) {
         return [200, await gateData(gate.phoneNumber, { limit, before })];
       }
       const matchesFilter = (row: TransactionRow): boolean => {
         if (eventTypeFilter && row.eventType.toLowerCase() !== eventTypeFilter) return false;
-        if (cardFilter && (row.lookup !== 'card' || (row.number ?? '').trim() !== cardFilter)) return false;
-        if (dirFilter && (!row.directoryCode || dk.noteKey(row.directoryCode) !== dirFilter)) return false;
+        if (cardFilter && (row.lookup !== 'card' || (row.number ?? '').trim() !== cardFilter))
+          return false;
+        if (dirFilter && (!row.directoryCode || dk.noteKey(row.directoryCode) !== dirFilter))
+          return false;
         if (fromMs !== undefined && row.ts < fromMs) return false;
         if (toMs !== undefined && row.ts > toMs) return false;
         if (searchFilter) {
-          const hay = [row.eventType, row.lookup === 'entryCode' ? '' : (row.number ?? ''), row.name, row.access, row.relay, row.directoryCode]
+          const hay = [
+            row.eventType,
+            row.lookup === 'entryCode' ? '' : (row.number ?? ''),
+            row.name,
+            row.access,
+            row.relay,
+            row.directoryCode,
+          ]
             .join(' ')
             .toLowerCase();
           if (!hay.includes(searchFilter)) return false;
@@ -150,7 +207,10 @@ export function connectionsRoutes(modules: Modules): Route[] {
       const collected: TransactionRow[] = [];
       let cursor: number | undefined = before;
       let nextCursor: number | null = null;
-      let lastResult = await gateData(gate.phoneNumber, { limit: Math.min(TX_PAGE_MAX, limit), before: cursor });
+      let lastResult = await gateData(gate.phoneNumber, {
+        limit: Math.min(TX_PAGE_MAX, limit),
+        before: cursor,
+      });
       if (!lastResult.transactions) return [200, lastResult];
       for (let pageIndex = 0; pageIndex < MAX_FILTER_PAGES; pageIndex++) {
         if (!lastResult.transactions) break;
@@ -164,14 +224,17 @@ export function connectionsRoutes(modules: Modules): Route[] {
         const batchLimit = Math.min(TX_PAGE_MAX, Math.max(1, limit - collected.length));
         lastResult = await gateData(gate.phoneNumber, { limit: batchLimit, before: cursor });
       }
-      return [200, {
-        ...lastResult,
-        transactions: {
-          updated: lastResult.transactions?.updated ?? new Date().toISOString(),
-          rows: collected,
-          next: nextCursor,
+      return [
+        200,
+        {
+          ...lastResult,
+          transactions: {
+            updated: lastResult.transactions?.updated ?? new Date().toISOString(),
+            rows: collected,
+            next: nextCursor,
+          },
         },
-      }];
+      ];
     }),
 
     // Access hygiene & traffic audit over the last ?days= (1-730, default 90).
@@ -181,7 +244,11 @@ export function connectionsRoutes(modules: Modules): Route[] {
         z.object({
           days: z.preprocess(
             (v) => (v === undefined ? 90 : Number(v)),
-            z.number({ message: 'days must be 1-730' }).int('days must be 1-730').min(1, 'days must be 1-730').max(730, 'days must be 1-730'),
+            z
+              .number({ message: 'days must be 1-730' })
+              .int('days must be 1-730')
+              .min(1, 'days must be 1-730')
+              .max(730, 'days must be 1-730'),
           ),
         }),
         query,

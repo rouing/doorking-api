@@ -7,42 +7,124 @@
  */
 
 import {
-  DATA1812_FILE, maxRelaysFromData1812, SERIES1812_IMAGE_SIZE, SERIES1812_MAX_RELAYS,
+  DATA1812_FILE,
+  maxRelaysFromData1812,
+  SERIES1812_IMAGE_SIZE,
+  SERIES1812_MAX_RELAYS,
 } from '../board-1812.ts';
-import { BLOCK_SIZE, packFullHttpBin, STAMP1_OFFSET, STAMP2_OFFSET, STAMPS_END, unpackFullHttpBin } from '../board-files.ts';
+import {
+  BLOCK_SIZE,
+  packFullHttpBin,
+  STAMP1_OFFSET,
+  STAMP2_OFFSET,
+  STAMPS_END,
+  unpackFullHttpBin,
+} from '../board-files.ts';
 import type { DksCloudClient } from '../dks-cloud.ts';
 import { httpError, liveRelaysError } from '../errors.ts';
 import {
-  assert1812WritesEnabled, buildSession1812Request, capabilitiesFor, checkRelays, checkRelays1812, controlRelays,
-  controlRelays1812, liveRelaysUnsupportedMessage, LOCAL_SERIAL_ONLY, NON_IP_DKS_CONN_TYPES, parseRelayStatus,
-  pullFromGate, pullFromGate1812, pushToGate, pushToGate1812, SERIES1812_CONN_TYPES, type PullKind, type SessionParams,
+  assert1812WritesEnabled,
+  buildSession1812Request,
+  capabilitiesFor,
+  checkRelays,
+  checkRelays1812,
+  controlRelays,
+  controlRelays1812,
+  liveRelaysUnsupportedMessage,
+  LOCAL_SERIAL_ONLY,
+  NON_IP_DKS_CONN_TYPES,
+  parseRelayStatus,
+  pullFromGate,
+  pullFromGate1812,
+  pushToGate,
+  pushToGate1812,
+  SERIES1812_CONN_TYPES,
+  type PullKind,
+  type SessionParams,
   type StartSession,
 } from '../gate-pull.ts';
 import type { TransportsConfig } from '../config.ts';
-import { isClientConnType, isDirectConnType, type BoardFiles, type BoardInfo, type ConnType, type SystemFamily } from '../types.ts';
+import {
+  isClientConnType,
+  isDirectConnType,
+  type BoardFiles,
+  type BoardInfo,
+  type ConnType,
+  type SystemFamily,
+} from '../types.ts';
 import { openTcpStream, validateNetworkTarget, type LookupFn } from './tcp-stream.ts';
-import { canonicalSerialDevice, openSerialStream, validateSerialTarget, type RealpathFn, type SerialPortLoader } from './serial-stream.ts';
+import {
+  canonicalSerialDevice,
+  openSerialStream,
+  validateSerialTarget,
+  type RealpathFn,
+  type SerialPortLoader,
+} from './serial-stream.ts';
 import { DEFAULT_ALLOWED_PORTS, canonicalNetHost, defaultNetPortFor } from './link-target.ts';
 import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
 import {
-  BRIDGE_BUSY, BRIDGE_DISCONNECTED, BRIDGE_IMAGE_UNSAFE, BRIDGE_IN_USE, BRIDGE_LOST_DURING_SEND,
-  BRIDGE_NO_ACK, BRIDGE_NONE, BRIDGE_NOT_READY, BRIDGE_OFFLINE, BRIDGE_OFFLINE_RESIDENT, BRIDGE_REVOKED,
-  BRIDGES_OFF, SERIAL_BRIDGE_TIMING, scanBridgeImageForTrigger, type BridgeLinks,
+  BRIDGE_BUSY,
+  BRIDGE_DISCONNECTED,
+  BRIDGE_IMAGE_UNSAFE,
+  BRIDGE_IN_USE,
+  BRIDGE_LOST_DURING_SEND,
+  BRIDGE_NO_ACK,
+  BRIDGE_NONE,
+  BRIDGE_NOT_READY,
+  BRIDGE_OFFLINE,
+  BRIDGE_OFFLINE_RESIDENT,
+  BRIDGE_REVOKED,
+  BRIDGES_OFF,
+  SERIAL_BRIDGE_TIMING,
+  scanBridgeImageForTrigger,
+  type BridgeLinks,
 } from './bridge-stream.ts';
 import {
-  getRelayCodes, pullResidentsImage, pullTransactionsImage, sendResidentsImage, series30VerifyIgnore, setRelayCodes,
-  type ByteStream, type Series30Timing, type StreamFactory,
+  getRelayCodes,
+  pullResidentsImage,
+  pullTransactionsImage,
+  sendResidentsImage,
+  series30VerifyIgnore,
+  setRelayCodes,
+  type ByteStream,
+  type Series30Timing,
+  type StreamFactory,
 } from '@rouing/doorking-protocol/series30';
 import {
-  pullResidents1812, pullTransactions1812, sendResidents1812, series1812VerifyIgnore, type Series1812Timing,
+  pullResidents1812,
+  pullTransactions1812,
+  sendResidents1812,
+  series1812VerifyIgnore,
+  type Series1812Timing,
 } from '@rouing/doorking-protocol/series1812';
-import { checkRelays1812Direct, controlRelays1812Direct, type Series1812RelayTiming } from './series1812-relays.ts';
+import {
+  checkRelays1812Direct,
+  controlRelays1812Direct,
+  type Series1812RelayTiming,
+} from './series1812-relays.ts';
 
 export * from '@rouing/doorking-protocol/series30';
 export * from './link-target.ts';
-export { validateNetworkTarget, openTcpStream, type NetworkTarget, type LookupFn } from './tcp-stream.ts';
-export { canonicalSerialDevice, validateSerialTarget, openSerialStream, type SerialTarget } from './serial-stream.ts';
-export { byteStreamOf, linkError, MAX_BUFFER_BYTES, requireGateMasterCode, scrubLinkTargets, type LinkError } from './node-stream.ts';
+export {
+  validateNetworkTarget,
+  openTcpStream,
+  type NetworkTarget,
+  type LookupFn,
+} from './tcp-stream.ts';
+export {
+  canonicalSerialDevice,
+  validateSerialTarget,
+  openSerialStream,
+  type SerialTarget,
+} from './serial-stream.ts';
+export {
+  byteStreamOf,
+  linkError,
+  MAX_BUFFER_BYTES,
+  requireGateMasterCode,
+  scrubLinkTargets,
+  type LinkError,
+} from './node-stream.ts';
 export * from './bridge-stream.ts';
 
 type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
@@ -91,12 +173,18 @@ export interface PushOptions {
 export interface GateTransport {
   readonly kind: 'soap' | 'tcp' | 'serial' | 'bridge';
   /** Pulls resident files (`names.bin`/`phone.bin`/`cards.bin` or `data1812.bin`) or transactions (`rcv_out.bin`). */
-  pull(what: PullKind, request: SessionParams, options?: { onStatus?: OnStatus; transactionBytes?: string }): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
+  pull(
+    what: PullKind,
+    request: SessionParams,
+    options?: { onStatus?: OnStatus; transactionBytes?: string },
+  ): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
   /** Sends resident files (and, for DKS Cloud incremental sends, their change maps). */
   push(request: SessionParams, options: PushOptions): Promise<PushResult>;
   checkRelays(): Promise<RelayStatus[]>;
-  controlRelays(desired: Record<number, boolean>, options?: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean }):
-    Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
+  controlRelays(
+    desired: Record<number, boolean>,
+    options?: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean },
+  ): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
 }
 
 /** Test seams: replace how direct links are opened (and shrink the protocol timers). */
@@ -134,7 +222,12 @@ export interface TransportDeps {
 }
 
 const DISABLED: TransportsConfig = {
-  network: { enabled: false, allowPrivateIps: false, allowedCidrs: [], allowedPorts: [...DEFAULT_ALLOWED_PORTS] },
+  network: {
+    enabled: false,
+    allowPrivateIps: false,
+    allowedCidrs: [],
+    allowedPorts: [...DEFAULT_ALLOWED_PORTS],
+  },
   serial: { enabled: false, allowedDevices: [] },
   bridge: { enabled: false, timing: {}, creditWindowBytes: 2048, radioQueries: false },
 };
@@ -145,7 +238,8 @@ const DISABLED: TransportsConfig = {
  * @param gate - The gate.
  * @returns The 10-digit System Phone.
  */
-export const wirePhoneOf = (gate: Pick<TransportGate, 'phoneNumber' | 'dksPhone'>): string => gate.dksPhone || gate.phoneNumber;
+export const wirePhoneOf = (gate: Pick<TransportGate, 'phoneNumber' | 'dksPhone'>): string =>
+  gate.dksPhone || gate.phoneNumber;
 
 /**
  * The key gate connections are serialized on: the DKS login (DKS Cloud refuses a second session on it), the canonical
@@ -156,23 +250,42 @@ export const wirePhoneOf = (gate: Pick<TransportGate, 'phoneNumber' | 'dksPhone'
  * @param [platform] - process.platform (tests pass another).
  * @returns The lock key.
  */
-export function lockKeyOf(gate: { connType?: ConnType | 'serial_bridge'; systemFamily?: SystemFamily; phoneNumber?: string; netHost?: string; netPort?: number; serialDevice?: string; bridgeDevice?: string; user?: string; dksUser?: string } | null | undefined,
-  platform: NodeJS.Platform = process.platform): string {
+export function lockKeyOf(
+  gate:
+    | {
+        connType?: ConnType | 'serial_bridge';
+        systemFamily?: SystemFamily;
+        phoneNumber?: string;
+        netHost?: string;
+        netPort?: number;
+        serialDevice?: string;
+        bridgeDevice?: string;
+        user?: string;
+        dksUser?: string;
+      }
+    | null
+    | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (!gate) return '';
   if (isClientConnType(gate.connType)) return `local-serial:${gate.phoneNumber || ''}`;
-  if (gate.connType === 'serial_bridge') return gate.bridgeDevice ? `bridge:${gate.bridgeDevice}` : '';
+  if (gate.connType === 'serial_bridge')
+    return gate.bridgeDevice ? `bridge:${gate.bridgeDevice}` : '';
   if (gate.connType === 'network_tcp') {
     const host = canonicalNetHost(gate.netHost);
     if (!host) return '';
     if (gate.netPort !== undefined) return `tcp:${host}:${gate.netPort}`;
-    if (!gate.systemFamily) throw new Error('network_tcp lock key requires netPort or systemFamily');
+    if (!gate.systemFamily)
+      throw new Error('network_tcp lock key requires netPort or systemFamily');
     return `tcp:${host}:${defaultNetPortFor(gate.systemFamily)}`;
   }
   if (gate.connType === 'rs232') {
     const device = canonicalSerialDevice(gate.serialDevice, platform);
     return device ? `serial:${device}` : '';
   }
-  const account = String(gate.user ?? gate.dksUser ?? '').trim().toLowerCase();
+  const account = String(gate.user ?? gate.dksUser ?? '')
+    .trim()
+    .toLowerCase();
   return account ? `dks:${account}` : '';
 }
 
@@ -184,10 +297,28 @@ export function lockKeyOf(gate: { connType?: ConnType | 'serial_bridge'; systemF
  * @param [hooks] - Test seams.
  * @throws 400/403 when the target is not allowed.
  */
-export async function validateGateTarget(gate: TransportGate, transports: TransportsConfig = DISABLED, hooks: TransportHooks = {}): Promise<void> {
-  if (gate.connType === 'network_tcp') await validateNetworkTarget(gate.netHost ?? '', gate.netPort ?? defaultNetPortFor(gate.systemFamily), transports.network, hooks.lookup);
-  else if (gate.connType === 'rs232') await validateSerialTarget(gate.serialDevice ?? '', gate.serialBaud, transports.serial, hooks.realpath, hooks.platform);
-  else if (gate.connType === 'serial_bridge' && !transports.bridge.enabled) throw httpError(BRIDGES_OFF, 403);
+export async function validateGateTarget(
+  gate: TransportGate,
+  transports: TransportsConfig = DISABLED,
+  hooks: TransportHooks = {},
+): Promise<void> {
+  if (gate.connType === 'network_tcp')
+    await validateNetworkTarget(
+      gate.netHost ?? '',
+      gate.netPort ?? defaultNetPortFor(gate.systemFamily),
+      transports.network,
+      hooks.lookup,
+    );
+  else if (gate.connType === 'rs232')
+    await validateSerialTarget(
+      gate.serialDevice ?? '',
+      gate.serialBaud,
+      transports.serial,
+      hooks.realpath,
+      hooks.platform,
+    );
+  else if (gate.connType === 'serial_bridge' && !transports.bridge.enabled)
+    throw httpError(BRIDGES_OFF, 403);
 }
 
 /** DKS Cloud: the existing SOAP session calls, sent with the gate's System Phone. */
@@ -197,15 +328,28 @@ class SoapGateTransport implements GateTransport {
   private readonly client: () => SoapClient;
   private readonly startSession?: StartSession;
   private readonly sendOldStamp: boolean;
-  constructor(gate: TransportGate, client: () => SoapClient, startSession?: StartSession, sendOldStamp = true) {
+  constructor(
+    gate: TransportGate,
+    client: () => SoapClient,
+    startSession?: StartSession,
+    sendOldStamp = true,
+  ) {
     this.gate = { ...gate, phoneNumber: wirePhoneOf(gate) };
     this.client = client;
     this.startSession = startSession;
     this.sendOldStamp = sendOldStamp;
   }
-  async pull(what: PullKind, request: SessionParams, options: { onStatus?: OnStatus; transactionBytes?: string } = {}) {
+  async pull(
+    what: PullKind,
+    request: SessionParams,
+    options: { onStatus?: OnStatus; transactionBytes?: string } = {},
+  ) {
     if (!this.gate.connType) throw new Error('SoapGateTransport.pull requires connType');
-    const { files } = await pullFromGate(this.client(), what, request, { ...options, connType: this.gate.connType, startSession: this.startSession });
+    const { files } = await pullFromGate(this.client(), what, request, {
+      ...options,
+      connType: this.gate.connType,
+      startSession: this.startSession,
+    });
     return { files };
   }
   /**
@@ -214,13 +358,22 @@ class SoapGateTransport implements GateTransport {
    * block 0 of a clone of the names.bin map is marked and the base's OldSendStamp is sent. The files and maps passed
    * in are never changed.
    */
-  async push(request: SessionParams, { files, maps, onStatus, oldSendStamp }: PushOptions): Promise<PushResult> {
+  async push(
+    request: SessionParams,
+    { files, maps, onStatus, oldSendStamp }: PushOptions,
+  ): Promise<PushResult> {
     const connType = this.gate.connType;
     if (!connType) throw new Error('SoapGateTransport.push requires connType');
     const startSession = this.startSession;
     const names = files['names.bin'];
     if (!this.sendOldStamp || !Buffer.isBuffer(names)) {
-      const { status } = await pushToGate(this.client(), request, { files, maps, onStatus, connType, startSession });
+      const { status } = await pushToGate(this.client(), request, {
+        files,
+        maps,
+        onStatus,
+        connType,
+        startSession,
+      });
       return { status };
     }
     const incremental = NON_IP_DKS_CONN_TYPES.includes(connType);
@@ -236,8 +389,12 @@ class SoapGateTransport implements GateTransport {
       sentMaps = { ...maps, 'names.bin': marked };
     }
     const { status } = await pushToGate(this.client(), request, {
-      files: { ...files, 'names.bin': stamped }, maps: sentMaps, onStatus, connType, startSession,
-      oldSendStamp: incremental ? oldSendStamp ?? '' : '',
+      files: { ...files, 'names.bin': stamped },
+      maps: sentMaps,
+      onStatus,
+      connType,
+      startSession,
+      oldSendStamp: incremental ? (oldSendStamp ?? '') : '',
     });
     return { status, verifyIgnore: { 'names.bin': [[STAMP1_OFFSET, STAMPS_END]] } };
   }
@@ -245,9 +402,17 @@ class SoapGateTransport implements GateTransport {
     if (!this.gate.connType) throw new Error('SoapGateTransport.checkRelays requires connType');
     return checkRelays(this.client(), { ...this.gate, connType: this.gate.connType });
   }
-  controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
+  controlRelays(
+    desired: Record<number, boolean>,
+    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+  ) {
     if (!this.gate.connType) throw new Error('SoapGateTransport.controlRelays requires connType');
-    return controlRelays(this.client(), { ...this.gate, connType: this.gate.connType }, desired, options);
+    return controlRelays(
+      this.client(),
+      { ...this.gate, connType: this.gate.connType },
+      desired,
+      options,
+    );
   }
 }
 
@@ -282,7 +447,8 @@ class DirectGateTransport implements GateTransport {
     bridges?: BridgeLinks,
     bridgeTiming?: Partial<Series30Timing>,
   ) {
-    this.kind = gate.connType === 'rs232' ? 'serial' : gate.connType === 'serial_bridge' ? 'bridge' : 'tcp';
+    this.kind =
+      gate.connType === 'rs232' ? 'serial' : gate.connType === 'serial_bridge' ? 'bridge' : 'tcp';
     this.gate = gate;
     this.transports = transports;
     this.hooks = hooks;
@@ -292,7 +458,12 @@ class DirectGateTransport implements GateTransport {
   }
   private effectiveTiming(): Partial<Series30Timing> | undefined {
     if (this.kind === 'bridge') {
-      return { ...SERIAL_BRIDGE_TIMING, ...this.bridgeTiming, ...this.transports.bridge.timing, ...this.hooks.timing };
+      return {
+        ...SERIAL_BRIDGE_TIMING,
+        ...this.bridgeTiming,
+        ...this.transports.bridge.timing,
+        ...this.hooks.timing,
+      };
     }
     return this.hooks.timing;
   }
@@ -312,23 +483,53 @@ class DirectGateTransport implements GateTransport {
       return () => bridges.open(deviceId, { creditWindowBytes });
     }
     if (this.kind === 'tcp') {
-      const target = await validateNetworkTarget(this.gate.netHost ?? '', this.gate.netPort ?? defaultNetPortFor(this.gate.systemFamily), this.transports.network, this.hooks.lookup);
+      const target = await validateNetworkTarget(
+        this.gate.netHost ?? '',
+        this.gate.netPort ?? defaultNetPortFor(this.gate.systemFamily),
+        this.transports.network,
+        this.hooks.lookup,
+      );
       return () => openTcpStream(target);
     }
-    const target = await validateSerialTarget(this.gate.serialDevice ?? '', this.gate.serialBaud, this.transports.serial, this.hooks.realpath, this.hooks.platform);
+    const target = await validateSerialTarget(
+      this.gate.serialDevice ?? '',
+      this.gate.serialBaud,
+      this.transports.serial,
+      this.hooks.realpath,
+      this.hooks.platform,
+    );
     return () => openSerialStream(target, this.hooks.serialLoader);
   }
   async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}) {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
     const connect = await this.connector();
-    const options = { masterCode, onStatus, timing: this.effectiveTiming(), firmwareRange: this.firmwareRange };
-    if (what === 'transactions') return { files: { 'rcv_out.bin': Buffer.from(await pullTransactionsImage(connect, options)) } };
-    return { files: unpackFullHttpBin(Buffer.from(await pullResidentsImage(connect, options))) as Record<string, Buffer> };
+    const options = {
+      masterCode,
+      onStatus,
+      timing: this.effectiveTiming(),
+      firmwareRange: this.firmwareRange,
+    };
+    if (what === 'transactions')
+      return {
+        files: { 'rcv_out.bin': Buffer.from(await pullTransactionsImage(connect, options)) },
+      };
+    return {
+      files: unpackFullHttpBin(Buffer.from(await pullResidentsImage(connect, options))) as Record<
+        string,
+        Buffer
+      >,
+    };
   }
-  async push(_request: SessionParams, { files, onStatus, expectedStamps }: PushOptions): Promise<PushResult> {
+  async push(
+    _request: SessionParams,
+    { files, onStatus, expectedStamps }: PushOptions,
+  ): Promise<PushResult> {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
-    for (const name of ['names.bin', 'phone.bin', 'cards.bin']) if (!Buffer.isBuffer(files[name])) throw new Error(`A send needs ${name}`);
-    const image = packFullHttpBin(files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer });
+    for (const name of ['names.bin', 'phone.bin', 'cards.bin'])
+      if (!Buffer.isBuffer(files[name])) throw new Error(`A send needs ${name}`);
+    const image = packFullHttpBin(
+      files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer },
+    );
     if (this.kind === 'bridge') {
       const unsafeSection = scanBridgeImageForTrigger(image);
       if (unsafeSection) throw httpError(BRIDGE_IMAGE_UNSAFE(unsafeSection), 409);
@@ -341,7 +542,12 @@ class DirectGateTransport implements GateTransport {
         timing: this.effectiveTiming(),
         firmwareRange: this.firmwareRange,
         expectedStamps,
-        onBodyStart: this.kind === 'bridge' ? () => { bodyStarted = true; } : undefined,
+        onBodyStart:
+          this.kind === 'bridge'
+            ? () => {
+                bodyStarted = true;
+              }
+            : undefined,
       });
       return {
         status: result.outcome === 'resumed' ? 'Complete (already on the gate)' : 'Complete',
@@ -355,20 +561,33 @@ class DirectGateTransport implements GateTransport {
     }
   }
   async checkRelays() {
-    return parseRelayStatus(await getRelayCodes(await this.connector(), { timing: this.effectiveTiming() }));
+    return parseRelayStatus(
+      await getRelayCodes(await this.connector(), { timing: this.effectiveTiming() }),
+    );
   }
-  async controlRelays(desired: Record<number, boolean>, { knownCurrent, verifyAfter = true }: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
+  async controlRelays(
+    desired: Record<number, boolean>,
+    {
+      knownCurrent,
+      verifyAfter = true,
+    }: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+  ) {
     const connect = await this.connector();
     const timing = { timing: this.effectiveTiming() };
-    const before = knownCurrent ? knownCurrent.map((relay) => ({ ...relay })) : parseRelayStatus(await getRelayCodes(connect, timing));
+    const before = knownCurrent
+      ? knownCurrent.map((relay) => ({ ...relay }))
+      : parseRelayStatus(await getRelayCodes(connect, timing));
     const current = before.map((relay) => relay.code).join('');
-    const wanted = before.map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code)).join('');
+    const wanted = before
+      .map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code))
+      .join('');
     const { command, codes } = await setRelayCodes(connect, current, wanted, timing);
-    const after = verifyAfter ? parseRelayStatus(await getRelayCodes(connect, timing)) : parseRelayStatus(wanted);
+    const after = verifyAfter
+      ? parseRelayStatus(await getRelayCodes(connect, timing))
+      : parseRelayStatus(wanted);
     return { before, settings: command + codes, reply: 'O', after };
   }
 }
-
 
 // Resolves total 1812 relay count (2..8) from base `data1812.bin[0x17C2]`; defaults to 8 when missing or out of range.
 async function resolve1812MaxRelays(
@@ -383,7 +602,10 @@ async function resolve1812MaxRelays(
 function requireData1812Image(files: BoardFiles): Buffer {
   const image = files[DATA1812_FILE];
   if (!Buffer.isBuffer(image) || image.length !== SERIES1812_IMAGE_SIZE) {
-    throw httpError(`${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`, 400);
+    throw httpError(
+      `${DATA1812_FILE} must be ${SERIES1812_IMAGE_SIZE} bytes (got ${image?.length ?? 'none'})`,
+      400,
+    );
   }
   return image;
 }
@@ -400,7 +622,11 @@ class Series1812SoapTransport implements GateTransport {
   private readonly client: () => Soap1812Client;
   private readonly enable1812Writes: boolean;
   private readonly readBaseFile?: (phone: string, name: string) => Promise<Buffer | null>;
-  constructor(gate: TransportGate, client: () => Soap1812Client, options: Series1812TransportOptions = {}) {
+  constructor(
+    gate: TransportGate,
+    client: () => Soap1812Client,
+    options: Series1812TransportOptions = {},
+  ) {
     this.gate = { ...gate, phoneNumber: wirePhoneOf(gate) };
     this.client = client;
     this.enable1812Writes = Boolean(options.enable1812Writes);
@@ -409,7 +635,12 @@ class Series1812SoapTransport implements GateTransport {
   private assertRelayCapable(): void {
     const connType = this.gate.connType;
     if (!connType) return;
-    if (!capabilitiesFor({ connType, systemFamily: 'series1812' }, { enable1812Writes: this.enable1812Writes }).liveRelays) {
+    if (
+      !capabilitiesFor(
+        { connType, systemFamily: 'series1812' },
+        { enable1812Writes: this.enable1812Writes },
+      ).liveRelays
+    ) {
       throw liveRelaysError(liveRelaysUnsupportedMessage(connType, 'series1812'), 409);
     }
   }
@@ -457,16 +688,24 @@ class Series1812SoapTransport implements GateTransport {
       maxRelays,
     });
   }
-  async controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
+  async controlRelays(
+    desired: Record<number, boolean>,
+    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+  ) {
     this.assertRelayCapable();
     const maxRelays = await resolve1812MaxRelays(this.gate.phoneNumber, this.readBaseFile);
-    return controlRelays1812(this.client(), {
-      user: this.gate.user,
-      password: this.gate.password,
-      phoneNumber: wirePhoneOf(this.gate),
-      masterCode: this.gate.masterCode,
-      maxRelays,
-    }, desired, options);
+    return controlRelays1812(
+      this.client(),
+      {
+        user: this.gate.user,
+        password: this.gate.password,
+        phoneNumber: wirePhoneOf(this.gate),
+        masterCode: this.gate.masterCode,
+        maxRelays,
+      },
+      desired,
+      options,
+    );
   }
 }
 
@@ -514,12 +753,16 @@ class Series1812DirectTransport implements GateTransport {
     );
     return () => openSerialStream(target, this.hooks.serialLoader, undefined, { rtscts: false });
   }
-  async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}): Promise<{ files: BoardFiles; boardInfo: BoardInfo }> {
+  async pull(
+    what: PullKind,
+    _request: SessionParams,
+    { onStatus }: { onStatus?: OnStatus } = {},
+  ): Promise<{ files: BoardFiles; boardInfo: BoardInfo }> {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
     const connect = await this.connector();
     const options = {
       masterCode,
-      mode: this.kind === 'serial' ? 'serial' as const : 'network' as const,
+      mode: this.kind === 'serial' ? ('serial' as const) : ('network' as const),
       onStatus,
       timing: this.hooks.series1812Timing,
     };
@@ -541,10 +784,15 @@ class Series1812DirectTransport implements GateTransport {
       onStatus,
       timing: this.hooks.series1812Timing,
     });
-    return { status: 'Complete', verifyIgnore: series1812VerifyIgnore(), boardInfo: result.boardInfo };
+    return {
+      status: 'Complete',
+      verifyIgnore: series1812VerifyIgnore(),
+      boardInfo: result.boardInfo,
+    };
   }
   async checkRelays() {
-    if (this.kind !== 'tcp') throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    if (this.kind !== 'tcp')
+      throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
     return checkRelays1812Direct(this.gate, {
       network: this.transports.network,
       readBaseFile: this.readBaseFile,
@@ -552,14 +800,23 @@ class Series1812DirectTransport implements GateTransport {
       timing: this.hooks.series1812RelayTiming,
     });
   }
-  async controlRelays(desired: Record<number, boolean>, options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {}) {
-    if (this.kind !== 'tcp') throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
-    return controlRelays1812Direct(this.gate, desired, {
-      network: this.transports.network,
-      readBaseFile: this.readBaseFile,
-      lookup: this.hooks.lookup,
-      timing: this.hooks.series1812RelayTiming,
-    }, options);
+  async controlRelays(
+    desired: Record<number, boolean>,
+    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+  ) {
+    if (this.kind !== 'tcp')
+      throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    return controlRelays1812Direct(
+      this.gate,
+      desired,
+      {
+        network: this.transports.network,
+        readBaseFile: this.readBaseFile,
+        lookup: this.hooks.lookup,
+        timing: this.hooks.series1812RelayTiming,
+      },
+      options,
+    );
   }
 }
 
@@ -574,23 +831,43 @@ class Series1812DirectTransport implements GateTransport {
 export function createGateTransport(gate: TransportGate, deps: TransportDeps): GateTransport {
   if (isClientConnType(gate.connType)) throw httpError(LOCAL_SERIAL_ONLY, 409);
   if (gate.connType === 'serial_bridge' || isDirectConnType(gate.connType)) {
-    return new DirectGateTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {}, deps.firmwareRange, deps.bridges, deps.bridgeTiming);
+    return new DirectGateTransport(
+      gate,
+      deps.transports ?? DISABLED,
+      deps.hooks ?? {},
+      deps.firmwareRange,
+      deps.bridges,
+      deps.bridgeTiming,
+    );
   }
-  return new SoapGateTransport(gate, deps.client as () => SoapClient, deps.startSession, deps.sendOldStamp);
+  return new SoapGateTransport(
+    gate,
+    deps.client as () => SoapClient,
+    deps.startSession,
+    deps.sendOldStamp,
+  );
 }
 
 // Creates the DoorKing 1812 transport for DKS Cloud (`dks_cellular`/`im_server_modem`) or direct links (`network_tcp`/`rs232`).
 export function createSeries1812Transport(gate: TransportGate, deps: TransportDeps): GateTransport {
   if (isClientConnType(gate.connType)) throw httpError(LOCAL_SERIAL_ONLY, 409);
   if (gate.connType && !SERIES1812_CONN_TYPES.includes(gate.connType)) {
-    throw httpError(`Connection type ${gate.connType} is not supported for DoorKing 1812 gates.`, 400);
+    throw httpError(
+      `Connection type ${gate.connType} is not supported for DoorKing 1812 gates.`,
+      400,
+    );
   }
   const options: Series1812TransportOptions = {
     enable1812Writes: deps.enable1812Writes,
     readBaseFile: deps.readBaseFile,
   };
   if (isDirectConnType(gate.connType)) {
-    return new Series1812DirectTransport(gate, deps.transports ?? DISABLED, deps.hooks ?? {}, options);
+    return new Series1812DirectTransport(
+      gate,
+      deps.transports ?? DISABLED,
+      deps.hooks ?? {},
+      options,
+    );
   }
   return new Series1812SoapTransport(gate, deps.client as () => Soap1812Client, options);
 }
@@ -606,11 +883,17 @@ const PASSED_STATUSES = new Set([400, 403, 409, 503]);
  * @param [options] - admin: show the target detail.
  * @returns HTTP status and message.
  */
-export function gateCallFailure(err: unknown, { admin = false }: { admin?: boolean } = {}): { status: number; error: string } {
+export function gateCallFailure(
+  err: unknown,
+  { admin = false }: { admin?: boolean } = {},
+): { status: number; error: string } {
   const { status, detail, message } = err as { status?: number; detail?: string; message?: string };
   const code = status !== undefined && PASSED_STATUSES.has(status) ? status : 502;
   const text = String(message ?? err);
-  return { status: code, error: admin ? (detail ? `${text} (${detail})` : text) : scrubLinkTargets(text) };
+  return {
+    status: code,
+    error: admin ? (detail ? `${text} (${detail})` : text) : scrubLinkTargets(text),
+  };
 }
 
 /**
@@ -620,15 +903,19 @@ export function gateCallFailure(err: unknown, { admin = false }: { admin?: boole
  * @param message - From gateCallFailure (kept for 409, which says why the gate is busy).
  * @returns The resident message.
  */
-export function residentGateFailure(status: number, message: string, connType?: ConnType | 'serial_bridge'): string {
+export function residentGateFailure(
+  status: number,
+  message: string,
+  connType?: ConnType | 'serial_bridge',
+): string {
   if (
-    (connType === 'serial_bridge' && status === 503)
-    || message === BRIDGE_OFFLINE
-    || message === BRIDGE_NOT_READY
-    || message === BRIDGE_BUSY
-    || message === BRIDGE_REVOKED
-    || message === BRIDGE_NONE
-    || message === BRIDGE_IN_USE
+    (connType === 'serial_bridge' && status === 503) ||
+    message === BRIDGE_OFFLINE ||
+    message === BRIDGE_NOT_READY ||
+    message === BRIDGE_BUSY ||
+    message === BRIDGE_REVOKED ||
+    message === BRIDGE_NONE ||
+    message === BRIDGE_IN_USE
   ) {
     return BRIDGE_OFFLINE_RESIDENT;
   }

@@ -21,13 +21,28 @@ import { DELETING_GATE_TEXT, type LockManager } from './jobs/lock-manager.ts';
  * @param lockManager - Shared unified lock manager.
  * @returns Operation result.
  */
-export function createSnapshots(deps: ContextModule & EditingModule, lockManager: Pick<LockManager, 'snapRefreshes' | 'isDeleting'>) {
+export function createSnapshots(
+  deps: ContextModule & EditingModule,
+  lockManager: Pick<LockManager, 'snapRefreshes' | 'isDeleting'>,
+) {
   const { cameras, cameraTransactions, config, gateEvents, ROOT, store } = deps;
   const emitSnapRun = (phone: string, run: SnapRun) => {
-    const { state, startedAt, finishedAt, log, minute, progress, result, error, again, stopping } = run;
+    const { state, startedAt, finishedAt, log, minute, progress, result, error, again, stopping } =
+      run;
     gateEvents.emit(phone, {
       type: 'snapshot',
-      run: { state, startedAt, finishedAt, log: [...log], minute, progress, result, error, again, stopping },
+      run: {
+        state,
+        startedAt,
+        finishedAt,
+        log: [...log],
+        minute,
+        progress,
+        result,
+        error,
+        again,
+        stopping,
+      },
     });
   };
   /**
@@ -50,10 +65,22 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
    */
   function refreshSnapshot(phone: string, dir: string, minute: string, file: string) {
     if (lockManager.isDeleting(phone)) throw dk.httpError(DELETING_GATE_TEXT, 409);
-    const run = Promise.all([snapRefreshes.get(phone), snapTidies.get(phone)]).catch(() => {}).then(() =>
-      dk.refreshSnapshot(store, cameras, { phone, dir, minute, file }, { log: logMessages('camera') }));
+    const run = Promise.all([snapRefreshes.get(phone), snapTidies.get(phone)])
+      .catch(() => {})
+      .then(() =>
+        dk.refreshSnapshot(
+          store,
+          cameras,
+          { phone, dir, minute, file },
+          { log: logMessages('camera') },
+        ),
+      );
     snapRefreshes.set(phone, run);
-    run.catch(() => {}).finally(() => { if (snapRefreshes.get(phone) === run) snapRefreshes.delete(phone); });
+    run
+      .catch(() => {})
+      .finally(() => {
+        if (snapRefreshes.get(phone) === run) snapRefreshes.delete(phone);
+      });
     return run;
   }
   const SNAPSHOT_TIDY_MS = config.cameras.tidyMinutes * 60000;
@@ -70,12 +97,19 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
    * @param [options.inRun] - Called by the gate's snapshot run, which waited for refreshes.
    * @param [options.rows] - Pre-loaded camera transaction rows (`cameraTransactions`).
    */
-  function tidyGateSnapshots(phone: string, dir: string, { inRun = false, rows }: { inRun?: boolean; rows?: dk.TxRow[] } = {}): Promise<void> {
+  function tidyGateSnapshots(
+    phone: string,
+    dir: string,
+    { inRun = false, rows }: { inRun?: boolean; rows?: dk.TxRow[] } = {},
+  ): Promise<void> {
     const running = snapTidies.get(phone);
     if (running) return running;
     const cur = snapRuns.get(phone);
-    if (!inRun && ((cur && cur.state === 'running') || snapRefreshes.has(phone))) return Promise.resolve();
-    const run = tidyNow(phone, dir, rows).finally(() => { if (snapTidies.get(phone) === run) snapTidies.delete(phone); });
+    if (!inRun && ((cur && cur.state === 'running') || snapRefreshes.has(phone)))
+      return Promise.resolve();
+    const run = tidyNow(phone, dir, rows).finally(() => {
+      if (snapTidies.get(phone) === run) snapTidies.delete(phone);
+    });
     snapTidies.set(phone, run);
     return run;
   }
@@ -84,18 +118,35 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     const keep = (cfg && cfg.keepDays) || 0;
     const tidied = await dk.tidySnapshots(store, phone, dir, keep);
     if (tidied.minutes) {
-      await dk.addEvent(store, phone, { user: 'app', action: 'camera',
-        summary: `Deleted camera snapshots older than ${keep} days (${tidied.files} pictures and videos, ${tidied.minutes} minutes, ${mb(tidied.bytes)})` });
-      logger('camera').info`Gate ${phone}: deleted ${tidied.minutes} snapshot minutes older than ${keep} days (${tidied.files} files, ${mb(tidied.bytes)})`;
+      await dk.addEvent(store, phone, {
+        user: 'app',
+        action: 'camera',
+        summary: `Deleted camera snapshots older than ${keep} days (${tidied.files} pictures and videos, ${tidied.minutes} minutes, ${mb(tidied.bytes)})`,
+      });
+      logger('camera')
+        .info`Gate ${phone}: deleted ${tidied.minutes} snapshot minutes older than ${keep} days (${tidied.files} files, ${mb(tidied.bytes)})`;
     }
-    const removed = await dk.removeNoFootageSnapshots(store, phone, dir, rows || await cameraTransactions(phone));
+    const removed = await dk.removeNoFootageSnapshots(
+      store,
+      phone,
+      dir,
+      rows || (await cameraTransactions(phone)),
+    );
     if (removed.minutes) {
-      await dk.addEvent(store, phone, { user: 'app', action: 'camera',
-        summary: `Deleted camera footage of ${removed.minutes} minutes with only gate data transfers, hold-open events or other gate commands (${removed.files} pictures and videos, ${mb(removed.bytes)})` });
-      logger('camera').info`Gate ${phone}: deleted the footage of ${removed.minutes} no-footage minutes (${removed.files} files, ${mb(removed.bytes)})`;
+      await dk.addEvent(store, phone, {
+        user: 'app',
+        action: 'camera',
+        summary: `Deleted camera footage of ${removed.minutes} minutes with only gate data transfers, hold-open events or other gate commands (${removed.files} pictures and videos, ${mb(removed.bytes)})`,
+      });
+      logger('camera')
+        .info`Gate ${phone}: deleted the footage of ${removed.minutes} no-footage minutes (${removed.files} files, ${mb(removed.bytes)})`;
     }
-    if (tidied.leftovers) logger('camera').info`Gate ${phone}: deleted ${tidied.leftovers} leftover video pieces (${mb(tidied.leftoverBytes)})`;
-    if (tidied.missing) logger('camera').info`Gate ${phone}: ${tidied.missing} snapshot log entries marked removed (their files are no longer on disk)`;
+    if (tidied.leftovers)
+      logger('camera')
+        .info`Gate ${phone}: deleted ${tidied.leftovers} leftover video pieces (${mb(tidied.leftoverBytes)})`;
+    if (tidied.missing)
+      logger('camera')
+        .info`Gate ${phone}: ${tidied.missing} snapshot log entries marked removed (their files are no longer on disk)`;
   }
   /**
    * Every gate with camera settings or a snapshots folder (folders named by gate phone digits only, so a copy such as
@@ -106,21 +157,31 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     if (tidyingAll) return;
     tidyingAll = true;
     try {
-      const phones = new Set((await dk.all<{ phone: string }>(store, 'SELECT phone FROM cameras')).map((row) => row.phone));
+      const phones = new Set(
+        (await dk.all<{ phone: string }>(store, 'SELECT phone FROM cameras')).map(
+          (row) => row.phone,
+        ),
+      );
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
       if (fs.existsSync(ROOT)) {
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
         for (const name of fs.readdirSync(ROOT)) {
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- name is digits-only under ROOT
-          if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots'))) phones.add(name);
+          if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots')))
+            phones.add(name);
         }
       }
       for (const phone of phones) {
-        try { await tidyGateSnapshots(phone, path.join(ROOT, phone)); } catch (err) {
-          logger('camera').error`Gate ${phone}: snapshot clean-up failed: ${(err as Error).message}`;
+        try {
+          await tidyGateSnapshots(phone, path.join(ROOT, phone));
+        } catch (err) {
+          logger('camera')
+            .error`Gate ${phone}: snapshot clean-up failed: ${(err as Error).message}`;
         }
       }
-    } finally { tidyingAll = false; }
+    } finally {
+      tidyingAll = false;
+    }
   }
   /**
    * minute: snapshot only that transaction minute (callers refuse it while a run is going). Returns a promise of
@@ -141,40 +202,56 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
         return !next || next === cur ? cur : next.done;
       });
     }
-    const run = { state: 'running', startedAt: new Date(), log: [], ...(minute ? { minute } : {}) } as Omit<SnapRun, 'done'> as SnapRun;
+    const run = {
+      state: 'running',
+      startedAt: new Date(),
+      log: [],
+      ...(minute ? { minute } : {}),
+    } as Omit<SnapRun, 'done'> as SnapRun;
     const abort = new AbortController();
     snapRuns.set(phone, run);
     snapAborts.set(phone, abort);
     emitSnapRun(phone, run);
-    Object.defineProperty(run, 'done', { enumerable: false, value: (async () => {
-      logger('camera').info`Gate ${phone}: snapshot run started${minute ? ` for ${minute}` : ''}`;
-      try {
-        await (snapRefreshes.get(phone) || Promise.resolve()).catch(() => {});
-        const rows = await cameraTransactions(phone);
-        await tidyGateSnapshots(phone, dir, { inRun: true, rows });
-        run.result = await dk.runSnapshots(store, cameras, phone, dir, rows, {
-          onStatus: (line) => { run.log.push(line); if (run.log.length > 200) run.log.shift(); emitSnapRun(phone, run); },
-          onProgress: (progress) => { run.progress = progress; emitSnapRun(phone, run); },
-          signal: abort.signal,
-          log: logMessages('camera'),
-          minute,
-        });
-        run.state = run.result && run.result.stopped ? 'stopped' : 'done';
-        const counts = run.result ? `: ${run.result.done} saved, ${run.result.partial || 0} missing some frames, ${run.result.failed} without a picture`
-          : ': camera settings not saved or off';
-        logger('camera').info`Gate ${phone}: snapshot run ${run.state}${counts}`;
-      } catch (err) {
-        const { message } = err as Error;
-        run.state = 'failed';
-        run.error = message;
-        logger('camera').error`Gate ${phone}: snapshot run failed: ${message}`;
-      }
-      run.finishedAt = new Date();
-      emitSnapRun(phone, run);
-      if (snapAborts.get(phone) === abort) snapAborts.delete(phone);
-      if (run.again && !abort.signal.aborted) void queueSnapshots(phone, dir);
-      return run;
-    })() });
+    Object.defineProperty(run, 'done', {
+      enumerable: false,
+      value: (async () => {
+        logger('camera').info`Gate ${phone}: snapshot run started${minute ? ` for ${minute}` : ''}`;
+        try {
+          await (snapRefreshes.get(phone) || Promise.resolve()).catch(() => {});
+          const rows = await cameraTransactions(phone);
+          await tidyGateSnapshots(phone, dir, { inRun: true, rows });
+          run.result = await dk.runSnapshots(store, cameras, phone, dir, rows, {
+            onStatus: (line) => {
+              run.log.push(line);
+              if (run.log.length > 200) run.log.shift();
+              emitSnapRun(phone, run);
+            },
+            onProgress: (progress) => {
+              run.progress = progress;
+              emitSnapRun(phone, run);
+            },
+            signal: abort.signal,
+            log: logMessages('camera'),
+            minute,
+          });
+          run.state = run.result && run.result.stopped ? 'stopped' : 'done';
+          const counts = run.result
+            ? `: ${run.result.done} saved, ${run.result.partial || 0} missing some frames, ${run.result.failed} without a picture`
+            : ': camera settings not saved or off';
+          logger('camera').info`Gate ${phone}: snapshot run ${run.state}${counts}`;
+        } catch (err) {
+          const { message } = err as Error;
+          run.state = 'failed';
+          run.error = message;
+          logger('camera').error`Gate ${phone}: snapshot run failed: ${message}`;
+        }
+        run.finishedAt = new Date();
+        emitSnapRun(phone, run);
+        if (snapAborts.get(phone) === abort) snapAborts.delete(phone);
+        if (run.again && !abort.signal.aborted) void queueSnapshots(phone, dir);
+        return run;
+      })(),
+    });
     return run.done;
   }
   /**
@@ -186,11 +263,18 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
    * @param since - Lower-bound timestamp.
    * @returns Promise resolving to `{ error?: string; note?: string }`.
    */
-  async function scheduledSnapshots(phone: string, dir: string, since: Date): Promise<{ error?: string; note?: string }> {
+  async function scheduledSnapshots(
+    phone: string,
+    dir: string,
+    since: Date,
+  ): Promise<{ error?: string; note?: string }> {
     const cfg = await dk.getCameraSettings(store, phone);
-    if (!cfg || !cfg.enabled) return { note: 'Snapshots skipped: camera settings not saved or off' };
+    if (!cfg || !cfg.enabled)
+      return { note: 'Snapshots skipped: camera settings not saved or off' };
     const cur = snapRuns.get(phone);
-    const run = await (cur && cur.state === 'running' && cur.startedAt >= since ? cur.done : queueSnapshots(phone, dir));
+    const run = await (cur && cur.state === 'running' && cur.startedAt >= since
+      ? cur.done
+      : queueSnapshots(phone, dir));
     if (run.state === 'failed') return { error: run.error };
     if (!run.result) return { note: 'Snapshots skipped: camera settings not saved or off' };
     const counts = `${run.result.done} saved, ${run.result.partial || 0} missing some frames, ${run.result.failed} without a picture`;
@@ -211,12 +295,34 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     return true;
   }
   const CAMERA_LABELS: Record<string, string> = {
-    enabled: 'Enabled', serial: 'Recorder serial', username: 'Username', channels: 'Channels', clockOffset: 'Clock offset (s)',
-    mode: 'Save', frames: 'Frames per transaction', framesAfter: 'Frames after the minute', clipTries: 'Video tries', events: 'Transactions', backfillHours: 'Look back (hours)',
+    enabled: 'Enabled',
+    serial: 'Recorder serial',
+    username: 'Username',
+    channels: 'Channels',
+    clockOffset: 'Clock offset (s)',
+    mode: 'Save',
+    frames: 'Frames per transaction',
+    framesAfter: 'Frames after the minute',
+    clipTries: 'Video tries',
+    events: 'Transactions',
+    backfillHours: 'Look back (hours)',
     keepDays: 'Keep pictures',
   };
-  const cameraText = (key: string, value: unknown): string => (key === 'keepDays' ? (value && (typeof value === 'number' || typeof value === 'string') ? `${value} days` : 'Forever') : value === null || value === undefined ? '' : key === 'channels'
-    ? (value as CameraChannel[]).map((channel) => `${channel.channel}${channel.name ? ` ${channel.name}` : ''}${channel.relays?.length ? ` (relays ${channel.relays.join(', ')})` : ''}`).join(', ') : dk.toText(value));
+  const cameraText = (key: string, value: unknown): string =>
+    key === 'keepDays'
+      ? value && (typeof value === 'number' || typeof value === 'string')
+        ? `${value} days`
+        : 'Forever'
+      : value === null || value === undefined
+        ? ''
+        : key === 'channels'
+          ? (value as CameraChannel[])
+              .map(
+                (channel) =>
+                  `${channel.channel}${channel.name ? ` ${channel.name}` : ''}${channel.relays?.length ? ` (relays ${channel.relays.join(', ')})` : ''}`,
+              )
+              .join(', ')
+          : dk.toText(value);
   /**
    * Saves the gate's camera settings and records the change (never the password) in the gate's history.
    *
@@ -226,18 +332,37 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
    * @returns HTTP `[status, body]` reply tuple.
    */
   async function saveCameras(session: Session, gate: Gate, body: Body): Promise<Reply> {
-    const was: Record<string, unknown> = { ...await dk.getCameraSettings(store, gate.phoneNumber) };
-    const out = await dk.saveCameraSettings(store, gate.phoneNumber, session.user, body, dk.maxRelaysForFamily(gate.systemFamily));
+    const was: Record<string, unknown> = {
+      ...(await dk.getCameraSettings(store, gate.phoneNumber)),
+    };
+    const out = await dk.saveCameraSettings(
+      store,
+      gate.phoneNumber,
+      session.user,
+      body,
+      dk.maxRelaysForFamily(gate.systemFamily),
+    );
     const now: Record<string, unknown> = { ...out };
-    const fields = Object.keys(CAMERA_LABELS).map((key) => ({ field: CAMERA_LABELS[key], from: cameraText(key, was[key]), to: cameraText(key, now[key]) }))
+    const fields = Object.keys(CAMERA_LABELS)
+      .map((key) => ({
+        field: CAMERA_LABELS[key],
+        from: cameraText(key, was[key]),
+        to: cameraText(key, now[key]),
+      }))
       .filter((field) => field.from !== field.to);
     if (body.password) fields.push({ field: 'Password', from: '', to: 'changed' });
     if (fields.length) {
-      await dk.addEvent(store, gate.phoneNumber, { user: session.user, action: 'camera', summary: 'Changed camera settings',
-        details: [{ key: 'cameras', label: 'Camera settings', change: 'changed', fields }] });
-      logger('camera').info`Gate ${gate.phoneNumber}: camera settings changed by ${session.user} (${fields.map((field) => field.field).join(', ')})`;
+      await dk.addEvent(store, gate.phoneNumber, {
+        user: session.user,
+        action: 'camera',
+        summary: 'Changed camera settings',
+        details: [{ key: 'cameras', label: 'Camera settings', change: 'changed', fields }],
+      });
+      logger('camera')
+        .info`Gate ${gate.phoneNumber}: camera settings changed by ${session.user} (${fields.map((field) => field.field).join(', ')})`;
     }
-    if (out && (out.keepDays || 0) !== ((was.keepDays as number) || 0)) await tidyGateSnapshots(gate.phoneNumber, gate.dir);
+    if (out && (out.keepDays || 0) !== ((was.keepDays as number) || 0))
+      await tidyGateSnapshots(gate.phoneNumber, gate.dir);
     return [200, out];
   }
   /**
@@ -257,15 +382,31 @@ export function createSnapshots(deps: ContextModule & EditingModule, lockManager
     return reply.sendFile(path.basename(file), path.dirname(file), { cacheControl: false });
   }
   const snapRunOf = (phone: string): SnapRun | null => snapRuns.get(phone) || null;
-  const forgetSnapRun = (phone: string) => { snapRuns.delete(phone); };
+  const forgetSnapRun = (phone: string) => {
+    snapRuns.delete(phone);
+  };
   /**
    * A single-picture refresh or a clean-up of the gate's snapshots is running.
    *
    * @param phone - Gate system phone number (digits or formatted).
    * @returns True when the condition holds.
    */
-  const snapshotWorkFor = (phone: string): boolean => snapRefreshes.has(phone) || snapTidies.has(phone);
-  return { snapRunOf, snapshotWorkFor, forgetSnapRun, refreshSnapshot, SNAPSHOT_TIDY_MS, tidyAllSnapshots, queueSnapshots, scheduledSnapshots, stopAllSnapshots, stopSnapshots, saveCameras, sendMedia };
+  const snapshotWorkFor = (phone: string): boolean =>
+    snapRefreshes.has(phone) || snapTidies.has(phone);
+  return {
+    snapRunOf,
+    snapshotWorkFor,
+    forgetSnapRun,
+    refreshSnapshot,
+    SNAPSHOT_TIDY_MS,
+    tidyAllSnapshots,
+    queueSnapshots,
+    scheduledSnapshots,
+    stopAllSnapshots,
+    stopSnapshots,
+    saveCameras,
+    sendMedia,
+  };
 }
 
 export type SnapshotsModule = ReturnType<typeof createSnapshots>;

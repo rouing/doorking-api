@@ -68,7 +68,16 @@ interface GateDomainRow {
   updated_at: string | Date;
 }
 
-const RESERVED_SUFFIXES = ['localhost', 'local', 'internal', 'arpa', 'home.arpa', 'example', 'invalid', 'test'];
+const RESERVED_SUFFIXES = [
+  'localhost',
+  'local',
+  'internal',
+  'arpa',
+  'home.arpa',
+  'example',
+  'invalid',
+  'test',
+];
 const NO_DATA_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ERR_DNS_NO_DATA', 'NODATA', 'NOTFOUND']);
 const MAX_CNAME_DEPTH = 5;
 const TXT_PREFIX = '_doorking-verify.';
@@ -117,7 +126,10 @@ export function normalizeCustomDomain(raw: unknown, reservedHosts: readonly stri
     throw httpError('Domain must use plain ASCII letters, digits, hyphens, and dots', 400);
   }
   if (/[:/?#@_\s\\]/.test(trimmed) || trimmed.startsWith('.')) {
-    throw httpError('Enter a bare domain name without scheme, path, port, or spaces (e.g. gate.example.com)', 400);
+    throw httpError(
+      'Enter a bare domain name without scheme, path, port, or spaces (e.g. gate.example.com)',
+      400,
+    );
   }
   const stripped = trimmed.replace(/\.$/, '').toLowerCase();
   if (!stripped || stripped.length > 253) {
@@ -136,7 +148,10 @@ export function normalizeCustomDomain(raw: unknown, reservedHosts: readonly stri
   }
   for (const label of labels) {
     if (!isValidDnsLabel(label)) {
-      throw httpError('Each domain label must be 1-63 ASCII letters, digits, or internal hyphens', 400);
+      throw httpError(
+        'Each domain label must be 1-63 ASCII letters, digits, or internal hyphens',
+        400,
+      );
     }
     if (label.startsWith('xn--')) {
       throw httpError('Punycode (xn--) internationalized domains are not allowed', 400);
@@ -151,7 +166,10 @@ export function normalizeCustomDomain(raw: unknown, reservedHosts: readonly stri
     }
   }
   for (const reserved of reservedHosts) {
-    const norm = String(reserved || '').trim().toLowerCase().replace(/\.+$/, '');
+    const norm = String(reserved || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\.+$/, '');
     if (!norm) continue;
     if (ascii === norm || ascii.endsWith(`.${norm}`)) {
       throw httpError('That domain is reserved by this server and cannot be bound to a gate', 400);
@@ -162,7 +180,8 @@ export function normalizeCustomDomain(raw: unknown, reservedHosts: readonly stri
 
 function toDomainRecord(row: GateDomainRow): GateDomainRecord {
   const status: 'pending' | 'verified' = row.status === 'verified' ? 'verified' : 'pending';
-  const recordType: 'cname' | 'a' | null = row.record_type === 'cname' || row.record_type === 'a' ? row.record_type : null;
+  const recordType: 'cname' | 'a' | null =
+    row.record_type === 'cname' || row.record_type === 'a' ? row.record_type : null;
   return {
     domain: row.domain.toLowerCase(),
     status,
@@ -210,9 +229,15 @@ export async function loadAllVerifiedGateDomains(store: Store): Promise<Verified
 }
 
 /** Returns the current custom domain configuration and expected DNS records for `phone`. */
-export async function getGateDomain(store: Store, phone: string, cfg: CustomDomainsConfig): Promise<GateDomainReply> {
+export async function getGateDomain(
+  store: Store,
+  phone: string,
+  cfg: CustomDomainsConfig,
+): Promise<GateDomainReply> {
   const phoneKey = phoneDigits(phone);
-  const row = await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [phoneKey]);
+  const row = await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [
+    phoneKey,
+  ]);
   return toDomainReply(row ?? null, cfg);
 }
 
@@ -234,7 +259,11 @@ export async function setGateDomain(
   const domain = normalizeCustomDomain(rawDomain, reservedHosts);
 
   return transaction(store, async (tx) => {
-    const existing = await one<GateDomainRow>(tx, 'SELECT * FROM gate_domains WHERE phone = $1 FOR UPDATE', [phoneKey]);
+    const existing = await one<GateDomainRow>(
+      tx,
+      'SELECT * FROM gate_domains WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
     if (existing && existing.domain.toLowerCase() === domain && existing.status === 'verified') {
       return toDomainReply(existing, cfg);
     }
@@ -246,8 +275,11 @@ export async function setGateDomain(
     );
     if (taken) throw httpError('That domain is already verified on another gate', 409);
 
-    const keepToken = Boolean(existing && existing.domain.toLowerCase() === domain && existing.status === 'pending');
-    const verifyToken = keepToken && existing ? existing.verify_token : crypto.randomBytes(16).toString('hex');
+    const keepToken = Boolean(
+      existing && existing.domain.toLowerCase() === domain && existing.status === 'pending',
+    );
+    const verifyToken =
+      keepToken && existing ? existing.verify_token : crypto.randomBytes(16).toString('hex');
     const now = new Date().toISOString();
 
     const saved = await one<GateDomainRow>(
@@ -295,7 +327,10 @@ async function checkCnameTarget(
       records = await resolver.resolveCname(current);
     } catch (err) {
       if (isNoDataDnsError(err)) return { matched: false, error: null };
-      return { matched: false, error: `CNAME lookup failed for ${current}: ${(err as Error).message}` };
+      return {
+        matched: false,
+        error: `CNAME lookup failed for ${current}: ${(err as Error).message}`,
+      };
     }
     const first = records[0];
     if (!first) return { matched: false, error: null };
@@ -378,7 +413,10 @@ async function checkTxtOwnership(
     records = await resolver.resolveTxt(txtHost);
   } catch (err) {
     if (!isNoDataDnsError(err)) {
-      return { matched: false, error: `TXT lookup failed for ${txtHost}: ${(err as Error).message}` };
+      return {
+        matched: false,
+        error: `TXT lookup failed for ${txtHost}: ${(err as Error).message}`,
+      };
     }
     return {
       matched: false,
@@ -409,7 +447,9 @@ async function recordVerificationFailure(
      RETURNING *`,
     [phoneKey, domain, now, error],
   );
-  const current = updated ?? await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [phoneKey]);
+  const current =
+    updated ??
+    (await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [phoneKey]));
   return { ok: false, error, ...toDomainReply(current ?? null, cfg) };
 }
 
@@ -425,10 +465,15 @@ export async function verifyGateDomain(
 ): Promise<VerifyGateDomainReply> {
   if (!cfg.enabled) throw httpError('Custom domains are not enabled on this server', 400);
   const phoneKey = phoneDigits(phone);
-  const row = await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [phoneKey]);
+  const row = await one<GateDomainRow>(store, 'SELECT * FROM gate_domains WHERE phone = $1', [
+    phoneKey,
+  ]);
   if (!row) throw httpError('No custom domain is configured for this gate', 404);
   if (!cfg.cnameTarget && !cfg.aTargets.length) {
-    throw httpError('Custom domain DNS targets (cnameTarget or aTargets) are not configured on this server', 500);
+    throw httpError(
+      'Custom domain DNS targets (cnameTarget or aTargets) are not configured on this server',
+      500,
+    );
   }
 
   const domain = row.domain.toLowerCase();
@@ -472,8 +517,16 @@ export async function verifyGateDomain(
 
   const now = new Date().toISOString();
   const promoted = await transaction(store, async (tx) => {
-    const locked = await one<GateDomainRow>(tx, 'SELECT * FROM gate_domains WHERE phone = $1 FOR UPDATE', [phoneKey]);
-    if (!locked || locked.domain.toLowerCase() !== domain || locked.verify_token !== row.verify_token) {
+    const locked = await one<GateDomainRow>(
+      tx,
+      'SELECT * FROM gate_domains WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
+    if (
+      !locked ||
+      locked.domain.toLowerCase() !== domain ||
+      locked.verify_token !== row.verify_token
+    ) {
       throw httpError('Custom domain settings changed while verifying. Please verify again.', 409);
     }
     let updated: GateDomainRow | undefined;
@@ -517,13 +570,21 @@ export async function deleteGateDomain(store: Store, phone: string): Promise<boo
 }
 
 /** Deletes unverified pending domain claims older than `maxAgeMs` (default 7 days). */
-export async function sweepExpiredPendingDomains(store: Store, maxAgeMs = 7 * 86400000): Promise<number> {
+export async function sweepExpiredPendingDomains(
+  store: Store,
+  maxAgeMs = 7 * 86400000,
+): Promise<number> {
   const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
-  return run(store, "DELETE FROM gate_domains WHERE status = 'pending' AND created_at < $1", [cutoff]);
+  return run(store, "DELETE FROM gate_domains WHERE status = 'pending' AND created_at < $1", [
+    cutoff,
+  ]);
 }
 
 /** Batch-loads verified custom domains for a list of gate phones to avoid N+1 queries on `GET /api/gates`. */
-export async function getVerifiedDomainsMap(store: Store, phones: string[]): Promise<Map<string, string>> {
+export async function getVerifiedDomainsMap(
+  store: Store,
+  phones: string[],
+): Promise<Map<string, string>> {
   const keys = [...new Set(phones.map(phoneDigits).filter(Boolean))];
   if (!keys.length) return new Map();
   const rows = await all<{ phone: string; domain: string }>(

@@ -21,7 +21,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave1-db-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -44,22 +46,36 @@ function freePort(): Promise<number> {
   return promise;
 }
 
-interface Reply { status: number; body: Record<string, unknown> }
+interface Reply {
+  status: number;
+  body: Record<string, unknown>;
+}
 
-async function withApp(fn: (ctx: {
-  store: dk.Store;
-  call: (method: string, url: string, body?: Record<string, unknown>, extraHeaders?: Record<string, string>) => Promise<Reply>;
-}) => Promise<void>) {
+async function withApp(
+  fn: (ctx: {
+    store: dk.Store;
+    call: (
+      method: string,
+      url: string,
+      body?: Record<string, unknown>,
+      extraHeaders?: Record<string, string>,
+    ) => Promise<Reply>;
+  }) => Promise<void>,
+) {
   const testDb = testConnection();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave1-app-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   const port = await freePort();
   const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({
-    server: { port, publicHost: 'hub.example.com' },
-    transports: { bridge: { enabled: true } },
-    paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { port, publicHost: 'hub.example.com' },
+      transports: { bridge: { enabled: true } },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
   const app = new Application({
     config: dk.loadConfig({ file, env: {}, args: [] }),
     cameras: dk.createCameraRunner({}),
@@ -79,11 +95,22 @@ async function withApp(fn: (ctx: {
     const payload = body === undefined ? null : JSON.stringify(body);
     const headers: Record<string, string | number> = { Host: 'hub.example.com', ...extraHeaders };
     if (method !== 'GET') headers.Origin = 'https://hub.example.com';
-    if (payload !== null) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+    if (payload !== null)
+      Object.assign(headers, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      });
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown> }));
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
+      res.on('end', () =>
+        resolve({
+          status: res.statusCode || 0,
+          body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown>,
+        }),
+      );
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -96,16 +123,44 @@ async function withApp(fn: (ctx: {
   } finally {
     await app.stop('test');
     const cleanup = new pg.Pool(testDb);
-    try { await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); } finally { await cleanup.end(); }
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
 async function seedGateAndUsers(store: dk.Store) {
-  await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
-  await dk.createUser(store, { username: 'editor', ['pass' + 'word']: PW, email: 'editor@example.org', createdBy: 'setup', mustChangePassword: false });
-  await dk.createUser(store, { username: 'reader', ['pass' + 'word']: PW, email: 'reader@example.org', createdBy: 'setup', mustChangePassword: false });
-  await dk.createUser(store, { username: 'nogate', ['pass' + 'word']: PW, email: 'nogate@example.org', createdBy: 'setup', mustChangePassword: false });
+  await dk.createUser(store, {
+    username: 'admin',
+    ['pass' + 'word']: PW,
+    email: 'admin@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  await dk.createUser(store, {
+    username: 'editor',
+    ['pass' + 'word']: PW,
+    email: 'editor@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  await dk.createUser(store, {
+    username: 'reader',
+    ['pass' + 'word']: PW,
+    email: 'reader@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
+  await dk.createUser(store, {
+    username: 'nogate',
+    ['pass' + 'word']: PW,
+    email: 'nogate@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
 
   await dk.run(
     store,
@@ -130,101 +185,135 @@ async function seedGateAndUsers(store: dk.Store) {
   };
 }
 
-test('A-1: bridge OTA and console-auth routes require admin on at least one gate', () => withApp(async ({ store, call }) => {
-  const { adminCookie, editorCookie, readerCookie, nogateCookie } = await seedGateAndUsers(store);
+test('A-1: bridge OTA and console-auth routes require admin on at least one gate', () =>
+  withApp(async ({ store, call }) => {
+    const { adminCookie, editorCookie, readerCookie, nogateCookie } = await seedGateAndUsers(store);
 
-  const deviceId = '0123456789abcdef';
-  await dk.registerBridgeDevice(store, {
-    id: deviceId,
-    spkiBase64: Buffer.from('test-spki').toString('base64'),
-    name: 'Test Bridge',
-    owner: 'admin',
-    gatePhone: GATE_PHONE,
-    boardVariant: 'p4-eth',
-    keySource: 'ecdsa_efuse',
-    firmware: '1.0.0',
-  });
-  const challenge = await dk.createConsoleAuth(store, deviceId, 300);
+    const deviceId = '0123456789abcdef';
+    await dk.registerBridgeDevice(store, {
+      id: deviceId,
+      spkiBase64: Buffer.from('test-spki').toString('base64'),
+      name: 'Test Bridge',
+      owner: 'admin',
+      gatePhone: GATE_PHONE,
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+      firmware: '1.0.0',
+    });
+    const challenge = await dk.createConsoleAuth(store, deviceId, 300);
 
-  const routes: Array<[string, string, Record<string, unknown>?]> = [
-    ['GET', '/api/bridge/ota-releases/github-latest'],
-    ['POST', '/api/bridge/ota-releases/github-import', {}],
-    ['GET', '/api/bridge/ota-releases/github-merged/p4-eth'],
-    ['GET', `/api/bridge/console-auth/${challenge.code}`],
-    ['POST', `/api/bridge/console-auth/${challenge.code}/approve`, { approve: false }],
-  ];
+    const routes: Array<[string, string, Record<string, unknown>?]> = [
+      ['GET', '/api/bridge/ota-releases/github-latest'],
+      ['POST', '/api/bridge/ota-releases/github-import', {}],
+      ['GET', '/api/bridge/ota-releases/github-merged/p4-eth'],
+      ['GET', `/api/bridge/console-auth/${challenge.code}`],
+      ['POST', `/api/bridge/console-auth/${challenge.code}/approve`, { approve: false }],
+    ];
 
-  for (const [label, cookie] of [
-    ['readonly', readerCookie],
-    ['editor', editorCookie],
-    ['zero-gate', nogateCookie],
-  ] as const) {
-    for (const [method, url, body] of routes) {
-      const res = await call(method, url, body, { Cookie: cookie });
-      assert.equal(res.status, 403, `${label} should get 403 on ${method} ${url}`);
+    for (const [label, cookie] of [
+      ['readonly', readerCookie],
+      ['editor', editorCookie],
+      ['zero-gate', nogateCookie],
+    ] as const) {
+      for (const [method, url, body] of routes) {
+        const res = await call(method, url, body, { Cookie: cookie });
+        assert.equal(res.status, 403, `${label} should get 403 on ${method} ${url}`);
+      }
     }
-  }
 
-  // Pending challenge must still be pending after unauthorized deny attempts.
-  const afterDeniedAttempts = await dk.getConsoleAuth(store, challenge.code);
-  assert.equal(afterDeniedAttempts?.status, 'pending');
+    // Pending challenge must still be pending after unauthorized deny attempts.
+    const afterDeniedAttempts = await dk.getConsoleAuth(store, challenge.code);
+    assert.equal(afterDeniedAttempts?.status, 'pending');
 
-  // Gate admin succeeds past the auth check on console-auth inspect & deny.
-  const inspectRes = await call('GET', `/api/bridge/console-auth/${challenge.code}`, undefined, { Cookie: adminCookie });
-  assert.equal(inspectRes.status, 200);
-  const denyRes = await call('POST', `/api/bridge/console-auth/${challenge.code}/approve`, { approve: false }, { Cookie: adminCookie });
-  assert.equal(denyRes.status, 200);
-  assert.equal(denyRes.body.status, 'denied');
-}));
+    // Gate admin succeeds past the auth check on console-auth inspect & deny.
+    const inspectRes = await call('GET', `/api/bridge/console-auth/${challenge.code}`, undefined, {
+      Cookie: adminCookie,
+    });
+    assert.equal(inspectRes.status, 200);
+    const denyRes = await call(
+      'POST',
+      `/api/bridge/console-auth/${challenge.code}/approve`,
+      { approve: false },
+      { Cookie: adminCookie },
+    );
+    assert.equal(denyRes.status, 200);
+    assert.equal(denyRes.body.status, 'denied');
+  }));
 
-test('A-2: GET /api/gates/:phone/sso is webOnly and scoped API keys fail closed on null scope', () => withApp(async ({ store, call }) => {
-  await seedGateAndUsers(store);
-  assert.equal(dk.requiredApiKeyScope('GET', '/api/gates/:phone/sso'), null);
-  assert.equal(dk.requiredApiKeyScope('GET', '/api/gates/:phone/unknown-future-route'), null);
+test('A-2: GET /api/gates/:phone/sso is webOnly and scoped API keys fail closed on null scope', () =>
+  withApp(async ({ store, call }) => {
+    await seedGateAndUsers(store);
+    assert.equal(dk.requiredApiKeyScope('GET', '/api/gates/:phone/sso'), null);
+    assert.equal(dk.requiredApiKeyScope('GET', '/api/gates/:phone/unknown-future-route'), null);
 
-  const { key } = await dk.createApiKey(
-    store,
-    GATE_PHONE,
-    { name: 'ScopedKey', role: 'admin', scopes: ['gate:read'] },
-    'admin',
-  );
-  const res = await call('GET', `/api/gates/${GATE_PHONE}/sso`, undefined, {
-    Authorization: `Bearer ${key}`,
-  });
-  assert.equal(res.status, 403);
-  assert.match(String(res.body.error), /web-only/i);
+    const { key } = await dk.createApiKey(
+      store,
+      GATE_PHONE,
+      { name: 'ScopedKey', role: 'admin', scopes: ['gate:read'] },
+      'admin',
+    );
+    const res = await call('GET', `/api/gates/${GATE_PHONE}/sso`, undefined, {
+      Authorization: `Bearer ${key}`,
+    });
+    assert.equal(res.status, 403);
+    assert.match(String(res.body.error), /web-only/i);
 
-  const { key: unscopedKey } = await dk.createApiKey(
-    store,
-    GATE_PHONE,
-    { name: 'UnscopedKey', role: 'admin' },
-    'admin',
-  );
-  const unscopedRes = await call('GET', `/api/gates/${GATE_PHONE}/sso`, undefined, {
-    Authorization: `Bearer ${unscopedKey}`,
-  });
-  assert.equal(unscopedRes.status, 403);
-  assert.match(String(unscopedRes.body.error), /web-only/i);
-}));
+    const { key: unscopedKey } = await dk.createApiKey(
+      store,
+      GATE_PHONE,
+      { name: 'UnscopedKey', role: 'admin' },
+      'admin',
+    );
+    const unscopedRes = await call('GET', `/api/gates/${GATE_PHONE}/sso`, undefined, {
+      Authorization: `Bearer ${unscopedKey}`,
+    });
+    assert.equal(unscopedRes.status, 403);
+    assert.match(String(unscopedRes.body.error), /web-only/i);
+  }));
 
-test('A-3: POST /api/gates/:phone/pull requires doorking:stage, not doorking:read', () => withApp(async ({ store, call }) => {
-  const { adminCookie } = await seedGateAndUsers(store);
+test('A-3: POST /api/gates/:phone/pull requires doorking:stage, not doorking:read', () =>
+  withApp(async ({ store, call }) => {
+    const { adminCookie } = await seedGateAndUsers(store);
 
-  const readMint = await call('POST', '/api/session/mint-bearer', { clientName: 'ReadBot', scopes: ['doorking:read'] }, { Cookie: adminCookie });
-  assert.equal(readMint.status, 200);
-  const readToken = String(readMint.body.token);
+    const readMint = await call(
+      'POST',
+      '/api/session/mint-bearer',
+      { clientName: 'ReadBot', scopes: ['doorking:read'] },
+      { Cookie: adminCookie },
+    );
+    assert.equal(readMint.status, 200);
+    const readToken = String(readMint.body.token);
 
-  const stageMint = await call('POST', '/api/session/mint-bearer', { clientName: 'StageBot', scopes: ['doorking:stage'] }, { Cookie: adminCookie });
-  assert.equal(stageMint.status, 200);
-  const stageToken = String(stageMint.body.token);
+    const stageMint = await call(
+      'POST',
+      '/api/session/mint-bearer',
+      { clientName: 'StageBot', scopes: ['doorking:stage'] },
+      { Cookie: adminCookie },
+    );
+    assert.equal(stageMint.status, 200);
+    const stageToken = String(stageMint.body.token);
 
-  const readPull = await call('POST', `/api/gates/${GATE_PHONE}/pull`, { what: 'residents' }, {
-    Authorization: `Bearer ${readToken}`,
-  });
-  assert.equal(readPull.status, 403);
+    const readPull = await call(
+      'POST',
+      `/api/gates/${GATE_PHONE}/pull`,
+      { what: 'residents' },
+      {
+        Authorization: `Bearer ${readToken}`,
+      },
+    );
+    assert.equal(readPull.status, 403);
 
-  const stagePull = await call('POST', `/api/gates/${GATE_PHONE}/pull`, { what: 'residents' }, {
-    Authorization: `Bearer ${stageToken}`,
-  });
-  assert.notEqual(stagePull.status, 403, 'doorking:stage should be allowed past the MCP scope check');
-}));
+    const stagePull = await call(
+      'POST',
+      `/api/gates/${GATE_PHONE}/pull`,
+      { what: 'residents' },
+      {
+        Authorization: `Bearer ${stageToken}`,
+      },
+    );
+    assert.notEqual(
+      stagePull.status,
+      403,
+      'doorking:stage should be allowed past the MCP scope check',
+    );
+  }));

@@ -37,8 +37,11 @@ export function parseLogsQuery(query: unknown): { since: number; max: number } {
   let since = 0;
   if (q.since !== undefined && q.since !== '') {
     const n = Number(q.since);
-    if (!Number.isInteger(n) || n < 0 || n > 0xFFFFFFFF) {
-      throw dk.bridgeAdminFailure('invalid_arg', { field: 'since', message: 'since must be a non-negative 32-bit integer.' });
+    if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+      throw dk.bridgeAdminFailure('invalid_arg', {
+        field: 'since',
+        message: 'since must be a non-negative 32-bit integer.',
+      });
     }
     since = n;
   }
@@ -46,7 +49,10 @@ export function parseLogsQuery(query: unknown): { since: number; max: number } {
   if (q.max !== undefined && q.max !== '') {
     const n = Number(q.max);
     if (!Number.isInteger(n) || n < 1 || n > 2048) {
-      throw dk.bridgeAdminFailure('invalid_arg', { field: 'max', message: 'max must be from 1 to 2048.' });
+      throw dk.bridgeAdminFailure('invalid_arg', {
+        field: 'max',
+        message: 'max must be from 1 to 2048.',
+      });
     }
     max = n;
   }
@@ -77,10 +83,10 @@ export async function verifyBridgeClaim(
   const name = parseBridgeName(input.name);
   const pending = bridges.getPending(deviceId);
   const bootButtonActive = Boolean(
-    pending
-    && pending.features.includes('boot_button')
-    && pending.lastButtonAt !== null
-    && Date.now() - pending.lastButtonAt <= 120_000,
+    pending &&
+    pending.features.includes('boot_button') &&
+    pending.lastButtonAt !== null &&
+    Date.now() - pending.lastButtonAt <= 120_000,
   );
 
   let canonicalCode: string | null = null;
@@ -88,27 +94,50 @@ export async function verifyBridgeClaim(
   if (rawClaim !== undefined && rawClaim !== null && dk.toText(rawClaim).trim() !== '') {
     canonicalCode = dk.normalizeClaimCode(rawClaim);
   } else if (!bootButtonActive) {
-    return [400, { error: 'Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).' }];
+    return [
+      400,
+      {
+        error:
+          'Enter the 8-character claim code shown by the bridge (format XXXX-XXXX, Crockford Base32).',
+      },
+    ];
   }
 
   const claimAttempt = await bridges.consumeClaimAttempt(deviceId);
   if (!claimAttempt.allowed) {
     bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
-    return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
+    return [
+      429,
+      { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' },
+    ];
   }
 
   const existing = await dk.getBridgeDevice(store, deviceId);
   if (existing?.revoked_at) {
-    return [409, { error: 'This bridge was revoked. An admin of the gate that owns it can forget it; it can then be registered again.' }];
+    return [
+      409,
+      {
+        error:
+          'This bridge was revoked. An admin of the gate that owns it can forget it; it can then be registered again.',
+      },
+    ];
   }
   if (existing) {
-    return [409, { error: 'This bridge is already registered to a gate. An admin of that gate must forget it first.' }];
+    return [
+      409,
+      {
+        error:
+          'This bridge is already registered to a gate. An admin of that gate must forget it first.',
+      },
+    ];
   }
 
   let matched: boolean;
   if (canonicalCode !== null) {
     const candidateBuf = Buffer.from(dk.claimCodeHashOf(deviceId, canonicalCode), 'hex');
-    const expectedBuf = pending?.claimCodeHash ? Buffer.from(pending.claimCodeHash, 'hex') : DUMMY_SHA256;
+    const expectedBuf = pending?.claimCodeHash
+      ? Buffer.from(pending.claimCodeHash, 'hex')
+      : DUMMY_SHA256;
     const equal = crypto.timingSafeEqual(candidateBuf, expectedBuf);
     matched = Boolean(pending && pending.claimCodeHash && equal);
   } else {
@@ -118,9 +147,20 @@ export async function verifyBridgeClaim(
   if (!matched || !pending) {
     if (claimAttempt.isFifth) {
       bridges.closePending(deviceId, dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED);
-      return [429, { error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.' }];
+      return [
+        429,
+        {
+          error: 'Too many incorrect claim codes for this bridge. Wait 15 minutes, then try again.',
+        },
+      ];
     }
-    return [409, { error: 'This bridge is not ready to be registered or the claim code does not match. Make sure it is connected to this server and enter the 8-character claim code shown on its USB-C console or local setup page.' }];
+    return [
+      409,
+      {
+        error:
+          'This bridge is not ready to be registered or the claim code does not match. Make sure it is connected to this server and enter the 8-character claim code shown on its USB-C console or local setup page.',
+      },
+    ];
   }
 
   await bridges.resetClaimFailures(deviceId);
@@ -154,7 +194,11 @@ export async function bridgeGatePrecheck(
     return [409, { error: dk.BRIDGE_REVOKED }];
   }
   const live = bridgeLinks.statusOf(bridgeDevice);
-  if (live?.stickUpdate?.state === 'running' || live?.radio === 'updating' || live?.radio === 'replug_needed') {
+  if (
+    live?.stickUpdate?.state === 'running' ||
+    live?.radio === 'updating' ||
+    live?.radio === 'replug_needed'
+  ) {
     return [409, { error: dk.BRIDGE_IN_USE }];
   }
   if (!bridgeLinks.isOnline(bridgeDevice)) {
@@ -174,11 +218,13 @@ export function scanBridgeFilesForTrigger(files: dk.BoardFiles): dk.BridgeTrigge
   const phone = files['phone.bin'];
   const cards = files['cards.bin'];
   if (!Buffer.isBuffer(names) || !Buffer.isBuffer(phone) || !Buffer.isBuffer(cards)) return null;
-  return dk.scanBridgeImageForTrigger(dk.packFullHttpBin({
-    'names.bin': names,
-    'phone.bin': phone,
-    'cards.bin': cards,
-  }));
+  return dk.scanBridgeImageForTrigger(
+    dk.packFullHttpBin({
+      'names.bin': names,
+      'phone.bin': phone,
+      'cards.bin': cards,
+    }),
+  );
 }
 
 export function createBridgeRouteHelpers(modules: Modules) {
@@ -207,7 +253,10 @@ export function createBridgeRouteHelpers(modules: Modules) {
     return row && row.gate_phone === phone ? row : null;
   }
 
-  async function requireActiveOwnedBridge(phone: string, rawId: string): Promise<dk.BridgeDeviceRow> {
+  async function requireActiveOwnedBridge(
+    phone: string,
+    rawId: string,
+  ): Promise<dk.BridgeDeviceRow> {
     ensureEnabled();
     const owned = await ownedBridge(phone, rawId);
     if (!owned) throw dk.httpError('Bridge not found', 404);
@@ -228,11 +277,19 @@ export function createBridgeRouteHelpers(modules: Modules) {
   }
 
   async function gateBridgeInfos(phone: string): Promise<dk.BridgeDeviceInfo[]> {
-    const [rows, activeId] = await Promise.all([dk.listGateBridgeDevices(store, phone), gateBridgeId(phone)]);
-    return rows.map((row) => dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), row.id === activeId));
+    const [rows, activeId] = await Promise.all([
+      dk.listGateBridgeDevices(store, phone),
+      gateBridgeId(phone),
+    ]);
+    return rows.map((row) =>
+      dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), row.id === activeId),
+    );
   }
 
-  function identifyBridge(bridgeId: string, body: Record<string, unknown>): [number, Record<string, unknown>] {
+  function identifyBridge(
+    bridgeId: string,
+    body: Record<string, unknown>,
+  ): [number, Record<string, unknown>] {
     const live = bridgeLinks.statusOf(bridgeId);
     if (!live) {
       return [409, { error: 'The bridge is offline.' }];
@@ -253,7 +310,9 @@ export function createBridgeRouteHelpers(modules: Modules) {
     if (body.confirm !== true) {
       return [400, { error: 'Confirm that you want to revoke this bridge.' }];
     }
-    const running = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber || j.account === `bridge:${bridgeId}`);
+    const running = runningJobs().find(
+      (j) => j.phoneNumber === gate.phoneNumber || j.account === `bridge:${bridgeId}`,
+    );
     const revoked = await dk.revokeBridgeDevice(store, bridgeId, session.user);
     if (!revoked) {
       return [409, { error: 'This gate has no bridge device.' }];
@@ -276,12 +335,28 @@ export function createBridgeRouteHelpers(modules: Modules) {
         ? `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)}) (stopped ${running.what})`
         : `Revoked bridge device "${revoked.name}" (${dk.displayIdOf(revoked.id)})`,
     });
-    return [200, { bridge: dk.toBridgeDeviceInfo(revoked, null, (await gateBridgeId(gate.phoneNumber)) === revoked.id) }];
+    return [
+      200,
+      {
+        bridge: dk.toBridgeDeviceInfo(
+          revoked,
+          null,
+          (await gateBridgeId(gate.phoneNumber)) === revoked.id,
+        ),
+      },
+    ];
   }
 
   return {
-    ensureEnabled, gateBridgeId, ownedBridge, requireActiveOwnedBridge,
-    requireRadioAtFeature, errorCodeOf, gateBridgeInfos, identifyBridge, revokeBridge,
+    ensureEnabled,
+    gateBridgeId,
+    ownedBridge,
+    requireActiveOwnedBridge,
+    requireRadioAtFeature,
+    errorCodeOf,
+    gateBridgeInfos,
+    identifyBridge,
+    revokeBridge,
   };
 }
 export type BridgeRouteHelpers = ReturnType<typeof createBridgeRouteHelpers>;

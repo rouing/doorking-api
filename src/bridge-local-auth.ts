@@ -185,7 +185,11 @@ function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
  * Computes an ESP-IDF `esp_srp` (`ESP_NG_3072`, `g = 5`, SHA-512) verifier:
  * `x = SHA512(salt || SHA512(username + ":" + password))`, `v = g^x mod N` (384-byte big-endian).
  */
-export function computeSrpVerifier(username: string, password: string, salt: Buffer | Uint8Array): Buffer {
+export function computeSrpVerifier(
+  username: string,
+  password: string,
+  salt: Buffer | Uint8Array,
+): Buffer {
   if (!username) throw new Error('SRP username must not be empty');
   if (salt.length !== SRP_SALT_BYTES) {
     throw new Error(`SRP salt must be ${SRP_SALT_BYTES} bytes, got ${salt.length}`);
@@ -379,7 +383,10 @@ function toAuditEvent(row: AuditRow): BridgeAuditEvent {
 }
 
 /** Writes a `DB-7` bridge security audit event (`bridge_audit_log`). */
-export async function writeBridgeAudit(store: Store, entry: BridgeAuditEntryInput): Promise<BridgeAuditEvent> {
+export async function writeBridgeAudit(
+  store: Store,
+  entry: BridgeAuditEntryInput,
+): Promise<BridgeAuditEvent> {
   const gatePhone = entry.gatePhone ? phoneDigits(entry.gatePhone) : null;
   const actor = entry.actor ? String(entry.actor).trim() || null : null;
   const detail = entry.detail ?? null;
@@ -402,29 +409,33 @@ export async function listBridgeAudit(
   beforeId?: number,
 ): Promise<BridgeAuditEvent[]> {
   const clampedLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
-  const rows = beforeId && Number.isFinite(beforeId)
-    ? await all<AuditRow>(
-        store,
-        `SELECT * FROM bridge_audit_log
+  const rows =
+    beforeId && Number.isFinite(beforeId)
+      ? await all<AuditRow>(
+          store,
+          `SELECT * FROM bridge_audit_log
           WHERE device_id = $1 AND id < $2
           ORDER BY created_at DESC, id DESC
           LIMIT $3`,
-        [deviceId, Math.floor(beforeId), clampedLimit],
-      )
-    : await all<AuditRow>(
-        store,
-        `SELECT * FROM bridge_audit_log
+          [deviceId, Math.floor(beforeId), clampedLimit],
+        )
+      : await all<AuditRow>(
+          store,
+          `SELECT * FROM bridge_audit_log
           WHERE device_id = $1
           ORDER BY created_at DESC, id DESC
           LIMIT $2`,
-        [deviceId, clampedLimit],
-      );
+          [deviceId, clampedLimit],
+        );
   return rows.map(toAuditEvent);
 }
 
 /** Normalizes an 8-character Crockford Base32 console sign-in code (stripping hyphens/whitespace). */
 export function normalizeConsoleCode(input: string): string | null {
-  const clean = String(input ?? '').trim().replace(/[-\s]/g, '').toUpperCase();
+  const clean = String(input ?? '')
+    .trim()
+    .replace(/[-\s]/g, '')
+    .toUpperCase();
   return CONSOLE_CODE_RE.test(clean) ? clean : null;
 }
 
@@ -501,7 +512,10 @@ export async function createConsoleAuth(
 }
 
 /** Fetches a `DB-8` console sign-in record, transitioning expired pending codes to `'expired'`. */
-export async function getConsoleAuth(store: Store, code: string): Promise<ConsoleAuthRecord | null> {
+export async function getConsoleAuth(
+  store: Store,
+  code: string,
+): Promise<ConsoleAuthRecord | null> {
   const clean = normalizeConsoleCode(code);
   if (!clean) return null;
   const row = await one<ConsoleAuthRow>(
@@ -539,39 +553,42 @@ async function resolveConsoleAuth(
     throw httpError('Actor is required.', 400);
   }
 
-  const outcome = await transaction(store, async (tx): Promise<{ expired: true } | { expired: false; record: ConsoleAuthRecord }> => {
-    const existing = await one<ConsoleAuthRow>(
-      tx,
-      'SELECT * FROM bridge_console_auth WHERE code = $1 FOR UPDATE',
-      [clean],
-    );
-    if (!existing) {
-      throw httpError('Console sign-in code not found.', 404);
-    }
-    if (existing.status === 'pending' && Date.parse(existing.expires_at) <= Date.now()) {
-      await run(
+  const outcome = await transaction(
+    store,
+    async (tx): Promise<{ expired: true } | { expired: false; record: ConsoleAuthRecord }> => {
+      const existing = await one<ConsoleAuthRow>(
         tx,
-        `UPDATE bridge_console_auth SET status = 'expired' WHERE code = $1 AND status = 'pending'`,
+        'SELECT * FROM bridge_console_auth WHERE code = $1 FOR UPDATE',
         [clean],
       );
-      return { expired: true };
-    }
-    if (existing.status !== 'pending') {
-      throw httpError(`Console sign-in code is already ${existing.status}.`, 409);
-    }
+      if (!existing) {
+        throw httpError('Console sign-in code not found.', 404);
+      }
+      if (existing.status === 'pending' && Date.parse(existing.expires_at) <= Date.now()) {
+        await run(
+          tx,
+          `UPDATE bridge_console_auth SET status = 'expired' WHERE code = $1 AND status = 'pending'`,
+          [clean],
+        );
+        return { expired: true };
+      }
+      if (existing.status !== 'pending') {
+        throw httpError(`Console sign-in code is already ${existing.status}.`, 409);
+      }
 
-    const updated = await one<ConsoleAuthRow>(
-      tx,
-      `UPDATE bridge_console_auth
+      const updated = await one<ConsoleAuthRow>(
+        tx,
+        `UPDATE bridge_console_auth
           SET status = $2,
               approved_by = $3
         WHERE code = $1 AND status = 'pending'
         RETURNING *`,
-      [clean, targetStatus, cleanActor],
-    );
-    if (!updated) throw httpError('Failed to update console sign-in code.', 500);
-    return { expired: false, record: toConsoleAuthRecord(updated) };
-  });
+        [clean, targetStatus, cleanActor],
+      );
+      if (!updated) throw httpError('Failed to update console sign-in code.', 500);
+      return { expired: false, record: toConsoleAuthRecord(updated) };
+    },
+  );
   // Throw after commit so the 'expired' status update persists.
   if (outcome.expired) {
     throw httpError('Console sign-in code has expired.', 410);
@@ -580,11 +597,19 @@ async function resolveConsoleAuth(
 }
 
 /** Approves a pending `DB-8` console sign-in request (`AC-33`). */
-export function approveConsoleAuth(store: Store, code: string, actor: string): Promise<ConsoleAuthRecord> {
+export function approveConsoleAuth(
+  store: Store,
+  code: string,
+  actor: string,
+): Promise<ConsoleAuthRecord> {
   return resolveConsoleAuth(store, code, actor, 'approved');
 }
 
 /** Denies a pending `DB-8` console sign-in request (`AC-33`). */
-export function denyConsoleAuth(store: Store, code: string, actor: string): Promise<ConsoleAuthRecord> {
+export function denyConsoleAuth(
+  store: Store,
+  code: string,
+  actor: string,
+): Promise<ConsoleAuthRecord> {
   return resolveConsoleAuth(store, code, actor, 'denied');
 }

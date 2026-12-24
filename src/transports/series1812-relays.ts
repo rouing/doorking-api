@@ -9,13 +9,21 @@
 
 import net from 'node:net';
 import {
-  DATA1812_FILE, decode1812RelayBytes, maxRelaysFromData1812, SERIES1812_MAX_RELAYS,
+  DATA1812_FILE,
+  decode1812RelayBytes,
+  maxRelaysFromData1812,
+  SERIES1812_MAX_RELAYS,
 } from '../board-1812.ts';
 import type { TransportsConfig } from '../config.ts';
 import { httpError } from '../errors.ts';
 import { defaultNetPortFor } from './link-target.ts';
 import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
-import { TCP_CONNECT_TIMEOUT_MS, validateNetworkTarget, type LookupFn, type NetworkTarget } from './tcp-stream.ts';
+import {
+  TCP_CONNECT_TIMEOUT_MS,
+  validateNetworkTarget,
+  type LookupFn,
+  type NetworkTarget,
+} from './tcp-stream.ts';
 
 export const RELAY_1812_READ_TIMEOUT_MS = 2_000;
 export const RELAY_1812_MAX_RETRIES = 4;
@@ -100,11 +108,16 @@ export function parse1812DirectStatusFrame(
   if (reply.length !== 7) return null;
   if (reply[0] !== 0x10 || reply[1] !== 0x10 || reply[2] !== 0x07) return null;
   if (reply[3] !== reply[5] || reply[4] !== reply[6]) return null;
-  return decode1812RelayBytes(reply[3] ?? 0, reply[4] ?? 0, maxRelays).map(({ relay, code, state }) => ({ relay, code, state }));
+  return decode1812RelayBytes(reply[3] ?? 0, reply[4] ?? 0, maxRelays).map(
+    ({ relay, code, state }) => ({ relay, code, state }),
+  );
 }
 
 // Resolves total relay count (`2..8`) from base `data1812.bin[0x17C2]`; defaults to `8` (`6` expansion) when missing or invalid.
-async function resolveMaxRelays(gate: Series1812RelayTarget, options: Series1812RelayOptions): Promise<number> {
+async function resolveMaxRelays(
+  gate: Series1812RelayTarget,
+  options: Series1812RelayOptions,
+): Promise<number> {
   if (!options.readBaseFile) return SERIES1812_MAX_RELAYS;
   return maxRelaysFromData1812(await options.readBaseFile(gate.phoneNumber, DATA1812_FILE));
 }
@@ -145,7 +158,8 @@ class RelayConnection {
       this.wake();
     });
     socket.on('error', (err: Error) => {
-      if (!this.failure) this.failure = socketFailure('The gate relay connection failed', this.shown, err);
+      if (!this.failure)
+        this.failure = socketFailure('The gate relay connection failed', this.shown, err);
       this.closed = true;
       this.wake();
     });
@@ -190,7 +204,9 @@ class RelayConnection {
     }
     if (this.failure) return Promise.reject(this.failure);
     if (this.closed) {
-      return Promise.reject(linkError('The gate closed the relay connection before replying', 502, this.shown));
+      return Promise.reject(
+        linkError('The gate closed the relay connection before replying', 502, this.shown),
+      );
     }
 
     return new Promise((resolve, reject) => {
@@ -226,7 +242,9 @@ class RelayConnection {
           return;
         }
         if (this.closed) {
-          finishError(linkError('The gate closed the relay connection before replying', 502, this.shown));
+          finishError(
+            linkError('The gate closed the relay connection before replying', 502, this.shown),
+          );
           return;
         }
         this.waiter = onEvent;
@@ -259,7 +277,11 @@ class RelayConnection {
 function connectRelaySocket(target: NetworkTarget, connectTimeoutMs: number): Promise<net.Socket> {
   const shown = `${target.ip}:${target.port}`;
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host: target.ip, port: target.port, family: target.family });
+    const socket = net.createConnection({
+      host: target.ip,
+      port: target.port,
+      family: target.family,
+    });
     socket.setNoDelay(true);
     const timer = setTimeout(() => {
       socket.destroy();
@@ -287,14 +309,24 @@ async function withRelaySession<T>(
 ): Promise<T> {
   const masterCode = Number(requireGateMasterCode(gate.masterCode));
   const port = gate.netPort ?? defaultNetPortFor('series1812');
-  const target = await validateNetworkTarget(gate.netHost ?? '', port, options.network, options.lookup);
+  const target = await validateNetworkTarget(
+    gate.netHost ?? '',
+    port,
+    options.network,
+    options.lookup,
+  );
   const connectTimeoutMs = options.timing?.connectTimeoutMs ?? TCP_CONNECT_TIMEOUT_MS;
   const readTimeoutMs = options.timing?.readTimeoutMs ?? RELAY_1812_READ_TIMEOUT_MS;
   const maxRetries = options.timing?.maxRetries ?? RELAY_1812_MAX_RETRIES;
   const budget: RetryBudget = { retries: 0, maxRetries };
 
   const socket = await connectRelaySocket(target, connectTimeoutMs);
-  const conn = new RelayConnection(socket, `${target.ip}:${target.port}`, readTimeoutMs, options.signal);
+  const conn = new RelayConnection(
+    socket,
+    `${target.ip}:${target.port}`,
+    readTimeoutMs,
+    options.signal,
+  );
   try {
     await authenticate(conn, masterCode, budget);
     return await fn(conn, budget);
@@ -304,7 +336,11 @@ async function withRelaySession<T>(
 }
 
 // Sends `01 18 03` and checks big-endian Master Code at reply bytes `8..9`; mismatch is non-retryable.
-async function authenticate(conn: RelayConnection, masterCode: number, budget: RetryBudget): Promise<void> {
+async function authenticate(
+  conn: RelayConnection,
+  masterCode: number,
+  budget: RetryBudget,
+): Promise<void> {
   while (true) {
     await conn.write(RELAY_1812_AUTH_FRAME);
     let reply: Buffer;
@@ -461,9 +497,10 @@ async function applyRelayChanges(
   const changed = new Set(changes.map((c) => c.relay));
   const after = verifyAfter
     ? await readStatus(conn, maxRelays, budget)
-    : lastStatus ?? before.map((entry) => (changed.has(entry.relay)
-      ? { ...entry, code: '2', state: 'Unknown' }
-      : { ...entry }));
+    : (lastStatus ??
+      before.map((entry) =>
+        changed.has(entry.relay) ? { ...entry, code: '2', state: 'Unknown' } : { ...entry },
+      ));
   return {
     before,
     settings: sent.map((f) => f.toString('hex')).join(','),
@@ -496,7 +533,8 @@ export async function controlRelays1812Direct(
     const changes = diffRelayChanges(desired, before, maxRelays);
     if (!changes.length) return { before, settings: '', reply: '', after: before };
     return withRelaySession(gate, options, (conn, budget) =>
-      applyRelayChanges(conn, budget, before, changes, maxRelays, verifyAfter));
+      applyRelayChanges(conn, budget, before, changes, maxRelays, verifyAfter),
+    );
   }
 
   return withRelaySession(gate, options, async (conn, budget) => {

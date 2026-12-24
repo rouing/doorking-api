@@ -28,7 +28,18 @@ export const DELETING_GATE_TEXT = "This gate's data is being deleted. Try again 
 export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'store'>) {
   const { siteNameOf, store } = deps;
   /** The gate values updateGateLogin stores. */
-  const CONNECTION_FIELDS = ['connType', 'masterCode', 'dksUser', 'dksPassword', 'dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud', 'bridgeDevice'] as const;
+  const CONNECTION_FIELDS = [
+    'connType',
+    'masterCode',
+    'dksUser',
+    'dksPassword',
+    'dksPhone',
+    'netHost',
+    'netPort',
+    'serialDevice',
+    'serialBaud',
+    'bridgeDevice',
+  ] as const;
   /** The board profile inputs a Gate login save stores (setGateBoardProfile). */
   const PROFILE_FIELDS = ['boardModel', 'boardRevision', 'memPlus'] as const;
   const IDLE: JobState = { state: 'idle', log: [] };
@@ -39,8 +50,11 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
   const deletingGates = new Set<string>(); // normalized phone -> delete-data in progress
   const leaseTimers = new Map<string, ReturnType<typeof setTimeout>>(); // phone -> armed expiry timer
   const buzzTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>(); // phone -> active buzz auto-release timers
-  let leaseExpiryHandler: ((phone: string, failedJob: JobState, lease: LocalSyncLease) => void) | null = null;
-  const setLeaseExpiryHandler = (fn: (phone: string, failedJob: JobState, lease: LocalSyncLease) => void): void => {
+  let leaseExpiryHandler:
+    ((phone: string, failedJob: JobState, lease: LocalSyncLease) => void) | null = null;
+  const setLeaseExpiryHandler = (
+    fn: (phone: string, failedJob: JobState, lease: LocalSyncLease) => void,
+  ): void => {
     leaseExpiryHandler = fn;
   };
   /** The key a gate's connections are serialized on: its DKS login, TCP host:port, serial device, or local-serial:<phone>. */
@@ -108,7 +122,9 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
 
   // Pure predicate: true when a running local-sync lease has passed its expiry deadline (and is not completing).
   const isLeaseExpired = (job: JobState, now = Date.now()): boolean =>
-    Boolean(job.state === 'running' && job.lease && !job.lease.completing && job.lease.expiresAt <= now);
+    Boolean(
+      job.state === 'running' && job.lease && !job.lease.completing && job.lease.expiresAt <= now,
+    );
 
   // Pure predicate: true when `job` is actively running (excluding expired leases whose timer has not fired yet).
   const isActivelyRunning = (job: JobState, now = Date.now()): boolean =>
@@ -127,7 +143,9 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
       state: 'failed',
       error,
       finishedAt: new Date(now),
-      log: [...job.log, `${new Date(now).toLocaleTimeString('en-US')}  Error: ${error}`].slice(-500),
+      log: [...job.log, `${new Date(now).toLocaleTimeString('en-US')}  Error: ${error}`].slice(
+        -500,
+      ),
     };
     delete failed.lease;
     jobs.set(phone, failed);
@@ -200,21 +218,29 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @returns Promise resolving to `Reply | null`.
    */
-  const busy = (gate: Gate): Promise<Reply> | null => (accountBusy(gate)
-    ? busyMessage(gate).then((error): Reply => [409, { error }]) : null);
+  const busy = (gate: Gate): Promise<Reply> | null =>
+    accountBusy(gate) ? busyMessage(gate).then((error): Reply => [409, { error }]) : null;
 
   /**
    * Counts one holder on the gate's own key and, when it has one, on its lock key (refused 409 while accountBusy).
    * Checked and incremented with no await in between, so concurrent requests cannot race.
    * send: the claim of a send, which also holds the gate's send key (see holdUnlessSending).
    */
-  async function acquireAccount(gate: Gate, { send = false, also }: { send?: boolean; also?: Gate } = {}): Promise<AccountHold> {
+  async function acquireAccount(
+    gate: Gate,
+    { send = false, also }: { send?: boolean; also?: Gate } = {},
+  ): Promise<AccountHold> {
     const account = lockKeyOf(gate);
     const alsoAccount = also ? lockKeyOf(also) : '';
     pruneExpiredFor(gate.phoneNumber, account);
     if (also) pruneExpiredFor(also.phoneNumber, alsoAccount);
     if (accountBusy(gate)) throw dk.httpError(await busyMessage(gate), 409);
-    if (also && alsoAccount && alsoAccount !== account && (runningOn(alsoAccount) || relayCalls.get(alsoAccount))) {
+    if (
+      also &&
+      alsoAccount &&
+      alsoAccount !== account &&
+      (runningOn(alsoAccount) || relayCalls.get(alsoAccount))
+    ) {
       throw dk.httpError(await busyMessage(also), 409);
     }
     const hold = [
@@ -240,7 +266,11 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * Marks `gate` as deleting and holds its gate, lock, and owned bridge keys before `fn` deletes rows/sockets.
    * Refuses 409 if the gate is already deleting, busy, or has a bridge operation running.
    */
-  async function withGateDelete<T>(gate: Gate, fn: () => Promise<T>, bridgeIds: readonly string[] = []): Promise<T> {
+  async function withGateDelete<T>(
+    gate: Gate,
+    fn: () => Promise<T>,
+    bridgeIds: readonly string[] = [],
+  ): Promise<T> {
     const dkey = deleteKeyOf(gate.phoneNumber);
     if (deletingGates.has(dkey)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     pruneExpiredFor(gate.phoneNumber, lockKeyOf(gate));
@@ -251,11 +281,7 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
     }
     deletingGates.add(dkey);
     const account = lockKeyOf(gate);
-    const hold = [
-      gateKeyOf(gate),
-      ...(account ? [account] : []),
-      ...bridgeKeys,
-    ];
+    const hold = [gateKeyOf(gate), ...(account ? [account] : []), ...bridgeKeys];
     for (const key of hold) relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
     try {
       return await fn();
@@ -274,7 +300,11 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * @returns Promise resolving to `T`.
    * @throws HTTP 409 error on invalid input or conflict.
    */
-  async function withAccount<T>(gate: Gate, fn: () => Promise<T>, opts: { send?: boolean; also?: Gate } = {}): Promise<T> {
+  async function withAccount<T>(
+    gate: Gate,
+    fn: () => Promise<T>,
+    opts: { send?: boolean; also?: Gate } = {},
+  ): Promise<T> {
     const account = await acquireAccount(gate, opts);
     try {
       return await fn();
@@ -320,7 +350,10 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * Re-reads the gate: false when the row is gone or a login save changed the gate's connection or (with boardProfile)
    * its board profile since the given record was read.
    */
-  async function sameConnection(gate: Gate, { boardProfile = false }: { boardProfile?: boolean } = {}): Promise<boolean> {
+  async function sameConnection(
+    gate: Gate,
+    { boardProfile = false }: { boardProfile?: boolean } = {},
+  ): Promise<boolean> {
     const stored = await dk.getGate(store, gate.phoneNumber);
     const fields = boardProfile ? [...CONNECTION_FIELDS, ...PROFILE_FIELDS] : CONNECTION_FIELDS;
     return stored !== null && fields.every((key) => (stored[key] ?? null) === (gate[key] ?? null));
@@ -330,13 +363,20 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * Inside the gate's lock, refuses a request that was given the record before a login save changed the gate's
    * connection or, with boardProfile, its board profile.
    */
-  async function requireSameConnection(gate: Gate, opts: { boardProfile?: boolean } = {}): Promise<void> {
-    if (!(await sameConnection(gate, opts))) throw dk.httpError(opts.boardProfile ? STALE_SEND_TEXT : relayBusyText(gate), 409);
+  async function requireSameConnection(
+    gate: Gate,
+    opts: { boardProfile?: boolean } = {},
+  ): Promise<void> {
+    if (!(await sameConnection(gate, opts)))
+      throw dk.httpError(opts.boardProfile ? STALE_SEND_TEXT : relayBusyText(gate), 409);
   }
 
   /** The busy text while no connection runs (a live relay call holds the account); it does not read the job map. */
   function relayBusyText(gate: Gate): string {
-    const linkWord = dk.isDirectConnType(gate.connType) || dk.isClientConnType(gate.connType) ? 'connection' : 'DKS login';
+    const linkWord =
+      dk.isDirectConnType(gate.connType) || dk.isClientConnType(gate.connType)
+        ? 'connection'
+        : 'DKS login';
     return `A live relay check is running on this gate's ${linkWord}. Try again in a moment.`;
   }
 
@@ -348,21 +388,31 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
     const local = dk.isClientConnType(gate.connType);
     if (!running) return relayCalls.get(sendKeyOf(gate)) ? SEND_STARTING_TEXT : relayBusyText(gate);
     if (running.phoneNumber === gate.phoneNumber) {
-      return running.localSync ? 'A Local RS-232 (Web Serial) sync is already running on this gate' : 'A gate connection is already running';
+      return running.localSync
+        ? 'A Local RS-232 (Web Serial) sync is already running on this gate'
+        : 'A gate connection is already running';
     }
-    const other = (await siteNameOf(running.phoneNumber ?? '')) || `the gate ending ${String(running.phoneNumber).slice(-4)}`;
+    const other =
+      (await siteNameOf(running.phoneNumber ?? '')) ||
+      `the gate ending ${String(running.phoneNumber).slice(-4)}`;
     return `A gate connection is already running for ${other}, which uses the same ${direct || local ? 'gate connection' : 'DKS login'}`;
   }
 
   /** Server shutdown: no new connection, schedule, or buzz starts. */
   let stopping = false;
-  const stopNewJobs = (): void => { stopping = true; };
+  const stopNewJobs = (): void => {
+    stopping = true;
+  };
   const isStopping = (): boolean => stopping;
-  const isCriticalLocalLease = (job: JobState): boolean => Boolean(
-    isActivelyRunning(job) && job.localSync && job.lease
-    && (Boolean(job.lease.completing)
-      || (job.lease.what !== 'relays' && (job.lease.phase === 'writing' || job.lease.phase === 'verifying'))),
-  );
+  const isCriticalLocalLease = (job: JobState): boolean =>
+    Boolean(
+      isActivelyRunning(job) &&
+      job.localSync &&
+      job.lease &&
+      (Boolean(job.lease.completing) ||
+        (job.lease.what !== 'relays' &&
+          (job.lease.phase === 'writing' || job.lease.phase === 'verifying'))),
+    );
 
   /** Pure read: true while any local-sync lease is in EEPROM-write, post-write verify, or mid-commit completion. */
   const hasCriticalLocalSync = (): boolean => [...jobs.values()].some(isCriticalLocalLease);
@@ -389,18 +439,50 @@ export function createLockManager(deps: Pick<ContextModule, 'siteNameOf' | 'stor
    * @returns `JobState[]` result.
    */
   const runningJobs = (): JobState[] =>
-    [...jobs.values()].filter((job) => isActivelyRunning(job) && (!job.localSync || isCriticalLocalLease(job)));
+    [...jobs.values()].filter(
+      (job) => isActivelyRunning(job) && (!job.localSync || isCriticalLocalLease(job)),
+    );
 
   const connectionsIdle = (): boolean =>
-    !runningJobs().length && !hasCriticalLocalSync() && !relayCalls.size && !activeBuzzTimers() && !runningSchedules.size;
+    !runningJobs().length &&
+    !hasCriticalLocalSync() &&
+    !relayCalls.size &&
+    !activeBuzzTimers() &&
+    !runningSchedules.size;
 
   return {
-    jobs, snapRefreshes, runningSchedules, lockKeyOf, currentJob, accountBusy, addingJobOf, forgetJob, busy, busyMessage,
-    acquireAccount, releaseAccount, withAccount, withBridgeLock, withGateDelete, isDeleting, holdUnlessSending,
-    sameConnection, requireSameConnection, stopNewJobs, isStopping, runningJobs, connectionsIdle,
-    hasCriticalLocalSync, cancelNonCriticalLocalSyncs,
-    armLeaseTimer, clearLeaseTimer, trackBuzzTimer, clearBuzzTimer, activeBuzzTimers,
-    pruneExpiredLease, setLeaseExpiryHandler,
+    jobs,
+    snapRefreshes,
+    runningSchedules,
+    lockKeyOf,
+    currentJob,
+    accountBusy,
+    addingJobOf,
+    forgetJob,
+    busy,
+    busyMessage,
+    acquireAccount,
+    releaseAccount,
+    withAccount,
+    withBridgeLock,
+    withGateDelete,
+    isDeleting,
+    holdUnlessSending,
+    sameConnection,
+    requireSameConnection,
+    stopNewJobs,
+    isStopping,
+    runningJobs,
+    connectionsIdle,
+    hasCriticalLocalSync,
+    cancelNonCriticalLocalSyncs,
+    armLeaseTimer,
+    clearLeaseTimer,
+    trackBuzzTimer,
+    clearBuzzTimer,
+    activeBuzzTimers,
+    pruneExpiredLease,
+    setLeaseExpiryHandler,
   };
 }
 export type LockManager = ReturnType<typeof createLockManager>;

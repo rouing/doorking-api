@@ -32,12 +32,7 @@ import type {
   SocialIdentityInfo,
   SocialProviderKind,
 } from './types.ts';
-export type {
-  PublicSocialProviderInfo,
-  SessionAuthClass,
-  SocialIdentityInfo,
-  SocialProviderKind,
-};
+export type { PublicSocialProviderInfo, SessionAuthClass, SocialIdentityInfo, SocialProviderKind };
 import { findUserByEmail, getUser, recordSignIn, userKey } from './users.ts';
 
 export type SocialMode = 'signin' | 'link' | 'invite';
@@ -135,7 +130,8 @@ export type SocialAuthOutcome = 'signed-in' | 'linked' | 'invite-accepted';
 
 const GOOGLE_ISSUER = 'https://accounts.google.com';
 const GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
-const MICROSOFT_CONSUMERS_ISSUER = 'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0';
+const MICROSOFT_CONSUMERS_ISSUER =
+  'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0';
 const MICROSOFT_COMMON_ISSUER = 'https://login.microsoftonline.com/common/v2.0';
 const APPLE_ISSUER = 'https://appleid.apple.com';
 const LINKEDIN_ISSUER = 'https://www.linkedin.com/oauth';
@@ -213,7 +209,8 @@ function parseAppleUserName(raw: unknown): string {
   if (Buffer.byteLength(raw, 'utf8') > 2048) return '';
   try {
     const parsed = JSON.parse(raw) as { name?: { firstName?: unknown; lastName?: unknown } };
-    if (!parsed || typeof parsed !== 'object' || !parsed.name || typeof parsed.name !== 'object') return '';
+    if (!parsed || typeof parsed !== 'object' || !parsed.name || typeof parsed.name !== 'object')
+      return '';
     const first = typeof parsed.name.firstName === 'string' ? parsed.name.firstName.trim() : '';
     const last = typeof parsed.name.lastName === 'string' ? parsed.name.lastName.trim() : '';
     return [first, last].filter(Boolean).join(' ').slice(0, 120);
@@ -228,7 +225,9 @@ export function toPublicSocialInfo(provider: SocialProviderConfig): PublicSocial
     id: provider.id,
     kind: provider.kind,
     name: provider.name,
-    ...(provider.kind === 'google' && provider.nativeGoogle ? { googleClientId: provider.clientId } : {}),
+    ...(provider.kind === 'google' && provider.nativeGoogle
+      ? { googleClientId: provider.clientId }
+      : {}),
   };
 }
 
@@ -241,14 +240,18 @@ export function mintAppleClientSecret(provider: SocialProviderConfig, now = Date
     throw httpError('Apple social provider is missing teamId, keyId, or privateKey', 500);
   }
   const iat = Math.floor(now / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: provider.keyId, typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({
-    iss: provider.teamId,
-    iat,
-    exp: iat + 300,
-    aud: APPLE_ISSUER,
-    sub: provider.clientId,
-  })).toString('base64url');
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'ES256', kid: provider.keyId, typ: 'JWT' }),
+  ).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: provider.teamId,
+      iat,
+      exp: iat + 300,
+      aud: APPLE_ISSUER,
+      sub: provider.clientId,
+    }),
+  ).toString('base64url');
   const signingInput = `${header}.${payload}`;
   const signature = crypto.sign('sha256', Buffer.from(signingInput, 'utf8'), {
     key: crypto.createPrivateKey(provider.privateKey),
@@ -259,11 +262,18 @@ export function mintAppleClientSecret(provider: SocialProviderConfig, now = Date
 
 function issuerForProvider(provider: SocialProviderConfig): string {
   switch (provider.kind) {
-    case 'google': return GOOGLE_ISSUER;
-    case 'microsoft': return (provider.tenant ?? 'consumers') === 'common' ? MICROSOFT_COMMON_ISSUER : MICROSOFT_CONSUMERS_ISSUER;
-    case 'apple': return APPLE_ISSUER;
-    case 'linkedin': return LINKEDIN_ISSUER;
-    case 'facebook': throw httpError('Facebook uses OAuth 2.0 rather than OIDC discovery', 500);
+    case 'google':
+      return GOOGLE_ISSUER;
+    case 'microsoft':
+      return (provider.tenant ?? 'consumers') === 'common'
+        ? MICROSOFT_COMMON_ISSUER
+        : MICROSOFT_CONSUMERS_ISSUER;
+    case 'apple':
+      return APPLE_ISSUER;
+    case 'linkedin':
+      return LINKEDIN_ISSUER;
+    case 'facebook':
+      throw httpError('Facebook uses OAuth 2.0 rather than OIDC discovery', 500);
   }
 }
 
@@ -301,7 +311,10 @@ export class SocialFlows {
     };
   }
 
-  async getOidcConfig(provider: SocialProviderConfig, now = Date.now()): Promise<oidc.Configuration> {
+  async getOidcConfig(
+    provider: SocialProviderConfig,
+    now = Date.now(),
+  ): Promise<oidc.Configuration> {
     const issuer = issuerForProvider(provider);
     if (provider.kind === 'apple') {
       const cached = this.appleMetadata.get(provider.id);
@@ -344,13 +357,17 @@ export class SocialFlows {
     return config;
   }
 
-  async getJwks(jwksUri: string, { forceRefresh = false, now = Date.now() } = {}): Promise<crypto.JsonWebKey[]> {
+  async getJwks(
+    jwksUri: string,
+    { forceRefresh = false, now = Date.now() } = {},
+  ): Promise<crypto.JsonWebKey[]> {
     const cached = this.jwksCache.get(jwksUri);
     if (!forceRefresh && cached && now - cached.at < JWKS_MS) return cached.keys;
     const res = await this.safeFetch()(jwksUri, { headers: { accept: 'application/json' } });
     if (!res.ok) throw httpError(`Failed to fetch Google signing keys (${res.status})`, 502);
     const body = (await res.json()) as { keys?: unknown };
-    if (!body || !Array.isArray(body.keys)) throw httpError('Google signing keys response was invalid', 502);
+    if (!body || !Array.isArray(body.keys))
+      throw httpError('Google signing keys response was invalid', 502);
     const keys = body.keys as crypto.JsonWebKey[];
     this.jwksCache.set(jwksUri, { keys, at: now });
     return keys;
@@ -398,7 +415,11 @@ export class SocialFlows {
     return code;
   }
 
-  consumeNativeCode(code: unknown, verifier: unknown, now = Date.now()): { username: string; providerId: string; hostGatePhone: string | null } {
+  consumeNativeCode(
+    code: unknown,
+    verifier: unknown,
+    now = Date.now(),
+  ): { username: string; providerId: string; hostGatePhone: string | null } {
     const codeText = typeof code === 'string' ? code.trim() : '';
     const verifierText = typeof verifier === 'string' ? verifier.trim() : '';
     const entry = codeText ? this.nativeCodes.take(codeText, now) : undefined;
@@ -408,7 +429,11 @@ export class SocialFlows {
     if (!sameBuf(sha256Buf(verifierText), entry.nativeChallenge)) {
       throw httpError('This sign-in code is invalid or has expired. Try again.', 401);
     }
-    return { username: entry.username, providerId: entry.providerId, hostGatePhone: entry.hostGatePhone };
+    return {
+      username: entry.username,
+      providerId: entry.providerId,
+      hostGatePhone: entry.hostGatePhone,
+    };
   }
 
   rememberNativeCallback(state: string, redirectUrl: string, now = Date.now()): void {
@@ -464,11 +489,16 @@ export async function startSocialFlow(
   const nonce = oidc.randomNonce();
   const usePkce = provider.pkce === true;
   const codeVerifier = usePkce ? oidc.randomPKCECodeVerifier() : undefined;
-  const codeChallenge = codeVerifier ? await oidc.calculatePKCECodeChallenge(codeVerifier) : undefined;
+  const codeChallenge = codeVerifier
+    ? await oidc.calculatePKCECodeChallenge(codeVerifier)
+    : undefined;
   const cookieBinding = crypto.randomBytes(24).toString('base64url');
   const cookieBindingHash = sha256Buf(cookieBinding);
-  const nativeVerifier = opts.native && !opts.nativeChallenge ? crypto.randomBytes(32).toString('base64url') : undefined;
-  const nativeChallenge = opts.native ? (opts.nativeChallenge ?? (nativeVerifier ? sha256Buf(nativeVerifier) : undefined)) : undefined;
+  const nativeVerifier =
+    opts.native && !opts.nativeChallenge ? crypto.randomBytes(32).toString('base64url') : undefined;
+  const nativeChallenge = opts.native
+    ? (opts.nativeChallenge ?? (nativeVerifier ? sha256Buf(nativeVerifier) : undefined))
+    : undefined;
 
   let authUrl: URL;
   if (provider.kind === 'facebook') {
@@ -506,23 +536,26 @@ export async function startSocialFlow(
     authUrl = oidc.buildAuthorizationUrl(config, params);
   }
 
-  flows.putFlow({
-    state,
-    nonce,
-    ...(codeVerifier ? { codeVerifier } : {}),
-    providerId: provider.id,
-    mode: opts.mode,
-    ...(opts.inviteToken ? { inviteToken: opts.inviteToken } : {}),
-    ...(opts.linkUsername ? { linkUsername: opts.linkUsername } : {}),
-    ...(opts.linkAuthClass ? { linkAuthClass: opts.linkAuthClass } : {}),
-    returnHost: opts.returnHost,
-    hostGatePhone: opts.hostGatePhone,
-    initBindingHash: opts.initBindingHash,
-    ...(opts.native ? { native: true, nativeChallenge } : {}),
-    cookieBindingHash,
-    redirectUri: opts.redirectUri,
-    at: now,
-  }, now);
+  flows.putFlow(
+    {
+      state,
+      nonce,
+      ...(codeVerifier ? { codeVerifier } : {}),
+      providerId: provider.id,
+      mode: opts.mode,
+      ...(opts.inviteToken ? { inviteToken: opts.inviteToken } : {}),
+      ...(opts.linkUsername ? { linkUsername: opts.linkUsername } : {}),
+      ...(opts.linkAuthClass ? { linkAuthClass: opts.linkAuthClass } : {}),
+      returnHost: opts.returnHost,
+      hostGatePhone: opts.hostGatePhone,
+      initBindingHash: opts.initBindingHash,
+      ...(opts.native ? { native: true, nativeChallenge } : {}),
+      cookieBindingHash,
+      redirectUri: opts.redirectUri,
+      at: now,
+    },
+    now,
+  );
 
   return {
     url: authUrl.href,
@@ -556,19 +589,26 @@ async function exchangeFacebookCode(
     code,
     ...(flow.codeVerifier ? { code_verifier: flow.codeVerifier } : {}),
   });
-  const tokenRes = await flows.safeFetch()(`https://graph.facebook.com/${graphVersion}/oauth/access_token`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/x-www-form-urlencoded',
-      accept: 'application/json',
+  const tokenRes = await flows.safeFetch()(
+    `https://graph.facebook.com/${graphVersion}/oauth/access_token`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      },
+      body: tokenBody.toString(),
     },
-    body: tokenBody.toString(),
-  });
+  );
   if (!tokenRes.ok) {
-    throw httpError(`${provider.name} sign-in failed while exchanging the authorization code.`, 502);
+    throw httpError(
+      `${provider.name} sign-in failed while exchanging the authorization code.`,
+      502,
+    );
   }
   const tokenJson = (await tokenRes.json()) as { access_token?: unknown };
-  const accessToken = typeof tokenJson?.access_token === 'string' ? tokenJson.access_token.trim() : '';
+  const accessToken =
+    typeof tokenJson?.access_token === 'string' ? tokenJson.access_token.trim() : '';
   if (!accessToken) {
     throw httpError(`${provider.name} did not return an access token.`, 502);
   }
@@ -667,7 +707,8 @@ export async function finishSocialFlow(
       } else if (claims.iss !== MICROSOFT_CONSUMERS_ISSUER) {
         throw httpError('Microsoft ID token issuer is invalid for consumer sign-in.', 401);
       }
-      const email = normalizeEmailClaim(claims.email) || normalizeEmailClaim(claims.preferred_username);
+      const email =
+        normalizeEmailClaim(claims.email) || normalizeEmailClaim(claims.preferred_username);
       const xmsEdov = claims.xms_edov;
       const verifiedClaim =
         xmsEdov === true || xmsEdov === 1 || xmsEdov === '1' || claims.email_verified === true;
@@ -686,10 +727,12 @@ export async function finishSocialFlow(
       let emailVerified = parseBoolOrTrueString(claims.email_verified);
       let name = typeof claims.name === 'string' ? claims.name.trim().slice(0, 120) : '';
       if ((!email || emailVerified === null) && tokens.access_token) {
-        const userInfo = await oidc.fetchUserInfo(config, tokens.access_token, subject)
+        const userInfo = await oidc
+          .fetchUserInfo(config, tokens.access_token, subject)
           .then((res) => res as Record<string, unknown>)
           .catch((err: unknown) => {
-            logger('sso').warn`Social UserInfo fallback failed for ${provider.id}: ${(err as Error).message}`;
+            logger('sso')
+              .warn`Social UserInfo fallback failed for ${provider.id}: ${(err as Error).message}`;
             return null;
           });
         if (userInfo) {
@@ -743,8 +786,13 @@ export async function verifySocialGoogleIdToken(
     const jwksUri = (await flows.getOidcConfig(provider, now)).serverMetadata().jwks_uri;
     if (!jwksUri) throw httpError(`${provider.name} is missing a JWKS URI`, 502);
     const keys = await flows.getJwks(jwksUri, { now });
-    jwk = findMatchingJwk(keys, parsed.kid, parsed.alg)
-      || findMatchingJwk(await flows.getJwks(jwksUri, { forceRefresh: true, now }), parsed.kid, parsed.alg);
+    jwk =
+      findMatchingJwk(keys, parsed.kid, parsed.alg) ||
+      findMatchingJwk(
+        await flows.getJwks(jwksUri, { forceRefresh: true, now }),
+        parsed.kid,
+        parsed.alg,
+      );
   }
   if (!jwk) throw httpError('Google ID token signing key not found', 401);
   verifyGoogleJwtSignature(jwk, parsed.alg, parsed.signingInput, parsed.signature);
@@ -754,14 +802,22 @@ export async function verifySocialGoogleIdToken(
   if (typeof payload.iss !== 'string' || !GOOGLE_ISSUERS.has(payload.iss)) {
     throw httpError('Google ID token issuer is invalid', 401);
   }
-  const audOk = typeof payload.aud === 'string'
-    ? payload.aud === provider.clientId
-    : Array.isArray(payload.aud) && payload.aud.includes(provider.clientId);
+  const audOk =
+    typeof payload.aud === 'string'
+      ? payload.aud === provider.clientId
+      : Array.isArray(payload.aud) && payload.aud.includes(provider.clientId);
   if (!audOk) throw httpError('Google ID token audience does not match this server', 401);
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || nowSec >= payload.exp + 60) {
+  if (
+    typeof payload.exp !== 'number' ||
+    !Number.isFinite(payload.exp) ||
+    nowSec >= payload.exp + 60
+  ) {
     throw httpError('Google ID token has expired', 401);
   }
-  if (payload.iat !== undefined && (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300)) {
+  if (
+    payload.iat !== undefined &&
+    (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300)
+  ) {
     throw httpError('Google ID token issued-at time is invalid', 401);
   }
   if (typeof payload.nonce !== 'string' || !sameText(payload.nonce, nonce)) {
@@ -841,7 +897,12 @@ export async function findSocialIdentity(
 
 export async function linkSocialIdentity(
   store: Store,
-  { provider, subject, username, email }: { provider: string; subject: string; username: string; email: string },
+  {
+    provider,
+    subject,
+    username,
+    email,
+  }: { provider: string; subject: string; username: string; email: string },
 ): Promise<boolean> {
   const now = new Date().toISOString();
   const changed = await run(
@@ -934,11 +995,16 @@ export async function canUnlinkSocialIdentity(
   );
   if (!existing) throw httpError('That linked social sign-in was not found', 404);
   // Hybrid/staff users manage gates via primary auth, so unlinking their last social identity never locks them out.
-  if (!await isResidentOnlyUser(store, name)) return true;
+  if (!(await isResidentOnlyUser(store, name))) return true;
   const user = await getUser(store, name);
   if (user?.hasPassword) return true;
-  if (await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1 LIMIT 1', [name])) return true;
-  const ssoLinked = await all<{ provider: string }>(store, 'SELECT provider FROM user_identities WHERE username = $1', [name]);
+  if (await one(store, 'SELECT 1 AS x FROM passkeys WHERE username = $1 LIMIT 1', [name]))
+    return true;
+  const ssoLinked = await all<{ provider: string }>(
+    store,
+    'SELECT provider FROM user_identities WHERE username = $1',
+    [name],
+  );
   if (ssoLinked.some((row) => enabledSsoProviders.some((p) => p.id === row.provider))) return true;
   if (enabledSocialProviderIds.length) {
     const others = await all<{ provider: string; subject: string }>(
@@ -965,7 +1031,10 @@ export async function isGateSocialLoginEnabled(store: Store, phone: string): Pro
 }
 
 /** Returns gate phone numbers where `username` has `role === 'resident'` and social login is enabled. */
-export async function eligibleSocialResidentGatePhones(store: Store, username: string): Promise<string[]> {
+export async function eligibleSocialResidentGatePhones(
+  store: Store,
+  username: string,
+): Promise<string[]> {
   const gates = await userGates(store, username);
   const eligible: string[] = [];
   for (const g of gates) {
@@ -1026,7 +1095,10 @@ export async function acceptInviteWithSocial(
 ): Promise<{ username: string; email: string; gatePhone: string }> {
   const rawToken = String(token || '').trim();
   if (!rawToken) {
-    throw httpError('This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.', 400);
+    throw httpError(
+      'This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.',
+      400,
+    );
   }
   const tokenHashHex = crypto.createHash('sha256').update(rawToken).digest('hex');
 
@@ -1037,11 +1109,17 @@ export async function acceptInviteWithSocial(
       [tokenHashHex, 'invite'],
     );
     if (!tokenRow || new Date(tokenRow.expires_at).getTime() <= Date.now()) {
-      throw httpError('This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.', 400);
+      throw httpError(
+        'This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.',
+        400,
+      );
     }
     const parsed = parseInviteData(tokenRow.data);
     if (!parsed) {
-      throw httpError('This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.', 400);
+      throw httpError(
+        'This invitation link is invalid, used, or expired. Ask the gate admin to send a new one.',
+        400,
+      );
     }
     if (parsed.kind !== 'resident') {
       throw httpError('Social sign-in is only available for Resident Portal invitations.', 403);
@@ -1057,13 +1135,21 @@ export async function acceptInviteWithSocial(
     if (!gateRec) {
       throw httpError('The gate for this invitation is no longer available.', 404);
     }
-    const portal = normalizeResidentPortalPrefs((await getPrefs(tx, gateRec.phoneNumber)).residentPortal, gateRec.systemFamily);
+    const portal = normalizeResidentPortalPrefs(
+      (await getPrefs(tx, gateRec.phoneNumber)).residentPortal,
+      gateRec.systemFamily,
+    );
     if (!portal.enabled || portal.allowSocialLogin === false) {
       throw httpError(SOCIAL_GATE_DISABLED_ERROR, 403);
     }
 
     const username = userKey(tokenRow.username);
-    const userRow = await one<{ username: string; password_hash: string; email: string | null; pending_email: string | null }>(
+    const userRow = await one<{
+      username: string;
+      password_hash: string;
+      email: string | null;
+      pending_email: string | null;
+    }>(
       tx,
       'SELECT username, password_hash, email, pending_email FROM users WHERE username = $1 FOR UPDATE',
       [username],
@@ -1074,7 +1160,7 @@ export async function acceptInviteWithSocial(
     if (userRow.password_hash !== '!') {
       throw httpError('This invitation has already been accepted.', 409);
     }
-    if (!await isResidentOnlyUser(tx, username)) {
+    if (!(await isResidentOnlyUser(tx, username))) {
       throw httpError('Social sign-in is only available for Resident Portal invitations.', 403);
     }
     const role = await accessOf(tx, gatePhone, username);
@@ -1082,19 +1168,21 @@ export async function acceptInviteWithSocial(
       throw httpError('Social sign-in is only available for Resident Portal invitations.', 403);
     }
 
-    const hoaEmail = (parsed.email || userRow.pending_email || userRow.email || '').trim().toLowerCase();
+    const hoaEmail = (parsed.email || userRow.pending_email || userRow.email || '')
+      .trim()
+      .toLowerCase();
     const now = new Date().toISOString();
     // Always preserve HOA email on `users.email`; never overwrite with Apple relay or blank Facebook email.
     await run(
       tx,
-      'UPDATE users SET password_hash = $2, email = COALESCE(NULLIF($3, \'\'), email), pending_email = NULL, must_change = false WHERE username = $1',
+      "UPDATE users SET password_hash = $2, email = COALESCE(NULLIF($3, ''), email), pending_email = NULL, must_change = false WHERE username = $1",
       [username, '!sso', hoaEmail],
     );
-    await run(
-      tx,
-      'DELETE FROM email_tokens WHERE username = $1 AND kind IN ($2, $3)',
-      [username, 'invite', 'verify'],
-    );
+    await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind IN ($2, $3)', [
+      username,
+      'invite',
+      'verify',
+    ]);
     const inserted = await run(
       tx,
       `INSERT INTO user_social_identities (provider, subject, username, email, linked_at, last_used_at)
@@ -1165,7 +1253,11 @@ export async function completeSocialAuth(
       providerEmail: identity.email,
       hostGatePhone,
     });
-    return { username: accepted.username, outcome: 'invite-accepted', gatePhone: accepted.gatePhone };
+    return {
+      username: accepted.username,
+      outcome: 'invite-accepted',
+      gatePhone: accepted.gatePhone,
+    };
   }
 
   // mode === 'signin'
@@ -1181,20 +1273,24 @@ export async function completeSocialAuth(
   // requires allowEmailAutoLink + verified email, matches ONLY confirmed `users.email` (never pending_email),
   // and REFUSES hybrid/staff users (409).
   const autoLinkAllowed =
-    provider.allowEmailAutoLink === true
-    && provider.kind !== 'facebook'
-    && !(provider.kind === 'microsoft' && (provider.tenant ?? 'consumers') === 'common')
-    && !identity.isPrivateEmail
-    && Boolean(identity.email)
-    && identity.emailVerified === true;
+    provider.allowEmailAutoLink === true &&
+    provider.kind !== 'facebook' &&
+    !(provider.kind === 'microsoft' && (provider.tenant ?? 'consumers') === 'common') &&
+    !identity.isPrivateEmail &&
+    Boolean(identity.email) &&
+    identity.emailVerified === true;
 
   if (autoLinkAllowed) {
     const byEmail = await findUserByEmail(store, identity.email);
     if (byEmail) {
-      if (!await isResidentOnlyUser(store, byEmail.username)) {
+      if (!(await isResidentOnlyUser(store, byEmail.username))) {
         throw httpError(SOCIAL_HYBRID_AUTOLINK_ERROR, 409);
       }
-      const eligible = await assertUserHasEligibleSocialGate(store, byEmail.username, hostGatePhone);
+      const eligible = await assertUserHasEligibleSocialGate(
+        store,
+        byEmail.username,
+        hostGatePhone,
+      );
       const inserted = await linkSocialIdentity(store, {
         provider: provider.id,
         subject: identity.subject,

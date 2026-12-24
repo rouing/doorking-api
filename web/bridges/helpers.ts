@@ -11,10 +11,11 @@ import { normalizeHostHeader } from '../auth.ts';
 import type { ContextModule } from '../context.ts';
 import type { MailModule } from '../mail.ts';
 
-export type BridgesDeps = ContextModule & Pick<MailModule, 'gateAlert'> & {
-  isPublicHost?: (host: string) => boolean;
-  otaFetch?: typeof fetch;
-};
+export type BridgesDeps = ContextModule &
+  Pick<MailModule, 'gateAlert'> & {
+    isPublicHost?: (host: string) => boolean;
+    otaFetch?: typeof fetch;
+  };
 
 export const UPGRADE_WINDOW_S = 15 * 60;
 export const AUTH_DEADLINE_MS = 10_000;
@@ -61,7 +62,9 @@ export function bridgeHostOf(raw: unknown): string {
  * IPv4 addresses as-is (including `::ffff:`-mapped IPv4); IPv6 addresses by their `/64` prefix.
  */
 export function addressKeyOf(ip: string): string {
-  const raw = String(ip || '').trim().toLowerCase();
+  const raw = String(ip || '')
+    .trim()
+    .toLowerCase();
   if (!raw) return 'unknown';
   if (raw.startsWith('::ffff:')) {
     const v4 = raw.slice(7);
@@ -92,11 +95,16 @@ export function abortHandshake(socket: Duplex, status: number, message: string):
     socket.destroy();
     return;
   }
-  const reason = status === 400 ? 'Bad Request'
-    : status === 403 ? 'Forbidden'
-      : status === 404 ? 'Not Found'
-        : status === 429 ? 'Too Many Requests'
-          : 'Service Unavailable';
+  const reason =
+    status === 400
+      ? 'Bad Request'
+      : status === 403
+        ? 'Forbidden'
+        : status === 404
+          ? 'Not Found'
+          : status === 429
+            ? 'Too Many Requests'
+            : 'Service Unavailable';
   const body = message.slice(0, 200);
   const head = `HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
   try {
@@ -171,10 +179,9 @@ export interface PendingBridgeSnapshot {
 export type PendingBridgeInfo =
   | { ready: false }
   | {
-    ready: true;
-    boardVariant: dk.BridgeBoardVariant | null;
-    chipRev: string | null;
-    firmware: string | null;
-    keySource: dk.BridgeKeySource | null;
-  };
-
+      ready: true;
+      boardVariant: dk.BridgeBoardVariant | null;
+      chipRev: string | null;
+      firmware: string | null;
+      keySource: dk.BridgeKeySource | null;
+    };

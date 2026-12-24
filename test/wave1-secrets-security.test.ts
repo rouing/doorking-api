@@ -22,7 +22,10 @@ test('SSRF isBlockedIp fails closed on non-IPs and checkWebhookUrl rejects crede
 
   assert.throws(() => checkWebhookUrl('https://u:p@example.com/hook'), /embedded credentials/i);
   assert.throws(() => checkWebhookUrl('https://user@example.com/hook'), /embedded credentials/i);
-  assert.throws(() => checkWebhookUrl('https://[fe80::1%25eth0]/hook'), /zone identifier|valid https:\/\//i);
+  assert.throws(
+    () => checkWebhookUrl('https://[fe80::1%25eth0]/hook'),
+    /zone identifier|valid https:\/\//i,
+  );
   assert.equal(checkWebhookUrl('https://example.com/hook'), 'https://example.com/hook');
 });
 
@@ -31,57 +34,77 @@ test('liveRelaysError carries LIVE_RELAYS_UNAVAILABLE and liveRelaysRefusal refl
   assert.equal(err.status, 409);
   assert.equal(err.code, 'LIVE_RELAYS_UNAVAILABLE');
 
-  const caps = dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series1812' }, { enable1812Writes: false });
+  const caps = dk.capabilitiesFor(
+    { connType: 'local_serial', systemFamily: 'series1812' },
+    { enable1812Writes: false },
+  );
   assert.equal(caps.liveRelays, false);
   const msg = dk.liveRelaysRefusal({ connType: 'local_serial', systemFamily: 'series1812' }, caps);
   assert.match(msg, /1812/);
-  const caps4e = dk.capabilitiesFor({ connType: 'dks_cellular', systemFamily: 'series4e' }, { enable1812Writes: false });
+  const caps4e = dk.capabilitiesFor(
+    { connType: 'dks_cellular', systemFamily: 'series4e' },
+    { enable1812Writes: false },
+  );
   assert.equal(caps4e.liveRelays, false);
-  const msg4e = dk.liveRelaysRefusal({ connType: 'dks_cellular', systemFamily: 'series4e' }, caps4e);
+  const msg4e = dk.liveRelaysRefusal(
+    { connType: 'dks_cellular', systemFamily: 'series4e' },
+    caps4e,
+  );
   assert.match(msg4e, /4E|1838|1835|1837/i);
 });
 
-test('encrypted gate_working_secrets stays encrypted in DB, rebases cleanly, and never touches gate_settings or gate_files', withStore(async (store: dk.Store) => {
-  await dk.createUser(store, { username: 'admin1', password: PW, createdBy: 't' });
-  await dk.registerGate(store, { ...GATE_A, systemFamily: 'series1812' }, 'admin1');
-  const testCode = '123456';
-  await dk.saveWorkingSecrets(store, GATE_A.phoneNumber, { masterCode: testCode }, new Date(T1));
+test(
+  'encrypted gate_working_secrets stays encrypted in DB, rebases cleanly, and never touches gate_settings or gate_files',
+  withStore(async (store: dk.Store) => {
+    await dk.createUser(store, { username: 'admin1', password: PW, createdBy: 't' });
+    await dk.registerGate(store, { ...GATE_A, systemFamily: 'series1812' }, 'admin1');
+    const testCode = '123456';
+    await dk.saveWorkingSecrets(store, GATE_A.phoneNumber, { masterCode: testCode }, new Date(T1));
 
-  const rawRows = await dk.all<{ key: string; ciphertext: string }>(
-    store,
-    'SELECT key, ciphertext FROM gate_working_secrets WHERE phone = $1',
-    [dk.phoneDigits(GATE_A.phoneNumber)],
-  );
-  assert.equal(rawRows.length, 1);
-  const rawRow = must(rawRows[0]);
-  assert.equal(rawRow.key, 'masterCode');
-  assert.ok(!rawRow.ciphertext.includes(testCode), 'secret must be encrypted at rest');
+    const rawRows = await dk.all<{ key: string; ciphertext: string }>(
+      store,
+      'SELECT key, ciphertext FROM gate_working_secrets WHERE phone = $1',
+      [dk.phoneDigits(GATE_A.phoneNumber)],
+    );
+    assert.equal(rawRows.length, 1);
+    const rawRow = must(rawRows[0]);
+    assert.equal(rawRow.key, 'masterCode');
+    assert.ok(!rawRow.ciphertext.includes(testCode), 'secret must be encrypted at rest');
 
-  const loaded = await dk.loadWorkingSecrets(store, GATE_A.phoneNumber);
-  assert.equal(loaded.secrets?.masterCode, testCode);
+    const loaded = await dk.loadWorkingSecrets(store, GATE_A.phoneNumber);
+    assert.equal(loaded.secrets?.masterCode, testCode);
 
-  const settingsRows = await dk.all<{ key: string; value: string }>(
-    store,
-    'SELECT key, value FROM gate_settings WHERE phone = $1',
-    [dk.phoneDigits(GATE_A.phoneNumber)],
-  );
-  assert.ok(settingsRows.every((r) => !String(r.value).includes(testCode)));
+    const settingsRows = await dk.all<{ key: string; value: string }>(
+      store,
+      'SELECT key, value FROM gate_settings WHERE phone = $1',
+      [dk.phoneDigits(GATE_A.phoneNumber)],
+    );
+    assert.ok(settingsRows.every((r) => !String(r.value).includes(testCode)));
 
-  const secretFiles = await dk.all<{ name: string }>(
-    store,
-    "SELECT name FROM gate_files WHERE phone = $1 AND name = 'secrets1812.json'",
-    [dk.phoneDigits(GATE_A.phoneNumber)],
-  );
-  assert.equal(secretFiles.length, 0);
+    const secretFiles = await dk.all<{ name: string }>(
+      store,
+      "SELECT name FROM gate_files WHERE phone = $1 AND name = 'secrets1812.json'",
+      [dk.phoneDigits(GATE_A.phoneNumber)],
+    );
+    assert.equal(secretFiles.length, 0);
 
-  const baseState: dk.WorkingState = { dirDigits: 3, areaCodeMode: 10, areaCodes: [], middlePointer: '', residents: [], cards: [], settings: {} };
-  const plan = dk.rebasePlan(baseState, baseState, baseState, 'series1812', [], {
-    secrets: { mine: { masterCode: testCode }, gate: null },
-  });
-  assert.equal(plan.carriedSecrets?.masterCode, testCode);
-  assert.equal(Object.keys(plan.gate.settings).length, 0);
-  assert.ok(!JSON.stringify(plan.changes).includes(testCode));
-}));
+    const baseState: dk.WorkingState = {
+      dirDigits: 3,
+      areaCodeMode: 10,
+      areaCodes: [],
+      middlePointer: '',
+      residents: [],
+      cards: [],
+      settings: {},
+    };
+    const plan = dk.rebasePlan(baseState, baseState, baseState, 'series1812', [], {
+      secrets: { mine: { masterCode: testCode }, gate: null },
+    });
+    assert.equal(plan.carriedSecrets?.masterCode, testCode);
+    assert.equal(Object.keys(plan.gate.settings).length, 0);
+    assert.ok(!JSON.stringify(plan.changes).includes(testCode));
+  }),
+);
 
 test('series30Adapter changeDetails emits fieldKey and secret: true for secret settings', () => {
   const gate = syntheticGate();
@@ -93,7 +116,12 @@ test('series30Adapter changeDetails emits fieldKey and secret: true for secret s
   const before = { 'names.bin': namesBefore, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
   const after = { 'names.bin': namesAfter, 'phone.bin': gate.phone, 'cards.bin': gate.cards };
   const mode = gate.areaCodeMode ?? 255;
-  const details: SendChange[] = dk.series30Adapter.directory.changeDetails(before, mode, after, mode);
+  const details: SendChange[] = dk.series30Adapter.directory.changeDetails(
+    before,
+    mode,
+    after,
+    mode,
+  );
   const mc = details.find((item) => item.key === 'masterCode');
   assert.ok(mc, 'expected masterCode change entry');
   assert.equal(mc.fields.length, 1);
@@ -104,59 +132,62 @@ test('series30Adapter changeDetails emits fieldKey and secret: true for secret s
   assert.equal(mcField.to, '••••');
 });
 
-test('bridge_console_auth pending -> approve/deny lifecycle is SQL-only with request_id persisted', withStore(async (store: dk.Store) => {
-  const sent: Array<{ deviceId: string; msg: Record<string, unknown> }> = [];
-  const bridgeLinks = {
-    isOnline: () => true,
-    sendControl: (deviceId: string, msg: Record<string, unknown>) => {
-      sent.push({ deviceId, msg });
-      return true;
-    },
-    adminCall: async () => ({}),
-    statusOf: () => null,
-    hasActiveSession: () => false,
-    isBridgeAdminInFlight: () => false,
-    attach: () => null,
-    handleControlMessage: () => {},
-    handleError: () => {},
-    setEventSink: () => {},
-  };
-  const bridges = createBridges({
-    store,
-    bridgeLinks,
-    logged: () => () => {},
-    PUBLIC_HOST: 'example.test',
-  } as unknown as Parameters<typeof createBridges>[0]);
+test(
+  'bridge_console_auth pending -> approve/deny lifecycle is SQL-only with request_id persisted',
+  withStore(async (store: dk.Store) => {
+    const sent: Array<{ deviceId: string; msg: Record<string, unknown> }> = [];
+    const bridgeLinks = {
+      isOnline: () => true,
+      sendControl: (deviceId: string, msg: Record<string, unknown>) => {
+        sent.push({ deviceId, msg });
+        return true;
+      },
+      adminCall: async () => ({}),
+      statusOf: () => null,
+      hasActiveSession: () => false,
+      isBridgeAdminInFlight: () => false,
+      attach: () => null,
+      handleControlMessage: () => {},
+      handleError: () => {},
+      setEventSink: () => {},
+    };
+    const bridges = createBridges({
+      store,
+      bridgeLinks,
+      logged: () => () => {},
+      PUBLIC_HOST: 'example.test',
+    } as unknown as Parameters<typeof createBridges>[0]);
 
-  assert.equal('consoleChallenges' in bridges, false);
+    assert.equal('consoleChallenges' in bridges, false);
 
-  const created = await dk.createConsoleAuth(store, BRIDGE_DEVICE_ID, 300, 42);
-  assert.equal(created.requestId, 42);
-  const row = await dk.getConsoleAuth(store, created.code);
-  assert.equal(row?.status, 'pending');
-  assert.equal(row?.requestId, 42);
+    const created = await dk.createConsoleAuth(store, BRIDGE_DEVICE_ID, 300, 42);
+    assert.equal(created.requestId, 42);
+    const row = await dk.getConsoleAuth(store, created.code);
+    assert.equal(row?.status, 'pending');
+    assert.equal(row?.requestId, 42);
 
-  const approved = await dk.approveConsoleAuth(store, created.code, 'admin1');
-  assert.equal(approved.status, 'approved');
-  assert.equal(approved.requestId, 42);
-  const res = await bridges.resolveConsoleAuthChallenge(created.code, {
-    status: 'approved',
-    user: 'admin1',
-    gates: [],
-  });
-  assert.equal(res.sent, true);
-  assert.equal(sent.length, 1);
-  assert.equal(must(sent[0]).msg.id, 42);
-  assert.equal(must(sent[0]).msg.status, 'approved');
+    const approved = await dk.approveConsoleAuth(store, created.code, 'admin1');
+    assert.equal(approved.status, 'approved');
+    assert.equal(approved.requestId, 42);
+    const res = await bridges.resolveConsoleAuthChallenge(created.code, {
+      status: 'approved',
+      user: 'admin1',
+      gates: [],
+    });
+    assert.equal(res.sent, true);
+    assert.equal(sent.length, 1);
+    assert.equal(must(sent[0]).msg.id, 42);
+    assert.equal(must(sent[0]).msg.status, 'approved');
 
-  const deniedChallenge = await dk.createConsoleAuth(store, BRIDGE_DEVICE_ID, 300, 43);
-  const denied = await dk.denyConsoleAuth(store, deniedChallenge.code, 'admin1');
-  assert.equal(denied.status, 'denied');
-  assert.equal(denied.requestId, 43);
-  await bridges.resolveConsoleAuthChallenge(deniedChallenge.code, { status: 'denied' });
-  assert.equal(must(sent[1]).msg.id, 43);
-  assert.equal(must(sent[1]).msg.status, 'denied');
-}));
+    const deniedChallenge = await dk.createConsoleAuth(store, BRIDGE_DEVICE_ID, 300, 43);
+    const denied = await dk.denyConsoleAuth(store, deniedChallenge.code, 'admin1');
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.requestId, 43);
+    await bridges.resolveConsoleAuthChallenge(deniedChallenge.code, { status: 'denied' });
+    assert.equal(must(sent[1]).msg.id, 43);
+    assert.equal(must(sent[1]).msg.status, 'denied');
+  }),
+);
 
 function authDeps(store: dk.Store): ContextModule {
   return {
@@ -181,42 +212,53 @@ function authDeps(store: dk.Store): ContextModule {
   } as unknown as ContextModule;
 }
 
-test('sessions.password_step_up_until persists and clears directly in PostgreSQL', withStore(async (store: dk.Store) => {
-  await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
-  const token = await dk.createSession(store, 'user1');
-  const initial = await dk.findSession(store, token, 60_000);
-  assert.ok(initial);
-  assert.equal(initial.passwordStepUpUntil, null);
+test(
+  'sessions.password_step_up_until persists and clears directly in PostgreSQL',
+  withStore(async (store: dk.Store) => {
+    await dk.createUser(store, { username: 'user1', password: PW, createdBy: 't' });
+    const token = await dk.createSession(store, 'user1');
+    const initial = await dk.findSession(store, token, 60_000);
+    assert.ok(initial);
+    assert.equal(initial.passwordStepUpUntil, null);
 
-  const auth = createAuth(authDeps(store));
+    const auth = createAuth(authDeps(store));
 
-  const now = Date.now();
-  await auth.markPasswordStepUp(initial.tokenHash, now);
-  const afterMark = await dk.findSession(store, token, 60_000);
-  assert.ok(afterMark?.passwordStepUpUntil && afterMark.passwordStepUpUntil > now);
+    const now = Date.now();
+    await auth.markPasswordStepUp(initial.tokenHash, now);
+    const afterMark = await dk.findSession(store, token, 60_000);
+    assert.ok(afterMark?.passwordStepUpUntil && afterMark.passwordStepUpUntil > now);
 
-  await auth.clearPasswordStepUp(initial.tokenHash);
-  const afterClear = await dk.findSession(store, token, 60_000);
-  assert.equal(afterClear?.passwordStepUpUntil, null);
-}));
+    await auth.clearPasswordStepUp(initial.tokenHash);
+    const afterClear = await dk.findSession(store, token, 60_000);
+    assert.equal(afterClear?.passwordStepUpUntil, null);
+  }),
+);
 
-test('verifySseAuth returns false for 401/403/404 and propagates transient DB errors', withStore(async (store: dk.Store) => {
-  await dk.createUser(store, { username: 'resident1', password: PW, createdBy: 't' });
-  await dk.registerGate(store, GATE_A, 'resident1');
-  const token = await dk.createSession(store, 'resident1', { client: 'native' });
-  const auth = createAuth(authDeps(store));
+test(
+  'verifySseAuth returns false for 401/403/404 and propagates transient DB errors',
+  withStore(async (store: dk.Store) => {
+    await dk.createUser(store, { username: 'resident1', password: PW, createdBy: 't' });
+    await dk.registerGate(store, GATE_A, 'resident1');
+    const token = await dk.createSession(store, 'resident1', { client: 'native' });
+    const auth = createAuth(authDeps(store));
 
-  const req = { headers: { authorization: `Bearer ${auth.NATIVE_SESSION_PREFIX}${token}` } } as Parameters<typeof auth.verifySseAuth>[0];
-  const gate = { phoneNumber: GATE_A.phoneNumber } as Parameters<typeof auth.verifySseAuth>[1];
+    const req = {
+      headers: { authorization: `Bearer ${auth.NATIVE_SESSION_PREFIX}${token}` },
+    } as Parameters<typeof auth.verifySseAuth>[0];
+    const gate = { phoneNumber: GATE_A.phoneNumber } as Parameters<typeof auth.verifySseAuth>[1];
 
-  const denied = await auth.verifySseAuth(req, gate, async () => {
-    throw dk.httpError('Access revoked', 403);
-  });
-  assert.equal(denied, false);
+    const denied = await auth.verifySseAuth(req, gate, async () => {
+      throw dk.httpError('Access revoked', 403);
+    });
+    assert.equal(denied, false);
 
-  const dbErr = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
-  await assert.rejects(
-    () => auth.verifySseAuth(req, gate, async () => { throw dbErr; }),
-    /connection reset/,
-  );
-}));
+    const dbErr = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+    await assert.rejects(
+      () =>
+        auth.verifySseAuth(req, gate, async () => {
+          throw dbErr;
+        }),
+      /connection reset/,
+    );
+  }),
+);

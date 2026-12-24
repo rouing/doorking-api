@@ -8,7 +8,10 @@ export function must<T>(value: T | null | undefined, message?: string): T {
 }
 
 // Narrowing assertion helper for test invariants.
-export function assertDefined<T>(value: T | null | undefined, message?: string): asserts value is T {
+export function assertDefined<T>(
+  value: T | null | undefined,
+  message?: string,
+): asserts value is T {
   assert.notEqual(value, null, message ?? 'Expected non-null value');
   assert.notEqual(value, undefined, message ?? 'Expected defined value');
 }

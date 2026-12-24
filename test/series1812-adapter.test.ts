@@ -7,20 +7,64 @@ import test from 'node:test';
 import { must } from './helpers/assert.ts';
 import * as dk from '../index.ts';
 import {
-  ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812, decodeMasterCode1812,
-  CALL_WAITING_OFFSET, CALLER_ID_ENABLED_OFFSET, DATA1812_FILE, DATA1812_SIZE, DIAL_AFTER_OFFSET,
-  DOUBLE_RING_OFFSET, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, EMAIL_AUTH_OFFSET, EMAIL_DSBL_OFFSET,
-  EMAIL_SMTP_PORT_OFFSET, encodeCellPass1812, encodeMasterCode1812, EXPANSION_RELAY_COUNT_OFFSET,
-  FLASH_CODE_COUNT, FLASH_CODE_STRIDE, FLASH_CODE_TZ_MORH_OFF, FLASH_CODES_OFFSET,
-  GMT_OFFSET_OFFSET, HANG_UP_OFFSET, INTERCOM_MODE_OFFSET, MASTER_CODE_NEEDED_OFFSET,
-  NUMBER_RINGS_OFFSET, OVERRIDE_SEC_OFFSET, PASSWORD_OFFSET, PASSWORD_SIZE, REBOOT_REQUIRED_OFFSET,
-  RELAY_COUNT, RELAY_NAME_SIZE, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET, RESIDENT_DEVICE_OFF,
-  RESIDENT_DIR_CODE_OFF, SHARED_OFFSET, SLAVE_MODE_OFFSET, slotOffset1812, STRIKE_TIME_MIN_OFFSET,
+  ACTIVE_FC_OFFSET,
+  ALLOW_TT_OFFSET,
+  ANSWER_IN_OFFSET,
+  ANSWER_ON_RINGS_OFFSET,
+  blankData1812,
+  decodeMasterCode1812,
+  CALL_WAITING_OFFSET,
+  CALLER_ID_ENABLED_OFFSET,
+  DATA1812_FILE,
+  DATA1812_SIZE,
+  DIAL_AFTER_OFFSET,
+  DOUBLE_RING_OFFSET,
+  DSL_PASSWORD_OFFSET,
+  DSL_PASSWORD_SIZE,
+  EMAIL_AUTH_OFFSET,
+  EMAIL_DSBL_OFFSET,
+  EMAIL_SMTP_PORT_OFFSET,
+  encodeCellPass1812,
+  encodeMasterCode1812,
+  EXPANSION_RELAY_COUNT_OFFSET,
+  FLASH_CODE_COUNT,
+  FLASH_CODE_STRIDE,
+  FLASH_CODE_TZ_MORH_OFF,
+  FLASH_CODES_OFFSET,
+  GMT_OFFSET_OFFSET,
+  HANG_UP_OFFSET,
+  INTERCOM_MODE_OFFSET,
+  MASTER_CODE_NEEDED_OFFSET,
+  NUMBER_RINGS_OFFSET,
+  OVERRIDE_SEC_OFFSET,
+  PASSWORD_OFFSET,
+  PASSWORD_SIZE,
+  REBOOT_REQUIRED_OFFSET,
+  RELAY_COUNT,
+  RELAY_NAME_SIZE,
+  RELAY_STRIDE,
+  RELAY_TONE_NONE,
+  RELAYS_OFFSET,
+  RESIDENT_DEVICE_OFF,
+  RESIDENT_DIR_CODE_OFF,
+  SHARED_OFFSET,
+  SLAVE_MODE_OFFSET,
+  slotOffset1812,
+  STRIKE_TIME_MIN_OFFSET,
   STRIKE_TIME_TRIES_OFFSET,
-  SYSTEM_ATT_NUM_OFFSET, TALK_TIME_OFFSET, TCP_SUPPORT_OFFSET, TX_NOTIFY_COUNT, TX_NOTIFY_OFFSET,
-  VERIFY_IGNORE_1812, writeAscii1812,
+  SYSTEM_ATT_NUM_OFFSET,
+  TALK_TIME_OFFSET,
+  TCP_SUPPORT_OFFSET,
+  TX_NOTIFY_COUNT,
+  TX_NOTIFY_OFFSET,
+  VERIFY_IGNORE_1812,
+  writeAscii1812,
 } from '../src/board-1812.ts';
-import { RCV_1812_FILE_SIZE, RCV_1812_HEADER_SIZE, RCV_1812_RECORD_SIZE } from '../src/board-1812-events.ts';
+import {
+  RCV_1812_FILE_SIZE,
+  RCV_1812_HEADER_SIZE,
+  RCV_1812_RECORD_SIZE,
+} from '../src/board-1812-events.ts';
 import { addEntry1812 } from '../src/residents-1812.ts';
 import { buildAccessAudit, detectRepeatedDeniedCodes } from '../src/tx-audit.ts';
 import { applySettings1812 } from '../src/settings-1812.ts';
@@ -36,7 +80,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-1812-db-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -55,7 +101,11 @@ function withStore(fn: (store: dk.Store) => Promise<void>) {
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-1812-adapter-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-    const store = await dk.openStore({ connection: TEST_DB, keyFile: path.join(dir, 'key'), schema });
+    const store = await dk.openStore({
+      connection: TEST_DB,
+      keyFile: path.join(dir, 'key'),
+      schema,
+    });
     try {
       await fn(store);
     } finally {
@@ -240,15 +290,26 @@ test('series1812Adapter: round-trip, rebuild, gap preservation, and DirCode anom
 test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-sync, changeDetails, entry codes', () => {
   const adapter = dk.getFamilyAdapter('series1812');
   const base = makeValid1812Image();
-  const modified = must(applySettings1812({ [DATA1812_FILE]: base }, {
-    password: 'newpw',
-    dslPassword: 'other',
-    relay0Name: 'Front Gate',
-  }).files[DATA1812_FILE]);
+  const modified = must(
+    applySettings1812(
+      { [DATA1812_FILE]: base },
+      {
+        password: 'newpw',
+        dslPassword: 'other',
+        relay0Name: 'Front Gate',
+      },
+    ).files[DATA1812_FILE],
+  );
 
-  const secrets = adapter.directory.extractWorkingSecrets?.({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: modified });
+  const secrets = adapter.directory.extractWorkingSecrets?.(
+    { [DATA1812_FILE]: base },
+    { [DATA1812_FILE]: modified },
+  );
   assert.deepEqual(secrets, { password: 'newpw', dslPassword: 'other' });
-  assert.equal(adapter.directory.extractWorkingSecrets?.({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: base }), null);
+  assert.equal(
+    adapter.directory.extractWorkingSecrets?.({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: base }),
+    null,
+  );
 
   assert.deepEqual(adapter.directory.summaryCounts({ [DATA1812_FILE]: base }, null), {
     residentsCount: 2,
@@ -266,7 +327,12 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   const unpacked = adapter.directory.unpackLocalSyncImage(packed);
   assert.equal(must(unpacked[DATA1812_FILE]).equals(base), true);
 
-  const details = adapter.directory.changeDetails({ [DATA1812_FILE]: base }, null, { [DATA1812_FILE]: modified }, null);
+  const details = adapter.directory.changeDetails(
+    { [DATA1812_FILE]: base },
+    null,
+    { [DATA1812_FILE]: modified },
+    null,
+  );
   const passwordChange = details.find((c) => c.key === 'password');
   assert.ok(passwordChange);
   assert.equal(passwordChange.fields[0]?.from, '••••');
@@ -274,11 +340,21 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   assert.ok(details.find((c) => c.key === 'relay0Name'));
 
   // G-8: Same-length password and dslPassword edits must still be reported (masked).
-  const sameLen = must(applySettings1812({ [DATA1812_FILE]: base }, {
-    password: 'abc123',
-    dslPassword: '12345678',
-  }).files[DATA1812_FILE]);
-  const sameLenDetails = adapter.directory.changeDetails({ [DATA1812_FILE]: base }, null, { [DATA1812_FILE]: sameLen }, null);
+  const sameLen = must(
+    applySettings1812(
+      { [DATA1812_FILE]: base },
+      {
+        password: 'abc123',
+        dslPassword: '12345678',
+      },
+    ).files[DATA1812_FILE],
+  );
+  const sameLenDetails = adapter.directory.changeDetails(
+    { [DATA1812_FILE]: base },
+    null,
+    { [DATA1812_FILE]: sameLen },
+    null,
+  );
   const pwSame = sameLenDetails.find((c) => c.key === 'password');
   const dslSame = sameLenDetails.find((c) => c.key === 'dslPassword');
   assert.ok(pwSame, 'expected same-length password change');
@@ -296,10 +372,34 @@ test('series1812Adapter: secrets extraction, summaryCounts, relayLabels, local-s
   assert.match(code, /^\d{5}$/);
   assert.notEqual(code, '12345');
 
-  assert.equal(adapter.directory.portalEligibility.isRowEligible({ type: 'Resident', deviceOnly: false, slotIndex: 0 }), true);
-  assert.equal(adapter.directory.portalEligibility.isRowEligible({ type: 'Device', deviceOnly: true, slotIndex: 50 }), false);
-  assert.equal(adapter.directory.deviceSlotHolds({ type: 'Resident', deviceOnly: false, devType: 'card' }), true);
-  assert.equal(adapter.directory.deviceSlotHolds({ type: 'Resident', deviceOnly: false, devType: 'access_code' }), false);
+  assert.equal(
+    adapter.directory.portalEligibility.isRowEligible({
+      type: 'Resident',
+      deviceOnly: false,
+      slotIndex: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    adapter.directory.portalEligibility.isRowEligible({
+      type: 'Device',
+      deviceOnly: true,
+      slotIndex: 50,
+    }),
+    false,
+  );
+  assert.equal(
+    adapter.directory.deviceSlotHolds({ type: 'Resident', deviceOnly: false, devType: 'card' }),
+    true,
+  );
+  assert.equal(
+    adapter.directory.deviceSlotHolds({
+      type: 'Resident',
+      deviceOnly: false,
+      devType: 'access_code',
+    }),
+    false,
+  );
 });
 
 test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles Access Code (0x1E)', () => {
@@ -308,9 +408,31 @@ test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles 
   buf[0] = 0x00;
   buf.writeUInt16LE(3, 1);
   buf.writeUInt16LE(0, 3);
-  const r0 = makeRcv1812Record({ month: 6, day: 10, hour24: 14, minute: 1, eventCode: 0x1e, device: 12345 });
-  const r1 = makeRcv1812Record({ month: 6, day: 10, hour24: 14, minute: 2, eventCode: 0x1e, device: 12345 });
-  const r2 = makeRcv1812Record({ month: 6, day: 10, hour24: 14, minute: 3, eventCode: 0x1f, device: 12345, relayMask: 0x80 });
+  const r0 = makeRcv1812Record({
+    month: 6,
+    day: 10,
+    hour24: 14,
+    minute: 1,
+    eventCode: 0x1e,
+    device: 12345,
+  });
+  const r1 = makeRcv1812Record({
+    month: 6,
+    day: 10,
+    hour24: 14,
+    minute: 2,
+    eventCode: 0x1e,
+    device: 12345,
+  });
+  const r2 = makeRcv1812Record({
+    month: 6,
+    day: 10,
+    hour24: 14,
+    minute: 3,
+    eventCode: 0x1f,
+    device: 12345,
+    relayMask: 0x80,
+  });
   r0.copy(buf, RCV_1812_HEADER_SIZE + 0 * RCV_1812_RECORD_SIZE);
   r1.copy(buf, RCV_1812_HEADER_SIZE + 1 * RCV_1812_RECORD_SIZE);
   r2.copy(buf, RCV_1812_HEADER_SIZE + 2 * RCV_1812_RECORD_SIZE);
@@ -319,7 +441,10 @@ test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles 
   assert.equal(ordered.length, 3);
   const ord0 = must(ordered[0]);
   assert.equal(adapter.transactions.dedupKey(ord0.raw).length, 22);
-  assert.equal(adapter.transactions.minuteRawPrefix({ month: 6, day: 10, hour: 14, minute: 1 }), '060a01');
+  assert.equal(
+    adapter.transactions.minuteRawPrefix({ month: 6, day: 10, hour: 14, minute: 1 }),
+    '060a01',
+  );
   assert.deepEqual(adapter.transactions.decodeRelayNumbers(must(ordered[2])), [0]);
   assert.equal(adapter.transactions.buildTxMarker(buf), '500');
 
@@ -336,7 +461,12 @@ test('series1812Adapter: transactions codec & detectRepeatedDeniedCodes handles 
   assert.equal(footageApplies({ eventType: 'Email Queue', access: '' }), false);
   assert.equal(footageApplies({ eventType: 'Access Code', access: 'Deny' }), true);
 
-  const burst = detectRepeatedDeniedCodes(ordered, { enabled: true, threshold: 2, windowMinutes: 5 }, 0, 'series1812');
+  const burst = detectRepeatedDeniedCodes(
+    ordered,
+    { enabled: true, threshold: 2, windowMinutes: 5 },
+    0,
+    'series1812',
+  );
   assert.ok(burst);
   assert.equal(burst.count, 2);
 });
@@ -351,21 +481,37 @@ test('series1812Adapter: a master code word above 9999 still passes the round-tr
   assert.equal(roundTrip.ok, true, JSON.stringify(roundTrip.problems));
 });
 
-const hasHttpStatus = (status: number) => (err: unknown): boolean =>
-  Boolean(err && typeof err === 'object' && 'status' in err && err.status === status);
+const hasHttpStatus =
+  (status: number) =>
+  (err: unknown): boolean =>
+    Boolean(err && typeof err === 'object' && 'status' in err && err.status === status);
 
 test('series1812Adapter: G-11 boardInfo firmware gates through FamilySettingsCodec', () => {
   const adapter = dk.getFamilyAdapter('series1812');
   const files = { [DATA1812_FILE]: makeValid1812Image() };
   assert.throws(
-    () => adapter.settings.applySettingEdits(files, { emailSmtpPort: '587' }, { boardId: 1971, fwRev: 5, compatSuffix: 'AP' }),
+    () =>
+      adapter.settings.applySettingEdits(
+        files,
+        { emailSmtpPort: '587' },
+        { boardId: 1971, fwRev: 5, compatSuffix: 'AP' },
+      ),
     hasHttpStatus(400),
   );
   assert.throws(
-    () => adapter.settings.applySettingEdits(files, { speakerDuringDialing: 'No' }, { boardId: 1971, fwRev: 11, compatSuffix: 'AP' }),
+    () =>
+      adapter.settings.applySettingEdits(
+        files,
+        { speakerDuringDialing: 'No' },
+        { boardId: 1971, fwRev: 11, compatSuffix: 'AP' },
+      ),
     hasHttpStatus(400),
   );
-  const fw21 = adapter.settings.decodeSettings(files, { boardId: 1971, fwRev: 21, compatSuffix: 'AP' });
+  const fw21 = adapter.settings.decodeSettings(files, {
+    boardId: 1971,
+    fwRev: 21,
+    compatSuffix: 'AP',
+  });
   assert.ok(fw21.some((field) => /above 20/i.test(field.help ?? '')));
 });
 
@@ -375,22 +521,32 @@ test('series1812Adapter: G-9 rebasePlan, describeConflict, and withItem for 1812
   const base = adapter.directory.decodeWorking({ [DATA1812_FILE]: baseBuf }, null);
 
   // Non-conflicting setting edit + conflicting setting edit + resident timeZones/relayMode edit.
-  const mineBuf = must(applySettings1812({ [DATA1812_FILE]: baseBuf }, {
-    relay0Name: 'Mine Main',
-    relay1Name: 'Mine Side',
-  }).files[DATA1812_FILE]);
+  const mineBuf = must(
+    applySettings1812(
+      { [DATA1812_FILE]: baseBuf },
+      {
+        relay0Name: 'Mine Main',
+        relay1Name: 'Mine Side',
+      },
+    ).files[DATA1812_FILE],
+  );
   const mine = adapter.directory.decodeWorking({ [DATA1812_FILE]: mineBuf }, null);
-  mine.residents = mine.residents.map((r) => (r.directoryCode === '01'
-    ? { ...r, timeZones: [1], relayMode: 'hold' }
-    : r));
+  mine.residents = mine.residents.map((r) =>
+    r.directoryCode === '01' ? { ...r, timeZones: [1], relayMode: 'hold' } : r,
+  );
 
-  const gateBuf = must(applySettings1812({ [DATA1812_FILE]: baseBuf }, {
-    relay1Name: 'Gate Side',
-  }).files[DATA1812_FILE]);
+  const gateBuf = must(
+    applySettings1812(
+      { [DATA1812_FILE]: baseBuf },
+      {
+        relay1Name: 'Gate Side',
+      },
+    ).files[DATA1812_FILE],
+  );
   const gate = adapter.directory.decodeWorking({ [DATA1812_FILE]: gateBuf }, null);
-  gate.residents = gate.residents.map((r) => (r.directoryCode === '01'
-    ? { ...r, timeZones: [2], relayMode: 'momentary' }
-    : r));
+  gate.residents = gate.residents.map((r) =>
+    r.directoryCode === '01' ? { ...r, timeZones: [2], relayMode: 'momentary' } : r,
+  );
 
   const plan = dk.rebasePlan(base, mine, gate, 'series1812');
   assert.ok(plan.changes.some((c) => c.kind === 'setting' && c.key === 'relay0Name'));
@@ -411,166 +567,243 @@ test('series1812Adapter: G-9 rebasePlan, describeConflict, and withItem for 1812
   assert.equal(tookGate.settings.relay1Name, 'Gate Side');
 });
 
-test('series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT /residents/:code edits 1812 resident', withStore(async (store) => {
-  await dk.createUser(store, {
-    username: 'admin',
-    password: 'StrongTestPassword!1',
-    email: 'admin@example.org',
-    createdBy: 'setup',
-    mustChangePassword: false,
-  });
-  const gateRecord = await dk.registerGate(store, {
-    phoneNumber: '5550183',
-    masterCode: '1234',
-    dksUser: 'u',
-    dksPassword: 'p',
-    systemFamily: 'series1812',
-    connType: 'dks_cellular',
-  }, 'admin');
+test(
+  'series1812Adapter: G-10 revert preserves pending password edit & G-12 PUT /residents/:code edits 1812 resident',
+  withStore(async (store) => {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'StrongTestPassword!1',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    const gateRecord = await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5550183',
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+      },
+      'admin',
+    );
 
-  const base = makeValid1812Image();
-  await dk.applyPull(store, '5550183', { [DATA1812_FILE]: base }, null, new Date());
+    const base = makeValid1812Image();
+    await dk.applyPull(store, '5550183', { [DATA1812_FILE]: base }, null, new Date());
 
-  const gate: Gate = { ...gateRecord, role: 'admin', actor: 'admin', user: '', password: '', dir: '', masterCode: '1234' };
-  const session = { user: 'admin', via: 'web' } as unknown as Session;
-  const serial = <T,>(_phone: string, fn: () => Promise<T>) => fn();
-  const context = {
-    store,
-    serial,
-    prefsOf: (phone: string) => dk.getPrefs(store, phone),
-    capsOf: (g: Gate) => dk.capabilitiesFor(g, { enable1812Writes: true }),
-    AREA_CODE_SETTINGS: ['10 Area Codes', '255 Area Codes'],
-    areaCodesFallback: () => '255 Area Codes',
-    GATE_CONFIG_KEYS: [],
-    logged: () => () => {},
-    objectField: () => null,
-    openableRelaysFor: async () => [0, 1],
-    config: { dks: { enable1812Writes: true } },
-  } as unknown as ContextModule;
-  const editing = createEditing(context);
+    const gate: Gate = {
+      ...gateRecord,
+      role: 'admin',
+      actor: 'admin',
+      user: '',
+      password: '',
+      dir: '',
+      masterCode: '1234',
+    };
+    const session = { user: 'admin', via: 'web' } as unknown as Session;
+    const serial = <T>(_phone: string, fn: () => Promise<T>) => fn();
+    const context = {
+      store,
+      serial,
+      prefsOf: (phone: string) => dk.getPrefs(store, phone),
+      capsOf: (g: Gate) => dk.capabilitiesFor(g, { enable1812Writes: true }),
+      AREA_CODE_SETTINGS: ['10 Area Codes', '255 Area Codes'],
+      areaCodesFallback: () => '255 Area Codes',
+      GATE_CONFIG_KEYS: [],
+      logged: () => () => {},
+      objectField: () => null,
+      openableRelaysFor: async () => [0, 1],
+      config: { dks: { enable1812Writes: true } },
+    } as unknown as ContextModule;
+    const editing = createEditing(context);
 
-  // G-10: Save a relay name change (creates history entry), then a password edit (secrets1812.json), then revert the relay name.
-  const relayEdit = await editing.withHistory(session, gate, { summary: 'Rename relay 0' }, async (ctx) => {
-    const edited = must(applySettings1812({ [DATA1812_FILE]: must(must(ctx.beforeFiles)[DATA1812_FILE]) }, { relay0Name: 'South Gate' }).files[DATA1812_FILE]);
-    ctx.afterFiles = { [DATA1812_FILE]: edited };
-    ctx.afterMode = null;
-    await dk.saveCacheFiles(ctx.tx, gate.phoneNumber, { [DATA1812_FILE]: edited }, null);
-    return [200, { ok: true }];
-  });
-  assert.equal(relayEdit[0], 200);
-  const history = await dk.listHistory(store, gate.phoneNumber);
-  const renameEvent = history.find((e) => e.summary === 'Rename relay 0');
-  assert.ok(renameEvent);
+    // G-10: Save a relay name change (creates history entry), then a password edit (secrets1812.json), then revert the relay name.
+    const relayEdit = await editing.withHistory(
+      session,
+      gate,
+      { summary: 'Rename relay 0' },
+      async (ctx) => {
+        const edited = must(
+          applySettings1812(
+            { [DATA1812_FILE]: must(must(ctx.beforeFiles)[DATA1812_FILE]) },
+            { relay0Name: 'South Gate' },
+          ).files[DATA1812_FILE],
+        );
+        ctx.afterFiles = { [DATA1812_FILE]: edited };
+        ctx.afterMode = null;
+        await dk.saveCacheFiles(ctx.tx, gate.phoneNumber, { [DATA1812_FILE]: edited }, null);
+        return [200, { ok: true }];
+      },
+    );
+    assert.equal(relayEdit[0], 200);
+    const history = await dk.listHistory(store, gate.phoneNumber);
+    const renameEvent = history.find((e) => e.summary === 'Rename relay 0');
+    assert.ok(renameEvent);
 
-  const cur = await dk.readCacheFiles(store, gate.phoneNumber);
-  const withPw = must(applySettings1812({ [DATA1812_FILE]: must(cur[DATA1812_FILE]).data }, { password: 'newpw' }).files[DATA1812_FILE]);
-  await dk.saveCacheFiles(store, gate.phoneNumber, { [DATA1812_FILE]: withPw }, null);
+    const cur = await dk.readCacheFiles(store, gate.phoneNumber);
+    const withPw = must(
+      applySettings1812({ [DATA1812_FILE]: must(cur[DATA1812_FILE]).data }, { password: 'newpw' })
+        .files[DATA1812_FILE],
+    );
+    await dk.saveCacheFiles(store, gate.phoneNumber, { [DATA1812_FILE]: withPw }, null);
 
-  const reverted = await editing.revertEvent(session, gate, String(renameEvent.id));
-  assert.equal(reverted[0], 200);
-  const afterRevert = await dk.readCacheFiles(store, gate.phoneNumber);
-  const pwAfter = must(afterRevert[DATA1812_FILE]).data.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE).toString('latin1').replace(/\0+$/, '');
-  assert.equal(pwAfter, 'newpw');
+    const reverted = await editing.revertEvent(session, gate, String(renameEvent.id));
+    assert.equal(reverted[0], 200);
+    const afterRevert = await dk.readCacheFiles(store, gate.phoneNumber);
+    const pwAfter = must(afterRevert[DATA1812_FILE])
+      .data.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + PASSWORD_SIZE)
+      .toString('latin1')
+      .replace(/\0+$/, '');
+    assert.equal(pwAfter, 'newpw');
 
-  // G-12 / F-2 B + N-5: Edit a 1812 resident through PUT /residents/:code and verify notifyResidentCodeChanged.
-  const notified: string[] = [];
-  const routes = residentsRoutes({
-    context,
-    editing,
-    mail: {
-      notifyResidentCodeChanged: async (_phone: string, code: string) => { notified.push(code); },
-      sendPortalBoundEmail: async () => {},
-      sendResidentInvite: async () => {},
-    },
-  } as unknown as Modules);
-  const putResident = routes.find((r) => r.method === 'PUT' && r.pattern.endsWith('/residents/:code'));
-  assert.ok(putResident);
-  const putRes = await putResident.handler({
-    session,
-    gate,
-    params: { code: '24' },
-    body: { name: 'Updated Two', phone: '555-0244', devType: 'access_code', deviceNumber: '54321' },
-    req: {} as never,
-    reply: {} as never,
-    query: {},
-  } as never);
-  assert.ok(putRes);
-  assert.equal(putRes[0], 200);
-  assert.deepEqual(notified, ['24']);
-  const updatedFiles = await dk.readCacheFiles(store, gate.phoneNumber);
-  const rows = dk.getFamilyAdapter('series1812').directory.parseDirectory({ [DATA1812_FILE]: must(updatedFiles[DATA1812_FILE]).data }, null).rows;
-  const row24 = rows.find((r) => r.directoryCode === '24');
-  assert.ok(row24);
-  assert.equal(row24.name, 'Updated Two');
-  assert.equal(row24.phone, '555-0244');
-  assert.equal(row24.devType, 'access_code');
-  assert.equal(row24.entryCode, '54321');
+    // G-12 / F-2 B + N-5: Edit a 1812 resident through PUT /residents/:code and verify notifyResidentCodeChanged.
+    const notified: string[] = [];
+    const routes = residentsRoutes({
+      context,
+      editing,
+      mail: {
+        notifyResidentCodeChanged: async (_phone: string, code: string) => {
+          notified.push(code);
+        },
+        sendPortalBoundEmail: async () => {},
+        sendResidentInvite: async () => {},
+      },
+    } as unknown as Modules);
+    const putResident = routes.find(
+      (r) => r.method === 'PUT' && r.pattern.endsWith('/residents/:code'),
+    );
+    assert.ok(putResident);
+    const putRes = await putResident.handler({
+      session,
+      gate,
+      params: { code: '24' },
+      body: {
+        name: 'Updated Two',
+        phone: '555-0244',
+        devType: 'access_code',
+        deviceNumber: '54321',
+      },
+      req: {} as never,
+      reply: {} as never,
+      query: {},
+    } as never);
+    assert.ok(putRes);
+    assert.equal(putRes[0], 200);
+    assert.deepEqual(notified, ['24']);
+    const updatedFiles = await dk.readCacheFiles(store, gate.phoneNumber);
+    const rows = dk
+      .getFamilyAdapter('series1812')
+      .directory.parseDirectory(
+        { [DATA1812_FILE]: must(updatedFiles[DATA1812_FILE]).data },
+        null,
+      ).rows;
+    const row24 = rows.find((r) => r.directoryCode === '24');
+    assert.ok(row24);
+    assert.equal(row24.name, 'Updated Two');
+    assert.equal(row24.phone, '555-0244');
+    assert.equal(row24.devType, 'access_code');
+    assert.equal(row24.entryCode, '54321');
 
-  // N-5: Sending unpadded '123' on slot 0 holding '00123' must NOT fire notifyResidentCodeChanged.
-  notified.length = 0;
-  await putResident.handler({
-    session,
-    gate,
-    params: { code: '01' },
-    body: { entryCode: '123' },
-    req: {} as never,
-    reply: {} as never,
-    query: {},
-  } as never);
-  await putResident.handler({
-    session,
-    gate,
-    params: { code: '01' },
-    body: { entryCode: '123' },
-    req: {} as never,
-    reply: {} as never,
-    query: {},
-  } as never);
-  assert.deepEqual(notified, ['01']);
-}));
+    // N-5: Sending unpadded '123' on slot 0 holding '00123' must NOT fire notifyResidentCodeChanged.
+    notified.length = 0;
+    await putResident.handler({
+      session,
+      gate,
+      params: { code: '01' },
+      body: { entryCode: '123' },
+      req: {} as never,
+      reply: {} as never,
+      query: {},
+    } as never);
+    await putResident.handler({
+      session,
+      gate,
+      params: { code: '01' },
+      body: { entryCode: '123' },
+      req: {} as never,
+      reply: {} as never,
+      query: {},
+    } as never);
+    assert.deepEqual(notified, ['01']);
+  }),
+);
 
-test('series1812Adapter: N-1 Postgres applyPull rebase & unmodified zero-change plan', withStore(async (store) => {
-  await dk.createUser(store, {
-    username: 'admin',
-    password: 'StrongTestPassword!1',
-    email: 'admin@example.org',
-    createdBy: 'setup',
-    mustChangePassword: false,
-  });
-  await dk.registerGate(store, {
-    phoneNumber: '5550184',
-    masterCode: '1234',
-    dksUser: 'u',
-    dksPassword: 'p',
-    systemFamily: 'series1812',
-    connType: 'dks_cellular',
-  }, 'admin');
+test(
+  'series1812Adapter: N-1 Postgres applyPull rebase & unmodified zero-change plan',
+  withStore(async (store) => {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'StrongTestPassword!1',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5550184',
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+      },
+      'admin',
+    );
 
-  const adapter = dk.getFamilyAdapter('series1812');
-  const base = makeValid1812Image();
-  await dk.applyPull(store, '5550184', { [DATA1812_FILE]: base }, null, new Date('2026-12-01T10:00:00Z'));
+    const adapter = dk.getFamilyAdapter('series1812');
+    const base = makeValid1812Image();
+    await dk.applyPull(
+      store,
+      '5550184',
+      { [DATA1812_FILE]: base },
+      null,
+      new Date('2026-12-01T10:00:00Z'),
+    );
 
-  // Unmodified working copy loaded from SQL carries systemFamily and produces zero rebase changes.
-  const loadedUnmodified = await dk.loadWorkingState(store, '5550184');
-  assert.equal(loadedUnmodified?.state.systemFamily, 'series1812');
-  const baseDecoded = adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null);
-  const unmodifiedPlan = dk.rebasePlan(baseDecoded, must(loadedUnmodified).state, baseDecoded, 'series1812');
-  assert.equal(unmodifiedPlan.changes.length, 0, JSON.stringify(unmodifiedPlan.changes));
-  assert.equal(unmodifiedPlan.conflicts.length, 0);
+    // Unmodified working copy loaded from SQL carries systemFamily and produces zero rebase changes.
+    const loadedUnmodified = await dk.loadWorkingState(store, '5550184');
+    assert.equal(loadedUnmodified?.state.systemFamily, 'series1812');
+    const baseDecoded = adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null);
+    const unmodifiedPlan = dk.rebasePlan(
+      baseDecoded,
+      must(loadedUnmodified).state,
+      baseDecoded,
+      'series1812',
+    );
+    assert.equal(unmodifiedPlan.changes.length, 0, JSON.stringify(unmodifiedPlan.changes));
+    assert.equal(unmodifiedPlan.conflicts.length, 0);
 
-  // Save a local setting edit, then pull a new board image changing a different setting.
-  const localEdit = must(applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'Local Main' }).files[DATA1812_FILE]);
-  await dk.saveCacheFiles(store, '5550184', { [DATA1812_FILE]: localEdit }, null);
+    // Save a local setting edit, then pull a new board image changing a different setting.
+    const localEdit = must(
+      applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'Local Main' }).files[
+        DATA1812_FILE
+      ],
+    );
+    await dk.saveCacheFiles(store, '5550184', { [DATA1812_FILE]: localEdit }, null);
 
-  const nextBoard = must(applySettings1812({ [DATA1812_FILE]: base }, { relay1Name: 'Board Side' }).files[DATA1812_FILE]);
-  const pullResult = await dk.applyPull(store, '5550184', { [DATA1812_FILE]: nextBoard }, null, new Date('2026-12-01T11:00:00Z'));
-  assert.equal(pullResult.outcome, 'rebased');
-  assert.equal(pullResult.notKept.length, 0);
+    const nextBoard = must(
+      applySettings1812({ [DATA1812_FILE]: base }, { relay1Name: 'Board Side' }).files[
+        DATA1812_FILE
+      ],
+    );
+    const pullResult = await dk.applyPull(
+      store,
+      '5550184',
+      { [DATA1812_FILE]: nextBoard },
+      null,
+      new Date('2026-12-01T11:00:00Z'),
+    );
+    assert.equal(pullResult.outcome, 'rebased');
+    assert.equal(pullResult.notKept.length, 0);
 
-  const afterPull = await dk.loadWorkingState(store, '5550184');
-  assert.equal(afterPull?.state.settings.relay0Name, 'Local Main');
-  assert.equal(afterPull?.state.settings.relay1Name, 'Board Side');
-}));
+    const afterPull = await dk.loadWorkingState(store, '5550184');
+    assert.equal(afterPull?.state.settings.relay0Name, 'Local Main');
+    assert.equal(afterPull?.state.settings.relay1Name, 'Board Side');
+  }),
+);
 
 // Gates holding the valid image as their base, each with a working copy not yet edited.
 async function seedSecretGates(store: dk.Store, phones: string[]): Promise<Buffer> {
@@ -583,15 +816,25 @@ async function seedSecretGates(store: dk.Store, phones: string[]): Promise<Buffe
   });
   const base = makeValid1812Image();
   for (const phone of phones) {
-    await dk.registerGate(store, {
-      phoneNumber: phone,
-      masterCode: '1234',
-      dksUser: 'u',
-      dksPassword: 'p',
-      systemFamily: 'series1812',
-      connType: 'dks_cellular',
-    }, 'admin');
-    await dk.applyPull(store, phone, { [DATA1812_FILE]: base }, null, new Date('2026-12-01T10:00:00Z'));
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: phone,
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+      },
+      'admin',
+    );
+    await dk.applyPull(
+      store,
+      phone,
+      { [DATA1812_FILE]: base },
+      null,
+      new Date('2026-12-01T10:00:00Z'),
+    );
   }
   return base;
 }
@@ -606,212 +849,309 @@ async function saveWorkingImage(store: dk.Store, phone: string, image: Buffer): 
 }
 
 // The check pull of a send of `sentImage` (or a plain pull when `sentImage` is null).
-function pullBoard(store: dk.Store, phone: string, board: Buffer, sentImage: Buffer | null, verified = true) {
-  return dk.applyPull(store, phone, { [DATA1812_FILE]: board }, null, new Date('2026-12-02T10:00:00Z'),
-    sentImage ? { files: { [DATA1812_FILE]: sentImage }, mode: null, verified } : undefined);
+function pullBoard(
+  store: dk.Store,
+  phone: string,
+  board: Buffer,
+  sentImage: Buffer | null,
+  verified = true,
+) {
+  return dk.applyPull(
+    store,
+    phone,
+    { [DATA1812_FILE]: board },
+    null,
+    new Date('2026-12-02T10:00:00Z'),
+    sentImage ? { files: { [DATA1812_FILE]: sentImage }, mode: null, verified } : undefined,
+  );
 }
 
 // The secrets the working copy holds on top of its base.
-async function pendingSecrets(store: dk.Store, phone: string): Promise<Record<string, string> | null> {
+async function pendingSecrets(
+  store: dk.Store,
+  phone: string,
+): Promise<Record<string, string> | null> {
   const base = must(must(await dk.readBaseFiles(store, phone)).files[DATA1812_FILE]);
   const work = must((await dk.readCacheFiles(store, phone))[DATA1812_FILE]).data;
   const dir = dk.getFamilyAdapter('series1812').directory;
-  return dir.extractWorkingSecrets ? dir.extractWorkingSecrets({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: work }) : assert.fail('extractWorkingSecrets missing');
+  return dir.extractWorkingSecrets
+    ? dir.extractWorkingSecrets({ [DATA1812_FILE]: base }, { [DATA1812_FILE]: work })
+    : assert.fail('extractWorkingSecrets missing');
 }
 
-test('series1812Adapter: a verified send clears its secret, and a secret edited during the send stays on the new base', withStore(async (store) => {
-  const [clean, edited] = ['5550191', '5550192'];
-  const base = await seedSecretGates(store, [clean, edited]);
-  const sentImage = withSettings(base, { password: 'abc123' });
+test(
+  'series1812Adapter: a verified send clears its secret, and a secret edited during the send stays on the new base',
+  withStore(async (store) => {
+    const [clean, edited] = ['5550191', '5550192'];
+    const base = await seedSecretGates(store, [clean, edited]);
+    const sentImage = withSettings(base, { password: 'abc123' });
 
-  // Something else is edited during the send: the password is cleared, the other edit stays.
-  const sentClean = await saveWorkingImage(store, clean, sentImage);
-  await saveWorkingImage(store, clean, withSettings(sentImage, { relay1Name: 'Back Gate' }));
-  const cleared = await pullBoard(store, clean, sentImage, sentClean);
-  assert.equal(cleared.outcome, 'rebased');
-  assert.deepEqual(cleared.notKept, []);
-  assert.equal(await pendingSecrets(store, clean), null);
-  assert.equal((await dk.loadWorkingState(store, clean))?.state.settings.relay1Name, 'Back Gate');
-  assert.equal((await dk.cacheStatus(store, clean)).edited, true);
+    // Something else is edited during the send: the password is cleared, the other edit stays.
+    const sentClean = await saveWorkingImage(store, clean, sentImage);
+    await saveWorkingImage(store, clean, withSettings(sentImage, { relay1Name: 'Back Gate' }));
+    const cleared = await pullBoard(store, clean, sentImage, sentClean);
+    assert.equal(cleared.outcome, 'rebased');
+    assert.deepEqual(cleared.notKept, []);
+    assert.equal(await pendingSecrets(store, clean), null);
+    assert.equal((await dk.loadWorkingState(store, clean))?.state.settings.relay1Name, 'Back Gate');
+    assert.equal((await dk.cacheStatus(store, clean)).edited, true);
 
-  const sentEdited = await saveWorkingImage(store, edited, sentImage);
-  await saveWorkingImage(store, edited, withSettings(sentImage, { password: 'def456' }));
-  const kept = await pullBoard(store, edited, sentImage, sentEdited);
-  assert.equal(kept.outcome, 'rebased');
-  assert.deepEqual(kept.notKept, []);
-  assert.deepEqual(await pendingSecrets(store, edited), { password: 'def456' });
-}));
+    const sentEdited = await saveWorkingImage(store, edited, sentImage);
+    await saveWorkingImage(store, edited, withSettings(sentImage, { password: 'def456' }));
+    const kept = await pullBoard(store, edited, sentImage, sentEdited);
+    assert.equal(kept.outcome, 'rebased');
+    assert.deepEqual(kept.notKept, []);
+    assert.deepEqual(await pendingSecrets(store, edited), { password: 'def456' });
+  }),
+);
 
-test('series1812Adapter: a secret put back to its pre-send value during a verified send is carried as that value', withStore(async (store) => {
-  const phone = '5550193';
-  const base = await seedSecretGates(store, [phone]);
-  const sentImage = withSettings(base, { password: 'abc123' });
-  const sentWorking = await saveWorkingImage(store, phone, sentImage);
-  await saveWorkingImage(store, phone, base);
-  const result = await pullBoard(store, phone, sentImage, sentWorking);
-  assert.equal(result.outcome, 'rebased');
-  assert.deepEqual(await pendingSecrets(store, phone), { password: 'secret' });
-  assert.equal((await dk.cacheStatus(store, phone)).edited, true);
-}));
+test(
+  'series1812Adapter: a secret put back to its pre-send value during a verified send is carried as that value',
+  withStore(async (store) => {
+    const phone = '5550193';
+    const base = await seedSecretGates(store, [phone]);
+    const sentImage = withSettings(base, { password: 'abc123' });
+    const sentWorking = await saveWorkingImage(store, phone, sentImage);
+    await saveWorkingImage(store, phone, base);
+    const result = await pullBoard(store, phone, sentImage, sentWorking);
+    assert.equal(result.outcome, 'rebased');
+    assert.deepEqual(await pendingSecrets(store, phone), { password: 'secret' });
+    assert.equal((await dk.cacheStatus(store, phone)).edited, true);
+  }),
+);
 
-test('series1812Adapter: after an unverified send, a secret the board did not take stays unsent and one the board changed itself is not kept', withStore(async (store) => {
-  const [untaken, changed, same] = ['5550194', '5550195', '5550196'];
-  const base = await seedSecretGates(store, [untaken, changed, same]);
-  const sentImage = withSettings(base, { password: 'abc123' });
-  const sentUntaken = await saveWorkingImage(store, untaken, sentImage);
-  const sentChanged = await saveWorkingImage(store, changed, sentImage);
-  const sentSame = await saveWorkingImage(store, same, sentImage);
+test(
+  'series1812Adapter: after an unverified send, a secret the board did not take stays unsent and one the board changed itself is not kept',
+  withStore(async (store) => {
+    const [untaken, changed, same] = ['5550194', '5550195', '5550196'];
+    const base = await seedSecretGates(store, [untaken, changed, same]);
+    const sentImage = withSettings(base, { password: 'abc123' });
+    const sentUntaken = await saveWorkingImage(store, untaken, sentImage);
+    const sentChanged = await saveWorkingImage(store, changed, sentImage);
+    const sentSame = await saveWorkingImage(store, same, sentImage);
 
-  // The board took something else of the gate's own and kept its old password.
-  const kept = await pullBoard(store, untaken, withSettings(base, { relay1Name: 'Board Side' }), sentUntaken, false);
-  assert.equal(kept.outcome, 'rebased');
-  assert.deepEqual(kept.notKept, []);
-  assert.deepEqual(await pendingSecrets(store, untaken), { password: 'abc123' });
+    // The board took something else of the gate's own and kept its old password.
+    const kept = await pullBoard(
+      store,
+      untaken,
+      withSettings(base, { relay1Name: 'Board Side' }),
+      sentUntaken,
+      false,
+    );
+    assert.equal(kept.outcome, 'rebased');
+    assert.deepEqual(kept.notKept, []);
+    assert.deepEqual(await pendingSecrets(store, untaken), { password: 'abc123' });
 
-  // The board holds a password that is neither the old one nor the sent one.
-  const board = withSettings(base, { password: 'ghi789' });
-  const lost = await pullBoard(store, changed, board, sentChanged, false);
-  assert.deepEqual(lost.notKept.map((item) => [item.kind, item.key, item.error]), [['setting', 'password', 'secret changed at the gate']]);
-  assert.equal(await pendingSecrets(store, changed), null);
+    // The board holds a password that is neither the old one nor the sent one.
+    const board = withSettings(base, { password: 'ghi789' });
+    const lost = await pullBoard(store, changed, board, sentChanged, false);
+    assert.deepEqual(
+      lost.notKept.map((item) => [item.kind, item.key, item.error]),
+      [['setting', 'password', 'secret changed at the gate']],
+    );
+    assert.equal(await pendingSecrets(store, changed), null);
 
-  // The working copy was edited during the send to the very value the board holds: nothing is lost or pending.
-  await saveWorkingImage(store, same, board);
-  const agreed = await pullBoard(store, same, board, sentSame, false);
-  assert.deepEqual(agreed.notKept, []);
-  assert.equal(await pendingSecrets(store, same), null);
-}));
+    // The working copy was edited during the send to the very value the board holds: nothing is lost or pending.
+    await saveWorkingImage(store, same, board);
+    const agreed = await pullBoard(store, same, board, sentSame, false);
+    assert.deepEqual(agreed.notKept, []);
+    assert.equal(await pendingSecrets(store, same), null);
+  }),
+);
 
-test('series1812Adapter: a normal pull keeps a pending secret, or reports it when the gate changed it', withStore(async (store) => {
-  const [kept, changed] = ['5550197', '5550198'];
-  const base = await seedSecretGates(store, [kept, changed]);
-  const edited = withSettings(base, { password: 'abc123' });
-  await saveWorkingImage(store, kept, edited);
-  await saveWorkingImage(store, changed, edited);
+test(
+  'series1812Adapter: a normal pull keeps a pending secret, or reports it when the gate changed it',
+  withStore(async (store) => {
+    const [kept, changed] = ['5550197', '5550198'];
+    const base = await seedSecretGates(store, [kept, changed]);
+    const edited = withSettings(base, { password: 'abc123' });
+    await saveWorkingImage(store, kept, edited);
+    await saveWorkingImage(store, changed, edited);
 
-  const keptPull = await pullBoard(store, kept, withSettings(base, { relay1Name: 'Board Side' }), null);
-  assert.equal(keptPull.outcome, 'rebased');
-  assert.deepEqual(keptPull.notKept, []);
-  assert.deepEqual(await pendingSecrets(store, kept), { password: 'abc123' });
+    const keptPull = await pullBoard(
+      store,
+      kept,
+      withSettings(base, { relay1Name: 'Board Side' }),
+      null,
+    );
+    assert.equal(keptPull.outcome, 'rebased');
+    assert.deepEqual(keptPull.notKept, []);
+    assert.deepEqual(await pendingSecrets(store, kept), { password: 'abc123' });
 
-  const changedPull = await pullBoard(store, changed, withSettings(base, { password: 'ghi789' }), null);
-  assert.deepEqual(changedPull.notKept.map((item) => item.key), ['password']);
-  assert.equal(await pendingSecrets(store, changed), null);
-}));
+    const changedPull = await pullBoard(
+      store,
+      changed,
+      withSettings(base, { password: 'ghi789' }),
+      null,
+    );
+    assert.deepEqual(
+      changedPull.notKept.map((item) => item.key),
+      ['password'],
+    );
+    assert.equal(await pendingSecrets(store, changed), null);
+  }),
+);
 
-test('series1812Adapter: a dropped pull counts the pending secrets the gate does not hold, and not the ones it already holds', withStore(async (store) => {
-  const [absent, held] = ['5550199', '5550200'];
-  const base = await seedSecretGates(store, [absent, held]);
-  const edited = withSettings(base, { password: 'abc123' });
-  await saveWorkingImage(store, absent, edited);
-  await saveWorkingImage(store, held, edited);
-  // A board whose directory code byte is corrupt can't be edited, so the pull is dropped.
-  const locked = (image: Buffer): Buffer => {
-    const copy = Buffer.from(image);
-    copy[slotOffset1812(0) + RESIDENT_DIR_CODE_OFF] = 9;
-    return copy;
-  };
+test(
+  'series1812Adapter: a dropped pull counts the pending secrets the gate does not hold, and not the ones it already holds',
+  withStore(async (store) => {
+    const [absent, held] = ['5550199', '5550200'];
+    const base = await seedSecretGates(store, [absent, held]);
+    const edited = withSettings(base, { password: 'abc123' });
+    await saveWorkingImage(store, absent, edited);
+    await saveWorkingImage(store, held, edited);
+    // A board whose directory code byte is corrupt can't be edited, so the pull is dropped.
+    const locked = (image: Buffer): Buffer => {
+      const copy = Buffer.from(image);
+      copy[slotOffset1812(0) + RESIDENT_DIR_CODE_OFF] = 9;
+      return copy;
+    };
 
-  const lost = await pullBoard(store, absent, locked(base), null);
-  assert.equal(lost.outcome, 'dropped');
-  assert.equal(lost.dropped?.count, 1);
+    const lost = await pullBoard(store, absent, locked(base), null);
+    assert.equal(lost.outcome, 'dropped');
+    assert.equal(lost.dropped?.count, 1);
 
-  const agreed = await pullBoard(store, held, locked(edited), null);
-  assert.equal(agreed.outcome, 'dropped');
-  assert.equal(agreed.dropped?.count, 0);
-}));
+    const agreed = await pullBoard(store, held, locked(edited), null);
+    assert.equal(agreed.outcome, 'dropped');
+    assert.equal(agreed.dropped?.count, 0);
+  }),
+);
 
-test('series1812Adapter: N-3 buildAccessAudit detects dormant 1812 card and transmitter holders', withStore(async (store) => {
-  await dk.createUser(store, {
-    username: 'admin',
-    password: 'StrongTestPassword!1',
-    email: 'admin@example.org',
-    createdBy: 'setup',
-    mustChangePassword: false,
-  });
-  await dk.registerGate(store, {
-    phoneNumber: '5550185',
-    masterCode: '1234',
-    dksUser: 'u',
-    dksPassword: 'p',
-    systemFamily: 'series1812',
-    connType: 'dks_cellular',
-  }, 'admin');
-  await dk.applyPull(store, '5550185', { [DATA1812_FILE]: makeValid1812Image() }, null, new Date('2026-12-01T10:00:00Z'));
+test(
+  'series1812Adapter: N-3 buildAccessAudit detects dormant 1812 card and transmitter holders',
+  withStore(async (store) => {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'StrongTestPassword!1',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5550185',
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+      },
+      'admin',
+    );
+    await dk.applyPull(
+      store,
+      '5550185',
+      { [DATA1812_FILE]: makeValid1812Image() },
+      null,
+      new Date('2026-12-01T10:00:00Z'),
+    );
 
-  // Record a card 42001 admit 10 days ago (inside 30-day window); transmitter 9001 has no events.
-  const now = new Date('2026-12-15T12:00:00Z');
-  const rcv = Buffer.alloc(5 + 13, 0xff);
-  rcv[0] = 0;
-  rcv.writeUInt16LE(1, 1);
-  rcv.writeUInt16LE(1, 3);
-  rcv[5 + 0] = 12; // Dec
-  rcv[5 + 1] = 5;  // 5th (10 days before now)
-  rcv[5 + 2] = 30; // min
-  rcv[5 + 3] = 10; // hour 24
-  rcv[5 + 4] = 0;  // dirCode
-  rcv[5 + 5] = 0;  // reserved
-  rcv[5 + 6] = 42001 & 0xff;
-  rcv[5 + 7] = (42001 >> 8) & 0xff;
-  rcv[5 + 8] = (42001 >> 16) & 0xff;
-  rcv[5 + 9] = 0x1b; // Card Admit
-  rcv[5 + 10] = 0x80; // relay 0
-  const merged = await dk.mergeTransactions(store, '5550185', rcv, now, { systemFamily: 'series1812' });
-  assert.equal(merged.added, 1);
+    // Record a card 42001 admit 10 days ago (inside 30-day window); transmitter 9001 has no events.
+    const now = new Date('2026-12-15T12:00:00Z');
+    const rcv = Buffer.alloc(5 + 13, 0xff);
+    rcv[0] = 0;
+    rcv.writeUInt16LE(1, 1);
+    rcv.writeUInt16LE(1, 3);
+    rcv[5 + 0] = 12; // Dec
+    rcv[5 + 1] = 5; // 5th (10 days before now)
+    rcv[5 + 2] = 30; // min
+    rcv[5 + 3] = 10; // hour 24
+    rcv[5 + 4] = 0; // dirCode
+    rcv[5 + 5] = 0; // reserved
+    rcv[5 + 6] = 42001 & 0xff;
+    rcv[5 + 7] = (42001 >> 8) & 0xff;
+    rcv[5 + 8] = (42001 >> 16) & 0xff;
+    rcv[5 + 9] = 0x1b; // Card Admit
+    rcv[5 + 10] = 0x80; // relay 0
+    const merged = await dk.mergeTransactions(store, '5550185', rcv, now, {
+      systemFamily: 'series1812',
+    });
+    assert.equal(merged.added, 1);
 
-  const audit = await buildAccessAudit(store, '5550185', { days: 30, now: now.getTime() });
-  assert.equal(audit.dormantCards.some((card) => card.cardNumber === '42001'), false);
-  assert.ok(audit.dormantCards.some((card) => card.cardNumber === '9001' && card.directoryCode === 'dev-51'));
-  assert.equal(audit.dormant.some((entry) => entry.directoryCode === '24'), false);
-}));
+    const audit = await buildAccessAudit(store, '5550185', { days: 30, now: now.getTime() });
+    assert.equal(
+      audit.dormantCards.some((card) => card.cardNumber === '42001'),
+      false,
+    );
+    assert.ok(
+      audit.dormantCards.some(
+        (card) => card.cardNumber === '9001' && card.directoryCode === 'dev-51',
+      ),
+    );
+    assert.equal(
+      audit.dormant.some((entry) => entry.directoryCode === '24'),
+      false,
+    );
+  }),
+);
 
-test('series1812Adapter: working copy save, diff, secrets isolation, and revert via gate-cache', withStore(async (store) => {
-  await dk.createUser(store, {
-    username: 'admin',
-    password: 'StrongTestPassword!1',
-    email: 'admin@example.org',
-    createdBy: 'setup',
-    mustChangePassword: false,
-  });
-  await dk.registerGate(store, {
-    phoneNumber: '5550182',
-    masterCode: '1234',
-    dksUser: 'u',
-    dksPassword: 'p',
-    systemFamily: 'series1812',
-    connType: 'dks_cellular',
-  }, 'admin');
+test(
+  'series1812Adapter: working copy save, diff, secrets isolation, and revert via gate-cache',
+  withStore(async (store) => {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'StrongTestPassword!1',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5550182',
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+      },
+      'admin',
+    );
 
-  const base = makeValid1812Image();
-  await dk.applyPull(store, '5550182', { [DATA1812_FILE]: base }, null, new Date());
-  const ws0 = await dk.loadWorkingState(store, '5550182');
-  assert.equal(ws0?.baseOk, true);
+    const base = makeValid1812Image();
+    await dk.applyPull(store, '5550182', { [DATA1812_FILE]: base }, null, new Date());
+    const ws0 = await dk.loadWorkingState(store, '5550182');
+    assert.equal(ws0?.baseOk, true);
 
-  const edited = must(applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'North Gate', password: 'newpw' }).files[DATA1812_FILE]);
-  await dk.saveCacheFiles(store, '5550182', { [DATA1812_FILE]: edited }, null);
-  const ws = await dk.loadWorkingState(store, '5550182');
-  assert.equal(ws?.state.settings.relay0Name, 'North Gate');
-  assert.equal('password' in (ws?.state.settings ?? {}), false);
+    const edited = must(
+      applySettings1812({ [DATA1812_FILE]: base }, { relay0Name: 'North Gate', password: 'newpw' })
+        .files[DATA1812_FILE],
+    );
+    await dk.saveCacheFiles(store, '5550182', { [DATA1812_FILE]: edited }, null);
+    const ws = await dk.loadWorkingState(store, '5550182');
+    assert.equal(ws?.state.settings.relay0Name, 'North Gate');
+    assert.equal('password' in (ws?.state.settings ?? {}), false);
 
-  const loaded1 = await dk.readCacheFiles(store, '5550182');
-  const rebuilt = loaded1[DATA1812_FILE]?.data;
-  assert.ok(rebuilt);
-  assert.equal(rebuilt.equals(edited), true);
+    const loaded1 = await dk.readCacheFiles(store, '5550182');
+    const rebuilt = loaded1[DATA1812_FILE]?.data;
+    assert.ok(rebuilt);
+    assert.equal(rebuilt.equals(edited), true);
 
-  const adapter = dk.getFamilyAdapter('series1812');
-  const diff = dk.diffStates(
-    adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null),
-    adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null),
-  );
-  const undone = dk.undoValues(adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null), must(diff));
-  assert.ok(undone);
-  assert.equal(undone.settings.relay0Name, 'Main Gate');
-}));
+    const adapter = dk.getFamilyAdapter('series1812');
+    const diff = dk.diffStates(
+      adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null),
+      adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null),
+    );
+    const undone = dk.undoValues(
+      adapter.directory.decodeWorking({ [DATA1812_FILE]: edited }, null),
+      must(diff),
+    );
+    assert.ok(undone);
+    assert.equal(undone.settings.relay0Name, 'Main Gate');
+  }),
+);
 
 test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and DirCode anomaly preserves byte while failing checkRoundTrip', () => {
   const adapter = dk.getFamilyAdapter('series1812');
   // Hand-built image with card 42001 assigned to both slot 0 (01) and slot 23 (24).
   const dupBuf = Buffer.from(makeValid1812Image());
-  dupBuf.copy(dupBuf, slotOffset1812(0) + RESIDENT_DEVICE_OFF - 1, slotOffset1812(23) + RESIDENT_DEVICE_OFF - 1, slotOffset1812(23) + RESIDENT_DEVICE_OFF + 3);
+  dupBuf.copy(
+    dupBuf,
+    slotOffset1812(0) + RESIDENT_DEVICE_OFF - 1,
+    slotOffset1812(23) + RESIDENT_DEVICE_OFF - 1,
+    slotOffset1812(23) + RESIDENT_DEVICE_OFF + 3,
+  );
   const rt = adapter.directory.checkRoundTrip({ [DATA1812_FILE]: dupBuf }, null);
   assert.equal(rt.ok, true, JSON.stringify(rt.problems));
   const rb = adapter.directory.checkRebuild({ [DATA1812_FILE]: dupBuf }, null);
@@ -822,7 +1162,13 @@ test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and Di
 
   // User edit path remains strict against creating a duplicate device.
   assert.throws(
-    () => addEntry1812(makeValid1812Image(), { slotIndex: 2, name: 'Dup User', devType: 'card', deviceNumber: '42001' }),
+    () =>
+      addEntry1812(makeValid1812Image(), {
+        slotIndex: 2,
+        name: 'Dup User',
+        devType: 'card',
+        deviceNumber: '42001',
+      }),
     hasHttpStatus(409),
   );
 

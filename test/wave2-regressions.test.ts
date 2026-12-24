@@ -10,7 +10,17 @@ import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
-import { blankData1812, DATA1812_FILE, DATA1812_SIZE, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE, MASTER_CODE_OFFSET, MASTER_CODE_SIZE, PASSWORD_OFFSET, PASSWORD_SIZE } from '../src/board-1812.ts';
+import {
+  blankData1812,
+  DATA1812_FILE,
+  DATA1812_SIZE,
+  DSL_PASSWORD_OFFSET,
+  DSL_PASSWORD_SIZE,
+  MASTER_CODE_OFFSET,
+  MASTER_CODE_SIZE,
+  PASSWORD_OFFSET,
+  PASSWORD_SIZE,
+} from '../src/board-1812.ts';
 import { BridgeOtaValidationError, fetchGithubAssetBuffer } from '../src/bridge-ota.ts';
 import { generateSafeEntryCode } from '../src/entry-codes.ts';
 import { createSafeFetch } from '../src/net-safety.ts';
@@ -37,8 +47,30 @@ test('P3A: gateEvents.closeForUser evicts open streams for downgraded user on ta
   let closedB = 0;
   let receivedA = 0;
   let receivedB = 0;
-  bus.subscribe('5551111', () => { receivedA++; }, { user: 'alice', close: () => { closedA++; } });
-  bus.subscribe('5552222', () => { receivedB++; }, { user: 'alice', close: () => { closedB++; } });
+  bus.subscribe(
+    '5551111',
+    () => {
+      receivedA++;
+    },
+    {
+      user: 'alice',
+      close: () => {
+        closedA++;
+      },
+    },
+  );
+  bus.subscribe(
+    '5552222',
+    () => {
+      receivedB++;
+    },
+    {
+      user: 'alice',
+      close: () => {
+        closedB++;
+      },
+    },
+  );
 
   bus.closeForUser('alice', '5551111');
   assert.equal(closedA, 1);
@@ -76,7 +108,11 @@ test('Low 4: applySettings1812 rejects masterCode as read-only and rejects clear
   const secrets = adapter.directory.extractWorkingSecrets?.(files, modified.files);
   assert.deepEqual(secrets, { password: 'newpw', dslPassword: 'newdsl' });
 
-  const rebasedState = { ...adapter.directory.decodeWorking(files, null), settings: {}, residents: [] };
+  const rebasedState = {
+    ...adapter.directory.decodeWorking(files, null),
+    settings: {},
+    residents: [],
+  };
   const rebuilt = adapter.directory.buildFiles(files, null, rebasedState, { secrets });
   const afterSecrets = adapter.directory.extractWorkingSecrets?.(files, rebuilt);
   assert.deepEqual(afterSecrets, secrets);
@@ -103,8 +139,17 @@ test('Low 9b: httpError attaches optional code and refuseDuplicates throws SEND_
   assert.equal(dk.httpError('Plain', 400).code, undefined);
 
   let buf = blankData1812();
-  buf = addEntry1812(buf, { directoryCode: '01', name: 'Alice', deviceNumber: '1234', devType: 'card' });
-  buf = addEntry1812(buf, { directoryCode: '02', name: 'Bob', deviceNumber: '1234', devType: 'card' }, { allowDuplicateDevices: true });
+  buf = addEntry1812(buf, {
+    directoryCode: '01',
+    name: 'Alice',
+    deviceNumber: '1234',
+    devType: 'card',
+  });
+  buf = addEntry1812(
+    buf,
+    { directoryCode: '02', name: 'Bob', deviceNumber: '1234', devType: 'card' },
+    { allowDuplicateDevices: true },
+  );
   const adapter = dk.getFamilyAdapter('series1812');
   assert.throws(
     () => dk.refuseDuplicates(adapter, { [DATA1812_FILE]: buf }, null),
@@ -159,21 +204,28 @@ test('G-1/G-3: createSafeFetch strips sensitive headers cross-origin, preserves 
 
 test('G-2: fetchGithubAssetBuffer translates RESPONSE_TOO_LARGE into BridgeOtaValidationError (HTTP 400)', async () => {
   const failingFetch: typeof fetch = async () => {
-    throw dk.httpError('GitHub response exceeded maximum allowed size (1 KB)', 502, 'RESPONSE_TOO_LARGE');
+    throw dk.httpError(
+      'GitHub response exceeded maximum allowed size (1 KB)',
+      502,
+      'RESPONSE_TOO_LARGE',
+    );
   };
   await assert.rejects(
-    () => fetchGithubAssetBuffer(
-      {
-        name: 'firmware.bin',
-        browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v1.0.0/firmware.bin',
-      },
-      failingFetch,
-      5000,
-      1024,
-    ),
-    (err: unknown) => err instanceof BridgeOtaValidationError
-      && err.status === 400
-      && err.code === 'BRIDGE_OTA_INVALID_SIZE',
+    () =>
+      fetchGithubAssetBuffer(
+        {
+          name: 'firmware.bin',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v1.0.0/firmware.bin',
+        },
+        failingFetch,
+        5000,
+        1024,
+      ),
+    (err: unknown) =>
+      err instanceof BridgeOtaValidationError &&
+      err.status === 400 &&
+      err.code === 'BRIDGE_OTA_INVALID_SIZE',
   );
 });
 
@@ -183,7 +235,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave2-db-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -214,10 +268,14 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   const port = await freePort();
   const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({
-    server: { port, publicHost: 'hub.example.com' },
-    paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { port, publicHost: 'hub.example.com' },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
   const app = new Application({
     config: dk.loadConfig({ file, env: {}, args: [] }),
     cameras: dk.createCameraRunner({}),
@@ -227,19 +285,37 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
   await app.start();
   const store = app.db();
 
-  const call = (method: string, url: string, opts: { cookie?: string; body?: Record<string, unknown> } = {}) => {
-    const { promise, resolve, reject } = Promise.withResolvers<{ status: number; body: Record<string, unknown>; cookie: string }>();
+  const call = (
+    method: string,
+    url: string,
+    opts: { cookie?: string; body?: Record<string, unknown> } = {},
+  ) => {
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      status: number;
+      body: Record<string, unknown>;
+      cookie: string;
+    }>();
     const payload = opts.body === undefined ? null : JSON.stringify(opts.body);
     const headers: Record<string, string | number> = { Host: 'hub.example.com' };
     if (opts.cookie) headers.Cookie = opts.cookie;
     if (method !== 'GET') headers.Origin = 'https://hub.example.com';
-    if (payload !== null) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+    if (payload !== null)
+      Object.assign(headers, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      });
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
       res.on('end', () => {
         const setCookie = res.headers['set-cookie']?.[0]?.split(';')[0] ?? '';
-        resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown>, cookie: setCookie });
+        resolve({
+          status: res.statusCode || 0,
+          body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown>,
+          cookie: setCookie,
+        });
       });
     });
     req.on('error', reject);
@@ -249,15 +325,35 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
   };
 
   const signIn = async (username: string) => {
-    const res = await call('POST', '/api/session', { body: { user: username, ['pass' + 'word']: PW } });
+    const res = await call('POST', '/api/session', {
+      body: { user: username, ['pass' + 'word']: PW },
+    });
     assert.equal(res.status, 200);
     return res.cookie;
   };
 
   try {
-    await dk.createUser(store, { username: 'admin', ['pass' + 'word']: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
-    await dk.createUser(store, { username: 'editor', ['pass' + 'word']: PW, email: 'editor@example.org', createdBy: 'setup', mustChangePassword: false });
-    await dk.createUser(store, { username: 'res1', ['pass' + 'word']: PW, email: 'res1@example.org', createdBy: 'setup', mustChangePassword: false });
+    await dk.createUser(store, {
+      username: 'admin',
+      ['pass' + 'word']: PW,
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.createUser(store, {
+      username: 'editor',
+      ['pass' + 'word']: PW,
+      email: 'editor@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.createUser(store, {
+      username: 'res1',
+      ['pass' + 'word']: PW,
+      email: 'res1@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
     const now = new Date().toISOString();
     await dk.run(
       store,
@@ -290,18 +386,21 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
 
     // Editor opens staff SSE stream.
     const streamClosed = Promise.withResolvers<void>();
-    const sseReq = http.request({
-      host: '127.0.0.1',
-      port,
-      method: 'GET',
-      path: `/api/gates/${GATE_PHONE}/events`,
-      headers: { Host: 'hub.example.com', Cookie: editorCookie },
-    }, (res) => {
-      assert.equal(res.statusCode, 200);
-      res.on('end', () => streamClosed.resolve());
-      res.on('close', () => streamClosed.resolve());
-      res.resume();
-    });
+    const sseReq = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'GET',
+        path: `/api/gates/${GATE_PHONE}/events`,
+        headers: { Host: 'hub.example.com', Cookie: editorCookie },
+      },
+      (res) => {
+        assert.equal(res.statusCode, 200);
+        res.on('end', () => streamClosed.resolve());
+        res.on('close', () => streamClosed.resolve());
+        res.resume();
+      },
+    );
     const sseReady = Promise.withResolvers<void>();
     sseReq.on('response', () => sseReady.resolve());
     sseReq.on('error', sseReady.reject);
@@ -309,7 +408,10 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
     await sseReady.promise;
 
     // Admin steps up and downgrades editor -> resident, which must close editor's open staff SSE stream.
-    const stepUp = await call('POST', '/api/me/step-up', { cookie: adminCookie, body: { ['pass' + 'word']: PW } });
+    const stepUp = await call('POST', '/api/me/step-up', {
+      cookie: adminCookie,
+      body: { ['pass' + 'word']: PW },
+    });
     assert.equal(stepUp.status, 200);
     const downgrade = await call('PUT', `/api/gates/${GATE_PHONE}/users/editor`, {
       cookie: adminCookie,
@@ -321,12 +423,18 @@ test('G-9: staff SSE rejects resident and downgrading an editor to resident clos
     sseReq.destroy();
 
     // Downgraded user is now rejected from opening staff SSE stream.
-    const afterDowngrade = await call('GET', `/api/gates/${GATE_PHONE}/events`, { cookie: editorCookie });
+    const afterDowngrade = await call('GET', `/api/gates/${GATE_PHONE}/events`, {
+      cookie: editorCookie,
+    });
     assert.equal(afterDowngrade.status, 403);
   } finally {
     await app.stop('test');
     const cleanup = new pg.Pool(testDb);
-    try { await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); } finally { await cleanup.end(); }
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -93,8 +93,10 @@ interface BrandingRow {
   site_name: string | null;
 }
 
-const normalizeStoredMode = (raw: string): LogoMode => (raw === 'replace_name' ? 'replace_name' : 'with_name');
-const toIsoString = (value: string | Date): string => (value instanceof Date ? value.toISOString() : String(value));
+const normalizeStoredMode = (raw: string): LogoMode =>
+  raw === 'replace_name' ? 'replace_name' : 'with_name';
+const toIsoString = (value: string | Date): string =>
+  value instanceof Date ? value.toISOString() : String(value);
 const isBannerSlot = (slot: LogoSlot): boolean => slot === 'banner' || slot === 'banner_dark';
 
 /** Maximum decoded byte size allowed for the given branding slot. */
@@ -104,13 +106,16 @@ export function maxBytesForSlot(slot: LogoSlot): number {
 
 function sizeLimitError(slot: LogoSlot): Error {
   return httpError(
-    isBannerSlot(slot) ? 'Banner image must be 1 MB or smaller' : 'Logo image must be 512 KB or smaller',
+    isBannerSlot(slot)
+      ? 'Banner image must be 1 MB or smaller'
+      : 'Logo image must be 512 KB or smaller',
     413,
   );
 }
 
 function checkLogoSlot(raw: unknown): LogoSlot {
-  if (raw === 'icon' || raw === 'icon_dark' || raw === 'banner' || raw === 'banner_dark') return raw;
+  if (raw === 'icon' || raw === 'icon_dark' || raw === 'banner' || raw === 'banner_dark')
+    return raw;
   throw httpError('Branding slot must be "icon", "icon_dark", "banner", or "banner_dark"', 400);
 }
 
@@ -176,7 +181,10 @@ function checkLogoMode(raw: unknown): LogoMode {
 /** Strictly decodes a base64 branding image string (with optional raster data-URI prefix) and enforces slot byte cap. */
 export function decodeLogoBase64(raw: string, slot: LogoSlot = 'icon'): Buffer {
   const maxBytes = maxBytesForSlot(slot);
-  const stripped = String(raw || '').trim().replace(BASE64_DATA_URI_PREFIX_RE, '').replace(/\s+/g, '');
+  const stripped = String(raw || '')
+    .trim()
+    .replace(BASE64_DATA_URI_PREFIX_RE, '')
+    .replace(/\s+/g, '');
   if (!stripped || stripped.length % 4 !== 0 || !STRICT_BASE64_RE.test(stripped)) {
     throw httpError('Logo image must be valid base64 data', 400);
   }
@@ -191,22 +199,39 @@ export function decodeLogoBase64(raw: string, slot: LogoSlot = 'icon'): Buffer {
 }
 
 function isPngMagic(bytes: Buffer): boolean {
-  return bytes.length >= 8
-    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
-    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  );
 }
 
 function detectImageMime(bytes: Buffer): LogoMime | null {
   if (isPngMagic(bytes)) return 'image/png';
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length >= 16 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    return 'image/jpeg';
+  if (
+    bytes.length >= 16 &&
+    bytes.toString('ascii', 0, 4) === 'RIFF' &&
+    bytes.toString('ascii', 8, 12) === 'WEBP'
+  ) {
     return 'image/webp';
   }
   return null;
 }
 
 function parsePngDimensions(bytes: Buffer): { width: number; height: number } {
-  if (bytes.length < 24 || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') {
+  if (
+    bytes.length < 24 ||
+    bytes.readUInt32BE(8) !== 13 ||
+    bytes.toString('ascii', 12, 16) !== 'IHDR'
+  ) {
     throw httpError('Could not read PNG image dimensions', 400);
   }
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
@@ -240,9 +265,12 @@ function parseWebpDimensions(bytes: Buffer): { width: number; height: number } {
     const chunkSize = bytes.readUInt32LE(offset + 4);
     const dataStart = offset + 8;
     if (chunk === 'VP8 ') {
-      const validKeyFrame = dataStart + 10 <= bytes.length
-        && ((bytes[dataStart] ?? 1) & 1) === 0
-        && bytes[dataStart + 3] === 0x9d && bytes[dataStart + 4] === 0x01 && bytes[dataStart + 5] === 0x2a;
+      const validKeyFrame =
+        dataStart + 10 <= bytes.length &&
+        ((bytes[dataStart] ?? 1) & 1) === 0 &&
+        bytes[dataStart + 3] === 0x9d &&
+        bytes[dataStart + 4] === 0x01 &&
+        bytes[dataStart + 5] === 0x2a;
       if (!validKeyFrame) break;
       return {
         width: bytes.readUInt16LE(dataStart + 6) & 0x3fff,
@@ -256,8 +284,16 @@ function parseWebpDimensions(bytes: Buffer): { width: number; height: number } {
     }
     if (chunk === 'VP8X') {
       if (dataStart + 10 > bytes.length) break;
-      const width = ((bytes[dataStart + 4] ?? 0) | ((bytes[dataStart + 5] ?? 0) << 8) | ((bytes[dataStart + 6] ?? 0) << 16)) + 1;
-      const height = ((bytes[dataStart + 7] ?? 0) | ((bytes[dataStart + 8] ?? 0) << 8) | ((bytes[dataStart + 9] ?? 0) << 16)) + 1;
+      const width =
+        ((bytes[dataStart + 4] ?? 0) |
+          ((bytes[dataStart + 5] ?? 0) << 8) |
+          ((bytes[dataStart + 6] ?? 0) << 16)) +
+        1;
+      const height =
+        ((bytes[dataStart + 7] ?? 0) |
+          ((bytes[dataStart + 8] ?? 0) << 8) |
+          ((bytes[dataStart + 9] ?? 0) << 16)) +
+        1;
       return { width, height };
     }
     const next = dataStart + chunkSize + (chunkSize & 1);
@@ -285,13 +321,23 @@ export function validateLogoBinary(
   const maxBytes = maxBytesForSlot(slot);
   if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw httpError('Logo image is empty', 400);
   if (bytes.length > maxBytes) throw sizeLimitError(slot);
-  const declared = String(declaredMime || '').trim().toLowerCase();
-  if (!ALLOWED_LOGO_MIMES.has(declared)) throw httpError('Logo must be a PNG, JPEG, or WebP image', 400);
+  const declared = String(declaredMime || '')
+    .trim()
+    .toLowerCase();
+  if (!ALLOWED_LOGO_MIMES.has(declared))
+    throw httpError('Logo must be a PNG, JPEG, or WebP image', 400);
   const detected = detectImageMime(bytes);
   if (!detected) throw httpError('Logo image is not a valid PNG, JPEG, or WebP file', 400);
-  if (detected !== declared) throw httpError('Logo file contents do not match the declared image type', 400);
+  if (detected !== declared)
+    throw httpError('Logo file contents do not match the declared image type', 400);
   const { width, height } = parseImageDimensions(bytes, detected);
-  if (width <= 0 || height <= 0 || width > MAX_LOGO_DIM || height > MAX_LOGO_DIM || width * height > MAX_LOGO_PIXELS) {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_LOGO_DIM ||
+    height > MAX_LOGO_DIM ||
+    width * height > MAX_LOGO_PIXELS
+  ) {
     throw httpError('Logo image dimensions exceed the maximum allowed size', 400);
   }
   return { mime: detected, width, height };
@@ -314,13 +360,21 @@ export function normalizeLogoToPng(
     ? "scale='min(1024,iw)':'min(256,ih)':force_original_aspect_ratio=decrease"
     : "scale='min(256,iw)':'min(256,ih)':force_original_aspect_ratio=decrease";
   const args = [
-    '-hide_banner', '-loglevel', 'error',
-    '-i', 'pipe:0',
-    '-vf', scaleFilter,
-    '-frames:v', '1',
-    '-map_metadata', '-1',
-    '-f', 'image2pipe',
-    '-vcodec', 'png',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    'pipe:0',
+    '-vf',
+    scaleFilter,
+    '-frames:v',
+    '1',
+    '-map_metadata',
+    '-1',
+    '-f',
+    'image2pipe',
+    '-vcodec',
+    'png',
     'pipe:1',
   ];
   return new Promise((resolve) => {
@@ -335,7 +389,13 @@ export function normalizeLogoToPng(
       args,
       { encoding: 'buffer', timeout: FFMPEG_TIMEOUT_MS, maxBuffer: FFMPEG_MAX_BUFFER },
       (err, stdout) => {
-        if (err || !Buffer.isBuffer(stdout) || stdout.length === 0 || stdout.length > maxBytes || !isPngMagic(stdout)) {
+        if (
+          err ||
+          !Buffer.isBuffer(stdout) ||
+          stdout.length === 0 ||
+          stdout.length > maxBytes ||
+          !isPngMagic(stdout)
+        ) {
           finish({ mime, bytes });
           return;
         }
@@ -365,7 +425,10 @@ export async function getGateLogoMeta(store: Store, phone: string): Promise<Gate
 }
 
 /** Batch-loads branding metadata for a list of gate phones to avoid N+1 queries on `GET /api/gates`. */
-export async function getGateLogoMetaMap(store: Store, phones: string[]): Promise<Map<string, GateLogoMeta>> {
+export async function getGateLogoMetaMap(
+  store: Store,
+  phones: string[],
+): Promise<Map<string, GateLogoMeta>> {
   const keys = [...new Set(phones.map(phoneDigits).filter(Boolean))];
   if (!keys.length) return new Map();
   const rows = await all<LogoMetaRow>(
@@ -379,7 +442,10 @@ export async function getGateLogoMetaMap(store: Store, phones: string[]): Promis
 }
 
 /** Loads raw branding bytes and MIME type across all 4 slots by opaque 32-hex token (for `GET /api/branding/:token`). */
-export async function getGateLogoByToken(store: Store, token: string): Promise<{ mime: string; bytes: Buffer } | null> {
+export async function getGateLogoByToken(
+  store: Store,
+  token: string,
+): Promise<{ mime: string; bytes: Buffer } | null> {
   if (typeof token !== 'string' || !LOGO_TOKEN_RE.test(token)) return null;
   const row = await one<{ mime: string | null; bytes: Buffer | null }>(
     store,
@@ -408,7 +474,10 @@ export async function getGateLogoByToken(store: Store, token: string): Promise<{
  * Loads raw light-mode branding bytes and metadata by gate phone for HTML email CID embedding. Prefers Light Banner
  * (`isBanner: true`) when present, else Light Icon (`isBanner: false`), else `null` (emails render on `#FFFFFF`).
  */
-export async function getGateLogoByPhone(store: Store, phone: string): Promise<GateLogoBinary | null> {
+export async function getGateLogoByPhone(
+  store: Store,
+  phone: string,
+): Promise<GateLogoBinary | null> {
   const key = phoneDigits(phone);
   if (!key) return null;
   const row = await one<LogoPhoneBinaryRow>(
@@ -465,7 +534,9 @@ export async function getGateBranding(store: Store, phone: string): Promise<Gate
 
 /** Resolves the verified gate phone number matching a branding URL slug (`?gate=<slug>`), or null. */
 export async function getGatePhoneBySlug(store: Store, slug: string): Promise<string | null> {
-  const key = String(slug || '').trim().toLowerCase();
+  const key = String(slug || '')
+    .trim()
+    .toLowerCase();
   if (!SLUG_RE.test(key)) return null;
   const row = await one<{ phone: string }>(
     store,
@@ -479,8 +550,13 @@ export async function getGatePhoneBySlug(store: Store, slug: string): Promise<st
 }
 
 /** Resolves public sign-in branding by gate URL slug (`?gate=<slug>`) for verified gates only. */
-export async function getGateBrandingBySlug(store: Store, slug: string): Promise<GateBranding | null> {
-  const key = String(slug || '').trim().toLowerCase();
+export async function getGateBrandingBySlug(
+  store: Store,
+  slug: string,
+): Promise<GateBranding | null> {
+  const key = String(slug || '')
+    .trim()
+    .toLowerCase();
   if (!SLUG_RE.test(key)) return null;
   const row = await one<BrandingRow>(
     store,
@@ -510,7 +586,10 @@ export async function getSingleGateBranding(store: Store): Promise<GateBranding 
  * Resolves dynamic sign-in branding for a username or confirmed email when the user belongs to exactly one verified
  * gate (across staff `gate_access` and enabled `resident_portal` memberships) and that gate has branding assets.
  */
-export async function getUserSingleGateBranding(store: Store, identifier: string): Promise<GateBranding | null> {
+export async function getUserSingleGateBranding(
+  store: Store,
+  identifier: string,
+): Promise<GateBranding | null> {
   const trimmed = String(identifier || '').trim();
   if (!trimmed) return null;
   const uname = userKey(trimmed);
@@ -547,7 +626,13 @@ export async function getUserSingleGateBranding(store: Store, identifier: string
 export async function upsertGateLogo(
   store: Store,
   phone: string,
-  params: { slot?: LogoSlot; mime: string; bytes: Buffer; logoMode?: LogoMode; slug?: string | null },
+  params: {
+    slot?: LogoSlot;
+    mime: string;
+    bytes: Buffer;
+    logoMode?: LogoMode;
+    slug?: string | null;
+  },
 ): Promise<GateLogoMeta> {
   const key = phoneDigits(phone);
   if (!key) throw httpError('Gate phone number required', 400);
@@ -644,7 +729,9 @@ export async function deleteGateLogo(
       [key],
     );
     if (!updated) return { deleted: false, meta: null };
-    const anyLeft = Boolean(updated.token || updated.dark_token || updated.banner_token || updated.banner_dark_token);
+    const anyLeft = Boolean(
+      updated.token || updated.dark_token || updated.banner_token || updated.banner_dark_token,
+    );
     if (!anyLeft) {
       await run(tx, 'DELETE FROM gate_logos WHERE phone = $1', [key]);
       return { deleted: true, meta: null };

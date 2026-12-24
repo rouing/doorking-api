@@ -11,7 +11,14 @@ import { one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { toText } from './text.ts';
 import { userKey } from './users.ts';
-import { deleteUserDevice, deliverToUserDevices, listUserDevices, pruneUserDevices, toDeviceInfo, type PushPayload } from './push.ts';
+import {
+  deleteUserDevice,
+  deliverToUserDevices,
+  listUserDevices,
+  pruneUserDevices,
+  toDeviceInfo,
+  type PushPayload,
+} from './push.ts';
 import type { PushSubscriptionInfo } from './types.ts';
 
 interface FcmTokenRow {
@@ -41,7 +48,10 @@ export interface FcmPayload extends Partial<PushPayload> {
 
 export interface FcmSender {
   readonly projectId: string;
-  send(token: string, payload: FcmPayload): Promise<{ ok: true } | { ok: false; unregistered: boolean; error: string }>;
+  send(
+    token: string,
+    payload: FcmPayload,
+  ): Promise<{ ok: true } | { ok: false; unregistered: boolean; error: string }>;
 }
 
 const b64url = (input: string | Buffer): string =>
@@ -90,7 +100,9 @@ export function buildFcmMessage(
     android: {
       priority,
       ...(payload.collapseKey ? { collapse_key: payload.collapseKey } : {}),
-      ...(payload.ttlSeconds !== undefined ? { ttl: `${Math.max(0, Math.round(payload.ttlSeconds))}s` } : {}),
+      ...(payload.ttlSeconds !== undefined
+        ? { ttl: `${Math.max(0, Math.round(payload.ttlSeconds))}s` }
+        : {}),
       notification: {
         channel_id: 'doorking_alerts',
         tag,
@@ -112,7 +124,9 @@ export function createFcmSender(
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured Firebase service account path from server config/env
   const raw = JSON.parse(fs.readFileSync(trimmed, 'utf8')) as Partial<ServiceAccountJson>;
   if (!raw.project_id || !raw.client_email || !raw.private_key) {
-    throw new Error(`Invalid Firebase service account JSON at ${trimmed}: missing project_id, client_email, or private_key`);
+    throw new Error(
+      `Invalid Firebase service account JSON at ${trimmed}: missing project_id, client_email, or private_key`,
+    );
   }
   const projectId = raw.project_id;
   const clientEmail = raw.client_email;
@@ -128,13 +142,15 @@ export function createFcmSender(
     }
     const nowSec = Math.floor(nowMs / 1000);
     const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-    const claims = b64url(JSON.stringify({
-      iss: clientEmail,
-      scope: 'https://www.googleapis.com/auth/firebase.messaging',
-      aud: tokenUri,
-      iat: nowSec,
-      exp: nowSec + 3600,
-    }));
+    const claims = b64url(
+      JSON.stringify({
+        iss: clientEmail,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: tokenUri,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      }),
+    );
     const signingInput = `${header}.${claims}`;
     const signature = crypto.createSign('RSA-SHA256').update(signingInput).end().sign(privateKey);
     const assertion = `${signingInput}.${b64url(signature)}`;
@@ -151,7 +167,7 @@ export function createFcmSender(
     if (!res.ok) {
       throw new Error(`FCM OAuth2 token exchange failed (HTTP ${res.status})`);
     }
-    const json = await res.json() as { access_token?: string; expires_in?: number };
+    const json = (await res.json()) as { access_token?: string; expires_in?: number };
     if (!json.access_token) throw new Error('FCM OAuth2 response missing access_token');
     cachedToken = {
       accessToken: json.access_token,
@@ -184,8 +200,11 @@ export function createFcmSender(
       });
       if (res.ok) return { ok: true };
       const text = await res.text().catch(() => '');
-      const unregistered = res.status === 404 ||
-        /UNREGISTERED|NOT_FOUND|Requested entity was not found|not a valid FCM registration token/i.test(text);
+      const unregistered =
+        res.status === 404 ||
+        /UNREGISTERED|NOT_FOUND|Requested entity was not found|not a valid FCM registration token/i.test(
+          text,
+        );
       return { ok: false, unregistered, error: `HTTP ${res.status}: ${text.slice(0, 200)}` };
     },
   };
@@ -209,11 +228,14 @@ export async function saveFcmToken(
   const hash = sessionHash ? String(sessionHash).trim() || null : null;
   const id = crypto.randomBytes(8).toString('hex');
   const now = new Date().toISOString();
-  await run(store, `INSERT INTO fcm_tokens (id, username, token, label, created_at, session_hash)
+  await run(
+    store,
+    `INSERT INTO fcm_tokens (id, username, token, label, created_at, session_hash)
     VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (token) DO UPDATE SET username = excluded.username, label = excluded.label,
       session_hash = COALESCE(excluded.session_hash, fcm_tokens.session_hash)`,
-  [id, name, token, label, now, hash]);
+    [id, name, token, label, now, hash],
+  );
   const row = await one<FcmTokenRow>(store, 'SELECT * FROM fcm_tokens WHERE token = $1', [token]);
   if (!row) throw httpError('FCM token could not be saved', 500);
   await pruneUserDevices(store, 'fcm_tokens', name, row.id);
@@ -228,7 +250,11 @@ export function listFcmTokens(store: Store, username: string): Promise<PushSubsc
 /**
  * Removes one FCM token belonging to `username` (by row `id` or raw `token`).
  */
-export function deleteFcmToken(store: Store, username: string, idOrToken: string): Promise<boolean> {
+export function deleteFcmToken(
+  store: Store,
+  username: string,
+  idOrToken: string,
+): Promise<boolean> {
   return deleteUserDevice(store, 'fcm_tokens', 'token', username, idOrToken);
 }
 
@@ -244,19 +270,29 @@ export async function sendFcmToUsers(
   { log = () => {} }: { log?: (msg: string) => void } = {},
 ): Promise<{ sent: number; failed: number; removed: number }> {
   if (!sender) return { sent: 0, failed: 0, removed: 0 };
-  return deliverToUserDevices<FcmTokenRow>(store, 'fcm_tokens', usernames, async (row) => {
-    const res = await sender.send(row.token, payload);
-    return res.ok ? res : { ok: false, remove: res.unregistered, error: res.error };
-  }, log, 'FCM push', async (removedRows) => {
-    const hashes = [...new Set(removedRows.map((r) => r.session_hash).filter((h): h is string => Boolean(h)))];
-    if (!hashes.length) return;
-    const deleted = await run(
-      store,
-      `DELETE FROM sessions WHERE token_hash = ANY($1::text[]) AND client = 'native'`,
-      [hashes],
-    );
-    if (deleted > 0) {
-      log(`FCM push: removed ${deleted} native session(s) for unregistered device(s)`);
-    }
-  });
+  return deliverToUserDevices<FcmTokenRow>(
+    store,
+    'fcm_tokens',
+    usernames,
+    async (row) => {
+      const res = await sender.send(row.token, payload);
+      return res.ok ? res : { ok: false, remove: res.unregistered, error: res.error };
+    },
+    log,
+    'FCM push',
+    async (removedRows) => {
+      const hashes = [
+        ...new Set(removedRows.map((r) => r.session_hash).filter((h): h is string => Boolean(h))),
+      ];
+      if (!hashes.length) return;
+      const deleted = await run(
+        store,
+        `DELETE FROM sessions WHERE token_hash = ANY($1::text[]) AND client = 'native'`,
+        [hashes],
+      );
+      if (deleted > 0) {
+        log(`FCM push: removed ${deleted} native session(s) for unregistered device(s)`);
+      }
+    },
+  );
 }

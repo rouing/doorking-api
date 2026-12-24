@@ -22,11 +22,16 @@ interface SchemaObj {
 }
 interface OpenApiDoc {
   components: { schemas: Record<string, SchemaObj> };
-  paths: Record<string, { get?: { responses?: Record<string, { content?: Record<string, { schema?: SchemaObj }> }> } }>;
+  paths: Record<
+    string,
+    { get?: { responses?: Record<string, { content?: Record<string, { schema?: SchemaObj }> }> } }
+  >;
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OPENAPI = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'openapi.json'), 'utf8')) as OpenApiDoc;
+const OPENAPI = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'docs', 'openapi.json'), 'utf8'),
+) as OpenApiDoc;
 
 test('api/src/types.ts re-exports canonical protocol enums verbatim', () => {
   const schemas = OPENAPI.components.schemas;
@@ -40,13 +45,29 @@ test('OpenAPI GateInfo, GateCapabilities, BoardInfo, Job, and SendPreview match 
   const schemas = OPENAPI.components.schemas;
 
   const expectedGateInfoRequired = [
-    'phoneNumber', 'siteName', 'addedAt', 'role',
-    'logoUrl', 'logoDarkUrl', 'bannerUrl', 'bannerDarkUrl',
-    'logoMode', 'logoSlug', 'customDomain',
-    'systemFamily', 'connType', 'capabilities', 'openableRelays',
-    'boardModel', 'boardRevision', 'memPlus',
+    'phoneNumber',
+    'siteName',
+    'addedAt',
+    'role',
+    'logoUrl',
+    'logoDarkUrl',
+    'bannerUrl',
+    'bannerDarkUrl',
+    'logoMode',
+    'logoSlug',
+    'customDomain',
+    'systemFamily',
+    'connType',
+    'capabilities',
+    'openableRelays',
+    'boardModel',
+    'boardRevision',
+    'memPlus',
   ];
-  assert.deepEqual([...must(must(schemas.GateInfo).required)].sort(), expectedGateInfoRequired.sort());
+  assert.deepEqual(
+    [...must(must(schemas.GateInfo).required)].sort(),
+    expectedGateInfoRequired.sort(),
+  );
 
   const gateCaps = must(schemas.GateCapabilities);
   assert.ok('manualRelayRefreshOnly' in must(gateCaps.properties));
@@ -54,24 +75,34 @@ test('OpenAPI GateInfo, GateCapabilities, BoardInfo, Job, and SendPreview match 
   assert.ok('liveRelaysMessage' in must(gateCaps.properties));
 
   assert.ok('notices' in must(must(schemas.BoardInfo).properties));
-  assert.deepEqual([...must(must(schemas.BoardNotice).required)].sort(), ['code', 'message', 'severity']);
+  assert.deepEqual([...must(must(schemas.BoardNotice).required)].sort(), [
+    'code',
+    'message',
+    'severity',
+  ]);
 
   const jobProps = must(must(schemas.Job).properties);
   assert.ok('percent' in jobProps);
   assert.ok('phase' in jobProps);
 
-  const sendFieldProps = must(must(must(must(must(must(schemas.SendPreview).properties).changes).items).properties).fields?.items?.properties);
+  const sendFieldProps = must(
+    must(must(must(must(must(schemas.SendPreview).properties).changes).items).properties).fields
+      ?.items?.properties,
+  );
   assert.ok('fieldKey' in sendFieldProps);
   assert.ok('secret' in sendFieldProps);
 
-  const historyFieldProps = must(must(must(must(must(must(schemas.HistoryEvent).properties).details).items).properties).fields?.items?.properties);
+  const historyFieldProps = must(
+    must(must(must(must(must(schemas.HistoryEvent).properties).details).items).properties).fields
+      ?.items?.properties,
+  );
   assert.ok('fieldKey' in historyFieldProps);
   assert.ok('secret' in historyFieldProps);
 
   const entryHistoryFieldProps = must(
-    OPENAPI.paths['/api/gates/{phone}/residents/{code}/history']?.get
-      ?.responses?.['200']?.content?.['application/json']?.schema
-      ?.properties?.changes?.items?.properties?.fields?.items?.properties,
+    OPENAPI.paths['/api/gates/{phone}/residents/{code}/history']?.get?.responses?.['200']
+      ?.content?.['application/json']?.schema?.properties?.changes?.items?.properties?.fields?.items
+      ?.properties,
   );
   assert.ok('fieldKey' in entryHistoryFieldProps);
   assert.ok('secret' in entryHistoryFieldProps);
@@ -80,12 +111,33 @@ test('OpenAPI GateInfo, GateCapabilities, BoardInfo, Job, and SendPreview match 
   const radioProps = must(must(schemas.RadioSettingsValues).properties);
   assert.deepEqual(Object.keys(radioProps).sort(), expectedRadioKeys);
   const updateRadioProps = must(must(schemas.BridgeRadioUpdateRequest).properties);
-  assert.deepEqual(Object.keys(updateRadioProps).filter((k) => k !== 'farUnitAcknowledged').sort(), expectedRadioKeys);
+  assert.deepEqual(
+    Object.keys(updateRadioProps)
+      .filter((k) => k !== 'farUnitAcknowledged')
+      .sort(),
+    expectedRadioKeys,
+  );
   for (const spec of RADIO_FIELDS) {
-    assert.equal(must(radioProps[spec.key]).minimum, spec.min, `RadioSettingsValues.${spec.key}.minimum`);
-    assert.equal(must(radioProps[spec.key]).maximum, spec.max, `RadioSettingsValues.${spec.key}.maximum`);
-    assert.equal(must(updateRadioProps[spec.key]).minimum, spec.min, `BridgeRadioUpdateRequest.${spec.key}.minimum`);
-    assert.equal(must(updateRadioProps[spec.key]).maximum, spec.max, `BridgeRadioUpdateRequest.${spec.key}.maximum`);
+    assert.equal(
+      must(radioProps[spec.key]).minimum,
+      spec.min,
+      `RadioSettingsValues.${spec.key}.minimum`,
+    );
+    assert.equal(
+      must(radioProps[spec.key]).maximum,
+      spec.max,
+      `RadioSettingsValues.${spec.key}.maximum`,
+    );
+    assert.equal(
+      must(updateRadioProps[spec.key]).minimum,
+      spec.min,
+      `BridgeRadioUpdateRequest.${spec.key}.minimum`,
+    );
+    assert.equal(
+      must(updateRadioProps[spec.key]).maximum,
+      spec.max,
+      `BridgeRadioUpdateRequest.${spec.key}.maximum`,
+    );
   }
 
   assert.ok(must(must(schemas.SettingField).required).includes('kind'));
@@ -101,9 +153,21 @@ test('series30Adapter resident diffs attach fieldKey without setting secret', ()
   const phone = Buffer.alloc(dk.FULLHTTP_PHONE_LEN, 0xff);
   const cards = Buffer.alloc(dk.FULLHTTP_CARDS_LEN, 0xff);
   names.writeUInt8(3, 0x10);
-  const before = dk.unpackFullHttpBin(packFullHttpBin({ 'names.bin': names, 'phone.bin': phone, 'cards.bin': cards }));
-  const emptyBufs = { names: Buffer.from(before['names.bin']), phone: Buffer.from(before['phone.bin']), cards: Buffer.from(before['cards.bin']), areaCodeMode: 255 as const };
-  const added = dk.addEntry(emptyBufs, { directoryCode: '101', name: 'Doe, Jane', phone: '5550101', entryCode: '1234' });
+  const before = dk.unpackFullHttpBin(
+    packFullHttpBin({ 'names.bin': names, 'phone.bin': phone, 'cards.bin': cards }),
+  );
+  const emptyBufs = {
+    names: Buffer.from(before['names.bin']),
+    phone: Buffer.from(before['phone.bin']),
+    cards: Buffer.from(before['cards.bin']),
+    areaCodeMode: 255 as const,
+  };
+  const added = dk.addEntry(emptyBufs, {
+    directoryCode: '101',
+    name: 'Doe, Jane',
+    phone: '5550101',
+    entryCode: '1234',
+  });
   const after = { 'names.bin': added.names, 'phone.bin': added.phone, 'cards.bin': added.cards };
   const changes = dk.series30Adapter.directory.changeDetails(before, null, after, null);
   const resident = changes.find((c) => c.key === '101');

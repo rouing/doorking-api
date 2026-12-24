@@ -12,7 +12,11 @@ import { bridgeDeviceRoutes } from './bridges/device-routes.ts';
 import { bridgeOtaRoutes } from './bridges/ota-routes.ts';
 import { createBridgeRouteHelpers } from './bridges/shared.ts';
 
-export { bridgeGatePrecheck, scanBridgeFilesForTrigger, verifyBridgeClaim } from './bridges/shared.ts';
+export {
+  bridgeGatePrecheck,
+  scanBridgeFilesForTrigger,
+  verifyBridgeClaim,
+} from './bridges/shared.ts';
 
 export function bridgesRoutes(modules: Modules): Route[] {
   const helpers = createBridgeRouteHelpers(modules);

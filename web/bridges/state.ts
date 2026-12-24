@@ -49,9 +49,18 @@ export function createBridgeState(deps: BridgesDeps) {
   const adminReadUserLimiter = new RateLimiterMemory({ points: 30, duration: 60 });
   const adminWriteUserLimiter = new RateLimiterMemory({ points: 10, duration: 60 });
   const adminWriteDeviceLimiter = new RateLimiterMemory({ points: 10, duration: 60 });
-  const pendingConsoleAuthLimiter = new RateLimiterMemory({ points: 3, duration: UPGRADE_WINDOW_S });
-  const pendingConsoleAuthAddrLimiter = new RateLimiterMemory({ points: 10, duration: UPGRADE_WINDOW_S });
-  const registeredConsoleAuthLimiter = new RateLimiterMemory({ points: 3, duration: UPGRADE_WINDOW_S });
+  const pendingConsoleAuthLimiter = new RateLimiterMemory({
+    points: 3,
+    duration: UPGRADE_WINDOW_S,
+  });
+  const pendingConsoleAuthAddrLimiter = new RateLimiterMemory({
+    points: 10,
+    duration: UPGRADE_WINDOW_S,
+  });
+  const registeredConsoleAuthLimiter = new RateLimiterMemory({
+    points: 3,
+    duration: UPGRADE_WINDOW_S,
+  });
   const otaRequestLimiter = new RateLimiterMemory({ points: 1, duration: 10 });
 
   let clearConfigTrialHook: ((deviceId: string) => void) | null = null;
@@ -84,7 +93,9 @@ export function createBridgeState(deps: BridgesDeps) {
     }
   }
 
-  async function consumeClaimAttempt(deviceId: string): Promise<{ allowed: boolean; isFifth: boolean }> {
+  async function consumeClaimAttempt(
+    deviceId: string,
+  ): Promise<{ allowed: boolean; isFifth: boolean }> {
     try {
       const res = await claimFailLimiter.consume(deviceId);
       return { allowed: true, isFifth: res.consumedPoints >= 5 };
@@ -165,11 +176,13 @@ export function createBridgeState(deps: BridgesDeps) {
     clearPendingTimers(entry);
     entry.claimCodeHash = null;
     pendingDevices.delete(deviceId);
-    void dk.run(
-      deps.store,
-      `UPDATE bridge_console_auth SET status = 'expired' WHERE device_id = $1 AND status = 'pending'`,
-      [deviceId],
-    ).catch(deps.logged('bridge', 'Expire pending console auth failed'));
+    void dk
+      .run(
+        deps.store,
+        `UPDATE bridge_console_auth SET status = 'expired' WHERE device_id = $1 AND status = 'pending'`,
+        [deviceId],
+      )
+      .catch(deps.logged('bridge', 'Expire pending console auth failed'));
   }
 
   function evictOldestPending(addrKey?: string): boolean {
@@ -177,7 +190,8 @@ export function createBridgeState(deps: BridgesDeps) {
     let oldest: PendingBridgeDevice | null = null;
     for (const entry of pendingDevices.values()) {
       if (addrKey && entry.addrKey !== addrKey) continue;
-      const hasLiveButton = entry.lastButtonAt !== null && now - entry.lastButtonAt <= BOOT_BUTTON_WINDOW_MS;
+      const hasLiveButton =
+        entry.lastButtonAt !== null && now - entry.lastButtonAt <= BOOT_BUTTON_WINDOW_MS;
       if (entry.hasActiveConsoleAuth || hasLiveButton) continue;
       if (!oldest || entry.authAt < oldest.authAt) {
         oldest = entry;
@@ -237,7 +251,10 @@ export function createBridgeState(deps: BridgesDeps) {
     };
   }
 
-  function closePending(deviceId: string, code: number = dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED): void {
+  function closePending(
+    deviceId: string,
+    code: number = dk.BRIDGE_CLOSE_CODES.PENDING_EXPIRED,
+  ): void {
     const entry = pendingDevices.get(deviceId);
     if (!entry) return;
     removePending(deviceId, entry.ws);
@@ -314,7 +331,11 @@ export function createBridgeState(deps: BridgesDeps) {
     };
   }
 
-  function disconnectLive(deviceId: string, code: number = dk.BRIDGE_CLOSE_CODES.NORMAL, reason = 'forgotten'): void {
+  function disconnectLive(
+    deviceId: string,
+    code: number = dk.BRIDGE_CLOSE_CODES.NORMAL,
+    reason = 'forgotten',
+  ): void {
     const ws = liveSockets.get(deviceId);
     if (ws) {
       liveSockets.delete(deviceId);
@@ -327,7 +348,6 @@ export function createBridgeState(deps: BridgesDeps) {
     }
   }
 
-
   function revokeLive(deviceId: string): void {
     clearConfigTrial(deviceId);
     disconnectLive(deviceId, dk.BRIDGE_CLOSE_CODES.REVOKED);
@@ -339,24 +359,66 @@ export function createBridgeState(deps: BridgesDeps) {
 
   return {
     startedAt,
-    wss, allSockets, liveSockets, pendingDevices, unauthByAddr,
+    wss,
+    allSockets,
+    liveSockets,
+    pendingDevices,
+    unauthByAddr,
     getUnauthTotal: () => unauthTotal,
-    incUnauthTotal: () => { unauthTotal++; },
-    decUnauthTotal: () => { unauthTotal = Math.max(0, unauthTotal - 1); },
+    incUnauthTotal: () => {
+      unauthTotal++;
+    },
+    decUnauthTotal: () => {
+      unauthTotal = Math.max(0, unauthTotal - 1);
+    },
     isStopping: () => stopping,
-    setStopping: (v: boolean) => { stopping = v; },
-    lastConnectedAt, offlineSince, offlineAlertSent, lastDupHistoryAt, lastAuthFailHistoryAt, lastRadioAlertAt,
-    usedNonces, configTrials, otaTracker, consoleSessions,
-    upgradeLimiter, authFailLimiter, claimFailLimiter, userRegisterLimiter,
-    adminReadUserLimiter, adminWriteUserLimiter, adminWriteDeviceLimiter,
-    pendingConsoleAuthLimiter, pendingConsoleAuthAddrLimiter, registeredConsoleAuthLimiter, otaRequestLimiter,
+    setStopping: (v: boolean) => {
+      stopping = v;
+    },
+    lastConnectedAt,
+    offlineSince,
+    offlineAlertSent,
+    lastDupHistoryAt,
+    lastAuthFailHistoryAt,
+    lastRadioAlertAt,
+    usedNonces,
+    configTrials,
+    otaTracker,
+    consoleSessions,
+    upgradeLimiter,
+    authFailLimiter,
+    claimFailLimiter,
+    userRegisterLimiter,
+    adminReadUserLimiter,
+    adminWriteUserLimiter,
+    adminWriteDeviceLimiter,
+    pendingConsoleAuthLimiter,
+    pendingConsoleAuthAddrLimiter,
+    registeredConsoleAuthLimiter,
+    otaRequestLimiter,
     setClearConfigTrialHook,
-    isInStartupGrace, wasRecentlyConnected,
-    isAuthRateLimited, recordAuthFailure,
-    consumeClaimAttempt, resetClaimFailures, consumeUserRegistration, consumeAdminRead, consumeAdminWrite,
-    pingForDuplicate, clearPendingTimers, removePending, evictOldestPending, schedulePendingExpiry,
-    getPending, getPendingInfo, closePending, promotePendingToRegistered,
-    makeConnHandle, disconnectLive, revokeLive, pushState,
+    isInStartupGrace,
+    wasRecentlyConnected,
+    isAuthRateLimited,
+    recordAuthFailure,
+    consumeClaimAttempt,
+    resetClaimFailures,
+    consumeUserRegistration,
+    consumeAdminRead,
+    consumeAdminWrite,
+    pingForDuplicate,
+    clearPendingTimers,
+    removePending,
+    evictOldestPending,
+    schedulePendingExpiry,
+    getPending,
+    getPendingInfo,
+    closePending,
+    promotePendingToRegistered,
+    makeConnHandle,
+    disconnectLive,
+    revokeLive,
+    pushState,
   };
 }
 export type BridgeState = ReturnType<typeof createBridgeState>;

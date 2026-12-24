@@ -4,7 +4,7 @@ severity: error
 message: Avoid template-string interpolation in SQL passed to all()/one()/run() inside api/web/ routes; use bound $1/$2 parameters.
 note: Keep route SQL static and pass user/request values through the parameter array (`all(store, 'SELECT ... WHERE id = $1', [id])`).
 files:
-  - "web/**/*.ts"
+  - 'web/**/*.ts'
 rule:
   any:
     - pattern: all($S, $SQL)

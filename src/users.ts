@@ -27,7 +27,8 @@ export const ALERT_CATEGORIES: readonly AlertCategory[] = [
   'adminAudit',
 ] as const;
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
 /**
  * Normalizes per-category email/push alert preferences.
@@ -51,7 +52,12 @@ export function normalizeAlertPrefs(raw: unknown, notifyAlerts: boolean): AlertP
 
 const PASSWORD_MAX = 200;
 const SCRYPT = { N: 32768, r: 8, p: 1, keylen: 64 };
-const scrypt = promisify(crypto.scrypt) as (password: string, salt: Buffer, len: number, options: crypto.ScryptOptions) => Promise<Buffer>;
+const scrypt = promisify(crypto.scrypt) as (
+  password: string,
+  salt: Buffer,
+  len: number,
+  options: crypto.ScryptOptions,
+) => Promise<Buffer>;
 
 /**
  * email: the verified address ('' none); pendingEmail: an address waiting for its confirmation link. phone: E.164
@@ -60,13 +66,40 @@ const scrypt = promisify(crypto.scrypt) as (password: string, salt: Buffer, len:
  * password (accounts created or accepted through single sign-on have none until they set one with a reset link).
  */
 export interface User {
-  username: string; email: string; pendingEmail: string; phone: string; dark: boolean; mustChangePassword: boolean; notifyAccess: boolean;
-  notifyAlerts: boolean; alertPrefs: AlertPrefs; hiddenRelays: Record<string, number[]>; invited: boolean; hasPassword: boolean; createdAt: string; createdBy: string; lastSignIn: string | null; signIns: number;
+  username: string;
+  email: string;
+  pendingEmail: string;
+  phone: string;
+  dark: boolean;
+  mustChangePassword: boolean;
+  notifyAccess: boolean;
+  notifyAlerts: boolean;
+  alertPrefs: AlertPrefs;
+  hiddenRelays: Record<string, number[]>;
+  invited: boolean;
+  hasPassword: boolean;
+  createdAt: string;
+  createdBy: string;
+  lastSignIn: string | null;
+  signIns: number;
   resetAt: string | null; // the last password reset by email link
 }
 interface UserRow {
-  username: string; password_hash: string; email: string | null; pending_email: string | null; phone: string | null; dark: boolean; must_change: boolean;
-  notify_access: boolean; notify_alerts: boolean; alert_prefs?: unknown; hidden_relays?: Record<string, unknown> | null; created_at: string; created_by: string; last_sign_in: string | null; sign_ins: number;
+  username: string;
+  password_hash: string;
+  email: string | null;
+  pending_email: string | null;
+  phone: string | null;
+  dark: boolean;
+  must_change: boolean;
+  notify_access: boolean;
+  notify_alerts: boolean;
+  alert_prefs?: unknown;
+  hidden_relays?: Record<string, unknown> | null;
+  created_at: string;
+  created_by: string;
+  last_sign_in: string | null;
+  sign_ins: number;
   reset_at: string | null;
 }
 /**
@@ -89,17 +122,31 @@ function normalizeGateRelayMap(raw: unknown): Record<string, number[]> {
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const phone = String(k).replace(/\D/g, '');
     if (!phone || !Array.isArray(v)) continue;
-    const list = [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 18))].sort((a, b) => a - b);
+    const list = [
+      ...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 18)),
+    ].sort((a, b) => a - b);
     if (list.length) out[phone] = list;
   }
   return out;
 }
 
 const fromRow = (row: UserRow): User => ({
-  username: row.username, email: row.email || '', pendingEmail: row.pending_email || '', phone: row.phone || '', dark: row.dark, mustChangePassword: row.must_change,
-  notifyAccess: row.notify_access, notifyAlerts: row.notify_alerts, alertPrefs: normalizeAlertPrefs(row.alert_prefs, row.notify_alerts),
+  username: row.username,
+  email: row.email || '',
+  pendingEmail: row.pending_email || '',
+  phone: row.phone || '',
+  dark: row.dark,
+  mustChangePassword: row.must_change,
+  notifyAccess: row.notify_access,
+  notifyAlerts: row.notify_alerts,
+  alertPrefs: normalizeAlertPrefs(row.alert_prefs, row.notify_alerts),
   hiddenRelays: normalizeGateRelayMap(row.hidden_relays),
-  invited: row.password_hash === NO_PASSWORD, hasPassword: hasPasswordHash(row.password_hash), createdAt: row.created_at, createdBy: row.created_by, lastSignIn: row.last_sign_in, signIns: row.sign_ins,
+  invited: row.password_hash === NO_PASSWORD,
+  hasPassword: hasPasswordHash(row.password_hash),
+  createdAt: row.created_at,
+  createdBy: row.created_by,
+  lastSignIn: row.last_sign_in,
+  signIns: row.sign_ins,
   resetAt: row.reset_at ? new Date(row.reset_at).toISOString() : null,
 });
 
@@ -113,15 +160,19 @@ const fromRow = (row: UserRow): User => ({
 export function checkUsername(given: unknown): string {
   const name = userKey(given);
   if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(name)) {
-    throw httpError('Username must be 3-32 letters, digits, dots, dashes or underscores, starting with a letter or digit');
+    throw httpError(
+      'Username must be 3-32 letters, digits, dots, dashes or underscores, starting with a letter or digit',
+    );
   }
   return name;
 }
 
 export function checkPassword(password: unknown): string {
   const text = toText(password);
-  if (text.length < PASSWORD_MIN) throw httpError(`Password must be at least ${PASSWORD_MIN} characters`);
-  if (text.length > PASSWORD_MAX) throw httpError(`Password must be at most ${PASSWORD_MAX} characters`);
+  if (text.length < PASSWORD_MIN)
+    throw httpError(`Password must be at least ${PASSWORD_MIN} characters`);
+  if (text.length > PASSWORD_MAX)
+    throw httpError(`Password must be at most ${PASSWORD_MAX} characters`);
   return text;
 }
 
@@ -133,11 +184,15 @@ export function checkUserPhone(given: unknown): string {
   const raw = toText(given).trim();
   if (!raw) return '';
   if (!/^\+?[\d\s().-]+$/.test(raw)) {
-    throw httpError('A phone number may only have digits, spaces, dashes, brackets and a leading +');
+    throw httpError(
+      'A phone number may only have digits, spaces, dashes, brackets and a leading +',
+    );
   }
   const parsed = parsePhoneNumberFromString(raw, raw.startsWith('+') ? undefined : 'US');
   if (!parsed || !parsed.isPossible()) {
-    throw httpError('Enter a 10-digit US/Canada number, or + and the country code (for example +44 20 7946 0958)');
+    throw httpError(
+      'Enter a 10-digit US/Canada number, or + and the country code (for example +44 20 7946 0958)',
+    );
   }
   return parsed.number;
 }
@@ -154,8 +209,12 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   const [kind, n, r, p, salt, hash] = String(stored).split('$');
   if (kind !== 'scrypt' || !salt || !hash) return false;
   const want = Buffer.from(hash, 'base64');
-  const got = await scrypt(password, Buffer.from(salt, 'base64'), want.length,
-    { N: Number(n), r: Number(r), p: Number(p), maxmem: 128 * Number(n) * Number(r) * 2 });
+  const got = await scrypt(password, Buffer.from(salt, 'base64'), want.length, {
+    N: Number(n),
+    r: Number(r),
+    p: Number(p),
+    maxmem: 128 * Number(n) * Number(r) * 2,
+  });
   return crypto.timingSafeEqual(got, want);
 }
 /** Compared against when the username is unknown, so a wrong username takes as long as a wrong password. */
@@ -174,12 +233,20 @@ export async function userCount(store: Store): Promise<number> {
  * @returns Promise resolving to `User | null`.
  */
 export async function getUser(store: Store, username: string): Promise<User | null> {
-  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1', [userKey(username)]);
+  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1', [
+    userKey(username),
+  ]);
   return row ? fromRow(row) : null;
 }
 
 const emailTaken = async (store: Store, email: string, except = '') =>
-  Boolean(email && await one(store, 'SELECT 1 AS x FROM users WHERE LOWER(email) = $1 AND username <> $2', [email, except]));
+  Boolean(
+    email &&
+    (await one(store, 'SELECT 1 AS x FROM users WHERE LOWER(email) = $1 AND username <> $2', [
+      email,
+      except,
+    ])),
+  );
 
 /**
  * Drops the "choose a new password" requirement (the account can't use a password: a linked provider turns them off).
@@ -197,19 +264,44 @@ export async function clearMustChangePassword(store: Store, username: string): P
  * the user sets one through their invitation link (acceptInvite). Throws 409 when the username or email is taken.
  */
 interface CreateUserParams {
-  username: unknown; password?: unknown; email?: unknown; createdBy: string; mustChangePassword?: boolean; invite?: boolean;
+  username: unknown;
+  password?: unknown;
+  email?: unknown;
+  createdBy: string;
+  mustChangePassword?: boolean;
+  invite?: boolean;
 }
-export async function createUser(store: Store, { username, password, email = '', createdBy, mustChangePassword = true, invite = false }:
-  CreateUserParams): Promise<User> {
+export async function createUser(
+  store: Store,
+  {
+    username,
+    password,
+    email = '',
+    createdBy,
+    mustChangePassword = true,
+    invite = false,
+  }: CreateUserParams,
+): Promise<User> {
   const name = checkUsername(username);
   const mail = checkEmail(email);
   if (invite && !mail) throw httpError('An invitation needs an email address');
   const hash = invite ? NO_PASSWORD : await hashPassword(checkPassword(password));
   if (await getUser(store, name)) throw httpError(`The username "${name}" is already taken`, 409);
-  if (await emailTaken(store, mail)) throw httpError('That email address is already used by another account', 409);
-  const added = await run(store, `INSERT INTO users (username, password_hash, pending_email, dark, must_change, created_at, created_by, sign_ins)
+  if (await emailTaken(store, mail))
+    throw httpError('That email address is already used by another account', 409);
+  const added = await run(
+    store,
+    `INSERT INTO users (username, password_hash, pending_email, dark, must_change, created_at, created_by, sign_ins)
     VALUES ($1, $2, $3, false, $4, $5, $6, 0) ON CONFLICT (username) DO NOTHING`,
-  [name, hash, mail || null, invite ? false : mustChangePassword, new Date().toISOString(), userKey(createdBy)]);
+    [
+      name,
+      hash,
+      mail || null,
+      invite ? false : mustChangePassword,
+      new Date().toISOString(),
+      userKey(createdBy),
+    ],
+  );
   if (!added) throw httpError(`The username "${name}" is already taken`, 409); // created at the same moment
   const created = await getUser(store, name);
   if (!created) throw new Error(`Failed to load created user "${name}"`);
@@ -224,19 +316,33 @@ export async function createUser(store: Store, { username, password, email = '',
  * @param password - Plain-text password.
  * @returns Promise resolving to `User`.
  */
-export async function acceptInvite(store: Store, username: string, password: unknown, expectedEmail = ''): Promise<User> {
+export async function acceptInvite(
+  store: Store,
+  username: string,
+  password: unknown,
+  expectedEmail = '',
+): Promise<User> {
   const name = userKey(username);
   const hash = await hashPassword(checkPassword(password));
   return takeInvite(store, name, hash, expectedEmail);
 }
 // Sets the password hash only while it still has none (single UPDATE so concurrent accepts can't both win).
-async function takeInvite(store: Store, name: string, hash: string, expectedEmail = ''): Promise<User> {
+async function takeInvite(
+  store: Store,
+  name: string,
+  hash: string,
+  expectedEmail = '',
+): Promise<User> {
   return transaction(store, async (tx) => {
-    const row = await one<{ pending_email: string | null }>(tx,
-      'UPDATE users SET password_hash = $2, must_change = false WHERE username = $1 AND password_hash = $3 RETURNING pending_email', [name, hash, NO_PASSWORD]);
+    const row = await one<{ pending_email: string | null }>(
+      tx,
+      'UPDATE users SET password_hash = $2, must_change = false WHERE username = $1 AND password_hash = $3 RETURNING pending_email',
+      [name, hash, NO_PASSWORD],
+    );
     if (!row) throw httpError('This invitation was already used. Sign in instead.', 409);
     const expected = userKey(expectedEmail);
-    const mail = row.pending_email && (!expected || expected === row.pending_email) ? row.pending_email : null;
+    const mail =
+      row.pending_email && (!expected || expected === row.pending_email) ? row.pending_email : null;
     if (mail && !(await emailTaken(tx, mail, name))) await confirmEmail(tx, name, mail);
     const accepted = await getUser(tx, name);
     if (!accepted) throw new Error(`Failed to load invited user "${name}"`);
@@ -253,7 +359,11 @@ async function takeInvite(store: Store, name: string, hash: string, expectedEmai
  * @param [expectedEmail] - Optional invited email from the token to verify against `pending_email`.
  * @returns Promise resolving to `User`.
  */
-export async function acceptInviteWithSso(store: Store, username: string, expectedEmail = ''): Promise<User> {
+export async function acceptInviteWithSso(
+  store: Store,
+  username: string,
+  expectedEmail = '',
+): Promise<User> {
   return takeInvite(store, userKey(username), SSO_ONLY, expectedEmail);
 }
 
@@ -271,21 +381,33 @@ export async function acceptInviteWithSso(store: Store, username: string, expect
  */
 /** Normalizes an email local-part into a valid 3–28 character username base, appending `-{attempt}` safely within 32 chars. */
 function usernameCandidate(email: string, attempt: number): string {
-  let base = (email.split('@')[0] ?? '').replace(/[^a-z0-9._-]+/g, '.').replace(/^[^a-z0-9]+/, '').slice(0, 28).replace(/[._-]+$/, '');
+  let base = (email.split('@')[0] ?? '')
+    .replace(/[^a-z0-9._-]+/g, '.')
+    .replace(/^[^a-z0-9]+/, '')
+    .slice(0, 28)
+    .replace(/[._-]+$/, '');
   if (base.length < 3) base = `${base || 'user'}${'000'.slice(base.length)}`.slice(0, 28);
   if (attempt === 1) return base;
   const suffix = `-${attempt}`;
   return `${base.slice(0, Math.max(3, 32 - suffix.length))}${suffix}`;
 }
 
-export async function createSsoUser(store: Store, { email, createdBy }: { email: unknown; createdBy: string }): Promise<User> {
+export async function createSsoUser(
+  store: Store,
+  { email, createdBy }: { email: unknown; createdBy: string },
+): Promise<User> {
   const mail = checkEmail(email);
   if (!mail) throw httpError('An email address is needed');
-  if (await emailTaken(store, mail)) throw httpError('That email address is already used by another account', 409);
+  if (await emailTaken(store, mail))
+    throw httpError('That email address is already used by another account', 409);
   for (;;) {
     const name = await uniqueUsernameForEmail(store, mail);
-    const added = await run(store, `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
-      VALUES ($1, $2, $3, false, false, $4, $5, 0) ON CONFLICT (username) DO NOTHING`, [name, SSO_ONLY, mail, new Date().toISOString(), userKey(createdBy)]);
+    const added = await run(
+      store,
+      `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
+      VALUES ($1, $2, $3, false, false, $4, $5, 0) ON CONFLICT (username) DO NOTHING`,
+      [name, SSO_ONLY, mail, new Date().toISOString(), userKey(createdBy)],
+    );
     if (added) {
       const created = await getUser(store, name);
       if (!created) throw new Error(`Failed to load created SSO user "${name}"`);
@@ -302,11 +424,20 @@ export async function confirmEmail(store: Store, username: string, address: stri
   const name = userKey(username);
   const mail = userKey(address);
   await transaction(store, async (tx) => {
-    const row = await one<{ pending_email: string | null }>(tx, 'SELECT pending_email FROM users WHERE username = $1 FOR UPDATE', [name]);
-    if (!row || row.pending_email !== mail) throw httpError('This link is for an address that is no longer waiting to be confirmed');
-    if (await emailTaken(tx, mail, name)) throw httpError('That email address is already used by another account', 409);
-    await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [name, mail]);
-    await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind = \'reset\'', [name]); // links sent to the old address
+    const row = await one<{ pending_email: string | null }>(
+      tx,
+      'SELECT pending_email FROM users WHERE username = $1 FOR UPDATE',
+      [name],
+    );
+    if (!row || row.pending_email !== mail)
+      throw httpError('This link is for an address that is no longer waiting to be confirmed');
+    if (await emailTaken(tx, mail, name))
+      throw httpError('That email address is already used by another account', 409);
+    await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [
+      name,
+      mail,
+    ]);
+    await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'reset'", [name]); // links sent to the old address
   });
   const updated = await getUser(store, name);
   if (!updated) throw new Error(`Failed to load user "${name}" after email confirmation`);
@@ -323,7 +454,11 @@ export async function confirmEmail(store: Store, username: string, address: stri
 export async function userForReset(store: Store, identifier: unknown): Promise<User | null> {
   const id = userKey(identifier);
   if (!id) return null;
-  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE (username = $1 OR email = $1) AND email IS NOT NULL', [id]);
+  const row = await one<UserRow>(
+    store,
+    'SELECT * FROM users WHERE (username = $1 OR email = $1) AND email IS NOT NULL',
+    [id],
+  );
   return row && row.password_hash !== NO_PASSWORD ? fromRow(row) : null;
 }
 
@@ -336,8 +471,17 @@ export async function userForReset(store: Store, identifier: unknown): Promise<U
  * @param [category] - Specific alert category to filter by.
  * @returns Promise resolving to `{ username: string; email: string }[]`.
  */
-export async function alertRecipients(store: Store, phone: string, category?: AlertCategory): Promise<{ username: string; email: string }[]> {
-  const rows = await all<{ username: string; email: string; notify_alerts: boolean; alert_prefs: unknown }>(
+export async function alertRecipients(
+  store: Store,
+  phone: string,
+  category?: AlertCategory,
+): Promise<{ username: string; email: string }[]> {
+  const rows = await all<{
+    username: string;
+    email: string;
+    notify_alerts: boolean;
+    alert_prefs: unknown;
+  }>(
     store,
     `SELECT u.username, u.email, u.notify_alerts, u.alert_prefs FROM gate_access a JOIN users u ON u.username = a.username
       WHERE a.phone = $1 AND a.role = 'admin' AND u.email IS NOT NULL`,
@@ -362,16 +506,26 @@ export async function alertRecipients(store: Store, phone: string, category?: Al
  * @param [refuse] - Asked before the password is checked.
  * @returns Promise resolving to `User | null`.
  */
-export async function authenticate(store: Store, username: string, password: unknown,
-  refuse?: (name: string) => Promise<string | null>): Promise<User | null> {
-  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1 OR (email = $1 AND email IS NOT NULL)', [userKey(username)]);
+export async function authenticate(
+  store: Store,
+  username: string,
+  password: unknown,
+  refuse?: (name: string) => Promise<string | null>,
+): Promise<User | null> {
+  const row = await one<UserRow>(
+    store,
+    'SELECT * FROM users WHERE username = $1 OR (email = $1 AND email IS NOT NULL)',
+    [userKey(username)],
+  );
   /**
    * An account whose password sign-in is refused is checked against the dummy hash too, so the answer is the same
    * whether or not the old password was right.
    */
   const why = row && refuse ? await refuse(row.username) : null;
   const usable = row && !why && hasPasswordHash(row.password_hash);
-  const ok = await verifyPassword(toText(password), usable ? row.password_hash : await DUMMY_HASH) && usable;
+  const ok =
+    (await verifyPassword(toText(password), usable ? row.password_hash : await DUMMY_HASH)) &&
+    usable;
   if (!row || !ok) return null;
   await recordSignIn(store, row.username);
   return getUser(store, row.username);
@@ -384,7 +538,11 @@ export async function authenticate(store: Store, username: string, password: unk
  * @param username - Local account username.
  */
 export async function recordSignIn(store: Store, username: string): Promise<void> {
-  await run(store, 'UPDATE users SET last_sign_in = $2, sign_ins = sign_ins + 1 WHERE username = $1', [userKey(username), new Date().toISOString()]);
+  await run(
+    store,
+    'UPDATE users SET last_sign_in = $2, sign_ins = sign_ins + 1 WHERE username = $1',
+    [userKey(username), new Date().toISOString()],
+  );
 }
 
 /**
@@ -397,7 +555,11 @@ export async function recordSignIn(store: Store, username: string): Promise<void
 export async function findUserByEmail(store: Store, email: string): Promise<User | null> {
   const mail = userKey(email);
   if (!mail) return null;
-  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE email = $1 OR pending_email = $1 ORDER BY (email = $1) DESC LIMIT 1', [mail]);
+  const row = await one<UserRow>(
+    store,
+    'SELECT * FROM users WHERE email = $1 OR pending_email = $1 ORDER BY (email = $1) DESC LIMIT 1',
+    [mail],
+  );
   return row ? fromRow(row) : null;
 }
 
@@ -409,9 +571,11 @@ export async function findUserByEmail(store: Store, email: string): Promise<User
 export async function findUserForPortalBind(store: Store, email: string): Promise<User | null> {
   const mail = userKey(email);
   if (!mail) return null;
-  const row = await one<UserRow>(store,
+  const row = await one<UserRow>(
+    store,
     "SELECT * FROM users WHERE email = $1 OR (pending_email = $1 AND password_hash = '!') ORDER BY (email = $1) DESC LIMIT 1",
-    [mail]);
+    [mail],
+  );
   return row ? fromRow(row) : null;
 }
 
@@ -423,7 +587,7 @@ export async function uniqueUsernameForEmail(store: Store, email: string): Promi
   if (!mail) throw httpError('An email address is needed');
   for (let i = 1; ; i++) {
     const candidate = usernameCandidate(mail, i);
-    if (!await getUser(store, candidate)) return candidate;
+    if (!(await getUser(store, candidate))) return candidate;
   }
 }
 
@@ -452,8 +616,14 @@ export async function deleteUserCompletely(store: Store, username: string): Prom
 }
 
 /** True when `password` matches the user's current password. */
-export async function checkOwnPassword(store: Store, username: string, password: unknown): Promise<boolean> {
-  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1', [userKey(username)]);
+export async function checkOwnPassword(
+  store: Store,
+  username: string,
+  password: unknown,
+): Promise<boolean> {
+  const row = await one<UserRow>(store, 'SELECT * FROM users WHERE username = $1', [
+    userKey(username),
+  ]);
   return row ? verifyPassword(toText(password), row.password_hash) : false;
 }
 
@@ -469,16 +639,33 @@ export async function checkOwnPassword(store: Store, username: string, password:
  * @param [options.keepSession] - The token hash to keep, or none.
  * @param [options.byEmail] - Whether the reset came from an email link (updates `reset_at`).
  */
-export async function setPassword(store: Store, username: string, password: unknown,
-  { mustChange = false, keepSession = '', byEmail = false }: { mustChange?: boolean; keepSession?: string; byEmail?: boolean } = {}): Promise<void> {
+export async function setPassword(
+  store: Store,
+  username: string,
+  password: unknown,
+  {
+    mustChange = false,
+    keepSession = '',
+    byEmail = false,
+  }: { mustChange?: boolean; keepSession?: string; byEmail?: boolean } = {},
+): Promise<void> {
   const name = userKey(username);
   const hash = await hashPassword(checkPassword(password));
   await transaction(store, async (tx) => {
-    if (!await run(tx, `UPDATE users SET password_hash = $2, must_change = $3${byEmail ? ', reset_at = now()' : ''} WHERE username = $1`, [name, hash, mustChange])) {
+    if (
+      !(await run(
+        tx,
+        `UPDATE users SET password_hash = $2, must_change = $3${byEmail ? ', reset_at = now()' : ''} WHERE username = $1`,
+        [name, hash, mustChange],
+      ))
+    ) {
       throw httpError(`No user "${name}"`, 404);
     }
-    await run(tx, 'DELETE FROM sessions WHERE username = $1 AND token_hash <> $2', [name, keepSession]);
-    await run(tx, 'DELETE FROM email_tokens WHERE username = $1 AND kind = \'reset\'', [name]); // older reset links stop working
+    await run(tx, 'DELETE FROM sessions WHERE username = $1 AND token_hash <> $2', [
+      name,
+      keepSession,
+    ]);
+    await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'reset'", [name]); // older reset links stop working
   });
 }
 
@@ -486,8 +673,13 @@ export async function setPassword(store: Store, username: string, password: unkn
  * The user's own password change: the new password must differ from the current one, which the caller has checked
  * (web/auth.ts confirmOwnPassword, with its failed-try limits).
  */
-export async function changeOwnPassword(store: Store, username: string, { current, next, keepSession }: { current: unknown; next: unknown; keepSession: string }): Promise<void> {
-  if (toText(next) === toText(current)) throw httpError('The new password must be different from the current one');
+export async function changeOwnPassword(
+  store: Store,
+  username: string,
+  { current, next, keepSession }: { current: unknown; next: unknown; keepSession: string },
+): Promise<void> {
+  if (toText(next) === toText(current))
+    throw httpError('The new password must be different from the current one');
   await setPassword(store, username, next, { keepSession });
 }
 
@@ -502,8 +694,14 @@ export async function changeOwnPassword(store: Store, username: string, { curren
  */
 async function setOwnEmail(store: Store, name: string, mail: string): Promise<void> {
   if (!mail) {
-    await run(store, 'UPDATE users SET email = NULL, pending_email = NULL WHERE username = $1', [name]);
-    await run(store, 'DELETE FROM email_tokens WHERE username = $1 AND kind IN (\'reset\', \'verify\')', [name]);
+    await run(store, 'UPDATE users SET email = NULL, pending_email = NULL WHERE username = $1', [
+      name,
+    ]);
+    await run(
+      store,
+      "DELETE FROM email_tokens WHERE username = $1 AND kind IN ('reset', 'verify')",
+      [name],
+    );
     return;
   }
   const current = await getUser(store, name);
@@ -511,7 +709,8 @@ async function setOwnEmail(store: Store, name: string, mail: string): Promise<vo
     await run(store, 'UPDATE users SET pending_email = NULL WHERE username = $1', [name]);
     return;
   }
-  if (await emailTaken(store, mail, name)) throw httpError('That email address is already used by another account', 409);
+  if (await emailTaken(store, mail, name))
+    throw httpError('That email address is already used by another account', 409);
   await run(store, 'UPDATE users SET pending_email = $2 WHERE username = $1', [name, mail]);
 }
 
@@ -530,16 +729,48 @@ async function setOwnEmail(store: Store, name: string, mail: string): Promise<vo
  * @returns Promise resolving to `User`.
  * @throws HTTP 404 error on invalid input or conflict.
  */
-export async function updateUserSettings(store: Store, username: string, { email, dark, phone, notifyAccess, notifyAlerts, alertPrefs, hiddenRelays }:
-  { email?: unknown; dark?: unknown; phone?: unknown; notifyAccess?: unknown; notifyAlerts?: unknown; alertPrefs?: unknown; hiddenRelays?: unknown }): Promise<User> {
+export async function updateUserSettings(
+  store: Store,
+  username: string,
+  {
+    email,
+    dark,
+    phone,
+    notifyAccess,
+    notifyAlerts,
+    alertPrefs,
+    hiddenRelays,
+  }: {
+    email?: unknown;
+    dark?: unknown;
+    phone?: unknown;
+    notifyAccess?: unknown;
+    notifyAlerts?: unknown;
+    alertPrefs?: unknown;
+    hiddenRelays?: unknown;
+  },
+): Promise<User> {
   const name = userKey(username);
   return transaction(store, async (tx) => {
-    const currentRow = await one<UserRow>(tx, 'SELECT * FROM users WHERE username = $1 FOR UPDATE', [name]);
+    const currentRow = await one<UserRow>(
+      tx,
+      'SELECT * FROM users WHERE username = $1 FOR UPDATE',
+      [name],
+    );
     if (!currentRow) throw httpError(`No user "${name}"`, 404);
-    if (phone !== undefined) await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [name, checkUserPhone(phone) || null]);
+    if (phone !== undefined)
+      await run(tx, 'UPDATE users SET phone = $2 WHERE username = $1', [
+        name,
+        checkUserPhone(phone) || null,
+      ]);
     if (email !== undefined) await setOwnEmail(tx, name, checkEmail(email));
-    if (dark !== undefined) await run(tx, 'UPDATE users SET dark = $2 WHERE username = $1', [name, dark === true]);
-    if (notifyAccess !== undefined) await run(tx, 'UPDATE users SET notify_access = $2 WHERE username = $1', [name, notifyAccess !== false]);
+    if (dark !== undefined)
+      await run(tx, 'UPDATE users SET dark = $2 WHERE username = $1', [name, dark === true]);
+    if (notifyAccess !== undefined)
+      await run(tx, 'UPDATE users SET notify_access = $2 WHERE username = $1', [
+        name,
+        notifyAccess !== false,
+      ]);
     if (alertPrefs !== undefined) {
       if (!isPlainObject(alertPrefs)) throw httpError('alertPrefs must be an object');
       const cur = normalizeAlertPrefs(currentRow.alert_prefs, currentRow.notify_alerts);
@@ -554,7 +785,11 @@ export async function updateUserSettings(store: Store, username: string, { email
         };
       }
       const anyEnabled = Object.values(merged).some((p) => p.email || p.push);
-      await run(tx, 'UPDATE users SET alert_prefs = $2::jsonb, notify_alerts = $3 WHERE username = $1', [name, JSON.stringify(merged), anyEnabled]);
+      await run(
+        tx,
+        'UPDATE users SET alert_prefs = $2::jsonb, notify_alerts = $3 WHERE username = $1',
+        [name, JSON.stringify(merged), anyEnabled],
+      );
     } else if (notifyAlerts !== undefined) {
       const val = notifyAlerts !== false;
       const nextPrefs = {} as AlertPrefs;
@@ -562,11 +797,18 @@ export async function updateUserSettings(store: Store, username: string, { email
         const enabled = cat === 'adminAudit' ? false : val;
         nextPrefs[cat] = { email: enabled, push: enabled };
       }
-      await run(tx, 'UPDATE users SET notify_alerts = $2, alert_prefs = $3::jsonb WHERE username = $1', [name, val, JSON.stringify(nextPrefs)]);
+      await run(
+        tx,
+        'UPDATE users SET notify_alerts = $2, alert_prefs = $3::jsonb WHERE username = $1',
+        [name, val, JSON.stringify(nextPrefs)],
+      );
     }
     if (hiddenRelays !== undefined) {
       const normalized = normalizeGateRelayMap(hiddenRelays);
-      await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [name, JSON.stringify(normalized)]);
+      await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [
+        name,
+        JSON.stringify(normalized),
+      ]);
     }
     const updated = await getUser(tx, name);
     if (!updated) throw new Error(`Failed to load updated user "${name}"`);
@@ -588,12 +830,19 @@ export async function adminUpdateUserContact(
     if (!current) throw httpError(`No user "${name}"`, 404);
     if (email !== undefined) {
       const cleaned = checkEmail(email);
-      if (cleaned && await emailTaken(tx, cleaned, name)) {
+      if (cleaned && (await emailTaken(tx, cleaned, name))) {
         throw httpError('That email address is already used by another account', 409);
       }
-      await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [name, cleaned || null]);
+      await run(tx, 'UPDATE users SET email = $2, pending_email = NULL WHERE username = $1', [
+        name,
+        cleaned || null,
+      ]);
       if (cleaned !== current.email) {
-        await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind IN ('reset', 'verify')", [name]);
+        await run(
+          tx,
+          "DELETE FROM email_tokens WHERE username = $1 AND kind IN ('reset', 'verify')",
+          [name],
+        );
       }
     }
     if (phone !== undefined) {
@@ -621,13 +870,25 @@ export async function forcePasswordReset(
   if (hasTemp) {
     checkPassword(tempPassword);
     return transaction(store, async (tx) => {
-      const before = Number((await one<{ n: number }>(tx, 'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1', [name]))?.n || 0);
+      const before = Number(
+        (
+          await one<{ n: number }>(
+            tx,
+            'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1',
+            [name],
+          )
+        )?.n || 0,
+      );
       await setPassword(tx, name, tempPassword, { mustChange: true });
       return { sessionsRevoked: before };
     });
   }
   return transaction(store, async (tx) => {
-    const updated = await run(tx, 'UPDATE users SET must_change = true, reset_at = now() WHERE username = $1', [name]);
+    const updated = await run(
+      tx,
+      'UPDATE users SET must_change = true, reset_at = now() WHERE username = $1',
+      [name],
+    );
     if (!updated) throw httpError(`No user "${name}"`, 404);
     const sessionsRevoked = await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
     return { sessionsRevoked };
@@ -643,11 +904,13 @@ export async function clearUserMfa(
 ): Promise<{ passkeysRemoved: number; biometricKeysRemoved: number }> {
   const name = userKey(username);
   return transaction(store, async (tx) => {
-    if (!await one(tx, 'SELECT 1 AS x FROM users WHERE username = $1', [name])) {
+    if (!(await one(tx, 'SELECT 1 AS x FROM users WHERE username = $1', [name]))) {
       throw httpError(`No user "${name}"`, 404);
     }
     const passkeysRemoved = await run(tx, 'DELETE FROM passkeys WHERE username = $1', [name]);
-    const biometricKeysRemoved = await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
+    const biometricKeysRemoved = await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [
+      name,
+    ]);
     await run(tx, 'UPDATE sessions SET strong_at = NULL WHERE username = $1', [name]);
     return { passkeysRemoved, biometricKeysRemoved };
   });
@@ -655,9 +918,10 @@ export async function clearUserMfa(
 
 export type SessionClient = 'web' | 'native' | 'wear';
 
-const isLongLivedClient = (client: SessionClient): boolean => client === 'native' || client === 'wear';
+const isLongLivedClient = (client: SessionClient): boolean =>
+  client === 'native' || client === 'wear';
 const normalizeSessionClient = (raw: string | null | undefined): SessionClient =>
-  (raw === 'native' ? 'native' : raw === 'wear' ? 'wear' : 'web');
+  raw === 'native' ? 'native' : raw === 'wear' ? 'wear' : 'web';
 
 export interface ActiveUserSessionInfo {
   id: string;
@@ -708,7 +972,12 @@ interface SessionInfo {
   authClass: SessionAuthClass;
 }
 
-const MCP_GRANT_SCOPES = new Set(['doorking:read', 'doorking:stage', 'doorking:portal', 'doorking:physical']);
+const MCP_GRANT_SCOPES = new Set([
+  'doorking:read',
+  'doorking:stage',
+  'doorking:portal',
+  'doorking:physical',
+]);
 
 /**
  * Validates and normalizes an optional MCP OAuth origin (`https://...` or `http://localhost...` / `http://127.0.0.1...`,
@@ -719,10 +988,16 @@ export function normalizeMcpOrigin(raw: unknown): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 255) return undefined;
   let parsed: URL;
-  try { parsed = new URL(trimmed); } catch { return undefined; }
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
   if (parsed.username || parsed.password || parsed.origin === 'null') return undefined;
   const isHttps = parsed.protocol === 'https:';
-  const isLocalHttp = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
   if (!isHttps && !isLocalHttp) return undefined;
   const origin = parsed.origin.toLowerCase();
   return origin.length <= 255 ? origin : undefined;
@@ -731,7 +1006,10 @@ export function normalizeMcpOrigin(raw: unknown): string | undefined {
 export function sanitizeMcpGrant(raw: unknown): McpGrant | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const clientName = toText(obj.clientName ?? 'AI Client').trim().slice(0, 80) || 'AI Client';
+  const clientName =
+    toText(obj.clientName ?? 'AI Client')
+      .trim()
+      .slice(0, 80) || 'AI Client';
   const scopes = Array.isArray(obj.scopes)
     ? [...new Set(obj.scopes.map(String).filter((s) => MCP_GRANT_SCOPES.has(s)))]
     : ['doorking:read'];
@@ -761,18 +1039,40 @@ const tokenHash = (token: string) => crypto.createHash('sha256').update(token).d
 export async function createSession(
   store: Store,
   username: string,
-  { strong = false, client = 'web', mcpGrant = null, gate = null, authClass = 'full' }: { strong?: boolean; client?: SessionClient; mcpGrant?: McpGrant | null; gate?: string | null; authClass?: SessionAuthClass } = {},
+  {
+    strong = false,
+    client = 'web',
+    mcpGrant = null,
+    gate = null,
+    authClass = 'full',
+  }: {
+    strong?: boolean;
+    client?: SessionClient;
+    mcpGrant?: McpGrant | null;
+    gate?: string | null;
+    authClass?: SessionAuthClass;
+  } = {},
 ): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date().toISOString();
   const sanitizedGrant = mcpGrant ? sanitizeMcpGrant(mcpGrant) : null;
-  const effectiveClass: SessionAuthClass = authClass === 'social_resident' ? 'social_resident' : 'full';
+  const effectiveClass: SessionAuthClass =
+    authClass === 'social_resident' ? 'social_resident' : 'full';
   // Social resident sessions are never granted strong (passkey-elevated) privileges.
   const effectiveStrong = effectiveClass === 'social_resident' ? false : strong;
   await run(
     store,
     'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate, auth_class) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb, $7, $8)',
-    [tokenHash(token), userKey(username), now, effectiveStrong ? now : null, client, sanitizedGrant ? JSON.stringify(sanitizedGrant) : null, gate ? phoneDigits(gate) : null, effectiveClass],
+    [
+      tokenHash(token),
+      userKey(username),
+      now,
+      effectiveStrong ? now : null,
+      client,
+      sanitizedGrant ? JSON.stringify(sanitizedGrant) : null,
+      gate ? phoneDigits(gate) : null,
+      effectiveClass,
+    ],
   );
   return token;
 }
@@ -785,19 +1085,31 @@ export async function createSession(
  * @param [now] - Reference timestamp in milliseconds (defaults to `Date.now()`).
  * @returns Promise resolving to `number`.
  */
-export async function markSessionStrong(store: Store, tokenHashValue: string, now = Date.now()): Promise<number> {
-  await run(store, 'UPDATE sessions SET strong_at = $2 WHERE token_hash = $1', [tokenHashValue, new Date(now).toISOString()]);
+export async function markSessionStrong(
+  store: Store,
+  tokenHashValue: string,
+  now = Date.now(),
+): Promise<number> {
+  await run(store, 'UPDATE sessions SET strong_at = $2 WHERE token_hash = $1', [
+    tokenHashValue,
+    new Date(now).toISOString(),
+  ]);
   return now;
 }
 
 const LOOPBACK_RE = /^(::1$|127\.|::ffff:127\.)/;
-const PRIVATE_PROXY_RE = /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::ffff:(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|f[cd][0-9a-f]{2}:)/i;
+const PRIVATE_PROXY_RE =
+  /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::ffff:(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|f[cd][0-9a-f]{2}:)/i;
 
 /**
  * The client's address. Behind Caddy/NGINX on loopback (or a private Docker/LAN subnet when trustPrivate is true),
  * the last entry of X-Forwarded-For is the proxy's view of the client; from anywhere else the header is ignored.
  */
-export function clientAddress(remote: string | undefined, forwarded: unknown, trustPrivate = false): string {
+export function clientAddress(
+  remote: string | undefined,
+  forwarded: unknown,
+  trustPrivate = false,
+): string {
   const from = remote || '';
   const trusted = trustPrivate ? PRIVATE_PROXY_RE : LOOPBACK_RE;
   if (typeof forwarded === 'string' && forwarded.trim() && trusted.test(from)) {
@@ -820,8 +1132,11 @@ export const SIGN_IN_USER_FACTOR = 10;
  * @param max - `number` value.
  * @returns `[string, number][]` result.
  */
-export const signInKeys = (user: string, ip: string, max: number): [string, number][] =>
-  [[`${user}|${ip}`, max], [`ip:${ip}`, max * SIGN_IN_IP_FACTOR], [user, max * SIGN_IN_USER_FACTOR]];
+export const signInKeys = (user: string, ip: string, max: number): [string, number][] => [
+  [`${user}|${ip}`, max],
+  [`ip:${ip}`, max * SIGN_IN_IP_FACTOR],
+  [user, max * SIGN_IN_USER_FACTOR],
+];
 
 /**
  * How a signed-in user must re-confirm who they are before a sensitive account change. strong: confirmed with a
@@ -839,7 +1154,13 @@ export type Reauth = 'ok' | 'password' | 'step-up' | 'sign-in-again';
  * when the session signed in and when the password was last reset by email link (ms).
  */
 interface ReauthState {
-  strong: boolean; hasPassword: boolean; passkeys: number; signedInAt: number; resetAt: number | null; now: number; windowMs: number;
+  strong: boolean;
+  hasPassword: boolean;
+  passkeys: number;
+  signedInAt: number;
+  resetAt: number | null;
+  now: number;
+  windowMs: number;
 }
 /**
  * Reauth needed.
@@ -850,9 +1171,17 @@ interface ReauthState {
  */
 export function reauthNeeded(state: ReauthState, change: ReauthChange): Reauth {
   if (state.strong) return 'ok';
-  if (change === 'add-passkey' && state.passkeys === 0 && state.now - state.signedInAt <= FRESH_SIGN_IN_MS) return 'ok';
+  if (
+    change === 'add-passkey' &&
+    state.passkeys === 0 &&
+    state.now - state.signedInAt <= FRESH_SIGN_IN_MS
+  )
+    return 'ok';
   if (change !== 'email' && state.passkeys > 0) {
-    const recovering = state.resetAt !== null && state.signedInAt >= state.resetAt && state.now - state.resetAt <= state.windowMs;
+    const recovering =
+      state.resetAt !== null &&
+      state.signedInAt >= state.resetAt &&
+      state.now - state.resetAt <= state.windowMs;
     if (!recovering) return 'step-up';
     if (change === 'remove-passkey') return 'ok';
   }
@@ -892,27 +1221,48 @@ export async function findSession(
     client?: string | null;
     mcp_grant?: unknown;
     auth_class?: string | null;
-  }>(store,
-    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1', [hash]);
+  }>(
+    store,
+    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1',
+    [hash],
+  );
   if (!row) return null;
   const client = normalizeSessionClient(row.client);
-  const authClass: SessionAuthClass = row.auth_class === 'social_resident' ? 'social_resident' : 'full';
+  const authClass: SessionAuthClass =
+    row.auth_class === 'social_resident' ? 'social_resident' : 'full';
   const effectiveIdleMs = isLongLivedClient(client) ? nativeIdleMs : idleMs;
   const effectiveMaxAgeMs = isLongLivedClient(client) ? nativeMaxAgeMs : maxAgeMs;
   const seen = new Date(row.last_seen).getTime();
   const now = Date.now();
-  if (now - seen > effectiveIdleMs || now - new Date(row.created_at).getTime() > effectiveMaxAgeMs) {
+  if (
+    now - seen > effectiveIdleMs ||
+    now - new Date(row.created_at).getTime() > effectiveMaxAgeMs
+  ) {
     await run(store, 'DELETE FROM sessions WHERE token_hash = $1', [hash]);
     return null;
   }
-  if (now - seen > 60000) await run(store, 'UPDATE sessions SET last_seen = $2 WHERE token_hash = $1', [hash, new Date(now).toISOString()]);
+  if (now - seen > 60000)
+    await run(store, 'UPDATE sessions SET last_seen = $2 WHERE token_hash = $1', [
+      hash,
+      new Date(now).toISOString(),
+    ]);
   return {
     tokenHash: hash,
     username: row.username,
     gate: row.gate,
     lastSeen: now,
-    strongAt: authClass === 'social_resident' ? null : (row.strong_at ? new Date(row.strong_at).getTime() : null),
-    passwordStepUpUntil: authClass === 'social_resident' ? null : (row.password_step_up_until ? new Date(row.password_step_up_until).getTime() : null),
+    strongAt:
+      authClass === 'social_resident'
+        ? null
+        : row.strong_at
+          ? new Date(row.strong_at).getTime()
+          : null,
+    passwordStepUpUntil:
+      authClass === 'social_resident'
+        ? null
+        : row.password_step_up_until
+          ? new Date(row.password_step_up_until).getTime()
+          : null,
     createdAt: new Date(row.created_at).getTime(),
     client,
     mcpGrant: sanitizeMcpGrant(row.mcp_grant),
@@ -956,10 +1306,14 @@ export async function listUserSessions(
   const out: ActiveUserSessionInfo[] = [];
   for (const row of rows) {
     const client = normalizeSessionClient(row.client);
-    const authClass: SessionAuthClass = row.auth_class === 'social_resident' ? 'social_resident' : 'full';
+    const authClass: SessionAuthClass =
+      row.auth_class === 'social_resident' ? 'social_resident' : 'full';
     const createdAtMs = new Date(row.created_at).getTime();
     const lastSeenMs = new Date(row.last_seen).getTime();
-    const expiresAt = sessionExpiryIso({ client, createdAt: createdAtMs, lastSeen: lastSeenMs }, opts);
+    const expiresAt = sessionExpiryIso(
+      { client, createdAt: createdAtMs, lastSeen: lastSeenMs },
+      opts,
+    );
     if (new Date(expiresAt).getTime() <= now) continue;
     out.push({
       id: row.token_hash.slice(0, 16),
@@ -976,19 +1330,35 @@ export async function listUserSessions(
 }
 
 /** Revokes one active session belonging to `username` by its 16-hex prefix ID. */
-export async function revokeUserSession(store: Store, username: string, sessionId: string): Promise<boolean> {
-  const prefix = String(sessionId || '').trim().toLowerCase();
+export async function revokeUserSession(
+  store: Store,
+  username: string,
+  sessionId: string,
+): Promise<boolean> {
+  const prefix = String(sessionId || '')
+    .trim()
+    .toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(prefix)) return false;
-  return (await run(
-    store,
-    'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND token_hash LIKE $2',
-    [userKey(username), `${prefix}%`],
-  )) > 0;
+  return (
+    (await run(
+      store,
+      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND token_hash LIKE $2',
+      [userKey(username), `${prefix}%`],
+    )) > 0
+  );
 }
 
 /** Lists active delegated MCP / AI client sessions for `username`. */
-export async function listMcpSessions(store: Store, username: string): Promise<McpClientSessionInfo[]> {
-  const rows = await all<{ token_hash: string; created_at: string; last_seen: string; mcp_grant: unknown }>(
+export async function listMcpSessions(
+  store: Store,
+  username: string,
+): Promise<McpClientSessionInfo[]> {
+  const rows = await all<{
+    token_hash: string;
+    created_at: string;
+    last_seen: string;
+    mcp_grant: unknown;
+  }>(
     store,
     'SELECT token_hash, created_at, last_seen, mcp_grant FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL ORDER BY created_at DESC',
     [userKey(username)],
@@ -1012,14 +1382,22 @@ export async function listMcpSessions(store: Store, username: string): Promise<M
 }
 
 /** Revokes a delegated MCP / AI client session by its 16-hex prefix ID. */
-export async function revokeMcpSession(store: Store, username: string, id: string): Promise<boolean> {
-  const prefix = String(id || '').trim().toLowerCase();
+export async function revokeMcpSession(
+  store: Store,
+  username: string,
+  id: string,
+): Promise<boolean> {
+  const prefix = String(id || '')
+    .trim()
+    .toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(prefix)) return false;
-  return (await run(
-    store,
-    'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL AND token_hash LIKE $2',
-    [userKey(username), `${prefix}%`],
-  )) > 0;
+  return (
+    (await run(
+      store,
+      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL AND token_hash LIKE $2',
+      [userKey(username), `${prefix}%`],
+    )) > 0
+  );
 }
 
 /**
@@ -1039,7 +1417,11 @@ export async function deleteSession(store: Store, tokenHashValue: string): Promi
  * @param tokenHashValue - SHA-256 hash of the session token.
  * @param phone - Gate system phone number (digits or formatted).
  */
-export async function setSessionGate(store: Store, tokenHashValue: string, phone: string | null): Promise<void> {
+export async function setSessionGate(
+  store: Store,
+  tokenHashValue: string,
+  phone: string | null,
+): Promise<void> {
   await run(store, 'UPDATE sessions SET gate = $2 WHERE token_hash = $1', [tokenHashValue, phone]);
 }
 
@@ -1062,13 +1444,17 @@ export async function sweepSessions(
   const webIdle = new Date(now - idleMs).toISOString();
   const webOldest = new Date(Number.isFinite(maxAgeMs) ? now - maxAgeMs : 0).toISOString();
   const nativeIdle = new Date(now - nativeIdleMs).toISOString();
-  const nativeOldest = new Date(Number.isFinite(nativeMaxAgeMs) ? now - nativeMaxAgeMs : 0).toISOString();
-  return (await all<{ username: string }>(
-    store,
-    `DELETE FROM sessions
+  const nativeOldest = new Date(
+    Number.isFinite(nativeMaxAgeMs) ? now - nativeMaxAgeMs : 0,
+  ).toISOString();
+  return (
+    await all<{ username: string }>(
+      store,
+      `DELETE FROM sessions
       WHERE (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
          OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))
      RETURNING username`,
-    [webIdle, webOldest, nativeIdle, nativeOldest],
-  )).map((row) => row.username);
+      [webIdle, webOldest, nativeIdle, nativeOldest],
+    )
+  ).map((row) => row.username);
 }

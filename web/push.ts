@@ -74,18 +74,32 @@ export function createPush(deps: ContextModule) {
       dk.sendPushToUsers(store, await vapid(), users, payload, { log: logMessages('server') }),
       dk.sendFcmToUsers(store, fcmSender, users, payload, { log: logMessages('server') }),
     ]);
-    return { sent: web.sent + fcm.sent, failed: web.failed + fcm.failed, removed: web.removed + fcm.removed };
+    return {
+      sent: web.sent + fcm.sent,
+      failed: web.failed + fcm.failed,
+      removed: web.removed + fcm.removed,
+    };
   }
 
   /**
    * Sends a push notification (Web Push + Android FCM) to all gate admins of `phone` with push alerts enabled
    * for `category` (or any category when omitted). Returns the number of devices sent to; never throws.
    */
-  async function pushGateAlert(phone: string, title: string, body: string, category?: dk.AlertCategory): Promise<number> {
+  async function pushGateAlert(
+    phone: string,
+    title: string,
+    body: string,
+    category?: dk.AlertCategory,
+  ): Promise<number> {
     try {
       const admins = await dk.pushAlertRecipients(store, phone, category);
       if (!admins.length) return 0;
-      const result = await deliverPush(admins, { title, body, url: '/', tag: `gate-${dk.phoneDigits(phone)}` });
+      const result = await deliverPush(admins, {
+        title,
+        body,
+        url: '/',
+        tag: `gate-${dk.phoneDigits(phone)}`,
+      });
       return result.sent;
     } catch (err) {
       logger('server').warn`Push gate alert failed: ${(err as Error).message}`;
@@ -96,7 +110,9 @@ export function createPush(deps: ContextModule) {
   /**
    * Sends a test push notification to all of `username`'s subscribed Web Push + FCM devices.
    */
-  async function sendTestPush(username: string): Promise<{ sent: number; failed: number; removed: number }> {
+  async function sendTestPush(
+    username: string,
+  ): Promise<{ sent: number; failed: number; removed: number }> {
     return deliverPush([username], {
       title: 'DoorKing Gate Manager',
       body: 'Push notifications are working on this device.',
@@ -106,7 +122,9 @@ export function createPush(deps: ContextModule) {
   }
 
   /** Sends a test push notification specifically to `username`'s registered Android FCM devices. */
-  function sendTestFcm(username: string): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
+  function sendTestFcm(
+    username: string,
+  ): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
     return sendFcmDataToUser(username, {
       title: 'DoorKing Gate Manager',
       body: 'Android push notifications are working on this device.',
@@ -123,14 +141,21 @@ export function createPush(deps: ContextModule) {
     payload: dk.FcmPayload,
   ): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
     if (!fcmSender) return { enabled: false, sent: 0, failed: 0, removed: 0 };
-    const result = await dk.sendFcmToUsers(store, fcmSender, [username], payload, { log: logMessages('server') });
+    const result = await dk.sendFcmToUsers(store, fcmSender, [username], payload, {
+      log: logMessages('server'),
+    });
     return { enabled: true, ...result };
   }
 
   /**
    * Sends a push notification (Web Push + Android FCM) to one user's devices (never throws).
    */
-  async function pushUserNotice(username: string, title: string, body: string, tag = 'doorking-notice'): Promise<void> {
+  async function pushUserNotice(
+    username: string,
+    title: string,
+    body: string,
+    tag = 'doorking-notice',
+  ): Promise<void> {
     try {
       await deliverPush([username], { title, body, url: '/', tag });
     } catch (err) {
@@ -139,7 +164,10 @@ export function createPush(deps: ContextModule) {
   }
 
   const syncPushLast = new Map<string, number>();
-  const syncPushPending = new Map<string, { timer: ReturnType<typeof setTimeout>; reason: GateSyncReason }>();
+  const syncPushPending = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; reason: GateSyncReason }
+  >();
 
   async function dispatchGateSyncPush(phone: string, reason: GateSyncReason): Promise<void> {
     if (!fcmSender) return;
@@ -147,7 +175,9 @@ export function createPush(deps: ContextModule) {
     try {
       const users = await dk.fcmGateRecipients(store, phone);
       if (!users.length) return;
-      await dk.sendFcmToUsers(store, fcmSender, users, buildGateSyncPayload(phone, reason), { log: logMessages('server') });
+      await dk.sendFcmToUsers(store, fcmSender, users, buildGateSyncPayload(phone, reason), {
+        log: logMessages('server'),
+      });
     } catch (err) {
       logger('server').warn`Gate sync FCM push failed for ${phone}: ${(err as Error).message}`;
     }
@@ -185,7 +215,16 @@ export function createPush(deps: ContextModule) {
     await dispatchGateSyncPush(phone, reason);
   }
 
-  return { publicKey, fcmEnabled, pushGateAlert, pushUserNotice, sendTestPush, sendTestFcm, sendFcmDataToUser, sendGateSyncPush };
+  return {
+    publicKey,
+    fcmEnabled,
+    pushGateAlert,
+    pushUserNotice,
+    sendTestPush,
+    sendTestFcm,
+    sendFcmDataToUser,
+    sendGateSyncPush,
+  };
 }
 
 export type PushModule = ReturnType<typeof createPush>;

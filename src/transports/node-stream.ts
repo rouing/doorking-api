@@ -24,7 +24,8 @@ export const MAX_BUFFER_BYTES = 256 * 1024;
 // Linear-time (star-height 1, non-overlapping) patterns for bracketed/bare IPv6, IPv4[:port], hostname:port, and serial paths.
 const BRACKETED_IPV6_RE = /\[([0-9a-f]{0,4}:[0-9a-f:.]*)\]:\d+|\[([0-9a-f]{0,4}:[0-9a-f:.]*)\]/gi;
 const BARE_IPV6_CANDIDATE_RE = /(?<![a-z0-9_.-])(?:[0-9a-f]{1,4}:|::)[0-9a-f:.]*(?![a-z0-9_.-])/gi;
-const LINK_TARGET_RE = /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{1,5}\b|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b[a-z0-9-]+\.[a-z0-9.-]+:\d{1,5}\b|\/dev\/[\w./-]+|\bCOM\d+\b/gi;
+const LINK_TARGET_RE =
+  /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{1,5}\b|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b[a-z0-9-]+\.[a-z0-9.-]+:\d{1,5}\b|\/dev\/[\w./-]+|\bCOM\d+\b/gi;
 const MAX_IPV6_LEN = 45; // full IPv4-mapped IPv6 literal
 const MAX_IPV6_WITH_PORT_LEN = 51; // 45-char IPv4-mapped IPv6 + ":65535"
 
@@ -46,7 +47,9 @@ export function scrubLinkTargets(message: string): string {
       const inner = withPort ?? bare ?? '';
       return inner.length <= MAX_IPV6_LEN && ipaddr.IPv6.isValid(inner) ? '[gate address]' : match;
     })
-    .replace(BARE_IPV6_CANDIDATE_RE, (match) => (isBareIpv6Target(match) ? '[gate address]' : match))
+    .replace(BARE_IPV6_CANDIDATE_RE, (match) =>
+      isBareIpv6Target(match) ? '[gate address]' : match,
+    )
     .replace(LINK_TARGET_RE, '[gate address]');
 }
 
@@ -54,7 +57,10 @@ export function scrubLinkTargets(message: string): string {
 export function requireGateMasterCode(raw: unknown): string {
   const code = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
   if (!/^\d{4}$/.test(code)) {
-    throw httpError('This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.', 409);
+    throw httpError(
+      'This gate has no 4-digit master code. A gate admin can set it in System Settings → Gate login.',
+      409,
+    );
   }
   return code;
 }
@@ -97,7 +103,11 @@ const linkFailure = (err: Error): LinkError => {
  * @param [opMs] - Write timeout, and the read wait when read() is given no valid timeout.
  * @returns The ByteStream.
  */
-export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, opMs = 15_000): ByteStream {
+export function byteStreamOf(
+  duplex: DuplexLike,
+  closeFn: () => Promise<void>,
+  opMs = 15_000,
+): ByteStream {
   let chunks: Uint8Array[] = [];
   let bufferedBytes = 0;
   let failure: Error | null = null;
@@ -105,8 +115,14 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
   let closePromise: Promise<void> | null = null;
   let waiter: (() => void) | null = null;
   const pendingWrites = new Set<(err: Error) => void>();
-  const wake = () => { const w = waiter; waiter = null; w?.(); };
-  const failWrites = (err: Error) => { for (const reject of [...pendingWrites]) reject(err); };
+  const wake = () => {
+    const w = waiter;
+    waiter = null;
+    w?.();
+  };
+  const failWrites = (err: Error) => {
+    for (const reject of [...pendingWrites]) reject(err);
+  };
   const closedError = () => new Error('The gate closed the connection');
   duplex.on('data', (chunk) => {
     if (failure) return;
@@ -121,8 +137,16 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
     }
     wake();
   });
-  duplex.on('error', (err) => { failure ??= linkFailure(err); failWrites(failure); wake(); });
-  duplex.on('close', () => { closed = true; failWrites(failure ?? closedError()); wake(); });
+  duplex.on('error', (err) => {
+    failure ??= linkFailure(err);
+    failWrites(failure);
+    wake();
+  });
+  duplex.on('close', () => {
+    closed = true;
+    failWrites(failure ?? closedError());
+    wake();
+  });
   const take = (count: number): Uint8Array => {
     const out = new Uint8Array(Math.min(count, bufferedBytes));
     let at = 0;
@@ -143,9 +167,15 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
       const waitMs = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : opMs;
       if (!bufferedBytes && waitMs > 0 && !failure && !closed) {
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => { waiter = null; resolve(); }, waitMs);
+          const timer = setTimeout(() => {
+            waiter = null;
+            resolve();
+          }, waitMs);
           timer.unref?.();
-          waiter = () => { clearTimeout(timer); resolve(); };
+          waiter = () => {
+            clearTimeout(timer);
+            resolve();
+          };
         });
       }
       if (bufferedBytes) return take(count);
@@ -160,7 +190,8 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
         const settle = (err?: Error | null) => {
           if (!pendingWrites.delete(fail)) return;
           clearTimeout(timer);
-          if (err) reject(err); else resolve();
+          if (err) reject(err);
+          else resolve();
         };
         const fail = (err: Error) => settle(err);
         pendingWrites.add(fail);
@@ -173,7 +204,9 @@ export function byteStreamOf(duplex: DuplexLike, closeFn: () => Promise<void>, o
       });
     },
     async drain(durationMs) {
-      await new Promise((resolve) => { setTimeout(resolve, durationMs); });
+      await new Promise((resolve) => {
+        setTimeout(resolve, durationMs);
+      });
       chunks = [];
       bufferedBytes = 0;
     },

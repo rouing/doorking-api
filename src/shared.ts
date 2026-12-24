@@ -16,11 +16,24 @@ export const NOTE_MAX = 500; // characters in a directory code's local note
  */
 export const MAX_CARDS_PER_ENTRY = 25;
 /** The gate configuration fields kept in prefs (PUT /prefs gateConfig), in the order the page shows them. */
-export const GATE_CONFIG_KEYS: (keyof GateConfig)[] = ['siteName', 'memorySize', 'areaCodes', 'antiPassBack', 'interface1816'];
+export const GATE_CONFIG_KEYS: (keyof GateConfig)[] = [
+  'siteName',
+  'memorySize',
+  'areaCodes',
+  'antiPassBack',
+  'interface1816',
+];
 /** A schedule's transfers, in the order they run. */
-export const SCHEDULE_ACTIONS: ScheduleAction[] = ['send', 'residents', 'transactions', 'snapshots'];
+export const SCHEDULE_ACTIONS: ScheduleAction[] = [
+  'send',
+  'residents',
+  'transactions',
+  'snapshots',
+];
 /** Device Association until a gate's ranges are saved: every card number is a "Cards" event. */
-export const DEFAULT_DEVICE_ASSOCIATION: DeviceRange[] = [{ name: 'Cards', from: '00000', to: '65405' }];
+export const DEFAULT_DEVICE_ASSOCIATION: DeviceRange[] = [
+  { name: 'Cards', from: '00000', to: '65405' },
+];
 
 /** Default per-gate Resident Portal preferences shared by server normalization and the admin UI. */
 export const DEFAULT_RESIDENT_PORTAL_PREFS: ResidentPortalPrefs = {
@@ -64,8 +77,13 @@ export class TtlMap<V> {
   private readonly items = new Map<string, { value: V; expiresAt: number }>();
   private readonly ttlMs: number;
   private readonly maxEntries: number;
-  constructor(ttlMs: number, maxEntries = Infinity) { this.ttlMs = ttlMs; this.maxEntries = maxEntries; }
-  get size(): number { return this.items.size; }
+  constructor(ttlMs: number, maxEntries = Infinity) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+  get size(): number {
+    return this.items.size;
+  }
   sweep(now = Date.now()): void {
     for (const [key, entry] of this.items) if (entry.expiresAt <= now) this.items.delete(key);
   }
@@ -82,7 +100,10 @@ export class TtlMap<V> {
   get(key: string, now = Date.now()): V | undefined {
     const entry = this.items.get(key);
     if (!entry) return undefined;
-    if (entry.expiresAt <= now) { this.items.delete(key); return undefined; }
+    if (entry.expiresAt <= now) {
+      this.items.delete(key);
+      return undefined;
+    }
     return entry.value;
   }
   take(key: string, now = Date.now()): V | undefined {
@@ -90,8 +111,12 @@ export class TtlMap<V> {
     this.items.delete(key);
     return entry && entry.expiresAt > now ? entry.value : undefined;
   }
-  has(key: string, now = Date.now()): boolean { return this.get(key, now) !== undefined; }
-  delete(key: string): boolean { return this.items.delete(key); }
+  has(key: string, now = Date.now()): boolean {
+    return this.get(key, now) !== undefined;
+  }
+  delete(key: string): boolean {
+    return this.items.delete(key);
+  }
   deleteWhere(predicate: (value: V, key: string) => boolean): number {
     let removed = 0;
     for (const [key, entry] of this.items) {
@@ -103,7 +128,9 @@ export class TtlMap<V> {
     return removed;
   }
   *values(now = Date.now()): IterableIterator<V> {
-    for (const [key, entry] of this.items) if (entry.expiresAt <= now) this.items.delete(key); else yield entry.value;
+    for (const [key, entry] of this.items)
+      if (entry.expiresAt <= now) this.items.delete(key);
+      else yield entry.value;
   }
 }
 
@@ -115,8 +142,13 @@ export class TtlMap<V> {
  * @param card - Card number.
  * @returns Device label or empty string.
  */
-export function deviceNameFor(rows: DeviceRange[] | null | undefined, card: number | string): string {
+export function deviceNameFor(
+  rows: DeviceRange[] | null | undefined,
+  card: number | string,
+): string {
   const number = Number(card);
-  const device = (rows || []).find((range) => number >= Number(range.from) && number <= Number(range.to));
+  const device = (rows || []).find(
+    (range) => number >= Number(range.from) && number <= Number(range.to),
+  );
   return device ? device.name : '';
 }

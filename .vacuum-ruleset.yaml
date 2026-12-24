@@ -2,7 +2,7 @@
 # Focuses on real spec/schema/ref/parameter bugs without style noise (missing examples/descriptions).
 extends:
   - - vacuum:oas
-    - "off"
+    - 'off'
 rules:
   oas3-schema: true
   path-params: true

@@ -15,11 +15,7 @@ import { z } from 'zod';
 import { parseP256SpkiKey } from './biometric-keys.ts';
 import { deviceIdOf } from './bridge-devices.ts';
 
-export {
-  BRIDGE_HOST_MAX_LEN,
-  BRIDGE_WS_PATH,
-  isValidBridgeHost,
-};
+export { BRIDGE_HOST_MAX_LEN, BRIDGE_WS_PATH, isValidBridgeHost };
 
 export const BRIDGE_MAX_TEXT_BYTES = 4096;
 export const BRIDGE_MAX_BINARY_BYTES = 1024;
@@ -40,7 +36,11 @@ export const BRIDGE_CLOSE_CODES = Object.freeze({
 } as const);
 
 const printableAscii = (min: number, max: number) =>
-  z.string().min(min).max(max).regex(/^[\x20-\x7e]+$/);
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .regex(/^[\x20-\x7e]+$/);
 
 const positiveInt32 = z.number().int().min(1).max(0xffffffff);
 const uint32 = z.int().min(0).max(0xffffffff);
@@ -78,30 +78,33 @@ export const AuthMsgSchema = z.strictObject({
   signature: z.string().min(1).max(512),
 });
 
-export const HelloMsgSchema = z.object({
-  type: z.literal('hello'),
-  protocol: z.literal(1),
-  firmware: printableAscii(1, 64),
-  board: printableAscii(1, 64),
-  boardVariant: BridgeBoardVariantEnum,
-  chipRev: printableAscii(1, 16),
-  keySource: BridgeKeySourceEnum,
-  link: BridgeLinkEnum,
-  serialReady: z.boolean(),
-  serialBaud: z.int().min(1),
-  linked: z.boolean().default(false),
-  localUserGen: uint32.default(0),
-  claimCodeHash: sha256HexSchema.optional(),
-  features: z.array(printableAscii(1, 64)).max(32),
-}).passthrough().superRefine((val, ctx) => {
-  if (val.linked && val.claimCodeHash !== undefined) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['claimCodeHash'],
-      message: 'claimCodeHash is only allowed when linked is false',
-    });
-  }
-});
+export const HelloMsgSchema = z
+  .object({
+    type: z.literal('hello'),
+    protocol: z.literal(1),
+    firmware: printableAscii(1, 64),
+    board: printableAscii(1, 64),
+    boardVariant: BridgeBoardVariantEnum,
+    chipRev: printableAscii(1, 16),
+    keySource: BridgeKeySourceEnum,
+    link: BridgeLinkEnum,
+    serialReady: z.boolean(),
+    serialBaud: z.int().min(1),
+    linked: z.boolean().default(false),
+    localUserGen: uint32.default(0),
+    claimCodeHash: sha256HexSchema.optional(),
+    features: z.array(printableAscii(1, 64)).max(32),
+  })
+  .passthrough()
+  .superRefine((val, ctx) => {
+    if (val.linked && val.claimCodeHash !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['claimCodeHash'],
+        message: 'claimCodeHash is only allowed when linked is false',
+      });
+    }
+  });
 
 export const SessionAckMsgSchema = z.strictObject({
   type: z.literal('session_ack'),
@@ -116,20 +119,22 @@ export const CreditMsgSchema = z.strictObject({
   written: z.int().min(0),
 });
 
-export const StatusMsgSchema = z.object({
-  type: z.literal('status'),
-  serialReady: z.boolean(),
-  link: BridgeLinkEnum,
-  wifiRssi: z.int().min(-127).max(0).optional(),
-  uptimeS: z.int().min(0),
-  rxBytes: z.int().min(0),
-  txBytes: z.int().min(0),
-  dropped: z.int().min(0),
-  serialBaud: z.int().min(1),
-  radio: BridgeRadioStateEnum,
-  linked: z.boolean().default(false),
-  localUserGen: uint32.default(0),
-}).passthrough();
+export const StatusMsgSchema = z
+  .object({
+    type: z.literal('status'),
+    serialReady: z.boolean(),
+    link: BridgeLinkEnum,
+    wifiRssi: z.int().min(-127).max(0).optional(),
+    uptimeS: z.int().min(0),
+    rxBytes: z.int().min(0),
+    txBytes: z.int().min(0),
+    dropped: z.int().min(0),
+    serialBaud: z.int().min(1),
+    radio: BridgeRadioStateEnum,
+    linked: z.boolean().default(false),
+    localUserGen: uint32.default(0),
+  })
+  .passthrough();
 
 export const ErrorMsgSchema = z.strictObject({
   type: z.literal('error'),
@@ -141,14 +146,16 @@ export const ButtonMsgSchema = z.strictObject({
   press: z.literal('short'),
 });
 
-export const AdminResultMsgSchema = z.object({
-  type: z.literal('admin_result'),
-  id: positiveInt32,
-  ok: z.boolean(),
-  error: printableAscii(1, 64).optional(),
-  field: printableAscii(1, 64).optional(),
-  index: z.int().min(0).optional(),
-}).passthrough();
+export const AdminResultMsgSchema = z
+  .object({
+    type: z.literal('admin_result'),
+    id: positiveInt32,
+    ok: z.boolean(),
+    error: printableAscii(1, 64).optional(),
+    field: printableAscii(1, 64).optional(),
+    index: z.int().min(0).optional(),
+  })
+  .passthrough();
 
 export const ConsoleAuthStartMsgSchema = z.strictObject({
   type: z.literal('console_auth_start'),
@@ -298,11 +305,13 @@ export const ConfigSetResultSchema = z.union([
 
 export const RadioAtResultSchema = z.object({
   entered: z.boolean(),
-  results: z.array(z.object({
-    command: z.string(),
-    reply: z.string(),
-    ok: z.boolean(),
-  })),
+  results: z.array(
+    z.object({
+      command: z.string(),
+      reply: z.string(),
+      ok: z.boolean(),
+    }),
+  ),
   exitConfirmed: z.boolean(),
   radio: z.enum(['ok', 'unknown']),
 });
@@ -346,11 +355,13 @@ export const OtaStatusResultSchema = z.object({
   percent: z.int().min(0).max(100),
   bytesWritten: z.int().min(0),
   totalBytes: z.int().min(0),
-  lastResult: z.object({
-    releaseId: z.string(),
-    ok: z.boolean(),
-    error: printableAscii(1, 64).optional(),
-  }).optional(),
+  lastResult: z
+    .object({
+      releaseId: z.string(),
+      ok: z.boolean(),
+      error: printableAscii(1, 64).optional(),
+    })
+    .optional(),
 });
 
 export const OtaAbortResultSchema = z.object({

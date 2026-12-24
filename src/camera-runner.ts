@@ -27,7 +27,8 @@ const BIN_DIR = path.join(import.meta.dirname, '..', 'tools', 'bin');
 export function maskSecrets(text: unknown, secrets: string[] = []): string {
   let out = toText(text).replace(/(rtsp:\/\/)[^@\s/]+@/gi, '$1***@');
   for (const secret of secrets.filter(Boolean)) {
-    for (const variant of new Set([secret, encodeURIComponent(secret)])) out = out.split(variant).join('***');
+    for (const variant of new Set([secret, encodeURIComponent(secret)]))
+      out = out.split(variant).join('***');
   }
   return out;
 }
@@ -47,8 +48,12 @@ const archName = (arch: string): string => (arch === 'arm64' ? 'arm64' : 'x64');
  * @param [platform] - `string` value.
  * @returns `string` result.
  */
-export const ffmpegExe = (binDir = BIN_DIR, arch: string = process.arch, platform: string = process.platform): string => path.join(binDir,
-  platform === 'win32' ? 'ffmpeg.exe' : `ffmpeg-linux-${archName(arch)}`);
+export const ffmpegExe = (
+  binDir = BIN_DIR,
+  arch: string = process.arch,
+  platform: string = process.platform,
+): string =>
+  path.join(binDir, platform === 'win32' ? 'ffmpeg.exe' : `ffmpeg-linux-${archName(arch)}`);
 /**
  * The bundled ffmpeg when tools/bin has it (it is not in the git repository: too large), else ffmpeg on the PATH.
  *
@@ -70,11 +75,13 @@ export const ffmpegCommand = (binDir = BIN_DIR): string => {
 function ensureExecutable(file: string): string {
   if (process.platform === 'win32') return file;
   try {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- bundled ffmpeg binary path
-  const { mode } = fs.statSync(file);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- ensures executable bit on bundled ffmpeg binary
-  if ((mode & 0o111) !== 0o111) fs.chmodSync(file, mode | 0o755);
-  } catch { /* spawn reports a missing file */ }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- bundled ffmpeg binary path
+    const { mode } = fs.statSync(file);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- ensures executable bit on bundled ffmpeg binary
+    if ((mode & 0o111) !== 0o111) fs.chmodSync(file, mode | 0o755);
+  } catch {
+    /* spawn reports a missing file */
+  }
   return file;
 }
 
@@ -93,7 +100,8 @@ function ensureExecutable(file: string): string {
  * turns that into the .mp4 and its first-frame picture. A bridge is not stopped as idle while a grab is using it.
  */
 const STREAM_NOT_OPENED = /Invalid data found|End of file|Connection refused/i;
-const DAMAGED = /error while decoding|concealing|corrupt|Invalid NAL|Could not find ref|missing picture|PPS id|SPS id/i;
+const DAMAGED =
+  /error while decoding|concealing|corrupt|Invalid NAL|Could not find ref|missing picture|PPS id|SPS id/i;
 const DAMAGED_MSG = 'Picture damaged in transfer';
 export const STOPPED_MSG = 'Stopped';
 export const NO_CONNECTION = 'NO_CONNECTION';
@@ -107,24 +115,54 @@ export const NO_CONNECTION = 'NO_CONNECTION';
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(new Error(STOPPED_MSG));
-    const onAbort = () => { clearTimeout(timer); reject(new Error(STOPPED_MSG)); };
-    const timer = setTimeout(() => { if (signal) signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error(STOPPED_MSG));
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 /** kill: stops the bridge (its tunnel and local port). */
 interface Bridge {
-  kill: () => void; port: Promise<number>; password: string; lines: string[];
-  timer?: ReturnType<typeof setTimeout>; busy?: number; dead?: boolean; connected?: boolean;
+  kill: () => void;
+  port: Promise<number>;
+  password: string;
+  lines: string[];
+  timer?: ReturnType<typeof setTimeout>;
+  busy?: number;
+  dead?: boolean;
+  connected?: boolean;
 }
 
 interface CameraRunnerOptions {
-  binDir?: string; ffmpegPath?: string; idleMs?: number; readyMs?: number; grabMs?: number; clipExtraMs?: number;
-  connectTries?: number; connectWaitMs?: number; retryWaitMs?: number; log?: Log;
+  binDir?: string;
+  ffmpegPath?: string;
+  idleMs?: number;
+  readyMs?: number;
+  grabMs?: number;
+  clipExtraMs?: number;
+  connectTries?: number;
+  connectWaitMs?: number;
+  retryWaitMs?: number;
+  log?: Log;
 }
-interface GrabOptions { signal?: AbortSignal; onRetry?: (error: Error) => void; once?: boolean; video?: number }
-interface LiveOptions { sub?: boolean; signal?: AbortSignal; onStart?: () => void; maxMs?: number }
+interface GrabOptions {
+  signal?: AbortSignal;
+  onRetry?: (error: Error) => void;
+  once?: boolean;
+  video?: number;
+}
+interface LiveOptions {
+  sub?: boolean;
+  signal?: AbortSignal;
+  onStart?: () => void;
+  maxMs?: number;
+}
 
 /**
  * ffmpegPath: the ffmpeg program to run; empty = ffmpegCommand(binDir).
@@ -161,15 +199,32 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
     let server: { close: () => void } | null = null;
     let killed = false;
     /** port is set just below, once the bridge's other fields exist (its startup reports through them). */
-    const bridge: Bridge = { password: cfg.password, lines: [], port: Promise.resolve(0), kill: () => { killed = true; server?.close(); closeTunnel(); } };
-    const note = (line: string) => { bridge.lines.push(line); if (bridge.lines.length > 20) bridge.lines.shift(); };
-    const tail = () => (bridge.lines.length ? `: ${maskSecrets(bridge.lines.slice(-3).join(' | '), [cfg.password])}` : '');
+    const bridge: Bridge = {
+      password: cfg.password,
+      lines: [],
+      port: Promise.resolve(0),
+      kill: () => {
+        killed = true;
+        server?.close();
+        closeTunnel();
+      },
+    };
+    const note = (line: string) => {
+      bridge.lines.push(line);
+      if (bridge.lines.length > 20) bridge.lines.shift();
+    };
+    const tail = () =>
+      bridge.lines.length
+        ? `: ${maskSecrets(bridge.lines.slice(-3).join(' | '), [cfg.password])}`
+        : '';
     log(`Recorder ${cfg.serial}: starting bridge`);
     const ended = (why: string) => {
       bridge.dead = true;
       if (bridges.get(key) === bridge) {
-        bridges.delete(key); clearTimeout(bridge.timer);
-        if (bridge.connected && !killed) log(`Recorder ${cfg.serial}: bridge closed (${why})${tail()}`);
+        bridges.delete(key);
+        clearTimeout(bridge.timer);
+        if (bridge.connected && !killed)
+          log(`Recorder ${cfg.serial}: bridge closed (${why})${tail()}`);
       }
     };
     bridge.port = (async () => {
@@ -179,12 +234,26 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
       try {
         const tunnel = await Promise.race([
           opening,
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Camera bridge did not connect within ${readyMs / 1000} s${tail()}`)), readyMs); }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(`Camera bridge did not connect within ${readyMs / 1000} s${tail()}`),
+                ),
+              readyMs,
+            );
+          }),
         ]);
         opened = true;
         closeTunnel = () => tunnel.close('stopped');
-        if (killed) { tunnel.close('stopped'); throw new Error('Camera bridge stopped'); }
-        tunnel.on('closed', (reason) => { server?.close(); ended(String(reason || 'closed')); });
+        if (killed) {
+          tunnel.close('stopped');
+          throw new Error('Camera bridge stopped');
+        }
+        tunnel.on('closed', (reason) => {
+          server?.close();
+          ended(String(reason || 'closed'));
+        });
         const srv = await tunnel.listen(0, 554, '127.0.0.1');
         server = srv;
         bridge.connected = true;
@@ -195,11 +264,17 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
         // one that connects after the timeout.
         server?.close();
         closeTunnel();
-        if (!opened) opening.then((late) => late.close('timed out'), () => {});
+        if (!opened)
+          opening.then(
+            (late) => late.close('timed out'),
+            () => {},
+          );
         ended((err as Error).message);
         // eslint-disable-next-line preserve-caught-error -- omits raw cause to avoid leaking credentials/host details
         throw new Error(`Camera bridge: ${maskSecrets((err as Error).message, [cfg.password])}`);
-      } finally { clearTimeout(timer); }
+      } finally {
+        clearTimeout(timer);
+      }
     })();
     bridge.port.catch(() => {});
     return bridge;
@@ -214,8 +289,14 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
   function acquireBridge(cfg: Recorder): { key: string; port: Promise<number>; b: Bridge } {
     const key = `${cfg.serial}|${cfg.username}`;
     let running = bridges.get(key);
-    if (running && (running.password !== cfg.password || running.dead)) { stop(key); running = undefined; }
-    if (!running) { running = start(key, cfg); bridges.set(key, running); }
+    if (running && (running.password !== cfg.password || running.dead)) {
+      stop(key);
+      running = undefined;
+    }
+    if (!running) {
+      running = start(key, cfg);
+      bridges.set(key, running);
+    }
     scheduleIdleStop(key, running);
     return { key, port: running.port, b: running };
   }
@@ -223,7 +304,10 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
   function scheduleIdleStop(key: string, b: Bridge): void {
     clearTimeout(b.timer);
     if (!b.busy && bridges.get(key) === b) {
-      b.timer = setTimeout(() => { log(`Recorder ${key.split('|')[0]}: bridge stopped after ${idleMs / 1000} s idle`); stop(key); }, idleMs);
+      b.timer = setTimeout(() => {
+        log(`Recorder ${key.split('|')[0]}: bridge stopped after ${idleMs / 1000} s idle`);
+        stop(key);
+      }, idleMs);
       b.timer.unref();
     }
   }
@@ -247,7 +331,12 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
    * @param url - Target URL.
    * @returns Promise resolving to `T`.
    */
-  async function onBridge<T>(key: string, b: Bridge, use: (url: string) => Promise<T>, url: string): Promise<T> {
+  async function onBridge<T>(
+    key: string,
+    b: Bridge,
+    use: (url: string) => Promise<T>,
+    url: string,
+  ): Promise<T> {
     b.busy = (b.busy || 0) + 1;
     clearTimeout(b.timer);
     try {
@@ -258,14 +347,18 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
     }
   }
 
-  const stopAll = () => { for (const key of [...bridges.keys()]) stop(key); };
+  const stopAll = () => {
+    for (const key of [...bridges.keys()]) stop(key);
+  };
   /**
    * Stops the bridge unless another has taken its place meanwhile, or another stream still uses it (and it isn't dead).
    *
    * @param key - Lookup key, API key, or setting key.
    * @param b - Active dahua-p2p bridge handle.
    */
-  const drop = (key: string, b: Bridge): void => { if (bridges.get(key) === b && (!b.busy || b.dead)) stop(key); };
+  const drop = (key: string, b: Bridge): void => {
+    if (bridges.get(key) === b && (!b.busy || b.dead)) stop(key);
+  };
   return { acquireBridge, onBridge, streamUrl, drop, stopAll, running: () => bridges.size };
 }
 
@@ -279,7 +372,17 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
  * @param options.clipExtraMs - Clip extra ms.
  * @returns Operation result.
  */
-function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: string; ffmpegPath: string; grabMs: number; clipExtraMs: number }) {
+function createFfmpeg({
+  binDir,
+  ffmpegPath,
+  grabMs,
+  clipExtraMs,
+}: {
+  binDir: string;
+  ffmpegPath: string;
+  grabMs: number;
+  clipExtraMs: number;
+}) {
   /**
    * video: seconds of video to save instead of one frame.
    *
@@ -291,30 +394,94 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
    */
   /** Terminates an ffmpeg child reliably: destroys stdout pipe, sends SIGTERM, then escalates to SIGKILL after 300 ms. */
   function killProc(proc: ReturnType<typeof spawn>): ReturnType<typeof setTimeout> {
-    try { proc.stdout?.destroy(); } catch { /* ignore */ }
-    try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+    try {
+      proc.stdout?.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      /* ignore */
+    }
     const hard = setTimeout(() => {
       if (proc.exitCode === null && proc.signalCode === null) {
-        try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
       }
     }, 300);
     hard.unref();
     return hard;
   }
 
-  function ffmpeg(url: string, outFile: string, secrets: string[], signal?: AbortSignal, video = 0): Promise<void> {
+  function ffmpeg(
+    url: string,
+    outFile: string,
+    secrets: string[],
+    signal?: AbortSignal,
+    video = 0,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal && signal.aborted) return reject(new Error(STOPPED_MSG));
-      const input = ['-hide_banner', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-timeout', String(grabMs * 1000)];
+      const input = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-rtsp_transport',
+        'tcp',
+        '-timeout',
+        String(grabMs * 1000),
+      ];
       const args = video
-        ? [...input, '-i', url, '-t', String(video), '-map', '0:v:0', '-c', 'copy',
-          '-f', 'mp4', '-movflags', '+frag_keyframe+empty_moov', '-y', outFile]
-        : [...input, '-fflags', '+discardcorrupt', '-skip_frame', 'nokey', '-i', url, '-frames:v', '1', '-update', '1', '-q:v', '3', '-y', outFile];
-      const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        ? [
+            ...input,
+            '-i',
+            url,
+            '-t',
+            String(video),
+            '-map',
+            '0:v:0',
+            '-c',
+            'copy',
+            '-f',
+            'mp4',
+            '-movflags',
+            '+frag_keyframe+empty_moov',
+            '-y',
+            outFile,
+          ]
+        : [
+            ...input,
+            '-fflags',
+            '+discardcorrupt',
+            '-skip_frame',
+            'nokey',
+            '-i',
+            url,
+            '-frames:v',
+            '1',
+            '-update',
+            '1',
+            '-q:v',
+            '3',
+            '-y',
+            outFile,
+          ];
+      const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, {
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
       let err = '';
       let killTimer: ReturnType<typeof setTimeout> | undefined;
-      const stopProc = () => { if (!killTimer) killTimer = killProc(proc); };
-      proc.stderr.on('data', (chunk) => { err = (err + chunk).slice(-2000); });
+      const stopProc = () => {
+        if (!killTimer) killTimer = killProc(proc);
+      };
+      proc.stderr.on('data', (chunk) => {
+        err = (err + chunk).slice(-2000);
+      });
       const timer = setTimeout(stopProc, video ? video * 1000 + clipExtraMs : grabMs + 5000);
       const onAbort = () => stopProc();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -328,15 +495,25 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
         clearTimeout(timer);
         clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onAbort);
-        if (signal && signal.aborted) { fs.rmSync(outFile, { force: true }); return reject(new Error(STOPPED_MSG)); }
+        if (signal && signal.aborted) {
+          fs.rmSync(outFile, { force: true });
+          return reject(new Error(STOPPED_MSG));
+        }
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated snapshot file path
-    const saved = code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
+        const saved = code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
         if (saved && (video || !DAMAGED.test(err))) return resolve();
         fs.rmSync(outFile, { force: true });
         if (saved) return reject(new Error(DAMAGED_MSG));
         const last = maskSecrets(err.trim().split(/\r?\n/).pop(), secrets);
         if (NO_RECORDING.test(last)) return reject(new Error(NO_RECORDING_MSG));
-        reject(new Error(last || (code === null ? `No ${video ? 'video' : 'picture'} before the time limit` : `ffmpeg exited (code ${code})`)));
+        reject(
+          new Error(
+            last ||
+              (code === null
+                ? `No ${video ? 'video' : 'picture'} before the time limit`
+                : `ffmpeg exited (code ${code})`),
+          ),
+        );
       });
     });
   }
@@ -344,12 +521,24 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
   /** Runs ffmpeg on local files, rejecting on spawn errors instead of returning a sentinel exit code. */
   function localFfmpeg(args: string[], ms = 60000): Promise<{ code: number | null; err: string }> {
     return new Promise((resolve, reject) => {
-      const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), ['-hide_banner', ...args], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      const proc = spawn(
+        ensureExecutable(ffmpegPath || ffmpegCommand(binDir)),
+        ['-hide_banner', ...args],
+        { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
+      );
       let err = '';
-      proc.stderr.on('data', (chunk) => { err = (err + chunk).slice(-4000); });
+      proc.stderr.on('data', (chunk) => {
+        err = (err + chunk).slice(-4000);
+      });
       const timer = setTimeout(() => proc.kill(), ms);
-      proc.on('error', (error) => { clearTimeout(timer); reject(new Error(`ffmpeg: ${error.message}`)); });
-      proc.on('exit', (code) => { clearTimeout(timer); resolve({ code, err }); });
+      proc.on('error', (error) => {
+        clearTimeout(timer);
+        reject(new Error(`ffmpeg: ${error.message}`));
+      });
+      proc.on('exit', (code) => {
+        clearTimeout(timer);
+        resolve({ code, err });
+      });
     });
   }
 
@@ -377,51 +566,132 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
     if (!firstPart) throw new Error('Could not save the video: no recorded parts');
     const list = `${outFile}.parts.txt`;
     const input = parts.length > 1 ? ['-f', 'concat', '-safe', '0', '-i', list] : ['-i', firstPart];
-    const drop = () => { fs.rmSync(outFile, { force: true }); fs.rmSync(poster, { force: true }); };
+    const drop = () => {
+      fs.rmSync(outFile, { force: true });
+      fs.rmSync(poster, { force: true });
+    };
     if (parts.length > 1) {
-      const concat = parts.map((part) => `file '${part.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n`).join('');
+      const concat = parts
+        .map((part) => `file '${part.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n`)
+        .join('');
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated ffmpeg concat list file
       fs.writeFileSync(list, concat);
     }
     try {
-      const tag = /Video: hevc/.test((await localFfmpeg(['-i', firstPart], 30000)).err) ? ['-tag:v', 'hvc1'] : [];
-      const result = await localFfmpeg(['-loglevel', 'error', '-skip_frame', 'nokey', ...input,
-        '-map', '0:v:0', '-c', 'copy', ...tag, '-movflags', '+faststart', '-y', outFile,
-        '-map', '0:v:0', '-frames:v', '1', '-update', '1', '-q:v', '3', '-y', poster]);
+      const tag = /Video: hevc/.test((await localFfmpeg(['-i', firstPart], 30000)).err)
+        ? ['-tag:v', 'hvc1']
+        : [];
+      const result = await localFfmpeg([
+        '-loglevel',
+        'error',
+        '-skip_frame',
+        'nokey',
+        ...input,
+        '-map',
+        '0:v:0',
+        '-c',
+        'copy',
+        ...tag,
+        '-movflags',
+        '+faststart',
+        '-y',
+        outFile,
+        '-map',
+        '0:v:0',
+        '-frames:v',
+        '1',
+        '-update',
+        '1',
+        '-q:v',
+        '3',
+        '-y',
+        poster,
+      ]);
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated snapshot video path
       const hasVideo = fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
       if (result.code !== 0 || !hasVideo) {
         drop();
-        throw new Error(`Could not save the video: ${result.err.trim().split(/\r?\n/).pop() || `ffmpeg exited (code ${result.code})`}`);
+        throw new Error(
+          `Could not save the video: ${result.err.trim().split(/\r?\n/).pop() || `ffmpeg exited (code ${result.code})`}`,
+        );
       }
     } finally {
       fs.rmSync(list, { force: true });
     }
     const secs = await clipSeconds(outFile);
-    if (secs < 1) { drop(); throw new Error(NO_VIDEO_MSG); }
+    if (secs < 1) {
+      drop();
+      throw new Error(NO_VIDEO_MSG);
+    }
     return secs;
   }
 
-  function mjpeg(url: string, out: Writable, secrets: string[],
-    { signal, onStart, maxMs }: { signal?: AbortSignal; onStart: () => void; maxMs: number }): Promise<void> {
+  function mjpeg(
+    url: string,
+    out: Writable,
+    secrets: string[],
+    { signal, onStart, maxMs }: { signal?: AbortSignal; onStart: () => void; maxMs: number },
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (signal && signal.aborted) return resolve();
-      const args = ['-hide_banner', '-loglevel', 'error', '-rtsp_transport', 'tcp', '-timeout', String(grabMs * 1000),
-        '-fflags', 'nobuffer', '-flags', 'low_delay', '-i', url, '-map', '0:v:0', '-an',
-        '-vf', `fps=${LIVE_FPS},scale=w='min(${LIVE_WIDTH},iw)':h=-2`, '-c:v', 'mjpeg', '-q:v', '6',
-        '-f', 'mpjpeg', '-boundary_tag', 'frame', 'pipe:1'];
-      const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const args = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-rtsp_transport',
+        'tcp',
+        '-timeout',
+        String(grabMs * 1000),
+        '-fflags',
+        'nobuffer',
+        '-flags',
+        'low_delay',
+        '-i',
+        url,
+        '-map',
+        '0:v:0',
+        '-an',
+        '-vf',
+        `fps=${LIVE_FPS},scale=w='min(${LIVE_WIDTH},iw)':h=-2`,
+        '-c:v',
+        'mjpeg',
+        '-q:v',
+        '6',
+        '-f',
+        'mpjpeg',
+        '-boundary_tag',
+        'frame',
+        'pipe:1',
+      ];
+      const proc = spawn(ensureExecutable(ffmpegPath || ffmpegCommand(binDir)), args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       let err = '';
       let started = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
-      const stopProc = () => { if (!killTimer) killTimer = killProc(proc); };
+      const stopProc = () => {
+        if (!killTimer) killTimer = killProc(proc);
+      };
       const firstTimer = setTimeout(stopProc, grabMs + 5000);
       const endTimer = setTimeout(stopProc, maxMs);
-      proc.stderr.on('data', (chunk) => { err = (err + chunk).slice(-2000); });
+      proc.stderr.on('data', (chunk) => {
+        err = (err + chunk).slice(-2000);
+      });
       proc.stdout.on('data', (chunk) => {
-        if (signal && signal.aborted) { stopProc(); return; }
-        if (!started) { started = true; clearTimeout(firstTimer); onStart(); }
-        if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => proc.stdout.resume()); }
+        if (signal && signal.aborted) {
+          stopProc();
+          return;
+        }
+        if (!started) {
+          started = true;
+          clearTimeout(firstTimer);
+          onStart();
+        }
+        if (!out.write(chunk)) {
+          proc.stdout.pause();
+          out.once('drain', () => proc.stdout.resume());
+        }
       });
       const onAbort = () => stopProc();
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -439,7 +709,12 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
         if (signal) signal.removeEventListener('abort', onAbort);
         if (started || (signal && signal.aborted)) return resolve();
         const last = maskSecrets(err.trim().split(/\r?\n/).pop(), secrets);
-        reject(new Error(last || (code === null ? 'No picture before the time limit' : `ffmpeg exited (code ${code})`)));
+        reject(
+          new Error(
+            last ||
+              (code === null ? 'No picture before the time limit' : `ffmpeg exited (code ${code})`),
+          ),
+        );
       });
     });
   }
@@ -463,11 +738,26 @@ function createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs }: { binDir: str
  * @param [options.log] - Callback receiving progress or diagnostic messages.
  * @returns Operation result.
  */
-export function createCameraRunner({ binDir = BIN_DIR, ffmpegPath = '', idleMs = 120000, readyMs = 45000, grabMs = 45000,
-  clipExtraMs = 60000, connectTries = 3, connectWaitMs = 10000, retryWaitMs = 2000, log = () => {} }: CameraRunnerOptions = {}) {
+export function createCameraRunner({
+  binDir = BIN_DIR,
+  ffmpegPath = '',
+  idleMs = 120000,
+  readyMs = 45000,
+  grabMs = 45000,
+  clipExtraMs = 60000,
+  connectTries = 3,
+  connectWaitMs = 10000,
+  retryWaitMs = 2000,
+  log = () => {},
+}: CameraRunnerOptions = {}) {
   const pool = createBridgePool({ readyMs, idleMs, log });
   const { acquireBridge, onBridge, streamUrl, drop, stopAll } = pool;
-  const { ffmpeg, clipSeconds, finishClip, mjpeg } = createFfmpeg({ binDir, ffmpegPath, grabMs, clipExtraMs });
+  const { ffmpeg, clipSeconds, finishClip, mjpeg } = createFfmpeg({
+    binDir,
+    ffmpegPath,
+    grabMs,
+    clipExtraMs,
+  });
 
   /**
    * Saves one frame from rtsp://<bridge><pathQuery> (e.g. /cam/playback?channel=1&starttime=...) to outFile.
@@ -485,8 +775,12 @@ export function createCameraRunner({ binDir = BIN_DIR, ffmpegPath = '', idleMs =
    * @param [options.video] - Seconds of video stream to save (`0` for a single still frame).
    * @throws Error when validation or the underlying operation fails.
    */
-  async function grabFrame(cfg: Recorder, pathQuery: string, outFile: string,
-    { signal, onRetry = () => {}, once = false, video = 0 }: GrabOptions = {}): Promise<void> {
+  async function grabFrame(
+    cfg: Recorder,
+    pathQuery: string,
+    outFile: string,
+    { signal, onRetry = () => {}, once = false, video = 0 }: GrabOptions = {},
+  ): Promise<void> {
     let retried = once;
     for (let fails = 0; ;) {
       if (signal && signal.aborted) throw new Error(STOPPED_MSG);
@@ -498,13 +792,24 @@ export function createCameraRunner({ binDir = BIN_DIR, ffmpegPath = '', idleMs =
         const { message } = err as Error;
         if (signal && signal.aborted) throw new Error(STOPPED_MSG, { cause: err });
         drop(key, b);
-        log(`Recorder ${cfg.serial}: bridge did not connect (try ${fails + 1} of ${connectTries}): ${message}`);
-        if (++fails >= connectTries) throw Object.assign(new Error(`Could not reach the recorder after ${fails} tries (${message})`), { code: NO_CONNECTION });
+        log(
+          `Recorder ${cfg.serial}: bridge did not connect (try ${fails + 1} of ${connectTries}): ${message}`,
+        );
+        if (++fails >= connectTries)
+          throw Object.assign(
+            new Error(`Could not reach the recorder after ${fails} tries (${message})`),
+            { code: NO_CONNECTION },
+          );
         await pause(connectWaitMs * fails, signal);
         continue;
       }
       try {
-        return await onBridge(key, b, (url) => ffmpeg(url, outFile, [cfg.password], signal, video), streamUrl(cfg, localPort, pathQuery));
+        return await onBridge(
+          key,
+          b,
+          (url) => ffmpeg(url, outFile, [cfg.password], signal, video),
+          streamUrl(cfg, localPort, pathQuery),
+        );
       } catch (caught) {
         const err = caught as Error;
         if (retried || err.message === STOPPED_MSG || (signal && signal.aborted)) throw err;
@@ -533,18 +838,29 @@ export function createCameraRunner({ binDir = BIN_DIR, ffmpegPath = '', idleMs =
    * @param [options.maxMs] - Maximum duration in milliseconds.
    * @throws Error when validation or the underlying operation fails.
    */
-  async function liveStream(cfg: Recorder, channel: number | string, out: Writable,
-    { sub = true, signal, onStart = () => {}, maxMs = LIVE_MAX_MS }: LiveOptions = {}): Promise<void> {
+  async function liveStream(
+    cfg: Recorder,
+    channel: number | string,
+    out: Writable,
+    { sub = true, signal, onStart = () => {}, maxMs = LIVE_MAX_MS }: LiveOptions = {},
+  ): Promise<void> {
     const pathQuery = `/cam/realmonitor?channel=${channel}&subtype=${sub ? 1 : 0}`;
     for (let attempt = 0; ; attempt++) {
       if (signal && signal.aborted) return;
       const { key, port, b } = acquireBridge(cfg);
       try {
         const localPort = await port;
-        return await onBridge(key, b, (url) => mjpeg(url, out, [cfg.password], { signal, onStart, maxMs }), streamUrl(cfg, localPort, pathQuery));
+        return await onBridge(
+          key,
+          b,
+          (url) => mjpeg(url, out, [cfg.password], { signal, onStart, maxMs }),
+          streamUrl(cfg, localPort, pathQuery),
+        );
       } catch (err) {
         if (attempt || (signal && signal.aborted)) throw err;
-        log(`Recorder ${cfg.serial}: live view of channel ${channel} failed, trying a new bridge: ${(err as Error).message}`);
+        log(
+          `Recorder ${cfg.serial}: live view of channel ${channel} failed, trying a new bridge: ${(err as Error).message}`,
+        );
         drop(key, b);
       }
     }

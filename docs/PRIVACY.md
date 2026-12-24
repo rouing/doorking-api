@@ -29,6 +29,7 @@ Depending on your role (`admin`, `editor`, `readonly`, or `resident`) and the fe
 ## 2. How Information Is Used
 
 Information is used exclusively to:
+
 - Authenticate your account, enforce tenant isolation, and verify sensitive gate actions (including WebAuthn passkeys, Android hardware-backed biometric step-up keys, 2-digit push approvals, and OIDC MFA claims).
 - Display and manage your community's gate directory, schedules, board settings, and access history.
 - Perform user-initiated gate actions (such as "Buzz Me In" from the Web UI, Android app, Wear OS watch, Windows 11 desktop client or System Tray, Home Screen Widgets, Quick Settings Tiles, Android Auto, Android 16+ AppFunctions, or an authorized MCP AI client, as well as administrator-approved syncs to DKS Cloud).

@@ -37,7 +37,9 @@ export class Application {
   /** Opens the database, runs the one-time migrations, listens on server.port and starts the background work. */
   async start(): Promise<void> {
     const { storeOptions, ...services } = this.options;
-    this.store = await dk.openStore(storeOptions).catch((err: Error) => { throw new Error(`Database not available: ${err.message}`); });
+    this.store = await dk.openStore(storeOptions).catch((err: Error) => {
+      throw new Error(`Database not available: ${err.message}`);
+    });
     let listeningPort = services.config.server.port;
     const modules = createModules({ ...services, store: this.store }, () => listeningPort);
     this.modules = modules;
@@ -46,8 +48,12 @@ export class Application {
     await runStartupMigrations(modules);
     await modules.auth.reloadSso();
     await modules.auth.reloadDomains();
-    if (modules.context.config.server.customDomains.enabled && !modules.context.config.server.customDomains.requireTxt) {
-      logger('server').warn`Custom domain TXT ownership verification is disabled (CUSTOM_DOMAIN_REQUIRE_TXT=false); any gate admin can verify a domain pointing to this server without a _doorking-verify TXT record`;
+    if (
+      modules.context.config.server.customDomains.enabled &&
+      !modules.context.config.server.customDomains.requireTxt
+    ) {
+      logger('server')
+        .warn`Custom domain TXT ownership verification is disabled (CUSTOM_DOMAIN_REQUIRE_TXT=false); any gate admin can verify a domain pointing to this server without a _doorking-verify TXT record`;
     }
     await this.offerFirstSetup(modules);
     this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
@@ -75,30 +81,49 @@ export class Application {
     for (const timer of this.timers) clearInterval(timer);
     jobs.stopNewJobs();
     jobs.cancelNonCriticalLocalSyncs();
-    const running = jobs.runningJobs().map((job) => `${job.what} of gate ${job.phoneNumber}`).join(', ');
-    logger('server').info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
+    const running = jobs
+      .runningJobs()
+      .map((job) => `${job.what} of gate ${job.phoneNumber}`)
+      .join(', ');
+    logger('server')
+      .info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
     context.gateEvents.closeAll();
     snapshots.stopAllSnapshots();
     const until = Date.now() + STOP_WAIT_MS;
     if (jobs.hasCriticalLocalSync()) {
       const localUntil = Date.now() + Math.min(60_000, STOP_WAIT_MS);
       while (jobs.hasCriticalLocalSync() && Date.now() < localUntil) {
-        await new Promise((resolve) => { setTimeout(resolve, 500); });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
       }
     }
     this.fastify?.server.close();
     this.fastify?.server.closeIdleConnections();
-    while (!jobs.jobsIdle() && Date.now() < until) await new Promise((resolve) => { setTimeout(resolve, 500); });
+    while (!jobs.jobsIdle() && Date.now() < until)
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
     if (!jobs.jobsIdle()) {
-      const still = jobs.runningJobs().map((job) => `${job.what} of gate ${job.phoneNumber}`).join(', ');
-      logger('server').warn`Stopped without waiting longer for the ${still || 'scheduled transfer'}`;
+      const still = jobs
+        .runningJobs()
+        .map((job) => `${job.what} of gate ${job.phoneNumber}`)
+        .join(', ');
+      logger('server')
+        .warn`Stopped without waiting longer for the ${still || 'scheduled transfer'}`;
     }
     context.cameras.stopAll();
-    await Promise.race([Promise.all([mail.mailIdle(), webhooks.webhooksIdle()]), new Promise((resolve) => { setTimeout(resolve, Math.max(0, until - Date.now())).unref(); })]);
+    await Promise.race([
+      Promise.all([mail.mailIdle(), webhooks.webhooksIdle()]),
+      new Promise((resolve) => {
+        setTimeout(resolve, Math.max(0, until - Date.now())).unref();
+      }),
+    ]);
     bridges.closeAll(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
     this.fastify?.server.closeAllConnections();
     await this.fastify?.close().catch(() => {});
-    if (this.store) await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
+    if (this.store)
+      await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
   }
 
   /**
@@ -129,17 +154,24 @@ export class Application {
    * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
    */
   private async offerFirstSetup(modules: Modules): Promise<void> {
-    if (await dk.userCount(modules.context.store) !== 0) return;
+    if ((await dk.userCount(modules.context.store)) !== 0) return;
     /* ast-grep-ignore: ts-api-no-console */ /* eslint-disable-next-line no-console -- first-account setup code must only print to stdout/journalctl, never LogTape rotating logs */
-    console.log(`No account exists yet. First-account setup code: ${modules.auth.newSetupCode()} (enter it on the page to create the first account, or run: node cli.ts create-admin <username>)`);
+    console.log(
+      `No account exists yet. First-account setup code: ${modules.auth.newSetupCode()} (enter it on the page to create the first account, or run: node cli.ts create-admin <username>)`,
+    );
   }
 
   private announce(modules: Modules): void {
     const { config, PUBLIC_HOSTS, ROOT } = modules.context;
-    const publicText = PUBLIC_HOSTS.length ? ` and ${PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ')}` : '';
+    const publicText = PUBLIC_HOSTS.length
+      ? ` and ${PUBLIC_HOSTS.map((h) => `https://${h}`).join(', ')}`
+      : '';
     /* ast-grep-ignore: ts-api-no-console */ /* eslint-disable-next-line no-console -- startup listening banner intentionally written to stdout */
-    console.log(`DoorKing REST API: http://localhost:${this.port()}${publicText}  (config ${config.file || 'none, defaults'}, media in ${ROOT})`);
-    logger('server').info`Started on port ${this.port()}: ${JSON.stringify(dk.maskedConfig(config))}`;
+    console.log(
+      `DoorKing REST API: http://localhost:${this.port()}${publicText}  (config ${config.file || 'none, defaults'}, media in ${ROOT})`,
+    );
+    logger('server')
+      .info`Started on port ${this.port()}: ${JSON.stringify(dk.maskedConfig(config))}`;
   }
 
   private startBackgroundWork(modules: Modules): void {
@@ -149,16 +181,24 @@ export class Application {
     const { deliverWebhooks } = modules.webhooks;
     const { SNAPSHOT_TIDY_MS, tidyAllSnapshots } = modules.snapshots;
     const { sweepSessions } = modules.auth;
-    const tidy = () => { tidyAllSnapshots().catch(logged('camera', 'Snapshot clean-up failed')); };
-    const runScheduleCheck = () => { void checkSchedules(); };
+    const tidy = () => {
+      tidyAllSnapshots().catch(logged('camera', 'Snapshot clean-up failed'));
+    };
+    const runScheduleCheck = () => {
+      void checkSchedules();
+    };
     runScheduleCheck();
     sendEmails();
     deliverWebhooks();
     tidy();
     this.timers = [
       setInterval(runScheduleCheck, SCHEDULE_TICK_MS).unref(),
-      setInterval(() => { void sweepSessions(); }, 60000).unref(),
-      setInterval(() => { modules.bridges.checkOffline().catch(logged('bridge', 'Offline check failed')); }, 60000).unref(),
+      setInterval(() => {
+        void sweepSessions();
+      }, 60000).unref(),
+      setInterval(() => {
+        modules.bridges.checkOffline().catch(logged('bridge', 'Offline check failed'));
+      }, 60000).unref(),
       setInterval(sendEmails, 30000).unref(),
       setInterval(deliverWebhooks, 30000).unref(),
       setInterval(() => {

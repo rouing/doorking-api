@@ -13,14 +13,41 @@ import pg from 'pg';
 import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
 import {
-  ACTIVE_FC_OFFSET, ALLOW_TT_OFFSET, ANSWER_IN_OFFSET, ANSWER_ON_RINGS_OFFSET, blankData1812,
-  CALL_WAITING_OFFSET, CALLER_ID_ENABLED_OFFSET, DATA1812_FILE, DIAL_AFTER_OFFSET, DOUBLE_RING_OFFSET,
-  EMAIL_AUTH_OFFSET, EMAIL_DSBL_OFFSET, EMAIL_SMTP_PORT_OFFSET, encodeMasterCode1812,
-  EXPANSION_RELAY_COUNT_OFFSET, GMT_OFFSET_OFFSET, HANG_UP_OFFSET, INTERCOM_MODE_OFFSET,
-  MASTER_CODE_NEEDED_OFFSET, NUMBER_RINGS_OFFSET, OVERRIDE_SEC_OFFSET, REBOOT_REQUIRED_OFFSET,
-  RELAY_COUNT, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET, SHARED_OFFSET, SLAVE_MODE_OFFSET,
-  STRIKE_TIME_MIN_OFFSET, STRIKE_TIME_TRIES_OFFSET, SYSTEM_ATT_NUM_OFFSET, TALK_TIME_OFFSET,
-  TCP_SUPPORT_OFFSET, TX_NOTIFY_COUNT, TX_NOTIFY_OFFSET,
+  ACTIVE_FC_OFFSET,
+  ALLOW_TT_OFFSET,
+  ANSWER_IN_OFFSET,
+  ANSWER_ON_RINGS_OFFSET,
+  blankData1812,
+  CALL_WAITING_OFFSET,
+  CALLER_ID_ENABLED_OFFSET,
+  DATA1812_FILE,
+  DIAL_AFTER_OFFSET,
+  DOUBLE_RING_OFFSET,
+  EMAIL_AUTH_OFFSET,
+  EMAIL_DSBL_OFFSET,
+  EMAIL_SMTP_PORT_OFFSET,
+  encodeMasterCode1812,
+  EXPANSION_RELAY_COUNT_OFFSET,
+  GMT_OFFSET_OFFSET,
+  HANG_UP_OFFSET,
+  INTERCOM_MODE_OFFSET,
+  MASTER_CODE_NEEDED_OFFSET,
+  NUMBER_RINGS_OFFSET,
+  OVERRIDE_SEC_OFFSET,
+  REBOOT_REQUIRED_OFFSET,
+  RELAY_COUNT,
+  RELAY_STRIDE,
+  RELAY_TONE_NONE,
+  RELAYS_OFFSET,
+  SHARED_OFFSET,
+  SLAVE_MODE_OFFSET,
+  STRIKE_TIME_MIN_OFFSET,
+  STRIKE_TIME_TRIES_OFFSET,
+  SYSTEM_ATT_NUM_OFFSET,
+  TALK_TIME_OFFSET,
+  TCP_SUPPORT_OFFSET,
+  TX_NOTIFY_COUNT,
+  TX_NOTIFY_OFFSET,
 } from '../src/board-1812.ts';
 import { addEntry1812 } from '../src/residents-1812.ts';
 import { Application } from '../web/app.ts';
@@ -35,7 +62,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-1812-portal-db-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -160,18 +189,27 @@ function make1812Image({ expansionRelays = 2 }: { expansionRelays?: number } = {
   return buf;
 }
 
-interface Reply { status: number; body: Record<string, unknown> }
+interface Reply {
+  status: number;
+  body: Record<string, unknown>;
+}
 
 interface SoapCall {
   action: string;
   body: string;
 }
 
-async function startMockSoapServer(): Promise<{ url: string; calls: SoapCall[]; close: () => Promise<void> }> {
+async function startMockSoapServer(): Promise<{
+  url: string;
+  calls: SoapCall[];
+  close: () => Promise<void>;
+}> {
   const calls: SoapCall[] = [];
   const server = http.createServer((req, res) => {
     let raw = '';
-    req.on('data', (chunk) => { raw += chunk; });
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
     req.on('end', () => {
       const action = String(req.headers.soapaction || '').replace(/"/g, '');
       calls.push({ action, body: raw });
@@ -184,9 +222,10 @@ async function startMockSoapServer(): Promise<{ url: string; calls: SoapCall[]; 
         resultTag = 'SetRelays1812Result';
         resultVal = 'OK';
       }
-      const xml = `<?xml version="1.0" encoding="utf-8"?>`
-        + `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">`
-        + `<soap:Body><${resultTag}>${resultVal}</${resultTag}></soap:Body></soap:Envelope>`;
+      const xml =
+        `<?xml version="1.0" encoding="utf-8"?>` +
+        `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">` +
+        `<soap:Body><${resultTag}>${resultVal}</${resultTag}></soap:Body></soap:Envelope>`;
       res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
       res.end(xml);
     });
@@ -210,7 +249,11 @@ async function withServer(
   soapUrl: string,
   fn: (ctx: {
     store: dk.Store;
-    call: (method: string, url: string, opts?: { cookie?: string; body?: Record<string, unknown> }) => Promise<Reply>;
+    call: (
+      method: string,
+      url: string,
+      opts?: { cookie?: string; body?: Record<string, unknown> },
+    ) => Promise<Reply>;
     adminCookie: string;
   }) => Promise<void>,
 ) {
@@ -218,11 +261,15 @@ async function withServer(
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   const port = await freePort();
   const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({
-    server: { port, publicHost: 'hub.example.com' },
-    dks: { url: soapUrl, enable1812Writes: false },
-    paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { port, publicHost: 'hub.example.com' },
+      dks: { url: soapUrl, enable1812Writes: false },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
   const app = new Application({
     config: dk.loadConfig({ file, env: {}, args: [] }),
     cameras: dk.createCameraRunner({}),
@@ -231,7 +278,13 @@ async function withServer(
   });
   await app.start();
   const store = app.db();
-  await dk.createUser(store, { username: 'admin', password: PW, email: 'admin@example.org', createdBy: 'setup', mustChangePassword: false });
+  await dk.createUser(store, {
+    username: 'admin',
+    password: PW,
+    email: 'admin@example.org',
+    createdBy: 'setup',
+    mustChangePassword: false,
+  });
   const adminCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
 
   const call = (
@@ -241,13 +294,27 @@ async function withServer(
   ): Promise<Reply> => {
     const { promise, resolve, reject } = Promise.withResolvers<Reply>();
     const payload = opts.body === undefined ? null : JSON.stringify(opts.body);
-    const headers: Record<string, string | number> = { Host: 'hub.example.com', Cookie: opts.cookie || adminCookie };
+    const headers: Record<string, string | number> = {
+      Host: 'hub.example.com',
+      Cookie: opts.cookie || adminCookie,
+    };
     if (method !== 'GET') headers.Origin = 'https://hub.example.com';
-    if (payload !== null) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+    if (payload !== null)
+      Object.assign(headers, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      });
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers }, (res) => {
       let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown> }));
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
+      res.on('end', () =>
+        resolve({
+          status: res.statusCode || 0,
+          body: (raw.startsWith('{') ? JSON.parse(raw) : {}) as Record<string, unknown>,
+        }),
+      );
     });
     req.on('error', reject);
     if (payload !== null) req.write(payload);
@@ -260,26 +327,29 @@ async function withServer(
   } finally {
     await app.stop('test');
     const cleanup = new pg.Pool(TEST_DB);
-    try { await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); } finally { await cleanup.end(); }
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-async function seed1812Gate(
-  store: dk.Store,
-  phone: string,
-  connType: dk.ConnType,
-  image: Buffer,
-) {
-  await dk.registerGate(store, {
-    phoneNumber: phone,
-    masterCode: '0007',
-    dksUser: 'dksuser',
-    dksPassword: 'dks-secret',
-    connType,
-    systemFamily: 'series1812',
-    ...(connType === 'rs232' ? { serialDevice: '/dev/ttyUSB0' } : {}),
-  }, 'admin');
+async function seed1812Gate(store: dk.Store, phone: string, connType: dk.ConnType, image: Buffer) {
+  await dk.registerGate(
+    store,
+    {
+      phoneNumber: phone,
+      masterCode: '0007',
+      dksUser: 'dksuser',
+      dksPassword: 'dks-secret',
+      connType,
+      systemFamily: 'series1812',
+      ...(connType === 'rs232' ? { serialDevice: '/dev/ttyUSB0' } : {}),
+    },
+    'admin',
+  );
   await dk.setGateBoardInfo(store, phone, { boardId: 1971, fwRev: 18, compatSuffix: '' });
   await dk.applyPull(store, phone, { [DATA1812_FILE]: image }, null);
   await dk.setPrefs(store, phone, {
@@ -313,26 +383,62 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
           'sched-send-1',
           GATE_PHONE,
           'admin',
-          JSON.stringify({ name: 'Nightly', enabled: true, actions: ['send'], days: [0, 1, 2, 3, 4, 5, 6], time: '03:00', timeZone: 'UTC' }),
+          JSON.stringify({
+            name: 'Nightly',
+            enabled: true,
+            actions: ['send'],
+            days: [0, 1, 2, 3, 4, 5, 6],
+            time: '03:00',
+            timeZone: 'UTC',
+          }),
           new Date().toISOString(),
         ],
       );
 
-      assert.equal(await dk.nextScheduledSend(store, GATE_PHONE, { enable1812Writes: false }), null);
+      assert.equal(
+        await dk.nextScheduledSend(store, GATE_PHONE, { enable1812Writes: false }),
+        null,
+      );
 
       // Device-only slot binding MUST be rejected with 400 (by dev-key, numeric 51..100, and slot_meta.deviceOnly).
       for (const badCode of ['dev-51', '51', 'dev-100']) {
         await assert.rejects(
-          () => dk.syncResidentPortal(store, { phone: GATE_PHONE, code: badCode, email: 'fob@example.test', enabled: true, actor: 'admin' }),
-          (err: unknown) => err instanceof Error && (err as Error & { status?: number }).status === 400,
+          () =>
+            dk.syncResidentPortal(store, {
+              phone: GATE_PHONE,
+              code: badCode,
+              email: 'fob@example.test',
+              enabled: true,
+              actor: 'admin',
+            }),
+          (err: unknown) =>
+            err instanceof Error && (err as Error & { status?: number }).status === 400,
           `expected 400 for device-only slot ${badCode}`,
         );
       }
 
       // Bind three resident slots: '01' (DirCode 1, access_code), '24' (DirCode 24, card), '25' (DirCode 25, access_code).
-      const u01 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '01', email: 'alice@example.test', enabled: true, actor: 'admin' });
-      const u24 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '24', email: 'bob@example.test', enabled: true, actor: 'admin' });
-      const u25 = await dk.syncResidentPortal(store, { phone: GATE_PHONE, code: '25', email: 'carol@example.test', enabled: true, actor: 'admin' });
+      const u01 = await dk.syncResidentPortal(store, {
+        phone: GATE_PHONE,
+        code: '01',
+        email: 'alice@example.test',
+        enabled: true,
+        actor: 'admin',
+      });
+      const u24 = await dk.syncResidentPortal(store, {
+        phone: GATE_PHONE,
+        code: '24',
+        email: 'bob@example.test',
+        enabled: true,
+        actor: 'admin',
+      });
+      const u25 = await dk.syncResidentPortal(store, {
+        phone: GATE_PHONE,
+        code: '25',
+        email: 'carol@example.test',
+        enabled: true,
+        actor: 'admin',
+      });
       const cookie01 = `sid=${await dk.createSession(store, must(must(u01.record).username), { strong: true })}`;
       const cookie24 = `sid=${await dk.createSession(store, must(must(u24.record).username), { strong: true })}`;
       const cookie25 = `sid=${await dk.createSession(store, must(must(u25.record).username), { strong: true })}`;
@@ -352,7 +458,10 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       assert.deepEqual(portalObj.buzzRelays, [0, 1, 2, 3]);
       const unitObj = me24.body.unit as Record<string, unknown>;
       assert.equal(unitObj.phone, '555-0199');
-      assert.deepEqual((unitObj.cards as Array<{ number: string }>).map((c) => c.number), ['4242']);
+      assert.deepEqual(
+        (unitObj.cards as Array<{ number: string }>).map((c) => c.number),
+        ['4242'],
+      );
       const rerollObj = me24.body.reroll as Record<string, unknown>;
       assert.equal(rerollObj.nextScheduledSend, null);
 
@@ -361,29 +470,47 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       assert.equal((me25.body.unit as Record<string, unknown>).phone, '1-800-555-0125*9');
 
       // 2. POST /portal/visibility -> 409 plain English on 1812.
-      const vis = await call('POST', `/api/portal/gates/${GATE_PHONE}/visibility`, { cookie: cookie25, body: { hidden: true } });
+      const vis = await call('POST', `/api/portal/gates/${GATE_PHONE}/visibility`, {
+        cookie: cookie25,
+        body: { hidden: true },
+      });
       assert.equal(vis.status, 409);
       assert.match(dk.toText(vis.body.error || ''), /1812/i);
 
       // 3. POST /portal/buzz -> 409 on rs232, 403 outside expansion relays, 200 on valid 1812 cellular relay.
-      const buzzRs232 = await call('POST', `/api/portal/gates/${GATE_RS232}/buzz`, { cookie: adminCookie, body: { relay: 0 } });
+      const buzzRs232 = await call('POST', `/api/portal/gates/${GATE_RS232}/buzz`, {
+        cookie: adminCookie,
+        body: { relay: 0 },
+      });
       assert.equal(buzzRs232.status, 409);
 
-      const buzzOutOfRange = await call('POST', `/api/portal/gates/${GATE_PHONE}/buzz`, { cookie: cookie25, body: { relay: 4 } });
+      const buzzOutOfRange = await call('POST', `/api/portal/gates/${GATE_PHONE}/buzz`, {
+        cookie: cookie25,
+        body: { relay: 4 },
+      });
       assert.equal(buzzOutOfRange.status, 403);
 
-      const buzzOk = await call('POST', `/api/portal/gates/${GATE_PHONE}/buzz`, { cookie: cookie25, body: { relay: 3 } });
+      const buzzOk = await call('POST', `/api/portal/gates/${GATE_PHONE}/buzz`, {
+        cookie: cookie25,
+        body: { relay: 3 },
+      });
       assert.equal(buzzOk.status, 200);
       assert.equal(buzzOk.body.ok, true);
       assert.ok(soap.calls.some((c) => c.action.includes('GetRelays1812')));
       assert.ok(soap.calls.some((c) => c.action.includes('SetRelays1812')));
 
       // 4. POST /portal/reroll-code -> 409 for card slot, 200 with 5-digit code (no auto-send) for access_code slot.
-      const rerollCard = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, { cookie: cookie24, body: {} });
+      const rerollCard = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, {
+        cookie: cookie24,
+        body: {},
+      });
       assert.equal(rerollCard.status, 409);
       assert.match(dk.toText(rerollCard.body.error || ''), /card/i);
 
-      const rerollOk = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, { cookie: cookie25, body: {} });
+      const rerollOk = await call('POST', `/api/portal/gates/${GATE_PHONE}/reroll-code`, {
+        cookie: cookie25,
+        body: {},
+      });
       assert.equal(rerollOk.status, 200);
       assert.match(dk.toText(rerollOk.body.entryCode || ''), /^\d{5}$/);
       assert.equal(rerollOk.body.syncedToGate, false);
@@ -420,10 +547,14 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
       assert.ok(reqId > 0);
 
       // Approve phone request -> writes raw 20-char phone into data1812.bin working copy.
-      const reviewOk = await call('POST', `/api/gates/${GATE_PHONE}/resident-requests/${reqId}/review`, {
-        cookie: adminCookie,
-        body: { decision: 'approved', apply: true },
-      });
+      const reviewOk = await call(
+        'POST',
+        `/api/gates/${GATE_PHONE}/resident-requests/${reqId}/review`,
+        {
+          cookie: adminCookie,
+          body: { decision: 'approved', apply: true },
+        },
+      );
       assert.equal(reviewOk.status, 200);
       const working = await dk.loadWorkingState(store, GATE_PHONE);
       const updatedUnit = working?.state.residents.find((r) => r.directoryCode === '25');

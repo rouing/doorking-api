@@ -21,7 +21,9 @@ function testConnection() {
     const { database } = dk.loadConfig({ args: [] });
     return dk.connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as { database?: Record<string, unknown> };
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as { database?: Record<string, unknown> };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
     try {
       const f = path.join(tmp, 'config.json');
@@ -75,15 +77,28 @@ function httpJson(
       Host: opts.host || `127.0.0.1:${port}`,
       ...(opts.origin && { Origin: opts.origin }),
       ...(opts.cookie && { Cookie: opts.cookie }),
-      ...(payload !== null && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }),
+      ...(payload !== null && {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      }),
     };
     const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
       let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
       res.on('end', () => {
         let parsed: Record<string, unknown>;
-        try { parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {}; } catch { parsed = { raw }; }
-        resolve({ status: res.statusCode || 0, body: parsed, cookies: res.headers['set-cookie'] || [] });
+        try {
+          parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        } catch {
+          parsed = { raw };
+        }
+        resolve({
+          status: res.statusCode || 0,
+          body: parsed,
+          cookies: res.headers['set-cookie'] || [],
+        });
       });
     });
     req.on('error', reject);
@@ -99,9 +114,15 @@ test('config: apps defaults, env overrides, and strict HTTPS validation', () => 
     fs.writeFileSync(file, JSON.stringify({}), { mode: 0o600 });
 
     const defaults = dk.loadConfig({ file, env: {}, args: [] });
-    assert.equal(defaults.apps.androidPlayUrl, 'https://play.google.com/store/apps/details?id=com.doorking.gate');
+    assert.equal(
+      defaults.apps.androidPlayUrl,
+      'https://play.google.com/store/apps/details?id=com.doorking.gate',
+    );
     assert.equal(defaults.apps.windowsStoreUrl, '');
-    assert.equal(defaults.apps.windowsDownloadUrl, 'https://github.com/rouing/doorking-win/releases/latest');
+    assert.equal(
+      defaults.apps.windowsDownloadUrl,
+      'https://github.com/rouing/doorking-win/releases/latest',
+    );
 
     const overridden = dk.loadConfig({
       file,
@@ -134,16 +155,22 @@ test('config: apps defaults, env overrides, and strict HTTPS validation', () => 
 test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, and ssoRedirect accept configured publicHost', async () => {
   await withStore(async (store, dir) => {
     const file = path.join(dir, 'config.json');
-    fs.writeFileSync(file, JSON.stringify({
-      server: {
-        port: 8765,
-        publicHost: 'primary.example.com',
-      },
-      android: {
-        sha256CertFingerprints: ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'],
-      },
-      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-    }), { mode: 0o600 });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        server: {
+          port: 8765,
+          publicHost: 'primary.example.com',
+        },
+        android: {
+          sha256CertFingerprints: [
+            'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+          ],
+        },
+        paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      }),
+      { mode: 0o600 },
+    );
 
     const config = dk.loadConfig({ file, env: {}, args: [] });
     const ctx = createContext({ config, store, cameras: dk.createCameraRunner({}), mailer: null });
@@ -160,7 +187,7 @@ test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, 
     assert.ok(auth.isAllowedOrigin('https://primary.example.com'));
     assert.equal(auth.isAllowedOrigin('https://evil.example.net'), false);
 
-    const reqFor = (host: string) => ({ headers: { host } } as unknown as FastifyRequest);
+    const reqFor = (host: string) => ({ headers: { host } }) as unknown as FastifyRequest;
     const provider: dk.SsoProvider = {
       id: 'g-11112222',
       name: 'Google',
@@ -183,11 +210,17 @@ test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, 
       assert.equal(rp.origin[0], `https://${lc}`);
       assert.ok(must(rp.origin[1]).startsWith('android:apk-key-hash:'));
       assert.equal(auth.isPublic(reqFor(host)), true);
-      assert.equal(auth.ssoRedirect(reqFor(host), provider), `https://${lc}/api/sso/${provider.id}/callback`);
+      assert.equal(
+        auth.ssoRedirect(reqFor(host), provider),
+        `https://${lc}/api/sso/${provider.id}/callback`,
+      );
     }
 
     assert.equal(auth.isPublic(reqFor('localhost:8765')), false);
-    assert.equal(auth.ssoRedirect(reqFor('localhost:8765'), provider), `http://localhost:8765/api/sso/${provider.id}/callback`);
+    assert.equal(
+      auth.ssoRedirect(reqFor('localhost:8765'), provider),
+      `http://localhost:8765/api/sso/${provider.id}/callback`,
+    );
     assert.equal(auth.relyingParty(reqFor('unknown.example.net')), null);
     assert.equal(auth.isPublic(reqFor('unknown.example.net')), false);
     assert.equal(auth.ssoRedirect(reqFor('unknown.example.net'), provider), null);
@@ -196,9 +229,17 @@ test('public-host auth: isAllowedHost, isAllowedOrigin, relyingParty, isPublic, 
 
 test('email encrypted body and body_html: roundtrip, plain-text only, and NULL scrubbing on sent and given-up', async () => {
   await withStore(async (store) => {
-    const delivered: Array<{ from: string; to: string; subject: string; text: string; html?: string }> = [];
+    const delivered: Array<{
+      from: string;
+      to: string;
+      subject: string;
+      text: string;
+      html?: string;
+    }> = [];
     const okMailer: dk.Mailer = {
-      async sendMail(msg) { delivered.push(msg); },
+      async sendMail(msg) {
+        delivered.push(msg);
+      },
     };
 
     // 1. Multipart email: both body and body_html encrypted in DB, delivered with text + html, then scrubbed to NULL.
@@ -210,9 +251,13 @@ test('email encrypted body and body_html: roundtrip, plain-text only, and NULL s
       kind: 'invite',
     });
     const rawBefore = await dk.one<{ body: string | null; body_html: string | null }>(
-      store, 'SELECT body, body_html FROM emails WHERE id = $1', [mpId],
+      store,
+      'SELECT body, body_html FROM emails WHERE id = $1',
+      [mpId],
     );
-    assert.ok(rawBefore?.body && !rawBefore.body.includes('12345') && !rawBefore.body.includes('__dk_mime'));
+    assert.ok(
+      rawBefore?.body && !rawBefore.body.includes('12345') && !rawBefore.body.includes('__dk_mime'),
+    );
     assert.ok(rawBefore?.body_html && !rawBefore.body_html.includes('12345'));
 
     // 2. Plain-text-only row stores body_html as NULL and delivers without html key.
@@ -222,7 +267,11 @@ test('email encrypted body and body_html: roundtrip, plain-text only, and NULL s
       text: 'Legacy body text',
       kind: 'verify',
     });
-    const plainBefore = await dk.one<{ body_html: string | null }>(store, 'SELECT body_html FROM emails WHERE id = $1', [plainId]);
+    const plainBefore = await dk.one<{ body_html: string | null }>(
+      store,
+      'SELECT body_html FROM emails WHERE id = $1',
+      [plainId],
+    );
     assert.equal(plainBefore?.body_html, null);
 
     const res = await dk.sendQueued(store, okMailer, 'noreply@example.com');
@@ -238,9 +287,15 @@ test('email encrypted body and body_html: roundtrip, plain-text only, and NULL s
     assert.equal('html' in legacyDelivered, false);
 
     // Both sent rows must have body and body_html scrubbed to NULL.
-    const scrubbedSent = await dk.all<{ id: number; status: string; body: string | null; body_html: string | null }>(
-      store, 'SELECT id, status, body, body_html FROM emails WHERE id IN ($1, $2) ORDER BY id', [mpId, plainId],
-    );
+    const scrubbedSent = await dk.all<{
+      id: number;
+      status: string;
+      body: string | null;
+      body_html: string | null;
+    }>(store, 'SELECT id, status, body, body_html FROM emails WHERE id IN ($1, $2) ORDER BY id', [
+      mpId,
+      plainId,
+    ]);
     for (const row of scrubbedSent) {
       assert.equal(row.status, 'sent');
       assert.equal(row.body, null);
@@ -256,23 +311,33 @@ test('email encrypted body and body_html: roundtrip, plain-text only, and NULL s
       kind: 'reset',
     });
     const failMailer: dk.Mailer = {
-      async sendMail() { throw new Error('SMTP 550 rejected'); },
+      async sendMail() {
+        throw new Error('SMTP 550 rejected');
+      },
     };
     for (let attempt = 0; attempt < 6; attempt++) {
       await dk.run(store, 'UPDATE emails SET next_try = now() WHERE id = $1', [failId]);
       await dk.sendQueued(store, failMailer, 'noreply@example.com');
       if (attempt < 5) {
         const mid = await dk.one<{ status: string; body: string | null; body_html: string | null }>(
-          store, 'SELECT status, body, body_html FROM emails WHERE id = $1', [failId],
+          store,
+          'SELECT status, body, body_html FROM emails WHERE id = $1',
+          [failId],
         );
         assert.equal(mid?.status, 'queued');
         assert.ok(mid?.body && !mid.body.includes('Private retry content'));
         assert.ok(mid?.body_html && !mid.body_html.includes('Private retry content'));
       }
     }
-    const afterGiveUp = await dk.one<{ status: string; attempts: number; body: string | null; body_html: string | null; error: string }>(
-      store, 'SELECT status, attempts, body, body_html, error FROM emails WHERE id = $1', [failId],
-    );
+    const afterGiveUp = await dk.one<{
+      status: string;
+      attempts: number;
+      body: string | null;
+      body_html: string | null;
+      error: string;
+    }>(store, 'SELECT status, attempts, body, body_html, error FROM emails WHERE id = $1', [
+      failId,
+    ]);
     assert.equal(afterGiveUp?.status, 'failed');
     assert.equal(afterGiveUp?.body, null);
     assert.equal(afterGiveUp?.body_html, null);
@@ -324,13 +389,19 @@ test('HTML email escaping, invite CTA buttons, and welcome template rendering', 
   assert.ok(staffInvite.html.includes('https://gate.example.com/#invite=tok123'));
   assert.ok(staffInvite.html.includes('https://gate.example.com/open-app#invite=tok123'));
   assert.ok(staffInvite.text.includes('https://gate.example.com/open-app#invite=tok123'));
-  assert.ok(staffInvite.text.includes('doorking://invite?server=https%3A%2F%2Fgate.example.com&token=tok123'));
+  assert.ok(
+    staffInvite.text.includes(
+      'doorking://invite?server=https%3A%2F%2Fgate.example.com&token=tok123',
+    ),
+  );
 
   const resInvite = dk.messages.residentInvite(app, 'res@example.com', 'Oak Gate', '101', 'tok456');
   assert.ok(resInvite.html.includes('Set Up Account'));
   assert.ok(resInvite.html.includes('Open in DoorKing App'));
   assert.ok(resInvite.html.includes('https://gate.example.com/open-app#invite=tok456'));
-  assert.ok(resInvite.text.includes('doorking://invite?server=https%3A%2F%2Fgate.example.com&token=tok456'));
+  assert.ok(
+    resInvite.text.includes('doorking://invite?server=https%3A%2F%2Fgate.example.com&token=tok456'),
+  );
 
   // Welcome message (staff & resident)
   const welcomeStaff = dk.messages.welcome(app, 'alice', 'Oak Gate', {
@@ -350,18 +421,40 @@ test('HTML email escaping, invite CTA buttons, and welcome template rendering', 
   assert.ok(welcomeStaff.text.includes('https://gate.example.com/download'));
   assert.ok(welcomeStaff.text.includes('Add to Home Screen'));
 
-  const welcomeResident = dk.messages.welcome(app, 'resident1', 'Oak Gate', {}, { isResident: true });
+  const welcomeResident = dk.messages.welcome(
+    app,
+    'resident1',
+    'Oak Gate',
+    {},
+    { isResident: true },
+  );
   assert.equal(welcomeResident.subject, 'Welcome to Oak Gate Resident Portal');
   assert.ok(welcomeResident.text.includes('Resident Portal'));
   assert.ok(welcomeResident.html.includes('Add to Home Screen'));
 });
 
 test('encodeInviteData and parseInviteData fail closed on malformed or incomplete token payloads', () => {
-  const staffJson = dk.encodeInviteData({ email: 'Alice@Example.COM', phone: '(555) 010-0', kind: 'staff' });
-  assert.deepEqual(dk.parseInviteData(staffJson), { email: 'alice@example.com', phone: '5550100', kind: 'staff' });
+  const staffJson = dk.encodeInviteData({
+    email: 'Alice@Example.COM',
+    phone: '(555) 010-0',
+    kind: 'staff',
+  });
+  assert.deepEqual(dk.parseInviteData(staffJson), {
+    email: 'alice@example.com',
+    phone: '5550100',
+    kind: 'staff',
+  });
 
-  const residentJson = dk.encodeInviteData({ email: 'res@example.com', phone: '5550100', kind: 'resident' });
-  assert.deepEqual(dk.parseInviteData(residentJson), { email: 'res@example.com', phone: '5550100', kind: 'resident' });
+  const residentJson = dk.encodeInviteData({
+    email: 'res@example.com',
+    phone: '5550100',
+    kind: 'resident',
+  });
+  assert.deepEqual(dk.parseInviteData(residentJson), {
+    email: 'res@example.com',
+    phone: '5550100',
+    kind: 'resident',
+  });
 
   assert.equal(dk.parseInviteData('plain@example.com'), null);
   assert.equal(dk.parseInviteData('{not-valid-json'), null);
@@ -389,22 +482,31 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
   const apkFile = path.join(dir, 'doorking.apk');
   fs.writeFileSync(apkFile, 'fake-apk');
   const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({
-    server: {
-      port,
-      publicHost: 'gate1.example.com',
-    },
-    android: { apkPath: apkFile },
-    apps: {
-      androidPlayUrl: 'https://play.google.com/store/apps/details?id=com.doorking.gate',
-      windowsStoreUrl: 'https://apps.microsoft.com/detail/doorking',
-      windowsDownloadUrl: 'https://github.com/rouing/doorking-win/releases/latest',
-    },
-    paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: {
+        port,
+        publicHost: 'gate1.example.com',
+      },
+      android: { apkPath: apkFile },
+      apps: {
+        androidPlayUrl: 'https://play.google.com/store/apps/details?id=com.doorking.gate',
+        windowsStoreUrl: 'https://apps.microsoft.com/detail/doorking',
+        windowsDownloadUrl: 'https://github.com/rouing/doorking-win/releases/latest',
+      },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
 
-  const sent: Array<{ from: string; to: string; subject: string; text: string; html?: string }> = [];
-  const mailer: dk.Mailer = { async sendMail(m) { sent.push(m); } };
+  const sent: Array<{ from: string; to: string; subject: string; text: string; html?: string }> =
+    [];
+  const mailer: dk.Mailer = {
+    async sendMail(m) {
+      sent.push(m);
+    },
+  };
   const config = dk.loadConfig({ file, env: {}, args: [] });
   const app = new Application({
     config,
@@ -414,7 +516,11 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
   });
   const origLog = console.log;
   console.log = () => {};
-  try { await app.start(); } finally { console.log = origLog; }
+  try {
+    await app.start();
+  } finally {
+    console.log = origLog;
+  }
   const store = app.db();
 
   try {
@@ -435,7 +541,13 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     assert.equal(badHost.status, 403);
 
     // Seed admin + gate so we can test staff invite -> welcome email and logged-in /api/session.
-    await dk.createUser(store, { username: 'admin', password: 'correct horse battery', email: 'admin@example.com', createdBy: 'setup', mustChangePassword: false });
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'correct horse battery',
+      email: 'admin@example.com',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
     await dk.confirmEmail(store, 'admin', 'admin@example.com');
     await dk.run(
       store,
@@ -481,7 +593,9 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     });
     assert.equal(inviteRes.status, 201);
 
-    const inviteEmail = await waitFor(() => sent.find((m) => m.to === 'alice@example.com' && /invited/i.test(m.subject)));
+    const inviteEmail = await waitFor(() =>
+      sent.find((m) => m.to === 'alice@example.com' && /invited/i.test(m.subject)),
+    );
     assert.ok(inviteEmail.html && inviteEmail.html.includes('Set Up Account'));
     assert.ok(inviteEmail.html.includes('Open in DoorKing App'));
     assert.ok(inviteEmail.html.includes('/open-app#invite='));
@@ -495,7 +609,12 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
       body: { token: staffTok },
     });
     assert.equal(check.status, 200);
-    assert.deepEqual(check.body, { username: 'alice', email: 'alice@example.com', isResident: false, allowSocialLogin: false });
+    assert.deepEqual(check.body, {
+      username: 'alice',
+      email: 'alice@example.com',
+      isResident: false,
+      allowSocialLogin: false,
+    });
 
     const accept = await httpJson(port, 'POST', '/api/invite', {
       host: 'gate1.example.com',
@@ -504,22 +623,39 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     });
     assert.equal(accept.status, 200);
 
-    const welcome = await waitFor(() => sent.find((m) => m.to === 'alice@example.com' && m.subject === 'Welcome to Cedar Entry'));
+    const welcome = await waitFor(() =>
+      sent.find((m) => m.to === 'alice@example.com' && m.subject === 'Welcome to Cedar Entry'),
+    );
     assert.ok(welcome.html && welcome.html.includes('Open DoorKing App'));
     assert.ok(welcome.html.includes('https://gate1.example.com/download'));
     assert.ok(welcome.html.includes('https://apps.microsoft.com/detail/doorking'));
 
     // 3. Resident invite token sets isResident=true and sends Resident Portal welcome email.
-    await dk.createUser(store, { username: 'resuser', email: 'resident@example.com', createdBy: 'admin', invite: true });
+    await dk.createUser(store, {
+      username: 'resuser',
+      email: 'resident@example.com',
+      createdBy: 'admin',
+      invite: true,
+    });
     await dk.grantAccess(store, '5550100', 'resuser', 'readonly', 'admin');
-    const resTok = await dk.createToken(store, 'invite', 'resuser', dk.encodeInviteData({ email: 'resident@example.com', phone: '5550100', kind: 'resident' }));
+    const resTok = await dk.createToken(
+      store,
+      'invite',
+      'resuser',
+      dk.encodeInviteData({ email: 'resident@example.com', phone: '5550100', kind: 'resident' }),
+    );
     const checkRes = await httpJson(port, 'POST', '/api/invite/check', {
       host: 'gate1.example.com',
       origin: 'https://gate1.example.com',
       body: { token: resTok },
     });
     assert.equal(checkRes.status, 200);
-    assert.deepEqual(checkRes.body, { username: 'resuser', email: 'resident@example.com', isResident: true, allowSocialLogin: false });
+    assert.deepEqual(checkRes.body, {
+      username: 'resuser',
+      email: 'resident@example.com',
+      isResident: true,
+      allowSocialLogin: false,
+    });
 
     const acceptRes = await httpJson(port, 'POST', '/api/invite', {
       host: 'gate1.example.com',
@@ -528,48 +664,84 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     });
     assert.equal(acceptRes.status, 200);
 
-    const resWelcome = await waitFor(() => sent.find((m) => m.to === 'resident@example.com' && m.subject === 'Welcome to Cedar Entry Resident Portal'));
+    const resWelcome = await waitFor(() =>
+      sent.find(
+        (m) =>
+          m.to === 'resident@example.com' && m.subject === 'Welcome to Cedar Entry Resident Portal',
+      ),
+    );
     assert.ok(resWelcome.html && resWelcome.html.includes('Resident Portal'));
 
     // 5. SSO invite completion parses JSON token data and returns invitePhone.
-    await dk.createUser(store, { username: 'ssouser', email: 'sso@example.com', createdBy: 'admin', invite: true });
-    await dk.grantAccess(store, '5550100', 'ssouser', 'editor', 'admin');
-    const ssoTok = await dk.createToken(store, 'invite', 'ssouser', dk.encodeInviteData({ email: 'sso@example.com', phone: '5550100', kind: 'staff' }));
-    const ssoDone = await dk.completeSso(store, {
-      id: 'google',
-      name: 'Google',
-      issuer: 'https://accounts.google.com',
-      clientId: 'cid',
-      clientSecret: 'csec',
-      allowedDomains: [],
-      autoCreate: false,
-      passwords: true,
-      maxAgeHours: 0,
-      scopePhone: '5550100',
-    }, {
-      mode: 'invite',
-      inviteToken: ssoTok,
-      identity: {
-        subject: 'sub-sso-1',
-        email: 'sso@example.com',
-        emailVerified: true,
-        name: '',
-        hd: '',
-        groups: [],
-        auth: { amr: [], acr: '', authTime: null },
-      },
-      strong: false,
-      native: false,
+    await dk.createUser(store, {
+      username: 'ssouser',
+      email: 'sso@example.com',
+      createdBy: 'admin',
+      invite: true,
     });
-    assert.deepEqual(ssoDone, { username: 'ssouser', outcome: 'invite-accepted', invitePhone: '5550100' });
+    await dk.grantAccess(store, '5550100', 'ssouser', 'editor', 'admin');
+    const ssoTok = await dk.createToken(
+      store,
+      'invite',
+      'ssouser',
+      dk.encodeInviteData({ email: 'sso@example.com', phone: '5550100', kind: 'staff' }),
+    );
+    const ssoDone = await dk.completeSso(
+      store,
+      {
+        id: 'google',
+        name: 'Google',
+        issuer: 'https://accounts.google.com',
+        clientId: 'cid',
+        clientSecret: 'csec',
+        allowedDomains: [],
+        autoCreate: false,
+        passwords: true,
+        maxAgeHours: 0,
+        scopePhone: '5550100',
+      },
+      {
+        mode: 'invite',
+        inviteToken: ssoTok,
+        identity: {
+          subject: 'sub-sso-1',
+          email: 'sso@example.com',
+          emailVerified: true,
+          name: '',
+          hd: '',
+          groups: [],
+          auth: { amr: [], acr: '', authTime: null },
+        },
+        strong: false,
+        native: false,
+      },
+    );
+    assert.deepEqual(ssoDone, {
+      username: 'ssouser',
+      outcome: 'invite-accepted',
+      invitePhone: '5550100',
+    });
     const ssoUserAfter = await dk.getUser(store, 'ssouser');
     assert.equal(ssoUserAfter?.email, 'sso@example.com');
     assert.equal(ssoUserAfter?.invited, false);
 
     // 6. Changing pending_email after invite issuance must NOT roll back account activation or lock out the user.
-    await dk.createUser(store, { username: 'changedmail', email: 'old@example.com', createdBy: 'admin', invite: true });
-    const changedTok = await dk.createToken(store, 'invite', 'changedmail', dk.encodeInviteData({ email: 'old@example.com', phone: '5550100', kind: 'staff' }));
-    await dk.run(store, "UPDATE users SET pending_email = 'new@example.com' WHERE username = 'changedmail'");
+    await dk.createUser(store, {
+      username: 'changedmail',
+      email: 'old@example.com',
+      createdBy: 'admin',
+      invite: true,
+    });
+    const changedTok = await dk.createToken(
+      store,
+      'invite',
+      'changedmail',
+      dk.encodeInviteData({ email: 'old@example.com', phone: '5550100', kind: 'staff' }),
+    );
+    await dk.run(
+      store,
+      "UPDATE users SET pending_email = 'new@example.com' WHERE username = 'changedmail'",
+    );
     const acceptChanged = await httpJson(port, 'POST', '/api/invite', {
       host: 'gate1.example.com',
       origin: 'https://gate1.example.com',
@@ -584,7 +756,11 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     await app.stop();
     const client = new pg.Client(TEST_DB);
     await client.connect();
-    try { await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); } finally { await client.end(); }
+    try {
+      await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await client.end();
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

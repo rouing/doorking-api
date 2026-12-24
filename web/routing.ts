@@ -28,9 +28,14 @@ type PathParams<P extends string> = string extends P
 interface Ctx<S extends Scope, P extends string = string> {
   session: S extends 'public' ? Session | null : Session;
   gate: S extends `gate${string}` ? Gate : null;
-  params: PathParams<P>; body: Body; req: FastifyRequest; reply: FastifyReply;
+  params: PathParams<P>;
+  body: Body;
+  req: FastifyRequest;
+  reply: FastifyReply;
 }
-type Handler<S extends Scope, P extends string = string> = (ctx: Ctx<S, P>) => Reply | FastifyReply | undefined | void | Promise<Reply | FastifyReply | undefined | void>;
+type Handler<S extends Scope, P extends string = string> = (
+  ctx: Ctx<S, P>,
+) => Reply | FastifyReply | undefined | void | Promise<Reply | FastifyReply | undefined | void>;
 /**
  * webOnly: refused for API keys (gate login, users, API keys, deleting the gate's data, leaving).
  * stepUp: set from STEP_UP (sessions need a recent passkey confirmation).
@@ -38,7 +43,17 @@ type Handler<S extends Scope, P extends string = string> = (ctx: Ctx<S, P>) => R
  *   skips mid-sync gateRequiresStrong re-verification while still enforcing authenticated gate-admin session + lease ownership.
  */
 export type SocialAllowed = 'all' | 'pure-resident';
-export interface Route { method: HttpMethod; pattern: string; scope: Scope; handler: Handler<Scope>; webOnly?: boolean; stepUp?: boolean; leaseAuth?: boolean; bodyLimit?: number; socialAllowed?: SocialAllowed }
+export interface Route {
+  method: HttpMethod;
+  pattern: string;
+  scope: Scope;
+  handler: Handler<Scope>;
+  webOnly?: boolean;
+  stepUp?: boolean;
+  leaseAuth?: boolean;
+  bodyLimit?: number;
+  socialAllowed?: SocialAllowed;
+}
 /**
  * Web only.
  *

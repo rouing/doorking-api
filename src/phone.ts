@@ -15,7 +15,10 @@ export interface NanpPhoneParts {
  * Parses a 7-, 10-, or 11-digit (leading `1`) North American phone number into DoorKing board fields (`areaCode` + 7-digit
  * local `phone`). Returns `null` when the digit count is not a valid NANP number.
  */
-export function parseNanpPhone(raw: string, { keepLeadingOne = false }: { keepLeadingOne?: boolean } = {}): NanpPhoneParts | null {
+export function parseNanpPhone(
+  raw: string,
+  { keepLeadingOne = false }: { keepLeadingOne?: boolean } = {},
+): NanpPhoneParts | null {
   const digits = String(raw || '').replace(/\D/g, '');
   if (digits.length === 7) return { areaCode: '', phone: digits };
   const parsed = parsePhoneNumberFromString(String(raw || ''), 'US');
@@ -26,7 +29,10 @@ export function parseNanpPhone(raw: string, { keepLeadingOne = false }: { keepLe
     return { areaCode: keepLeadingOne && hasLeadingOne ? `1${area}` : area, phone: local };
   }
   if (digits.length === 11 && digits[0] === '1') {
-    return { areaCode: keepLeadingOne ? digits.slice(0, 4) : digits.slice(1, 4), phone: digits.slice(4) };
+    return {
+      areaCode: keepLeadingOne ? digits.slice(0, 4) : digits.slice(1, 4),
+      phone: digits.slice(4),
+    };
   }
   if (digits.length === 10) return { areaCode: digits.slice(0, 3), phone: digits.slice(3) };
   return null;
@@ -44,7 +50,9 @@ export function fmtPhone(raw: string): string {
       ? `1 ${parsed.formatNational()}`
       : parsed.formatNational();
   }
-  if (digits.length === 10) return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
-  if (digits.length === 11 && digits[0] === '1') return `1 (${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
+  if (digits.length === 10)
+    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  if (digits.length === 11 && digits[0] === '1')
+    return `1 (${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
   return raw;
 }

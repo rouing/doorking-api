@@ -12,21 +12,46 @@ const NAMESPACE = 'http://offbyone.org/DkRemoteModemWebService';
  * HTTPS, so the DKS password and master code are encrypted on the way (the service answers on http and https).
  */
 export const DEFAULT_URL = 'https://dksdb.dksoftware.com/DkWebService.asmx';
-const DATA_FILES = ['rcv_out.bin', 'names.bin', 'phone.bin', 'cards.bin', 'data1812.BIN', 'RCV_OUT.BIN'];
+const DATA_FILES = [
+  'rcv_out.bin',
+  'names.bin',
+  'phone.bin',
+  'cards.bin',
+  'data1812.BIN',
+  'RCV_OUT.BIN',
+];
 const DATA1812_BYTE_LENGTH = 6_144;
 
 type Param = string | number | null | undefined;
 type ResidentFile = 'names.bin' | 'phone.bin' | 'cards.bin';
 
 export interface SessionSeries30Params {
-  userId: Param; password: Param; userTime: Param; dialDelay: Param; masterCode: Param; memorySize: Param;
-  phoneNumber: Param; relay012Hold: Param; interface1816: Param; antiPassBack: Param; modelNumber: Param; areaCodes: Param;
+  userId: Param;
+  password: Param;
+  userTime: Param;
+  dialDelay: Param;
+  masterCode: Param;
+  memorySize: Param;
+  phoneNumber: Param;
+  relay012Hold: Param;
+  interface1816: Param;
+  antiPassBack: Param;
+  modelNumber: Param;
+  areaCodes: Param;
 }
 
 /** StartSessionSeries4e parameters: no AntiPassBack, ModelNumber or AreaCodes; MemPlus last. */
 export interface SessionSeries4eParams {
-  userId: Param; password: Param; userTime: Param; dialDelay: Param; masterCode: Param; memorySize: Param;
-  phoneNumber: Param; relay012Hold: Param; interface1816: Param; memPlus: Param;
+  userId: Param;
+  password: Param;
+  userTime: Param;
+  dialDelay: Param;
+  masterCode: Param;
+  memorySize: Param;
+  phoneNumber: Param;
+  relay012Hold: Param;
+  interface1816: Param;
+  memPlus: Param;
 }
 
 // StartSessionSystem1812 / StartSessionSystem1812Cell parameters (raw UserID, lowercase password, unpadded decimal MasterCode).
@@ -40,8 +65,19 @@ export interface Session1812Params {
   phoneNumber: Param;
 }
 
-const xmlBuilder = new XMLBuilder({ ignoreAttributes: false, attributeNamePrefix: '@_', processEntities: true, suppressEmptyNode: false });
-const xmlParser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, trimValues: false, removeNSPrefix: true, htmlEntities: true });
+const xmlBuilder = new XMLBuilder({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  processEntities: true,
+  suppressEmptyNode: false,
+});
+const xmlParser = new XMLParser({
+  ignoreAttributes: true,
+  parseTagValue: false,
+  trimValues: false,
+  removeNSPrefix: true,
+  htmlEntities: true,
+});
 
 /**
  * Walks a parsed XML object for the first element with the given local tag name.
@@ -68,7 +104,8 @@ function findTag(node: unknown, tag: string): string | undefined {
 const POLLED = new Set(['GetSessionStatus']);
 
 /** Replies and errors that will not go away by trying again (wrong login, master code, expired session or communication type). */
-const PERMANENT = /invalid|not authori[sz]ed|unauthori[sz]ed|access denied|forbidden|login failed|incorrect|wrong password|bad master|wrong master|session not found|account disabled|expired/i;
+const PERMANENT =
+  /invalid|not authori[sz]ed|unauthori[sz]ed|access denied|forbidden|login failed|incorrect|wrong password|bad master|wrong master|session not found|account disabled|expired/i;
 
 /**
  * Whether a failed call may succeed when tried again: network trouble, timeouts, HTTP 5xx and SOAP faults, unless the
@@ -129,7 +166,13 @@ export class DksCloudClient {
    * @param [options.maxRetries] - Tries in all for retried operations.
    * @param [options.retryDelayMs] - Wait between tries in milliseconds.
    */
-  constructor({ url = DEFAULT_URL, timeoutMs = 60000, log = () => {}, maxRetries = 5, retryDelayMs = 1000 }: DksCloudClientOptions = {}) {
+  constructor({
+    url = DEFAULT_URL,
+    timeoutMs = 60000,
+    log = () => {},
+    maxRetries = 5,
+    retryDelayMs = 1000,
+  }: DksCloudClientOptions = {}) {
     this.url = url;
     this.timeoutMs = timeoutMs;
     this.log = log;
@@ -147,8 +190,11 @@ export class DksCloudClient {
    * @param [retryReply] - Which replies to try again.
    * @returns Promise resolving to the reply text.
    */
-  private async callWithRetry(operation: string, params: Record<string, Param>,
-    retryReply: (reply: string) => boolean = isTransientDksReply): Promise<string> {
+  private async callWithRetry(
+    operation: string,
+    params: Record<string, Param>,
+    retryReply: (reply: string) => boolean = isTransientDksReply,
+  ): Promise<string> {
     for (let attempt = 1; ; attempt++) {
       let again: string;
       try {
@@ -159,7 +205,9 @@ export class DksCloudClient {
         if (attempt >= this.maxRetries || !isTransientDksError(err)) throw err;
         again = (err as Error).message;
       }
-      this.log(`${operation}: try ${attempt} of ${this.maxRetries} failed (${again.slice(0, 120)}), trying again`);
+      this.log(
+        `${operation}: try ${attempt} of ${this.maxRetries} failed (${again.slice(0, 120)}), trying again`,
+      );
       if (this.retryDelayMs) await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
     }
   }
@@ -176,7 +224,8 @@ export class DksCloudClient {
     const started = Date.now();
     try {
       const result = await this.request(operation, params);
-      if (!POLLED.has(operation)) this.log(`${operation}: ok after ${Date.now() - started} ms (${result.length} characters)`);
+      if (!POLLED.has(operation))
+        this.log(`${operation}: ok after ${Date.now() - started} ms (${result.length} characters)`);
       return result;
     } catch (err) {
       this.log(`${operation}: failed after ${Date.now() - started} ms: ${(err as Error).message}`);
@@ -187,14 +236,16 @@ export class DksCloudClient {
   private async request(operation: string, params: Record<string, Param>): Promise<string> {
     const opBody: Record<string, unknown> = { '@_xmlns': NAMESPACE };
     for (const [k, v] of Object.entries(params)) opBody[k] = v ?? '';
-    const envelope = '<?xml version="1.0" encoding="utf-8"?>' + xmlBuilder.build({
-      'soap:Envelope': {
-        '@_xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
-        '@_xmlns:xsd': 'http://www.w3.org/2001/XMLSchema',
-        '@_xmlns:soap': 'http://schemas.xmlsoap.org/soap/envelope/',
-        'soap:Body': { [operation]: opBody },
-      },
-    });
+    const envelope =
+      '<?xml version="1.0" encoding="utf-8"?>' +
+      xmlBuilder.build({
+        'soap:Envelope': {
+          '@_xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+          '@_xmlns:xsd': 'http://www.w3.org/2001/XMLSchema',
+          '@_xmlns:soap': 'http://schemas.xmlsoap.org/soap/envelope/',
+          'soap:Body': { [operation]: opBody },
+        },
+      });
 
     const res = await fetch(this.url, {
       method: 'POST',
@@ -209,8 +260,13 @@ export class DksCloudClient {
     let parsed: unknown = null;
     if (xml.trim().startsWith('<')) {
       // SOAP 1.1 forbids DOCTYPE declarations; rejecting them prevents custom entity expansion (XXE).
-      if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error(`${operation}: unexpected DOCTYPE in SOAP response`);
-      try { parsed = xmlParser.parse(xml); } catch { parsed = null; }
+      if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml))
+        throw new Error(`${operation}: unexpected DOCTYPE in SOAP response`);
+      try {
+        parsed = xmlParser.parse(xml);
+      } catch {
+        parsed = null;
+      }
     }
     const fault = findTag(parsed, 'faultstring');
     if (fault !== undefined) throw new Error(`${operation} SOAP fault: ${fault}`);
@@ -303,13 +359,25 @@ export class DksCloudClient {
   // Uploads a 6,144-byte data1812.bin image as lowercase hex (`data1812_bin`, 12,288 chars).
   send1812(sessionId: Param, data1812Bin: Uint8Array): Promise<string> {
     if (!(data1812Bin instanceof Uint8Array) || data1812Bin.byteLength !== DATA1812_BYTE_LENGTH) {
-      throw httpError(`data1812_bin must be ${DATA1812_BYTE_LENGTH} bytes (got ${data1812Bin?.byteLength ?? 'none'})`, 400);
+      throw httpError(
+        `data1812_bin must be ${DATA1812_BYTE_LENGTH} bytes (got ${data1812Bin?.byteLength ?? 'none'})`,
+        400,
+      );
     }
-    const hex = Buffer.from(data1812Bin.buffer, data1812Bin.byteOffset, data1812Bin.byteLength).toString('hex');
-    return this.callWithRetry('Send1812', {
-      SessionID: sessionId,
-      data1812_bin: hex,
-    }, (reply) => /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply));
+    const hex = Buffer.from(
+      data1812Bin.buffer,
+      data1812Bin.byteOffset,
+      data1812Bin.byteLength,
+    ).toString('hex');
+    return this.callWithRetry(
+      'Send1812',
+      {
+        SessionID: sessionId,
+        data1812_bin: hex,
+      },
+      (reply) =>
+        /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply),
+    );
   }
 
   /**
@@ -330,7 +398,10 @@ export class DksCloudClient {
    * @returns Promise resolving to `string`.
    */
   receiveTransactionData(sessionId: Param, transactionBytesHex: Param): Promise<string> {
-    return this.callWithRetry('ReceiveTransactionData', { SessionID: sessionId, TransactionBytes: transactionBytesHex });
+    return this.callWithRetry('ReceiveTransactionData', {
+      SessionID: sessionId,
+      TransactionBytes: transactionBytesHex,
+    });
   }
 
   /**
@@ -356,22 +427,30 @@ export class DksCloudClient {
    * @param [options.fullImage] - FULLHTTP.BIN board image (client mode).
    * @returns Promise resolving to `string`.
    */
-  sendResidentData(sessionId: Param, { files, maps = {}, oldSendStamp = '', fullImage }: SendResidentDataOptions): Promise<string> {
+  sendResidentData(
+    sessionId: Param,
+    { files, maps = {}, oldSendStamp = '', fullImage }: SendResidentDataOptions,
+  ): Promise<string> {
     const hex = (bytes: Uint8Array | undefined) => (bytes ? encodeFileText(bytes) : '');
     if (fullImage) {
       files = { 'names.bin': fullImage };
       maps = {};
     }
-    return this.callWithRetry('SendResidentData', {
-      SessionID: sessionId,
-      OldSendStamp: oldSendStamp,
-      names_bin: hex(files['names.bin']),
-      phone_bin: hex(files['phone.bin']),
-      cards_bin: hex(files['cards.bin']),
-      names_map: hex(maps['names.bin']),
-      phone_map: hex(maps['phone.bin']),
-      cards_map: hex(maps['cards.bin']),
-    }, (reply) => /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply));
+    return this.callWithRetry(
+      'SendResidentData',
+      {
+        SessionID: sessionId,
+        OldSendStamp: oldSendStamp,
+        names_bin: hex(files['names.bin']),
+        phone_bin: hex(files['phone.bin']),
+        cards_bin: hex(files['cards.bin']),
+        names_map: hex(maps['names.bin']),
+        phone_map: hex(maps['phone.bin']),
+        cards_map: hex(maps['cards.bin']),
+      },
+      (reply) =>
+        /error|fail/i.test(reply) && !/already in progress/i.test(reply) && !PERMANENT.test(reply),
+    );
   }
 
   /**
@@ -383,9 +462,14 @@ export class DksCloudClient {
    * @throws Error when validation or the underlying operation fails.
    */
   async getDataFile(sessionId: Param, fileType: string): Promise<Buffer> {
-    if (!DATA_FILES.includes(fileType)) throw new Error(`fileType must be one of ${DATA_FILES.join(', ')}`);
+    if (!DATA_FILES.includes(fileType))
+      throw new Error(`fileType must be one of ${DATA_FILES.join(', ')}`);
     const text = await this.call('GetDataFile', { SessionID: sessionId, fileType });
-    try { return decodeFileText(text); } catch (err) { throw new Error(`GetDataFile ${fileType}: ${(err as Error).message}`, { cause: err }); }
+    try {
+      return decodeFileText(text);
+    } catch (err) {
+      throw new Error(`GetDataFile ${fileType}: ${(err as Error).message}`, { cause: err });
+    }
   }
 
   /**
@@ -397,8 +481,18 @@ export class DksCloudClient {
    * @param masterCode - 4-digit gate master code.
    * @returns Promise resolving to `string`.
    */
-  getRelays(userId: Param, password: Param, phoneNumber: Param, masterCode: Param): Promise<string> {
-    return this.call('GetRelays', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode });
+  getRelays(
+    userId: Param,
+    password: Param,
+    phoneNumber: Param,
+    masterCode: Param,
+  ): Promise<string> {
+    return this.call('GetRelays', {
+      UserID: userId,
+      Password: password,
+      PhoneNumber: phoneNumber,
+      MasterCode: masterCode,
+    });
   }
 
   /**
@@ -412,18 +506,52 @@ export class DksCloudClient {
    * @param settings - Settings map or configuration.
    * @returns Promise resolving to `string`.
    */
-  setRelays(userId: Param, password: Param, phoneNumber: Param, masterCode: Param, settings: Param): Promise<string> {
-    return this.call('SetRelays', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode, Settings: settings });
+  setRelays(
+    userId: Param,
+    password: Param,
+    phoneNumber: Param,
+    masterCode: Param,
+    settings: Param,
+  ): Promise<string> {
+    return this.call('SetRelays', {
+      UserID: userId,
+      Password: password,
+      PhoneNumber: phoneNumber,
+      MasterCode: masterCode,
+      Settings: settings,
+    });
   }
 
   // Reads current DoorKing 1812 relay states straight from the gate (no session; Password capitalised).
-  getRelays1812(userId: Param, password: Param, phoneNumber: Param, masterCode: Param): Promise<string> {
-    return this.call('GetRelays1812', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode });
+  getRelays1812(
+    userId: Param,
+    password: Param,
+    phoneNumber: Param,
+    masterCode: Param,
+  ): Promise<string> {
+    return this.call('GetRelays1812', {
+      UserID: userId,
+      Password: password,
+      PhoneNumber: phoneNumber,
+      MasterCode: masterCode,
+    });
   }
 
   // Sets DoorKing 1812 relay states (no session; Password capitalised; Settings is 10-char lowercase hex).
-  setRelays1812(userId: Param, password: Param, phoneNumber: Param, masterCode: Param, settings: Param): Promise<string> {
-    return this.call('SetRelays1812', { UserID: userId, Password: password, PhoneNumber: phoneNumber, MasterCode: masterCode, Settings: settings });
+  setRelays1812(
+    userId: Param,
+    password: Param,
+    phoneNumber: Param,
+    masterCode: Param,
+    settings: Param,
+  ): Promise<string> {
+    return this.call('SetRelays1812', {
+      UserID: userId,
+      Password: password,
+      PhoneNumber: phoneNumber,
+      MasterCode: masterCode,
+      Settings: settings,
+    });
   }
 
   /**
@@ -460,7 +588,11 @@ export class DksCloudClient {
    */
   async waitForSession(
     sessionId: Param,
-    { intervalMs = 5000, timeoutMs = 15 * 60000, onStatus }: { intervalMs?: number; timeoutMs?: number; onStatus?: (status: string) => void } = {},
+    {
+      intervalMs = 5000,
+      timeoutMs = 15 * 60000,
+      onStatus,
+    }: { intervalMs?: number; timeoutMs?: number; onStatus?: (status: string) => void } = {},
   ): Promise<{ status: string; success: boolean }> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -469,7 +601,8 @@ export class DksCloudClient {
       if (status.includes('Session Complete: ')) {
         return { status, success: status.includes('Success') };
       }
-      if (Date.now() > deadline) throw new Error(`Session ${sessionId} timed out. Last status: ${status}`);
+      if (Date.now() > deadline)
+        throw new Error(`Session ${sessionId} timed out. Last status: ${status}`);
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   }

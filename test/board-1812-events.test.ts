@@ -81,15 +81,27 @@ test('unwrapped header orders records 0..head-1 oldest to newest', () => {
   writeRec(buf, 2, { month: 12, day: 3, minute: 30, hour: 10, event: 0x03 });
   const records = orderRcvOut1812(buf, new Date(2026, 11, 19));
   assert.equal(records.length, 3);
-  assert.deepEqual(records.map((r) => r.day), [1, 2, 3]);
-  assert.deepEqual(records.map((r) => r.codeType), [0x01, 0x02, 0x03]);
+  assert.deepEqual(
+    records.map((r) => r.day),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    records.map((r) => r.codeType),
+    [0x01, 0x02, 0x03],
+  );
   assert.equal(buildTxMarker1812(buf), '500');
 });
 
 test('wrapped header (b[0] & 1) starts at (head+1)%500 and ends at head', () => {
   const buf = makeBuf({ flags: 0x01, head: 2, tail: 500 });
   for (let i = 0; i < RCV_1812_RING_RECORDS; i++) {
-    writeRec(buf, i, { month: 5, day: (i % 28) + 1, minute: i % 60, hour: i % 24, event: i % 0x35 });
+    writeRec(buf, i, {
+      month: 5,
+      day: (i % 28) + 1,
+      minute: i % 60,
+      hour: i % 24,
+      event: i % 0x35,
+    });
   }
   const records = orderRcvOut1812(buf, new Date(2026, 5, 1));
   assert.equal(records.length, 500);
@@ -103,14 +115,20 @@ test('head === 0 maps to 499 and tail < head clamps head to tail', () => {
   writeRec(zeroHead, 0, { month: 1, day: 1, minute: 0, hour: 0, event: 0x00 });
   writeRec(zeroHead, 499, { month: 1, day: 2, minute: 5, hour: 12, event: 0x01 });
   const fromZero = orderRcvOut1812(zeroHead, new Date(2026, 2, 1));
-  assert.deepEqual(fromZero.map((r) => r.day), [1, 2]);
+  assert.deepEqual(
+    fromZero.map((r) => r.day),
+    [1, 2],
+  );
 
   const clamped = makeBuf({ flags: 0x00, head: 10, tail: 2 });
   writeRec(clamped, 0, { month: 3, day: 10, minute: 0, hour: 1, event: 0x01 });
   writeRec(clamped, 1, { month: 3, day: 11, minute: 0, hour: 2, event: 0x02 });
   writeRec(clamped, 2, { month: 3, day: 12, minute: 0, hour: 3, event: 0x03 });
   const fromClamped = orderRcvOut1812(clamped, new Date(2026, 3, 1));
-  assert.deepEqual(fromClamped.map((r) => r.day), [10, 11]);
+  assert.deepEqual(
+    fromClamped.map((r) => r.day),
+    [10, 11],
+  );
 });
 
 test('header byte b[2] = 0x99 is decoded as ordinary LE head byte (no 0x99 special case)', () => {
@@ -120,7 +138,10 @@ test('header byte b[2] = 0x99 is decoded as ordinary LE head byte (no 0x99 speci
   writeRec(buf, 0, { month: 6, day: 1, minute: 15, hour: 14, event: 0x05 });
   writeRec(buf, 1, { month: 6, day: 2, minute: 25, hour: 15, event: 0x06 });
   const records = orderRcvOut1812(buf, new Date(2026, 6, 1));
-  assert.deepEqual(records.map((r) => r.day), [1, 2]);
+  assert.deepEqual(
+    records.map((r) => r.day),
+    [1, 2],
+  );
 
   // head = 0x9902, tail = 0x9902 -> capped to 499
   const capped = makeBuf({ flags: 0x00, head: 0x9902, tail: 0x9902 });
@@ -132,31 +153,71 @@ test('header byte b[2] = 0x99 is decoded as ordinary LE head byte (no 0x99 speci
 });
 
 test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe strings', () => {
-  const actualCodes = Object.keys(EVENT_TABLE_1812).map(Number).sort((a, b) => a - b);
+  const actualCodes = Object.keys(EVENT_TABLE_1812)
+    .map(Number)
+    .sort((a, b) => a - b);
   assert.equal(actualCodes.length, 60);
   const expectedCodes = [
     ...Array.from({ length: 0x35 }, (_, i) => i),
-    0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a,
+    0x64,
+    0x65,
+    0x66,
+    0x67,
+    0x68,
+    0x69,
+    0x6a,
   ];
   assert.deepEqual(actualCodes, expectedCodes);
 
   // Representative spread: first, last, and every range boundary (verbatim from .data:0x006051c9).
-  assert.deepEqual(EVENT_TABLE_1812[0x00], { eventType: 'Network', name: 'Unsuccessful', access: '' });
+  assert.deepEqual(EVENT_TABLE_1812[0x00], {
+    eventType: 'Network',
+    name: 'Unsuccessful',
+    access: '',
+  });
   assert.deepEqual(EVENT_TABLE_1812[0x08], { eventType: 'Network', name: 'Send Data', access: '' });
-  assert.deepEqual(EVENT_TABLE_1812[0x09], { eventType: 'Modem', name: 'Unsuccessful', access: '' });
+  assert.deepEqual(EVENT_TABLE_1812[0x09], {
+    eventType: 'Modem',
+    name: 'Unsuccessful',
+    access: '',
+  });
   assert.deepEqual(EVENT_TABLE_1812[0x0f], { eventType: 'Modem', name: 'Send Data', access: '' });
-  assert.deepEqual(EVENT_TABLE_1812[0x10], { eventType: 'Relay Schedule', name: '', access: 'Release' });
+  assert.deepEqual(EVENT_TABLE_1812[0x10], {
+    eventType: 'Relay Schedule',
+    name: '',
+    access: 'Release',
+  });
   assert.deepEqual(EVENT_TABLE_1812[0x19], { eventType: 'Free Exit', name: '', access: '' });
   assert.deepEqual(EVENT_TABLE_1812[0x1a], { eventType: 'Card', name: '', access: 'Deny' });
   assert.deepEqual(EVENT_TABLE_1812[0x1e], { eventType: 'Access Code', name: '', access: 'Deny' });
-  assert.deepEqual(EVENT_TABLE_1812[0x25], { eventType: 'Transmitter', name: '', access: 'Release' });
+  assert.deepEqual(EVENT_TABLE_1812[0x25], {
+    eventType: 'Transmitter',
+    name: '',
+    access: 'Release',
+  });
   assert.deepEqual(EVENT_TABLE_1812[0x26], { eventType: 'Directory', name: '', access: 'Admit' });
   assert.deepEqual(EVENT_TABLE_1812[0x27], { eventType: 'Directory', name: '', access: 'Deny' });
   assert.deepEqual(EVENT_TABLE_1812[0x28], { eventType: 'Push Call', name: '', access: 'Admit' });
-  assert.deepEqual(EVENT_TABLE_1812[0x2d], { eventType: 'Push Call ', name: '', access: 'Do Not disturb' });
-  assert.deepEqual(EVENT_TABLE_1812[0x33], { eventType: 'RS485', name: 'Additional Relay', access: 'On Line' });
-  assert.deepEqual(EVENT_TABLE_1812[0x34], { eventType: 'RS485', name: 'Additional Relay', access: 'Off Line' });
-  assert.deepEqual(EVENT_TABLE_1812[0x64], { eventType: 'Ethernet', name: 'Cable Unplugged', access: '' });
+  assert.deepEqual(EVENT_TABLE_1812[0x2d], {
+    eventType: 'Push Call ',
+    name: '',
+    access: 'Do Not disturb',
+  });
+  assert.deepEqual(EVENT_TABLE_1812[0x33], {
+    eventType: 'RS485',
+    name: 'Additional Relay',
+    access: 'On Line',
+  });
+  assert.deepEqual(EVENT_TABLE_1812[0x34], {
+    eventType: 'RS485',
+    name: 'Additional Relay',
+    access: 'Off Line',
+  });
+  assert.deepEqual(EVENT_TABLE_1812[0x64], {
+    eventType: 'Ethernet',
+    name: 'Cable Unplugged',
+    access: '',
+  });
   assert.deepEqual(EVENT_TABLE_1812[0x6a], { eventType: 'Email Queue', name: 'Full', access: '' });
 
   for (const code of expectedCodes) {
@@ -164,13 +225,24 @@ test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe 
     single[0] = 0;
     single.writeUInt16LE(1, 1);
     single.writeUInt16LE(1, 3);
-    writeRec(single, 0, { month: 4, day: 1, minute: 30, hour: 23, dirCode: 42, device: 123456, event: code });
+    writeRec(single, 0, {
+      month: 4,
+      day: 1,
+      minute: 30,
+      hour: 23,
+      dirCode: 42,
+      device: 123456,
+      event: code,
+    });
     const rec = must(orderRcvOut1812(single, new Date(2026, 4, 1))[0]);
     assert.equal(rec.codeType, code);
     const ev = decodeRcv1812Event(rec);
     const expected = must(EVENT_TABLE_1812[code]);
     assert.equal(ev.eventType, expected.eventType);
-    assert.ok(ev.eventType.length > 0 && !ev.eventType.startsWith('Event 0x'), `code 0x${code.toString(16)} is placeholder`);
+    assert.ok(
+      ev.eventType.length > 0 && !ev.eventType.startsWith('Event 0x'),
+      `code 0x${code.toString(16)} is placeholder`,
+    );
     assert.equal(ev.name, expected.name);
     assert.equal(ev.access, expected.access);
     if (code === 0x26 || code === 0x27) {
@@ -193,8 +265,24 @@ test('all 60 event codes (0x00..0x34 and 0x64..0x6A) decode to real DKS1812.exe 
   paddedBuf[0] = 0;
   paddedBuf.writeUInt16LE(2, 1);
   paddedBuf.writeUInt16LE(2, 3);
-  writeRec(paddedBuf, 0, { month: 4, day: 1, minute: 30, hour: 12, dirCode: 5, device: 0, event: 0x26 });
-  writeRec(paddedBuf, 1, { month: 4, day: 1, minute: 31, hour: 12, dirCode: 0, device: 123, event: 0x1f });
+  writeRec(paddedBuf, 0, {
+    month: 4,
+    day: 1,
+    minute: 30,
+    hour: 12,
+    dirCode: 5,
+    device: 0,
+    event: 0x26,
+  });
+  writeRec(paddedBuf, 1, {
+    month: 4,
+    day: 1,
+    minute: 31,
+    hour: 12,
+    dirCode: 0,
+    device: 123,
+    event: 0x1f,
+  });
   const paddedRecs = orderRcvOut1812(paddedBuf, new Date(2026, 4, 1));
   const padded0 = must(paddedRecs[0]);
   const padded1 = must(paddedRecs[1]);
@@ -230,9 +318,35 @@ test('year rollover assigns year - 1 when month > currentMonth', () => {
 
 test('relay mask at +0x0A is MSB-first (0x80 -> [0], 0x01 -> [7]) and EmailSent uses byte[3] & 0x80', () => {
   const buf = makeBuf({ flags: 0x00, head: 3, tail: 3 });
-  writeRec(buf, 0, { month: 8, day: 10, minute: 15, hour: 13, emailSent: true, event: 0x26, dirCode: 12, relays: 0x80 });
-  writeRec(buf, 1, { month: 8, day: 10, minute: 16, hour: 14, emailSent: false, event: 0x20, device: 999, relays: 0x01 });
-  writeRec(buf, 2, { month: 8, day: 10, minute: 17, hour: 15, emailSent: false, event: 0x06, relays: 0x80 });
+  writeRec(buf, 0, {
+    month: 8,
+    day: 10,
+    minute: 15,
+    hour: 13,
+    emailSent: true,
+    event: 0x26,
+    dirCode: 12,
+    relays: 0x80,
+  });
+  writeRec(buf, 1, {
+    month: 8,
+    day: 10,
+    minute: 16,
+    hour: 14,
+    emailSent: false,
+    event: 0x20,
+    device: 999,
+    relays: 0x01,
+  });
+  writeRec(buf, 2, {
+    month: 8,
+    day: 10,
+    minute: 17,
+    hour: 15,
+    emailSent: false,
+    event: 0x06,
+    relays: 0x80,
+  });
   const [r0, r1, r2] = orderRcvOut1812(buf, new Date(2026, 8, 1));
   assertDefined(r0);
   assertDefined(r1);
@@ -249,10 +363,22 @@ test('relay mask at +0x0A is MSB-first (0x80 -> [0], 0x01 -> [7]) and EmailSent 
   assert.equal(r1.eventFlags, 0);
   assert.equal(footageApplies(decodeRcv1812Event(r0)), true);
   for (const eventType of [
-    'Network', 'Modem', 'Relay Schedule', 'RS485',
-    'Ethernet', 'LAN Down', 'LAN Up', 'DNS Unresolved', 'DNS Resolved', 'Email Queue',
+    'Network',
+    'Modem',
+    'Relay Schedule',
+    'RS485',
+    'Ethernet',
+    'LAN Down',
+    'LAN Up',
+    'DNS Unresolved',
+    'DNS Resolved',
+    'Email Queue',
   ]) {
-    assert.equal(footageApplies({ eventType, access: '' }), false, `expected ${eventType} to skip footage`);
+    assert.equal(
+      footageApplies({ eventType, access: '' }),
+      false,
+      `expected ${eventType} to skip footage`,
+    );
   }
 });
 
@@ -264,11 +390,35 @@ test('minuteRawPrefix1812 emits lowercase hex2(month)+hex2(day)+hex2(minute)', (
 test('overlap merge where only +0x0B..+0x0C padding differ shares identical dedup key', () => {
   const bufA = makeBuf({ flags: 0x00, head: 1, tail: 1 });
   const bufB = makeBuf({ flags: 0x00, head: 1, tail: 1 });
-  writeRec(bufA, 0, { month: 10, day: 11, minute: 12, hour: 13, event: 0x1a, device: 54321, relays: 0x40, pad0: 0xaa, pad1: 0xbb });
-  writeRec(bufB, 0, { month: 10, day: 11, minute: 12, hour: 13, event: 0x1a, device: 54321, relays: 0x40, pad0: 0x11, pad1: 0x22 });
+  writeRec(bufA, 0, {
+    month: 10,
+    day: 11,
+    minute: 12,
+    hour: 13,
+    event: 0x1a,
+    device: 54321,
+    relays: 0x40,
+    pad0: 0xaa,
+    pad1: 0xbb,
+  });
+  writeRec(bufB, 0, {
+    month: 10,
+    day: 11,
+    minute: 12,
+    hour: 13,
+    event: 0x1a,
+    device: 54321,
+    relays: 0x40,
+    pad0: 0x11,
+    pad1: 0x22,
+  });
 
-  const rawA = bufA.subarray(RCV_1812_HEADER_SIZE, RCV_1812_HEADER_SIZE + RCV_1812_RECORD_SIZE).toString('hex');
-  const rawB = bufB.subarray(RCV_1812_HEADER_SIZE, RCV_1812_HEADER_SIZE + RCV_1812_RECORD_SIZE).toString('hex');
+  const rawA = bufA
+    .subarray(RCV_1812_HEADER_SIZE, RCV_1812_HEADER_SIZE + RCV_1812_RECORD_SIZE)
+    .toString('hex');
+  const rawB = bufB
+    .subarray(RCV_1812_HEADER_SIZE, RCV_1812_HEADER_SIZE + RCV_1812_RECORD_SIZE)
+    .toString('hex');
   assert.notEqual(rawA, rawB);
   assert.equal(dedupKey1812(rawA), dedupKey1812(rawB));
   assert.equal(dedupKey1812(rawA).length, 22);

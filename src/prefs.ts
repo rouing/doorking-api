@@ -6,7 +6,14 @@
  * physical gate shares the same labels. Stored in the database's prefs table (see db.ts), one JSON row per gate.
  */
 import { one, phoneDigits, transaction, type Store } from './db.ts';
-import type { AlertCategory, AlertExtraRecipient, DeviceRange, GateAlertSettings, GatePrefs, RepeatedDeniedRule } from './types.ts';
+import type {
+  AlertCategory,
+  AlertExtraRecipient,
+  DeviceRange,
+  GateAlertSettings,
+  GatePrefs,
+  RepeatedDeniedRule,
+} from './types.ts';
 import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
 import { toText } from './text.ts';
@@ -32,7 +39,10 @@ export const DEFAULT_GATE_ALERT_SETTINGS: GateAlertSettings = {
  */
 export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
   if (raw === undefined || raw === null) {
-    return { extraRecipients: [], repeatedDenied: { ...DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied } };
+    return {
+      extraRecipients: [],
+      repeatedDenied: { ...DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied },
+    };
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw httpError('Gate alert settings must be an object');
@@ -79,16 +89,29 @@ export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
 
   let repeatedDenied: RepeatedDeniedRule = { ...DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied };
   if (obj.repeatedDenied !== undefined) {
-    if (!obj.repeatedDenied || typeof obj.repeatedDenied !== 'object' || Array.isArray(obj.repeatedDenied)) {
+    if (
+      !obj.repeatedDenied ||
+      typeof obj.repeatedDenied !== 'object' ||
+      Array.isArray(obj.repeatedDenied)
+    ) {
       throw httpError('repeatedDenied must be an object');
     }
     const rd = obj.repeatedDenied as Record<string, unknown>;
-    const enabled = typeof rd.enabled === 'boolean' ? rd.enabled : DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.enabled;
-    const threshold = rd.threshold === undefined ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.threshold : Number(rd.threshold);
+    const enabled =
+      typeof rd.enabled === 'boolean'
+        ? rd.enabled
+        : DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.enabled;
+    const threshold =
+      rd.threshold === undefined
+        ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.threshold
+        : Number(rd.threshold);
     if (!Number.isInteger(threshold) || threshold < 2 || threshold > 20) {
       throw httpError('Repeated denied threshold must be an integer between 2 and 20');
     }
-    const windowMinutes = rd.windowMinutes === undefined ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.windowMinutes : Number(rd.windowMinutes);
+    const windowMinutes =
+      rd.windowMinutes === undefined
+        ? DEFAULT_GATE_ALERT_SETTINGS.repeatedDenied.windowMinutes
+        : Number(rd.windowMinutes);
     if (!Number.isInteger(windowMinutes) || windowMinutes < 1 || windowMinutes > 120) {
       throw httpError('Repeated denied window must be an integer between 1 and 120 minutes');
     }
@@ -106,7 +129,9 @@ export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
  * @returns Promise resolving to `GatePrefs`.
  */
 export async function getPrefs(store: Store, phone: string): Promise<GatePrefs> {
-  const row = await one<{ data: GatePrefs }>(store, 'SELECT data FROM prefs WHERE phone = $1', [phoneDigits(phone)]);
+  const row = await one<{ data: GatePrefs }>(store, 'SELECT data FROM prefs WHERE phone = $1', [
+    phoneDigits(phone),
+  ]);
   return row ? row.data : {};
 }
 
@@ -119,12 +144,23 @@ export async function getPrefs(store: Store, phone: string): Promise<GatePrefs> 
  * @param prefs - Gate-scoped preferences object.
  * @returns Promise resolving to `GatePrefs`.
  */
-export async function setPrefs(store: Store, phone: string, prefs: Record<string, unknown>): Promise<GatePrefs> {
+export async function setPrefs(
+  store: Store,
+  phone: string,
+  prefs: Record<string, unknown>,
+): Promise<GatePrefs> {
   return transaction(store, async (tx) => {
-    const old = await one<{ data: GatePrefs }>(tx, 'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE', [phoneDigits(phone)]);
+    const old = await one<{ data: GatePrefs }>(
+      tx,
+      'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE',
+      [phoneDigits(phone)],
+    );
     const merged = JSON.parse(JSON.stringify({ ...(old ? old.data : {}), ...prefs })) as GatePrefs;
-    await one(tx, 'INSERT INTO prefs (phone, data) VALUES ($1, $2) ON CONFLICT (phone) DO UPDATE SET data = excluded.data',
-      [phoneDigits(phone), JSON.stringify(merged)]);
+    await one(
+      tx,
+      'INSERT INTO prefs (phone, data) VALUES ($1, $2) ON CONFLICT (phone) DO UPDATE SET data = excluded.data',
+      [phoneDigits(phone), JSON.stringify(merged)],
+    );
     return merged;
   });
 }
@@ -148,17 +184,26 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
   if (list.length > 10) throw httpError('Device association has at most 10 rows');
   const rows: (DeviceRange & { rowNumber: number })[] = [];
   for (const [index, item] of list.entries()) {
-    const range = item && typeof item === 'object' ? (item as Partial<Record<keyof DeviceRange, unknown>>) : null;
+    const range =
+      item && typeof item === 'object'
+        ? (item as Partial<Record<keyof DeviceRange, unknown>>)
+        : null;
     const name = toText(range?.name).trim();
     const from = toText(range?.from).trim();
     const to = toText(range?.to).trim();
     if (!name && !from && !to) continue;
     const rowNumber = index + 1;
     if (!name) throw httpError(`Row ${rowNumber}: enter a device name`);
-    if (name.length > DEVICE_NAME_MAX) throw httpError(`Row ${rowNumber}: device name is at most ${DEVICE_NAME_MAX} characters`);
-    if (!/^\d{1,5}$/.test(from) || !/^\d{1,5}$/.test(to)) throw httpError(`Row ${rowNumber}: From and To must be numbers`);
-    if ([from, to].some((value) => Number(value) < MIN_CARD_NUMBER || Number(value) > MAX_CARD_NUMBER)) {
-      throw httpError(`Row ${rowNumber}: device codes are ${String(MIN_CARD_NUMBER).padStart(5, '0')}-${MAX_CARD_NUMBER}`);
+    if (name.length > DEVICE_NAME_MAX)
+      throw httpError(`Row ${rowNumber}: device name is at most ${DEVICE_NAME_MAX} characters`);
+    if (!/^\d{1,5}$/.test(from) || !/^\d{1,5}$/.test(to))
+      throw httpError(`Row ${rowNumber}: From and To must be numbers`);
+    if (
+      [from, to].some((value) => Number(value) < MIN_CARD_NUMBER || Number(value) > MAX_CARD_NUMBER)
+    ) {
+      throw httpError(
+        `Row ${rowNumber}: device codes are ${String(MIN_CARD_NUMBER).padStart(5, '0')}-${MAX_CARD_NUMBER}`,
+      );
     }
     if (Number(from) > Number(to)) throw httpError(`Row ${rowNumber}: From is greater than To`);
     rows.push({ name, from: from.padStart(5, '0'), to: to.padStart(5, '0'), rowNumber });
@@ -173,4 +218,3 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
   }
   return rows.map(({ name, from, to }) => ({ name, from, to }));
 }
-

@@ -103,12 +103,17 @@ export function parseSlotKey1812(raw: string | number): number {
     }
     return raw;
   }
-  const text = String(raw ?? '').trim().toLowerCase();
+  const text = String(raw ?? '')
+    .trim()
+    .toLowerCase();
   const devMatch = /^dev-(\d{1,3})$/.exec(text);
   if (devMatch) {
     const number = Number(devMatch[1]);
     if (number >= RESIDENT_DIR_SLOTS + 1 && number <= RESIDENT_SLOT_COUNT) return number - 1;
-    throw httpError(`Device-only slot key must be dev-${RESIDENT_DIR_SLOTS + 1}..dev-${RESIDENT_SLOT_COUNT} (got "${raw}").`, 400);
+    throw httpError(
+      `Device-only slot key must be dev-${RESIDENT_DIR_SLOTS + 1}..dev-${RESIDENT_SLOT_COUNT} (got "${raw}").`,
+      400,
+    );
   }
   const dirMatch = /^(\d{1,2})$/.exec(text);
   if (dirMatch) {
@@ -123,10 +128,16 @@ export function isSlotEmpty1812(buf: Buffer, slot: number): boolean {
   const offset = slotOffset1812(slot);
   const devTypeByte = buf[offset + RESIDENT_DEV_TYPE_OFF];
   const dirCodeByte = buf[offset + RESIDENT_DIR_CODE_OFF];
-  return devTypeByte === DATA1812_FILL_BYTE && (dirCodeByte === 0x00 || dirCodeByte === DATA1812_FILL_BYTE);
+  return (
+    devTypeByte === DATA1812_FILL_BYTE &&
+    (dirCodeByte === 0x00 || dirCodeByte === DATA1812_FILL_BYTE)
+  );
 }
 
-function decodeSlotRow(buf: Buffer, slot: number): { row: ResidentRow; anomaly: DirCodeAnomaly1812 | null } {
+function decodeSlotRow(
+  buf: Buffer,
+  slot: number,
+): { row: ResidentRow; anomaly: DirCodeAnomaly1812 | null } {
   const offset = slotOffset1812(slot);
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   const directoryCode = slotKey1812(slot);
@@ -136,7 +147,9 @@ function decodeSlotRow(buf: Buffer, slot: number): { row: ResidentRow; anomaly: 
   const deviceNumber = formatDeviceNumber1812(devType, rawDevice);
   const { timeZones, relayMode } = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF] ?? 0xff);
   const name = readAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE);
-  const phone = deviceOnly ? '' : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
+  const phone = deviceOnly
+    ? ''
+    : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
 
   let anomaly: DirCodeAnomaly1812 | null = null;
   if (!deviceOnly && dirCodeByte !== slot + 1) {
@@ -191,7 +204,16 @@ export function residentRows1812(buf: Buffer): ResidentRowsResult1812 {
 
 // Builds `WorkingState['residents']` rows from a `data1812.bin` image, exposing DirCode anomalies for `base_ok`.
 export function workingResidents1812(buf: Buffer): {
-  residents: Omit<ResidentRow, 'areaCodeIndex' | 'cards' | 'note' | 'email' | 'portalEnabled' | 'portalInvited' | 'portalUsername'>[];
+  residents: Omit<
+    ResidentRow,
+    | 'areaCodeIndex'
+    | 'cards'
+    | 'note'
+    | 'email'
+    | 'portalEnabled'
+    | 'portalInvited'
+    | 'portalUsername'
+  >[];
   anomalies: DirCodeAnomaly1812[];
   baseOk: boolean;
 } {
@@ -251,7 +273,12 @@ export function findDuplicates1812(buf: Buffer): Duplicate1812[] {
 
   for (const row of rows) {
     const label = row.name.trim() ? `${row.directoryCode} (${row.name.trim()})` : row.directoryCode;
-    if (!row.deviceOnly && row.dirCodeByte !== undefined && row.dirCodeByte !== 0x00 && row.dirCodeByte !== DATA1812_FILL_BYTE) {
+    if (
+      !row.deviceOnly &&
+      row.dirCodeByte !== undefined &&
+      row.dirCodeByte !== 0x00 &&
+      row.dirCodeByte !== DATA1812_FILL_BYTE
+    ) {
       const list = dirCodes.get(row.dirCodeByte) ?? [];
       list.push(label);
       dirCodes.set(row.dirCodeByte, list);
@@ -330,7 +357,10 @@ function normalizeDevType1812(raw: unknown): DevType1812 | '' {
   const value = scalarInputText1812(raw, 'Device type').trim();
   if (!value) return '';
   if (!isDevType1812(value)) {
-    throw httpError(`Invalid device type "${value}". Expected card, transmitter, access_code, or other.`, 400);
+    throw httpError(
+      `Invalid device type "${value}". Expected card, transmitter, access_code, or other.`,
+      400,
+    );
   }
   return value;
 }
@@ -373,7 +403,9 @@ function resolveDeviceEdit(
     if (!devType) return { devType: '', device: null };
     const rawNumber = hasExplicitDevice
       ? scalarInputText1812(edit.deviceNumber, 'Device number').trim()
-      : currentDevice !== null ? String(currentDevice) : '';
+      : currentDevice !== null
+        ? String(currentDevice)
+        : '';
     if (!rawNumber) return { devType: '', device: null };
     return { devType, device: parseDeviceNumber1812(devType, rawNumber) };
   }
@@ -381,16 +413,21 @@ function resolveDeviceEdit(
   if (edit.entryCode !== undefined) {
     const rawCode = scalarInputText1812(edit.entryCode, 'Entry code').trim();
     if (!rawCode) {
-      return currentDevType === 'access_code' ? { devType: '', device: null } : { devType: currentDevType, device: currentDevice };
+      return currentDevType === 'access_code'
+        ? { devType: '', device: null }
+        : { devType: currentDevType, device: currentDevice };
     }
     return { devType: 'access_code', device: parseDeviceNumber1812('access_code', rawCode) };
   }
 
   if (edit.cards !== undefined) {
     if (!Array.isArray(edit.cards)) throw httpError('Cards must be an array.', 400);
-    const first = edit.cards.length > 0 ? scalarInputText1812(edit.cards[0], 'Card number').trim() : '';
+    const first =
+      edit.cards.length > 0 ? scalarInputText1812(edit.cards[0], 'Card number').trim() : '';
     if (!first) {
-      return currentDevType === 'card' ? { devType: '', device: null } : { devType: currentDevType, device: currentDevice };
+      return currentDevType === 'card'
+        ? { devType: '', device: null }
+        : { devType: currentDevType, device: currentDevice };
     }
     return { devType: 'card', device: parseDeviceNumber1812('card', first) };
   }
@@ -398,7 +435,12 @@ function resolveDeviceEdit(
   return { devType: currentDevType, device: currentDevice };
 }
 
-function assertNoDuplicateDevice(buf: Buffer, targetSlot: number, devType: DevType1812 | '', device: number | null): void {
+function assertNoDuplicateDevice(
+  buf: Buffer,
+  targetSlot: number,
+  devType: DevType1812 | '',
+  device: number | null,
+): void {
   if (!devType || device === null) return;
   const targetTypeByte = encodeDevType1812(devType);
   for (let slot = 0; slot < RESIDENT_SLOT_COUNT; slot++) {
@@ -430,7 +472,13 @@ function writeSlotFields1812(
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   writeAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE, fields.name, 0x00);
   buf[offset + RESIDENT_DIR_CODE_OFF] = deviceOnly ? DATA1812_FILL_BYTE : slot + 1;
-  writeAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE, deviceOnly ? '' : fields.phone, 0x00);
+  writeAscii1812(
+    buf,
+    offset + RESIDENT_PHONE_OFF,
+    RESIDENT_PHONE_SIZE,
+    deviceOnly ? '' : fields.phone,
+    0x00,
+  );
   buf[offset + RESIDENT_DEV_TYPE_OFF] = encodeDevType1812(fields.devType);
   writeUint24LE(buf, offset + RESIDENT_DEVICE_OFF, fields.devType ? fields.device : null);
   buf[offset + RESIDENT_TZ_MORH_OFF] = encodeTzMorh1812(fields.timeZones, fields.relayMode);
@@ -439,10 +487,22 @@ function writeSlotFields1812(
 
 function resolveTargetSlot(edit: ResidentEdit1812): number {
   if (edit.slotIndex !== undefined && edit.slotIndex !== null && edit.slotIndex !== '') {
-    return parseSlotKey1812(typeof edit.slotIndex === 'number' ? edit.slotIndex : scalarInputText1812(edit.slotIndex, 'Slot index'));
+    return parseSlotKey1812(
+      typeof edit.slotIndex === 'number'
+        ? edit.slotIndex
+        : scalarInputText1812(edit.slotIndex, 'Slot index'),
+    );
   }
-  if (edit.directoryCode !== undefined && edit.directoryCode !== null && edit.directoryCode !== '') {
-    return parseSlotKey1812(typeof edit.directoryCode === 'number' ? edit.directoryCode : scalarInputText1812(edit.directoryCode, 'Directory code'));
+  if (
+    edit.directoryCode !== undefined &&
+    edit.directoryCode !== null &&
+    edit.directoryCode !== ''
+  ) {
+    return parseSlotKey1812(
+      typeof edit.directoryCode === 'number'
+        ? edit.directoryCode
+        : scalarInputText1812(edit.directoryCode, 'Directory code'),
+    );
   }
   throw httpError('A directory code or slot index is required.', 400);
 }
@@ -457,7 +517,9 @@ export function applyResidentEdit1812(buf: Buffer, edit: ResidentEdit1812): Buff
   const offset = slotOffset1812(slot);
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   const currentName = readAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE);
-  const currentPhone = deviceOnly ? '' : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
+  const currentPhone = deviceOnly
+    ? ''
+    : readAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE);
   const currentDevType = decodeDevType1812(buf[offset + RESIDENT_DEV_TYPE_OFF] ?? 0xff);
   const currentDevice = currentDevType ? readUint24LE(buf, offset + RESIDENT_DEVICE_OFF) : null;
   const currentTz = decodeTzMorh1812(buf[offset + RESIDENT_TZ_MORH_OFF] ?? 0xff);
@@ -465,8 +527,10 @@ export function applyResidentEdit1812(buf: Buffer, edit: ResidentEdit1812): Buff
   const name = edit.name !== undefined ? validateName1812(edit.name, !deviceOnly) : currentName;
   const phone = edit.phone !== undefined ? validatePhone1812(edit.phone, slot) : currentPhone;
   const { devType, device } = resolveDeviceEdit(edit, currentDevType, currentDevice);
-  const timeZones = edit.timeZones !== undefined ? normalizeTimeZones1812(edit.timeZones) : currentTz.timeZones;
-  const relayMode = edit.relayMode !== undefined ? normalizeRelayMode1812(edit.relayMode) : currentTz.relayMode;
+  const timeZones =
+    edit.timeZones !== undefined ? normalizeTimeZones1812(edit.timeZones) : currentTz.timeZones;
+  const relayMode =
+    edit.relayMode !== undefined ? normalizeRelayMode1812(edit.relayMode) : currentTz.relayMode;
 
   assertNoDuplicateDevice(buf, slot, devType, device);
 
@@ -484,10 +548,17 @@ function findFirstEmptySlot(buf: Buffer, start: number, end: number): number {
 
 // Adds a new resident or device entry into an explicit empty slot or the first vacant slot (`50..99` when `deviceOnly: true`, else `0..49`).
 // `opts.allowDuplicateDevices` is internal to `buildData1812` so pulled boards with pre-existing duplicate devices rebuild without throwing.
-export function addEntry1812(buf: Buffer, entry: ResidentEdit1812, opts?: { allowDuplicateDevices?: boolean }): Buffer {
+export function addEntry1812(
+  buf: Buffer,
+  entry: ResidentEdit1812,
+  opts?: { allowDuplicateDevices?: boolean },
+): Buffer {
   assertData1812(buf);
-  const hasSlot = (entry.slotIndex !== undefined && entry.slotIndex !== null && entry.slotIndex !== '')
-    || (entry.directoryCode !== undefined && entry.directoryCode !== null && entry.directoryCode !== '');
+  const hasSlot =
+    (entry.slotIndex !== undefined && entry.slotIndex !== null && entry.slotIndex !== '') ||
+    (entry.directoryCode !== undefined &&
+      entry.directoryCode !== null &&
+      entry.directoryCode !== '');
   const wantDeviceOnly = !hasSlot && entry.deviceOnly === true;
   const slot = hasSlot
     ? resolveTargetSlot(entry)
@@ -514,7 +585,8 @@ export function addEntry1812(buf: Buffer, entry: ResidentEdit1812, opts?: { allo
     throw httpError('A device-only slot requires a device number or name.', 400);
   }
   const timeZones = entry.timeZones !== undefined ? normalizeTimeZones1812(entry.timeZones) : [];
-  const relayMode = entry.relayMode !== undefined ? normalizeRelayMode1812(entry.relayMode) : 'momentary';
+  const relayMode =
+    entry.relayMode !== undefined ? normalizeRelayMode1812(entry.relayMode) : 'momentary';
 
   if (!opts?.allowDuplicateDevices) assertNoDuplicateDevice(buf, slot, devType, device);
 
@@ -540,33 +612,58 @@ export function deleteResident1812(buf: Buffer, slotOrKey: string | number): Buf
 export function isPortalBindableKey1812(rawCode: string, codeKey: string): boolean {
   const trimmed = rawCode.trim();
   const numeric = Number(codeKey);
-  if (/^dev-/i.test(trimmed) || (Number.isInteger(numeric) && numeric >= RESIDENT_DIR_SLOTS + 1)) return false;
+  if (/^dev-/i.test(trimmed) || (Number.isInteger(numeric) && numeric >= RESIDENT_DIR_SLOTS + 1))
+    return false;
   return true;
 }
 
 // True only for resident directory slots `0..49` (never device-only slots `50..99`).
-export function portalEligible1812(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>): boolean {
-  return row.type === 'Resident' && !row.deviceOnly && (row.slotIndex === undefined || (row.slotIndex >= 0 && row.slotIndex < RESIDENT_DIR_SLOTS));
+export function portalEligible1812(
+  row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'slotIndex'>,
+): boolean {
+  return (
+    row.type === 'Resident' &&
+    !row.deviceOnly &&
+    (row.slotIndex === undefined || (row.slotIndex >= 0 && row.slotIndex < RESIDENT_DIR_SLOTS))
+  );
 }
 
 // Validates a Series 1812 Resident Portal `phone` change request against raw 20-char rules and DirCode 24..50.
-export function validatePortalPhonePayload1812(unit: ResidentRow, rawPayload: unknown): Record<string, unknown> {
-  if (unit.deviceOnly || unit.type === 'Device' || (unit.slotIndex !== undefined && unit.slotIndex >= RESIDENT_DIR_SLOTS)) {
+export function validatePortalPhonePayload1812(
+  unit: ResidentRow,
+  rawPayload: unknown,
+): Record<string, unknown> {
+  if (
+    unit.deviceOnly ||
+    unit.type === 'Device' ||
+    (unit.slotIndex !== undefined && unit.slotIndex >= RESIDENT_DIR_SLOTS)
+  ) {
     throw httpError('Device-only slots cannot store a phone number.', 400);
   }
-  const dirCode = unit.dirCodeByte ?? (unit.slotIndex !== undefined ? unit.slotIndex + 1 : Number(noteKey(unit.directoryCode)));
+  const dirCode =
+    unit.dirCodeByte ??
+    (unit.slotIndex !== undefined ? unit.slotIndex + 1 : Number(noteKey(unit.directoryCode)));
   if (Number.isInteger(dirCode) && dirCode >= 1 && dirCode < PHONE_MIN_DIR_CODE_1812) {
-    throw httpError('Phone numbers are only supported on directory codes 24..50 on Series 1812 gates.', 400);
+    throw httpError(
+      'Phone numbers are only supported on directory codes 24..50 on Series 1812 gates.',
+      400,
+    );
   }
-  const payloadObj = rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
-    ? rawPayload as Record<string, unknown>
-    : {};
-  if (payloadObj.phone !== undefined && typeof payloadObj.phone !== 'string' && typeof payloadObj.phone !== 'number') {
+  const payloadObj =
+    rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+      ? (rawPayload as Record<string, unknown>)
+      : {};
+  if (
+    payloadObj.phone !== undefined &&
+    typeof payloadObj.phone !== 'string' &&
+    typeof payloadObj.phone !== 'number'
+  ) {
     throw httpError('Phone number must be text or digits.', 400);
   }
   const phone = String(payloadObj.phone ?? '').trim();
   if (!phone) throw httpError('A phone number is required.', 400);
-  if (phone.length > RESIDENT_PHONE_SIZE) throw httpError('Phone number must be at most 20 characters.', 400);
+  if (phone.length > RESIDENT_PHONE_SIZE)
+    throw httpError('Phone number must be at most 20 characters.', 400);
   if (!/^[0-9*#,\-()]+$/.test(phone)) {
     throw httpError('Phone number may only contain digits and * # , - ( ).', 400);
   }
@@ -574,6 +671,12 @@ export function validatePortalPhonePayload1812(unit: ResidentRow, rawPayload: un
 }
 
 // True when a slot holds a device-only entry or a non-`access_code` credential (so entry-code reroll must refuse).
-export function deviceSlotHolds1812(row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'devType'>): boolean {
-  return row.type === 'Device' || row.deviceOnly === true || (Boolean(row.devType) && row.devType !== 'access_code');
+export function deviceSlotHolds1812(
+  row: Pick<ResidentRow, 'type' | 'deviceOnly' | 'devType'>,
+): boolean {
+  return (
+    row.type === 'Device' ||
+    row.deviceOnly === true ||
+    (Boolean(row.devType) && row.devType !== 'access_code')
+  );
 }

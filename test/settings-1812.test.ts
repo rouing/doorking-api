@@ -2,21 +2,69 @@ import assert from 'node:assert/strict';
 import { must } from './helpers/assert.ts';
 import test from 'node:test';
 import {
-  ACCOUNT_NAME_OFFSET, ALLOW_TT_OFFSET, blankData1812, CALL_FORWARD_BEGIN_OFFSET, CALL_FORWARD_DAYS_OFFSET,
-  CALL_FORWARD_END_OFFSET, CALL_FORWARD_NAME_OFFSET, CALL_FORWARD_NUMBER_OFFSET, CALL_FORWARD_OFFSET,
-  CALLER_ID_ENABLED_OFFSET, CALLER_ID_NUMBER_OFFSET, CALLER_ID_TEXT_OFFSET, CELL_PASS_BOARD,
-  CONFIGURE_TBL_OFFSET, DATA1812_FILE, DEV_NOTIFY_OFFSET, DND_BEGIN_OFFSET, DND_DAYS_OFFSET, DND_END_OFFSET,
-  DND_OFFSET, DOUBLE_RING_OFFSET, DSL_PASSWORD_OFFSET, DSL_USER_ID_OFFSET, EMAIL_ADDRESS_OFFSET,
-  EMAIL_AUTH_OFFSET, EMAIL_DNS1_OFFSET, EMAIL_DSBL_OFFSET, EMAIL_NAME_OFFSET, EMAIL_SMTP_OFFSET,
-  EMAIL_SMTP_PORT_OFFSET, EXPANSION_RELAY_COUNT_OFFSET, FACILITY_CODE_OFFSET, FLASH_CODES_OFFSET,
-  GMT_OFFSET_OFFSET, HANG_UP_OFFSET, HOLD_OPEN_OFFSET, HOLIDAYS_OFFSET, INTERCOM_MODE_OFFSET,
-  MASTER_CODE_OFFSET, NUMBER_RINGS_OFFSET, PASSWORD_OFFSET, RELAY_STRIDE, RELAY_TONE_NONE, RELAYS_OFFSET,
-  SLAVE_MODE_OFFSET, STRIKE_TIME_MIN_OFFSET, STRIKE_TIME_TRIES_OFFSET, SYSTEM_ATT_NUM_OFFSET,
-  TALK_TIME_OFFSET, TCP_SUPPORT_OFFSET, TIME_ZONES_OFFSET, TROUBLESHOOTING_OFFSET, TX_NOTIFY_OFFSET,
+  ACCOUNT_NAME_OFFSET,
+  ALLOW_TT_OFFSET,
+  blankData1812,
+  CALL_FORWARD_BEGIN_OFFSET,
+  CALL_FORWARD_DAYS_OFFSET,
+  CALL_FORWARD_END_OFFSET,
+  CALL_FORWARD_NAME_OFFSET,
+  CALL_FORWARD_NUMBER_OFFSET,
+  CALL_FORWARD_OFFSET,
+  CALLER_ID_ENABLED_OFFSET,
+  CALLER_ID_NUMBER_OFFSET,
+  CALLER_ID_TEXT_OFFSET,
+  CELL_PASS_BOARD,
+  CONFIGURE_TBL_OFFSET,
+  DATA1812_FILE,
+  DEV_NOTIFY_OFFSET,
+  DND_BEGIN_OFFSET,
+  DND_DAYS_OFFSET,
+  DND_END_OFFSET,
+  DND_OFFSET,
+  DOUBLE_RING_OFFSET,
+  DSL_PASSWORD_OFFSET,
+  DSL_USER_ID_OFFSET,
+  EMAIL_ADDRESS_OFFSET,
+  EMAIL_AUTH_OFFSET,
+  EMAIL_DNS1_OFFSET,
+  EMAIL_DSBL_OFFSET,
+  EMAIL_NAME_OFFSET,
+  EMAIL_SMTP_OFFSET,
+  EMAIL_SMTP_PORT_OFFSET,
+  EXPANSION_RELAY_COUNT_OFFSET,
+  FACILITY_CODE_OFFSET,
+  FLASH_CODES_OFFSET,
+  GMT_OFFSET_OFFSET,
+  HANG_UP_OFFSET,
+  HOLD_OPEN_OFFSET,
+  HOLIDAYS_OFFSET,
+  INTERCOM_MODE_OFFSET,
+  MASTER_CODE_OFFSET,
+  NUMBER_RINGS_OFFSET,
+  PASSWORD_OFFSET,
+  RELAY_STRIDE,
+  RELAY_TONE_NONE,
+  RELAYS_OFFSET,
+  SLAVE_MODE_OFFSET,
+  STRIKE_TIME_MIN_OFFSET,
+  STRIKE_TIME_TRIES_OFFSET,
+  SYSTEM_ATT_NUM_OFFSET,
+  TALK_TIME_OFFSET,
+  TCP_SUPPORT_OFFSET,
+  TIME_ZONES_OFFSET,
+  TROUBLESHOOTING_OFFSET,
+  TX_NOTIFY_OFFSET,
 } from '../src/board-1812.ts';
 import {
-  applySettings1812, decodeSettings1812, decodeWorkingSettings1812, RELAY_NAME_KEYS_1812,
-  SECRET_SETTING_KEYS_1812, SETTING_GROUPS_1812, settingFields1812, settingMetadataByKey1812,
+  applySettings1812,
+  decodeSettings1812,
+  decodeWorkingSettings1812,
+  RELAY_NAME_KEYS_1812,
+  SECRET_SETTING_KEYS_1812,
+  SETTING_GROUPS_1812,
+  settingFields1812,
+  settingMetadataByKey1812,
 } from '../src/settings-1812.ts';
 import type { GateSetting } from '../src/gate-settings.ts';
 import type { BoardInfo } from '../src/types.ts';
@@ -142,7 +190,7 @@ function makeFixture(): Buffer {
   buf[EMAIL_DNS1_OFFSET + 2] = 2;
   buf[EMAIL_DNS1_OFFSET + 3] = 1;
   buf.writeUInt16LE(587, EMAIL_SMTP_PORT_OFFSET);
-  buf[GMT_OFFSET_OFFSET] = (-6) & 0xff;
+  buf[GMT_OFFSET_OFFSET] = -6 & 0xff;
   buf[EMAIL_AUTH_OFFSET] = 1;
   writeAscii(buf, DSL_USER_ID_OFFSET, 32, 'dsl-user');
   writeAscii(buf, DSL_PASSWORD_OFFSET, 16, CELL_PASS_BOARD);
@@ -335,12 +383,29 @@ test('applySettings1812 round-trips edits across groups while preserving unmappe
   assert.equal(map.get('devNotify2')?.value, 'card:987');
 
   // Secrets untouched when bullets echoed
-  assert.equal(out.subarray(MASTER_CODE_OFFSET, MASTER_CODE_OFFSET + 2).equals(base.subarray(MASTER_CODE_OFFSET, MASTER_CODE_OFFSET + 2)), true);
-  assert.equal(out.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + 6).equals(base.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + 6)), true);
-  assert.equal(out.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + 16).equals(base.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + 16)), true);
+  assert.equal(
+    out
+      .subarray(MASTER_CODE_OFFSET, MASTER_CODE_OFFSET + 2)
+      .equals(base.subarray(MASTER_CODE_OFFSET, MASTER_CODE_OFFSET + 2)),
+    true,
+  );
+  assert.equal(
+    out
+      .subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + 6)
+      .equals(base.subarray(PASSWORD_OFFSET, PASSWORD_OFFSET + 6)),
+    true,
+  );
+  assert.equal(
+    out
+      .subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + 16)
+      .equals(base.subarray(DSL_PASSWORD_OFFSET, DSL_PASSWORD_OFFSET + 16)),
+    true,
+  );
 
   // Gap preservation
-  for (const offset of [0x0002, 0x0004, 0x0049, 0x010f, 0x0239, 0x023a, 0x0270, 0x02d0, 0x17d2, 0x17ff]) {
+  for (const offset of [
+    0x0002, 0x0004, 0x0049, 0x010f, 0x0239, 0x023a, 0x0270, 0x02d0, 0x17d2, 0x17ff,
+  ]) {
     assert.equal(out[offset], base[offset], `gap byte 0x${offset.toString(16)} changed`);
   }
   assert.ok(res.bytes.length > 0);
@@ -394,7 +459,10 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
   const buf = makeFixture();
   // G-5: GMT -1 is raw byte 0xFF
   buf[GMT_OFFSET_OFFSET] = 0xff;
-  assert.equal(byKey(decodeSettings1812({ [DATA1812_FILE]: buf })).get('emailGmtOffset')?.value, '-1');
+  assert.equal(
+    byKey(decodeSettings1812({ [DATA1812_FILE]: buf })).get('emailGmtOffset')?.value,
+    '-1',
+  );
   const gmtRes = applySettings1812({ [DATA1812_FILE]: buf }, { emailGmtOffset: '-1' });
   assert.equal(must(gmtRes.files[DATA1812_FILE])[GMT_OFFSET_OFFSET], 0xff);
   assert.equal(gmtRes.changed.length, 0);
@@ -419,21 +487,29 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
   const raw = makeFixture();
   raw[EMAIL_SMTP_PORT_OFFSET] = 0xff;
   raw[EMAIL_SMTP_PORT_OFFSET + 1] = 0xff;
-  const noopRes = applySettings1812({ [DATA1812_FILE]: raw }, { accountName: 'New', emailSmtpPort: '25', phoneDarh: '' });
+  const noopRes = applySettings1812(
+    { [DATA1812_FILE]: raw },
+    { accountName: 'New', emailSmtpPort: '25', phoneDarh: '' },
+  );
   const noopData = must(noopRes.files[DATA1812_FILE]);
   assert.equal(noopData[EMAIL_SMTP_PORT_OFFSET], 0xff);
   assert.equal(noopData[EMAIL_SMTP_PORT_OFFSET + 1], 0xff);
   assert.equal(noopData[0x000f], 0xff);
-  assert.deepEqual(noopRes.changed.map((c) => c.key), ['accountName']);
+  assert.deepEqual(
+    noopRes.changed.map((c) => c.key),
+    ['accountName'],
+  );
 
   // G-4 seam: skipValidation bypasses firmware gates and tone uniqueness
   const fw5: BoardInfo = { boardId: 1971, fwRev: 5, compatSuffix: 'AA' };
-  assert.doesNotThrow(() => applySettings1812(
-    { [DATA1812_FILE]: buf },
-    { emailSmtpPort: '587', relay1ToneMomentary: '1' },
-    fw5,
-    { skipValidation: true },
-  ));
+  assert.doesNotThrow(() =>
+    applySettings1812(
+      { [DATA1812_FILE]: buf },
+      { emailSmtpPort: '587', relay1ToneMomentary: '1' },
+      fw5,
+      { skipValidation: true },
+    ),
+  );
 });
 
 test('applySettings1812 enforces relay tone uniqueness with HTTP 409', () => {
@@ -447,7 +523,10 @@ test('applySettings1812 enforces relay tone uniqueness with HTTP 409', () => {
   assert.equal(byKey(decodeSettings1812(ok.files)).get('relay1ToneMomentary')?.value, '9');
   // Clearing tone to blank writes 0x0C
   const cleared = applySettings1812(ok.files, { relay1ToneMomentary: '' });
-  assert.equal(must(cleared.files[DATA1812_FILE])[RELAYS_OFFSET + RELAY_STRIDE + 0x10], RELAY_TONE_NONE);
+  assert.equal(
+    must(cleared.files[DATA1812_FILE])[RELAYS_OFFSET + RELAY_STRIDE + 0x10],
+    RELAY_TONE_NONE,
+  );
 });
 
 test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
@@ -461,7 +540,9 @@ test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
     () => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '587' }, fw5),
     (err: { status?: number }) => err.status === 400,
   );
-  assert.doesNotThrow(() => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '25' }, fw5));
+  assert.doesNotThrow(() =>
+    applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '25' }, fw5),
+  );
 
   assert.throws(
     () => applySettings1812({ [DATA1812_FILE]: buf }, { speakerDuringDialing: 'No' }, fw11),
@@ -472,8 +553,12 @@ test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
     (err: { status?: number }) => err.status === 400,
   );
 
-  assert.doesNotThrow(() => applySettings1812({ [DATA1812_FILE]: buf }, { speakerDuringDialing: 'No' }, fw12));
-  assert.doesNotThrow(() => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtp: '192.168.1.10' }, fw12));
+  assert.doesNotThrow(() =>
+    applySettings1812({ [DATA1812_FILE]: buf }, { speakerDuringDialing: 'No' }, fw12),
+  );
+  assert.doesNotThrow(() =>
+    applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtp: '192.168.1.10' }, fw12),
+  );
 
   const fields21 = settingFields1812(fw21);
   const account = fields21.find((field) => field.key === 'accountName');
@@ -530,16 +615,10 @@ test('flashCode RelayMode and TimeZones own disjoint bits regardless of key orde
   assert.equal(must(orderB.files[DATA1812_FILE])[offset], 0x82);
 
   // Editing RelayMode alone preserves bits 0..6 (0x0A -> 0x8A)
-  const modeOnly = applySettings1812(
-    { [DATA1812_FILE]: legacy },
-    { flashCode1RelayMode: 'hold' },
-  );
+  const modeOnly = applySettings1812({ [DATA1812_FILE]: legacy }, { flashCode1RelayMode: 'hold' });
   assert.equal(must(modeOnly.files[DATA1812_FILE])[offset], 0x8a);
 
   // Editing TimeZones alone preserves bit 7 (0x8A -> 0x84 for T2)
-  const tzOnly = applySettings1812(
-    modeOnly.files,
-    { flashCode1TimeZones: '2' },
-  );
+  const tzOnly = applySettings1812(modeOnly.files, { flashCode1TimeZones: '2' });
   assert.equal(must(tzOnly.files[DATA1812_FILE])[offset], 0x84);
 });

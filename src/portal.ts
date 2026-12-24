@@ -19,7 +19,14 @@ import { minuteKey } from './camera-log.ts';
 import { noteKey } from './notes.ts';
 import { listSchedules } from './schedules.ts';
 import { DEFAULT_RESIDENT_PORTAL_PREFS, pad2 } from './shared.ts';
-import { checkEmail, createUser, deleteUserCompletely, findUserForPortalBind, uniqueUsernameForEmail, userKey } from './users.ts';
+import {
+  checkEmail,
+  createUser,
+  deleteUserCompletely,
+  findUserForPortalBind,
+  uniqueUsernameForEmail,
+  userKey,
+} from './users.ts';
 import type {
   LoginAuditEntry,
   PortalEvent,
@@ -248,21 +255,32 @@ const fromLoginAuditRow = (row: LoginAuditRow): LoginAuditEntry => ({
  * list becomes the first openable relay (none when there is none).
  * @returns The normalized preferences.
  */
-export function normalizeResidentPortalPrefs(raw: unknown, systemFamily: SystemFamily, openable?: readonly number[]): ResidentPortalPrefs {
+export function normalizeResidentPortalPrefs(
+  raw: unknown,
+  systemFamily: SystemFamily,
+  openable?: readonly number[],
+): ResidentPortalPrefs {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const maxRelay = maxRelaysForFamily(systemFamily) - 1;
-  const offered = (n: number) => Number.isInteger(n) && n >= 0 && n <= maxRelay && (!openable || openable.includes(n));
+  const offered = (n: number) =>
+    Number.isInteger(n) && n >= 0 && n <= maxRelay && (!openable || openable.includes(n));
   const relays = Array.isArray(input.buzzRelays)
     ? [...new Set(input.buzzRelays.map(Number).filter(offered))].sort((a, b) => a - b)
-    : openable ? openable.slice(0, 1) : DEFAULT_RESIDENT_PORTAL_PREFS.buzzRelays;
+    : openable
+      ? openable.slice(0, 1)
+      : DEFAULT_RESIDENT_PORTAL_PREFS.buzzRelays;
   const pulse = Number(input.pulseSeconds);
   const rerolls = Number(input.maxRerollsPerDay);
   return {
     enabled: input.enabled === true,
     buzzEnabled: input.buzzEnabled === true,
     buzzRelays: relays,
-    pulseSeconds: Number.isFinite(pulse) ? Math.min(15, Math.max(2, Math.round(pulse))) : DEFAULT_RESIDENT_PORTAL_PREFS.pulseSeconds,
-    maxRerollsPerDay: Number.isFinite(rerolls) ? Math.min(10, Math.max(0, Math.round(rerolls))) : DEFAULT_RESIDENT_PORTAL_PREFS.maxRerollsPerDay,
+    pulseSeconds: Number.isFinite(pulse)
+      ? Math.min(15, Math.max(2, Math.round(pulse)))
+      : DEFAULT_RESIDENT_PORTAL_PREFS.pulseSeconds,
+    maxRerollsPerDay: Number.isFinite(rerolls)
+      ? Math.min(10, Math.max(0, Math.round(rerolls)))
+      : DEFAULT_RESIDENT_PORTAL_PREFS.maxRerollsPerDay,
     autoSendReroll: input.autoSendReroll === true,
     autoSendVisibility: input.autoSendVisibility === true,
     showSnapshots: input.showSnapshots === true,
@@ -273,60 +291,104 @@ export function normalizeResidentPortalPrefs(raw: unknown, systemFamily: SystemF
 }
 
 /** Loads all resident portal bindings for `phone`, keyed by `noteKey(code)`. */
-export async function getResidentPortals(store: Store, phone: string): Promise<Record<string, ResidentPortalRecord>> {
-  const rows = await all<PortalRow>(store, `
+export async function getResidentPortals(
+  store: Store,
+  phone: string,
+): Promise<Record<string, ResidentPortalRecord>> {
+  const rows = await all<PortalRow>(
+    store,
+    `
     SELECT p.phone, p.code, COALESCE(NULLIF(p.email, ''), NULLIF(u.email, ''), NULLIF(u.pending_email, ''), '') AS email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
     FROM resident_portal p
     LEFT JOIN users u ON u.username = p.username
-    WHERE p.phone = $1`, [phoneDigits(phone)]);
+    WHERE p.phone = $1`,
+    [phoneDigits(phone)],
+  );
   return Object.fromEntries(rows.map((row) => [noteKey(row.code), fromPortalRow(row)]));
 }
 
 /** Loads one resident portal record for `(phone, code)` or `null`. */
-export async function getResidentPortal(store: Store, phone: string, code: string): Promise<ResidentPortalRecord | null> {
-  const row = await one<PortalRow>(store, `
+export async function getResidentPortal(
+  store: Store,
+  phone: string,
+  code: string,
+): Promise<ResidentPortalRecord | null> {
+  const row = await one<PortalRow>(
+    store,
+    `
     SELECT p.phone, p.code, COALESCE(NULLIF(p.email, ''), NULLIF(u.email, ''), NULLIF(u.pending_email, ''), '') AS email, p.enabled, p.username, (u.password_hash = '!') AS invited, p.updated_by, p.updated_at
     FROM resident_portal p
     LEFT JOIN users u ON u.username = p.username
-    WHERE p.phone = $1 AND p.code = $2`, [phoneDigits(phone), noteKey(code)]);
+    WHERE p.phone = $1 AND p.code = $2`,
+    [phoneDigits(phone), noteKey(code)],
+  );
   return row ? fromPortalRow(row) : null;
 }
 
 /** Returns every enabled directory code (`noteKey`) bound to `username` on `phone`. */
-export async function ownedPortalUnits(store: Store, phone: string, username: string): Promise<string[]> {
-  const rows = await all<{ code: string }>(store,
+export async function ownedPortalUnits(
+  store: Store,
+  phone: string,
+  username: string,
+): Promise<string[]> {
+  const rows = await all<{ code: string }>(
+    store,
     'SELECT code FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE ORDER BY code',
-    [phoneDigits(phone), userKey(username)]);
+    [phoneDigits(phone), userKey(username)],
+  );
   return rows.map((row) => row.code);
 }
 
 /** Returns every `(phone, code)` resident portal unit enabled for `username` across all gates where they retain `gate_access`. */
-export async function ownedPortalUnitsAllGates(store: Store, username: string): Promise<Array<{ phone: string; code: string }>> {
-  return all<{ phone: string; code: string }>(store,
+export async function ownedPortalUnitsAllGates(
+  store: Store,
+  username: string,
+): Promise<Array<{ phone: string; code: string }>> {
+  return all<{ phone: string; code: string }>(
+    store,
     `SELECT p.phone, p.code
       FROM resident_portal p
       JOIN gate_access a ON a.phone = p.phone AND a.username = p.username
       WHERE p.username = $1 AND p.enabled = TRUE
       ORDER BY p.phone, p.code`,
-    [userKey(username)]);
+    [userKey(username)],
+  );
 }
 
 /**
  * Revokes `oldUsername`'s resident link on `(phone, code)` and wipes their entire account if no gate/unit access remains.
  */
-async function revokeOldResident(tx: Store, phoneKey: string, codeKey: string, oldUsername: string): Promise<{ wiped: boolean }> {
+async function revokeOldResident(
+  tx: Store,
+  phoneKey: string,
+  codeKey: string,
+  oldUsername: string,
+): Promise<{ wiped: boolean }> {
   const name = userKey(oldUsername);
-  const otherUnitsOnGate = await one(tx,
+  const otherUnitsOnGate = await one(
+    tx,
     'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE AND code <> $3 LIMIT 1',
-    [phoneKey, name, codeKey]);
+    [phoneKey, name, codeKey],
+  );
   if (!otherUnitsOnGate) {
-    await run(tx, "DELETE FROM gate_access WHERE phone = $1 AND username = $2 AND role = 'resident'", [phoneKey, name]);
-    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [name, phoneKey]);
+    await run(
+      tx,
+      "DELETE FROM gate_access WHERE phone = $1 AND username = $2 AND role = 'resident'",
+      [phoneKey, name],
+    );
+    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
+      name,
+      phoneKey,
+    ]);
   }
-  const anyAccess = await one(tx, 'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1', [name]);
-  const anyUnit = await one(tx,
+  const anyAccess = await one(tx, 'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1', [
+    name,
+  ]);
+  const anyUnit = await one(
+    tx,
     'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE AND NOT (phone = $2 AND code = $3) LIMIT 1',
-    [name, phoneKey, codeKey]);
+    [name, phoneKey, codeKey],
+  );
   if (!anyAccess && !anyUnit) {
     await deleteUserCompletely(tx, name);
     return { wiped: true };
@@ -337,8 +399,19 @@ async function revokeOldResident(tx: Store, phoneKey: string, codeKey: string, o
 /** Binds an existing confirmed/invited account or creates a new invited account and ensures `'resident'` `gate_access`. */
 async function resolveOrCreateResidentUser(
   tx: Store,
-  { phoneKey, email, actor, now, replaced }: { phoneKey: string; email: string; actor: string; now: string; replaced: boolean },
-): Promise<{ username: string; action: SyncResidentPortalResult['action']; inviteUsername?: string; boundUsername?: string }> {
+  {
+    phoneKey,
+    email,
+    actor,
+    now,
+    replaced,
+  }: { phoneKey: string; email: string; actor: string; now: string; replaced: boolean },
+): Promise<{
+  username: string;
+  action: SyncResidentPortalResult['action'];
+  inviteUsername?: string;
+  boundUsername?: string;
+}> {
   const matched = await findUserForPortalBind(tx, email);
   let username: string;
   let inviteUsername: string | undefined;
@@ -350,19 +423,32 @@ async function resolveOrCreateResidentUser(
     action = replaced ? 'replaced' : 'bound';
   } else {
     const unique = await uniqueUsernameForEmail(tx, email);
-    const created = await createUser(tx, { username: unique, email, createdBy: actor, invite: true });
+    const created = await createUser(tx, {
+      username: unique,
+      email,
+      createdBy: actor,
+      invite: true,
+    });
     username = created.username;
     inviteUsername = created.username;
     action = replaced ? 'replaced' : 'invited';
   }
-  await run(tx, `INSERT INTO gate_access (phone, username, role, granted_by, granted_at)
+  await run(
+    tx,
+    `INSERT INTO gate_access (phone, username, role, granted_by, granted_at)
     VALUES ($1, $2, 'resident', $3, $4) ON CONFLICT (phone, username) DO NOTHING`,
-  [phoneKey, username, actor, now]);
+    [phoneKey, username, actor, now],
+  );
   return { username, action, inviteUsername, boundUsername };
 }
 
 // Rejects linking a family's device-only slot (e.g. 1812 slots `50..99` / `'dev-51'..'dev-100'`) to a Resident Portal account.
-async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: string, rawCode: string): Promise<void> {
+async function assertPortalBindableSlot(
+  tx: Store,
+  phoneKey: string,
+  codeKey: string,
+  rawCode: string,
+): Promise<void> {
   const gate = await getGate(tx, phoneKey);
   if (!gate) return;
   const { portalEligibility } = getFamilyAdapter(gate.systemFamily).directory;
@@ -371,7 +457,10 @@ async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: st
   }
   if (!portalEligibility.hasDeviceOnlySlots) return;
   const trimmed = rawCode.trim();
-  const row = await one<{ type: string; slot_meta: { deviceOnly?: boolean; slotIndex?: number } | null }>(
+  const row = await one<{
+    type: string;
+    slot_meta: { deviceOnly?: boolean; slotIndex?: number } | null;
+  }>(
     tx,
     `SELECT type, slot_meta FROM gate_residents
       WHERE phone = $1
@@ -381,11 +470,13 @@ async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: st
     [phoneKey, trimmed, codeKey],
   );
   if (!row) return;
-  if (!portalEligibility.isRowEligible({
-    type: row.type as ResidentRow['type'],
-    deviceOnly: row.slot_meta?.deviceOnly,
-    slotIndex: row.slot_meta?.slotIndex,
-  })) {
+  if (
+    !portalEligibility.isRowEligible({
+      type: row.type as ResidentRow['type'],
+      deviceOnly: row.slot_meta?.deviceOnly,
+      slotIndex: row.slot_meta?.slotIndex,
+    })
+  ) {
     throw httpError('Device-only slots cannot be linked to a Resident Portal account.', 400);
   }
 }
@@ -393,7 +484,10 @@ async function assertPortalBindableSlot(tx: Store, phoneKey: string, codeKey: st
 /**
  * Synchronizes a resident's email and Resident Portal access in one atomic transaction.
  */
-export async function syncResidentPortal(store: Store, options: SyncResidentPortalParams): Promise<SyncResidentPortalResult> {
+export async function syncResidentPortal(
+  store: Store,
+  options: SyncResidentPortalParams,
+): Promise<SyncResidentPortalResult> {
   const phoneKey = phoneDigits(options.phone);
   const codeKey = noteKey(options.code);
   if (!codeKey) throw httpError('Directory code is required');
@@ -401,18 +495,29 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
   const now = new Date().toISOString();
 
   return transaction(store, async (tx) => {
-    const existing = await one<{ email: string; enabled: boolean; username: string | null }>(tx,
-      'SELECT email, enabled, username FROM resident_portal WHERE phone = $1 AND code = $2 FOR UPDATE', [phoneKey, codeKey]);
+    const existing = await one<{ email: string; enabled: boolean; username: string | null }>(
+      tx,
+      'SELECT email, enabled, username FROM resident_portal WHERE phone = $1 AND code = $2 FOR UPDATE',
+      [phoneKey, codeKey],
+    );
 
     if (options.remove) {
-      await run(tx, 'DELETE FROM resident_portal WHERE phone = $1 AND code = $2', [phoneKey, codeKey]);
+      await run(tx, 'DELETE FROM resident_portal WHERE phone = $1 AND code = $2', [
+        phoneKey,
+        codeKey,
+      ]);
       if (!existing?.username) return { record: null, action: 'none', wipedPrevious: false };
       const { wiped } = await revokeOldResident(tx, phoneKey, codeKey, existing.username);
       return { record: null, action: 'revoked', wipedPrevious: wiped };
     }
 
-    const nextEmail = options.email !== undefined ? checkEmail(options.email) : (existing?.email || '');
-    const wantsEnabled = !nextEmail ? false : options.enabled !== undefined ? Boolean(options.enabled) : Boolean(existing?.enabled);
+    const nextEmail =
+      options.email !== undefined ? checkEmail(options.email) : existing?.email || '';
+    const wantsEnabled = !nextEmail
+      ? false
+      : options.enabled !== undefined
+        ? Boolean(options.enabled)
+        : Boolean(existing?.enabled);
     if (wantsEnabled || (options.email !== undefined && nextEmail)) {
       await assertPortalBindableSlot(tx, phoneKey, codeKey, options.code);
     }
@@ -422,8 +527,11 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
     let wipedPrevious = false;
     let action: SyncResidentPortalResult['action'] = 'none';
     if (oldUsername && (!wantsEnabled || emailChanged)) {
-      await run(tx, 'UPDATE resident_portal SET enabled = FALSE, username = NULL, updated_by = $3, updated_at = $4 WHERE phone = $1 AND code = $2',
-        [phoneKey, codeKey, actor, now]);
+      await run(
+        tx,
+        'UPDATE resident_portal SET enabled = FALSE, username = NULL, updated_by = $3, updated_at = $4 WHERE phone = $1 AND code = $2',
+        [phoneKey, codeKey, actor, now],
+      );
       wipedPrevious = (await revokeOldResident(tx, phoneKey, codeKey, oldUsername)).wiped;
       if (!wantsEnabled) action = 'revoked';
     }
@@ -433,7 +541,11 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
     let boundUsername: string | undefined;
     if (wantsEnabled && !nextUsername) {
       const resolved = await resolveOrCreateResidentUser(tx, {
-        phoneKey, email: nextEmail, actor, now, replaced: Boolean(emailChanged && oldUsername),
+        phoneKey,
+        email: nextEmail,
+        actor,
+        now,
+        replaced: Boolean(emailChanged && oldUsername),
       });
       nextUsername = resolved.username;
       action = resolved.action;
@@ -442,28 +554,59 @@ export async function syncResidentPortal(store: Store, options: SyncResidentPort
     }
 
     if (!nextEmail && !wantsEnabled) {
-      await run(tx, 'DELETE FROM resident_portal WHERE phone = $1 AND code = $2', [phoneKey, codeKey]);
-      return { record: null, action: action === 'none' && existing ? 'saved' : action, wipedPrevious };
+      await run(tx, 'DELETE FROM resident_portal WHERE phone = $1 AND code = $2', [
+        phoneKey,
+        codeKey,
+      ]);
+      return {
+        record: null,
+        action: action === 'none' && existing ? 'saved' : action,
+        wipedPrevious,
+      };
     }
 
-    await run(tx, `INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
+    await run(
+      tx,
+      `INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7)
       ON CONFLICT (phone, code) DO UPDATE SET email = excluded.email, enabled = excluded.enabled,
       username = excluded.username, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-    [phoneKey, codeKey, nextEmail, wantsEnabled, nextUsername, actor, now]);
+      [phoneKey, codeKey, nextEmail, wantsEnabled, nextUsername, actor, now],
+    );
 
-    if (action === 'none' && (existing?.email !== nextEmail || existing?.enabled !== wantsEnabled)) action = 'saved';
-    return { record: await getResidentPortal(tx, phoneKey, codeKey), action, inviteUsername, boundUsername, wipedPrevious };
+    if (action === 'none' && (existing?.email !== nextEmail || existing?.enabled !== wantsEnabled))
+      action = 'saved';
+    return {
+      record: await getResidentPortal(tx, phoneKey, codeKey),
+      action,
+      inviteUsername,
+      boundUsername,
+      wipedPrevious,
+    };
   });
 }
 
 /** Records a synthetic "Portal Open" transaction in `portal_events` without disturbing hardware `tx_history`. */
-export async function recordPortalEvent(store: Store, entry: RecordPortalEventParams): Promise<PortalEvent> {
+export async function recordPortalEvent(
+  store: Store,
+  entry: RecordPortalEventParams,
+): Promise<PortalEvent> {
   const ts = (entry.ts || new Date()).toISOString();
-  const row = await one<PortalEventRow>(store, `INSERT INTO portal_events (phone, directory_code, username, relay, event_type, access, ts, result, error)
+  const row = await one<PortalEventRow>(
+    store,
+    `INSERT INTO portal_events (phone, directory_code, username, relay, event_type, access, ts, result, error)
     VALUES ($1, $2, $3, $4, 'Portal Open', $5, $6, $7, $8) RETURNING *`,
-  [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), entry.relay,
-    entry.result === 'done' ? 'Admit' : 'Denied', ts, entry.result, entry.error || null]);
+    [
+      phoneDigits(entry.phone),
+      entry.directoryCode,
+      userKey(entry.username),
+      entry.relay,
+      entry.result === 'done' ? 'Admit' : 'Denied',
+      ts,
+      entry.result,
+      entry.error || null,
+    ],
+  );
   if (!row) throw new Error('Failed to insert portal event');
   return fromPortalEventRow(row);
 }
@@ -476,18 +619,32 @@ export async function hasPortalEventInWindow(
   startMs: number,
   endMs: number,
 ): Promise<boolean> {
-  return Boolean(await one(store,
-    `SELECT 1 AS x FROM portal_events
+  return Boolean(
+    await one(
+      store,
+      `SELECT 1 AS x FROM portal_events
       WHERE phone = $1 AND directory_code = $2 AND ts >= $3 AND ts < $4
       LIMIT 1`,
-    [phoneDigits(phone), directoryCode, new Date(startMs).toISOString(), new Date(endMs).toISOString()]));
+      [
+        phoneDigits(phone),
+        directoryCode,
+        new Date(startMs).toISOString(),
+        new Date(endMs).toISOString(),
+      ],
+    ),
+  );
 }
 
 /** Lists recorded portal open events for a gate, newest first. */
 export async function listPortalEvents(
   store: Store,
   phone: string,
-  { codes, limit = 500, before, after }: { codes?: string[]; limit?: number; before?: string; after?: string } = {},
+  {
+    codes,
+    limit = 500,
+    before,
+    after,
+  }: { codes?: string[]; limit?: number; before?: string; after?: string } = {},
 ): Promise<PortalEvent[]> {
   const phoneKey = phoneDigits(phone);
   const clauses = ['phone = $1'];
@@ -574,7 +731,9 @@ function buildRelayLabelMap(relayLabels?: Partial<Record<string, string>>): Map<
     const trimmedKey = key.trim();
     const trimmedName = typeof name === 'string' ? name.trim().toLowerCase() : '';
     if (!trimmedKey || !trimmedName) continue;
-    const canonicalKey = /^\d{1,2}$/.test(trimmedKey) ? String(Number(trimmedKey)) : trimmedKey.toLowerCase();
+    const canonicalKey = /^\d{1,2}$/.test(trimmedKey)
+      ? String(Number(trimmedKey))
+      : trimmedKey.toLowerCase();
     map.set(trimmedName, canonicalKey);
   }
   return map;
@@ -600,7 +759,11 @@ function relaysCompatible(a: string, b: string, relayLabelMap: Map<string, strin
   return !ka || !kb || ka === kb;
 }
 
-function withinPortalWindow(portal: TransactionRow, candidate: TransactionRow, relayLabelMap: Map<string, string>): boolean {
+function withinPortalWindow(
+  portal: TransactionRow,
+  candidate: TransactionRow,
+  relayLabelMap: Map<string, string>,
+): boolean {
   if (!relaysCompatible(portal.relay, candidate.relay, relayLabelMap)) return false;
   if (portal.ts > 0 && candidate.ts > 0) {
     return Math.abs(portal.ts - candidate.ts) <= PORTAL_HOLD_MATCH_WINDOW_MS;
@@ -616,13 +779,17 @@ interface HoldBuckets {
 
 function pushBucketIndex<K>(map: Map<K, number[]>, key: K, idx: number): void {
   const list = map.get(key);
-  if (list) { list.push(idx); return; }
+  if (list) {
+    list.push(idx);
+    return;
+  }
   map.set(key, [idx]);
 }
 
 function indexHoldRow(buckets: HoldBuckets, row: TransactionRow, idx: number): void {
   const minute = row.minute.trim();
-  if (row.ts > 0) pushBucketIndex(buckets.byBucket, Math.floor(row.ts / PORTAL_HOLD_MATCH_WINDOW_MS), idx);
+  if (row.ts > 0)
+    pushBucketIndex(buckets.byBucket, Math.floor(row.ts / PORTAL_HOLD_MATCH_WINDOW_MS), idx);
   if (row.ts <= 0 && minute) pushBucketIndex(buckets.noTsByMinute, row.minute, idx);
   if (minute) pushBucketIndex(buckets.allByMinute, row.minute, idx);
 }
@@ -640,8 +807,16 @@ export function hidePortalHoldNoise(
 ): TransactionRow[] {
   const portalAnchors: TransactionRow[] = [];
   const seenPortalKeys = new Set<string>();
-  const begins: HoldBuckets = { byBucket: new Map(), noTsByMinute: new Map(), allByMinute: new Map() };
-  const ends: HoldBuckets = { byBucket: new Map(), noTsByMinute: new Map(), allByMinute: new Map() };
+  const begins: HoldBuckets = {
+    byBucket: new Map(),
+    noTsByMinute: new Map(),
+    allByMinute: new Map(),
+  };
+  const ends: HoldBuckets = {
+    byBucket: new Map(),
+    noTsByMinute: new Map(),
+    allByMinute: new Map(),
+  };
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -651,7 +826,10 @@ export function hidePortalHoldNoise(
       if (row.txKey) seenPortalKeys.add(row.txKey);
       continue;
     }
-    if (isHoldBeginRow(row)) { indexHoldRow(begins, row, i); continue; }
+    if (isHoldBeginRow(row)) {
+      indexHoldRow(begins, row, i);
+      continue;
+    }
     if (isHoldEndRow(row)) indexHoldRow(ends, row, i);
   }
   if (extraPortalRows) {
@@ -699,8 +877,10 @@ export function hidePortalHoldNoise(
       matched.sort((a, b) => {
         const ra = rows[a];
         const rb = rows[b];
-        const da = portal.ts > 0 && ra && ra.ts > 0 ? Math.abs(ra.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
-        const db = portal.ts > 0 && rb && rb.ts > 0 ? Math.abs(rb.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        const da =
+          portal.ts > 0 && ra && ra.ts > 0 ? Math.abs(ra.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
+        const db =
+          portal.ts > 0 && rb && rb.ts > 0 ? Math.abs(rb.ts - portal.ts) : Number.MAX_SAFE_INTEGER;
         return da !== db ? da - db : a - b;
       });
     }
@@ -714,15 +894,16 @@ export function hidePortalHoldNoise(
       const beginRow = rows[beginIdx];
       if (!beginRow) continue;
       const beginTs = beginRow.ts;
-      const endCandidates = collectMatches(
-        portal,
-        ends,
-        (idx) => {
-          const endRow = rows[idx];
-          return endRow !== undefined && relaysCompatible(beginRow.relay, endRow.relay, relayLabelMap)
-            && (beginTs <= 0 || endRow.ts <= 0 || Math.abs(endRow.ts - beginTs) <= PORTAL_HOLD_MAX_DURATION_MS);
-        },
-      );
+      const endCandidates = collectMatches(portal, ends, (idx) => {
+        const endRow = rows[idx];
+        return (
+          endRow !== undefined &&
+          relaysCompatible(beginRow.relay, endRow.relay, relayLabelMap) &&
+          (beginTs <= 0 ||
+            endRow.ts <= 0 ||
+            Math.abs(endRow.ts - beginTs) <= PORTAL_HOLD_MAX_DURATION_MS)
+        );
+      });
       const endIdx = endCandidates[0];
       if (endIdx === undefined) continue;
       hidden[beginIdx] = 1;
@@ -737,35 +918,72 @@ export function hidePortalHoldNoise(
 }
 
 /** Counts how many entry-code rerolls this unit performed in the last 24 hours. */
-export async function countRerollsToday(store: Store, phone: string, directoryCode: string): Promise<number> {
+export async function countRerollsToday(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+): Promise<number> {
   const since = new Date(Date.now() - 86400000).toISOString();
-  const row = await one<{ count: string }>(store,
+  const row = await one<{ count: string }>(
+    store,
     'SELECT COUNT(*)::text AS count FROM resident_code_rerolls WHERE phone = $1 AND directory_code = $2 AND created_at >= $3',
-    [phoneDigits(phone), noteKey(directoryCode), since]);
+    [phoneDigits(phone), noteKey(directoryCode), since],
+  );
   return Number(row?.count || 0);
 }
 
 /** Records an entry-code reroll by a resident. */
 export async function recordCodeReroll(
   store: Store,
-  entry: { phone: string; directoryCode: string; username: string; oldCode: string; newCode: string },
+  entry: {
+    phone: string;
+    directoryCode: string;
+    username: string;
+    oldCode: string;
+    newCode: string;
+  },
 ): Promise<void> {
-  await run(store, `INSERT INTO resident_code_rerolls (phone, directory_code, username, old_code, new_code, created_at)
+  await run(
+    store,
+    `INSERT INTO resident_code_rerolls (phone, directory_code, username, old_code, new_code, created_at)
     VALUES ($1, $2, $3, $4, $5, $6)`,
-  [phoneDigits(entry.phone), noteKey(entry.directoryCode), userKey(entry.username), entry.oldCode, entry.newCode, new Date().toISOString()]);
+    [
+      phoneDigits(entry.phone),
+      noteKey(entry.directoryCode),
+      userKey(entry.username),
+      entry.oldCode,
+      entry.newCode,
+      new Date().toISOString(),
+    ],
+  );
 }
 
 /** Marks any pending rerolls for `phone` created on or before `cutoff` (default now) as synced once a gate Send completes. */
-export async function markRerollsSynced(store: Store, phone: string, cutoff: Date = new Date()): Promise<void> {
-  await run(store, 'UPDATE resident_code_rerolls SET synced_at = $2 WHERE phone = $1 AND synced_at IS NULL AND created_at <= $3',
-    [phoneDigits(phone), new Date().toISOString(), cutoff.toISOString()]);
+export async function markRerollsSynced(
+  store: Store,
+  phone: string,
+  cutoff: Date = new Date(),
+): Promise<void> {
+  await run(
+    store,
+    'UPDATE resident_code_rerolls SET synced_at = $2 WHERE phone = $1 AND synced_at IS NULL AND created_at <= $3',
+    [phoneDigits(phone), new Date().toISOString(), cutoff.toISOString()],
+  );
 }
 
 /** True if this unit has an entry-code reroll saved in the working copy waiting for a Send to gate. */
-export async function hasPendingReroll(store: Store, phone: string, directoryCode: string): Promise<boolean> {
-  return Boolean(await one(store,
-    'SELECT 1 AS x FROM resident_code_rerolls WHERE phone = $1 AND directory_code = $2 AND synced_at IS NULL LIMIT 1',
-    [phoneDigits(phone), noteKey(directoryCode)]));
+export async function hasPendingReroll(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+): Promise<boolean> {
+  return Boolean(
+    await one(
+      store,
+      'SELECT 1 AS x FROM resident_code_rerolls WHERE phone = $1 AND directory_code = $2 AND synced_at IS NULL LIMIT 1',
+      [phoneDigits(phone), noteKey(directoryCode)],
+    ),
+  );
 }
 
 /** Returns the earliest upcoming scheduled `send` timestamp (ISO string) for `phone`, or `null` when none is scheduled. */
@@ -776,32 +994,60 @@ export async function nextScheduledSend(
 ): Promise<string | null> {
   const gate = await getGate(store, phone);
   if (gate) {
-    const caps = capabilitiesFor({
-      connType: gate.connType, systemFamily: gate.systemFamily,
-      boardModel: gate.boardModel, boardRevision: gate.boardRevision, memPlus: gate.memPlus,
-    }, opts);
+    const caps = capabilitiesFor(
+      {
+        connType: gate.connType,
+        systemFamily: gate.systemFamily,
+        boardModel: gate.boardModel,
+        boardRevision: gate.boardRevision,
+        memPlus: gate.memPlus,
+      },
+      opts,
+    );
     if (!caps.serverInitiated || !caps.writesEnabled) return null;
   }
   const schedules = await listSchedules(store, phone);
   const times = schedules
-    .filter((schedule): schedule is typeof schedule & { nextRun: string } => schedule.enabled && schedule.actions.includes('send') && typeof schedule.nextRun === 'string' && schedule.nextRun.length > 0)
+    .filter(
+      (schedule): schedule is typeof schedule & { nextRun: string } =>
+        schedule.enabled &&
+        schedule.actions.includes('send') &&
+        typeof schedule.nextRun === 'string' &&
+        schedule.nextRun.length > 0,
+    )
     .map((schedule) => schedule.nextRun)
     .sort();
   return times[0] || null;
 }
 
 /** Creates a self-service resident change request. */
-export async function createResidentRequest(store: Store, entry: CreateResidentRequestParams): Promise<ResidentRequest> {
+export async function createResidentRequest(
+  store: Store,
+  entry: CreateResidentRequestParams,
+): Promise<ResidentRequest> {
   const kind = toText(entry.kind);
   if (!['phone', 'hidden', 'cardIssue', 'other'].includes(kind)) {
     throw httpError('Request kind must be phone, hidden, cardIssue, or other');
   }
-  const payload = entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
-    ? entry.payload as Record<string, unknown> : {};
+  const payload =
+    entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
+      ? (entry.payload as Record<string, unknown>)
+      : {};
   const note = toText(entry.note).trim().slice(0, 500);
-  const row = await one<ResidentRequestRow>(store, `INSERT INTO resident_requests (phone, directory_code, username, kind, payload, note, status, created_at)
+  const row = await one<ResidentRequestRow>(
+    store,
+    `INSERT INTO resident_requests (phone, directory_code, username, kind, payload, note, status, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7) RETURNING *`,
-  [phoneDigits(entry.phone), entry.directoryCode, userKey(entry.username), kind, JSON.stringify(payload), note, new Date().toISOString()]);
+    [
+      phoneDigits(entry.phone),
+      entry.directoryCode,
+      userKey(entry.username),
+      kind,
+      JSON.stringify(payload),
+      note,
+      new Date().toISOString(),
+    ],
+  );
   if (!row) throw new Error('Failed to insert resident request');
   return fromRequestRow(row);
 }
@@ -814,12 +1060,16 @@ export async function listResidentRequests(
 ): Promise<ResidentRequest[]> {
   const phoneKey = phoneDigits(phone);
   const rows = username
-    ? await all<ResidentRequestRow>(store,
-      'SELECT * FROM resident_requests WHERE phone = $1 AND username = $2 ORDER BY created_at DESC LIMIT $3',
-      [phoneKey, userKey(username), limit])
-    : await all<ResidentRequestRow>(store,
-      "SELECT * FROM resident_requests WHERE phone = $1 ORDER BY (status = 'pending') DESC, created_at DESC LIMIT $2",
-      [phoneKey, limit]);
+    ? await all<ResidentRequestRow>(
+        store,
+        'SELECT * FROM resident_requests WHERE phone = $1 AND username = $2 ORDER BY created_at DESC LIMIT $3',
+        [phoneKey, userKey(username), limit],
+      )
+    : await all<ResidentRequestRow>(
+        store,
+        "SELECT * FROM resident_requests WHERE phone = $1 ORDER BY (status = 'pending') DESC, created_at DESC LIMIT $2",
+        [phoneKey, limit],
+      );
   return rows.map(fromRequestRow);
 }
 
@@ -849,10 +1099,20 @@ export async function reviewResidentRequest(
   reviewNote = '',
 ): Promise<ResidentRequest> {
   if (!Number.isInteger(id) || id < 1) throw httpError('Pending request not found', 404);
-  const row = await one<ResidentRequestRow>(store, `
+  const row = await one<ResidentRequestRow>(
+    store,
+    `
     UPDATE resident_requests SET status = $3, reviewed_by = $4, reviewed_at = $5, review_note = $6
     WHERE phone = $1 AND id = $2 AND status = 'pending' RETURNING *`,
-  [phoneDigits(phone), id, decision, userKey(reviewer), new Date().toISOString(), String(reviewNote).trim().slice(0, 300)]);
+    [
+      phoneDigits(phone),
+      id,
+      decision,
+      userKey(reviewer),
+      new Date().toISOString(),
+      String(reviewNote).trim().slice(0, 300),
+    ],
+  );
   if (!row) throw httpError('Pending request not found', 404);
   return fromRequestRow(row);
 }
@@ -864,22 +1124,43 @@ export async function reportSuspiciousActivity(
 ): Promise<{ report: SuspiciousReport; created: boolean }> {
   const phoneKey = phoneDigits(entry.phone);
   const code = entry.directoryCode;
-  const txKey = String(entry.txKey || '').trim().slice(0, 120);
+  const txKey = String(entry.txKey || '')
+    .trim()
+    .slice(0, 120);
   if (!txKey) throw httpError('Transaction key is required');
   const txSource = entry.txSource === 'portal' ? 'portal' : 'gate';
-  const note = String(entry.note ?? '').trim().slice(0, 500);
-  const summary = String(entry.txSummary ?? '').trim().slice(0, 240);
+  const note = String(entry.note ?? '')
+    .trim()
+    .slice(0, 500);
+  const summary = String(entry.txSummary ?? '')
+    .trim()
+    .slice(0, 240);
   const ts = new Date(entry.txTs);
   if (Number.isNaN(ts.getTime())) throw httpError('Invalid transaction timestamp');
-  const inserted = await one<SuspiciousReportRow>(store, `
+  const inserted = await one<SuspiciousReportRow>(
+    store,
+    `
     INSERT INTO suspicious_reports (phone, directory_code, username, tx_source, tx_key, tx_ts, tx_summary, note, status, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9)
     ON CONFLICT (phone, directory_code, tx_source, tx_key) DO NOTHING RETURNING *`,
-  [phoneKey, code, userKey(entry.username), txSource, txKey, ts.toISOString(), summary, note, new Date().toISOString()]);
+    [
+      phoneKey,
+      code,
+      userKey(entry.username),
+      txSource,
+      txKey,
+      ts.toISOString(),
+      summary,
+      note,
+      new Date().toISOString(),
+    ],
+  );
   if (inserted) return { report: fromReportRow(inserted), created: true };
-  const existing = await one<SuspiciousReportRow>(store,
+  const existing = await one<SuspiciousReportRow>(
+    store,
     'SELECT * FROM suspicious_reports WHERE phone = $1 AND directory_code = $2 AND tx_source = $3 AND tx_key = $4',
-    [phoneKey, code, txSource, txKey]);
+    [phoneKey, code, txSource, txKey],
+  );
   if (!existing) throw new Error('Failed to load existing suspicious report');
   return { report: fromReportRow(existing), created: false };
 }
@@ -891,13 +1172,18 @@ export async function listSuspiciousReports(
   { codes, limit = 100 }: { codes?: string[]; limit?: number } = {},
 ): Promise<SuspiciousReport[]> {
   const phoneKey = phoneDigits(phone);
-  const rows = codes && codes.length
-    ? await all<SuspiciousReportRow>(store,
-      'SELECT * FROM suspicious_reports WHERE phone = $1 AND directory_code = ANY($2::text[]) ORDER BY created_at DESC LIMIT $3',
-      [phoneKey, codes, limit])
-    : await all<SuspiciousReportRow>(store,
-      "SELECT * FROM suspicious_reports WHERE phone = $1 ORDER BY (status = 'open') DESC, created_at DESC LIMIT $2",
-      [phoneKey, limit]);
+  const rows =
+    codes && codes.length
+      ? await all<SuspiciousReportRow>(
+          store,
+          'SELECT * FROM suspicious_reports WHERE phone = $1 AND directory_code = ANY($2::text[]) ORDER BY created_at DESC LIMIT $3',
+          [phoneKey, codes, limit],
+        )
+      : await all<SuspiciousReportRow>(
+          store,
+          "SELECT * FROM suspicious_reports WHERE phone = $1 ORDER BY (status = 'open') DESC, created_at DESC LIMIT $2",
+          [phoneKey, limit],
+        );
   return rows.map(fromReportRow);
 }
 
@@ -910,21 +1196,41 @@ export async function resolveSuspiciousReport(
   reviewNote = '',
 ): Promise<SuspiciousReport> {
   if (!Number.isInteger(id) || id < 1) throw httpError('Suspicious report not found', 404);
-  const row = await one<SuspiciousReportRow>(store, `
+  const row = await one<SuspiciousReportRow>(
+    store,
+    `
     UPDATE suspicious_reports SET status = 'resolved', reviewed_by = $3, reviewed_at = $4, review_note = $5
     WHERE phone = $1 AND id = $2 RETURNING *`,
-  [phoneDigits(phone), id, userKey(reviewer), new Date().toISOString(), String(reviewNote).trim().slice(0, 300)]);
+    [
+      phoneDigits(phone),
+      id,
+      userKey(reviewer),
+      new Date().toISOString(),
+      String(reviewNote).trim().slice(0, 300),
+    ],
+  );
   if (!row) throw httpError('Suspicious report not found', 404);
   return fromReportRow(row);
 }
 
 /** Records a login audit event (password, passkey, SSO, invite) without ever storing passwords or tokens. */
 export async function recordLoginAudit(store: Store, entry: RecordLoginAuditParams): Promise<void> {
-  await run(store, `INSERT INTO login_audit (username, identifier, role, method, outcome, reason, ip, user_agent, created_at)
+  await run(
+    store,
+    `INSERT INTO login_audit (username, identifier, role, method, outcome, reason, ip, user_agent, created_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-  [entry.username ? userKey(entry.username) : null, String(entry.identifier || '').slice(0, 120), entry.role || null,
-    entry.method, entry.outcome, entry.reason ? String(entry.reason).slice(0, 200) : null,
-    String(entry.ip || '').slice(0, 64), String(entry.userAgent || '').slice(0, 240), new Date().toISOString()]);
+    [
+      entry.username ? userKey(entry.username) : null,
+      String(entry.identifier || '').slice(0, 120),
+      entry.role || null,
+      entry.method,
+      entry.outcome,
+      entry.reason ? String(entry.reason).slice(0, 200) : null,
+      String(entry.ip || '').slice(0, 64),
+      String(entry.userAgent || '').slice(0, 240),
+      new Date().toISOString(),
+    ],
+  );
 }
 
 /** Lists login audit entries relevant to `phone`. */
@@ -935,7 +1241,9 @@ export async function listLoginAudit(
 ): Promise<LoginAuditEntry[]> {
   const phoneKey = phoneDigits(phone);
   const clamped = Math.min(500, Math.max(1, Number(limit) || 100));
-  const rows = await all<LoginAuditRow>(store, `
+  const rows = await all<LoginAuditRow>(
+    store,
+    `
     SELECT l.* FROM login_audit l
     WHERE (
       l.username IN (SELECT username FROM gate_access WHERE phone = $1)
@@ -945,7 +1253,9 @@ export async function listLoginAudit(
     )
     ${outcome === 'failed' ? "AND l.outcome <> 'success'" : ''}
     ORDER BY l.created_at DESC
-    LIMIT $2`, [phoneKey, clamped]);
+    LIMIT $2`,
+    [phoneKey, clamped],
+  );
   return rows.map(fromLoginAuditRow);
 }
 
@@ -956,11 +1266,18 @@ export async function pruneLoginAudit(store: Store, keepDays = 180): Promise<num
 }
 
 /** Returns the resident's linked username and confirmed email when their portal is enabled (for Push + Email alerts). */
-export async function residentNotifyTarget(store: Store, phone: string, code: string): Promise<{ username: string; email: string } | null> {
-  const row = await one<{ username: string; email: string | null }>(store, `
+export async function residentNotifyTarget(
+  store: Store,
+  phone: string,
+  code: string,
+): Promise<{ username: string; email: string } | null> {
+  const row = await one<{ username: string; email: string | null }>(
+    store,
+    `
     SELECT p.username, u.email FROM resident_portal p
     JOIN users u ON u.username = p.username
     WHERE p.phone = $1 AND p.code = $2 AND p.enabled = TRUE AND p.username IS NOT NULL`,
-  [phoneDigits(phone), noteKey(code)]);
+    [phoneDigits(phone), noteKey(code)],
+  );
   return row ? { username: row.username, email: row.email || '' } : null;
 }

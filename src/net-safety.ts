@@ -14,7 +14,10 @@ import zlib from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 import { httpError } from './errors.ts';
 
-export type DnsLookupFn = (hostname: string, opts: { all: true }) => Promise<Array<{ address: string; family: number }>>;
+export type DnsLookupFn = (
+  hostname: string,
+  opts: { all: true },
+) => Promise<Array<{ address: string; family: number }>>;
 
 export interface ResolvedAddress {
   address: string;
@@ -58,7 +61,11 @@ export function isBlockedIp(raw: string): boolean {
 
 // Returns true for empty, zone-qualified, or reserved local/internal hostnames.
 export function isBlockedHostname(hostname: string): boolean {
-  const host = hostname.trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  const host = hostname
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
+    .toLowerCase();
   if (!host || host.includes('%')) return true;
   return BLOCKED_HOSTNAME_RE.test(host);
 }
@@ -82,22 +89,33 @@ export function isLoopbackHost(hostname: string): boolean {
 export function createPinnedLookup(addresses: ResolvedAddress[]): net.LookupFunction | undefined {
   if (!addresses.length) return undefined;
   return (_hostname, options, callback) => {
-    const opts = typeof options === 'number' ? { family: options } : (options || {});
+    const opts = typeof options === 'number' ? { family: options } : options || {};
     const family = opts.family;
-    const matching = family === 4 || family === 6
-      ? addresses.filter((addr) => addr.family === family)
-      : addresses;
+    const matching =
+      family === 4 || family === 6 ? addresses.filter((addr) => addr.family === family) : addresses;
     if (!matching.length) {
-      const err = Object.assign(new Error(`No validated IPv${family} address available`), { code: 'ENOTFOUND' });
+      const err = Object.assign(new Error(`No validated IPv${family} address available`), {
+        code: 'ENOTFOUND',
+      });
       if (opts.all) {
-        (callback as (e: NodeJS.ErrnoException | null, res: Array<{ address: string; family: number }>) => void)(err, []);
+        (
+          callback as (
+            e: NodeJS.ErrnoException | null,
+            res: Array<{ address: string; family: number }>,
+          ) => void
+        )(err, []);
       } else {
         callback(err, '', 0);
       }
       return;
     }
     if (opts.all) {
-      (callback as (e: NodeJS.ErrnoException | null, res: Array<{ address: string; family: number }>) => void)(
+      (
+        callback as (
+          e: NodeJS.ErrnoException | null,
+          res: Array<{ address: string; family: number }>,
+        ) => void
+      )(
         null,
         matching.map((addr) => ({ address: addr.address, family: addr.family })),
       );
@@ -153,7 +171,10 @@ export async function resolveSafeTarget(
       if (!records.length) throw httpError(`Could not resolve ${label} host ${host}`, 502);
       return {
         url,
-        addresses: records.map((rec) => ({ address: rec.address, family: rec.family === 6 ? 6 : 4 })),
+        addresses: records.map((rec) => ({
+          address: rec.address,
+          family: rec.family === 6 ? 6 : 4,
+        })),
       };
     }
     return { url, addresses: [] };
@@ -163,7 +184,10 @@ export async function resolveSafeTarget(
   }
   if (literalFamily) {
     if (isBlockedIp(host)) {
-      throw httpError(`${label} endpoint cannot target a private, loopback, or link-local IP address`, 400);
+      throw httpError(
+        `${label} endpoint cannot target a private, loopback, or link-local IP address`,
+        400,
+      );
     }
     return { url, addresses: [{ address: host, family: literalFamily === 6 ? 6 : 4 }] };
   }
@@ -175,13 +199,16 @@ export async function resolveSafeTarget(
     throw httpError(`Could not resolve ${label} host ${host}`, 502);
   }
   if (!records.length || records.some((rec) => isBlockedIp(rec.address))) {
-    throw httpError(`${label} endpoint resolves to a private, loopback, or link-local address`, 400);
+    throw httpError(
+      `${label} endpoint resolves to a private, loopback, or link-local address`,
+      400,
+    );
   }
   return {
     url,
     addresses: records.map((rec) => ({
       address: rec.address,
-      family: (rec.family === 6 || net.isIP(rec.address) === 6) ? 6 : 4,
+      family: rec.family === 6 || net.isIP(rec.address) === 6 ? 6 : 4,
     })),
   };
 }
@@ -215,7 +242,10 @@ async function normalizeFetchBody(
   }
   if (body instanceof ArrayBuffer) return { buffer: Buffer.from(body) };
   if (typeof Blob !== 'undefined' && body instanceof Blob) {
-    return { buffer: Buffer.from(await body.arrayBuffer()), defaultContentType: body.type || undefined };
+    return {
+      buffer: Buffer.from(await body.arrayBuffer()),
+      defaultContentType: body.type || undefined,
+    };
   }
   if (body instanceof ReadableStream) {
     const reader = (body as ReadableStream<Uint8Array>).getReader();
@@ -242,7 +272,12 @@ async function normalizeFetchBody(
   throw httpError(`Unsupported ${label} request body type`, 400);
 }
 
-function decodeBoundedEncoding(rawBody: Buffer, encoding: string, maxBytes: number, label: string): Buffer {
+function decodeBoundedEncoding(
+  rawBody: Buffer,
+  encoding: string,
+  maxBytes: number,
+  label: string,
+): Buffer {
   const enc = encoding.trim().toLowerCase();
   if (!enc || enc === 'identity') return rawBody;
   const maxKb = Math.round(maxBytes / 1024);
@@ -254,7 +289,11 @@ function decodeBoundedEncoding(rawBody: Buffer, encoding: string, maxBytes: numb
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ERR_BUFFER_TOO_LARGE') {
-      throw httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE');
+      throw httpError(
+        `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+        502,
+        'RESPONSE_TOO_LARGE',
+      );
     }
     throw httpError(`${label} response decompression failed`, 502);
   }
@@ -271,9 +310,16 @@ export async function pinnedNodeFetch(
   addresses: ResolvedAddress[],
   init: RequestInit,
   signal: AbortSignal,
-  { maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES, label = 'Outbound' }: { maxResponseBytes?: number; label?: string } = {},
+  {
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    label = 'Outbound',
+  }: { maxResponseBytes?: number; label?: string } = {},
 ): Promise<Response> {
-  const { buffer: bodyBuffer, defaultContentType } = await normalizeFetchBody(init.body, maxResponseBytes, label);
+  const { buffer: bodyBuffer, defaultContentType } = await normalizeFetchBody(
+    init.body,
+    maxResponseBytes,
+    label,
+  );
   const method = (init.method || 'GET').toUpperCase();
   const headersObj: Record<string, string> = {};
   if (init.headers) {
@@ -298,7 +344,7 @@ export async function pinnedNodeFetch(
   const reqOptions: https.RequestOptions = {
     protocol: url.protocol,
     hostname: unbracketedHost,
-    port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
+    port: url.port ? Number(url.port) : isHttps ? 443 : 80,
     path: `${url.pathname}${url.search}`,
     method,
     headers: headersObj,
@@ -316,71 +362,101 @@ export async function pinnedNodeFetch(
     fn();
   };
 
-    const req = (isHttps ? https : http).request(reqOptions, (res) => {
-      const status = res.statusCode ?? 502;
-      const statusText = res.statusMessage ?? '';
-      const resHeaders = new Headers();
-      for (const [key, val] of Object.entries(res.headers)) {
-        if (val === undefined) continue;
-        if (Array.isArray(val)) {
-          for (const item of val) resHeaders.append(key, item);
-        } else {
-          resHeaders.append(key, val);
-        }
+  const req = (isHttps ? https : http).request(reqOptions, (res) => {
+    const status = res.statusCode ?? 502;
+    const statusText = res.statusMessage ?? '';
+    const resHeaders = new Headers();
+    for (const [key, val] of Object.entries(res.headers)) {
+      if (val === undefined) continue;
+      if (Array.isArray(val)) {
+        for (const item of val) resHeaders.append(key, item);
+      } else {
+        resHeaders.append(key, val);
       }
+    }
 
-      if (status >= 300 && status < 400) {
-        res.resume();
-        finish(() => resolve(new Response(null, { status, statusText, headers: resHeaders })));
-        return;
-      }
+    if (status >= 300 && status < 400) {
+      res.resume();
+      finish(() => resolve(new Response(null, { status, statusText, headers: resHeaders })));
+      return;
+    }
 
-      const declared = Number(res.headers['content-length'] || 0);
-      if (Number.isFinite(declared) && declared > maxResponseBytes) {
+    const declared = Number(res.headers['content-length'] || 0);
+    if (Number.isFinite(declared) && declared > maxResponseBytes) {
+      req.destroy();
+      finish(() =>
+        reject(
+          httpError(
+            `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+            502,
+            'RESPONSE_TOO_LARGE',
+          ),
+        ),
+      );
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    res.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxResponseBytes) {
         req.destroy();
-        finish(() => reject(httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE')));
+        finish(() =>
+          reject(
+            httpError(
+              `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+              502,
+              'RESPONSE_TOO_LARGE',
+            ),
+          ),
+        );
         return;
       }
-
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on('data', (chunk: Buffer | string) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.byteLength;
-        if (total > maxResponseBytes) {
-          req.destroy();
-          finish(() => reject(httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE')));
+      chunks.push(buf);
+    });
+    res.on('end', () => {
+      try {
+        const rawBody = Buffer.concat(chunks);
+        const contentEncoding = String(res.headers['content-encoding'] || '');
+        const decoded = decodeBoundedEncoding(rawBody, contentEncoding, maxResponseBytes, label);
+        if (decoded.byteLength > maxResponseBytes) {
+          finish(() =>
+            reject(
+              httpError(
+                `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+                502,
+                'RESPONSE_TOO_LARGE',
+              ),
+            ),
+          );
           return;
         }
-        chunks.push(buf);
-      });
-      res.on('end', () => {
-        try {
-          const rawBody = Buffer.concat(chunks);
-          const contentEncoding = String(res.headers['content-encoding'] || '');
-          const decoded = decodeBoundedEncoding(rawBody, contentEncoding, maxResponseBytes, label);
-          if (decoded.byteLength > maxResponseBytes) {
-            finish(() => reject(httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE')));
-            return;
-          }
-          resHeaders.delete('content-encoding');
-          resHeaders.set('content-length', String(decoded.byteLength));
-          const nullBodyStatus = status === 204 || status === 205 || status === 304 || method === 'HEAD';
-          finish(() => resolve(new Response(
-            nullBodyStatus ? null : new Uint8Array(decoded),
-            { status, statusText, headers: resHeaders },
-          )));
-        } catch (err) {
-          finish(() => reject(err));
-        }
-      });
-      res.on('error', (err) => finish(() => reject(err)));
-      res.on('close', () => {
-        if (!settled && !res.complete) {
-          finish(() => reject(new Error(`${label} response connection closed prematurely`)));
-        }
-      });
+        resHeaders.delete('content-encoding');
+        resHeaders.set('content-length', String(decoded.byteLength));
+        const nullBodyStatus =
+          status === 204 || status === 205 || status === 304 || method === 'HEAD';
+        finish(() =>
+          resolve(
+            new Response(nullBodyStatus ? null : new Uint8Array(decoded), {
+              status,
+              statusText,
+              headers: resHeaders,
+            }),
+          ),
+        );
+      } catch (err) {
+        finish(() => reject(err));
+      }
     });
+    res.on('error', (err) => finish(() => reject(err)));
+    res.on('close', () => {
+      if (!settled && !res.complete) {
+        finish(() => reject(new Error(`${label} response connection closed prematurely`)));
+      }
+    });
+  });
 
   req.on('error', (err) => finish(() => reject(err)));
   if (bodyBuffer !== undefined) req.write(bodyBuffer);
@@ -388,12 +464,20 @@ export async function pinnedNodeFetch(
   return promise;
 }
 
-async function readBoundedResponse(res: Response, maxResponseBytes: number, label: string): Promise<Response> {
+async function readBoundedResponse(
+  res: Response,
+  maxResponseBytes: number,
+  label: string,
+): Promise<Response> {
   const maxKb = Math.round(maxResponseBytes / 1024);
   const declared = Number(res.headers.get('content-length') || 0);
   if (Number.isFinite(declared) && declared > maxResponseBytes) {
     await res.body?.cancel().catch(() => {});
-    throw httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE');
+    throw httpError(
+      `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+      502,
+      'RESPONSE_TOO_LARGE',
+    );
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -408,7 +492,11 @@ async function readBoundedResponse(res: Response, maxResponseBytes: number, labe
         total += chunk.byteLength;
         if (total > maxResponseBytes) {
           await reader.cancel().catch(() => {});
-          throw httpError(`${label} response exceeded maximum allowed size (${maxKb} KB)`, 502, 'RESPONSE_TOO_LARGE');
+          throw httpError(
+            `${label} response exceeded maximum allowed size (${maxKb} KB)`,
+            502,
+            'RESPONSE_TOO_LARGE',
+          );
         }
         chunks.push(chunk);
       }
@@ -421,7 +509,11 @@ async function readBoundedResponse(res: Response, maxResponseBytes: number, labe
   headers.delete('content-encoding');
   headers.set('content-length', String(body.byteLength));
   const nullBodyStatus = res.status === 204 || res.status === 205 || res.status === 304;
-  return new Response(nullBodyStatus ? null : body, { status: res.status, statusText: res.statusText, headers });
+  return new Response(nullBodyStatus ? null : body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
 }
 
 /**
@@ -442,24 +534,37 @@ export function createSafeFetch({
 }: SafeFetchOptions = {}): typeof fetch {
   const useCustomFetch = Boolean(baseFetch && baseFetch !== globalThis.fetch);
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    let currentUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    let currentInit: RequestInit = input instanceof Request
-      ? {
-          method: input.method,
-          headers: input.headers,
-          body: input.body,
-          signal: input.signal,
-          ...(init || {}),
-        }
-      : { ...(init || {}) };
+    let currentUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    let currentInit: RequestInit =
+      input instanceof Request
+        ? {
+            method: input.method,
+            headers: input.headers,
+            body: input.body,
+            signal: input.signal,
+            ...(init || {}),
+          }
+        : { ...(init || {}) };
     const limit = followRedirects ? maxRedirects : 0;
     for (let hop = 0; hop <= limit; hop++) {
-      const { url: safeUrl, addresses } = await resolveSafeTarget(currentUrl, { allowLocal, dnsLookup, label, validateUrl });
+      const { url: safeUrl, addresses } = await resolveSafeTarget(currentUrl, {
+        allowLocal,
+        dnsLookup,
+        label,
+        validateUrl,
+      });
       const timeoutSignal = AbortSignal.timeout(timeoutMs);
-      const signal = currentInit.signal ? AbortSignal.any([currentInit.signal, timeoutSignal]) : timeoutSignal;
-      const res = useCustomFetch && baseFetch
-        ? await baseFetch(safeUrl.href, { ...currentInit, redirect: 'manual', signal })
-        : await pinnedNodeFetch(safeUrl, addresses, currentInit, signal, { maxResponseBytes, label });
+      const signal = currentInit.signal
+        ? AbortSignal.any([currentInit.signal, timeoutSignal])
+        : timeoutSignal;
+      const res =
+        useCustomFetch && baseFetch
+          ? await baseFetch(safeUrl.href, { ...currentInit, redirect: 'manual', signal })
+          : await pinnedNodeFetch(safeUrl, addresses, currentInit, signal, {
+              maxResponseBytes,
+              label,
+            });
       if (followRedirects && res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');
         await res.body?.cancel().catch(() => {});
@@ -476,7 +581,11 @@ export function createSafeFetch({
           nextHeaders.delete('proxy-authorization');
           nextHeaders.delete('cookie');
         }
-        if (res.status === 303 || ((res.status === 301 || res.status === 302) && (currentInit.method || 'GET').toUpperCase() === 'POST')) {
+        if (
+          res.status === 303 ||
+          ((res.status === 301 || res.status === 302) &&
+            (currentInit.method || 'GET').toUpperCase() === 'POST')
+        ) {
           nextHeaders.delete('content-length');
           nextHeaders.delete('content-type');
           currentInit = { ...currentInit, method: 'GET', body: undefined, headers: nextHeaders };

@@ -13,7 +13,11 @@ interface TraTransaction {
   relay: string;
 }
 
-interface TraFile { lastMarker: string; version: string; transactions: TraTransaction[] }
+interface TraFile {
+  lastMarker: string;
+  version: string;
+  transactions: TraTransaction[];
+}
 
 /**
  * TRANS*.TRA ("VERSION 54"): transaction log of CTran54Record objects, newest first.

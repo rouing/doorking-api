@@ -16,8 +16,19 @@ export type Patch =
   | { whole: true; before: string; after: string }
   | { whole?: undefined; runs: [number, string, string][] };
 
-interface FieldChange { field: string; from: string; to: string; fieldKey?: string; secret?: boolean }
-export interface RecordChange<L = string> { key: string; label: L; change: 'added' | 'removed' | 'changed'; fields: FieldChange[] }
+interface FieldChange {
+  field: string;
+  from: string;
+  to: string;
+  fieldKey?: string;
+  secret?: boolean;
+}
+export interface RecordChange<L = string> {
+  key: string;
+  label: L;
+  change: 'added' | 'removed' | 'changed';
+  fields: FieldChange[];
+}
 
 // Stored event: listHistory fields plus revert data (values, prefs) and frozen pre-2026-11-12 files patches.
 interface StoredEvent {
@@ -43,7 +54,8 @@ const pack = (buf: Buffer): string => zlib.deflateRawSync(buf).toString('base64'
  * @returns `Patch` result.
  */
 export function diffBuffers(before: Buffer, after: Buffer): Patch {
-  if (before.length !== after.length) return { whole: true, before: pack(before), after: pack(after) };
+  if (before.length !== after.length)
+    return { whole: true, before: pack(before), after: pack(after) };
   const runs: [number, string, string][] = [];
   for (let i = 0; i < after.length; i++) {
     if (before[i] === after[i]) continue;
@@ -55,7 +67,14 @@ export function diffBuffers(before: Buffer, after: Buffer): Patch {
   return { runs };
 }
 
-export const shown = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : toText(value));
+export const shown = (value: unknown): string =>
+  Array.isArray(value)
+    ? value.join(', ')
+    : value === null || value === undefined
+      ? ''
+      : typeof value === 'object'
+        ? JSON.stringify(value)
+        : toText(value);
 
 /**
  * Field changes between two record lists keyed by `key`:
@@ -69,7 +88,11 @@ export const shown = (value: unknown): string => (Array.isArray(value) ? value.j
  * @returns `RecordChange<L>[]` result.
  */
 export function diffRecords<R extends object, L = string>(
-  before: R[], after: R[], key: string, fields: string[], label: (row: R) => L,
+  before: R[],
+  after: R[],
+  key: string,
+  fields: string[],
+  label: (row: R) => L,
 ): RecordChange<L>[] {
   const get = (row: R, field: string): unknown => (row as Record<string, unknown>)[field];
   const was = new Map(before.map((row) => [get(row, key) as string, row]));
@@ -79,10 +102,19 @@ export function diffRecords<R extends object, L = string>(
     const old = was.get(id);
     const next = now.get(id);
     const list = fields
-      .map((field) => ({ field, from: old ? shown(get(old, field)) : '', to: next ? shown(get(next, field)) : '' }))
+      .map((field) => ({
+        field,
+        from: old ? shown(get(old, field)) : '',
+        to: next ? shown(get(next, field)) : '',
+      }))
       .filter((field) => field.from !== field.to);
     if (!list.length) continue;
-    out.push({ key: id, label: label((next || old) as R), change: !old ? 'added' : !next ? 'removed' : 'changed', fields: list });
+    out.push({
+      key: id,
+      label: label((next || old) as R),
+      change: !old ? 'added' : !next ? 'removed' : 'changed',
+      fields: list,
+    });
   }
   return out;
 }
@@ -95,19 +127,34 @@ export function diffRecords<R extends object, L = string>(
  * @param id - Unique record identifier.
  * @returns Promise resolving to `{ event: StoredEvent | null; revertedBy: StoredEvent | null }`.
  */
-export async function historyEvent(store: Store, phone: string, id: string): Promise<{ event: StoredEvent | null; revertedBy: StoredEvent | null }> {
-  const rows = await all<{ data: StoredEvent }>(store, "SELECT data FROM history WHERE phone = $1 AND (id = $2 OR data->>'revertOf' = $2) ORDER BY seq",
-    [phoneDigits(phone), id]);
-  return { event: rows.find((row) => row.data.id === id)?.data ?? null, revertedBy: rows.find((row) => row.data.revertOf === id)?.data ?? null };
+export async function historyEvent(
+  store: Store,
+  phone: string,
+  id: string,
+): Promise<{ event: StoredEvent | null; revertedBy: StoredEvent | null }> {
+  const rows = await all<{ data: StoredEvent }>(
+    store,
+    "SELECT data FROM history WHERE phone = $1 AND (id = $2 OR data->>'revertOf' = $2) ORDER BY seq",
+    [phoneDigits(phone), id],
+  );
+  return {
+    event: rows.find((row) => row.data.id === id)?.data ?? null,
+    revertedBy: rows.find((row) => row.data.revertOf === id)?.data ?? null,
+  };
 }
 
 /**
  * Events without their patch data (values, files, prefs; patched: whether they had any), newest first; and who
  * reverted which (revertOf -> the revert).
  */
-const SUMMARY = "data - 'values' - 'files' - 'prefs' AS data, (data ? 'values' OR data ? 'prefs') AS patched";
+const SUMMARY =
+  "data - 'values' - 'files' - 'prefs' AS data, (data ? 'values' OR data ? 'prefs') AS patched";
 async function reverts(store: Store, phone: string): Promise<Map<unknown, StoredEvent>> {
-  const rows = await all<{ data: StoredEvent }>(store, `SELECT ${SUMMARY} FROM history WHERE phone = $1 AND data ? 'revertOf'`, [phone]);
+  const rows = await all<{ data: StoredEvent }>(
+    store,
+    `SELECT ${SUMMARY} FROM history WHERE phone = $1 AND data ? 'revertOf'`,
+    [phone],
+  );
   return new Map(rows.map((row) => [row.data.revertOf, row.data]));
 }
 
@@ -119,9 +166,21 @@ async function reverts(store: Store, phone: string): Promise<Map<unknown, Stored
  * @param event - History or UI event object.
  * @returns Promise resolving to `StoredEvent`.
  */
-export async function addEvent(store: Store, phone: string, event: Record<string, unknown>): Promise<StoredEvent> {
-  const stored: StoredEvent = { id: crypto.randomBytes(8).toString('hex'), time: new Date().toISOString(), ...event };
-  await run(store, 'INSERT INTO history (id, phone, data) VALUES ($1, $2, $3)', [stored.id, phoneDigits(phone), JSON.stringify(stored)]);
+export async function addEvent(
+  store: Store,
+  phone: string,
+  event: Record<string, unknown>,
+): Promise<StoredEvent> {
+  const stored: StoredEvent = {
+    id: crypto.randomBytes(8).toString('hex'),
+    time: new Date().toISOString(),
+    ...event,
+  };
+  await run(store, 'INSERT INTO history (id, phone, data) VALUES ($1, $2, $3)', [
+    stored.id,
+    phoneDigits(phone),
+    JSON.stringify(stored),
+  ]);
   return stored;
 }
 
@@ -135,19 +194,39 @@ export async function addEvent(store: Store, phone: string, event: Record<string
  * @param code - Directory code, HTTP status code, or verification code.
  * @returns Promise resolving to `EntryChange[]`.
  */
-export async function entryHistory(store: Store, phone: string, code: string): Promise<EntryChange[]> {
+export async function entryHistory(
+  store: Store,
+  phone: string,
+  code: string,
+): Promise<EntryChange[]> {
   const key = String(code ?? '');
   const phoneKey = phoneDigits(phone);
-  const events = (await all<{ data: StoredEvent }>(store, `SELECT ${SUMMARY} FROM history WHERE phone = $1
-    AND data->'details' @> jsonb_build_array(jsonb_build_object('key', $2::text)) ORDER BY seq DESC`, [phoneKey, key])).map((row) => row.data);
+  const events = (
+    await all<{ data: StoredEvent }>(
+      store,
+      `SELECT ${SUMMARY} FROM history WHERE phone = $1
+    AND data->'details' @> jsonb_build_array(jsonb_build_object('key', $2::text)) ORDER BY seq DESC`,
+      [phoneKey, key],
+    )
+  ).map((row) => row.data);
   const revertsOf = await reverts(store, phoneKey);
   const out: EntryChange[] = [];
   for (const event of events) {
-    const change = (Array.isArray(event.details) ? event.details as RecordChange[] : []).find((item) => item.key === key);
+    const change = (Array.isArray(event.details) ? (event.details as RecordChange[]) : []).find(
+      (item) => item.key === key,
+    );
     if (!change) continue;
     const by = revertsOf.get(event.id);
-    out.push({ id: event.id, time: event.time, user: toText(event.user), action: toText(event.action), summary: toText(event.summary),
-      change: change.change, fields: change.fields, revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null });
+    out.push({
+      id: event.id,
+      time: event.time,
+      user: toText(event.user),
+      action: toText(event.action),
+      summary: toText(event.summary),
+      change: change.change,
+      fields: change.fields,
+      revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null,
+    });
   }
   return out;
 }
@@ -160,18 +239,28 @@ export async function entryHistory(store: Store, phone: string, code: string): P
  * @param [limit] - Maximum number of rows to return.
  * @returns Promise resolving to `HistoryEvent[]`.
  */
-export async function listHistory(store: Store, phone: string, limit = MAX_LIST): Promise<HistoryEvent[]> {
+export async function listHistory(
+  store: Store,
+  phone: string,
+  limit = MAX_LIST,
+): Promise<HistoryEvent[]> {
   const phoneKey = phoneDigits(phone);
-  const rows = await all<{ data: StoredEvent; patched: boolean }>(store, `SELECT ${SUMMARY} FROM history WHERE phone = $1 ORDER BY seq DESC LIMIT $2`,
-    [phoneKey, limit]);
+  const rows = await all<{ data: StoredEvent; patched: boolean }>(
+    store,
+    `SELECT ${SUMMARY} FROM history WHERE phone = $1 ORDER BY seq DESC LIMIT $2`,
+    [phoneKey, limit],
+  );
   const revertsOf = await reverts(store, phoneKey);
   return rows.map(({ data: event, patched }): HistoryEvent => {
     const by = revertsOf.get(event.id);
     const { user, action, summary, result, error, details, ...rest } = event;
     return {
       ...rest,
-      user: toText(user), action: toText(action), summary: toText(summary),
-      ...(result !== undefined && { result: toText(result) }), ...(error !== undefined && { error: toText(error) }),
+      user: toText(user),
+      action: toText(action),
+      summary: toText(summary),
+      ...(result !== undefined && { result: toText(result) }),
+      ...(error !== undefined && { error: toText(error) }),
       ...(details !== undefined && { details: details as HistoryEvent['details'] }),
       revertible: patched && !by,
       revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null,

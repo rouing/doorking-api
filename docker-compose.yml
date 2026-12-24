@@ -26,7 +26,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U doorking -d doorking"]
+      test: ['CMD-SHELL', 'pg_isready -U doorking -d doorking']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -42,14 +42,14 @@ services:
         condition: service_healthy
     # Bound to loopback on the host; put Caddy or NGINX in front for public HTTPS (see docs/config/).
     ports:
-      - "127.0.0.1:${PORT:-8080}:8080"
+      - '127.0.0.1:${PORT:-8080}:8080'
     # Matches the server's 5-minute shutdown wait so an active gate pull/send finishes cleanly.
     stop_grace_period: 330s
     environment:
       DATABASE_URL: postgres://doorking:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/doorking
       PUBLIC_HOST: ${PUBLIC_HOST:-}
       TZ: ${TZ:-UTC}
-      TRUST_PROXY: "true"
+      TRUST_PROXY: 'true'
       # Optional: mount or place a config.json (chmod 600, uid 1000) for SMTP email or SSO providers:
       # DOORKING_CONFIG: /data/config.json
     volumes:

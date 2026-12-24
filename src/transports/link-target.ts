@@ -54,8 +54,9 @@ export function canonicalNetHost(host: unknown): string {
  */
 export function checkNetHost(host: unknown): string {
   const name = canonicalNetHost(host);
-  if (!name) throw httpError('The gate\'s network host is required for a network_tcp connection');
-  if (name.length > 253 || !/^[a-z0-9.:_-]+$/.test(name)) throw httpError('The gate host must be a hostname or IP address');
+  if (!name) throw httpError("The gate's network host is required for a network_tcp connection");
+  if (name.length > 253 || !/^[a-z0-9.:_-]+$/.test(name))
+    throw httpError('The gate host must be a hostname or IP address');
   return name;
 }
 
@@ -69,15 +70,19 @@ export function checkNetHost(host: unknown): string {
  */
 export function checkNetPort(port: unknown, defaultPort = DEFAULT_NET_PORT): number {
   const value = port === undefined || port === null || port === '' ? defaultPort : Number(port);
-  if (!Number.isInteger(value) || value < 1 || value > 65535) throw httpError('The gate port must be a whole number from 1 to 65535');
+  if (!Number.isInteger(value) || value < 1 || value > 65535)
+    throw httpError('The gate port must be a whole number from 1 to 65535');
   return value;
 }
 
 /** Checks a serial device name's format (`/dev/tty*` or `COM*`); throws HTTP 400 when blank or malformed. */
 export function checkSerialDevice(device: unknown): string {
   const name = toText(device).trim();
-  if (!name) throw httpError('The gate\'s serial device is required for an rs232 connection');
-  if (!SERIAL_DEVICE_RE.test(name)) throw httpError('The serial device must be like /dev/ttyUSB0, /dev/ttyACM0, /dev/ttyS0 or COM3');
+  if (!name) throw httpError("The gate's serial device is required for an rs232 connection");
+  if (!SERIAL_DEVICE_RE.test(name))
+    throw httpError(
+      'The serial device must be like /dev/ttyUSB0, /dev/ttyACM0, /dev/ttyS0 or COM3',
+    );
   return name;
 }
 
@@ -91,7 +96,7 @@ export function checkSerialDevice(device: unknown): string {
  */
 export function checkSerialBaud(baud: unknown, fallback: number = DEFAULT_SERIAL_BAUD): number {
   const rate = baud === undefined || baud === null || baud === '' ? fallback : Number(baud);
-  if (!(SERIAL_BAUDS as readonly number[]).includes(rate)) throw httpError('The serial baud rate must be 9600 or 19200');
+  if (!(SERIAL_BAUDS as readonly number[]).includes(rate))
+    throw httpError('The serial baud rate must be 9600 or 19200');
   return rate;
 }
-

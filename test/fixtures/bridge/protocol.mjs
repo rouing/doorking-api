@@ -56,7 +56,8 @@ export function parseBridgeHost(authority) {
 
   const lowerHost = host.toLowerCase();
   const signedHost = lowerHost.endsWith('.') ? lowerHost.slice(0, -1) : lowerHost;
-  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(signedHost) || signedHost.includes('..')) return null;
+  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(signedHost) || signedHost.includes('..'))
+    return null;
   return {
     host: lowerHost,
     signedHost,
@@ -66,7 +67,12 @@ export function parseBridgeHost(authority) {
 }
 
 export function parseWssUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('wss://') || !rawUrl.endsWith(BRIDGE_WS_PATH)) return null;
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl.startsWith('wss://') ||
+    !rawUrl.endsWith(BRIDGE_WS_PATH)
+  )
+    return null;
   const parsed = parseBridgeHost(rawUrl.slice('wss://'.length, -BRIDGE_WS_PATH.length));
   return parsed ? { ...parsed, path: BRIDGE_WS_PATH } : null;
 }
@@ -181,10 +187,7 @@ export function generateClaimCode() {
 }
 
 export function isValidClaimCode(code) {
-  return (
-    typeof code === 'string' &&
-    /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(code)
-  );
+  return typeof code === 'string' && /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(code);
 }
 
 export function computeClaimCodeHash(deviceId, claimCode) {
@@ -678,12 +681,16 @@ export function srpClientStep1({ username, password, salt, ABuf, BBuf, a }) {
   if (u === 0n) throw new Error('Invalid SRP6a u');
   const k = srpComputeK();
   const x = srpComputeX(salt, username, password);
-  const base = (((B - ((k * modPow(SRP_G_3072, x, SRP_N_3072)) % SRP_N_3072)) % SRP_N_3072) + SRP_N_3072) % SRP_N_3072;
+  const base =
+    (((B - ((k * modPow(SRP_G_3072, x, SRP_N_3072)) % SRP_N_3072)) % SRP_N_3072) + SRP_N_3072) %
+    SRP_N_3072;
   const S = modPow(base, a + u * x, SRP_N_3072);
   const K = sha512(bigIntToFixedBuf(S));
   const M1 = sha512(
     Buffer.from(
-      sha512(bigIntToFixedBuf(SRP_N_3072)).map((byte, i) => byte ^ sha512(bigIntToFixedBuf(SRP_G_3072))[i]),
+      sha512(bigIntToFixedBuf(SRP_N_3072)).map(
+        (byte, i) => byte ^ sha512(bigIntToFixedBuf(SRP_G_3072))[i],
+      ),
     ),
     sha512(username),
     salt,
@@ -710,7 +717,9 @@ export function srpServerStep2(srvState, { ABuf, M1 }) {
   const K = sha512(bigIntToFixedBuf(S));
   const expectedM1 = sha512(
     Buffer.from(
-      sha512(bigIntToFixedBuf(SRP_N_3072)).map((byte, i) => byte ^ sha512(bigIntToFixedBuf(SRP_G_3072))[i]),
+      sha512(bigIntToFixedBuf(SRP_N_3072)).map(
+        (byte, i) => byte ^ sha512(bigIntToFixedBuf(SRP_G_3072))[i],
+      ),
     ),
     sha512(srvState.username),
     srvState.salt,
@@ -875,11 +884,7 @@ export function validateAdminResult(msg) {
 
 // --- DC-24: Console device-code sign-in and gate assignment ---
 
-export const VALID_CONSOLE_AUTH_STATUSES = Object.freeze([
-  'approved',
-  'denied',
-  'expired',
-]);
+export const VALID_CONSOLE_AUTH_STATUSES = Object.freeze(['approved', 'denied', 'expired']);
 
 export function isValidConsoleAuthId(id) {
   return Number.isInteger(id) && id >= 1 && id <= MAX_UINT32;

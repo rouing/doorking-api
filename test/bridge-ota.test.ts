@@ -9,7 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
-import { closeStore, connectionSettings, createCameraRunner, loadConfig, openStore, type Store } from '../index.ts';
+import {
+  closeStore,
+  connectionSettings,
+  createCameraRunner,
+  loadConfig,
+  openStore,
+  type Store,
+} from '../index.ts';
 import { Application } from '../web/app.ts';
 import { createBridges } from '../web/bridges.ts';
 import type { BridgesDeps } from '../web/bridges/helpers.ts';
@@ -47,7 +54,9 @@ function testConnection() {
     const { database } = loadConfig({ args: [] });
     return connectionSettings(database, database.testName);
   } catch {
-    const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8')) as {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'config.json'), 'utf8'),
+    ) as {
       database?: Record<string, unknown>;
     };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-testdb-'));
@@ -63,7 +72,9 @@ function testConnection() {
 }
 const TEST_DB = testConnection();
 
-async function withTestStore(fn: (ctx: { store: Store; mediaDir: string }) => Promise<void>): Promise<void> {
+async function withTestStore(
+  fn: (ctx: { store: Store; mediaDir: string }) => Promise<void>,
+): Promise<void> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-bridge-ota-'));
   const schema = `test_ota_${crypto.randomBytes(6).toString('hex')}`;
   const keyFile = path.join(tmpDir, 'db.key');
@@ -231,7 +242,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
   for (const badId of ['../evil', 'a/b', 'a\\b', '', 'x'.repeat(65), 'rel with space']) {
     assert.throws(
       () => otaArtifactPathFor('/tmp/media', badId),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_RELEASE_ID',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_RELEASE_ID',
     );
   }
   const safePath = otaArtifactPathFor('/tmp/media', 'rel_1-8_0');
@@ -253,7 +265,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
     );
     await assert.rejects(
       createOtaRelease(store, {
@@ -263,7 +276,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_SIZE',
     );
 
     // Reject missing/invalid version and SHA-256 mismatch.
@@ -275,7 +289,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VERSION',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VERSION',
     );
     await assert.rejects(
       createOtaRelease(store, {
@@ -286,7 +301,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
     );
 
     // Reject invalid variant on create.
@@ -298,7 +314,8 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         uploadedBy: 'admin@example.com',
         mediaDir,
       }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
     );
 
     // Create p4-eth and p4-wifi6 releases.
@@ -352,17 +369,27 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     assert.equal(allReleases.length, 3);
 
     const ethOnly = await listOtaReleases(store, { boardVariant: 'p4-eth' });
-    assert.deepEqual(ethOnly.map((r) => r.id), ['rel_eth_180']);
+    assert.deepEqual(
+      ethOnly.map((r) => r.id),
+      ['rel_eth_180'],
+    );
 
     const wifiOnly = await listOtaReleases(store, { boardVariant: 'p4-wifi6' });
-    assert.deepEqual(wifiOnly.map((r) => r.id), ['rel_wifi_180']);
+    assert.deepEqual(
+      wifiOnly.map((r) => r.id),
+      ['rel_wifi_180'],
+    );
 
     const nanoOnly = await listOtaReleases(store, { boardVariant: 'p4-nano' });
-    assert.deepEqual(nanoOnly.map((r) => r.id), ['rel_nano_180']);
+    assert.deepEqual(
+      nanoOnly.map((r) => r.id),
+      ['rel_nano_180'],
+    );
 
     await assert.rejects(
       listOtaReleases(store, { boardVariant: 'bad-variant' }),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
     );
 
     // Delete release removes row and artifact.
@@ -426,7 +453,12 @@ test('DC-25: BridgeOtaTracker tracks starting -> downloading -> verifying -> reb
   assert.equal(s5.restarting, false);
 
   // Failure transition.
-  tracker.markStarting(deviceId, { id: 'rel_2', version: '1.8.1', boardVariant: 'p4-eth', sizeBytes: 2000 });
+  tracker.markStarting(deviceId, {
+    id: 'rel_2',
+    version: '1.8.1',
+    boardVariant: 'p4-eth',
+    sizeBytes: 2000,
+  });
   const sFail = tracker.handleResult(deviceId, {
     releaseId: 'rel_2',
     ok: false,
@@ -454,10 +486,11 @@ test('DC-25: BridgeOtaTracker tracks starting -> downloading -> verifying -> reb
 test('G-12: validatePqSig enforces printable ASCII bounds and strict base64 length', () => {
   assert.equal(validatePqSig(undefined), null);
   assert.equal(validatePqSig(null), null);
-  assert.deepEqual(
-    validatePqSig({ alg: 'ML-DSA-65', keyId: 'k1', sigB64: 'AQIDBA==' }),
-    { alg: 'ML-DSA-65', keyId: 'k1', sigB64: 'AQIDBA==' },
-  );
+  assert.deepEqual(validatePqSig({ alg: 'ML-DSA-65', keyId: 'k1', sigB64: 'AQIDBA==' }), {
+    alg: 'ML-DSA-65',
+    keyId: 'k1',
+    sigB64: 'AQIDBA==',
+  });
 
   for (const bad of [
     { alg: 'bad\x01alg', keyId: 'k1', sigB64: 'AQIDBA==' },
@@ -469,7 +502,8 @@ test('G-12: validatePqSig enforces printable ASCII bounds and strict base64 leng
   ]) {
     assert.throws(
       () => validatePqSig(bad),
-      (err: BridgeOtaValidationError) => err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_PQ_SIG',
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_PQ_SIG',
     );
   }
 });
@@ -495,21 +529,25 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
   const host = 'ota.example.test';
   const cfgPath = path.join(dir, 'config.json');
   const listenPort = await freePort();
-  fs.writeFileSync(cfgPath, JSON.stringify({
-    server: {
-      port: listenPort,
-      host: '127.0.0.1',
-      publicHost: host,
-      trustProxy: false,
-    },
-    transports: {
-      bridge: { enabled: true },
-    },
-    paths: {
-      media: path.join(dir, 'media'),
-      logs: path.join(dir, 'logs'),
-    },
-  }), { mode: 0o600 });
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      server: {
+        port: listenPort,
+        host: '127.0.0.1',
+        publicHost: host,
+        trustProxy: false,
+      },
+      transports: {
+        bridge: { enabled: true },
+      },
+      paths: {
+        media: path.join(dir, 'media'),
+        logs: path.join(dir, 'logs'),
+      },
+    }),
+    { mode: 0o600 },
+  );
 
   const config = loadConfig({ file: cfgPath, env: {}, args: [] });
   const app = new Application({
@@ -572,10 +610,28 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
 });
 
 test('GitHub OTA: isAllowedGithubAssetUrl enforces HTTPS and GitHub hostnames', () => {
-  assert.equal(isAllowedGithubAssetUrl('https://github.com/rouing/doorking-lora-bridge/releases/download/v1.0.0/ota-manifest.json'), true);
-  assert.equal(isAllowedGithubAssetUrl('https://api.github.com/repos/rouing/doorking-lora-bridge/releases/latest'), true);
-  assert.equal(isAllowedGithubAssetUrl('https://objects.githubusercontent.com/github-production-release-asset/123'), true);
-  assert.equal(isAllowedGithubAssetUrl('https://release-assets.githubusercontent.com/asset.bin'), true);
+  assert.equal(
+    isAllowedGithubAssetUrl(
+      'https://github.com/rouing/doorking-lora-bridge/releases/download/v1.0.0/ota-manifest.json',
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedGithubAssetUrl(
+      'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/latest',
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedGithubAssetUrl(
+      'https://objects.githubusercontent.com/github-production-release-asset/123',
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedGithubAssetUrl('https://release-assets.githubusercontent.com/asset.bin'),
+    true,
+  );
 
   for (const bad of [
     'http://github.com/rouing/repo/releases/download/v1/ota-manifest.json',
@@ -596,7 +652,8 @@ function makeMockGithubFetch(opts: {
   onCall?: (url: string) => void;
 }): typeof fetch {
   return async (input: string | URL | Request) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     opts.onCall?.(url);
     if (url.includes('/releases/latest') || url.includes('/releases/tags/')) {
       return new Response(JSON.stringify(opts.release), {
@@ -631,9 +688,27 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
     const manifest = {
       version: '2.1.0',
       variants: {
-        'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha, pqSig: null },
-        'p4-wifi6': { boardVariant: 'p4-wifi6', ota: 'bridge-p4-wifi6.bin', size: wifiBin.length, sha256: wifiSha, pqSig },
-        'p4-nano': { boardVariant: 'p4-nano', ota: 'bridge-p4-nano.bin', size: nanoBin.length, sha256: nanoSha, pqSig: null },
+        'p4-eth': {
+          boardVariant: 'p4-eth',
+          ota: 'bridge-p4-eth.bin',
+          size: ethBin.length,
+          sha256: ethSha,
+          pqSig: null,
+        },
+        'p4-wifi6': {
+          boardVariant: 'p4-wifi6',
+          ota: 'bridge-p4-wifi6.bin',
+          size: wifiBin.length,
+          sha256: wifiSha,
+          pqSig,
+        },
+        'p4-nano': {
+          boardVariant: 'p4-nano',
+          ota: 'bridge-p4-nano.bin',
+          size: nanoBin.length,
+          sha256: nanoSha,
+          pqSig: null,
+        },
       },
     };
 
@@ -698,7 +773,10 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
     assert.equal(second.version, '2.1.0');
 
     // refresh: true bypasses cache.
-    const refreshed = await fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: mockFetch });
+    const refreshed = await fetchGithubLatestBridgeRelease(store, {
+      refresh: true,
+      fetchImpl: mockFetch,
+    });
     assert.equal(apiCalls, 2);
     assert.equal(refreshed.version, '2.1.0');
   });
@@ -715,8 +793,18 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
     const manifest = {
       version: '3.0.0',
       variants: {
-        'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha },
-        'p4-wifi6': { boardVariant: 'p4-wifi6', ota: 'bridge-p4-wifi6.bin', size: wifiBin.length, sha256: wifiSha },
+        'p4-eth': {
+          boardVariant: 'p4-eth',
+          ota: 'bridge-p4-eth.bin',
+          size: ethBin.length,
+          sha256: ethSha,
+        },
+        'p4-wifi6': {
+          boardVariant: 'p4-wifi6',
+          ota: 'bridge-p4-wifi6.bin',
+          size: wifiBin.length,
+          sha256: wifiSha,
+        },
       },
     };
     const sha256Sums = `${ethSha}  bridge-p4-eth.bin\n${wifiSha}  bridge-p4-wifi6.bin\n`;
@@ -725,10 +813,24 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
       tag_name: 'v3.0.0',
       body: 'Release 3.0.0',
       assets: [
-        { name: 'ota-manifest.json', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/ota-manifest.json' },
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/SHA256SUMS' },
-        { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-eth.bin' },
-        { name: 'bridge-p4-wifi6.bin', browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-wifi6.bin' },
+        {
+          name: 'ota-manifest.json',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/ota-manifest.json',
+        },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.0/SHA256SUMS',
+        },
+        {
+          name: 'bridge-p4-eth.bin',
+          browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-eth.bin',
+        },
+        {
+          name: 'bridge-p4-wifi6.bin',
+          browser_download_url: 'https://objects.githubusercontent.com/v3.0.0/bridge-p4-wifi6.bin',
+        },
       ],
     };
 
@@ -779,7 +881,12 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
         'ota-manifest.json': JSON.stringify({
           version: '3.0.1',
           variants: {
-            'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: 'f'.repeat(64) },
+            'p4-eth': {
+              boardVariant: 'p4-eth',
+              ota: 'bridge-p4-eth.bin',
+              size: ethBin.length,
+              sha256: 'f'.repeat(64),
+            },
           },
         }),
         SHA256SUMS: `${'f'.repeat(64)}  bridge-p4-eth.bin\n`,
@@ -787,8 +894,12 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
       },
     });
     await assert.rejects(
-      importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: tamperedFetch, mediaDir }),
-      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
+      importGithubBridgeRelease(store, 'admin@example.test', {
+        fetchImpl: tamperedFetch,
+        mediaDir,
+      }),
+      (err: BridgeOtaValidationError) =>
+        err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_SHA256_MISMATCH',
     );
 
     // Non-GitHub asset URL is rejected (SSRF protection).
@@ -796,22 +907,35 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
       release: {
         tag_name: 'v3.0.2',
         assets: [
-          { name: 'ota-manifest.json', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.2/ota-manifest.json' },
-          { name: 'bridge-p4-eth.bin', browser_download_url: 'https://169.254.169.254/bridge-p4-eth.bin' },
+          {
+            name: 'ota-manifest.json',
+            browser_download_url:
+              'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.2/ota-manifest.json',
+          },
+          {
+            name: 'bridge-p4-eth.bin',
+            browser_download_url: 'https://169.254.169.254/bridge-p4-eth.bin',
+          },
         ],
       },
       assets: {
         'ota-manifest.json': JSON.stringify({
           version: '3.0.2',
           variants: {
-            'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: '0'.repeat(64) },
+            'p4-eth': {
+              boardVariant: 'p4-eth',
+              ota: 'bridge-p4-eth.bin',
+              size: ethBin.length,
+              sha256: '0'.repeat(64),
+            },
           },
         }),
       },
     });
     await assert.rejects(
       importGithubBridgeRelease(store, 'admin@example.test', { fetchImpl: ssrfFetch, mediaDir }),
-      (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
+      (err: BridgeOtaValidationError) =>
+        err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
     );
   });
 });
@@ -827,9 +951,21 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
     release: {
       tag_name: 'v2.4.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
-        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
-        { name: 'dks-bridge-p4-wifi6-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-wifi6-merged.bin' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS',
+        },
+        {
+          name: 'dks-bridge-p4-eth-merged.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin',
+        },
+        {
+          name: 'dks-bridge-p4-wifi6-merged.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-wifi6-merged.bin',
+        },
       ],
     },
     assets: {
@@ -847,7 +983,11 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   assert.equal(ethRes.sha256, ethSha);
   assert.equal(ethRes.bytes.equals(ethMerged), true);
 
-  const wifiRes = await fetchGithubMergedBridgeBinary({ variant: 'p4-wifi6', tag: 'v2.4.0', fetchImpl: goodFetch });
+  const wifiRes = await fetchGithubMergedBridgeBinary({
+    variant: 'p4-wifi6',
+    tag: 'v2.4.0',
+    fetchImpl: goodFetch,
+  });
   assert.equal(wifiRes.sha256, wifiSha);
   assert.equal(wifiRes.bytes.equals(wifiMerged), true);
 
@@ -856,8 +996,16 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
     release: {
       tag_name: 'v2.4.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
-        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS',
+        },
+        {
+          name: 'dks-bridge-p4-eth-merged.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin',
+        },
       ],
     },
     assets: {
@@ -867,7 +1015,8 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: mismatchFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
   );
 
   // 3. Missing checksum entry in SHA256SUMS rejected
@@ -875,8 +1024,16 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
     release: {
       tag_name: 'v2.4.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
-        { name: 'dks-bridge-p4-eth-merged.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS',
+        },
+        {
+          name: 'dks-bridge-p4-eth-merged.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.4.0/dks-bridge-p4-eth-merged.bin',
+        },
       ],
     },
     assets: {
@@ -886,7 +1043,8 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-eth', fetchImpl: missingSumEntryFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISSING',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISSING',
   );
 
   // 4. Missing asset rejected
@@ -894,7 +1052,11 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
     release: {
       tag_name: 'v2.4.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.4.0/SHA256SUMS',
+        },
       ],
     },
     assets: {
@@ -903,13 +1065,15 @@ test('GitHub OTA: fetchGithubMergedBridgeBinary verifies SHA256SUMS and rejects 
   });
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'p4-nano', fetchImpl: missingAssetFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_MISSING_ASSET',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_MISSING_ASSET',
   );
 
   // 5. Invalid variant rejected
   await assert.rejects(
     fetchGithubMergedBridgeBinary({ variant: 'esp32-s3' as never, fetchImpl: goodFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
   );
 });
 
@@ -924,9 +1088,21 @@ test('GitHub OTA: fetchGithubAppBridgeBinary verifies SHA256SUMS and rejects mis
     release: {
       tag_name: 'v2.5.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS' },
-        { name: 'dks-bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin' },
-        { name: 'dks-bridge-p4-nano.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-nano.bin' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS',
+        },
+        {
+          name: 'dks-bridge-p4-eth.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin',
+        },
+        {
+          name: 'dks-bridge-p4-nano.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-nano.bin',
+        },
       ],
     },
     assets: {
@@ -955,8 +1131,16 @@ test('GitHub OTA: fetchGithubAppBridgeBinary verifies SHA256SUMS and rejects mis
     release: {
       tag_name: 'v2.5.0',
       assets: [
-        { name: 'SHA256SUMS', browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS' },
-        { name: 'dks-bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin' },
+        {
+          name: 'SHA256SUMS',
+          browser_download_url:
+            'https://github.com/rouing/doorking-lora-bridge/releases/download/v2.5.0/SHA256SUMS',
+        },
+        {
+          name: 'dks-bridge-p4-eth.bin',
+          browser_download_url:
+            'https://objects.githubusercontent.com/v2.5.0/dks-bridge-p4-eth.bin',
+        },
       ],
     },
     assets: {
@@ -966,13 +1150,15 @@ test('GitHub OTA: fetchGithubAppBridgeBinary verifies SHA256SUMS and rejects mis
   });
   await assert.rejects(
     fetchGithubAppBridgeBinary('p4-eth', undefined, { fetchImpl: mismatchFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CHECKSUM_MISMATCH',
   );
 
   // 3. Invalid variant rejected
   await assert.rejects(
     fetchGithubAppBridgeBinary('esp32-s3' as never, undefined, { fetchImpl: goodFetch }),
-    (err: BridgeOtaValidationError) => err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
+    (err: BridgeOtaValidationError) =>
+      err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
   );
 });
 
@@ -986,24 +1172,45 @@ function generateDeviceKeyPair() {
   };
 }
 
-function signAuthPayload(opts: { privateKey: crypto.KeyObject; host: string; deviceId: string; nonce: string }): string {
+function signAuthPayload(opts: {
+  privateKey: crypto.KeyObject;
+  host: string;
+  deviceId: string;
+  nonce: string;
+}): string {
   const input = Buffer.from(dk.authSigningInput(opts.host, opts.deviceId, opts.nonce), 'utf8');
   return crypto.sign('sha256', input, opts.privateKey).toString('base64');
 }
 
 test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and WebSocket flow (latest, specific version, unknown version, busy/rate-limit)', async () => {
   // 1. Protocol schema validation
-  assert.deepEqual(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest' })), {
-    kind: 'ota_request',
-    msg: { type: 'ota_request', version: 'latest' },
-  });
-  assert.deepEqual(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'v1.15.0' })), {
-    kind: 'ota_request',
-    msg: { type: 'ota_request', version: 'v1.15.0' },
-  });
-  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: '' })).kind, 'invalid');
-  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'x'.repeat(33) })).kind, 'invalid');
-  assert.equal(dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest', extra: 1 })).kind, 'invalid');
+  assert.deepEqual(
+    dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest' })),
+    {
+      kind: 'ota_request',
+      msg: { type: 'ota_request', version: 'latest' },
+    },
+  );
+  assert.deepEqual(
+    dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'v1.15.0' })),
+    {
+      kind: 'ota_request',
+      msg: { type: 'ota_request', version: 'v1.15.0' },
+    },
+  );
+  assert.equal(
+    dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: '' })).kind,
+    'invalid',
+  );
+  assert.equal(
+    dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'x'.repeat(33) })).kind,
+    'invalid',
+  );
+  assert.equal(
+    dk.parseDeviceMessage(JSON.stringify({ type: 'ota_request', version: 'latest', extra: 1 }))
+      .kind,
+    'invalid',
+  );
 
   clearGithubOtaCache();
   await withTestStore(async ({ store, mediaDir }) => {
@@ -1024,7 +1231,8 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
     });
 
     // GitHub unreachable fallback for 'latest'
-    const failingFetch = (async () => new Response('Service Unavailable', { status: 503 })) as typeof fetch;
+    const failingFetch = (async () =>
+      new Response('Service Unavailable', { status: 503 })) as typeof fetch;
     const fallbackLatest = await resolveBridgeOtaRelease(store, {
       boardVariant: 'p4-eth',
       version: 'latest',
@@ -1035,42 +1243,91 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
 
     // Mock GitHub serving /releases/latest (v1.16.0) and /releases/tags/v1.15.0 (v1.15.0)
     const githubFetch = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/releases/latest')) {
-        return new Response(JSON.stringify({
-          tag_name: 'v1.16.0',
-          assets: [
-            { name: 'ota-manifest.json', browser_download_url: 'https://objects.githubusercontent.com/v1.16.0/ota-manifest.json' },
-            { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v1.16.0/bridge-p4-eth.bin' },
-          ],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.16.0',
+            assets: [
+              {
+                name: 'ota-manifest.json',
+                browser_download_url:
+                  'https://objects.githubusercontent.com/v1.16.0/ota-manifest.json',
+              },
+              {
+                name: 'bridge-p4-eth.bin',
+                browser_download_url:
+                  'https://objects.githubusercontent.com/v1.16.0/bridge-p4-eth.bin',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       if (url.includes('/releases/tags/v1.15.0')) {
-        return new Response(JSON.stringify({
-          tag_name: 'v1.15.0',
-          assets: [
-            { name: 'ota-manifest.json', browser_download_url: 'https://objects.githubusercontent.com/v1.15.0/ota-manifest.json' },
-            { name: 'bridge-p4-eth.bin', browser_download_url: 'https://objects.githubusercontent.com/v1.15.0/bridge-p4-eth.bin' },
-          ],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.15.0',
+            assets: [
+              {
+                name: 'ota-manifest.json',
+                browser_download_url:
+                  'https://objects.githubusercontent.com/v1.15.0/ota-manifest.json',
+              },
+              {
+                name: 'bridge-p4-eth.bin',
+                browser_download_url:
+                  'https://objects.githubusercontent.com/v1.15.0/bridge-p4-eth.bin',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       if (url.endsWith('/v1.16.0/ota-manifest.json')) {
-        return new Response(JSON.stringify({
-          version: '1.16.0',
-          variants: { 'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: bin116.length, sha256: sha116 } },
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            version: '1.16.0',
+            variants: {
+              'p4-eth': {
+                boardVariant: 'p4-eth',
+                ota: 'bridge-p4-eth.bin',
+                size: bin116.length,
+                sha256: sha116,
+              },
+            },
+          }),
+          { status: 200 },
+        );
       }
       if (url.endsWith('/v1.16.0/bridge-p4-eth.bin')) {
-        return new Response(new Uint8Array(bin116), { status: 200, headers: { 'content-length': String(bin116.length) } });
+        return new Response(new Uint8Array(bin116), {
+          status: 200,
+          headers: { 'content-length': String(bin116.length) },
+        });
       }
       if (url.endsWith('/v1.15.0/ota-manifest.json')) {
-        return new Response(JSON.stringify({
-          version: '1.15.0',
-          variants: { 'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: bin115.length, sha256: sha115 } },
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            version: '1.15.0',
+            variants: {
+              'p4-eth': {
+                boardVariant: 'p4-eth',
+                ota: 'bridge-p4-eth.bin',
+                size: bin115.length,
+                sha256: sha115,
+              },
+            },
+          }),
+          { status: 200 },
+        );
       }
       if (url.endsWith('/v1.15.0/bridge-p4-eth.bin')) {
-        return new Response(new Uint8Array(bin115), { status: 200, headers: { 'content-length': String(bin115.length) } });
+        return new Response(new Uint8Array(bin115), {
+          status: 200,
+          headers: { 'content-length': String(bin115.length) },
+        });
       }
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
@@ -1087,10 +1344,14 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
     // WebSocket integration tests
     const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-ota-ws-cfg-'));
     const cfgPath = path.join(cfgDir, 'config.json');
-    fs.writeFileSync(cfgPath, JSON.stringify({
-      server: { publicHost: 'hub.example.com' },
-      transports: { bridge: { enabled: true } },
-    }), { mode: 0o600 });
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        server: { publicHost: 'hub.example.com' },
+        transports: { bridge: { enabled: true } },
+      }),
+      { mode: 0o600 },
+    );
     const bridgeLinks = dk.createBridgeLinks();
     const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
 
@@ -1113,7 +1374,10 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as { port: number }).port;
 
-    async function registerDevice(keys: ReturnType<typeof generateDeviceKeyPair>, gatePhone: string) {
+    async function registerDevice(
+      keys: ReturnType<typeof generateDeviceKeyPair>,
+      gatePhone: string,
+    ) {
       await dk.run(
         store,
         `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
@@ -1154,59 +1418,75 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       const waiters: Array<(msg: Record<string, unknown>) => void> = [];
       ws.on('message', (data, isBinary) => {
         if (isBinary) return;
-        const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.from(data);
         const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
         const waiter = waiters.shift();
         if (waiter) waiter(msg);
         else queue.push(msg);
       });
-      const nextMsg = () => new Promise<Record<string, unknown>>((resolve, reject) => {
-        const queued = queue.shift();
-        if (queued) {
-          resolve(queued);
-          return;
-        }
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for WS message')), 5000);
-        waiters.push((msg) => {
-          clearTimeout(timer);
-          resolve(msg);
+      const nextMsg = () =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const queued = queue.shift();
+          if (queued) {
+            resolve(queued);
+            return;
+          }
+          const timer = setTimeout(
+            () => reject(new Error('Timed out waiting for WS message')),
+            5000,
+          );
+          waiters.push((msg) => {
+            clearTimeout(timer);
+            resolve(msg);
+          });
         });
-      });
 
       const challenge = await nextMsg();
       assert.equal(challenge.type, 'challenge');
-      ws.send(JSON.stringify({
-        type: 'auth',
-        v: 1,
-        deviceId: keys.deviceId,
-        publicKey: keys.publicKeySpkiBase64,
-        signature: signAuthPayload({
-          privateKey: keys.privateKey,
-          host: 'hub.example.com',
+      ws.send(
+        JSON.stringify({
+          type: 'auth',
+          v: 1,
           deviceId: keys.deviceId,
-          nonce: challenge.nonce as string,
+          publicKey: keys.publicKeySpkiBase64,
+          signature: signAuthPayload({
+            privateKey: keys.privateKey,
+            host: 'hub.example.com',
+            deviceId: keys.deviceId,
+            nonce: challenge.nonce as string,
+          }),
         }),
-      }));
+      );
       const welcome = await nextMsg();
       assert.equal(welcome.type, 'welcome');
 
-      ws.send(JSON.stringify({
-        type: 'hello',
-        protocol: 1,
-        firmware: '1.14.0',
-        board: 'ESP32-P4-ETH',
-        boardVariant: 'p4-eth',
-        chipRev: '1',
-        keySource: 'nvs_sw',
-        link: 'ethernet',
-        serialReady: true,
-        serialBaud: 9600,
-        linked: true,
-        localUserGen: 0,
-        features: ['ota'],
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'hello',
+          protocol: 1,
+          firmware: '1.14.0',
+          board: 'ESP32-P4-ETH',
+          boardVariant: 'p4-eth',
+          chipRev: '1',
+          keySource: 'nvs_sw',
+          link: 'ethernet',
+          serialReady: true,
+          serialBaud: 9600,
+          linked: true,
+          localUserGen: 0,
+          features: ['ota'],
+        }),
+      );
       // Wait for hello to be processed by BridgeLinks
-      for (let i = 0; i < 40 && !bridgeLinks.statusOf(keys.deviceId)?.features.includes('ota'); i++) {
+      for (
+        let i = 0;
+        i < 40 && !bridgeLinks.statusOf(keys.deviceId)?.features.includes('ota');
+        i++
+      ) {
         await new Promise((r) => setTimeout(r, 15));
       }
       return { ws, nextMsg };
@@ -1235,13 +1515,15 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       assert.match(String(adminCmdA.otaToken), /^[0-9a-f]{64}$/);
       assert.equal(bridges.otaTracker.get(keysA.deviceId)?.state, 'starting');
 
-      connA.ws.send(JSON.stringify({
-        type: 'admin_result',
-        id: adminCmdA.id,
-        ok: true,
-        accepted: true,
-        releaseId: ackA.releaseId,
-      }));
+      connA.ws.send(
+        JSON.stringify({
+          type: 'admin_result',
+          id: adminCmdA.id,
+          ok: true,
+          accepted: true,
+          releaseId: ackA.releaseId,
+        }),
+      );
 
       // Wait briefly for audit log write
       let auditEntries: Awaited<ReturnType<typeof dk.listBridgeAudit>> = [];
@@ -1276,13 +1558,15 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       assert.equal(adminCmdB.type, 'admin');
       assert.equal(adminCmdB.op, 'ota_start');
       assert.equal(adminCmdB.sha256, sha115);
-      connB.ws.send(JSON.stringify({
-        type: 'admin_result',
-        id: adminCmdB.id,
-        ok: true,
-        accepted: true,
-        releaseId: ackB.releaseId,
-      }));
+      connB.ws.send(
+        JSON.stringify({
+          type: 'admin_result',
+          id: adminCmdB.id,
+          ok: true,
+          accepted: true,
+          releaseId: ackB.releaseId,
+        }),
+      );
       connB.ws.terminate();
 
       // Case C: unknown version returns release_not_found
@@ -1323,7 +1607,12 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
       const manifest = {
         version: '4.0.0',
         variants: {
-          'p4-eth': { boardVariant: 'p4-eth', ota: 'bridge-p4-eth.bin', size: ethBin.length, sha256: ethSha },
+          'p4-eth': {
+            boardVariant: 'p4-eth',
+            ota: 'bridge-p4-eth.bin',
+            size: ethBin.length,
+            sha256: ethSha,
+          },
         },
       };
 
@@ -1333,19 +1622,22 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
           {
             name: 'ota-manifest.json',
             url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101',
-            browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/ota-manifest.json',
+            browser_download_url:
+              'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/ota-manifest.json',
           },
           {
             name: 'bridge-p4-eth.bin',
             url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102',
-            browser_download_url: 'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/bridge-p4-eth.bin',
+            browser_download_url:
+              'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/bridge-p4-eth.bin',
           },
         ],
       };
 
       const calls: Array<{ url: string; headers: Headers; redirect: RequestInit['redirect'] }> = [];
       const privateFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         const headers = new Headers(init?.headers);
         calls.push({ url, headers, redirect: init?.redirect });
 
@@ -1356,13 +1648,17 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
             headers: { 'content-type': 'application/json' },
           });
         }
-        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101') {
+        if (
+          url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101'
+        ) {
           assert.equal(headers.get('accept'), 'application/octet-stream');
           assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
           assert.equal(init?.redirect, 'manual');
           return new Response(null, {
             status: 302,
-            headers: { location: 'https://objects.githubusercontent.com/private/v4.0.0/ota-manifest.json' },
+            headers: {
+              location: 'https://objects.githubusercontent.com/private/v4.0.0/ota-manifest.json',
+            },
           });
         }
         if (url === 'https://objects.githubusercontent.com/private/v4.0.0/ota-manifest.json') {
@@ -1373,13 +1669,17 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
             headers: { 'content-length': String(body.length) },
           });
         }
-        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102') {
+        if (
+          url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102'
+        ) {
           assert.equal(headers.get('accept'), 'application/octet-stream');
           assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
           assert.equal(init?.redirect, 'manual');
           return new Response(null, {
             status: 302,
-            headers: { location: 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin' },
+            headers: {
+              location: 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin',
+            },
           });
         }
         if (url === 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin') {
@@ -1392,7 +1692,10 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
         return new Response('Not Found', { status: 404 });
       }) as typeof fetch;
 
-      const latest = await fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: privateFetch });
+      const latest = await fetchGithubLatestBridgeRelease(store, {
+        refresh: true,
+        fetchImpl: privateFetch,
+      });
       assert.equal(latest.tag, 'v4.0.0');
       assert.equal(latest.version, '4.0.0');
       assert.equal(latest.variants.length, 1);
@@ -1410,14 +1713,17 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
 
       // Verify 302 Location pointing to a disallowed host is rejected.
       const disallowedRedirectFetch = (async (input: string | URL | Request) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('/releases/latest')) {
           return new Response(JSON.stringify(releasePayload), {
             status: 200,
             headers: { 'content-type': 'application/json' },
           });
         }
-        if (url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101') {
+        if (
+          url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/101'
+        ) {
           return new Response(null, {
             status: 302,
             headers: { location: 'https://evil.example.com/ota-manifest.json' },
@@ -1427,7 +1733,10 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
       }) as typeof fetch;
 
       await assert.rejects(
-        fetchGithubLatestBridgeRelease(store, { refresh: true, fetchImpl: disallowedRedirectFetch }),
+        fetchGithubLatestBridgeRelease(store, {
+          refresh: true,
+          fetchImpl: disallowedRedirectFetch,
+        }),
         (err: BridgeOtaValidationError) =>
           err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_DISALLOWED_URL',
       );

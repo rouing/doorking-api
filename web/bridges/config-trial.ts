@@ -25,17 +25,20 @@ export function createConfigTrials(deps: BridgesDeps, state: BridgeState) {
     entry.finishedAt = new Date().toISOString();
     if (errorText) entry.error = errorText;
 
-    const summary = outcome === 'committed'
-      ? 'Bridge network change kept'
-      : outcome === 'reverted'
-        ? 'Bridge network change reverted after 300 s without reaching the server'
-        : 'Bridge did not reconnect after a network change';
+    const summary =
+      outcome === 'committed'
+        ? 'Bridge network change kept'
+        : outcome === 'reverted'
+          ? 'Bridge network change reverted after 300 s without reaching the server'
+          : 'Bridge did not reconnect after a network change';
 
-    await dk.addEvent(store, entry.gatePhone, {
-      user: entry.user,
-      action: 'bridge',
-      summary,
-    }).catch(logged('bridge', 'Config trial history failed'));
+    await dk
+      .addEvent(store, entry.gatePhone, {
+        user: entry.user,
+        action: 'bridge',
+        summary,
+      })
+      .catch(logged('bridge', 'Config trial history failed'));
 
     if (outcome === 'reverted') {
       await gateAlert(
@@ -57,7 +60,11 @@ export function createConfigTrials(deps: BridgesDeps, state: BridgeState) {
     const trialId = crypto.randomUUID();
     const timeoutMs = opts.timeoutMs ?? CONFIG_TRIAL_TIMEOUT_MS;
     const timer = setTimeout(() => {
-      void finalizeConfigTrial(deviceId, 'timed_out', 'Bridge did not reconnect within 900 seconds.');
+      void finalizeConfigTrial(
+        deviceId,
+        'timed_out',
+        'Bridge did not reconnect within 900 seconds.',
+      );
     }, timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
@@ -105,7 +112,8 @@ export function createConfigTrials(deps: BridgesDeps, state: BridgeState) {
         );
       }
     } catch (err) {
-      logger('bridge').debug`Config trial reconnect check failed for ${deviceId}: ${(err as Error).message}`;
+      logger('bridge')
+        .debug`Config trial reconnect check failed for ${deviceId}: ${(err as Error).message}`;
     } finally {
       const current = configTrials.get(deviceId);
       if (current === entry) entry.checkingStatus = false;
@@ -121,6 +129,12 @@ export function createConfigTrials(deps: BridgesDeps, state: BridgeState) {
 
   setClearConfigTrialHook(clearConfigTrial);
 
-  return { finalizeConfigTrial, startConfigTrial, getConfigTrial, checkTrialAfterReconnect, clearConfigTrial };
+  return {
+    finalizeConfigTrial,
+    startConfigTrial,
+    getConfigTrial,
+    checkTrialAfterReconnect,
+    clearConfigTrial,
+  };
 }
 export type ConfigTrials = ReturnType<typeof createConfigTrials>;

@@ -15,5 +15,7 @@ import { logger } from '../src/logging.ts';
 export async function runStartupMigrations(modules: Modules): Promise<void> {
   const { store } = modules.context;
   const abandoned = await dk.cleanupPendingGates(store);
-  if (abandoned.length) logger('server').warn`Cleaned up ${abandoned.length} abandoned pending gate add(s): ${abandoned.join(', ')}`;
+  if (abandoned.length)
+    logger('server')
+      .warn`Cleaned up ${abandoned.length} abandoned pending gate add(s): ${abandoned.join(', ')}`;
 }

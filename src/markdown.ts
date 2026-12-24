@@ -7,9 +7,11 @@
 import { Marked, type Tokens } from 'marked';
 import GithubSlugger from 'github-slugger';
 
-const esc = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const esc = (text: string): string =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const plain = (text: string): string => text.replace(/\*\*|`|\*/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+const plain = (text: string): string =>
+  text.replace(/\*\*|`|\*/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
 
 function createMarked(): Marked {
   const slugger = new GithubSlugger();

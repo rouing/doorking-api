@@ -110,21 +110,32 @@ export function scanBridgeImageForTrigger(
 
 // --- SB-11 error texts ---
 export const BRIDGES_OFF = 'Serial bridge gate connections are turned off on this server';
-export const BRIDGE_OFFLINE = "The gate's bridge device is offline. Check its power and network cable; the gate can be reached again as soon as the bridge reconnects.";
-export const BRIDGE_NOT_READY = "The gate's bridge device is online but its serial adapter is not ready. Check the radio stick on the bridge.";
-export const BRIDGE_REVOKED = "This gate's bridge device was revoked. A gate admin can choose a replacement in System Settings → Gate login.";
-export const BRIDGE_NONE = 'This gate has no bridge device. A gate admin can choose one in System Settings → Gate login.';
+export const BRIDGE_OFFLINE =
+  "The gate's bridge device is offline. Check its power and network cable; the gate can be reached again as soon as the bridge reconnects.";
+export const BRIDGE_NOT_READY =
+  "The gate's bridge device is online but its serial adapter is not ready. Check the radio stick on the bridge.";
+export const BRIDGE_REVOKED =
+  "This gate's bridge device was revoked. A gate admin can choose a replacement in System Settings → Gate login.";
+export const BRIDGE_NONE =
+  'This gate has no bridge device. A gate admin can choose one in System Settings → Gate login.';
 export const BRIDGE_DISCONNECTED = "The gate's bridge device disconnected.";
 export const BRIDGE_NO_ACK = "The gate's bridge device did not answer.";
-export const BRIDGE_SESSION_OPEN = "The gate's bridge device still has an earlier connection open. Try again in a moment.";
-export const BRIDGE_LOST_DURING_SEND = 'The bridge device disconnected during the send, so the gate may hold a partly written directory. Pull residents as soon as the bridge is back online, then send again.';
-export const BRIDGE_PULL_UNSAFE = "The gate's directory, as last read, contains a byte sequence that switches the gate's radio link into command mode, so it cannot be pulled over the bridge. Pull it on site over Web Serial.";
-export const BRIDGE_OFFLINE_RESIDENT = 'The gate is offline right now. Try again later or use your entry code.';
+export const BRIDGE_SESSION_OPEN =
+  "The gate's bridge device still has an earlier connection open. Try again in a moment.";
+export const BRIDGE_LOST_DURING_SEND =
+  'The bridge device disconnected during the send, so the gate may hold a partly written directory. Pull residents as soon as the bridge is back online, then send again.';
+export const BRIDGE_PULL_UNSAFE =
+  "The gate's directory, as last read, contains a byte sequence that switches the gate's radio link into command mode, so it cannot be pulled over the bridge. Pull it on site over Web Serial.";
+export const BRIDGE_OFFLINE_RESIDENT =
+  'The gate is offline right now. Try again later or use your entry code.';
 export const BRIDGE_BUSY = 'The bridge is busy with a radio command. Try again in a moment.';
-export const BRIDGE_IN_USE = "The gate's bridge is in use by a pull, send, relay call or update. Try again when it ends.";
-export const BRIDGE_RADIO_UPDATE_MODE = 'The radio stick answered as if it were in firmware update mode. Nothing more was sent. Unplug the stick and plug it back in without pressing KEY.';
+export const BRIDGE_IN_USE =
+  "The gate's bridge is in use by a pull, send, relay call or update. Try again when it ends.";
+export const BRIDGE_RADIO_UPDATE_MODE =
+  'The radio stick answered as if it were in firmware update mode. Nothing more was sent. Unplug the stick and plug it back in without pressing KEY.';
 
-export const BRIDGE_FAULT = (code: string): string => `The gate's bridge device reported a serial fault (${code}).`;
+export const BRIDGE_FAULT = (code: string): string =>
+  `The gate's bridge device reported a serial fault (${code}).`;
 export const BRIDGE_IMAGE_UNSAFE = (section: 'header' | 'names' | 'phone' | 'cards'): string =>
   `This directory contains a byte sequence that switches the gate's radio link into command mode (in the ${section} section), so it cannot be sent over the bridge. Change the entry that contains it, or send on site over Web Serial.`;
 
@@ -155,7 +166,10 @@ export type BridgeAdminError = Error & {
 const VALID_RADIO_STATES = new Set<string>(['ok', 'busy', 'unknown', 'updating', 'replug_needed']);
 
 /** Maps an `AC-30` / `RC-13` / transport failure code into an HTTP-status-carrying `BridgeAdminError`. */
-export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra): BridgeAdminError {
+export function bridgeAdminFailure(
+  code: string,
+  extra?: BridgeAdminFailureExtra,
+): BridgeAdminError {
   let status: number;
   let constant: string;
   let message: string;
@@ -181,7 +195,8 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'not_implemented':
       status = 501;
       constant = 'BRIDGE_ADMIN_UNSUPPORTED';
-      message = "This bridge's firmware does not support remote administration. Update the bridge's firmware.";
+      message =
+        "This bridge's firmware does not support remote administration. Update the bridge's firmware.";
       break;
     case 'radio_unverified':
     case 'radio_profile_unverified':
@@ -192,7 +207,8 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'radio_query_unsupported':
       status = 409;
       constant = 'BRIDGE_RADIO_QUERY_UNSUPPORTED';
-      message = "Reading the radio's settings is not available yet. The settings shown are the last ones this server set.";
+      message =
+        "Reading the radio's settings is not available yet. The settings shown are the last ones this server set.";
       break;
     case 'radio_update_mode':
       status = 409;
@@ -202,13 +218,15 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'radio_no_entry_reply':
       status = 502;
       constant = 'BRIDGE_RADIO_NO_ENTRY';
-      message = 'The radio did not confirm command mode, so nothing was sent. It may be in command mode now: use Recover radio.';
+      message =
+        'The radio did not confirm command mode, so nothing was sent. It may be in command mode now: use Recover radio.';
       break;
     case 'radio_no_reply':
     case 'radio_bad_reply':
       status = 502;
       constant = 'BRIDGE_RADIO_NO_REPLY';
-      message = 'The radio stopped answering during the commands. Nothing more was sent, and the radio may still be in command mode: use Recover radio.';
+      message =
+        'The radio stopped answering during the commands. Nothing more was sent, and the radio may still be in command mode: use Recover radio.';
       break;
     case 'e220_readback_failed':
       status = 502;
@@ -218,7 +236,8 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'radio_line_busy':
       status = 503;
       constant = 'BRIDGE_RADIO_LINE_BUSY';
-      message = 'The serial line to the gate is not quiet, or a board session was cut short less than a minute ago. Nothing was sent. Try again in a minute.';
+      message =
+        'The serial line to the gate is not quiet, or a board session was cut short less than a minute ago. Nothing was sent. Try again in a minute.';
       break;
     case 'radio_command_rejected': {
       status = 422;
@@ -236,7 +255,8 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'not_registered':
       status = 409;
       constant = 'BRIDGE_NOT_REGISTERED';
-      message = 'The bridge has not yet learned that it is registered. Wait a moment and try again.';
+      message =
+        'The bridge has not yet learned that it is registered. Wait a moment and try again.';
       break;
     case 'serial_unavailable':
       status = 503;
@@ -246,7 +266,8 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'usb_disconnected':
       status = 503;
       constant = 'BRIDGE_USB_UNPLUGGED';
-      message = 'The radio stick was unplugged during the operation. Plug it back in and check the radio state.';
+      message =
+        'The radio stick was unplugged during the operation. Plug it back in and check the radio state.';
       break;
     case 'save_failed':
       status = 502;
@@ -256,12 +277,14 @@ export function bridgeAdminFailure(code: string, extra?: BridgeAdminFailureExtra
     case 'timeout':
       status = 504;
       constant = 'BRIDGE_ADMIN_TIMEOUT';
-      message = "The bridge did not answer in time. If you changed a setting, read the bridge's status before trying again.";
+      message =
+        "The bridge did not answer in time. If you changed a setting, read the bridge's status before trying again.";
       break;
     case 'lost':
       status = 502;
       constant = 'BRIDGE_ADMIN_LOST';
-      message = "The bridge disconnected before it answered. The change may or may not have been applied; read the bridge's status before trying again.";
+      message =
+        "The bridge disconnected before it answered. The change may or may not have been applied; read the bridge's status before trying again.";
       break;
     case 'revoked':
       status = 409;
@@ -368,8 +391,16 @@ export interface BridgeLinks {
   isReady(deviceId: string): boolean;
   hasActiveSession(deviceId: string): boolean;
   statusOf(deviceId: string): BridgeLiveStatus | null;
-  updateHello(deviceId: string, hello: HelloMsg, conn?: BridgeConnectionHandle): { becameReady: boolean };
-  updateStatus(deviceId: string, status: StatusMsg, conn?: BridgeConnectionHandle): { becameReady: boolean; radioChangedToUnknown: boolean };
+  updateHello(
+    deviceId: string,
+    hello: HelloMsg,
+    conn?: BridgeConnectionHandle,
+  ): { becameReady: boolean };
+  updateStatus(
+    deviceId: string,
+    status: StatusMsg,
+    conn?: BridgeConnectionHandle,
+  ): { becameReady: boolean; radioChangedToUnknown: boolean };
   markSerialUnavailable(deviceId: string, radioUnknown?: boolean): boolean;
   clearClaimCodeHash(deviceId: string): void;
   setAdminInFlight(deviceId: string, op: string | null): void;
@@ -380,9 +411,23 @@ export interface BridgeLinks {
   sendControl(deviceId: string, msg: Record<string, unknown>): boolean;
   nextSessionId(deviceId: string): number;
   open(deviceId: string, options?: BridgeOpenOptions): Promise<ByteStream>;
-  adminCall<Op extends RcAdminOp>(deviceId: string, op: Op, payload?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<RcAdminResult<Op>>;
-  adminCall<T = unknown>(deviceId: string, op: string, payload?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<T>;
-  handleAdminResult(deviceId: string, msg: AdminResultMsg, conn?: BridgeConnectionHandle): { radioChangedToUnknown: boolean };
+  adminCall<Op extends RcAdminOp>(
+    deviceId: string,
+    op: Op,
+    payload?: Record<string, unknown>,
+    opts?: { timeoutMs?: number },
+  ): Promise<RcAdminResult<Op>>;
+  adminCall<T = unknown>(
+    deviceId: string,
+    op: string,
+    payload?: Record<string, unknown>,
+    opts?: { timeoutMs?: number },
+  ): Promise<T>;
+  handleAdminResult(
+    deviceId: string,
+    msg: AdminResultMsg,
+    conn?: BridgeConnectionHandle,
+  ): { radioChangedToUnknown: boolean };
   handleSessionAck(deviceId: string, ack: SessionAckMsg, conn?: BridgeConnectionHandle): void;
   handleCredit(deviceId: string, credit: CreditMsg, conn?: BridgeConnectionHandle): void;
   handleBinary(deviceId: string, data: Uint8Array, conn?: BridgeConnectionHandle): boolean;
@@ -463,7 +508,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     }
   }
 
-  function attach(deviceId: string, conn: BridgeConnectionHandle, initial: Partial<BridgeLiveStatus> = {}): void {
+  function attach(
+    deviceId: string,
+    conn: BridgeConnectionHandle,
+    initial: Partial<BridgeLiveStatus> = {},
+  ): void {
     const staleAdmin = adminCalls.get(deviceId);
     if (staleAdmin && staleAdmin.conn !== conn) {
       clearTimeout(staleAdmin.timer);
@@ -564,7 +613,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     };
   }
 
-  function updateHello(deviceId: string, hello: HelloMsg, conn?: BridgeConnectionHandle): { becameReady: boolean } {
+  function updateHello(
+    deviceId: string,
+    hello: HelloMsg,
+    conn?: BridgeConnectionHandle,
+  ): { becameReady: boolean } {
     const rec = links.get(deviceId);
     if (!rec || (conn && rec.conn !== conn)) return { becameReady: false };
     const wasReady = rec.status.serialReady;
@@ -579,7 +632,9 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     rec.status.linked = hello.linked;
     rec.status.localUserGen = hello.localUserGen;
     rec.status.features = [...hello.features];
-    rec.status.claimCodeHash = hello.linked ? null : (hello.claimCodeHash ?? rec.status.claimCodeHash);
+    rec.status.claimCodeHash = hello.linked
+      ? null
+      : (hello.claimCodeHash ?? rec.status.claimCodeHash);
     if (!hello.features.includes('wifi')) {
       rec.status.wifiRssi = null;
     }
@@ -590,9 +645,14 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     return { becameReady };
   }
 
-  function updateStatus(deviceId: string, msg: StatusMsg, conn?: BridgeConnectionHandle): { becameReady: boolean; radioChangedToUnknown: boolean } {
+  function updateStatus(
+    deviceId: string,
+    msg: StatusMsg,
+    conn?: BridgeConnectionHandle,
+  ): { becameReady: boolean; radioChangedToUnknown: boolean } {
     const rec = links.get(deviceId);
-    if (!rec || (conn && rec.conn !== conn)) return { becameReady: false, radioChangedToUnknown: false };
+    if (!rec || (conn && rec.conn !== conn))
+      return { becameReady: false, radioChangedToUnknown: false };
     const wasReady = rec.status.serialReady;
     const prevRadio = rec.status.radio;
     rec.status.serialReady = msg.serialReady;
@@ -651,11 +711,16 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     return next;
   }
 
-  function handleAdminResult(deviceId: string, msg: AdminResultMsg, conn?: BridgeConnectionHandle): { radioChangedToUnknown: boolean } {
+  function handleAdminResult(
+    deviceId: string,
+    msg: AdminResultMsg,
+    conn?: BridgeConnectionHandle,
+  ): { radioChangedToUnknown: boolean } {
     const active = adminCalls.get(deviceId);
     if (!active || (conn && active.conn !== conn)) return { radioChangedToUnknown: false };
     if (msg.id !== active.id) {
-      logger('bridge').warn`Ignoring mismatched admin_result id ${msg.id} for ${deviceId} (expected ${active.id})`;
+      logger('bridge')
+        .warn`Ignoring mismatched admin_result id ${msg.id} for ${deviceId} (expected ${active.id})`;
       return { radioChangedToUnknown: false };
     }
 
@@ -670,9 +735,10 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     let nextRadio: BridgeRadioState | null | undefined = prevRadio;
 
     const raw = msg as Record<string, unknown>;
-    const rawRadio = typeof raw.radio === 'string' && VALID_RADIO_STATES.has(raw.radio)
-      ? (raw.radio as BridgeRadioState)
-      : undefined;
+    const rawRadio =
+      typeof raw.radio === 'string' && VALID_RADIO_STATES.has(raw.radio)
+        ? (raw.radio as BridgeRadioState)
+        : undefined;
 
     if (!msg.ok) {
       if (rec && (active.op === 'radio_at' || active.op === 'radio_recover') && rawRadio) {
@@ -690,15 +756,20 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       if (typeof raw.command === 'string') extra.command = raw.command;
       if (typeof raw.reason === 'string') extra.reason = raw.reason;
       active.reject(bridgeAdminFailure(msg.error ?? 'internal_error', extra));
-      return { radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown') };
+      return {
+        radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown'),
+      };
     }
 
     const schema = (RC_RESULT_SCHEMAS as Record<string, z.ZodType | undefined>)[active.op];
     if (schema) {
       const parsed = schema.safeParse(raw);
       if (!parsed.success) {
-        logger('bridge').warn`Invalid ${active.op} result schema: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
-        active.reject(bridgeAdminFailure('internal_error', { message: `Invalid ${active.op} result` }));
+        logger('bridge')
+          .warn`Invalid ${active.op} result schema: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
+        active.reject(
+          bridgeAdminFailure('internal_error', { message: `Invalid ${active.op} result` }),
+        );
         return { radioChangedToUnknown: false };
       }
       const result = parsed.data as Record<string, unknown>;
@@ -717,7 +788,9 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           rec.status.serialReady = statusResult.serial.ready;
           rec.status.serialBaud = statusResult.serial.baud;
           rec.status.link = statusResult.network.link;
-          rec.status.wifiRssi = statusResult.features.includes('wifi') ? (statusResult.network.wifiRssi ?? null) : null;
+          rec.status.wifiRssi = statusResult.features.includes('wifi')
+            ? (statusResult.network.wifiRssi ?? null)
+            : null;
           rec.status.radio = statusResult.radio.state;
           nextRadio = statusResult.radio.state;
           rec.status.linked = statusResult.config.linked;
@@ -729,14 +802,20 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           };
           rec.status.lastSeenAt = new Date().toISOString();
         }
-      } else if ((active.op === 'radio_at' || active.op === 'radio_recover') && rec && rec.conn === active.conn) {
+      } else if (
+        (active.op === 'radio_at' || active.op === 'radio_recover') &&
+        rec &&
+        rec.conn === active.conn
+      ) {
         if (rawRadio) {
           rec.status.radio = rawRadio;
           nextRadio = rawRadio;
         }
       }
       active.resolve(result);
-      return { radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown') };
+      return {
+        radioChangedToUnknown: Boolean(rec && prevRadio !== 'unknown' && nextRadio === 'unknown'),
+      };
     }
 
     active.resolve(raw);
@@ -763,7 +842,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       throw bridgeAdminFailure('invalid_arg', { message: 'Admin request exceeds 4096 bytes.' });
     }
 
-    const defaultTimeoutMs = (op === 'radio_at' || op === 'radio_recover') ? 30_000 : 15_000;
+    const defaultTimeoutMs = op === 'radio_at' || op === 'radio_recover' ? 30_000 : 15_000;
     const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
 
     return await new Promise<T>((resolve, reject) => {
@@ -772,7 +851,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         if (current && current.id === id) {
           adminCalls.delete(deviceId);
           const currentRec = links.get(deviceId);
-          if (currentRec && currentRec.conn === rec.conn && currentRec.status.adminInFlight === op) {
+          if (
+            currentRec &&
+            currentRec.conn === rec.conn &&
+            currentRec.status.adminInFlight === op
+          ) {
             currentRec.status.adminInFlight = null;
           }
           reject(bridgeAdminFailure('timeout'));
@@ -846,14 +929,22 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     });
   }
 
-  function handleSessionAck(deviceId: string, ack: SessionAckMsg, conn?: BridgeConnectionHandle): void {
+  function handleSessionAck(
+    deviceId: string,
+    ack: SessionAckMsg,
+    conn?: BridgeConnectionHandle,
+  ): void {
     const session = sessions.get(deviceId);
     if (!session || (conn && session.conn !== conn)) return;
     if (session.state === 'opening' && ack.id === session.pendingId && session.ackWaiter) {
       const waiter = session.ackWaiter;
       session.ackWaiter = undefined;
       waiter.resolve(ack);
-    } else if (session.state === 'closing' && ack.id === session.sessionId && ack.state === 'closed') {
+    } else if (
+      session.state === 'closing' &&
+      ack.id === session.sessionId &&
+      ack.state === 'closed'
+    ) {
       session.closeWaiter?.();
     }
   }
@@ -875,7 +966,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     for (const w of ready) w.callback(null);
   }
 
-  function handleBinary(deviceId: string, data: Uint8Array, conn?: BridgeConnectionHandle): boolean {
+  function handleBinary(
+    deviceId: string,
+    data: Uint8Array,
+    conn?: BridgeConnectionHandle,
+  ): boolean {
     const session = sessions.get(deviceId);
     if (!session) return false;
     if (conn && session.conn !== conn) return false;
@@ -947,7 +1042,9 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           }
           for (let at = 0; at < data.length; at += BRIDGE_MAX_BINARY_BYTES) {
             const slice = data.subarray(at, Math.min(at + BRIDGE_MAX_BINARY_BYTES, data.length));
-            const ok = session.conn.sendBinary(Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength));
+            const ok = session.conn.sendBinary(
+              Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength),
+            );
             if (!ok) {
               callback(linkError(BRIDGE_DISCONNECTED, 502));
               return;
@@ -994,12 +1091,19 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           }, ackTimeoutMs);
           timer.unref?.();
           session.ackWaiter = {
-            resolve: (msg) => { clearTimeout(timer); resolve(msg); },
-            reject: (err) => { clearTimeout(timer); reject(err); },
+            resolve: (msg) => {
+              clearTimeout(timer);
+              resolve(msg);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
           };
         });
 
-        logger('bridge').debug`Bridge ${deviceId} session ${id} ack (${ack.state}) in ${Date.now() - sentAt} ms`;
+        logger('bridge')
+          .debug`Bridge ${deviceId} session ${id} ack (${ack.state}) in ${Date.now() - sentAt} ms`;
 
         if (ack.state === 'open') {
           session.sessionId = id;
@@ -1013,7 +1117,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         if (ack.reason === 'radio_update_mode') {
           throw linkError(BRIDGE_RADIO_UPDATE_MODE, 409);
         }
-        if (ack.reason === 'stick_update' || ack.reason === 'stick_replug_needed' || ack.reason === 'radio_unconfirmed') {
+        if (
+          ack.reason === 'stick_update' ||
+          ack.reason === 'stick_replug_needed' ||
+          ack.reason === 'radio_unconfirmed'
+        ) {
           throw linkError(BRIDGE_IN_USE, 409);
         }
         const remainingMs = busyDeadline - Date.now();
@@ -1030,7 +1138,8 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           session.busyWake = (err?: Error) => {
             clearTimeout(timer);
             session.busyWake = undefined;
-            if (err) reject(err); else resolve();
+            if (err) reject(err);
+            else resolve();
           };
         });
       }
@@ -1045,7 +1154,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         return;
       }
       session.state = 'closing';
-      const sent = session.conn.sendText({ type: 'session', state: 'closed', id: session.sessionId });
+      const sent = session.conn.sendText({
+        type: 'session',
+        state: 'closed',
+        id: session.sessionId,
+      });
       if (!sent) {
         if (sessions.get(deviceId) === session) sessions.delete(deviceId);
         return;
@@ -1110,7 +1223,11 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
 }
 
 /** Builds an `AC-16` `BridgeDeviceInfo` view from a database row and optional live status. */
-export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus | null, active?: boolean): BridgeDeviceInfo {
+export function toBridgeDeviceInfo(
+  row: BridgeDeviceRow,
+  live: BridgeLiveStatus | null,
+  active?: boolean,
+): BridgeDeviceInfo {
   const hasWifi = live ? live.features.includes('wifi') : false;
   return {
     id: row.id,
@@ -1123,7 +1240,8 @@ export function toBridgeDeviceInfo(row: BridgeDeviceRow, live: BridgeLiveStatus 
     chipRev: live?.chipRev ?? null,
     keySource: live?.keySource ?? row.key_source ?? null,
     connectedSince: live?.connectedSince ?? null,
-    lastSeenAt: live?.lastSeenAt ?? (row.last_seen_at ? new Date(row.last_seen_at).toISOString() : null),
+    lastSeenAt:
+      live?.lastSeenAt ?? (row.last_seen_at ? new Date(row.last_seen_at).toISOString() : null),
     firmware: live?.firmware ?? row.firmware ?? null,
     link: live?.link ?? null,
     wifiRssi: live && hasWifi ? (live.wifiRssi ?? null) : null,

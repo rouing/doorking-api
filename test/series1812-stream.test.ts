@@ -48,11 +48,23 @@ interface MockBoardConfig {
   /** Number of `0x14` busy replies before `0x15` done on each `0x12` poll cycle. */
   busyPollsPerBlock?: number;
   onChecksum?: (ctx: { addr: number; opCount: number; lastBlock: Uint8Array }) => number | null;
-  onReadBlock?: (ctx: { addr: number; phase: string; opCount: number; seq: number }) => 'ok' | 'nak' | 'bad_len';
+  onReadBlock?: (ctx: {
+    addr: number;
+    phase: string;
+    opCount: number;
+    seq: number;
+  }) => 'ok' | 'nak' | 'bad_len';
   onWriteBlock?: (ctx: { addr: number; opCount: number; payload: Uint8Array }) => 'ok' | 'nak';
   onPollWrite?: (ctx: { addr: number; pollInBlock: number; totalPolls: number }) => number;
-  onQueryAddr?: (ctx: { addr: number; mode: 'none' | 'data' | 'tx' | 'send'; opCount: number }) => number;
-  onSetClock?: (ctx: { payload: Uint8Array; attempt: number }) => number | { replyOp: number; advanceMs?: number };
+  onQueryAddr?: (ctx: {
+    addr: number;
+    mode: 'none' | 'data' | 'tx' | 'send';
+    opCount: number;
+  }) => number;
+  onSetClock?: (ctx: {
+    payload: Uint8Array;
+    attempt: number;
+  }) => number | { replyOp: number; advanceMs?: number };
   onReset?: (ctx: { resetAttempt: number }) => 'ok' | 'timeout' | 'bad_len' | 'stray_byte';
   onAdvanceClock?: (ms: number) => void;
   onReadTimeout?: (timeoutMs: number) => void;
@@ -77,11 +89,17 @@ interface MockBoardState {
 function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
   const boardAscii = cfg.boardAscii ?? '1971015AA';
   const masterCode = cfg.masterCode ?? 1234;
-  const dataImage = cfg.dataImage ? new Uint8Array(cfg.dataImage) : new Uint8Array(DATA1812_SIZE).fill(0xff);
+  const dataImage = cfg.dataImage
+    ? new Uint8Array(cfg.dataImage)
+    : new Uint8Array(DATA1812_SIZE).fill(0xff);
   dataImage[0] = masterCode & 0xff;
   dataImage[1] = (masterCode >> 8) & 0xff;
-  const txImage = cfg.txImage ? new Uint8Array(cfg.txImage) : new Uint8Array(S1812_TX_SIZE).fill(0xff);
-  const tail = cfg.tail ? new Uint8Array(cfg.tail) : new Uint8Array(TROUBLESHOOTING_SIZE).fill(0x42);
+  const txImage = cfg.txImage
+    ? new Uint8Array(cfg.txImage)
+    : new Uint8Array(S1812_TX_SIZE).fill(0xff);
+  const tail = cfg.tail
+    ? new Uint8Array(cfg.tail)
+    : new Uint8Array(TROUBLESHOOTING_SIZE).fill(0x42);
 
   const rxQueue: number[] = [];
   const commands: Array<{ op: number; seq: number; payload: Uint8Array }> = [];
@@ -90,7 +108,8 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
   const authReadSizes: number[] = [];
 
   let addr = 0;
-  let phase: 'handshake' | 'auth_seek' | 'auth_mode' | 'auth_read' | 'auth_trailing' | 'ready' = 'handshake';
+  let phase: 'handshake' | 'auth_seek' | 'auth_mode' | 'auth_read' | 'auth_trailing' | 'ready' =
+    'handshake';
   let authBlockLen = S1812_AUTH_BLOCK_NETWORK;
   let mode: 'none' | 'data' | 'tx' | 'send' = 'none';
   let lastBlock: Uint8Array = new Uint8Array(DATA1812_BLOCK_SIZE);
@@ -147,7 +166,11 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
     const seq = must(data[0]);
     const op = must(data[1]);
     const totalLen = must(data[2]);
-    assert.equal(totalLen, data.length, `Frame length byte ${totalLen} must equal buffer length ${data.length}`);
+    assert.equal(
+      totalLen,
+      data.length,
+      `Frame length byte ${totalLen} must equal buffer length ${data.length}`,
+    );
     const payload = data.subarray(3);
     commands.push({ op, seq, payload: new Uint8Array(payload) });
 
@@ -205,13 +228,17 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
     }
     if (op === S1812.QUERY_ADDR) {
       queryCalls++;
-      const reported = cfg.onQueryAddr ? cfg.onQueryAddr({ addr, mode, opCount: queryCalls }) : addr;
+      const reported = cfg.onQueryAddr
+        ? cfg.onQueryAddr({ addr, mode, opCount: queryCalls })
+        : addr;
       pushFrame(seq, S1812.QUERY_ADDR, [(reported >> 8) & 0xff, reported & 0xff]);
       return;
     }
     if (op === S1812.READ_BLOCK) {
       readCalls++;
-      const fault = cfg.onReadBlock ? cfg.onReadBlock({ addr, phase, opCount: readCalls, seq }) : 'ok';
+      const fault = cfg.onReadBlock
+        ? cfg.onReadBlock({ addr, phase, opCount: readCalls, seq })
+        : 'ok';
       if (fault === 'nak') {
         pushFrame(seq, S1812.NAK);
         return;
@@ -233,7 +260,9 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
     if (op === S1812.WRITE_BLOCK) {
       assert.equal(payload.length, DATA1812_BLOCK_SIZE);
       writeCalls++;
-      const fault = cfg.onWriteBlock ? cfg.onWriteBlock({ addr, opCount: writeCalls, payload }) : 'ok';
+      const fault = cfg.onWriteBlock
+        ? cfg.onWriteBlock({ addr, opCount: writeCalls, payload })
+        : 'ok';
       if (fault === 'nak') {
         pushFrame(seq, S1812.NAK);
         return;
@@ -245,7 +274,9 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
     }
     if (op === S1812.CHECKSUM) {
       checksumCalls++;
-      const override = cfg.onChecksum ? cfg.onChecksum({ addr, opCount: checksumCalls, lastBlock }) : null;
+      const override = cfg.onChecksum
+        ? cfg.onChecksum({ addr, opCount: checksumCalls, lastBlock })
+        : null;
       const sum = override ?? checksum1812(lastBlock);
       pushFrame(seq, S1812.CHECKSUM, [(sum >> 8) & 0xff, sum & 0xff]);
       return;
@@ -266,7 +297,9 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
       const busyLimit = cfg.busyPollsPerBlock ?? 0;
       const statusOp = cfg.onPollWrite
         ? cfg.onPollWrite({ addr, pollInBlock, totalPolls })
-        : (pollInBlock <= busyLimit ? S1812.WRITE_BUSY : S1812.WRITE_DONE);
+        : pollInBlock <= busyLimit
+          ? S1812.WRITE_BUSY
+          : S1812.WRITE_DONE;
       pushFrame(seq, statusOp);
       return;
     }
@@ -277,7 +310,9 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
     if (op === S1812.SET_CLOCK) {
       clockAttempts++;
       clockPayloads.push(new Uint8Array([op, ...payload]));
-      const outcome = cfg.onSetClock ? cfg.onSetClock({ payload, attempt: clockAttempts }) : S1812.CLOCK_ACK;
+      const outcome = cfg.onSetClock
+        ? cfg.onSetClock({ payload, attempt: clockAttempts })
+        : S1812.CLOCK_ACK;
       const replyOp = typeof outcome === 'number' ? outcome : outcome.replyOp;
       const advanceMs = typeof outcome === 'number' ? 0 : (outcome.advanceMs ?? 0);
       if (advanceMs > 0) cfg.onAdvanceClock?.(advanceMs);
@@ -286,7 +321,11 @@ function makeMockBoard(cfg: MockBoardConfig = {}): MockBoardState {
       return;
     }
     if (op === S1812.FINALIZE) {
-      assert.equal(clockAccepted, true, '0x21 finalize must only be sent AFTER 0x07 Set Clock gets 0x0B');
+      assert.equal(
+        clockAccepted,
+        true,
+        '0x21 finalize must only be sent AFTER 0x07 Set Clock gets 0x0B',
+      );
       pushFrame(seq, S1812.FINALIZE);
       return;
     }
@@ -326,7 +365,10 @@ function makePatternBuffer(length: number, seed: number): Uint8Array {
 
 test('encodeFrame1812 uses [seq, op, payload.length + 3, ...payload] matching FUN_0041dff0', () => {
   assert.deepEqual([...encodeFrame1812(1, S1812.HANDSHAKE)], [0x01, 0x17, 0x03]);
-  assert.deepEqual([...encodeFrame1812(2, S1812.SET_ADDR, Uint8Array.of(0x33, 0x00))], [0x02, 0x09, 0x05, 0x33, 0x00]);
+  assert.deepEqual(
+    [...encodeFrame1812(2, S1812.SET_ADDR, Uint8Array.of(0x33, 0x00))],
+    [0x02, 0x09, 0x05, 0x33, 0x00],
+  );
   const block64 = new Uint8Array(64).fill(0xab);
   const frame67 = encodeFrame1812(0xfe, S1812.WRITE_BLOCK, block64);
   assert.equal(frame67.length, 67);
@@ -337,22 +379,47 @@ test('encodeFrame1812 uses [seq, op, payload.length + 3, ...payload] matching FU
 
 test('auth follows FUN_0049cb60: 0x17 -> 0x09 00 00 -> 0x04(72B)/0x02(64B) -> 0x0D -> 0x0F -> trailing 0x02 and wire seq starts at 2', async () => {
   const netBoard = makeMockBoard({ boardAscii: '1971012AA', masterCode: 4321 });
-  const netInfo = await handshake1812(netBoard.stream, { masterCode: '4321', mode: 'network', timing: FAST });
+  const netInfo = await handshake1812(netBoard.stream, {
+    masterCode: '4321',
+    mode: 'network',
+    timing: FAST,
+  });
   assert.deepEqual(netInfo, { boardId: 1971, fwRev: 12, compatSuffix: 'AA' });
   assert.deepEqual(
     netBoard.commands.map((c) => c.op),
-    [S1812.HANDSHAKE, S1812.SET_ADDR, S1812.NETWORK_AUTH, S1812.READ_BLOCK, S1812.CHECKSUM, S1812.SERIAL_AUTH],
+    [
+      S1812.HANDSHAKE,
+      S1812.SET_ADDR,
+      S1812.NETWORK_AUTH,
+      S1812.READ_BLOCK,
+      S1812.CHECKSUM,
+      S1812.SERIAL_AUTH,
+    ],
   );
   // FUN_0041dff0 writes DAT_00606f8f + 1 (counter starts at 1 -> first wire seq = 2)
-  assert.deepEqual(netBoard.commands.map((c) => c.seq), [2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(
+    netBoard.commands.map((c) => c.seq),
+    [2, 3, 4, 5, 6, 7],
+  );
   assert.deepEqual(netBoard.authReadSizes, [S1812_AUTH_BLOCK_NETWORK]);
 
   const serBoard = makeMockBoard({ boardAscii: '1974021AA', masterCode: 7 });
-  const serInfo = await handshake1812(serBoard.stream, { masterCode: '0007', mode: 'serial', timing: FAST });
+  const serInfo = await handshake1812(serBoard.stream, {
+    masterCode: '0007',
+    mode: 'serial',
+    timing: FAST,
+  });
   assert.deepEqual(serInfo, { boardId: 1974, fwRev: 21, compatSuffix: 'AA' });
   assert.deepEqual(
     serBoard.commands.map((c) => c.op),
-    [S1812.HANDSHAKE, S1812.SET_ADDR, S1812.SERIAL_AUTH, S1812.READ_BLOCK, S1812.CHECKSUM, S1812.SERIAL_AUTH],
+    [
+      S1812.HANDSHAKE,
+      S1812.SET_ADDR,
+      S1812.SERIAL_AUTH,
+      S1812.READ_BLOCK,
+      S1812.CHECKSUM,
+      S1812.SERIAL_AUTH,
+    ],
   );
   assert.deepEqual(serBoard.authReadSizes, [S1812_AUTH_BLOCK_SERIAL]);
 });
@@ -361,48 +428,74 @@ test('Master Code enforces 4 digits (G3-13) and unknown Board ID / LE mismatch a
   let connects = 0;
   for (const bad of ['123', '12345', 'abcd', '']) {
     await assert.rejects(
-      pullResidents1812(async () => {
-        connects++;
-        return makeMockBoard().stream;
-      }, { masterCode: bad, timing: FAST }),
-      (err: unknown) => err instanceof Series1812Error && !err.retryable && /4 digits/i.test(err.message),
+      pullResidents1812(
+        async () => {
+          connects++;
+          return makeMockBoard().stream;
+        },
+        { masterCode: bad, timing: FAST },
+      ),
+      (err: unknown) =>
+        err instanceof Series1812Error && !err.retryable && /4 digits/i.test(err.message),
     );
   }
   assert.equal(connects, 0);
 
   await assert.rejects(
-    pullResidents1812(async () => {
-      connects++;
-      return makeMockBoard({ boardAscii: '1999001XX' }).stream;
-    }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /compatibility code "XX"/.test(err.message),
+    pullResidents1812(
+      async () => {
+        connects++;
+        return makeMockBoard({ boardAscii: '1999001XX' }).stream;
+      },
+      { masterCode: '1234', timing: FAST },
+    ),
+    (err: unknown) =>
+      err instanceof Series1812Error &&
+      !err.retryable &&
+      /compatibility code "XX"/.test(err.message),
   );
   assert.equal(connects, 1);
 
   await assert.rejects(
-    pullResidents1812(async () => {
-      connects++;
-      return makeMockBoard({ boardAscii: '1971015AB' }).stream;
-    }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /compatibility code "AB"/.test(err.message),
+    pullResidents1812(
+      async () => {
+        connects++;
+        return makeMockBoard({ boardAscii: '1971015AB' }).stream;
+      },
+      { masterCode: '1234', timing: FAST },
+    ),
+    (err: unknown) =>
+      err instanceof Series1812Error &&
+      !err.retryable &&
+      /compatibility code "AB"/.test(err.message),
   );
   assert.equal(connects, 2);
 
   await assert.rejects(
-    pullResidents1812(async () => {
-      connects++;
-      return makeMockBoard({ boardAscii: '19A4015AA' }).stream;
-    }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /Invalid 1812 system ID/.test(err.message),
+    pullResidents1812(
+      async () => {
+        connects++;
+        return makeMockBoard({ boardAscii: '19A4015AA' }).stream;
+      },
+      { masterCode: '1234', timing: FAST },
+    ),
+    (err: unknown) =>
+      err instanceof Series1812Error &&
+      !err.retryable &&
+      /Invalid 1812 system ID/.test(err.message),
   );
   assert.equal(connects, 3);
 
   await assert.rejects(
-    pullResidents1812(async () => {
-      connects++;
-      return makeMockBoard({ masterCode: 9876 }).stream;
-    }, { masterCode: '1234', timing: FAST }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /master code/i.test(err.message),
+    pullResidents1812(
+      async () => {
+        connects++;
+        return makeMockBoard({ masterCode: 9876 }).stream;
+      },
+      { masterCode: '1234', timing: FAST },
+    ),
+    (err: unknown) =>
+      err instanceof Series1812Error && !err.retryable && /master code/i.test(err.message),
   );
   assert.equal(connects, 4);
 });
@@ -500,15 +593,23 @@ test('sendResidents1812 runs 0x0E -> 0x0F -> 0x01 commit -> 0x12 poll (0x14 busy
   assert.equal(board.committedBlocks, 96);
   assert.equal(injectedNak, true);
   assert.equal(injectedBadSum, true);
-  assert.equal(sawCommitAfterBadSum, false, '0x01 commit must never be sent after a checksum mismatch');
+  assert.equal(
+    sawCommitAfterBadSum,
+    false,
+    '0x01 commit must never be sent after a checksum mismatch',
+  );
   assert.ok(board.resets >= 1, 'bad checksum must trigger [0F,0F,0F] error recovery');
   // Verify exact block sequence on a normal block: 0x0E -> 0x0F -> 0x01 -> 0x12 -> 0x12 -> 0x12
   const ops = board.commands.map((c) => c.op);
   const firstWrite = ops.indexOf(S1812.WRITE_BLOCK);
-  assert.deepEqual(
-    ops.slice(firstWrite, firstWrite + 6),
-    [S1812.WRITE_BLOCK, S1812.CHECKSUM, S1812.COMMIT_BLOCK, S1812.POLL_WRITE, S1812.POLL_WRITE, S1812.POLL_WRITE],
-  );
+  assert.deepEqual(ops.slice(firstWrite, firstWrite + 6), [
+    S1812.WRITE_BLOCK,
+    S1812.CHECKSUM,
+    S1812.COMMIT_BLOCK,
+    S1812.POLL_WRITE,
+    S1812.POLL_WRITE,
+    S1812.POLL_WRITE,
+  ]);
   assert.ok(ops.indexOf(S1812.SET_CLOCK) < ops.indexOf(S1812.FINALIZE));
   assert.equal(board.disconnected, true);
 });
@@ -560,14 +661,20 @@ test('inbound reply validation resets counter to 1 (next wire seq = 2) on 0x16 N
   assert.equal(seqAfterNak, 2, '0x16 NAK must reset DAT_00606f8f to 1 (next wire seq = 2)');
   assert.ok(board.resets >= 1, 'length mismatch must trigger [0F,0F,0F] error recovery');
   assert.ok(seqAfterBadLen >= 2);
-  assert.deepEqual(result.data.subarray(0, TROUBLESHOOTING_OFFSET), image.subarray(0, TROUBLESHOOTING_OFFSET));
+  assert.deepEqual(
+    result.data.subarray(0, TROUBLESHOOTING_OFFSET),
+    image.subarray(0, TROUBLESHOOTING_OFFSET),
+  );
 
   // Verify wire seq wrap 0xFF -> 2 on a full 96-block send (> 400 frames across 0x0E/0x0F/0x01/0x12).
   const wrapImage = makePatternBuffer(DATA1812_SIZE, 3);
   wrapImage[0] = 0xd2;
   wrapImage[1] = 0x04;
   const wrapBoard = makeMockBoard({ masterCode: 1234 });
-  await sendResidents1812(async () => wrapBoard.stream, wrapImage, { masterCode: '1234', timing: FAST });
+  await sendResidents1812(async () => wrapBoard.stream, wrapImage, {
+    masterCode: '1234',
+    timing: FAST,
+  });
   const seqs = wrapBoard.commands.map((c) => c.seq);
   const ffIndex = seqs.indexOf(0xff);
   assert.ok(ffIndex > 0, 'full send must reach wire seq 0xFF (counter 0xFE)');
@@ -598,7 +705,10 @@ test('10-block address check follows FUN_004a15e0 (0x09 <expected> then 0x08; on
   });
 
   assert.equal(droppedOnce, true);
-  assert.deepEqual(result.data.subarray(0, TROUBLESHOOTING_OFFSET), image.subarray(0, TROUBLESHOOTING_OFFSET));
+  assert.deepEqual(
+    result.data.subarray(0, TROUBLESHOOTING_OFFSET),
+    image.subarray(0, TROUBLESHOOTING_OFFSET),
+  );
   // Verify 0x09 <0x0280> immediately preceded the first 0x08 check, followed by 0x09 <0x0000> rewind.
   const firstQueryIdx = board.commands.findIndex((c) => c.op === S1812.QUERY_ADDR);
   const prevCmd = must(board.commands[firstQueryIdx - 1]);
@@ -627,7 +737,10 @@ test('end-of-transfer address mismatch rewinds 6 blocks for data1812.bin and 2 b
   });
   await pullResidents1812(async () => dataBoard.stream, { masterCode: '1234', timing: FAST });
   assert.equal(dataEndMissed, true);
-  assert.ok(dataBoard.addrSeeks.includes(90 * DATA1812_BLOCK_SIZE), 'expected 6-block rewind to block 90 (0x1680)');
+  assert.ok(
+    dataBoard.addrSeeks.includes(90 * DATA1812_BLOCK_SIZE),
+    'expected 6-block rewind to block 90 (0x1680)',
+  );
 
   const txImage = makePatternBuffer(S1812_TX_SIZE, 44);
   let txEndMissed = false;
@@ -703,7 +816,8 @@ test('AbortSignal aborts mid-transfer and disconnects cleanly without retry', as
       timing: FAST,
       signal: controller.signal,
     }),
-    (err: unknown) => err instanceof Series1812Error && !err.retryable && /abort/i.test(err.message),
+    (err: unknown) =>
+      err instanceof Series1812Error && !err.retryable && /abort/i.test(err.message),
   );
   assert.equal(board.closed, true);
 });
@@ -735,10 +849,21 @@ test('[0F,0F,0F] resync reads 5-byte 0x0F reply, retries on failure, and drains 
   });
 
   assert.equal(injectedBadSum, true);
-  assert.equal(board.resets, 2, 'resync must retry [0F,0F,0F] until a valid 5-byte 0x0F reply arrives');
+  assert.equal(
+    board.resets,
+    2,
+    'resync must retry [0F,0F,0F] until a valid 5-byte 0x0F reply arrives',
+  );
   assert.ok(board.drains >= 2);
-  assert.equal(board.strayBytesDrained, 1, 'stray byte after 5-byte 0x0F resync reply must be drained before 0x09');
-  assert.deepEqual(result.data.subarray(0, TROUBLESHOOTING_OFFSET), image.subarray(0, TROUBLESHOOTING_OFFSET));
+  assert.equal(
+    board.strayBytesDrained,
+    1,
+    'stray byte after 5-byte 0x0F resync reply must be drained before 0x09',
+  );
+  assert.deepEqual(
+    result.data.subarray(0, TROUBLESHOOTING_OFFSET),
+    image.subarray(0, TROUBLESHOOTING_OFFSET),
+  );
 });
 
 test('0x07 Set Clock reads with frameTimeoutMs so a late 0x0B (1100 ms) is consumed, triggers 1 retry, then sends 0x21 (FUN_0049ff10)', async () => {
@@ -751,7 +876,9 @@ test('0x07 Set Clock reads with frameTimeoutMs so a late 0x0B (1100 ms) is consu
   try {
     const board = makeMockBoard({
       masterCode: 1234,
-      onAdvanceClock: (ms) => { fakeNow += ms; },
+      onAdvanceClock: (ms) => {
+        fakeNow += ms;
+      },
       onReadTimeout: (timeoutMs) => {
         if (attempts > 0) clockReadTimeouts.push(timeoutMs);
       },
@@ -769,7 +896,11 @@ test('0x07 Set Clock reads with frameTimeoutMs so a late 0x0B (1100 ms) is consu
     });
 
     assert.equal(attempts, 2, 'late 0x0B at 1100 ms must trigger exactly one retry');
-    assert.equal(clockReadTimeouts[0], 2000, '0x07 reply must be read with frameTimeoutMs (2000), not clockTimeoutMs (1000)');
+    assert.equal(
+      clockReadTimeouts[0],
+      2000,
+      '0x07 reply must be read with frameTimeoutMs (2000), not clockTimeoutMs (1000)',
+    );
     assert.equal(board.clockPayloads.length, 2);
     assert.equal(board.commands.filter((c) => c.op === S1812.FINALIZE).length, 1);
     assert.equal(board.disconnected, true);

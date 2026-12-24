@@ -20,8 +20,10 @@ import { logger, withLogContext } from '../src/logging.ts';
 const P = '/api/portal/gates/:phone';
 const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
 const BRIDGE_OTA_RELEASE_PATH_RE = /^\/api\/admin\/bridge-ota\/releases(?:\?|$)/;
-const LOCAL_SYNC_INFLIGHT_POST_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
-const LOCAL_SYNC_INFLIGHT_DELETE_RE = /^\/api\/gates\/[^/]+\/local-sync\/(?!begin$|relay-event$)[^/]+$/;
+const LOCAL_SYNC_INFLIGHT_POST_RE =
+  /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
+const LOCAL_SYNC_INFLIGHT_DELETE_RE =
+  /^\/api\/gates\/[^/]+\/local-sync\/(?!begin$|relay-event$)[^/]+$/;
 
 /** In-flight Web Serial completion/abort routes allowed through while the server is draining for shutdown. */
 function isInFlightLocalSyncShutdownAllowed(method: string, pathname: string): boolean {
@@ -90,7 +92,8 @@ function mcpGrantRefusal(grant: dk.McpGrant, method: string, pattern: string): s
   return `This AI client (${grant.clientName}) is not allowed to access this endpoint.`;
 }
 
-const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps happening, the server log has the details.';
+const SERVER_FAULT =
+  'Something went wrong on the server. Try again; if it keeps happening, the server log has the details.';
 
 /**
  * Routes requiring a recent passkey confirmation (`security.stepUpMinutes`) for browser sessions.
@@ -98,22 +101,61 @@ const SERVER_FAULT = 'Something went wrong on the server. Try again; if it keeps
  */
 const STEP_UP = [
   'POST /api/gates/local-serial',
-  `POST ${G}/send`, `POST ${G}/local-sync/begin`, `POST ${G}/schedules`, `PUT ${G}/schedules/:id`, `DELETE ${G}/schedules/:id`, `POST ${G}/schedules/:id/run`,
-  `PUT ${G}/login`, `POST ${G}/login/local-serial`, `DELETE ${G}/relays/:relay/hold-record`, `POST ${G}/users`, `POST ${G}/users/:username/invite`, `POST ${G}/share`, `PUT ${G}/users/:username`,
-  `POST ${G}/users/:username/force-password-reset`, `DELETE ${G}/users/:username/mfa`,
-  `DELETE ${G}/users/:username`, `POST ${G}/api-keys`, `DELETE ${G}/api-keys/:id`, `POST ${G}/delete-data`,
-  `PUT ${G}/logo`, `PUT ${G}/logo/settings`, `DELETE ${G}/logo`,
-  `PUT ${G}/domain`, `POST ${G}/domain/verify`, `DELETE ${G}/domain`,
-  `PUT ${G}/email`, `DELETE ${G}/email`, `POST ${G}/email/test`,
-  `POST ${G}/sso`, `PUT ${G}/sso/:id`, `DELETE ${G}/sso/:id`, `POST ${G}/sso/:id/test`, `POST ${G}/sso/:id/apply-all`,
-  `POST ${G}/webhooks`, `PUT ${G}/webhooks/:id`, `DELETE ${G}/webhooks/:id`,
-  'POST /api/me/sso/start', 'DELETE /api/me/sso/:provider/:subject', 'POST /api/me/passkeys/approval',
-  `POST ${G}/bridges`, `DELETE ${G}/bridges/:id`, `POST ${G}/bridges/:id/revoke`,
-  `PUT ${G}/bridges/:id/config`, `POST ${G}/bridges/:id/restart`,
-  `PUT ${G}/bridges/:id/radio`, `POST ${G}/bridges/:id/radio/at`, `POST ${G}/bridges/:id/radio/recover`,
+  `POST ${G}/send`,
+  `POST ${G}/local-sync/begin`,
+  `POST ${G}/schedules`,
+  `PUT ${G}/schedules/:id`,
+  `DELETE ${G}/schedules/:id`,
+  `POST ${G}/schedules/:id/run`,
+  `PUT ${G}/login`,
+  `POST ${G}/login/local-serial`,
+  `DELETE ${G}/relays/:relay/hold-record`,
+  `POST ${G}/users`,
+  `POST ${G}/users/:username/invite`,
+  `POST ${G}/share`,
+  `PUT ${G}/users/:username`,
+  `POST ${G}/users/:username/force-password-reset`,
+  `DELETE ${G}/users/:username/mfa`,
+  `DELETE ${G}/users/:username`,
+  `POST ${G}/api-keys`,
+  `DELETE ${G}/api-keys/:id`,
+  `POST ${G}/delete-data`,
+  `PUT ${G}/logo`,
+  `PUT ${G}/logo/settings`,
+  `DELETE ${G}/logo`,
+  `PUT ${G}/domain`,
+  `POST ${G}/domain/verify`,
+  `DELETE ${G}/domain`,
+  `PUT ${G}/email`,
+  `DELETE ${G}/email`,
+  `POST ${G}/email/test`,
+  `POST ${G}/sso`,
+  `PUT ${G}/sso/:id`,
+  `DELETE ${G}/sso/:id`,
+  `POST ${G}/sso/:id/test`,
+  `POST ${G}/sso/:id/apply-all`,
+  `POST ${G}/webhooks`,
+  `PUT ${G}/webhooks/:id`,
+  `DELETE ${G}/webhooks/:id`,
+  'POST /api/me/sso/start',
+  'DELETE /api/me/sso/:provider/:subject',
+  'POST /api/me/passkeys/approval',
+  `POST ${G}/bridges`,
+  `DELETE ${G}/bridges/:id`,
+  `POST ${G}/bridges/:id/revoke`,
+  `PUT ${G}/bridges/:id/config`,
+  `POST ${G}/bridges/:id/restart`,
+  `PUT ${G}/bridges/:id/radio`,
+  `POST ${G}/bridges/:id/radio/at`,
+  `POST ${G}/bridges/:id/radio/recover`,
   `PUT ${G}/bridges/:id/admin/e220`,
-  `POST ${G}/bridges/:id/admin/ble`, `PUT ${G}/bridges/:id/admin/rtc`, `POST ${G}/bridges/:id/admin/loglevel`, `DELETE ${G}/bridges/:id/admin/coredump`,
-  `POST ${G}/bridges/:id/local-auth-grant`, `POST ${G}/bridges/:id/local-user/reveal`, `POST ${G}/bridges/:id/ota/start`,
+  `POST ${G}/bridges/:id/admin/ble`,
+  `PUT ${G}/bridges/:id/admin/rtc`,
+  `POST ${G}/bridges/:id/admin/loglevel`,
+  `DELETE ${G}/bridges/:id/admin/coredump`,
+  `POST ${G}/bridges/:id/local-auth-grant`,
+  `POST ${G}/bridges/:id/local-user/reveal`,
+  `POST ${G}/bridges/:id/ota/start`,
   'POST /api/bridge/console-auth/:code/approve',
   'POST /api/bridge/ota-releases/github-import',
   'POST /api/admin/bridge-ota/releases',
@@ -133,7 +175,8 @@ export function markStepUp(routes: Route[]): void {
   }
 }
 
-const isReply = (result: Session | Reply | FastifyReply | undefined | void): result is Reply => Array.isArray(result);
+const isReply = (result: Session | Reply | FastifyReply | undefined | void): result is Reply =>
+  Array.isArray(result);
 
 /**
  * Registers Fastify plugins (`@fastify/cookie`, `@fastify/helmet`, `@fastify/static`) and the strict JSON-object body parser.
@@ -164,30 +207,42 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     const text = typeof body === 'string' ? body : '';
     if (!text) return done(null, {});
     let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch { return done(dk.httpError('Bad JSON', 400)); }
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return done(dk.httpError('Bad JSON', 400));
+    }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return done(dk.httpError('The body must be a JSON object', 400));
     }
     return done(null, parsed);
   });
   // Narrow exception for Sign in with Apple `response_mode=form_post` callbacks ONLY; rejected (415) on every other route.
-  fastify.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 16384 }, (req, body, done) => {
-    if (req.method !== 'POST' || !SOCIAL_CALLBACK_PATH_RE.test(req.url)) {
-      return done(dk.httpError('JSON required', 415));
-    }
-    const params = new URLSearchParams(typeof body === 'string' ? body : '');
-    const out: Record<string, string> = {};
-    for (const [k, v] of params.entries()) {
-      if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
-    }
-    return done(null, out);
-  });
-  fastify.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: dk.BRIDGE_OTA_MAX_BYTES }, (req, body, done) => {
-    if (req.method !== 'POST' || !BRIDGE_OTA_RELEASE_PATH_RE.test(req.url)) {
-      return done(dk.httpError('JSON required', 415));
-    }
-    return done(null, { rawBinary: body });
-  });
+  fastify.addContentTypeParser(
+    'application/x-www-form-urlencoded',
+    { parseAs: 'string', bodyLimit: 16384 },
+    (req, body, done) => {
+      if (req.method !== 'POST' || !SOCIAL_CALLBACK_PATH_RE.test(req.url)) {
+        return done(dk.httpError('JSON required', 415));
+      }
+      const params = new URLSearchParams(typeof body === 'string' ? body : '');
+      const out: Record<string, string> = {};
+      for (const [k, v] of params.entries()) {
+        if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
+      }
+      return done(null, out);
+    },
+  );
+  fastify.addContentTypeParser(
+    'application/octet-stream',
+    { parseAs: 'buffer', bodyLimit: dk.BRIDGE_OTA_MAX_BYTES },
+    (req, body, done) => {
+      if (req.method !== 'POST' || !BRIDGE_OTA_RELEASE_PATH_RE.test(req.url)) {
+        return done(dk.httpError('JSON required', 415));
+      }
+      return done(null, { rawBinary: body });
+    },
+  );
 }
 
 /**
@@ -203,7 +258,12 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
  */
 function registerGlobalHooks(
   fastify: FastifyInstance,
-  { isAllowedHost, isAllowedOrigin, isStopping, requestIds }: {
+  {
+    isAllowedHost,
+    isAllowedOrigin,
+    isStopping,
+    requestIds,
+  }: {
     isAllowedHost: (host: string) => boolean;
     isAllowedOrigin: (origin: string) => boolean;
     isStopping: () => boolean;
@@ -227,7 +287,9 @@ function registerGlobalHooks(
     const origin = req.headers.origin;
     const isSocialCallbackPost = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
     if (req.method !== 'GET' && origin) {
-      const appleOriginAllowed = isSocialCallbackPost && (origin === 'null' || origin.toLowerCase() === 'https://appleid.apple.com');
+      const appleOriginAllowed =
+        isSocialCallbackPost &&
+        (origin === 'null' || origin.toLowerCase() === 'https://appleid.apple.com');
       if (!appleOriginAllowed && !isAllowedOrigin(origin)) {
         return reply.code(403).send({ error: 'Forbidden origin' });
       }
@@ -235,8 +297,12 @@ function registerGlobalHooks(
     if (req.method === 'POST' || req.method === 'PUT') {
       const ct = req.headers['content-type'] || '';
       const isJson = /^application\/json/i.test(ct);
-      const isAppleFormPost = isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
-      const isOtaBinaryPost = req.method === 'POST' && BRIDGE_OTA_RELEASE_PATH_RE.test(req.url) && /^application\/octet-stream/i.test(ct);
+      const isAppleFormPost =
+        isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
+      const isOtaBinaryPost =
+        req.method === 'POST' &&
+        BRIDGE_OTA_RELEASE_PATH_RE.test(req.url) &&
+        /^application\/octet-stream/i.test(ct);
       if (!isJson && !isAppleFormPost && !isOtaBinaryPost) {
         return reply.code(415).send({ error: 'JSON required' });
       }
@@ -275,11 +341,18 @@ function registerNotFound(fastify: FastifyInstance, routes: Route[]): void {
   }));
   fastify.setNotFoundHandler((req, reply) => {
     const pathname = req.url.split('?')[0] ?? req.url;
-    const allow = routeMatchers.filter((matcher) => matcher.re.test(pathname)).map((matcher) => matcher.method);
+    const allow = routeMatchers
+      .filter((matcher) => matcher.re.test(pathname))
+      .map((matcher) => matcher.method);
     if (allow.length && !allow.includes(req.method as Route['method'])) {
-      return reply.header('Allow', allow.join(', ')).code(405).send({ error: 'Method not allowed' });
+      return reply
+        .header('Allow', allow.join(', '))
+        .code(405)
+        .send({ error: 'Method not allowed' });
     }
-    const notFound = /^\/api\/gates\/[^/]+\/snapshots\/[^/]+\/[^/]+$/.test(pathname) ? 'Snapshot not found' : 'Not found';
+    const notFound = /^\/api\/gates\/[^/]+\/snapshots\/[^/]+\/[^/]+$/.test(pathname)
+      ? 'Snapshot not found'
+      : 'Not found';
     return reply.code(404).send({ error: notFound });
   });
 }
@@ -305,13 +378,18 @@ function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply 
     exitConfirmed?: boolean;
     results?: unknown[];
   };
-  const status = typeof error.status === 'number' ? error.status
-    : typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode
-      : null;
+  const status =
+    typeof error.status === 'number'
+      ? error.status
+      : typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500
+        ? error.statusCode
+        : null;
   if (status) {
-    const message = error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 'Request body too large' : error.message;
+    const message =
+      error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 'Request body too large' : error.message;
     const out: Record<string, unknown> = { error: message };
-    if (status >= 400 && status < 500 && typeof error.reason === 'string') out.reason = error.reason;
+    if (status >= 400 && status < 500 && typeof error.reason === 'string')
+      out.reason = error.reason;
     if (typeof error.code === 'string' && !error.code.startsWith('FST_')) {
       out.code = error.code;
       if (typeof error.field === 'string') out.field = error.field;
@@ -322,7 +400,8 @@ function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply 
     }
     return [status, out];
   }
-  logger('request').error`${req.method} ${pathname}: ${error && error.stack ? error.stack : String(err)}`;
+  logger('request')
+    .error`${req.method} ${pathname}: ${error && error.stack ? error.stack : String(err)}`;
   return [500, { error: SERVER_FAULT }];
 }
 
@@ -335,10 +414,17 @@ function errorReply(err: unknown, req: FastifyRequest, pathname: string): Reply 
  * @param pathname - Request URL pathname.
  * @returns Fastify reply handle.
  */
-function sendReply(reply: FastifyReply, out: Reply, req: FastifyRequest, pathname: string): FastifyReply {
-  const failed = out[0] >= 400 ? out[1] as { error?: unknown } | null : null;
+function sendReply(
+  reply: FastifyReply,
+  out: Reply,
+  req: FastifyRequest,
+  pathname: string,
+): FastifyReply {
+  const failed = out[0] >= 400 ? (out[1] as { error?: unknown } | null) : null;
   if (failed && failed.error && failed.error !== SERVER_FAULT) {
-    logger('request')[out[0] >= 500 ? 'error' : 'warn']`${req.method} ${pathname}: ${out[0]} ${failed.error}`;
+    logger('request')[
+      out[0] >= 500 ? 'error' : 'warn'
+    ]`${req.method} ${pathname}: ${out[0]} ${failed.error}`;
   }
   return reply.code(out[0]).send(out[1]);
 }
@@ -351,9 +437,31 @@ function sendReply(reply: FastifyReply, out: Reply, req: FastifyRequest, pathnam
  * @param isStopping - Callback returning `true` while the server is shutting down.
  * @returns Promise resolving to the configured `FastifyInstance`.
  */
-export async function createFastifyServer(modules: Modules, routes: Route[], isStopping: () => boolean): Promise<FastifyInstance> {
-  const { ADMIN_ONLY, asGate, gateFor, MAX_BODY_BYTES, NO_GATE, prefsOf, SOCIAL_STAFF_FORBIDDEN, store } = modules.context;
-  const { currentSession, isAllowedHost, isAllowedOrigin, NATIVE_SESSION_PREFIX, sessionFromToken, stepUpRefusal, stepUpUntil, strongUntil } = modules.auth;
+export async function createFastifyServer(
+  modules: Modules,
+  routes: Route[],
+  isStopping: () => boolean,
+): Promise<FastifyInstance> {
+  const {
+    ADMIN_ONLY,
+    asGate,
+    gateFor,
+    MAX_BODY_BYTES,
+    NO_GATE,
+    prefsOf,
+    SOCIAL_STAFF_FORBIDDEN,
+    store,
+  } = modules.context;
+  const {
+    currentSession,
+    isAllowedHost,
+    isAllowedOrigin,
+    NATIVE_SESSION_PREFIX,
+    sessionFromToken,
+    stepUpRefusal,
+    stepUpUntil,
+    strongUntil,
+  } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
   const fastify = Fastify({
     logger: false,
@@ -375,26 +483,71 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
    * @param pathname - Request URL pathname.
    * @returns Promise resolving to an API-key `Session` or an HTTP error `Reply`.
    */
-  async function apiKeySession(req: FastifyRequest, route: Route, params: Record<string, string>, pathname: string): Promise<Session | Reply> {
+  async function apiKeySession(
+    req: FastifyRequest,
+    route: Route,
+    params: Record<string, string>,
+    pathname: string,
+  ): Promise<Session | Reply> {
     const authorization = req.headers.authorization ?? '';
     const bearer = /^Bearer\s+(\S+)$/i.exec(authorization);
     const token = bearer?.[1];
     const apiKey = token ? await dk.findApiKey(store, token) : null;
     if (!apiKey) {
-      logger('api').warn`${req.method} ${pathname}: refused, ${bearer ? 'invalid or expired API key' : 'not a Bearer token'}`;
-      return [401, { error: bearer ? 'Invalid or expired API key' : 'Use the header Authorization: Bearer <API key>' }];
+      logger('api')
+        .warn`${req.method} ${pathname}: refused, ${bearer ? 'invalid or expired API key' : 'not a Bearer token'}`;
+      return [
+        401,
+        {
+          error: bearer
+            ? 'Invalid or expired API key'
+            : 'Use the header Authorization: Bearer <API key>',
+        },
+      ];
     }
     const isKeyInfo = route.method === 'GET' && route.pattern === '/api/key-info';
-    if (!isKeyInfo && (!route.scope.startsWith('gate') || route.webOnly || String(params.phone || '').replace(/\D/g, '') !== apiKey.phone)) {
-      return [403, { error: `This API key works only on /api/gates/${apiKey.phone}/… (gate login, users, API keys and deleting data are web-only)` }];
+    if (
+      !isKeyInfo &&
+      (!route.scope.startsWith('gate') ||
+        route.webOnly ||
+        String(params.phone || '').replace(/\D/g, '') !== apiKey.phone)
+    ) {
+      return [
+        403,
+        {
+          error: `This API key works only on /api/gates/${apiKey.phone}/… (gate login, users, API keys and deleting data are web-only)`,
+        },
+      ];
     }
     if (!isKeyInfo && apiKey.scopes) {
       const required = dk.requiredApiKeyScope(route.method, route.pattern);
       if (!required || !apiKey.scopes.includes(required)) {
-        return [403, { error: required ? `This API key does not have the required "${required}" scope` : 'This route is not permitted for scoped API keys' }];
+        return [
+          403,
+          {
+            error: required
+              ? `This API key does not have the required "${required}" scope`
+              : 'This route is not permitted for scoped API keys',
+          },
+        ];
       }
     }
-    return { tokenHash: '', user: `api:${apiKey.name}`, gate: null, mustChangePassword: false, strongAt: null, signedInAt: 0, authClass: 'full', apiKey: { id: apiKey.id, name: apiKey.name, phone: apiKey.phone, role: apiKey.role, scopes: apiKey.scopes } };
+    return {
+      tokenHash: '',
+      user: `api:${apiKey.name}`,
+      gate: null,
+      mustChangePassword: false,
+      strongAt: null,
+      signedInAt: 0,
+      authClass: 'full',
+      apiKey: {
+        id: apiKey.id,
+        name: apiKey.name,
+        phone: apiKey.phone,
+        role: apiKey.role,
+        scopes: apiKey.scopes,
+      },
+    };
   }
 
   /**
@@ -406,7 +559,12 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
    * @param pathname - Request URL pathname.
    * @returns Promise resolving to `Session`, `null`, or a refusal `Reply`.
    */
-  async function resolveCallerSession(req: FastifyRequest, route: Route, params: Record<string, string>, pathname: string): Promise<Session | null | Reply> {
+  async function resolveCallerSession(
+    req: FastifyRequest,
+    route: Route,
+    params: Record<string, string>,
+    pathname: string,
+  ): Promise<Session | null | Reply> {
     if (route.pattern === '/api/bridge/v1/ota/:releaseId') return null;
     if (req.headers.authorization === undefined) return currentSession(req);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization);
@@ -419,11 +577,21 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
     return apiKeySession(req, route, params, pathname);
   }
 
-  async function sessionFor(req: FastifyRequest, route: Route, params: Record<string, string>, pathname: string): Promise<Session | null | Reply> {
+  async function sessionFor(
+    req: FastifyRequest,
+    route: Route,
+    params: Record<string, string>,
+    pathname: string,
+  ): Promise<Session | null | Reply> {
     const resolved = await resolveCallerSession(req, route, params, pathname);
     if (resolved && isReply(resolved)) return resolved;
     if (!resolved && route.scope !== 'public') return [401, { error: 'Not logged in' }];
-    if (resolved && resolved.mustChangePassword && route.scope !== 'public' && !(route.method === 'PUT' && pathname === '/api/me/password')) {
+    if (
+      resolved &&
+      resolved.mustChangePassword &&
+      route.scope !== 'public' &&
+      !(route.method === 'PUT' && pathname === '/api/me/password')
+    ) {
       return [403, { error: 'Choose a new password first', mustChangePassword: true }];
     }
     return resolved;
@@ -456,53 +624,95 @@ export async function createFastifyServer(modules: Modules, routes: Route[], isS
     const pathname = req.url.split('?')[0] ?? req.url;
     const params = (req.params || {}) as Record<string, string>;
     const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
-    return withLogContext({ requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) }, async () => {
-      const session = await sessionFor(req, route, params, pathname);
-      if (session && isReply(session)) return sendReply(reply, session, req, pathname);
-      return withLogContext({ ...(session && { user: session.user }) }, async () => {
-        try {
-          if (session?.mcpGrant) {
-            const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
-            if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
-          }
-          // Central social_resident auth-class gate: deny staff routes and non-allowlisted user routes by default.
-          if (session && session.authClass === 'social_resident') {
-            if (route.scope === 'gate' || route.scope === 'gate-editor' || route.scope === 'gate-admin') {
-              return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+    return withLogContext(
+      { requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) },
+      async () => {
+        const session = await sessionFor(req, route, params, pathname);
+        if (session && isReply(session)) return sendReply(reply, session, req, pathname);
+        return withLogContext({ ...(session && { user: session.user }) }, async () => {
+          try {
+            if (session?.mcpGrant) {
+              const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
+              if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
             }
-            if (route.scope === 'user') {
-              if (!route.socialAllowed) {
+            // Central social_resident auth-class gate: deny staff routes and non-allowlisted user routes by default.
+            if (session && session.authClass === 'social_resident') {
+              if (
+                route.scope === 'gate' ||
+                route.scope === 'gate-editor' ||
+                route.scope === 'gate-admin'
+              ) {
                 return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
               }
-              if (route.socialAllowed === 'pure-resident' && !await dk.isResidentOnlyUser(store, session.user)) {
-                return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+              if (route.scope === 'user') {
+                if (!route.socialAllowed) {
+                  return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+                }
+                if (
+                  route.socialAllowed === 'pure-resident' &&
+                  !(await dk.isResidentOnlyUser(store, session.user))
+                ) {
+                  return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+                }
               }
             }
+            const gate =
+              route.scope.startsWith('gate') && session
+                ? await routeGate(session, params.phone ?? '')
+                : null;
+            if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
+              return sendReply(
+                reply,
+                [403, { error: 'Staff access is required for this page.' }],
+                req,
+                pathname,
+              );
+            }
+            if (gate && route.scope === 'gate-admin' && gate.role !== 'admin')
+              return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
+            if (gate && route.scope === 'gate-editor' && gate.role === 'readonly')
+              return sendReply(
+                reply,
+                [403, { error: 'Editor or admin access is required for this change.' }],
+                req,
+                pathname,
+              );
+            const gateRequiresStrong =
+              !route.leaseAuth &&
+              req.method !== 'GET' &&
+              gate &&
+              gate.role === 'admin' &&
+              session &&
+              !session.apiKey &&
+              !session.mcpGrant &&
+              (route.scope === 'gate-admin' || route.scope === 'gate-editor') &&
+              (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
+            if (gateRequiresStrong && session && !strongUntil(session)) {
+              return sendReply(
+                reply,
+                await stepUpRefusal(session, '', { requireStrong: true }),
+                req,
+                pathname,
+              );
+            }
+            if (
+              route.stepUp &&
+              session &&
+              !session.apiKey &&
+              !session.mcpGrant &&
+              !stepUpUntil(session)
+            ) {
+              return sendReply(reply, await stepUpRefusal(session), req, pathname);
+            }
+            const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
+            const out = await route.handler({ session, gate, params, body, req, reply });
+            return isReply(out) ? sendReply(reply, out, req, pathname) : out;
+          } catch (err) {
+            return sendReply(reply, errorReply(err, req, pathname), req, pathname);
           }
-          const gate = route.scope.startsWith('gate') && session ? await routeGate(session, params.phone ?? '') : null;
-          if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
-            return sendReply(reply, [403, { error: 'Staff access is required for this page.' }], req, pathname);
-          }
-          if (gate && route.scope === 'gate-admin' && gate.role !== 'admin') return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
-          if (gate && route.scope === 'gate-editor' && gate.role === 'readonly') return sendReply(reply, [403, { error: 'Editor or admin access is required for this change.' }], req, pathname);
-          const gateRequiresStrong = !route.leaseAuth && req.method !== 'GET' && gate && gate.role === 'admin'
-            && session && !session.apiKey && !session.mcpGrant
-            && (route.scope === 'gate-admin' || route.scope === 'gate-editor')
-            && (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
-          if (gateRequiresStrong && session && !strongUntil(session)) {
-            return sendReply(reply, await stepUpRefusal(session, '', { requireStrong: true }), req, pathname);
-          }
-          if (route.stepUp && session && !session.apiKey && !session.mcpGrant && !stepUpUntil(session)) {
-            return sendReply(reply, await stepUpRefusal(session), req, pathname);
-          }
-          const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
-          const out = await route.handler({ session, gate, params, body, req, reply });
-          return isReply(out) ? sendReply(reply, out, req, pathname) : out;
-        } catch (err) {
-          return sendReply(reply, errorReply(err, req, pathname), req, pathname);
-        }
-      });
-    });
+        });
+      },
+    );
   }
 
   for (const route of routes) {
