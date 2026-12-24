@@ -164,17 +164,18 @@ node cli.ts emails           # inspect outbound email delivery history
 
 ## Documentation
 
-| Document                                     | Audience                 | Contents                                                                                                                                     |
-| -------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/INSTALL.md](docs/INSTALL.md)           | Administrators           | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
-| [docs/MANUAL.md](docs/MANUAL.md)             | Operators & Residents    | Plain-language user guide (also served in-app under **Help**)                                                                                |
-| [docs/API.md](docs/API.md)                   | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples                                                               |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Contributors             | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure                                         |
-| [docs/DB.md](docs/DB.md)                     | Contributors             | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference                                                                    |
-| [docs/BITMAP.md](docs/BITMAP.md)             | Hardware Developers      | Byte-level layout of Series-30 controller memory blocks                                                                                      |
-| [docs/BITMAP-1812.md](docs/BITMAP-1812.md)   | Hardware Developers      | Byte-level layout of DoorKing 1812 `data1812.BIN` images                                                                                     |
-| [docs/PRIVACY.md](docs/PRIVACY.md)           | Users & Administrators   | Privacy policy, telemetry opt-in details, and data retention                                                                                 |
-| [docs/openapi.json](docs/openapi.json)       | Tooling & Codegen        | Complete OpenAPI 3.1 specification                                                                                                           |
+| Document                                       | Audience                 | Contents                                                                                                                                     |
+| ---------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [docs/INSTALL.md](docs/INSTALL.md)             | Administrators           | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
+| [docs/MANUAL.md](docs/MANUAL.md)               | Operators & Residents    | Plain-language user guide (also served in-app under **Help**)                                                                                |
+| [docs/API.md](docs/API.md)                     | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples                                                               |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)   | Contributors             | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure                                         |
+| [docs/DB.md](docs/DB.md)                       | Contributors             | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference                                                                    |
+| [docs/BITMAP.md](docs/BITMAP.md)               | Hardware Developers      | Byte-level layout of Series-30 controller memory blocks                                                                                      |
+| [docs/BITMAP-1812.md](docs/BITMAP-1812.md)     | Hardware Developers      | Byte-level layout of DoorKing 1812 `data1812.BIN` images                                                                                     |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Hardware Developers      | Control-board, firmware, desktop-software, transport, and bitmap compatibility matrix                                                        |
+| [docs/PRIVACY.md](docs/PRIVACY.md)             | Users & Administrators   | Privacy policy, telemetry opt-in details, and data retention                                                                                 |
+| [docs/openapi.json](docs/openapi.json)         | Tooling & Codegen        | Complete OpenAPI 3.1 specification                                                                                                           |
 
 ## Security
 
@@ -209,14 +210,30 @@ The API server runs TypeScript directly on Node.js 24 without a compilation step
 
 ```sh
 node cli.ts db-setup --test-db   # create the doorking_test database once
-npm run typecheck                # run tsc -p tsconfig.json
+npm run format:check             # verify Prettier formatting (run npm run format to fix)
+npm run lint                     # run eslint . --max-warnings=0
+npm run typecheck                # run tsc -p tsconfig.json && tsc -p tsconfig.test.json
 npm test                         # run the node --test suite against doorking_test
 npm start                        # start the API server on http://127.0.0.1:8080
 ```
 
+CI (`.github/workflows/ci.yml`) also validates OpenAPI and structural rules:
+
+```sh
+npx --yes @quobix/vacuum@0.43.0 lint -r .vacuum-ruleset.yaml --fail-severity error -d docs/openapi.json
+npx --yes --package=@ast-grep/cli@0.51.3 -- ast-grep test --skip-snapshot-tests
+npx --yes --package=@ast-grep/cli@0.51.3 -- ast-grep scan
+```
+
+To skip the initial formatting commit in `git blame`:
+
+```sh
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 Before opening a pull request:
 
-1. Run `npm run typecheck` and `npm test` and confirm both pass.
+1. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test` and confirm all pass.
 2. Update `docs/openapi.json` and `docs/API.md` if you add or modify any `/api/*` route, parameter, or response schema.
 
 ## Disclaimer
@@ -227,4 +244,4 @@ This is an independent open-source project and is not affiliated with, endorsed 
 
 Licensed under the [MIT License](LICENSE).
 
-_Last reviewed: 2026-12-22_
+_Last reviewed: 2026-12-23_
