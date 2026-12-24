@@ -11,7 +11,7 @@
  */
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { getGate } from './gate-list.ts';
 import { capabilitiesFor, maxRelaysForFamily } from './gate-pull.ts';
@@ -1025,7 +1025,7 @@ export async function createResidentRequest(
   store: Store,
   entry: CreateResidentRequestParams,
 ): Promise<ResidentRequest> {
-  const kind = toText(entry.kind);
+  const kind = bodyText(entry.kind, 'kind');
   if (!['phone', 'hidden', 'cardIssue', 'other'].includes(kind)) {
     throw httpError('Request kind must be phone, hidden, cardIssue, or other');
   }
@@ -1033,7 +1033,7 @@ export async function createResidentRequest(
     entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
       ? (entry.payload as Record<string, unknown>)
       : {};
-  const note = toText(entry.note).trim().slice(0, 500);
+  const note = bodyText(entry.note, 'note').trim().slice(0, 500);
   const row = await one<ResidentRequestRow>(
     store,
     `INSERT INTO resident_requests (phone, directory_code, username, kind, payload, note, status, created_at)

@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { userKey } from './users.ts';
 import {
   deleteUserDevice,
@@ -219,11 +219,11 @@ export async function saveFcmToken(
   body: { token?: unknown; label?: unknown },
   sessionHash: string | null = null,
 ): Promise<PushSubscriptionInfo> {
-  const token = toText(body.token).trim();
+  const token = bodyText(body.token, 'token').trim();
   if (token.length < 20 || token.length > 512 || /\s/.test(token)) {
     throw httpError('FCM device token is missing or invalid');
   }
-  const label = toText(body.label).trim().slice(0, 60) || 'Android';
+  const label = bodyText(body.label, 'label').trim().slice(0, 60) || 'Android';
   const name = userKey(username);
   const hash = sessionHash ? String(sessionHash).trim() || null : null;
   const id = crypto.randomBytes(8).toString('hex');

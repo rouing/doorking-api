@@ -12,7 +12,7 @@ import { checkRole, type GateRole } from './gate-list.ts';
 import { userKey } from './users.ts';
 import type { ApiKeyInfo, ApiKeyScope } from './types.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText, toText } from './text.ts';
 
 export type { ApiKeyInfo, ApiKeyScope };
 const API_KEY_EXPIRY_DAYS = [0, 30, 90, 365]; // 0 = never
@@ -135,7 +135,7 @@ export async function createApiKey(
   }: { name: unknown; role: unknown; expiresDays?: unknown; scopes?: unknown },
   by: string,
 ): Promise<{ key: string; apiKey: ApiKeyInfo }> {
-  const label = toText(name).trim();
+  const label = bodyText(name, 'name').trim();
   if (!label || label.length > NAME_MAX)
     throw httpError(`Give the key a name of 1-${NAME_MAX} characters`);
   const checkedRole = checkRole(role);

@@ -116,7 +116,7 @@ export function accountRoutes(modules: Modules): Route[] {
   };
 
   function deviceLabelFrom(given: unknown, userAgent: unknown): string {
-    const custom = dk.toText(given).trim().slice(0, 80);
+    const custom = dk.bodyText(given, 'label').trim().slice(0, 80);
     if (custom) return custom;
     const ua = dk.toText(userAgent);
     if (!ua) return 'Another device';
@@ -348,7 +348,8 @@ export function accountRoutes(modules: Modules): Route[] {
         if (isSocialSession) {
           if (
             body.email !== undefined &&
-            dk.toText(body.email).trim().toLowerCase() !== (was.email || '').toLowerCase()
+            dk.bodyText(body.email, 'email').trim().toLowerCase() !==
+              (was.email || '').toLowerCase()
           ) {
             return [403, { error: SOCIAL_STAFF_FORBIDDEN }];
           }
@@ -360,7 +361,9 @@ export function accountRoutes(modules: Modules): Route[] {
         if (
           !isSocialSession &&
           body.email !== undefined &&
-          ![was.email, was.pendingEmail].includes(dk.toText(body.email).trim().toLowerCase())
+          ![was.email, was.pendingEmail].includes(
+            dk.bodyText(body.email, 'email').trim().toLowerCase(),
+          )
         ) {
           const refused = await reauthRefusal(session, 'email', body.password); // a changed email could take over the account by password reset
           if (refused) return refused;
@@ -571,7 +574,7 @@ export function accountRoutes(modules: Modules): Route[] {
       '/api/me/passkey-approval-requests/:id/respond',
       'user',
       async ({ session, params, body }) => {
-        const decision = dk.toText(body.decision).trim().toLowerCase();
+        const decision = dk.bodyText(body.decision, 'decision').trim().toLowerCase();
         if (decision !== 'approve' && decision !== 'deny') {
           return [400, { error: 'Decision must be "approve" or "deny"' }];
         }
@@ -925,7 +928,7 @@ export function accountRoutes(modules: Modules): Route[] {
       '/api/me/fcm/unregister',
       'user',
       async ({ session, body }) => {
-        await dk.deleteFcmToken(store, session.user, dk.toText(body.token ?? body.id));
+        await dk.deleteFcmToken(store, session.user, dk.bodyText(body.token ?? body.id, 'token'));
         return [200, await fcmReply(session.user)];
       },
       { socialAllowed: 'pure-resident' },

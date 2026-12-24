@@ -38,7 +38,7 @@ import {
 import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
 import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText, toText } from './text.ts';
 import { MAX_CARDS_PER_ENTRY } from './shared.ts';
 import type { AreaCodeMode } from './types.ts';
 
@@ -451,7 +451,7 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Names
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkName(name: unknown): void {
-  const bad = [...toText(name)].find((char) => char < ' ' || char > '~');
+  const bad = [...bodyText(name, 'name')].find((char) => char < ' ' || char > '~');
   if (bad)
     throw httpError(
       `Names can use only plain letters, digits, spaces and punctuation ("${bad}" can't be stored on the gate)`,
@@ -488,11 +488,13 @@ function editBuffers(
   const entry = findNamesEntry(names, mode, code);
   if (entry === null) throw httpError(`No directory entry for code ${code}`, 404);
   if ('name' in edit)
-    names.write(toText(edit.name).slice(0, 15).padEnd(15, ' '), entry, 15, 'latin1');
+    names.write(bodyText(edit.name, 'name').slice(0, 15).padEnd(15, ' '), entry, 15, 'latin1');
   if ('vendor' in edit || 'hidden' in edit)
     names[entry + 15] = editedFlag(names[entry + 15] ?? 0, edit);
   let phoneOffset = findPhoneRecord(phone, code);
-  const phoneValueGiven = PHONE_FIELDS.some((key) => key in edit && toText(edit[key]) !== '');
+  const phoneValueGiven = PHONE_FIELDS.some(
+    (key) => key in edit && bodyText(edit[key], key) !== '',
+  );
   if (phoneOffset === null && !phoneValueGiven) {
     if ('cards' in edit) applyCards(cards, code, edit.cards, named);
     return { names, phone, cards, areaCodeMode: mode };
@@ -959,7 +961,7 @@ export function addEntry(
   opts: EditOptions = {},
 ): BoardBuffers {
   const code = dirCode(buffers.names, entry && entry.directoryCode);
-  if (!toText(entry.name).trim()) throw httpError('A name is required');
+  if (!bodyText(entry.name, 'name').trim()) throw httpError('A name is required');
   const slot = findNamesEntry(buffers.names, buffers.areaCodeMode, code);
   if (slot !== null && !isEmptySlot(buffers.names, slot))
     throw httpError(`Directory code ${code} is already in use`, 409);
@@ -977,7 +979,7 @@ function placeEntry(
 ): BoardBuffers {
   const vendor = Boolean(entry.vendor);
   const hidden = Boolean(entry.hidden);
-  const name = toText(entry.name).slice(0, 15).padEnd(15, ' ');
+  const name = bodyText(entry.name, 'name').slice(0, 15).padEnd(15, ' ');
   const start = insert
     ? insertDirectoryCode(buffers, code, name, vendor ? 0x01 : hidden ? 0x00 : 0x20)
     : buffers;

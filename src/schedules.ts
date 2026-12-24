@@ -11,7 +11,7 @@ import { all, one, run, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import type { Schedule, ScheduleInput } from './types.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { SCHEDULE_ACTIONS } from './shared.ts';
 
 // Transfers in the order they run: send first (it ends with a check pull of residents), then the pulls, then
@@ -44,7 +44,7 @@ export function normalizeSchedule(body: unknown): ScheduleInput {
     .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
     .sort();
   if (!days.length) throw httpError('Pick at least one day');
-  const match = /^(\d{1,2}):(\d{2})$/.exec(toText(input.time).trim());
+  const match = /^(\d{1,2}):(\d{2})$/.exec(bodyText(input.time, 'time').trim());
   const hourStr = match?.[1];
   const minuteStr = match?.[2];
   if (!hourStr || !minuteStr || Number(hourStr) > 23 || Number(minuteStr) > 59)

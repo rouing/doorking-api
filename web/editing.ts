@@ -1226,7 +1226,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const caps = capsOf(gate);
     const prefs: Partial<GatePrefs> = {};
     if (body.adminPhone !== undefined)
-      prefs.adminPhone = dk.toText(body.adminPhone).trim().slice(0, 30);
+      prefs.adminPhone = dk.bodyText(body.adminPhone, 'adminPhone').trim().slice(0, 30);
     if (body.requireStrongAdmin !== undefined) {
       if (gate.role !== 'admin')
         throw dk.httpError('Only a gate admin can change admin security policy.', 403);
@@ -1386,7 +1386,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const cfg = Object.fromEntries(
       GATE_CONFIG_KEYS.map((key) => [
         key,
-        raw[key] !== undefined ? configValue(raw[key]) : configValue(base?.[key]),
+        raw[key] !== undefined ? configValue(raw[key], key) : configValue(base?.[key]),
       ]),
     );
     cfg.antiPassBack = (cfg.antiPassBack ?? '').toUpperCase();
@@ -1449,7 +1449,8 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
 }
 
 /** A gate-configuration value as it is stored: trimmed, cut to 40 characters, and trimmed again. */
-const configValue = (raw: unknown): string => dk.toText(raw).trim().slice(0, 40).trim();
+const configValue = (raw: unknown, field?: string): string =>
+  (field ? dk.bodyText(raw, field) : dk.toText(raw)).trim().slice(0, 40).trim();
 
 // Whether a normalized gate configuration has Anti-Pass Back enabled.
 export const antiPassBackOn = (cfg: { antiPassBack?: unknown } | undefined): boolean =>

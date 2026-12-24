@@ -10,7 +10,7 @@ import https from 'node:https';
 import * as webpush from 'web-push';
 import { all, decrypt, encrypt, getMeta, one, run, setMeta, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { createPinnedLookup, resolveSafeTarget } from './net-safety.ts';
 import { userKey } from './users.ts';
 import { checkWebhookUrl } from './webhooks.ts';
@@ -223,12 +223,12 @@ export async function savePushSubscription(
     p256dh?: unknown;
     auth?: unknown;
   };
-  const p256dh = toText(keys.p256dh).trim();
-  const auth = toText(keys.auth).trim();
+  const p256dh = bodyText(keys.p256dh, 'p256dh').trim();
+  const auth = bodyText(keys.auth, 'auth').trim();
   if (!/^[A-Za-z0-9_-]{20,200}$/.test(p256dh) || !/^[A-Za-z0-9_-]{10,100}$/.test(auth)) {
     throw httpError('Push subscription keys (p256dh, auth) are missing or invalid');
   }
-  const label = toText(body.label).trim().slice(0, 60) || 'Browser';
+  const label = bodyText(body.label, 'label').trim().slice(0, 60) || 'Browser';
   const name = userKey(username);
   const id = crypto.randomBytes(8).toString('hex');
   const now = new Date().toISOString();

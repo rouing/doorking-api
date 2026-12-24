@@ -151,7 +151,7 @@ export function camerasRoutes(modules: Modules): Route[] {
     route('POST', `${G}/snapshots/run`, 'gate', async ({ gate, body }) => {
       if (!(await dk.getCameraSettings(store, gate.phoneNumber)))
         return [404, { error: 'Save the camera settings first' }];
-      const minute = body && body.minute ? dk.toText(body.minute) : undefined;
+      const minute = body && body.minute ? dk.bodyText(body.minute, 'minute') : undefined;
       if (minute) {
         if (dk.minuteStart(minute) === null) return [400, { error: 'Not a transaction minute' }];
         if (dk.noFootageMinute(await cameraTransactions(gate.phoneNumber), minute))

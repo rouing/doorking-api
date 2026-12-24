@@ -9,7 +9,7 @@ import { getGateFamily } from './gate-list.ts';
 import { maxRelaysForFamily, SERIES30_MAX_RELAYS } from './gate-pull.ts';
 import type { CameraChannel, CameraSettings } from './types.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 
 /** Settings as validated by normalizeCameraSettings; with the recorder password for the runner. */
 export type CameraConfig = Omit<CameraSettings, 'savedBy' | 'savedAt'>;
@@ -102,7 +102,7 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
                 .min(1, { error: 'Channels must be 1-64' })
                 .max(64, { error: 'Channels must be 1-64' }),
             ),
-            name: z.preprocess((value) => toText(value).trim().slice(0, 40), z.string()),
+            name: z.preprocess((value) => bodyText(value, 'name').trim().slice(0, 40), z.string()),
             relays: channelRelaysSchema,
           })
           .transform(({ channel, name, relays }) => ({
@@ -131,13 +131,13 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
       .optional()
       .transform((value) => value !== false),
     serial: z.preprocess(
-      (value) => toText(value).trim(),
+      (value) => bodyText(value, 'serial').trim(),
       z
         .string()
         .regex(/^[A-Za-z0-9]{6,32}$/, { error: 'Recorder serial must be 6-32 letters and digits' }),
     ),
     username: z.preprocess(
-      (value) => toText(value).trim().slice(0, 64),
+      (value) => bodyText(value, 'username').trim().slice(0, 64),
       z.string().min(1, { error: 'Recorder username is required' }),
     ),
     channels: channelsSchema,
@@ -264,8 +264,9 @@ export async function saveCameraSettings(
 ): Promise<CameraSettings | null> {
   const resolvedMaxRelays = maxRelays ?? maxRelaysForFamily(await getGateFamily(store, phone));
   const settings = normalizeCameraSettings(body, resolvedMaxRelays);
-  const password = toText(
+  const password = bodyText(
     body && typeof body === 'object' ? (body as { password?: unknown }).password : '',
+    'password',
   );
   const old = await one<{ password: string }>(
     store,

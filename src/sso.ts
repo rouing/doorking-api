@@ -33,7 +33,7 @@ import { parseInviteData, peekToken, useToken } from './email.ts';
 import { acceptInviteWithSso, createSsoUser, getUser, recordSignIn, userKey } from './users.ts';
 import { isResidentOnlyUser } from './gate-list.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText, toText } from './text.ts';
 import { TtlMap } from './shared.ts';
 import type { GateRole, SsoAccessMode, SsoProviderInfo } from './types.ts';
 
@@ -73,7 +73,7 @@ export function validateOidcIssuerUrl(
   raw: unknown,
   { allowLocal = false }: { allowLocal?: boolean } = {},
 ): string {
-  const text = toText(raw).trim();
+  const text = bodyText(raw, 'issuer').trim();
   let url: URL;
   try {
     url = new URL(text);
@@ -388,8 +388,8 @@ export class SsoFlows {
     verifier: unknown,
     now = Date.now(),
   ): { username: string; strong: boolean } {
-    const key = toText(code).trim();
-    const rawVerifier = toText(verifier).trim();
+    const key = bodyText(code, 'code').trim();
+    const rawVerifier = bodyText(verifier, 'verifier').trim();
     const entry = this.nativeCodes.take(key, now);
     if (!entry || !rawVerifier) {
       throw httpError(

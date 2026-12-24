@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { checkEmail, toText, userKey } from './text.ts';
+import { bodyText, checkEmail, toText, userKey } from './text.ts';
 export { checkEmail, userKey };
 import { PASSWORD_MIN } from './shared.ts';
 import type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass } from './types.ts';
@@ -168,7 +168,7 @@ export function checkUsername(given: unknown): string {
 }
 
 export function checkPassword(password: unknown): string {
-  const text = toText(password);
+  const text = bodyText(password, 'password');
   if (text.length < PASSWORD_MIN)
     throw httpError(`Password must be at least ${PASSWORD_MIN} characters`);
   if (text.length > PASSWORD_MAX)
@@ -181,7 +181,7 @@ export function checkPassword(password: unknown): string {
  * Validated and normalized via libphonenumber-js; numbers without a leading + default to US/Canada (+1).
  */
 export function checkUserPhone(given: unknown): string {
-  const raw = toText(given).trim();
+  const raw = bodyText(given, 'phone').trim();
   if (!raw) return '';
   if (!/^\+?[\d\s().-]+$/.test(raw)) {
     throw httpError(
@@ -678,7 +678,7 @@ export async function changeOwnPassword(
   username: string,
   { current, next, keepSession }: { current: unknown; next: unknown; keepSession: string },
 ): Promise<void> {
-  if (toText(next) === toText(current))
+  if (bodyText(next, 'next') === bodyText(current, 'current'))
     throw httpError('The new password must be different from the current one');
   await setPassword(store, username, next, { keepSession });
 }

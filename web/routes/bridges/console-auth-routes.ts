@@ -107,7 +107,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
               return [200, { status: 'denied', claimed: false, gatesSent: 0 }];
             }
             const selectedPhone = body.gatePhone
-              ? dk.phoneDigits(dk.toText(body.gatePhone))
+              ? dk.phoneDigits(dk.bodyText(body.gatePhone, 'gatePhone'))
               : (adminGates[0]?.phoneNumber ?? '');
             if (!adminGates.some((g) => g.phoneNumber === selectedPhone)) {
               return [403, { error: 'You must be an admin of the selected gate.' }];

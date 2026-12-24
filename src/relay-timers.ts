@@ -7,7 +7,7 @@
  */
 import { all, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import type { RelayHold, RelayTimer } from './types.ts';
 
 const MAX_HOLD_MINUTES = 24 * 60;
@@ -63,7 +63,7 @@ export function parseHoldDuration(
     return new Date(now + minutes * 60000);
   }
   if (releaseAt !== undefined && releaseAt !== null && releaseAt !== '') {
-    const parsed = new Date(toText(releaseAt));
+    const parsed = new Date(bodyText(releaseAt, 'releaseAt'));
     const ms = parsed.getTime();
     if (Number.isNaN(ms) || ms <= now + 15000 || ms > now + MAX_HOLD_MINUTES * 60000) {
       throw httpError('releaseAt must be a valid time between 1 minute and 24 hours from now');

@@ -15,6 +15,25 @@ export const toText = (value: unknown): string =>
         : '';
 
 /**
+ * Extracts text from an untrusted request-body scalar, rejecting objects, arrays, and non-finite numbers with HTTP 400.
+ *
+ * @param value - Untrusted input value.
+ * @param field - Field name for the 400 error message.
+ * @returns Normalized string (`''` for `undefined`/`null`).
+ * @throws HTTP 400 error when `value` is not a scalar or is a non-finite number.
+ */
+export function bodyText(value: unknown, field = 'field'): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return String(value);
+    throw httpError(`${field} must be text`, 400);
+  }
+  if (typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  throw httpError(`${field} must be text`, 400);
+}
+
+/**
  * Canonical account username / email key (trimmed, lowercased).
  *
  * @param user - Raw username or email value.

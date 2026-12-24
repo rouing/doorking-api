@@ -497,7 +497,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const profiled = { connType, systemFamily, ...checkedProfile(systemFamily, body) };
       const direct = dk.isDirectConnType(connType);
       const masterCode = dk.checkMasterCode(body.masterCode);
-      if (!direct && (!dk.toText(body.dksUser).trim() || !body.dksPassword)) {
+      if (!direct && (!dk.bodyText(body.dksUser, 'dksUser').trim() || !body.dksPassword)) {
         return [400, { error: "The gate's DKS user and password are required" }];
       }
       let bridgeClaim: dk.BridgeClaim | undefined;
@@ -816,7 +816,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         const clientLocal = dk.isClientConnType(nextConnType);
         if (!direct && !clientLocal) {
           const dksUser =
-            body.dksUser === undefined ? gate.dksUser : dk.toText(body.dksUser).trim();
+            body.dksUser === undefined ? gate.dksUser : dk.bodyText(body.dksUser, 'dksUser').trim();
           if (!dksUser || !(body.dksPassword || gate.dksPassword))
             return [400, { error: "The gate's DKS user and password are required" }];
         }
@@ -828,7 +828,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         if (
           body.masterCode !== undefined &&
           body.masterCode !== null &&
-          dk.toText(body.masterCode).trim() !== ''
+          dk.bodyText(body.masterCode, 'masterCode').trim() !== ''
         ) {
           dk.checkMasterCode(body.masterCode);
         }
@@ -1145,7 +1145,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(
       route('POST', `${G}/users`, 'gate-admin', async ({ session, gate, body }) => {
         const role = dk.checkRole(body.role || 'readonly');
-        if (await dk.getUser(store, dk.toText(body.username))) {
+        if (await dk.getUser(store, dk.bodyText(body.username, 'username'))) {
           return [
             409,
             {
@@ -1238,7 +1238,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(
       route('POST', `${G}/share`, 'gate-admin', async ({ session, gate, body }) => {
         const role = dk.checkRole(body.role || 'readonly');
-        const rawTarget = dk.toText(body.username ?? body.identifier ?? body.email);
+        const rawTarget = dk.bodyText(body.username ?? body.identifier ?? body.email, 'username');
         const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
         const [name, site] = await Promise.all([
           gateName(gate.phoneNumber),
@@ -1599,7 +1599,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       route('POST', `${G}/alerts/test`, 'gate-admin', async ({ session, gate, body }) => {
         let category: dk.AlertCategory = 'gateFailures';
         if (body.category !== undefined && body.category !== null && body.category !== '') {
-          const rawCat = dk.toText(body.category).trim();
+          const rawCat = dk.bodyText(body.category, 'category').trim();
           if (!dk.ALERT_CATEGORIES.includes(rawCat as dk.AlertCategory)) {
             return [400, { error: `Unknown alert category "${rawCat}"` }];
           }

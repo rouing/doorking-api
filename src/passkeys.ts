@@ -16,7 +16,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { all, one, run, type Store } from './db.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { userKey } from './users.ts';
 import type { PasskeyInfo } from './types.ts';
 import { httpError, UnknownPasskeyError } from './errors.ts';
@@ -230,7 +230,7 @@ async function savePasskey(
   registration: Registration,
 ): Promise<PasskeyInfo> {
   const name = userKey(username);
-  const title = toText(label).trim() || 'Passkey';
+  const title = bodyText(label, 'label').trim() || 'Passkey';
   if (title.length > NAME_MAX)
     throw httpError(`The passkey name must be at most ${NAME_MAX} characters`);
   let verification;
@@ -487,7 +487,7 @@ export async function renamePasskey(
   id: string,
   label: unknown,
 ): Promise<void> {
-  const title = toText(label).trim();
+  const title = bodyText(label, 'label').trim();
   if (!title || title.length > NAME_MAX)
     throw httpError(`Give the passkey a name of 1-${NAME_MAX} characters`);
   if (

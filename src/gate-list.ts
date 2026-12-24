@@ -35,7 +35,7 @@ import {
 } from './types.ts';
 import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import {
   checkConnType,
@@ -240,7 +240,7 @@ export function checkSystemFamily(value: unknown): SystemFamily {
 }
 
 const blankInput = (value: unknown): boolean =>
-  value === undefined || value === null || toText(value).trim() === '';
+  value === undefined || value === null || bodyText(value, 'value').trim() === '';
 const REVISION_RE = /^[A-Z]$/;
 
 /**
@@ -362,7 +362,7 @@ export function checkPhone(phone: unknown): string {
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function checkMasterCode(code: unknown): string {
-  const trimmed = toText(code).trim();
+  const trimmed = bodyText(code, 'masterCode').trim();
   if (!/^\d{4}$/.test(trimmed)) throw httpError('Master code must be 4 digits');
   return trimmed;
 }
@@ -379,8 +379,8 @@ export function checkRole(role: unknown): GateRole {
   return role as GateRole;
 }
 const checkDksLogin = (user: unknown, password: unknown) => {
-  const name = toText(user).trim();
-  const secret = toText(password);
+  const name = bodyText(user, 'dksUser').trim();
+  const secret = bodyText(password, 'dksPassword');
   if (!name || !secret) throw httpError("The gate's DKS user and password are required");
   return { u: name, pw: secret };
 };
@@ -909,8 +909,11 @@ export function mergeGateLogin(
   const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
   const link = checkGateLink(
     {
-      dksUser: change.dksUser !== undefined ? toText(change.dksUser).trim() : gate.dksUser,
-      dksPassword: change.dksPassword ? toText(change.dksPassword) : gate.dksPassword,
+      dksUser:
+        change.dksUser !== undefined ? bodyText(change.dksUser, 'dksUser').trim() : gate.dksUser,
+      dksPassword: change.dksPassword
+        ? bodyText(change.dksPassword, 'dksPassword')
+        : gate.dksPassword,
       dksPhone: pick(change.dksPhone, gate.dksPhone),
       netHost: pick(change.netHost, gate.netHost),
       netPort: pick(change.netPort, gate.netPort),

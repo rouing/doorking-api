@@ -91,7 +91,11 @@ export async function verifyBridgeClaim(
 
   let canonicalCode: string | null = null;
   const rawClaim = input.claimCode;
-  if (rawClaim !== undefined && rawClaim !== null && dk.toText(rawClaim).trim() !== '') {
+  if (
+    rawClaim !== undefined &&
+    rawClaim !== null &&
+    dk.bodyText(rawClaim, 'claimCode').trim() !== ''
+  ) {
     canonicalCode = dk.normalizeClaimCode(rawClaim);
   } else if (!bootButtonActive) {
     return [

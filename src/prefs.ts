@@ -16,7 +16,7 @@ import type {
 } from './types.ts';
 import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { MAX_CARD_NUMBER, MIN_CARD_NUMBER } from './board-files.ts';
 
 export type { AlertExtraRecipient, GateAlertSettings, RepeatedDeniedRule };
@@ -64,13 +64,13 @@ export function normalizeGateAlertSettings(raw: unknown): GateAlertSettings {
       const rec = item as Record<string, unknown>;
       const email = checkEmail(rec.email);
       if (!email) throw httpError(`Recipient ${rowNum}: enter a valid email address`);
-      const label = toText(rec.label).trim().slice(0, EXTRA_LABEL_MAX);
+      const label = bodyText(rec.label, 'label').trim().slice(0, EXTRA_LABEL_MAX);
       if (!Array.isArray(rec.categories) || rec.categories.length === 0) {
         throw httpError(`Recipient ${email}: select at least one alert category`);
       }
       const categories: AlertCategory[] = [];
       for (const c of rec.categories) {
-        const cat = toText(c).trim();
+        const cat = bodyText(c, 'category').trim();
         if (!ALERT_CATEGORY_SET.has(cat)) throw httpError(`Unknown alert category "${cat}"`);
         if (!categories.includes(cat as AlertCategory)) categories.push(cat as AlertCategory);
       }
@@ -188,9 +188,9 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
       item && typeof item === 'object'
         ? (item as Partial<Record<keyof DeviceRange, unknown>>)
         : null;
-    const name = toText(range?.name).trim();
-    const from = toText(range?.from).trim();
-    const to = toText(range?.to).trim();
+    const name = bodyText(range?.name, 'name').trim();
+    const from = bodyText(range?.from, 'from').trim();
+    const to = bodyText(range?.to, 'to').trim();
     if (!name && !from && !to) continue;
     const rowNumber = index + 1;
     if (!name) throw httpError(`Row ${rowNumber}: enter a device name`);

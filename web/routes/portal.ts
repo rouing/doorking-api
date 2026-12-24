@@ -536,7 +536,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const { prefs, portal, isAdmin, unit } = await resolveOwnedUnit(
             gate,
             session.user,
-            dk.toText(body.code) || undefined,
+            dk.bodyText(body.code, 'code') || undefined,
           );
           if (!portal.buzzEnabled && !isAdmin)
             return [403, { error: 'Remote gate opening is not enabled for this community.' }];
@@ -664,7 +664,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const { portal, unit } = await resolveResidentContext(
             gate,
             session.user,
-            dk.toText(body.code) || undefined,
+            dk.bodyText(body.code, 'code') || undefined,
           );
           if (portal.maxRerollsPerDay <= 0)
             return [403, { error: 'Entry code rerolling is turned off for this gate.' }];
@@ -773,7 +773,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const { portal, unit } = await resolveResidentContext(
             gate,
             session.user,
-            dk.toText(body.code) || undefined,
+            dk.bodyText(body.code, 'code') || undefined,
           );
           const opts = await editOpts(gate);
           const actionWord = hidden ? 'hid' : 'showed';
@@ -864,10 +864,10 @@ export function portalRoutes(modules: Modules): Route[] {
         const { unit } = await resolveResidentContext(
           gate,
           session.user,
-          dk.toText(body.code) || undefined,
+          dk.bodyText(body.code, 'code') || undefined,
         );
         const txSource = body.txSource === 'portal' ? 'portal' : 'gate';
-        const txKey = dk.toText(body.txKey).trim();
+        const txKey = dk.bodyText(body.txKey, 'txKey').trim();
         const rows = await ownActivityRows(gate, unit, 200);
         const match = rows.find((r) => (r.source || 'gate') === txSource && r.txKey === txKey);
         if (!match) return [404, { error: "Transaction not found in your unit's activity." }];
@@ -880,7 +880,7 @@ export function portalRoutes(modules: Modules): Route[] {
           txKey,
           txTs: new Date(match.ts).toISOString(),
           txSummary,
-          note: dk.toText(body.note),
+          note: dk.bodyText(body.note, 'note'),
         });
         if (created) {
           await gateAlert(
@@ -924,7 +924,7 @@ export function portalRoutes(modules: Modules): Route[] {
         const { portal, unit } = await resolveResidentContext(
           gate,
           session.user,
-          dk.toText(body.code) || undefined,
+          dk.bodyText(body.code, 'code') || undefined,
         );
         if (!portal.allowRequests)
           return [403, { error: 'Change requests are not enabled on this gate.' }];
@@ -962,7 +962,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const { prefs, list, unit } = await resolveResidentContext(
             gate,
             session.user,
-            dk.toText(body.code) || undefined,
+            dk.bodyText(body.code, 'code') || undefined,
           );
           return sendInstructionsPdf(reply, {
             residentName: unit.name,
@@ -1012,7 +1012,7 @@ export function portalRoutes(modules: Modules): Route[] {
             gate.phoneNumber,
             Number(params.id),
             session.user,
-            dk.toText(body.reviewNote),
+            dk.bodyText(body.reviewNote, 'reviewNote'),
           );
           return [200, { report }];
         },
@@ -1044,7 +1044,7 @@ export function portalRoutes(modules: Modules): Route[] {
                 ? 'rejected'
                 : '';
           if (!decision) return [400, { error: 'decision must be approved or rejected' }];
-          const reviewNote = dk.toText(body.reviewNote).trim();
+          const reviewNote = dk.bodyText(body.reviewNote, 'reviewNote').trim();
           const requestId = Number(params.id);
           const opts = await editOpts(gate);
           const result = await serial(gate.phoneNumber, () =>

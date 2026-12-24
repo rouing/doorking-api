@@ -8,7 +8,7 @@
 import { all, one, run, type Store, phoneDigits } from './db.ts';
 import { httpError } from './errors.ts';
 import { NOTE_MAX } from './shared.ts';
-import { noteKey, toText } from './text.ts';
+import { bodyText, noteKey } from './text.ts';
 export { noteKey };
 
 /**
@@ -62,7 +62,7 @@ export async function setNote(
   note: unknown,
   user: string,
 ): Promise<string> {
-  const text = toText(note).trim();
+  const text = bodyText(note, 'note').trim();
   if (text.length > NOTE_MAX) throw httpError(`A note is at most ${NOTE_MAX} characters`);
   if (!text) {
     await run(store, 'DELETE FROM notes WHERE phone = $1 AND code = $2', [

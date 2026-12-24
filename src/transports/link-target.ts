@@ -7,7 +7,7 @@
 
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
-import { toText } from '../text.ts';
+import { bodyText } from '../text.ts';
 import type { SystemFamily } from '../types.ts';
 
 /** The default Series-30 network module port. */
@@ -39,7 +39,7 @@ export const COM_PORT_RE = /^COM\d+$/;
  * normalized (`::ffff:192.168.1.50` -> `192.168.1.50`, `2001:0db8::1` -> `2001:db8::1`).
  */
 export function canonicalNetHost(host: unknown): string {
-  let name = toText(host).trim();
+  let name = bodyText(host, 'netHost').trim();
   if (name.startsWith('[') && name.endsWith(']')) name = name.slice(1, -1);
   name = name.replace(/\.$/, '').toLowerCase();
   return ipaddr.isValid(name) ? ipaddr.process(name).toString() : name;
@@ -77,7 +77,7 @@ export function checkNetPort(port: unknown, defaultPort = DEFAULT_NET_PORT): num
 
 /** Checks a serial device name's format (`/dev/tty*` or `COM*`); throws HTTP 400 when blank or malformed. */
 export function checkSerialDevice(device: unknown): string {
-  const name = toText(device).trim();
+  const name = bodyText(device, 'serialDevice').trim();
   if (!name) throw httpError("The gate's serial device is required for an rs232 connection");
   if (!SERIAL_DEVICE_RE.test(name))
     throw httpError(

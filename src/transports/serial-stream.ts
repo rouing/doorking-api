@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import { httpError } from '../errors.ts';
-import { toText } from '../text.ts';
+import { bodyText } from '../text.ts';
 import type { TransportsConfig } from '../config.ts';
 import { byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
 import type { ByteStream } from '@rouing/doorking-protocol/series30';
@@ -71,7 +71,7 @@ export function canonicalSerialDevice(
   device: unknown,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const name = toText(device).trim();
+  const name = bodyText(device, 'serialDevice').trim();
   if (!name) return '';
   if (platform === 'win32') return COM_PORT_RE.test(name.toUpperCase()) ? name.toUpperCase() : name;
   try {

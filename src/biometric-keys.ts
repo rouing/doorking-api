@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { all, one, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { TtlMap } from './shared.ts';
-import { toText } from './text.ts';
+import { bodyText, toText } from './text.ts';
 import { userKey } from './users.ts';
 
 const CHALLENGE_TTL_MS = 2 * 60 * 1000;
@@ -93,10 +93,10 @@ export async function registerBiometricKey(
 ): Promise<BiometricKeyInfo> {
   const user = userKey(username);
   const { spkiBase64 } = parseP256SpkiKey(params.publicKeySpki);
-  const keyId = toText(params.keyId).trim() || crypto.randomUUID();
+  const keyId = bodyText(params.keyId, 'keyId').trim() || crypto.randomUUID();
   if (!/^[A-Za-z0-9._-]{8,128}$/.test(keyId)) throw httpError('Invalid biometric key ID');
   const label =
-    toText(params.label ?? 'Android')
+    bodyText(params.label ?? 'Android', 'label')
       .trim()
       .slice(0, 80) || 'Android';
   const hash = params.sessionHash ? String(params.sessionHash).trim() || null : null;
@@ -184,7 +184,7 @@ export async function issueBiometricChallenge(
   username: string,
   keyId: unknown,
 ): Promise<{ challenge: string; keyId: string }> {
-  const id = toText(keyId).trim();
+  const id = bodyText(keyId, 'keyId').trim();
   if (!id) throw httpError('Biometric key ID is required');
   const row = await one<BiometricKeyRow>(
     store,
@@ -204,9 +204,9 @@ export async function verifyBiometricSignature(
   username: string,
   params: { keyId?: unknown; challenge?: unknown; signature?: unknown },
 ): Promise<void> {
-  const id = toText(params.keyId).trim();
-  const challenge = toText(params.challenge).trim();
-  const sigB64 = toText(params.signature).trim();
+  const id = bodyText(params.keyId, 'keyId').trim();
+  const challenge = bodyText(params.challenge, 'challenge').trim();
+  const sigB64 = bodyText(params.signature, 'signature').trim();
   if (!id || !challenge || !sigB64) throw httpError('Missing biometric signature fields');
   const row = await one<BiometricKeyRow>(
     store,
@@ -231,9 +231,9 @@ export async function verifyBiometricStepUp(
   username: string,
   params: { keyId?: unknown; challenge?: unknown; signature?: unknown },
 ): Promise<void> {
-  const id = toText(params.keyId).trim();
-  const challenge = toText(params.challenge).trim();
-  const sigB64 = toText(params.signature).trim();
+  const id = bodyText(params.keyId, 'keyId').trim();
+  const challenge = bodyText(params.challenge, 'challenge').trim();
+  const sigB64 = bodyText(params.signature, 'signature').trim();
   if (!id || !challenge || !sigB64) throw httpError('Missing biometric signature fields');
   if (!challenges.consume(challenge, username, id)) {
     throw httpError('Biometric challenge expired or invalid. Try again.', 403);

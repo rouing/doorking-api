@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { toText } from './text.ts';
+import { bodyText } from './text.ts';
 import { createSafeFetch, isBlockedHost } from './net-safety.ts';
 import type { WebhookDelivery, WebhookEvent, WebhookInfo } from './types.ts';
 
@@ -77,7 +77,7 @@ const fromDeliveryRow = (row: DeliveryRow): WebhookDelivery => ({
  * identifiers, loopback/private/link-local literal IPs, and `.local`/`.localhost` hostnames.
  */
 export function checkWebhookUrl(given: unknown, allowLocal = false, label = 'Webhook URL'): string {
-  const raw = toText(given).trim();
+  const raw = bodyText(given, label).trim();
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -154,7 +154,7 @@ export async function createWebhook(
   ]);
   if (existing.length >= MAX_WEBHOOKS_PER_GATE)
     throw httpError(`At most ${MAX_WEBHOOKS_PER_GATE} webhooks per gate`);
-  const name = toText(input.name).trim();
+  const name = bodyText(input.name, 'name').trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = checkWebhookUrl(input.url, allowLocal);
   const events = checkWebhookEvents(input.events);
@@ -213,7 +213,7 @@ export async function updateWebhook(
     id,
   ]);
   if (!row) throw httpError('Webhook not found', 404);
-  const name = input.name === undefined ? row.name : toText(input.name).trim();
+  const name = input.name === undefined ? row.name : bodyText(input.name, 'name').trim();
   if (!name || name.length > 60) throw httpError('Give the webhook a name of 1-60 characters');
   const url = input.url === undefined ? row.url : checkWebhookUrl(input.url, allowLocal);
   const events = input.events === undefined ? row.events : checkWebhookEvents(input.events);

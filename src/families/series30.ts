@@ -72,7 +72,7 @@ import {
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '@rouing/doorking-protocol/series30';
-import { checkEmail, toText } from '../text.ts';
+import { bodyText, checkEmail } from '../text.ts';
 import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow, SendChange } from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
@@ -451,13 +451,15 @@ export const series30Adapter: GateFamilyAdapter = {
       return { code: target, row };
     },
     validateCreateBody(body) {
-      const isVendor = body.vendor === true || toText(body.type).toLowerCase() === 'vendor';
+      const isVendor =
+        body.vendor === true || bodyText(body.type, 'type').toLowerCase() === 'vendor';
       if (!isVendor && body.email !== undefined) checkEmail(body.email);
-      const previewCode = toText(body.directoryCode).trim();
+      const previewCode = bodyText(body.directoryCode, 'directoryCode').trim();
       return { previewSummary: `Added ${isVendor ? 'vendor' : 'resident'} ${previewCode}`.trim() };
     },
     createResident(files, mode, body, opts) {
-      const isVendor = body.vendor === true || toText(body.type).toLowerCase() === 'vendor';
+      const isVendor =
+        body.vendor === true || bodyText(body.type, 'type').toLowerCase() === 'vendor';
       checkName(body.name);
       const { email: _email, portalEnabled: _portal, type: _type, ...fields } = body;
       const preserveHidden = typeof body.hidden === 'boolean';
@@ -465,11 +467,11 @@ export const series30Adapter: GateFamilyAdapter = {
       const afterBufs = tidyBoard(
         applyShownRule(
           addEntry(beforeBufs, { ...(fields as ResidentEdit), vendor: isVendor }, opts),
-          toText(body.directoryCode),
+          bodyText(body.directoryCode, 'directoryCode'),
           { preserveHidden },
         ),
       );
-      const createdCode = toText(body.directoryCode)
+      const createdCode = bodyText(body.directoryCode, 'directoryCode')
         .replace(/\D/g, '')
         .padStart(namesDirDigits(afterBufs.names), '0');
       const summary = `Added ${isVendor ? 'vendor' : 'resident'} ${createdCode}`.trim();
@@ -511,7 +513,9 @@ export const series30Adapter: GateFamilyAdapter = {
     bulkResidents(files, mode, action, rawCodes, { securityLevel, editOpts }) {
       const beforeBufs = toBoardBuffers(files, mode);
       const digits = namesDirDigits(beforeBufs.names);
-      const codes = [...new Set(rawCodes.map((c) => toText(c).trim().padStart(digits, '0')))];
+      const codes = [
+        ...new Set(rawCodes.map((c) => bodyText(c, 'directoryCode').trim().padStart(digits, '0'))),
+      ];
       const handlers: Record<
         DirectoryBulkAction,
         (bufs: BoardBuffers, code: string) => BoardBuffers
@@ -560,7 +564,7 @@ export const series30Adapter: GateFamilyAdapter = {
         const item = (raw && typeof raw === 'object' ? raw : {}) as ResidentEdit & {
           note?: unknown;
         };
-        const rawCode = toText(item.directoryCode).trim();
+        const rawCode = bodyText(item.directoryCode, 'directoryCode').trim();
         const code = rawCode ? rawCode.padStart(digits, '0') : '';
         try {
           if (!code) throw httpError('Directory code is required');
