@@ -2417,16 +2417,14 @@ test('A-6: GET /bridges/:id/audit clamps limit=500 with usable nextBefore cursor
       owner: 'adminuser',
       gatePhone: '5551234567',
     });
-    await Promise.all(
-      Array.from({ length: 205 }, () =>
-        dk.writeBridgeAudit(store, {
-          deviceId: kp.deviceId,
-          gatePhone: '5551234567',
-          actor: 'adminuser',
-          action: 'test_event',
-        }),
-      ),
-    );
+    for (let i = 0; i < 205; i++) {
+      await dk.writeBridgeAudit(store, {
+        deviceId: kp.deviceId,
+        gatePhone: '5551234567',
+        actor: 'adminuser',
+        action: 'test_event',
+      });
+    }
     const badLimit = await httpJson(
       port,
       'GET',
