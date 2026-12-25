@@ -2,7 +2,7 @@
  * @module src/migrations
  *
  * Schema bootstrap and numbered, advisory-locked migrations applied by `openStore()` (src/db.ts).
- * Greenfield databases run `sql/schema.sql` and seed baseline versions `1..6`. Existing databases execute each
+ * Greenfield databases run `sql/schema.sql` and seed all registered baseline versions. Existing databases execute each
  * pending migration in its own advisory-locked transaction, re-checking `schema_migrations` after acquiring the lock.
  */
 import fs from 'node:fs';
@@ -452,6 +452,13 @@ const MIGRATIONS: readonly Migration[] = [
       await tx.db.query(MIGRATION_0006_SQL);
     },
   },
+  {
+    version: 7,
+    name: '0007_managed_gates_conn_type_check',
+    apply: async (tx) => {
+      await tx.db.query(MIGRATION_0007_SQL);
+    },
+  },
 ];
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
@@ -637,6 +644,27 @@ BEGIN
       EXECUTE format('DROP INDEX %I.%I', v_schema, v_pair.old_name);
     END IF;
   END LOOP;
+END $$;
+`;
+
+// Adds managed_gates_conn_type_check matching protocol CONN_TYPES on existing schemas (idempotent).
+const MIGRATION_0007_SQL = `
+DO $$
+DECLARE
+  v_schema TEXT := current_schema();
+  v_reg REGCLASS := to_regclass(format('%I.managed_gates', v_schema));
+BEGIN
+  IF v_reg IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = v_reg AND conname = 'managed_gates_conn_type_check'
+  ) THEN
+    EXECUTE format(
+      'ALTER TABLE %I.managed_gates ADD CONSTRAINT managed_gates_conn_type_check CHECK (conn_type IN (%L, %L, %L, %L, %L, %L, %L, %L))',
+      v_schema,
+      'dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem',
+      'network_tcp', 'rs232', 'serial_bridge', 'local_serial'
+    );
+  END IF;
 END $$;
 `;
 

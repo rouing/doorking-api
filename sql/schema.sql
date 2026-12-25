@@ -28,7 +28,14 @@ CREATE INDEX IF NOT EXISTS bridge_devices_owner_idx ON bridge_devices (owner) WH
 CREATE INDEX IF NOT EXISTS bridge_devices_gate_phone_idx ON bridge_devices (gate_phone);
 CREATE TABLE IF NOT EXISTS managed_gates (phone TEXT PRIMARY KEY, master_code TEXT NOT NULL, dks_user TEXT NOT NULL,
   dks_password TEXT NOT NULL, added_by TEXT NOT NULL, added_at TIMESTAMPTZ NOT NULL,
-  verified BOOLEAN NOT NULL DEFAULT true, conn_type TEXT NOT NULL DEFAULT 'dks_cellular',
+  verified BOOLEAN NOT NULL DEFAULT true,
+  conn_type TEXT NOT NULL DEFAULT 'dks_cellular'
+    CONSTRAINT managed_gates_conn_type_check CHECK (
+      conn_type IN (
+        'dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem',
+        'network_tcp', 'rs232', 'serial_bridge', 'local_serial'
+      )
+    ),
   system_family TEXT NOT NULL
     CONSTRAINT managed_gates_system_family_check CHECK (system_family IN ('series30', 'series4e', 'series1812')),
   board_info JSONB,

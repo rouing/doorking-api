@@ -1092,6 +1092,13 @@ test(
       ).conn_type,
       'dks_data_ip',
     );
+    await assert.rejects(
+      dk.run(store, "UPDATE managed_gates SET conn_type = 'garbage' WHERE phone = '5550101'"),
+      (err: Error & { code?: string; constraint?: string }) =>
+        err.code === '23514' && err.constraint === 'managed_gates_conn_type_check',
+    );
+    // Even if the DB constraint were absent, rowConnType still fails closed rather than picking a fallback.
+    await dk.run(store, 'ALTER TABLE managed_gates DROP CONSTRAINT managed_gates_conn_type_check');
     await dk.run(store, "UPDATE managed_gates SET conn_type = 'garbage' WHERE phone = '5550101'");
     await assert.rejects(dk.getGate(store, '5550101'), {
       message: 'Invalid stored conn_type: garbage',

@@ -16,7 +16,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..6 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..7 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -35,6 +35,7 @@ test(
           [4, '0004_step_up_and_console_auth'],
           [5, '0005_backfill_history_field_keys'],
           [6, '0006_normalize_sql_naming_and_identity'],
+          [7, '0007_managed_gates_conn_type_check'],
         ],
       );
 
@@ -730,6 +731,64 @@ test(
         await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
         await cleanup.end();
       }
+    }
+  }),
+);
+
+test(
+  'migration 0007 adds managed_gates_conn_type_check idempotently and enforces CONN_TYPES',
+  withDir(async (dir: string) => {
+    const { keyFile } = makeKeyFile(dir);
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    try {
+      // Simulate a pre-0007 schema: drop the CHECK constraint and delete version 7 record.
+      await dk.run(
+        store,
+        'ALTER TABLE managed_gates DROP CONSTRAINT managed_gates_conn_type_check',
+      );
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 7');
+      await dk.closeStore(store);
+
+      // Re-opening runs migration 0007 and restores managed_gates_conn_type_check.
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+      const constraint = await dk.one<{ conname: string }>(
+        store,
+        `SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+         WHERE n.nspname = $1 AND c.conrelid = to_regclass(format('%I.managed_gates', $1))
+           AND c.conname = 'managed_gates_conn_type_check'`,
+        [schema],
+      );
+      assert.equal(constraint?.conname, 'managed_gates_conn_type_check');
+
+      // Every canonical CONN_TYPES value is accepted by the DB constraint.
+      for (let i = 0; i < dk.CONN_TYPES.length; i++) {
+        const connType = dk.CONN_TYPES[i];
+        await dk.run(
+          store,
+          `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type, system_family)
+           VALUES ($1, '0000', 'u', 'p', 'admin', now(), $2, 'series30')`,
+          [`555020${i}`, connType],
+        );
+      }
+
+      // Unknown conn_type values are rejected with check_violation (23514).
+      await assert.rejects(
+        dk.run(
+          store,
+          `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type, system_family)
+           VALUES ('5550299', '0000', 'u', 'p', 'admin', now(), 'bogus_transport', 'series30')`,
+        ),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_conn_type_check',
+      );
+
+      // Replay migration 0007 on an already-constrained table is a clean no-op.
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 7');
+      await dk.closeStore(store);
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    } finally {
+      await dropStore(store);
     }
   }),
 );
