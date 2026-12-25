@@ -1029,10 +1029,16 @@ export async function createResidentRequest(
   if (!['phone', 'hidden', 'cardIssue', 'other'].includes(kind)) {
     throw httpError('Request kind must be phone, hidden, cardIssue, or other');
   }
-  const payload =
-    entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
-      ? (entry.payload as Record<string, unknown>)
-      : {};
+  if (entry.payload !== undefined) {
+    if (
+      entry.payload === null ||
+      typeof entry.payload !== 'object' ||
+      Array.isArray(entry.payload)
+    ) {
+      throw httpError('payload must be an object', 400);
+    }
+  }
+  const payload = (entry.payload ?? {}) as Record<string, unknown>;
   const note = bodyText(entry.note, 'note').trim().slice(0, 500);
   const row = await one<ResidentRequestRow>(
     store,

@@ -1529,3 +1529,42 @@ test(
     );
   }),
 );
+
+test(
+  'A-3: PUT /residents/:code treats null securityLevel and elevatorRef as absent',
+  withServer(async ({ store, call }) => {
+    await dk.createUser(store, {
+      username: 'alice',
+      password: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'alice');
+    await pullInto(store);
+    const cookie = await signIn(call, 'alice', PW);
+    const G = `/api/gates/${GATE_A.phoneNumber}`;
+
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/residents/101`, {
+          cookie,
+          body: { securityLevel: 5, elevatorRef: 3 },
+        })
+      ).status,
+      200,
+    );
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/residents/101`, {
+          cookie,
+          body: { securityLevel: null, elevatorRef: null },
+        })
+      ).status,
+      200,
+    );
+    const after = await call('GET', `${G}/residents/101`, { cookie });
+    assert.strictEqual(after.status, 200);
+    assert.strictEqual(after.body.securityLevel, 5);
+    assert.strictEqual(after.body.elevatorRef, 3);
+  }),
+);

@@ -12,6 +12,9 @@ import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
+import { createFastifyServer } from '../web/requests.ts';
+import type { Modules } from '../web/modules.ts';
+import { route } from '../web/routing.ts';
 import { openSerialStream, validateSerialTarget } from '../src/transports/serial-stream.ts';
 import { pullResidentsImage } from '@rouing/doorking-protocol/series30';
 import {
@@ -1087,7 +1090,7 @@ test(
         ],
         [{ boardModel: '1833', boardRevision: 'K', serialBaud: 19200 }, removed('K')],
         [
-          { boardModel: '1838', boardRevision: 'K', serialBaud: '19200' },
+          { boardModel: '1838', boardRevision: 'K', serialBaud: 19200 },
           removed('K').replace('M or later', 'L or later'),
         ],
         [
@@ -2498,7 +2501,7 @@ test('SB-3, UD-B9, residentGateFailure: bridge transport lockKey, push remapping
           read: (c, t) => inner.read(c, t),
           write: async (d) => {
             if (dropAfterBody && d.length >= 100) {
-              throw linkError(dk.BRIDGE_DISCONNECTED, 502);
+              throw linkError(dk.BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
             }
             if (d.length === 1 && d[0] === dk.S30.D) dropAfterBody = true;
             return inner.write(d);
@@ -2514,4 +2517,210 @@ test('SB-3, UD-B9, residentGateFailure: bridge transport lockKey, push remapping
     (err: Error & { status?: number }) =>
       err.status === 502 && err.message === dk.BRIDGE_LOST_DURING_SEND,
   );
+});
+
+test('PB-17: LinkError.linkCode tags stream errors, remaps post-body bridge refusals, excludes Series30Error, and never leaks in HTTP JSON', async () => {
+  // 1. byteStreamOf tags write timeout, connection closed, receive buffer overflow, and socket errors with linkCode (never .code).
+  const overflowDuplex = new EventEmitter() as EventEmitter & DuplexLike;
+  overflowDuplex.write = (_data, cb) => cb(null);
+  const overflowStream = byteStreamOf(overflowDuplex, async () => {}, 100);
+  overflowDuplex.emit('data', new Uint8Array(MAX_BUFFER_BYTES + 1));
+  await assert.rejects(overflowStream.read(1, 50), (err: unknown) => {
+    const e = err as dk.LinkError & { code?: unknown };
+    return e.linkCode === 'RECEIVE_BUFFER_OVERFLOW' && e.code === undefined && e.status === 502;
+  });
+
+  const timeoutDuplex = new EventEmitter() as EventEmitter & DuplexLike;
+  timeoutDuplex.write = () => {};
+  const timeoutStream = byteStreamOf(timeoutDuplex, async () => {}, 10);
+  await assert.rejects(timeoutStream.write(Uint8Array.of(0x41)), (err: unknown) => {
+    const e = err as dk.LinkError & { code?: unknown };
+    return e.linkCode === 'WRITE_TIMEOUT' && e.code === undefined && e.status === 502;
+  });
+
+  const closedDuplex = new EventEmitter() as EventEmitter & DuplexLike;
+  closedDuplex.write = (_data, cb) => cb(null);
+  const closedStream = byteStreamOf(closedDuplex, async () => {}, 100);
+  await closedStream.close();
+  await assert.rejects(closedStream.read(1, 50), (err: unknown) => {
+    const e = err as dk.LinkError & { code?: unknown };
+    return e.linkCode === 'CONNECTION_CLOSED' && e.code === undefined && e.status === 502;
+  });
+
+  const sockDuplex = new EventEmitter() as EventEmitter & DuplexLike;
+  sockDuplex.write = (_data, cb) => cb(null);
+  const sockStream = byteStreamOf(sockDuplex, async () => {}, 100);
+  sockDuplex.emit(
+    'error',
+    Object.assign(new Error('192.0.2.1:1040 reset'), { code: 'ECONNRESET' }),
+  );
+  await assert.rejects(sockStream.read(1, 50), (err: unknown) => {
+    const e = err as dk.LinkError & { code?: unknown };
+    return e.linkCode === 'SOCKET_ERROR' && e.code === undefined && e.status === 502;
+  });
+
+  // 2. Mid-body bridge disconnect followed by busy (409/503) refusal remaps to BRIDGE_LOST_DURING_SEND (502).
+  const safeFiles = syntheticFiles();
+  const board = new Board(dk.packFullHttpBin(safeFiles));
+  const bridgeGate: dk.TransportGate = {
+    phoneNumber: '5550177',
+    systemFamily: 'series30',
+    connType: 'serial_bridge',
+    bridgeDevice: 'dks-test-17',
+    masterCode: '1234',
+  };
+  const makeBridgeTransport = (openStream: () => Promise<dk.ByteStream>) =>
+    dk.createGateTransport(bridgeGate, {
+      transports: {
+        network: NET,
+        serial: SERIAL,
+        bridge: { enabled: true, timing: {}, creditWindowBytes: 2048, radioQueries: false },
+      },
+      client: () => {
+        throw new Error('no DKS Cloud');
+      },
+      hooks: { timing: FAST, openStream },
+    });
+
+  // First connect opens and drops after D (bodyStarted = true); retry returns BRIDGE_IN_USE (409) -> remapped to 502 BRIDGE_LOST_DURING_SEND.
+  let attempt = 0;
+  let sawBodyStart = false;
+  const busyTransport = dk.createGateTransport(bridgeGate, {
+    transports: {
+      network: NET,
+      serial: SERIAL,
+      bridge: { enabled: true, timing: {}, creditWindowBytes: 2048, radioQueries: false },
+    },
+    client: () => {
+      throw new Error('no DKS Cloud');
+    },
+    hooks: {
+      timing: { ...FAST, sessionRetries: 2 },
+      openStream: async () => {
+        attempt++;
+        if (attempt === 1) {
+          const inner = await board.open(bridgeGate);
+          return {
+            read: (c, t) => inner.read(c, t),
+            write: async (d) => {
+              if (sawBodyStart && d.length >= 100) {
+                throw linkError(dk.BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
+              }
+              if (d.length === 1 && d[0] === dk.S30.D) sawBodyStart = true;
+              return inner.write(d);
+            },
+            drain: (ms) => inner.drain(ms),
+            close: () => inner.close(),
+          };
+        }
+        throw linkError(dk.BRIDGE_IN_USE, 409, undefined, 'BRIDGE_IN_USE');
+      },
+    },
+  });
+  await assert.rejects(
+    busyTransport.push({} as dk.SessionParams, { files: safeFiles }),
+    (err: unknown) => {
+      const e = err as dk.LinkError;
+      return sawBodyStart && e.status === 502 && e.message === dk.BRIDGE_LOST_DURING_SEND;
+    },
+  );
+  assert.equal(attempt, 2);
+
+  // Receive overflow after body start also remaps to BRIDGE_LOST_DURING_SEND (502).
+  let overflowBodyStarted = false;
+  const overflowTransport = makeBridgeTransport(async () => {
+    const inner = await board.open(bridgeGate);
+    return {
+      read: (c, t) => inner.read(c, t),
+      write: async (d) => {
+        if (overflowBodyStarted && d.length >= 100) {
+          throw linkError(
+            'Gate stream exceeded receive buffer limit',
+            502,
+            undefined,
+            'RECEIVE_BUFFER_OVERFLOW',
+          );
+        }
+        if (d.length === 1 && d[0] === dk.S30.D) overflowBodyStarted = true;
+        return inner.write(d);
+      },
+      drain: (ms) => inner.drain(ms),
+      close: () => inner.close(),
+    };
+  });
+  await assert.rejects(
+    overflowTransport.push({} as dk.SessionParams, { files: safeFiles }),
+    (err: unknown) => {
+      const e = err as dk.LinkError;
+      return overflowBodyStarted && e.status === 502 && e.message === dk.BRIDGE_LOST_DURING_SEND;
+    },
+  );
+
+  // Series30Error (no linkCode) is NOT remapped to BRIDGE_LOST_DURING_SEND.
+  const s30Err = new dk.Series30Error('Board changed out of band', false);
+  let s30BodyStarted = false;
+  const s30Transport = makeBridgeTransport(async () => {
+    const inner = await board.open(bridgeGate);
+    return {
+      read: (c, t) => inner.read(c, t),
+      write: async (d) => {
+        if (s30BodyStarted && d.length >= 100) throw s30Err;
+        if (d.length === 1 && d[0] === dk.S30.D) s30BodyStarted = true;
+        return inner.write(d);
+      },
+      drain: (ms) => inner.drain(ms),
+      close: () => inner.close(),
+    };
+  });
+  await assert.rejects(
+    s30Transport.push({} as dk.SessionParams, { files: safeFiles }),
+    (err: unknown) => err === s30Err,
+  );
+
+  // 3. linkError never sets .code, so errorReply never serializes linkCode into HTTP JSON.
+  const tagged = linkError(dk.BRIDGE_DISCONNECTED, 502, 'host:1040', 'BRIDGE_DISCONNECTED');
+  assert.equal(tagged.linkCode, 'BRIDGE_DISCONNECTED');
+  assert.equal('code' in tagged, false);
+  const minimalModules = {
+    context: {
+      ADMIN_ONLY: 'admin',
+      asGate: () => null,
+      gateFor: async () => null,
+      MAX_BODY_BYTES: 1024 * 1024,
+      NO_GATE: 'no gate',
+      prefsOf: async () => ({}),
+      SOCIAL_STAFF_FORBIDDEN: 'forbidden',
+      store: {} as dk.Store,
+    },
+    auth: {
+      currentSession: async () => null,
+      isAllowedHost: () => true,
+      isAllowedOrigin: () => true,
+      NATIVE_SESSION_PREFIX: 'dks_',
+      sessionFromToken: async () => null,
+      stepUpRefusal: async () => [403, { error: 'step-up' }],
+      stepUpUntil: () => 0,
+      strongUntil: () => 0,
+    },
+  } as unknown as Modules;
+  const fastify = await createFastifyServer(
+    minimalModules,
+    [
+      route('GET', '/api/test-link-error', 'public', () => {
+        throw tagged;
+      }),
+    ],
+    () => false,
+  );
+  try {
+    const res = await fastify.inject({ method: 'GET', url: '/api/test-link-error' });
+    assert.equal(res.statusCode, 502);
+    const body = res.json<Record<string, unknown>>();
+    assert.equal('linkCode' in body, false);
+    assert.equal('code' in body, false);
+    assert.equal(res.body.includes('BRIDGE_DISCONNECTED'), false);
+    assert.equal(res.body.includes('linkCode'), false);
+  } finally {
+    await fastify.close();
+  }
 });

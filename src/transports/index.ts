@@ -64,11 +64,9 @@ import { DEFAULT_ALLOWED_PORTS, canonicalNetHost, defaultNetPortFor } from './li
 import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
 import {
   BRIDGE_BUSY,
-  BRIDGE_DISCONNECTED,
   BRIDGE_IMAGE_UNSAFE,
   BRIDGE_IN_USE,
   BRIDGE_LOST_DURING_SEND,
-  BRIDGE_NO_ACK,
   BRIDGE_NONE,
   BRIDGE_NOT_READY,
   BRIDGE_OFFLINE,
@@ -124,6 +122,7 @@ export {
   requireGateMasterCode,
   scrubLinkTargets,
   type LinkError,
+  type LinkErrorCode,
 } from './node-stream.ts';
 export * from './bridge-stream.ts';
 
@@ -416,18 +415,8 @@ class SoapGateTransport implements GateTransport {
   }
 }
 
-const BRIDGE_LINK_ERROR_PREFIXES = [
-  BRIDGE_DISCONNECTED,
-  BRIDGE_OFFLINE,
-  BRIDGE_NOT_READY,
-  BRIDGE_NO_ACK,
-  "The gate's bridge device reported a serial fault (",
-];
-
-function isBridgeLinkError(err: unknown): boolean {
-  const msg = (err as { message?: unknown })?.message;
-  if (typeof msg !== 'string') return false;
-  return BRIDGE_LINK_ERROR_PREFIXES.some((prefix) => msg === prefix || msg.startsWith(prefix));
+function hasLinkCode(err: unknown): boolean {
+  return err instanceof Error && 'linkCode' in err && typeof err.linkCode === 'string';
 }
 
 /** Network, RS-232 or Serial Bridge: the Series-30 byte stream from this server. */
@@ -554,7 +543,7 @@ class DirectGateTransport implements GateTransport {
         verifyIgnore: series30VerifyIgnore(result.firmware),
       };
     } catch (err) {
-      if (this.kind === 'bridge' && bodyStarted && isBridgeLinkError(err)) {
+      if (this.kind === 'bridge' && bodyStarted && hasLinkCode(err)) {
         throw linkError(BRIDGE_LOST_DURING_SEND, 502);
       }
       throw err;

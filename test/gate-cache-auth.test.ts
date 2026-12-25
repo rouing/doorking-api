@@ -1722,6 +1722,18 @@ test(
       () => dk.normalizeSchedule({ days: [1], time: '2:00', actions: ['x'] }),
       /transfer/,
     );
+    assert.throws(
+      () => dk.normalizeSchedule({ days: [1, '2'], time: '02:00', actions: ['send'] }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
+    assert.throws(
+      () => dk.normalizeSchedule({ days: [1, 1.5], time: '02:00', actions: ['send'] }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
+    assert.throws(
+      () => dk.normalizeSchedule({ days: [1, false], time: '02:00', actions: ['send'] }),
+      (err: Error & { status?: number }) => err.status === 400,
+    );
     assert.deepStrictEqual(
       dk.normalizeSchedule({
         days: [3, 1, 1, 9],
@@ -1810,41 +1822,38 @@ test(
     assert.throws(() => dk.normalizeCameraSettings([]), /serial/);
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, channels: [] }), /channels/);
     assert.throws(
-      () => dk.normalizeCameraSettings({ ...CAM, channels: [{ channel: 1 }, { channel: '1' }] }),
+      () => dk.normalizeCameraSettings({ ...CAM, channels: [{ channel: 1 }, { channel: 1 }] }),
       /twice/,
+    );
+    assert.throws(
+      () => dk.normalizeCameraSettings({ ...CAM, channels: [{ channel: '1' }] }),
+      /1-64/,
     );
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, frames: 9 }), /Frames/);
     assert.throws(
       () => dk.normalizeCameraSettings({ ...CAM, framesAfter: -1 }),
       /after the minute/,
     );
-    assert.strictEqual(dk.normalizeCameraSettings({ ...CAM, framesAfter: '0' }).framesAfter, 0);
+    assert.throws(
+      () => dk.normalizeCameraSettings({ ...CAM, framesAfter: '0' }),
+      /after the minute/,
+    );
+    assert.throws(
+      () => dk.normalizeCameraSettings({ ...CAM, framesAfter: '' }),
+      /after the minute/,
+    );
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, mode: 'film' }), /Save must be/);
     assert.strictEqual(dk.normalizeCameraSettings({ ...CAM, mode: 'video' }).mode, 'video');
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, clipTries: 0 }), /Video tries/);
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, clipTries: 6 }), /Video tries/);
-    assert.strictEqual(dk.normalizeCameraSettings({ ...CAM, clipTries: '4' }).clipTries, 4);
-    assert.deepStrictEqual(
-      dk.normalizeCameraSettings({ ...CAM, channels: [...CAM.channels, { channel: '' }] }),
-      {
-        enabled: true,
-        serial: CAM.serial,
-        username: 'viewer',
-        channels: [
-          { channel: 1, name: 'Front gate' },
-          { channel: 2, name: '' },
-        ],
-        clockOffset: 0,
-        mode: 'snapshots',
-        frames: 3,
-        framesAfter: 0,
-        clipTries: 2,
-        events: 'access',
-        backfillHours: 24,
-        keepDays: 0,
-      },
+    assert.throws(() => dk.normalizeCameraSettings({ ...CAM, clipTries: '4' }), /Video tries/);
+    assert.throws(
+      () => dk.normalizeCameraSettings({ ...CAM, channels: [...CAM.channels, { channel: '' }] }),
+      /1-64/,
     );
-    assert.strictEqual(dk.normalizeCameraSettings({ ...CAM, keepDays: '30' }).keepDays, 30);
+    assert.throws(() => dk.normalizeCameraSettings({ ...CAM, keepDays: '30' }), /Keep pictures/);
+    assert.throws(() => dk.normalizeCameraSettings({ ...CAM, keepDays: '' }), /Keep pictures/);
+    assert.throws(() => dk.normalizeCameraSettings({ ...CAM, keepDays: true }), /Keep pictures/);
     assert.throws(() => dk.normalizeCameraSettings({ ...CAM, keepDays: 7 }), /Keep pictures/);
     await dk.createUser(store, {
       username: 'user1',
@@ -3042,3 +3051,43 @@ test(
     assert.ok(!fs.existsSync(path.join(dir, `${dk.LOG_FILE}.3`)), 'at most maxFiles old files');
   }),
 );
+
+test('A-8: integer validators reject malformed inputs with HTTP 400', () => {
+  const is400 = (err: unknown): boolean =>
+    err instanceof Error && 'status' in err && err.status === 400;
+  const cases: Array<[string, () => unknown, unknown]> = [
+    ['bodyInt valid', () => dk.bodyInt(5, 'n', { min: 1, max: 10 }), 5],
+    ['optionalBodyInt undefined', () => dk.optionalBodyInt(undefined, 'n', 7), 7],
+    ['optionalBodyInt null', () => dk.optionalBodyInt(null, 'n', 7), 7],
+    ['optionalBodyInt valid', () => dk.optionalBodyInt(3, 'n', 7, { min: 1, max: 5 }), 3],
+    ['queryInt absent', () => dk.queryInt(undefined, 'q', { fallback: 50 }), 50],
+    ['queryInt empty', () => dk.queryInt('', 'q', { fallback: 50 }), 50],
+    ['queryInt valid', () => dk.queryInt(' 12 ', 'q', { min: 1, max: 20 }), 12],
+    ['paramInt valid', () => dk.paramInt('0', 'p', { min: 0, max: 18 }), 0],
+    ['paramInt negative allowed', () => dk.paramInt('-2', 'p', { min: -5, max: 5 }), -2],
+  ];
+  for (const [label, fn, expected] of cases) {
+    assert.strictEqual(fn(), expected, label);
+  }
+  const badCases: Array<[string, () => unknown]> = [
+    ['bodyInt string', () => dk.bodyInt('5', 'n')],
+    ['bodyInt float', () => dk.bodyInt(1.5, 'n')],
+    ['bodyInt bool', () => dk.bodyInt(true, 'n')],
+    ['bodyInt null', () => dk.bodyInt(null, 'n')],
+    ['bodyInt NaN', () => dk.bodyInt(Number.NaN, 'n')],
+    ['bodyInt out of range', () => dk.bodyInt(11, 'n', { min: 1, max: 10 })],
+    ['optionalBodyInt string', () => dk.optionalBodyInt('3', 'n', 7)],
+    ['optionalBodyInt bool', () => dk.optionalBodyInt(false, 'n', 7)],
+    ['queryInt alpha', () => dk.queryInt('abc', 'q', { fallback: 50 })],
+    ['queryInt float', () => dk.queryInt('1.5', 'q', { fallback: 50 })],
+    ['queryInt non-string', () => dk.queryInt(5, 'q', { fallback: 50 })],
+    ['queryInt out of range', () => dk.queryInt('99', 'q', { min: 1, max: 10 })],
+    ['paramInt negative disallowed', () => dk.paramInt('-1', 'p', { min: 0 })],
+    ['paramInt alpha', () => dk.paramInt('abc', 'p')],
+    ['paramInt non-string', () => dk.paramInt(1, 'p')],
+    ['paramInt out of range', () => dk.paramInt('19', 'p', { min: 0, max: 18 })],
+  ];
+  for (const [label, fn] of badCases) {
+    assert.throws(fn, is400, label);
+  }
+});

@@ -247,7 +247,7 @@ export function relaysRoutes(modules: Modules): Route[] {
         if (!caps.liveRelays) {
           return dk.liveRelaysReply(gate, caps);
         }
-        const relay = Number(params.relay);
+        const relay = dk.paramInt(params.relay, 'relay', { min: 0 });
         const refused = relayNumberRefusal(gate, relay);
         if (refused) return refused;
         const adapter = dk.getFamilyAdapter(gate.systemFamily);
@@ -271,13 +271,10 @@ export function relaysRoutes(modules: Modules): Route[] {
             return [403, { error: `This AI client was not authorized to control relay ${relay}.` }];
           }
         }
-        const rawSeconds = body.pulseSeconds;
-        const parsedSeconds =
-          rawSeconds === undefined || rawSeconds === null ? 4 : Number(rawSeconds);
-        if (!Number.isFinite(parsedSeconds)) {
-          return [400, { error: 'pulseSeconds must be a finite number.' }];
-        }
-        const pulseSeconds = Math.min(15, Math.max(2, Math.round(parsedSeconds)));
+        const parsedSeconds = dk.optionalBodyInt(body.pulseSeconds, 'pulseSeconds', 4, {
+          message: 'pulseSeconds must be a whole number.',
+        });
+        const pulseSeconds = Math.min(15, Math.max(2, parsedSeconds));
         const labels = await effectiveRelayLabels(gate, { prefs });
         const relayName = labels[String(relay)] || `Relay ${relay}`;
         const actorGate: Gate = { ...gate, actor: session.user };
@@ -348,7 +345,7 @@ export function relaysRoutes(modules: Modules): Route[] {
     route('DELETE', `${G}/relays/:relay/timer`, 'gate-admin', async ({ session, gate, params }) => {
       const caps = capsOf(gate);
       if (baseCapsOf(gate).liveRelays && !caps.liveRelays) return dk.liveRelaysReply(gate, caps);
-      const relay = Number(params.relay);
+      const relay = dk.paramInt(params.relay, 'relay', { min: 0 });
       const refused = relayNumberRefusal(gate, relay);
       if (refused) return refused;
       if (!(await dk.cancelRelayTimers(store, gate.phoneNumber, relay)))
@@ -373,7 +370,7 @@ export function relaysRoutes(modules: Modules): Route[] {
         `${G}/relays/:relay/hold-record`,
         'gate-admin',
         async ({ session, gate, params }) => {
-          const relay = Number(params.relay);
+          const relay = dk.paramInt(params.relay, 'relay', { min: 0 });
           const refused = relayNumberRefusal(gate, relay);
           if (refused) return refused;
           // Under the gate's lock no relay request can write this row between the read and the delete.

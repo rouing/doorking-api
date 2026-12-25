@@ -1816,6 +1816,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2807,12 +2810,23 @@
                     "type": "string",
                     "maxLength": 200,
                     "description": "Optional audit log reason recorded in gate history."
+                  },
+                  "holdMinutes": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "Optional auto-release duration in minutes (1-1440) when holding relays open."
+                  },
+                  "releaseAt": {
+                    "type": ["string", "null"],
+                    "format": "date-time",
+                    "description": "Optional explicit auto-release timestamp between 1 minute and 24 hours from now."
                   }
                 },
                 "additionalProperties": {
                   "type": "boolean"
                 },
-                "description": "relay number -> true (hold open) / false (release), plus optional `reason` string."
+                "description": "relay number -> true (hold open) / false (release), plus optional `reason`, `holdMinutes`, or `releaseAt`."
               },
               "example": {
                 "1": true
@@ -3394,6 +3408,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3903,11 +3920,11 @@
                 "type": "object",
                 "properties": {
                   "pulseSeconds": {
-                    "type": "number",
+                    "type": "integer",
                     "minimum": 2,
                     "maximum": 15,
                     "default": 4,
-                    "description": "Momentary pulse duration in seconds (rounded and clamped to 2-15)."
+                    "description": "Momentary pulse duration in seconds (clamped to 2-15)."
                   }
                 }
               }
@@ -4109,6 +4126,9 @@
         "responses": {
           "200": {
             "description": "Diff summary."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           }
         },
         "x-auth": "apikey"
@@ -4132,6 +4152,9 @@
         "responses": {
           "200": {
             "description": "Restored working copy status."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6746,6 +6769,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7586,16 +7612,18 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["phone"],
+                "required": ["phoneNumber"],
                 "properties": {
-                  "phone": {
+                  "phoneNumber": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -7607,7 +7635,12 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": ["gate"],
+                  "properties": {
+                    "gate": {
+                      "$ref": "#/components/schemas/GateInfo"
+                    }
+                  }
                 }
               }
             }
@@ -8839,7 +8872,7 @@
         "tags": ["Gate Admin"],
         "summary": "Abort or cancel an active Local RS-232 (Web Serial) sync lease",
         "operationId": "deleteGatesByPhoneLocalSyncByLeaseId",
-        "description": "Accepts an optional JSON body ({ error, log, errorCode }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts). The server copies `errorCode` to `Job.errorCode` only when its value is `BOARD_CHANGED_OUT_OF_BAND` and the abort fails the job (an `error` is given or a send is in its `writing` or `verifying` phase).",
+        "description": "Accepts an optional JSON body ({ error, log, errorCode, relay, on, codes }), a ?reason=... query parameter, or an empty body (for pagehide keepalive aborts). When `errorCode` is `LOCAL_RELAY_UNCONFIRMED`, the lease must be a `relays` lease and `relay` (0-18) and `on` (boolean) are required (HTTP 400 otherwise); the server reconciles relay holds (from `codes` when present, or a conservative untimed hold when `on` is true and `codes` is omitted), fails the job with `errorCode: LOCAL_RELAY_UNCONFIRMED`, logs history `result: failed`, and broadcasts `relay_changed`. `BOARD_CHANGED_OUT_OF_BAND` is copied to `Job.errorCode` when the abort fails the job.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -8876,9 +8909,35 @@
                   },
                   "errorCode": {
                     "type": "string",
-                    "enum": ["BOARD_CHANGED_OUT_OF_BAND"],
-                    "description": "Copied to `Job.errorCode` only when the abort fails the job."
+                    "enum": ["BOARD_CHANGED_OUT_OF_BAND", "LOCAL_RELAY_UNCONFIRMED"],
+                    "description": "Copied to `Job.errorCode` when the abort fails the job (`LOCAL_RELAY_UNCONFIRMED` always fails the job and requires a `relays` lease with `relay` and `on`)."
+                  },
+                  "relay": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 18,
+                    "description": "Relay index (0-18); required when `errorCode` is `LOCAL_RELAY_UNCONFIRMED`."
+                  },
+                  "on": {
+                    "type": "boolean",
+                    "description": "Intended relay state; required when `errorCode` is `LOCAL_RELAY_UNCONFIRMED`."
+                  },
+                  "codes": {
+                    "type": "string",
+                    "pattern": "^[01]{19}$",
+                    "description": "Optional 19-character 0/1 relay status string when post-dispatch recovery succeeded."
                   }
+                },
+                "if": {
+                  "properties": {
+                    "errorCode": {
+                      "const": "LOCAL_RELAY_UNCONFIRMED"
+                    }
+                  },
+                  "required": ["errorCode"]
+                },
+                "then": {
+                  "required": ["relay", "on"]
                 }
               }
             }
@@ -8900,6 +8959,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10219,6 +10281,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10721,6 +10786,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10821,6 +10889,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -13074,7 +13145,7 @@
                 "properties": {
                   "ttlS": {
                     "type": "integer",
-                    "minimum": 1,
+                    "minimum": 30,
                     "maximum": 600,
                     "default": 300
                   }
@@ -13235,6 +13306,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -15848,8 +15922,8 @@
           },
           "errorCode": {
             "type": "string",
-            "enum": ["BOARD_CHANGED_OUT_OF_BAND"],
-            "description": "Optional machine-readable failure code when the client offers its own recovery action (board was programmed from another PC: Pull, or send again with `forceOverwrite`)."
+            "enum": ["BOARD_CHANGED_OUT_OF_BAND", "LOCAL_RELAY_UNCONFIRMED"],
+            "description": "Optional machine-readable failure code when the client offers its own recovery action (`BOARD_CHANGED_OUT_OF_BAND`: Pull, or send again with `forceOverwrite`; `LOCAL_RELAY_UNCONFIRMED`: local RS-232 relay outcome could not be confirmed after dispatch)."
           },
           "busyElsewhere": {
             "type": "boolean",
@@ -16144,7 +16218,17 @@
             "type": "integer"
           },
           "floor": {
-            "type": "integer"
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "const": ""
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cards": {
             "type": "array",

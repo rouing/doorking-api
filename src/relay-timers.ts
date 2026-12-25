@@ -7,7 +7,7 @@
  */
 import { all, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { bodyText } from './text.ts';
+import { bodyInt, bodyText } from './text.ts';
 import type { RelayHold, RelayTimer } from './types.ts';
 
 const MAX_HOLD_MINUTES = 24 * 60;
@@ -55,11 +55,12 @@ export function parseHoldDuration(
   { holdMinutes, releaseAt }: { holdMinutes?: unknown; releaseAt?: unknown },
   now = Date.now(),
 ): Date | null {
-  if (holdMinutes !== undefined && holdMinutes !== null && holdMinutes !== '') {
-    const minutes = Number(holdMinutes);
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_HOLD_MINUTES) {
-      throw httpError(`holdMinutes must be a whole number from 1 to ${MAX_HOLD_MINUTES}`);
-    }
+  if (holdMinutes !== undefined && holdMinutes !== null) {
+    const minutes = bodyInt(holdMinutes, 'holdMinutes', {
+      min: 1,
+      max: MAX_HOLD_MINUTES,
+      message: `holdMinutes must be a whole number from 1 to ${MAX_HOLD_MINUTES}`,
+    });
     return new Date(now + minutes * 60000);
   }
   if (releaseAt !== undefined && releaseAt !== null && releaseAt !== '') {

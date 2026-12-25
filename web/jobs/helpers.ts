@@ -26,6 +26,8 @@ export const LOCAL_SYNC_RELAY_TTL_MS = 60_000;
 export const LOCAL_SYNC_RELAY_HARD_DEADLINE_MS = 5 * 60_000;
 /** The send was refused because the board's download stamps are not those of the last pull. */
 export const BOARD_CHANGED_OUT_OF_BAND: JobErrorCode = 'BOARD_CHANGED_OUT_OF_BAND';
+/** A local RS-232 relay command was dispatched before abort/failure and its outcome could not be confirmed. */
+export const LOCAL_RELAY_UNCONFIRMED: JobErrorCode = 'LOCAL_RELAY_UNCONFIRMED';
 export const OUT_OF_BAND_NOTICE = 'This system was programmed from another PC since the last pull.';
 const memoryChipsField = dk.GATE_SETTING_FIELDS.find((field) => field.key === 'memoryChips');
 if (!memoryChipsField) throw new Error('GATE_SETTING_FIELDS missing memoryChips');

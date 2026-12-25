@@ -38,7 +38,7 @@ import {
 import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
 import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import { httpError } from './errors.ts';
-import { bodyText, toText } from './text.ts';
+import { bodyInt, bodyText, toText } from './text.ts';
 import { MAX_CARDS_PER_ENTRY } from './shared.ts';
 import type { AreaCodeMode } from './types.ts';
 
@@ -1095,8 +1095,10 @@ export function convertAreaCodeMode(buffers: BoardBuffers, mode: number): BoardB
  * @throws HTTP 400 error on invalid input or conflict.
  */
 export function convertDirDigits(buffers: BoardBuffers, digitCount: unknown): BoardBuffers {
-  const count = Number(digitCount);
-  if (![1, 2, 3, 4].includes(count)) throw httpError('Directory code count must be 1, 2, 3 or 4');
+  const count = bodyInt(digitCount, 'digits', {
+    allowed: [1, 2, 3, 4],
+    message: 'Directory code count must be 1, 2, 3 or 4',
+  });
   const from = namesDirDigits(buffers.names);
   const layout = namesLayout(buffers.names, buffers.areaCodeMode);
   const names = Buffer.from(buffers.names);

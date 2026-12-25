@@ -7,7 +7,7 @@
 
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
-import { bodyText } from '../text.ts';
+import { bodyText, optionalBodyInt } from '../text.ts';
 import type { SystemFamily } from '../types.ts';
 
 /** The default Series-30 network module port. */
@@ -69,10 +69,11 @@ export function checkNetHost(host: unknown): string {
  * @throws HTTP 400 when not 1-65535.
  */
 export function checkNetPort(port: unknown, defaultPort = DEFAULT_NET_PORT): number {
-  const value = port === undefined || port === null || port === '' ? defaultPort : Number(port);
-  if (!Number.isInteger(value) || value < 1 || value > 65535)
-    throw httpError('The gate port must be a whole number from 1 to 65535');
-  return value;
+  return optionalBodyInt(port, 'port', defaultPort, {
+    min: 1,
+    max: 65535,
+    message: 'The gate port must be a whole number from 1 to 65535',
+  });
 }
 
 /** Checks a serial device name's format (`/dev/tty*` or `COM*`); throws HTTP 400 when blank or malformed. */
@@ -95,8 +96,8 @@ export function checkSerialDevice(device: unknown): string {
  * @throws HTTP 400 for any other rate.
  */
 export function checkSerialBaud(baud: unknown, fallback: number = DEFAULT_SERIAL_BAUD): number {
-  const rate = baud === undefined || baud === null || baud === '' ? fallback : Number(baud);
-  if (!(SERIAL_BAUDS as readonly number[]).includes(rate))
-    throw httpError('The serial baud rate must be 9600 or 19200');
-  return rate;
+  return optionalBodyInt(baud, 'serialBaud', fallback, {
+    allowed: SERIAL_BAUDS,
+    message: 'The serial baud rate must be 9600 or 19200',
+  });
 }

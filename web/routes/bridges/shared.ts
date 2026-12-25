@@ -24,38 +24,40 @@ export async function requireAnyGateAdmin(store: dk.Store, username: string) {
 }
 
 export function parseIdentifySeconds(raw: unknown): number {
-  if (raw === undefined || raw === null) return 10;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > 60) {
-    throw dk.httpError('Identify duration must be from 1 to 60 seconds.', 400);
+  return dk.optionalBodyInt(raw, 'seconds', 10, {
+    min: 1,
+    max: 60,
+    message: 'Identify duration must be from 1 to 60 seconds.',
+  });
+}
+
+function parseBridgeQueryInt(
+  value: unknown,
+  field: string,
+  opts: dk.IntBounds & { fallback: number },
+  message: string,
+): number {
+  try {
+    return dk.queryInt(value, field, { ...opts, message });
+  } catch {
+    throw dk.bridgeAdminFailure('invalid_arg', { field, message });
   }
-  return n;
 }
 
 export function parseLogsQuery(query: unknown): { since: number; max: number } {
   const q = (query && typeof query === 'object' ? query : {}) as Record<string, unknown>;
-  let since = 0;
-  if (q.since !== undefined && q.since !== '') {
-    const n = Number(q.since);
-    if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) {
-      throw dk.bridgeAdminFailure('invalid_arg', {
-        field: 'since',
-        message: 'since must be a non-negative 32-bit integer.',
-      });
-    }
-    since = n;
-  }
-  let max = 2048;
-  if (q.max !== undefined && q.max !== '') {
-    const n = Number(q.max);
-    if (!Number.isInteger(n) || n < 1 || n > 2048) {
-      throw dk.bridgeAdminFailure('invalid_arg', {
-        field: 'max',
-        message: 'max must be from 1 to 2048.',
-      });
-    }
-    max = n;
-  }
+  const since = parseBridgeQueryInt(
+    q.since,
+    'since',
+    { fallback: 0, min: 0, max: 0xffffffff },
+    'since must be a non-negative 32-bit integer.',
+  );
+  const max = parseBridgeQueryInt(
+    q.max,
+    'max',
+    { fallback: 2048, min: 1, max: 2048 },
+    'max must be from 1 to 2048.',
+  );
   return { since, max };
 }
 

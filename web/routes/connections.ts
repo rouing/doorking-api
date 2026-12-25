@@ -127,15 +127,18 @@ export function connectionsRoutes(modules: Modules): Route[] {
         const parsedMs = Date.parse(raw);
         return Number.isFinite(parsedMs) ? parsedMs : null;
       };
+      const limit = dk.queryInt(query.limit, 'limit', {
+        fallback: TX_PAGE,
+        min: 1,
+        max: TX_PAGE_MAX,
+        message: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number`,
+      });
+      const before = dk.queryInt(query.before, 'before', {
+        min: 1,
+        max: 2147483647,
+        message: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number`,
+      });
       const dataQuerySchema = z.object({
-        limit: z.preprocess(
-          (v) => (v === undefined ? TX_PAGE : Number(v)),
-          z.number().int().min(1).max(TX_PAGE_MAX),
-        ),
-        before: z.preprocess(
-          (v) => (v === undefined ? undefined : Number(v)),
-          z.number().int().min(1).max(2147483647).optional(),
-        ),
         eventType: z.string().trim().max(100).optional(),
         cardNumber: z.string().trim().max(40).optional(),
         directoryCode: z.string().trim().max(40).optional(),
@@ -149,16 +152,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
           400,
           { error: `limit must be 1-${TX_PAGE_MAX} and before a positive whole number` },
         ];
-      const {
-        limit,
-        before,
-        eventType,
-        cardNumber,
-        directoryCode,
-        from,
-        to,
-        query: search,
-      } = parsed.data;
+      const { eventType, cardNumber, directoryCode, from, to, query: search } = parsed.data;
       const fromMs = parseBound(from);
       const toMs = parseBound(to);
       if (fromMs === null || toMs === null) {
@@ -240,19 +234,12 @@ export function connectionsRoutes(modules: Modules): Route[] {
     // Access hygiene & traffic audit over the last ?days= (1-730, default 90).
     route('GET', `${G}/audit`, 'gate', async ({ gate, req }) => {
       const query = req.query as Record<string, string | undefined>;
-      const { days } = parseInput(
-        z.object({
-          days: z.preprocess(
-            (v) => (v === undefined ? 90 : Number(v)),
-            z
-              .number({ message: 'days must be 1-730' })
-              .int('days must be 1-730')
-              .min(1, 'days must be 1-730')
-              .max(730, 'days must be 1-730'),
-          ),
-        }),
-        query,
-      );
+      const days = dk.queryInt(query.days, 'days', {
+        fallback: 90,
+        min: 1,
+        max: 730,
+        message: 'days must be 1-730',
+      });
       return [200, await dk.buildAccessAudit(store, gate.phoneNumber, { days })];
     }),
   ];

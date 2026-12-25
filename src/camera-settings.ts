@@ -50,7 +50,7 @@ const KEEP_DAYS = [15, 30, 60, 90, 0]; // how long saved snapshots are kept (set
 
 const intField = (def: number, min: number, max: number, msg: string) =>
   z.preprocess(
-    (value) => (value === undefined || value === null || value === '' ? def : Number(value)),
+    (value) => (value === undefined || value === null ? def : value),
     z.int({ error: msg }).min(min, { error: msg }).max(max, { error: msg }),
   );
 
@@ -62,13 +62,10 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
     (value) => (value === undefined || value === null ? undefined : value),
     z
       .array(
-        z.preprocess(
-          (value) => (typeof value === 'string' && value.trim() !== '' ? Number(value) : value),
-          z
-            .int({ error: `Channel relays must be whole numbers from 0 to ${maxRelay}` })
-            .min(0, { error: `Channel relays must be whole numbers from 0 to ${maxRelay}` })
-            .max(maxRelay, { error: `Channel relays must be whole numbers from 0 to ${maxRelay}` }),
-        ),
+        z
+          .int({ error: `Channel relays must be whole numbers from 0 to ${maxRelay}` })
+          .min(0, { error: `Channel relays must be whole numbers from 0 to ${maxRelay}` })
+          .max(maxRelay, { error: `Channel relays must be whole numbers from 0 to ${maxRelay}` }),
         { error: `Channel relays must be a list of relay numbers (0-${maxRelay})` },
       )
       .transform((list) => {
@@ -78,52 +75,36 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
       .optional(),
   );
 
-  const channelsSchema = z.preprocess(
-    (value): unknown[] =>
-      Array.isArray(value)
-        ? value.filter((item): item is Record<string, unknown> =>
-            Boolean(
-              item &&
-              typeof item === 'object' &&
-              (item as Record<string, unknown>).channel !== '' &&
-              (item as Record<string, unknown>).channel !== null &&
-              (item as Record<string, unknown>).channel !== undefined,
-            ),
-          )
-        : [],
-    z
-      .array(
-        z
-          .object({
-            channel: z.preprocess(
-              (value) => Number(value),
-              z
-                .int({ error: 'Channels must be 1-64' })
-                .min(1, { error: 'Channels must be 1-64' })
-                .max(64, { error: 'Channels must be 1-64' }),
-            ),
-            name: z.preprocess((value) => bodyText(value, 'name').trim().slice(0, 40), z.string()),
-            relays: channelRelaysSchema,
-          })
-          .transform(({ channel, name, relays }) => ({
-            channel,
-            name,
-            ...(relays?.length ? { relays } : {}),
-          })),
-      )
-      .min(1, { error: `List 1-${MAX_CHANNELS} channels` })
-      .max(MAX_CHANNELS, { error: `List 1-${MAX_CHANNELS} channels` })
-      .superRefine((list, ctx) => {
-        const seen = new Set<number>();
-        for (const item of list) {
-          if (seen.has(item.channel)) {
-            ctx.addIssue({ code: 'custom', message: `Channel ${item.channel} is listed twice` });
-            return;
-          }
-          seen.add(item.channel);
+  const channelsSchema = z
+    .array(
+      z
+        .object({
+          channel: z
+            .int({ error: 'Channels must be 1-64' })
+            .min(1, { error: 'Channels must be 1-64' })
+            .max(64, { error: 'Channels must be 1-64' }),
+          name: z.preprocess((value) => bodyText(value, 'name').trim().slice(0, 40), z.string()),
+          relays: channelRelaysSchema,
+        })
+        .transform(({ channel, name, relays }) => ({
+          channel,
+          name,
+          ...(relays?.length ? { relays } : {}),
+        })),
+      { error: `List 1-${MAX_CHANNELS} channels` },
+    )
+    .min(1, { error: `List 1-${MAX_CHANNELS} channels` })
+    .max(MAX_CHANNELS, { error: `List 1-${MAX_CHANNELS} channels` })
+    .superRefine((list, ctx) => {
+      const seen = new Set<number>();
+      for (const item of list) {
+        if (seen.has(item.channel)) {
+          ctx.addIssue({ code: 'custom', message: `Channel ${item.channel} is listed twice` });
+          return;
         }
-      }),
-  );
+        seen.add(item.channel);
+      }
+    });
 
   return z.object({
     enabled: z
@@ -155,7 +136,7 @@ function buildCameraConfigSchema(maxRelays: number): z.ZodType {
     ),
     backfillHours: intField(24, 0, 720, 'Look-back hours must be 0-720'),
     keepDays: z.preprocess(
-      (value) => (value === undefined || value === null || value === '' ? 0 : Number(value)),
+      (value) => (value === undefined || value === null ? 0 : value),
       z
         .int({ error: 'Keep pictures must be 15, 30, 60 or 90 days, or forever' })
         .refine((days) => KEEP_DAYS.includes(days), {

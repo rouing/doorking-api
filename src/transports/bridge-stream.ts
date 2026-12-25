@@ -571,7 +571,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     if (session && (!conn || session.conn === conn)) {
       session.socketClosed = true;
       sessions.delete(deviceId);
-      const err = linkError(BRIDGE_DISCONNECTED, 502);
+      const err = linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
       if (session.state === 'opening') {
         session.ackWaiter?.reject(err);
         session.busyWake?.(err);
@@ -915,8 +915,10 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       let unsub = () => {};
       const timer = setTimeout(() => {
         unsub();
-        if (!isOnline(deviceId)) reject(linkError(BRIDGE_OFFLINE, 503));
-        else if (!isReady(deviceId)) reject(linkError(BRIDGE_NOT_READY, 503));
+        if (!isOnline(deviceId))
+          reject(linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE'));
+        else if (!isReady(deviceId))
+          reject(linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY'));
         else resolve();
       }, offlineWaitMs);
       timer.unref?.();
@@ -985,7 +987,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     }
     const session = sessions.get(deviceId);
     if (!session || (conn && session.conn !== conn)) return;
-    const err = linkError(BRIDGE_FAULT(code), 502);
+    const err = linkError(BRIDGE_FAULT(code), 502, undefined, 'BRIDGE_FAULT');
     if (session.state === 'opening') {
       sessions.delete(deviceId);
       session.ackWaiter?.reject(err);
@@ -1003,24 +1005,25 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   async function open(deviceId: string, openOpts: BridgeOpenOptions = {}): Promise<ByteStream> {
     if (sessions.has(deviceId)) {
       logger('gate').error`Bridge ${deviceId} still has an open session`;
-      throw linkError(BRIDGE_SESSION_OPEN, 502);
+      throw linkError(BRIDGE_SESSION_OPEN, 502, undefined, 'BRIDGE_SESSION_OPEN');
     }
 
     if (!isOnline(deviceId)) {
       if (inGrace(deviceId)) await waitForReadyInGrace(deviceId);
-      else throw linkError(BRIDGE_OFFLINE, 503);
+      else throw linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE');
     } else if (!isReady(deviceId)) {
       const liveStatus = statusOf(deviceId);
       if (liveStatus?.radio === 'updating' || liveStatus?.radio === 'replug_needed') {
-        throw linkError(BRIDGE_IN_USE, 409);
+        throw linkError(BRIDGE_IN_USE, 409, undefined, 'BRIDGE_IN_USE');
       }
       if (inGrace(deviceId)) await waitForReadyInGrace(deviceId);
-      else throw linkError(BRIDGE_NOT_READY, 503);
+      else throw linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY');
     }
 
     const rec = links.get(deviceId);
-    if (!rec) throw linkError(BRIDGE_OFFLINE, 503);
-    if (!rec.status.serialReady) throw linkError(BRIDGE_NOT_READY, 503);
+    if (!rec) throw linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE');
+    if (!rec.status.serialReady)
+      throw linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY');
 
     const creditWindowBytes = openOpts.creditWindowBytes ?? defaultCreditWindowBytes;
     const emitter = new EventEmitter();
@@ -1037,7 +1040,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       duplex: Object.assign(emitter, {
         write(data: Uint8Array, callback: (err?: Error | null) => void) {
           if (destroyed || session.socketClosed || session.state !== 'open') {
-            callback(linkError(BRIDGE_DISCONNECTED, 502));
+            callback(linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED'));
             return;
           }
           for (let at = 0; at < data.length; at += BRIDGE_MAX_BINARY_BYTES) {
@@ -1046,7 +1049,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
               Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength),
             );
             if (!ok) {
-              callback(linkError(BRIDGE_DISCONNECTED, 502));
+              callback(linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED'));
               return;
             }
             session.totalSent += slice.length;
@@ -1063,7 +1066,8 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         destroy(err?: Error) {
           if (destroyed) return;
           destroyed = true;
-          const failErr = err ?? linkError(BRIDGE_DISCONNECTED, 502);
+          const failErr =
+            err ?? linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
           failPendingWrites(session, failErr);
           if (err) emitter.emit('error', err);
           emitter.emit('close');
@@ -1080,14 +1084,14 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         session.pendingId = id;
         const sentAt = Date.now();
         if (!session.conn.sendText({ type: 'session', state: 'open', id })) {
-          throw linkError(BRIDGE_DISCONNECTED, 502);
+          throw linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
         }
 
         const ack = await new Promise<SessionAckMsg>((resolve, reject) => {
           const timer = setTimeout(() => {
             session.ackWaiter = undefined;
             session.conn.terminate();
-            reject(linkError(BRIDGE_NO_ACK, 502));
+            reject(linkError(BRIDGE_NO_ACK, 502, undefined, 'BRIDGE_NO_ACK'));
           }, ackTimeoutMs);
           timer.unref?.();
           session.ackWaiter = {
@@ -1111,22 +1115,22 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           break;
         }
         if (ack.state === 'closed') {
-          throw linkError(BRIDGE_DISCONNECTED, 502);
+          throw linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
         }
         // ack.state === 'busy'
         if (ack.reason === 'radio_update_mode') {
-          throw linkError(BRIDGE_RADIO_UPDATE_MODE, 409);
+          throw linkError(BRIDGE_RADIO_UPDATE_MODE, 409, undefined, 'BRIDGE_RADIO_UPDATE_MODE');
         }
         if (
           ack.reason === 'stick_update' ||
           ack.reason === 'stick_replug_needed' ||
           ack.reason === 'radio_unconfirmed'
         ) {
-          throw linkError(BRIDGE_IN_USE, 409);
+          throw linkError(BRIDGE_IN_USE, 409, undefined, 'BRIDGE_IN_USE');
         }
         const remainingMs = busyDeadline - Date.now();
         if (remainingMs <= 0) {
-          throw linkError(BRIDGE_BUSY, 503);
+          throw linkError(BRIDGE_BUSY, 503, undefined, 'BRIDGE_BUSY');
         }
         await new Promise<void>((resolve, reject) => {
           const delay = Math.min(busyPollMs, remainingMs);

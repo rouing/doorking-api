@@ -1619,8 +1619,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(
       route('GET', `${G}/emails`, 'gate-admin', async ({ gate, req }) => {
         const qLimit = (req.query as Record<string, string | undefined>).limit;
-        const parsed = qLimit !== undefined && qLimit !== '' ? Number(qLimit) : NaN;
-        const limit = Number.isFinite(parsed) ? Math.min(100, Math.max(1, Math.trunc(parsed))) : 50;
+        const limit = Math.min(100, Math.max(1, dk.queryInt(qLimit, 'limit', { fallback: 50 })));
         return [
           200,
           {

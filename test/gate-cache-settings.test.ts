@@ -1250,6 +1250,15 @@ test(
     assert.strictEqual(st.status, 200);
     assert.strictEqual(st.body.available, true);
 
+    // PB-3: coerced relay values on /buzz are rejected with HTTP 400.
+    for (const badRelay of ['', false, [], '0', 1.5]) {
+      const badBuzz = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, {
+        cookie: resCookie,
+        body: { relay: badRelay },
+      });
+      assert.strictEqual(badBuzz.status, 400, `expected 400 for relay=${JSON.stringify(badRelay)}`);
+    }
+
     // Buzz Me In pulses relay 0 ('1' immediately, then '0' in background) and records a Portal Open event visible in
     // portal + admin transactions without inserting anything into tx_history!
     const buzz = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/buzz`, {
@@ -4835,6 +4844,28 @@ test(
         windowMinutes: 15,
       });
 
+      // PB-19: coerced repeatedDenied threshold/windowMinutes return HTTP 400.
+      for (const badVal of ['3', [3], true, '', 2.5]) {
+        const badThreshold = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+          cookie: admin1Cookie,
+          body: { alerts: { repeatedDenied: { threshold: badVal } } },
+        });
+        assert.strictEqual(
+          badThreshold.status,
+          400,
+          `expected 400 for threshold=${JSON.stringify(badVal)}`,
+        );
+        const badWindow = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, {
+          cookie: admin1Cookie,
+          body: { alerts: { repeatedDenied: { windowMinutes: badVal } } },
+        });
+        assert.strictEqual(
+          badWindow.status,
+          400,
+          `expected 400 for windowMinutes=${JSON.stringify(badVal)}`,
+        );
+      }
+
       // 5. POST /api/gates/:phone/alerts/test validates category, routes with dedupe, and logs to gate outbox.
       const badTest = await call('POST', `/api/gates/${GATE_A.phoneNumber}/alerts/test`, {
         cookie: admin1Cookie,
@@ -5019,5 +5050,204 @@ test(
     const portalChange = hist[0]?.details?.find((row) => row.key === 'residentPortal');
     const buzzField = portalChange?.fields.find((f) => f.field === 'buzzRelays');
     assert.deepStrictEqual(buzzField, { field: 'buzzRelays', from: '0', to: '0, 1, 2' });
+  }),
+);
+
+test(
+  'A-2, A-4, A-6, A-7, A-8: strict array/pref/limit/conflict/route validation',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'admin');
+    await pullInto(store);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+    const cookie = await signIn(call, 'admin', PW);
+    const G = `/api/gates/${GATE_A.phoneNumber}`;
+    assert.strictEqual(
+      (await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status,
+      200,
+    );
+
+    // A-2: PUT /api/me rejects mixed valid/invalid hiddenRelays and leaves saved value unchanged.
+    assert.strictEqual(
+      (
+        await call('PUT', '/api/me', {
+          cookie,
+          body: { hiddenRelays: { [GATE_A.phoneNumber]: [1] } },
+        })
+      ).status,
+      200,
+    );
+    assert.strictEqual(
+      (
+        await call('PUT', '/api/me', {
+          cookie,
+          body: { hiddenRelays: { [GATE_A.phoneNumber]: [0, '1'] } },
+        })
+      ).status,
+      400,
+    );
+    const meAfter = await call('GET', '/api/me', { cookie });
+    assert.deepStrictEqual(asObj(meAfter.body.hiddenRelays)[GATE_A.phoneNumber], [1]);
+
+    // A-2: mint-bearer rejects mixed valid/invalid relays array items.
+    assert.strictEqual(
+      (
+        await call('POST', '/api/session/mint-bearer', {
+          cookie,
+          body: {
+            clientName: 'BadRelaysBot',
+            scopes: ['doorking:read', 'doorking:physical'],
+            relays: { [GATE_A.phoneNumber]: [0, '1'] },
+          },
+        })
+      ).status,
+      400,
+    );
+
+    // A-4: residentPortal nulls preserve non-default values; strings/booleans return 400.
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/prefs`, {
+          cookie,
+          body: {
+            residentPortal: {
+              enabled: true,
+              buzzEnabled: true,
+              allowRequests: true,
+              pulseSeconds: 9,
+              maxRerollsPerDay: 4,
+              buzzRelays: [0, 2],
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/prefs`, {
+          cookie,
+          body: {
+            residentPortal: { pulseSeconds: null, maxRerollsPerDay: null, buzzRelays: null },
+          },
+        })
+      ).status,
+      200,
+    );
+    const prefsAfterNull = (await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal;
+    assert.strictEqual(prefsAfterNull?.pulseSeconds, 9);
+    assert.strictEqual(prefsAfterNull?.maxRerollsPerDay, 4);
+    assert.deepStrictEqual(prefsAfterNull?.buzzRelays, [0, 2]);
+    for (const badPortal of [
+      { pulseSeconds: '5' },
+      { pulseSeconds: true },
+      { maxRerollsPerDay: '2' },
+      { maxRerollsPerDay: false },
+      { buzzRelays: ['0'] },
+      { buzzRelays: [true] },
+    ]) {
+      assert.strictEqual(
+        (await call('PUT', `${G}/prefs`, { cookie, body: { residentPortal: badPortal } })).status,
+        400,
+      );
+    }
+
+    // A-6: limit=500 clamps and succeeds; limit=abc returns 400.
+    assert.strictEqual((await call('GET', `${G}/emails?limit=500`, { cookie })).status, 200);
+    assert.strictEqual((await call('GET', `${G}/emails?limit=abc`, { cookie })).status, 400);
+    assert.strictEqual((await call('GET', `${G}/login-audit?limit=501`, { cookie })).status, 200);
+    assert.strictEqual((await call('GET', `${G}/login-audit?limit=abc`, { cookie })).status, 400);
+
+    // A-7: numeric/boolean conflict key returns 400 and leaves the conflict open.
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/residents/101`, {
+          cookie,
+          body: { phone: '5550199' },
+        })
+      ).status,
+      200,
+    );
+    const conflictGate = dk.applyResidentEdit(syntheticGate(), {
+      directoryCode: '101',
+      phone: '5550111',
+    });
+    const pulledConflict = await dk.applyPull(
+      store,
+      GATE_A.phoneNumber,
+      {
+        'names.bin': conflictGate.names,
+        'phone.bin': conflictGate.phone,
+        'cards.bin': conflictGate.cards,
+      },
+      conflictGate.areaCodeMode,
+    );
+    assert.strictEqual(pulledConflict.conflicts.length, 1);
+    for (const badKey of [101, true]) {
+      assert.strictEqual(
+        (
+          await call('POST', `${G}/working-copy/conflicts`, {
+            cookie,
+            body: { kind: 'resident', key: badKey, choice: 'gate' },
+          })
+        ).status,
+        400,
+      );
+    }
+    assert.strictEqual((await dk.cacheStatus(store, GATE_A.phoneNumber)).conflicts.length, 1);
+
+    // A-8: bad route inputs for expiresDays, pickedNumber, relay pulseSeconds, and non-object request payload.
+    assert.strictEqual(
+      (
+        await call('POST', `${G}/api-keys`, {
+          cookie,
+          body: { name: 'BadTTL', role: 'readonly', expiresDays: '30' },
+        })
+      ).status,
+      400,
+    );
+    assert.strictEqual(
+      (
+        await call('POST', `${G}/relays/0/pulse`, {
+          cookie,
+          body: { pulseSeconds: '4' },
+        })
+      ).status,
+      400,
+    );
+    const synced = await dk.syncResidentPortal(store, {
+      phone: GATE_A.phoneNumber,
+      code: '101',
+      email: 'a8res@example.com',
+      enabled: true,
+      actor: 'admin',
+    });
+    assert.ok(synced.inviteUsername);
+    await dk.acceptInvite(store, synced.inviteUsername, PW);
+    const resCookie = await signIn(call, synced.inviteUsername, PW);
+    assert.strictEqual(
+      (
+        await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/requests`, {
+          cookie: resCookie,
+          body: { kind: 'other', payload: 'not-an-object', note: 'test' },
+        })
+      ).status,
+      400,
+    );
+    const appWithMods = app as unknown as {
+      modules: { auth: { pushApprovals: dk.PasskeyPushApprovals } };
+    };
+    const pending = appWithMods.modules.auth.pushApprovals.create('admin', 'sid-hash', {});
+    const badPick = await call('POST', `/api/me/passkey-approval-requests/${pending.id}/respond`, {
+      cookie,
+      body: { decision: 'approve', pickedNumber: '42' },
+    });
+    assert.strictEqual(badPick.status, 400);
+    assert.strictEqual(badPick.body?.error, 'A 2-digit confirmation number is required');
   }),
 );

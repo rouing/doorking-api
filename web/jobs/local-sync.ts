@@ -21,6 +21,7 @@ import type { PullSend } from './pull-send.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
   BOARD_CHANGED_OUT_OF_BAND,
+  LOCAL_RELAY_UNCONFIRMED,
   LOCAL_SYNC_HARD_DEADLINE_MS,
   LOCAL_SYNC_HEARTBEAT_EXTEND_MS,
   LOCAL_SYNC_HEARTBEAT_INTERVAL_MS,
@@ -102,6 +103,32 @@ export function createLocalSync(
       throw dk.httpError('This local sync is already completing.', 409);
     }
     return { job, lease: job.lease };
+  }
+
+  function rollbackLeaseCompletion(phone: string, lease: LocalSyncLease): void {
+    lease.completing = false;
+    armLeaseTimer(phone, lease.expiresAt);
+  }
+
+  async function reconcileLocalRelayCodes(
+    phone: string,
+    relay: number,
+    on: boolean,
+    codes: string,
+    setBy: string,
+  ): Promise<void> {
+    const status = [...codes].map((code, index) => ({ relay: index, code }));
+    if (!on && status[relay]?.code === '0') await dk.clearRelayHold(store, phone, relay);
+    const { recorded, removed } = await dk.reconcileRelayHolds(
+      store,
+      phone,
+      status,
+      on ? { relay, setBy } : undefined,
+    );
+    if (recorded.length || removed.length) {
+      logger('gate')
+        .info`Gate ${phone}: relay hold record updated from the Web Serial status (recorded: ${recorded.join(', ') || 'none'}; removed: ${removed.join(', ') || 'none'})`;
+    }
   }
 
   /**
@@ -660,19 +687,7 @@ export function createLocalSync(
     try {
       // The hold record follows the event before the job is done, so a failed write leaves the lease open. A confirmed
       // release deletes the relay's row, timed or not, as a release through the server does.
-      const status = [...codes].map((code, index) => ({ relay: index, code }));
-      if (!on && status[relay]?.code === '0')
-        await dk.clearRelayHold(store, gate.phoneNumber, relay);
-      const { recorded, removed } = await dk.reconcileRelayHolds(
-        store,
-        gate.phoneNumber,
-        status,
-        on ? { relay, setBy: session.user } : undefined,
-      );
-      if (recorded.length || removed.length) {
-        logger('gate')
-          .info`Gate ${gate.phoneNumber}: relay hold record updated from the Web Serial status (recorded: ${recorded.join(', ') || 'none'}; removed: ${removed.join(', ') || 'none'})`;
-      }
+      await reconcileLocalRelayCodes(gate.phoneNumber, relay, on, codes, session.user);
       const labels = await effectiveRelayLabels(gate);
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
@@ -703,7 +718,7 @@ export function createLocalSync(
       broadcastRelayChange(gate, 'relay_changed');
       return { ok: true };
     } catch (err) {
-      lease.completing = false;
+      rollbackLeaseCompletion(gate.phoneNumber, lease);
       throw err;
     }
   }
@@ -713,14 +728,40 @@ export function createLocalSync(
     gate: Gate,
     session: { user: string; tokenHash: string },
     leaseId: string,
-    opts: { error?: unknown; log?: unknown; errorCode?: unknown } = {},
+    opts: {
+      error?: unknown;
+      log?: unknown;
+      errorCode?: string;
+      unconfirmedRelay?: { relay: number; on: boolean; codes?: string };
+    } = {},
   ): Promise<{ ok: true }> {
     const { job, lease } = requireActiveLease(gate.phoneNumber, leaseId, session);
+    const isUnconfirmedRelay = opts.errorCode === LOCAL_RELAY_UNCONFIRMED;
+    if (isUnconfirmedRelay && lease.what !== 'relays') {
+      throw dk.httpError('LOCAL_RELAY_UNCONFIRMED requires a relay lease.', 400);
+    }
+    const unconfirmedRelay = isUnconfirmedRelay ? opts.unconfirmedRelay : undefined;
+    if (unconfirmedRelay) {
+      lease.completing = true;
+      const { relay, on, codes } = unconfirmedRelay;
+      try {
+        if (codes !== undefined) {
+          await reconcileLocalRelayCodes(gate.phoneNumber, relay, on, codes, session.user);
+        } else if (on) {
+          await dk.recordRelayHold(store, gate.phoneNumber, relay, null, session.user, {
+            ifAbsent: true,
+          });
+        }
+      } catch (err) {
+        rollbackLeaseCompletion(gate.phoneNumber, lease);
+        throw err;
+      }
+    }
     const reason = sanitizeClientLine(opts.error);
     for (const line of sanitizeClientLog(opts.log)) appendJobLog(job, line);
     const sendInDanger =
       lease.what === 'send' && (lease.phase === 'writing' || lease.phase === 'verifying');
-    const failed = Boolean(reason) || sendInDanger;
+    const failed = Boolean(reason) || sendInDanger || isUnconfirmedRelay;
     const tag = localSyncTag(gate);
     const action = lease.what === 'send' ? 'send' : lease.what === 'relays' ? 'relay' : 'pull';
     const baseSummary =
@@ -731,13 +772,22 @@ export function createLocalSync(
           : `Pulled ${lease.what}${tag}`;
     clearLeaseTimer(gate.phoneNumber);
     if (failed) {
-      const errorText = reason || 'Local RS-232 sync aborted during transfer.';
+      const errorText =
+        reason ||
+        (isUnconfirmedRelay
+          ? 'Local RS-232 relay outcome could not be confirmed.'
+          : 'Local RS-232 sync aborted during transfer.');
       appendJobLog(job, `Error: ${errorText}`);
       job.state = 'failed';
       job.error = errorText;
-      if (opts.errorCode === BOARD_CHANGED_OUT_OF_BAND) job.errorCode = BOARD_CHANGED_OUT_OF_BAND;
+      if (opts.errorCode === BOARD_CHANGED_OUT_OF_BAND) {
+        job.errorCode = BOARD_CHANGED_OUT_OF_BAND;
+      } else if (isUnconfirmedRelay) {
+        job.errorCode = LOCAL_RELAY_UNCONFIRMED;
+      }
       job.finishedAt = new Date();
       delete job.lease;
+      emitJobAndStatus(gate);
       await dk
         .addEvent(store, gate.phoneNumber, {
           user: gate.actor,
@@ -764,6 +814,7 @@ export function createLocalSync(
       }
     } else {
       jobs.delete(gate.phoneNumber);
+      emitJobAndStatus(gate);
       const whatLabel =
         lease.what === 'send'
           ? 'send'
@@ -780,7 +831,7 @@ export function createLocalSync(
         })
         .catch(logged('server', 'History not saved'));
     }
-    emitJobAndStatus(gate);
+    if (isUnconfirmedRelay) broadcastRelayChange(gate, 'relay_changed');
     return { ok: true };
   }
 

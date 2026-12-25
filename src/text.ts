@@ -33,6 +33,137 @@ export function bodyText(value: unknown, field = 'field'): string {
   throw httpError(`${field} must be text`, 400);
 }
 
+export interface IntBounds {
+  min?: number;
+  max?: number;
+  allowed?: readonly number[];
+  message?: string;
+}
+
+const CANONICAL_INT_RE = /^-?\d+$/;
+const NON_NEG_INT_RE = /^\d+$/;
+
+function checkIntBounds(value: number, field: string, opts?: IntBounds): number {
+  if (!Number.isSafeInteger(value)) {
+    throw httpError(opts?.message ?? `${field} must be a whole number`, 400);
+  }
+  if (opts?.allowed && !opts.allowed.includes(value)) {
+    throw httpError(opts.message ?? `${field} must be one of ${opts.allowed.join(', ')}`, 400);
+  }
+  if (opts?.min !== undefined && value < opts.min) {
+    throw httpError(
+      opts.message ??
+        (opts.max !== undefined
+          ? `${field} must be a whole number from ${opts.min} to ${opts.max}`
+          : `${field} must be at least ${opts.min}`),
+      400,
+    );
+  }
+  if (opts?.max !== undefined && value > opts.max) {
+    throw httpError(
+      opts.message ??
+        (opts.min !== undefined
+          ? `${field} must be a whole number from ${opts.min} to ${opts.max}`
+          : `${field} must be at most ${opts.max}`),
+      400,
+    );
+  }
+  return value;
+}
+
+/**
+ * Validates a required JSON request-body integer, rejecting strings, booleans, arrays, objects, and non-integers with HTTP 400.
+ *
+ * @param value - Untrusted input value.
+ * @param field - Field name for the 400 error message.
+ * @param [opts] - Optional range, allowlist, or custom error message.
+ * @returns Validated safe integer.
+ * @throws HTTP 400 error when `value` is not a safe integer within bounds.
+ */
+export function bodyInt(value: unknown, field: string, opts?: IntBounds): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw httpError(opts?.message ?? `${field} must be a whole number`, 400);
+  }
+  return checkIntBounds(value, field, opts);
+}
+
+/**
+ * Validates an optional JSON request-body integer, returning `fallback` only when `value` is `undefined` or `null`.
+ *
+ * @param value - Untrusted input value.
+ * @param field - Field name for the 400 error message.
+ * @param fallback - Default value when absent (`undefined` or `null`).
+ * @param [opts] - Optional range, allowlist, or custom error message.
+ * @returns Validated safe integer or `fallback`.
+ * @throws HTTP 400 error when `value` is present and not a safe integer within bounds.
+ */
+export function optionalBodyInt(
+  value: unknown,
+  field: string,
+  fallback: number,
+  opts?: IntBounds,
+): number {
+  if (value === undefined || value === null) return fallback;
+  return bodyInt(value, field, opts);
+}
+
+/**
+ * Validates an optional query-string integer parameter using canonical integer syntax (`/^-?\d+$/`).
+ * Accepts `undefined` or `''` as absent (returning `opts.fallback`).
+ *
+ * @param value - Raw query parameter value.
+ * @param field - Parameter name for the 400 error message.
+ * @param opts - Fallback value and optional bounds / custom message.
+ * @returns Validated safe integer, `opts.fallback`, or `undefined`.
+ * @throws HTTP 400 error when present and malformed or out of bounds.
+ */
+export function queryInt(
+  value: unknown,
+  field: string,
+  opts: IntBounds & { fallback: number },
+): number;
+export function queryInt(
+  value: unknown,
+  field: string,
+  opts?: IntBounds & { fallback?: number },
+): number | undefined;
+export function queryInt(
+  value: unknown,
+  field: string,
+  opts: IntBounds & { fallback?: number } = {},
+): number | undefined {
+  if (value === undefined || value === '') return opts.fallback;
+  if (typeof value !== 'string') {
+    throw httpError(opts.message ?? `${field} must be a whole number`, 400);
+  }
+  const trimmed = value.trim();
+  if (!CANONICAL_INT_RE.test(trimmed)) {
+    throw httpError(opts.message ?? `${field} must be a whole number`, 400);
+  }
+  return checkIntBounds(Number(trimmed), field, opts);
+}
+
+/**
+ * Validates a required path integer parameter using canonical integer syntax (`/^\d+$/`, or `/^-?\d+$/` when `min < 0`).
+ *
+ * @param value - Raw path parameter value.
+ * @param field - Parameter name for the 400 error message.
+ * @param [opts] - Optional range, allowlist, or custom error message.
+ * @returns Validated safe integer.
+ * @throws HTTP 400 error when malformed or out of bounds.
+ */
+export function paramInt(value: unknown, field: string, opts?: IntBounds): number {
+  if (typeof value !== 'string') {
+    throw httpError(opts?.message ?? `${field} must be a whole number`, 400);
+  }
+  const trimmed = value.trim();
+  const re = opts?.min !== undefined && opts.min < 0 ? CANONICAL_INT_RE : NON_NEG_INT_RE;
+  if (!re.test(trimmed)) {
+    throw httpError(opts?.message ?? `${field} must be a whole number`, 400);
+  }
+  return checkIntBounds(Number(trimmed), field, opts);
+}
+
 /**
  * Canonical account username / email key (trimmed, lowercased).
  *

@@ -12,6 +12,51 @@ import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 const MAX_BULK = 500;
 const MAX_SUGGEST_CODES = 100;
 
+function sanitizeResidentIntFields(body: Record<string, unknown>): void {
+  if (body.slotIndex !== undefined && body.slotIndex !== null) {
+    dk.bodyInt(body.slotIndex, 'slotIndex', { min: 0, max: 99 });
+  }
+  if (body.timeZones === null) {
+    delete body.timeZones;
+  } else if (body.timeZones !== undefined) {
+    if (!Array.isArray(body.timeZones)) {
+      throw dk.httpError('timeZones must be an array of integers 0..6', 400);
+    }
+    for (const tz of body.timeZones) {
+      dk.bodyInt(tz, 'timeZones', {
+        min: 0,
+        max: 6,
+        message: 'Time zone entries must be integers 0..6.',
+      });
+    }
+  }
+  if (body.securityLevel === null) {
+    delete body.securityLevel;
+  } else if (body.securityLevel !== undefined) {
+    dk.bodyInt(body.securityLevel, 'securityLevel', {
+      min: 0,
+      max: 30,
+      message: 'Security level must be 0-30',
+    });
+  }
+  if (body.elevatorRef === null) {
+    delete body.elevatorRef;
+  } else if (body.elevatorRef !== undefined) {
+    dk.bodyInt(body.elevatorRef, 'elevatorRef', {
+      min: 0,
+      max: 8,
+      message: 'Elevator reference must be 1-8',
+    });
+  }
+  if (body.floor !== undefined && body.floor !== null && body.floor !== '') {
+    dk.bodyInt(body.floor, 'floor', {
+      min: 1,
+      max: 64,
+      message: 'Floor must be 1-64 or blank',
+    });
+  }
+}
+
 /**
  * Residents routes (`GET/POST/PUT/DELETE /residents`, `/residents/suggest-code`, `/directory-codes`, `/dir-digits`, `/residents/bulk`, `/residents/import`).
  *
@@ -111,14 +156,12 @@ export function residentsRoutes(modules: Modules): Route[] {
     // Suggests one or more non-weak, non-colliding entry codes for this gate's family (4 digits Series-30/4E, 5 digits 1812).
     route('GET', `${G}/residents/suggest-code`, 'gate', async ({ gate, req }) => {
       const query = req.query as Record<string, unknown>;
-      let count = 1;
-      if (query.count !== undefined && query.count !== '') {
-        const parsed = Number(query.count);
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_SUGGEST_CODES) {
-          return [400, { error: `count must be a whole number from 1 to ${MAX_SUGGEST_CODES}` }];
-        }
-        count = parsed;
-      }
+      const count = dk.queryInt(query.count, 'count', {
+        fallback: 1,
+        min: 1,
+        max: MAX_SUGGEST_CODES,
+        message: `count must be a whole number from 1 to ${MAX_SUGGEST_CODES}`,
+      });
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const working = await workingFiles(gate.phoneNumber, gate.systemFamily);
       const rows = working
@@ -206,6 +249,7 @@ export function residentsRoutes(modules: Modules): Route[] {
     }),
 
     route('POST', `${G}/residents`, 'gate-editor', async ({ session, gate, body }) => {
+      sanitizeResidentIntFields(body);
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const { previewSummary, error } = adapter.directory.validateCreateBody(body);
       if (error) return [400, { error }];
@@ -263,17 +307,11 @@ export function residentsRoutes(modules: Modules): Route[] {
       }
       const level =
         action === 'setSecurityLevel'
-          ? parseInput(
-              z.preprocess(
-                (v) => Number(v),
-                z
-                  .number({ message: 'securityLevel must be a whole number from 0 to 30' })
-                  .int('securityLevel must be a whole number from 0 to 30')
-                  .min(0, 'securityLevel must be a whole number from 0 to 30')
-                  .max(30, 'securityLevel must be a whole number from 0 to 30'),
-              ),
-              parsed.securityLevel,
-            )
+          ? dk.bodyInt(parsed.securityLevel, 'securityLevel', {
+              min: 0,
+              max: 30,
+              message: 'securityLevel must be a whole number from 0 to 30',
+            })
           : undefined;
       const opts = await editOpts(gate);
       const historyEntry = { summary: `Bulk ${action}` };
@@ -406,6 +444,7 @@ export function residentsRoutes(modules: Modules): Route[] {
     }),
 
     route('PUT', `${G}/residents/:code`, 'gate-editor', async ({ session, gate, params, body }) => {
+      sanitizeResidentIntFields(body);
       if (body.email !== undefined) dk.checkEmail(body.email);
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const opts = await editOpts(gate);
@@ -569,10 +608,14 @@ export function residentsRoutes(modules: Modules): Route[] {
       if (!capsOf(gate).supportsDirDigits) {
         return [409, { error: dk.profileUnsupportedMessage(gate, 'supportsDirDigits') }];
       }
+      const digits = dk.bodyInt(body.digits, 'digits', {
+        allowed: [1, 2, 3, 4],
+        message: 'Directory code count must be 1, 2, 3 or 4',
+      });
       const from = dk.namesDirDigits(
         (await dk.readCacheFile(store, gate.phoneNumber, 'names.bin')).data,
       );
-      if (Number(body.digits) < from && body.confirm !== true) {
+      if (digits < from && body.confirm !== true) {
         return [
           400,
           {
@@ -584,9 +627,8 @@ export function residentsRoutes(modules: Modules): Route[] {
       return withHistory(
         session,
         gate,
-        { summary: `Changed directory code digits from ${from} to ${Number(body.digits)}` },
-        (ctx) =>
-          applyToCache(gate.phoneNumber, (bufs) => dk.convertDirDigits(bufs, body.digits), ctx),
+        { summary: `Changed directory code digits from ${from} to ${digits}` },
+        (ctx) => applyToCache(gate.phoneNumber, (bufs) => dk.convertDirDigits(bufs, digits), ctx),
       );
     }),
   ];

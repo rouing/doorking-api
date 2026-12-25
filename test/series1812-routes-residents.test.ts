@@ -1085,3 +1085,97 @@ test(
     assert.doesNotMatch(alert0.detail, /\[object Object\]|1:30|zq9pw7|oldpw1/);
   }),
 );
+
+test(
+  'PB-3/PB-19: residents routes enforce strict integer validation on slotIndex, timeZones, floor, and securityLevel',
+  withStore(async (store) => {
+    const { gate, session, modules } = await setupHarness(store, { phone: '5550198' });
+    await dk.applyPull(
+      store,
+      gate.phoneNumber,
+      { [DATA1812_FILE]: make1812Image() },
+      null,
+      new Date('2026-12-02T10:00:00Z'),
+    );
+    const routes = residentsRoutes(modules);
+    const call = async (
+      method: string,
+      suffix: string,
+      opts: { params?: Record<string, string>; body?: Record<string, unknown> } = {},
+    ): Promise<Reply> =>
+      (await findRoute(routes, method, suffix).handler({
+        session,
+        gate,
+        params: opts.params ?? {},
+        body: opts.body ?? {},
+        req: { query: {} } as never,
+        reply: {} as never,
+        query: {},
+      } as never)) as Reply;
+    // Quoted slotIndex, empty string, booleans, arrays, floats, and out-of-range values return 400.
+    for (const badSlot of ['0', '', true, false, [0], 1.5, -1, 100]) {
+      await assert.rejects(
+        () =>
+          call('POST', '/residents', {
+            body: { name: 'Bad Slot', devType: 'card', deviceNumber: '42010', slotIndex: badSlot },
+          }),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && 'status' in err && err.status === 400),
+      );
+      await assert.rejects(
+        () =>
+          call('PUT', '/residents/:code', {
+            params: { code: '01' },
+            body: { name: 'Bad Slot Edit', slotIndex: badSlot },
+          }),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && 'status' in err && err.status === 400),
+      );
+    }
+    // Invalid timeZones[] items return 400.
+    for (const badTz of [['0'], [''], [true], [1.5], [-1], [7], '0', {}]) {
+      await assert.rejects(
+        () =>
+          call('PUT', '/residents/:code', {
+            params: { code: '01' },
+            body: { name: 'Bad TZ', timeZones: badTz },
+          }),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && 'status' in err && err.status === 400),
+      );
+    }
+    // Numeric slotIndex boundary (0 and 99) and numeric timeZones boundary ([0] and [1, 6]) are accepted.
+    const okSlot = await call('PUT', '/residents/:code', {
+      params: { code: '01' },
+      body: { name: 'Good Bounds', slotIndex: 0, timeZones: [0], floor: '' },
+    });
+    assert.equal(okSlot[0], 200);
+    const okNullFloor = await call('PUT', '/residents/:code', {
+      params: { code: '01' },
+      body: { name: 'Null Floor', slotIndex: 99, timeZones: [6], floor: null },
+    });
+    assert.equal(okNullFloor[0], 200);
+    // A-3: sending timeZones: null treats the field as absent and preserves stored [6].
+    const okNullTz = await call('PUT', '/residents/:code', {
+      params: { code: '01' },
+      body: { timeZones: null },
+    });
+    assert.equal(okNullTz[0], 200);
+    const afterNullTz = await call('GET', '/residents/:code', { params: { code: '01' } });
+    const body = afterNullTz[1];
+    assert.ok(body && typeof body === 'object' && 'timeZones' in body);
+    assert.deepEqual(body.timeZones, [6]);
+    // Coerced floor string/boolean/array/float rejected with 400.
+    for (const badFloor of ['1', true, [1], 1.5, 0, 65]) {
+      await assert.rejects(
+        () =>
+          call('PUT', '/residents/:code', {
+            params: { code: '01' },
+            body: { name: 'Bad Floor', floor: badFloor },
+          }),
+        (err: unknown) =>
+          Boolean(err && typeof err === 'object' && 'status' in err && err.status === 400),
+      );
+    }
+  }),
+);

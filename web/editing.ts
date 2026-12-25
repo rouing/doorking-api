@@ -1248,9 +1248,29 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
         typeof rawAlerts.repeatedDenied === 'object' &&
         !Array.isArray(rawAlerts.repeatedDenied)
       ) {
+        const rd = rawAlerts.repeatedDenied as Record<string, unknown>;
+        const checkedRd: Record<string, unknown> = { ...rd };
+        if (rd.threshold !== undefined && rd.threshold !== null) {
+          checkedRd.threshold = dk.bodyInt(rd.threshold, 'threshold', {
+            min: 2,
+            max: 20,
+            message: 'Repeated denied threshold must be an integer between 2 and 20',
+          });
+        } else {
+          delete checkedRd.threshold;
+        }
+        if (rd.windowMinutes !== undefined && rd.windowMinutes !== null) {
+          checkedRd.windowMinutes = dk.bodyInt(rd.windowMinutes, 'windowMinutes', {
+            min: 1,
+            max: 120,
+            message: 'Repeated denied window must be an integer between 1 and 120 minutes',
+          });
+        } else {
+          delete checkedRd.windowMinutes;
+        }
         mergedAlerts.repeatedDenied = {
           ...existingAlerts.repeatedDenied,
-          ...(rawAlerts.repeatedDenied as Record<string, unknown>),
+          ...checkedRd,
         };
       }
       prefs.alerts = dk.normalizeGateAlertSettings(mergedAlerts);
@@ -1289,8 +1309,35 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const trackerSwitches = mergedTracker && trackerChange ? normalizeTracker(mergedTracker) : null;
     if (trackerSwitches) prefs.tracker = trackerSwitches;
     if (body.residentPortal !== undefined) {
+      const rawPortal = objectField(body, 'residentPortal');
+      const checkedPortal: Record<string, unknown> = rawPortal ? { ...rawPortal } : {};
+      if (rawPortal) {
+        if (rawPortal.pulseSeconds !== undefined && rawPortal.pulseSeconds !== null) {
+          checkedPortal.pulseSeconds = dk.bodyInt(rawPortal.pulseSeconds, 'pulseSeconds');
+        } else {
+          delete checkedPortal.pulseSeconds;
+        }
+        if (rawPortal.maxRerollsPerDay !== undefined && rawPortal.maxRerollsPerDay !== null) {
+          checkedPortal.maxRerollsPerDay = dk.bodyInt(
+            rawPortal.maxRerollsPerDay,
+            'maxRerollsPerDay',
+          );
+        } else {
+          delete checkedPortal.maxRerollsPerDay;
+        }
+        if (rawPortal.buzzRelays !== undefined && rawPortal.buzzRelays !== null) {
+          if (!Array.isArray(rawPortal.buzzRelays)) {
+            throw dk.httpError('buzzRelays must be a list of relay numbers', 400);
+          }
+          for (const item of rawPortal.buzzRelays) {
+            dk.bodyInt(item, 'buzzRelays');
+          }
+        } else {
+          delete checkedPortal.buzzRelays;
+        }
+      }
       prefs.residentPortal = dk.normalizeResidentPortalPrefs(
-        { ...(was.residentPortal || {}), ...(objectField(body, 'residentPortal') || {}) },
+        { ...(was.residentPortal || {}), ...checkedPortal },
         gate.systemFamily,
         await openableRelaysFor(gate, { ...was, ...prefs }),
       );

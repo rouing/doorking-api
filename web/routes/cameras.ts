@@ -77,7 +77,7 @@ export function camerasRoutes(modules: Modules): Route[] {
       async ({ session, gate, params, req, reply }) => {
         const cfg = await dk.recorderSettings(store, gate.phoneNumber);
         if (!cfg) return [404, { error: 'Save the camera settings first' }];
-        const channel = Number(params.channel);
+        const channel = dk.paramInt(params.channel, 'channel', { min: 1, max: 64 });
         if (!cfg.channels.some((saved) => saved.channel === channel))
           return [404, { error: 'Not a saved channel' }];
         const sub = (req.query as Record<string, string | undefined>).quality !== 'high';

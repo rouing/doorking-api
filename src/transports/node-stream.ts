@@ -65,8 +65,24 @@ export function requireGateMasterCode(raw: unknown): string {
   return code;
 }
 
+/** Internal transport error codes carried on `LinkError.linkCode` (never `.code`, which `errorReply()` serializes). */
+export type LinkErrorCode =
+  | 'WRITE_TIMEOUT'
+  | 'CONNECTION_CLOSED'
+  | 'RECEIVE_BUFFER_OVERFLOW'
+  | 'SOCKET_ERROR'
+  | 'BRIDGE_DISCONNECTED'
+  | 'BRIDGE_OFFLINE'
+  | 'BRIDGE_NOT_READY'
+  | 'BRIDGE_NO_ACK'
+  | 'BRIDGE_FAULT'
+  | 'BRIDGE_SESSION_OPEN'
+  | 'BRIDGE_IN_USE'
+  | 'BRIDGE_BUSY'
+  | 'BRIDGE_RADIO_UPDATE_MODE';
+
 /** An HttpError whose message is safe for any gate user; detail (the target) is for admins and the server log. */
-export type LinkError = Error & { status: number; detail?: string };
+export type LinkError = Error & { status: number; detail?: string; linkCode?: LinkErrorCode };
 
 /**
  * A direct-link error: message without the host, address, port or device (job logs, history and non-admins see it),
@@ -75,11 +91,21 @@ export type LinkError = Error & { status: number; detail?: string };
  * @param message - Safe message.
  * @param status - HTTP status.
  * @param [detail] - The target and low-level cause.
+ * @param [linkCode] - Internal transport classification (never exposed in HTTP JSON).
  * @returns The error.
  */
-export function linkError(message: string, status: number, detail?: string): LinkError {
+export function linkError(
+  message: string,
+  status: number,
+  detail?: string,
+  linkCode?: LinkErrorCode,
+): LinkError {
   if (detail) logger('gate').warn`${message} [${detail}]`;
-  return Object.assign(httpError(message, status), detail ? { detail } : {});
+  return Object.assign(
+    httpError(message, status),
+    detail ? { detail } : {},
+    linkCode ? { linkCode } : {},
+  );
 }
 
 /**
@@ -90,9 +116,19 @@ export function linkError(message: string, status: number, detail?: string): Lin
  * @returns The safe error.
  */
 const linkFailure = (err: Error): LinkError => {
-  if (typeof (err as { status?: unknown }).status === 'number') return err as LinkError;
-  const code = (err as { code?: string }).code;
-  return linkError(`The gate connection failed${code ? ` (${code})` : ''}`, 502, err.message);
+  if ('status' in err && typeof err.status === 'number') {
+    if (!('linkCode' in err) || typeof err.linkCode !== 'string') {
+      return Object.assign(err as LinkError, { linkCode: 'SOCKET_ERROR' as const });
+    }
+    return err as LinkError;
+  }
+  const code = 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+  return linkError(
+    `The gate connection failed${code ? ` (${code})` : ''}`,
+    502,
+    err.message,
+    'SOCKET_ERROR',
+  );
 };
 
 /**
@@ -123,13 +159,19 @@ export function byteStreamOf(
   const failWrites = (err: Error) => {
     for (const reject of [...pendingWrites]) reject(err);
   };
-  const closedError = () => new Error('The gate closed the connection');
+  const closedError = () =>
+    linkError('The gate closed the connection', 502, undefined, 'CONNECTION_CLOSED');
   duplex.on('data', (chunk) => {
     if (failure) return;
     chunks.push(chunk);
     bufferedBytes += chunk.length;
     if (bufferedBytes > MAX_BUFFER_BYTES) {
-      failure = new Error('Gate stream exceeded receive buffer limit');
+      failure = linkError(
+        'Gate stream exceeded receive buffer limit',
+        502,
+        undefined,
+        'RECEIVE_BUFFER_OVERFLOW',
+      );
       chunks = [];
       bufferedBytes = 0;
       failWrites(failure);
@@ -196,7 +238,7 @@ export function byteStreamOf(
         const fail = (err: Error) => settle(err);
         pendingWrites.add(fail);
         const timer = setTimeout(() => {
-          settle(new Error('Timed out writing to the gate'));
+          settle(linkError('Timed out writing to the gate', 502, undefined, 'WRITE_TIMEOUT'));
           duplex.destroy?.();
         }, opMs);
         timer.unref?.();

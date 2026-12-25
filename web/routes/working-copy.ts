@@ -112,23 +112,20 @@ export function workingCopyRoutes(modules: Modules): Route[] {
         () => holdUnlessSending(gate),
       ),
     ),
-    route('POST', `${G}/working-copy/conflicts`, 'gate-editor', ({ session, gate, body }) =>
-      withHistory(
-        session,
-        gate,
-        {
-          summary: `${body.choice === 'gate' ? "Took the gate's value" : 'Kept my change'} for a conflict (${String(body.kind)} ${String(body.key)})`,
-        },
-        async (ctx) => [
-          200,
-          await dk.resolveConflict(ctx.tx, gate.phoneNumber, {
-            kind: body.kind,
-            key: body.key,
-            choice: body.choice,
-          }),
-        ],
-      ),
-    ),
+    route('POST', `${G}/working-copy/conflicts`, 'gate-editor', ({ session, gate, body }) => {
+      const kind = dk.bodyText(body.kind, 'kind');
+      const historyEntry = { summary: '' };
+      return withHistory(session, gate, historyEntry, async (ctx) => {
+        const result = await dk.resolveConflict(ctx.tx, gate.phoneNumber, {
+          kind,
+          key: body.key,
+          choice: body.choice,
+        });
+        const key = dk.bodyText(body.key, 'key');
+        historyEntry.summary = `${body.choice === 'gate' ? "Took the gate's value" : 'Kept my change'} for a conflict (${kind} ${key})`;
+        return [200, result];
+      });
+    }),
     route('GET', `${G}/files/:name`, 'gate-admin', ({ gate, params, reply }) =>
       sendFile(reply, gate.phoneNumber, params.name),
     ),
@@ -197,7 +194,11 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       { pulls: await dk.listPullArchive(store, gate.phoneNumber) },
     ]),
     route('GET', `${G}/pull-archive/:id/diff`, 'gate', async ({ gate, params }) => {
-      const archived = await dk.readPullArchive(store, gate.phoneNumber, Number(params.id));
+      const archived = await dk.readPullArchive(
+        store,
+        gate.phoneNumber,
+        dk.paramInt(params.id, 'id', { min: 1 }),
+      );
       if (!archived) return [404, { error: 'Archived pull not found' }];
       const adapter = dk.getFamilyAdapter(archived.systemFamily);
       const current = await workingFiles(gate.phoneNumber, archived.systemFamily);
@@ -222,7 +223,11 @@ export function workingCopyRoutes(modules: Modules): Route[] {
         gate,
         { summary: `${RESTORE_SUMMARY_PREFIX}${params.id}`, what: 'restore' },
         async (ctx) => {
-          const archived = await dk.readPullArchive(ctx.tx, gate.phoneNumber, Number(params.id));
+          const archived = await dk.readPullArchive(
+            ctx.tx,
+            gate.phoneNumber,
+            dk.paramInt(params.id, 'id', { min: 1 }),
+          );
           if (!archived) return [404, { error: 'Archived pull not found' }];
           const adapter = dk.getFamilyAdapter(archived.systemFamily);
           const work = await dk.readCacheFiles(ctx.tx, gate.phoneNumber);

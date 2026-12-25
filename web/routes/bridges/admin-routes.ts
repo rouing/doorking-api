@@ -540,10 +540,11 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
           if (!live) throw dk.bridgeAdminFailure('offline');
           if (!live.features.includes('local_auth')) throw dk.bridgeAdminFailure('unsupported');
 
-          const ttlRaw = body.ttlS !== undefined ? Number(body.ttlS) : 300;
-          if (!Number.isFinite(ttlRaw) || ttlRaw < 30 || ttlRaw > 600) {
-            throw dk.httpError('ttlS must be between 30 and 600 seconds.', 400);
-          }
+          const ttlRaw = dk.optionalBodyInt(body.ttlS, 'ttlS', 300, {
+            min: 30,
+            max: 600,
+            message: 'ttlS must be between 30 and 600 seconds.',
+          });
           const grant = dk.generateLocalAuthGrant(session.user, ttlRaw);
 
           await modules.jobs.withBridgeLock(owned.id, () =>
@@ -638,11 +639,9 @@ export function bridgeAdminRoutes(modules: Modules, helpers: BridgeRouteHelpers)
             string,
             unknown
           >;
-          const limit =
-            q.limit !== undefined && q.limit !== ''
-              ? Math.max(1, Math.min(200, Math.floor(Number(q.limit) || 50)))
-              : 50;
-          const beforeId = q.before !== undefined && q.before !== '' ? Number(q.before) : undefined;
+          const parsedLimit = dk.queryInt(q.limit, 'limit', { fallback: 50 });
+          const limit = Math.max(1, Math.min(200, parsedLimit || 50));
+          const beforeId = dk.queryInt(q.before, 'before', { min: 1 });
           const entries = await dk.listBridgeAudit(store, owned.id, limit, beforeId);
           return [
             200,

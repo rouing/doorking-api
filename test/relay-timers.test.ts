@@ -127,6 +127,9 @@ test('parseHoldDuration validates holdMinutes and releaseAt bounds', () => {
   assert.throws(() => parseHoldDuration({ holdMinutes: 0 }, now), { status: 400 });
   assert.throws(() => parseHoldDuration({ holdMinutes: 1441 }, now), { status: 400 });
   assert.throws(() => parseHoldDuration({ holdMinutes: 1.5 }, now), { status: 400 });
+  for (const bad of ['', '15', true, false, [15], {}]) {
+    assert.throws(() => parseHoldDuration({ holdMinutes: bad }, now), { status: 400 });
+  }
   assert.throws(() => parseHoldDuration({ releaseAt: new Date(now + 10_000).toISOString() }, now), {
     status: 400,
   });

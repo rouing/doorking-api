@@ -600,10 +600,9 @@ export function accountRoutes(modules: Modules): Route[] {
         if (!pending) {
           return [404, { error: 'Approval request not found, expired, or already handled' }];
         }
-        const pickedNumber = Number(body.pickedNumber);
-        if (!Number.isInteger(pickedNumber)) {
-          return [400, { error: 'A 2-digit confirmation number is required' }];
-        }
+        const pickedNumber = dk.bodyInt(body.pickedNumber, 'pickedNumber', {
+          message: 'A 2-digit confirmation number is required',
+        });
         await dk.verifyBiometricSignature(store, session.user, {
           keyId: body.biometricKeyId,
           challenge: pending.challenge,

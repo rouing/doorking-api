@@ -547,7 +547,7 @@ export function portalRoutes(modules: Modules): Route[] {
             requireBuzzEnabled: false,
             owned: [dk.noteKey(unit.directoryCode)],
           });
-          const relay = Number(body.relay ?? allowedRelays[0] ?? 0);
+          const relay = dk.optionalBodyInt(body.relay, 'relay', allowedRelays[0] ?? 0);
           if (!allowedRelays.includes(relay))
             return [403, { error: 'That entrance is not enabled for resident opening.' }];
           if (session.mcpGrant) {
@@ -982,7 +982,7 @@ export function portalRoutes(modules: Modules): Route[] {
       route('GET', `${G}/login-audit`, 'gate-admin', async ({ gate, req }) => {
         const query = req.query as Record<string, string | undefined>;
         const entries = await dk.listLoginAudit(store, gate.phoneNumber, {
-          limit: Number(query.limit) || 100,
+          limit: dk.queryInt(query.limit, 'limit', { fallback: 100 }),
           outcome: query.outcome === 'failed' ? 'failed' : '',
         });
         return [200, { entries }];
@@ -1010,7 +1010,7 @@ export function portalRoutes(modules: Modules): Route[] {
           const report = await dk.resolveSuspiciousReport(
             store,
             gate.phoneNumber,
-            Number(params.id),
+            dk.paramInt(params.id, 'id', { min: 1 }),
             session.user,
             dk.bodyText(body.reviewNote, 'reviewNote'),
           );
@@ -1045,7 +1045,7 @@ export function portalRoutes(modules: Modules): Route[] {
                 : '';
           if (!decision) return [400, { error: 'decision must be approved or rejected' }];
           const reviewNote = dk.bodyText(body.reviewNote, 'reviewNote').trim();
-          const requestId = Number(params.id);
+          const requestId = dk.paramInt(params.id, 'id', { min: 1 });
           const opts = await editOpts(gate);
           const result = await serial(gate.phoneNumber, () =>
             dk.transaction(store, async (tx): Promise<Reply | { request: ResidentRequest }> => {

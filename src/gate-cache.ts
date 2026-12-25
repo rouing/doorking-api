@@ -936,12 +936,11 @@ export async function resolveConflict(
 ): Promise<CacheStatus> {
   if (choice !== 'mine' && choice !== 'gate')
     throw httpError('choice must be "mine" or "gate"', 400);
+  if (typeof key !== 'string') throw httpError('key must be a string', 400);
   return transaction(store, async (tx) => {
     const copies = await loadCopies(tx, phone);
     const { adapter } = copies;
-    const conflict = copies.conflicts.find(
-      (item) => item.kind === kind && item.key === String(key),
-    );
+    const conflict = copies.conflicts.find((item) => item.kind === kind && item.key === key);
     if (!conflict) throw httpError('There is no such conflict', 404);
     if (choice === 'gate' && hasAll(adapter, copies.working)) {
       const baseBuffers = boardFilesOf(adapter, copies.base);

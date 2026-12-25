@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
-import { bodyText, checkEmail, toText, userKey } from './text.ts';
+import { bodyInt, bodyText, checkEmail, toText, userKey } from './text.ts';
 export { checkEmail, userKey };
 import { PASSWORD_MIN } from './shared.ts';
 import type { AlertCategory, AlertChannelPref, AlertPrefs, SessionAuthClass } from './types.ts';
@@ -123,7 +123,11 @@ function normalizeGateRelayMap(raw: unknown): Record<string, number[]> {
     const phone = String(k).replace(/\D/g, '');
     if (!phone || !Array.isArray(v)) continue;
     const list = [
-      ...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 18)),
+      ...new Set(
+        v.filter(
+          (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 18,
+        ),
+      ),
     ].sort((a, b) => a - b);
     if (list.length) out[phone] = list;
   }
@@ -804,6 +808,12 @@ export async function updateUserSettings(
       );
     }
     if (hiddenRelays !== undefined) {
+      if (hiddenRelays && typeof hiddenRelays === 'object' && !Array.isArray(hiddenRelays)) {
+        for (const list of Object.values(hiddenRelays as Record<string, unknown>)) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) bodyInt(item, 'hiddenRelays');
+        }
+      }
       const normalized = normalizeGateRelayMap(hiddenRelays);
       await run(tx, 'UPDATE users SET hidden_relays = $2::jsonb WHERE username = $1', [
         name,

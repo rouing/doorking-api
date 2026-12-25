@@ -584,11 +584,12 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         for (const g of gates) {
           const wantedRaw = rawRelays[g.phoneNumber];
           if (!Array.isArray(wantedRaw) || !wantedRaw.length) continue;
+          const wanted = wantedRaw.map((item) => dk.bodyInt(item, 'relays'));
           const permitted = await permittedRelaysForUser(g, g.role, session.user);
           const permittedSet = new Set(permitted);
-          const granted = [
-            ...new Set(wantedRaw.map(Number).filter((r) => permittedSet.has(r))),
-          ].sort((a, b) => a - b);
+          const granted = [...new Set(wanted.filter((r) => permittedSet.has(r)))].sort(
+            (a, b) => a - b,
+          );
           if (granted.length) relays[g.phoneNumber] = granted;
         }
 

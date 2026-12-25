@@ -1997,22 +1997,20 @@ test(
         ['failed', message, 'BOARD_CHANGED_OUT_OF_BAND'],
       );
 
-      // Any other errorCode is not copied.
+      // Any other errorCode is rejected with 400 and leaves the lease open and usable.
+      const invalidLease = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      assert.equal(invalidLease.status, 200);
+      const invalidLeaseId = String(invalidLease.body.leaseId);
       for (const errorCode of ['SOMETHING_ELSE', 'board_changed_out_of_band', 1]) {
-        const lease = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
-        assert.equal(
-          (
-            await call('DELETE', `${G}/local-sync/${String(lease.body.leaseId)}`, {
-              error: 'Stopped',
-              errorCode,
-            })
-          ).status,
-          200,
-        );
-        const job = (await call('GET', `${G}/job`)).body;
-        assert.equal(job.state, 'failed');
-        assert.equal('errorCode' in job, false, String(errorCode));
+        const bad = await call('DELETE', `${G}/local-sync/${invalidLeaseId}`, {
+          error: 'Stopped',
+          errorCode,
+        });
+        assert.equal(bad.status, 400, String(errorCode));
+        assert.equal((await call('GET', `${G}/job`)).body.state, 'running', String(errorCode));
       }
+      assert.equal((await call('DELETE', `${G}/local-sync/${invalidLeaseId}`, null)).status, 200);
+      assert.equal((await call('GET', `${G}/job`)).body.state, 'idle');
 
       // Forced: no expected stamps, and History records the override.
       const forced = await call('POST', `${G}/local-sync/begin`, {
@@ -3288,5 +3286,450 @@ test(
         assert.equal(anomalyLocked.status, 409);
       },
       { enable1812Writes: true },
+    ),
+);
+
+test(
+  'PB-1 LOCAL_RELAY_UNCONFIRMED: hold reconciliation, validation, SSE/history, duplicate/expired DELETE, empty-body abort',
+  { timeout: 60000 },
+  () =>
+    withServer(async ({ app, store, call }) => {
+      const phone = '2145550391';
+      const G = `/api/gates/${phone}`;
+      await dk.registerGate(
+        store,
+        {
+          phoneNumber: phone,
+          masterCode: '1234',
+          dksUser: '',
+          dksPassword: '',
+          systemFamily: 'series30',
+          connType: 'local_serial',
+          serialBaud: 19200,
+        },
+        'admin',
+      );
+      const codesOf = (...on: number[]) =>
+        Array.from({ length: 19 }, (_, relay) => (on.includes(relay) ? '1' : '0')).join('');
+      const holdsOf = async () =>
+        (await dk.listRelayHolds(store, phone)).map((h) => [
+          h.relay,
+          h.releaseAt === null ? 'untimed' : 'timed',
+          h.setBy,
+        ]);
+      const seenEvents: { type: string; reason?: string; state?: string; errorCode?: string }[] =
+        [];
+      const unsub = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+        if (ev.type === 'relay') seenEvents.push({ type: 'relay', reason: ev.reason });
+        if (ev.type === 'job') {
+          seenEvents.push({
+            type: 'job',
+            state: String(ev.job.state),
+            errorCode: ev.job.errorCode === undefined ? undefined : String(ev.job.errorCode),
+          });
+        }
+      });
+      try {
+        // 1. With recovered codes (on: true): reconciles holds, fails job with LOCAL_RELAY_UNCONFIRMED, logs failed, broadcasts relay_changed.
+        const b1 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b1.status, 200);
+        seenEvents.length = 0;
+        const d1 = await call('DELETE', `${G}/local-sync/${String(b1.body.leaseId)}`, {
+          errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+          relay: 1,
+          on: true,
+          codes: codesOf(1, 2),
+        });
+        assert.equal(d1.status, 200, JSON.stringify(d1.body));
+        assert.deepEqual(await holdsOf(), [
+          [1, 'untimed', 'admin'],
+          [2, 'untimed', dk.RELAY_HOLD_SEEN_ON_BOARD],
+        ]);
+        const j1 = (await call('GET', `${G}/job`)).body;
+        assert.equal(j1.state, 'failed');
+        assert.equal(j1.errorCode, 'LOCAL_RELAY_UNCONFIRMED');
+        assert.equal((await dk.listHistory(store, phone))[0]?.result, 'failed');
+        assert.ok(
+          seenEvents.some(
+            (e) =>
+              e.type === 'job' && e.state === 'failed' && e.errorCode === 'LOCAL_RELAY_UNCONFIRMED',
+          ),
+          JSON.stringify(seenEvents),
+        );
+        assert.ok(
+          seenEvents.some((e) => e.type === 'relay' && e.reason === 'relay_changed'),
+          JSON.stringify(seenEvents),
+        );
+
+        // Duplicate DELETE on the finished lease returns 404.
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${String(b1.body.leaseId)}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 1,
+              on: true,
+            })
+          ).status,
+          404,
+        );
+
+        // 2. With recovered codes (on: false confirming relay 0 off): clears even a timed hold.
+        const soon = new Date(Date.now() + 60_000);
+        await dk.recordRelayHold(store, phone, 0, soon, 'bob');
+        const b2 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b2.status, 200);
+        const d2 = await call('DELETE', `${G}/local-sync/${String(b2.body.leaseId)}`, {
+          error: 'Link dropped after read',
+          errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+          relay: 0,
+          on: false,
+          codes: codesOf(1),
+        });
+        assert.equal(d2.status, 200, JSON.stringify(d2.body));
+        assert.deepEqual(await holdsOf(), [[1, 'untimed', 'admin']]);
+        assert.equal((await call('GET', `${G}/job`)).body.errorCode, 'LOCAL_RELAY_UNCONFIRMED');
+
+        // 3. Without codes and on: true: conservative recordRelayHold(..., { ifAbsent: true }).
+        //    Existing timed hold on relay 0 is preserved; absent relay 4 gets an untimed hold.
+        await dk.recordRelayHold(store, phone, 0, soon, 'bob');
+        const b3a = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b3a.status, 200);
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${String(b3a.body.leaseId)}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 0,
+              on: true,
+            })
+          ).status,
+          200,
+        );
+        assert.deepEqual(
+          (await dk.listRelayTimers(store, phone)).map((t) => [t.relay, t.releaseAt, t.setBy]),
+          [[0, soon.toISOString(), 'bob']],
+        );
+        const b3b = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b3b.status, 200);
+        seenEvents.length = 0;
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${String(b3b.body.leaseId)}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 4,
+              on: true,
+            })
+          ).status,
+          200,
+        );
+        assert.deepEqual(await holdsOf(), [
+          [0, 'timed', 'bob'],
+          [1, 'untimed', 'admin'],
+          [4, 'untimed', 'admin'],
+        ]);
+        assert.ok(seenEvents.some((e) => e.type === 'relay' && e.reason === 'relay_changed'));
+
+        // 4. Without codes and on: false: no bogus hold recorded, job still failed + LOCAL_RELAY_UNCONFIRMED.
+        const b4 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b4.status, 200);
+        seenEvents.length = 0;
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${String(b4.body.leaseId)}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 5,
+              on: false,
+            })
+          ).status,
+          200,
+        );
+        assert.deepEqual(await holdsOf(), [
+          [0, 'timed', 'bob'],
+          [1, 'untimed', 'admin'],
+          [4, 'untimed', 'admin'],
+        ]);
+        const j4 = (await call('GET', `${G}/job`)).body;
+        assert.equal(j4.state, 'failed');
+        assert.equal(j4.errorCode, 'LOCAL_RELAY_UNCONFIRMED');
+        assert.equal((await dk.listHistory(store, phone))[0]?.result, 'failed');
+        assert.ok(seenEvents.some((e) => e.type === 'relay' && e.reason === 'relay_changed'));
+
+        // 5. Validation errors return HTTP 400 and leave the lease open.
+        const b5 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b5.status, 200);
+        const l5 = String(b5.body.leaseId);
+        const badBodies: Record<string, unknown>[] = [
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMD', relay: 1, on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: 1 },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: -1, on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: 19, on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: 1.5, on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: '1', on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: null, on: true },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: 1, on: 'true' },
+          { errorCode: 'LOCAL_RELAY_UNCONFIRMED', relay: 1, on: true, codes: '01' },
+          {
+            errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+            relay: 1,
+            on: true,
+            codes: '0000000000000000002',
+          },
+          { codes: 'bad' },
+        ];
+        for (const payload of badBodies) {
+          const bad = await call('DELETE', `${G}/local-sync/${l5}`, payload);
+          assert.equal(bad.status, 400, JSON.stringify(payload));
+        }
+        // Empty-body ordinary abort still succeeds cleanly and logs cancelled (not relay_changed).
+        seenEvents.length = 0;
+        assert.equal((await call('DELETE', `${G}/local-sync/${l5}`, null)).status, 200);
+        assert.equal((await call('GET', `${G}/job`)).body.state, 'idle');
+        assert.equal((await dk.listHistory(store, phone))[0]?.result, 'cancelled');
+        assert.equal(
+          seenEvents.some((e) => e.type === 'relay' && e.reason === 'relay_changed'),
+          false,
+        );
+
+        // Non-'relays' lease rejects LOCAL_RELAY_UNCONFIRMED with HTTP 400 and stays open.
+        const bRes = await call('POST', `${G}/local-sync/begin`, { what: 'residents' });
+        assert.equal(bRes.status, 200);
+        const lRes = String(bRes.body.leaseId);
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${lRes}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 1,
+              on: true,
+            })
+          ).status,
+          400,
+        );
+        assert.equal((await call('GET', `${G}/job`)).body.state, 'running');
+        assert.equal((await call('DELETE', `${G}/local-sync/${lRes}`, null)).status, 200);
+      } finally {
+        unsub();
+      }
+    }),
+);
+
+test(
+  'PB-1 concurrency & rollback: lease.completing blocks interleaving; DB error resets completing & re-arms expiry timer; expired DELETE is 404',
+  { timeout: 60000 },
+  () =>
+    withServer(
+      async ({ app, store, call }) => {
+        const phone = '2145550392';
+        const G = `/api/gates/${phone}`;
+        await dk.registerGate(
+          store,
+          {
+            phoneNumber: phone,
+            masterCode: '1234',
+            dksUser: '',
+            dksPassword: '',
+            systemFamily: 'series30',
+            connType: 'local_serial',
+            serialBaud: 19200,
+          },
+          'admin',
+        );
+        const codesOf = (...on: number[]) =>
+          Array.from({ length: 19 }, (_, relay) => (on.includes(relay) ? '1' : '0')).join('');
+        type QueryFn = (sql: string, params?: unknown[]) => Promise<unknown>;
+        const db = (store as unknown as { db: { query: QueryFn } }).db;
+        const origQuery = db.query;
+
+        const waitForTimerExpiry = () =>
+          new Promise<Record<string, unknown>>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+              unsub();
+              reject(new Error('Expected re-armed lease expiry timer to fire'));
+            }, 2000);
+            const unsub = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+              if (ev.type === 'job' && ev.job.state === 'failed') {
+                clearTimeout(timeout);
+                unsub();
+                resolve(ev.job as unknown as Record<string, unknown>);
+              }
+            });
+          });
+
+        // 1. Expired lease DELETE returns 404.
+        const bExp = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(bExp.status, 200);
+        await new Promise((r) => setTimeout(r, 320));
+        assert.equal(
+          (
+            await call('DELETE', `${G}/local-sync/${String(bExp.body.leaseId)}`, {
+              errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+              relay: 1,
+              on: true,
+            })
+          ).status,
+          404,
+        );
+
+        // 2. Concurrent completion & duplicate DELETE are blocked with 409 while abortLocalSync writes holds.
+        const bRace = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(bRace.status, 200);
+        const lRace = String(bRace.body.leaseId);
+        let releaseWrite!: () => void;
+        let atWrite!: () => void;
+        const writeGate = new Promise<void>((r) => {
+          releaseWrite = r;
+        });
+        const writeStarted = new Promise<void>((r) => {
+          atWrite = r;
+        });
+        let heldOnce = false;
+        db.query = async (sql, params) => {
+          if (!heldOnce && /relay_timers/.test(sql)) {
+            heldOnce = true;
+            atWrite();
+            await writeGate;
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const abortPromise = call('DELETE', `${G}/local-sync/${lRace}`, {
+            errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+            relay: 1,
+            on: true,
+          });
+          await writeStarted;
+          assert.equal(
+            (
+              await call('POST', `${G}/local-sync/relay-event`, {
+                leaseId: lRace,
+                relay: 1,
+                on: true,
+                command: 'M',
+                codes: codesOf(1),
+              })
+            ).status,
+            409,
+          );
+          assert.equal(
+            (
+              await call('DELETE', `${G}/local-sync/${lRace}`, {
+                errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+                relay: 1,
+                on: true,
+              })
+            ).status,
+            409,
+          );
+          releaseWrite();
+          assert.equal((await abortPromise).status, 200);
+          assert.equal((await call('GET', `${G}/job`)).body.errorCode, 'LOCAL_RELAY_UNCONFIRMED');
+        } finally {
+          releaseWrite();
+          db.query = origQuery;
+        }
+
+        // 3. abortLocalSync DB failure past expiry resets completing=false and re-arms the expiry timer.
+        const bAbortFail = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(bAbortFail.status, 200);
+        const lAbortFail = String(bAbortFail.body.leaseId);
+        const abortExpiry = waitForTimerExpiry();
+        let failedAbortOnce = false;
+        db.query = async (sql, params) => {
+          if (!failedAbortOnce && /relay_timers/.test(sql)) {
+            failedAbortOnce = true;
+            // Wait past the 200ms lease TTL so the original expiry timer fires while completing=true.
+            await new Promise((r) => setTimeout(r, 280));
+            throw new Error('simulated hold write failure (abort)');
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const res = await call('DELETE', `${G}/local-sync/${lAbortFail}`, {
+            errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+            relay: 1,
+            on: true,
+          });
+          assert.equal(res.status, 500);
+        } finally {
+          db.query = origQuery;
+        }
+        const expiredAfterAbort = await abortExpiry;
+        assert.match(String(expiredAfterAbort.error), /timed out/i);
+
+        // 4. completeLocalRelay DB failure past expiry resets completing=false and re-arms the expiry timer.
+        const bCompleteFail = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(bCompleteFail.status, 200);
+        const lCompleteFail = String(bCompleteFail.body.leaseId);
+        const completeExpiry = waitForTimerExpiry();
+        let failedCompleteOnce = false;
+        db.query = async (sql, params) => {
+          if (!failedCompleteOnce && /relay_timers/.test(sql)) {
+            failedCompleteOnce = true;
+            await new Promise((r) => setTimeout(r, 280));
+            throw new Error('simulated hold write failure (complete)');
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const res = await call('POST', `${G}/local-sync/relay-event`, {
+            leaseId: lCompleteFail,
+            relay: 1,
+            on: true,
+            command: 'M',
+            codes: codesOf(1),
+          });
+          assert.equal(res.status, 500);
+        } finally {
+          db.query = origQuery;
+        }
+        const expiredAfterComplete = await completeExpiry;
+        assert.match(String(expiredAfterComplete.error), /timed out/i);
+
+        // 5. A-1: delaying the history INSERT does not drop the failed LOCAL_RELAY_UNCONFIRMED SSE event even if a new lease starts during the delay.
+        const bSse = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(bSse.status, 200);
+        const lSse = String(bSse.body.leaseId);
+        const { promise: histGate, resolve: releaseHist } = Promise.withResolvers<void>();
+        const { promise: histStarted, resolve: atHist } = Promise.withResolvers<void>();
+        const seenFailed: Array<Record<string, unknown>> = [];
+        const unsubSse = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+          if (ev.type === 'job' && ev.job.state === 'failed') {
+            seenFailed.push(ev.job as unknown as Record<string, unknown>);
+          }
+        });
+        let delayedHist = false;
+        db.query = async (sql, params) => {
+          if (!delayedHist && /INSERT INTO history/i.test(sql)) {
+            delayedHist = true;
+            atHist();
+            await histGate;
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const abortP = call('DELETE', `${G}/local-sync/${lSse}`, {
+            errorCode: 'LOCAL_RELAY_UNCONFIRMED',
+            relay: 1,
+            on: true,
+          });
+          await histStarted;
+          const bNext = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+          assert.equal(bNext.status, 200);
+          releaseHist();
+          assert.equal((await abortP).status, 200);
+          assert.ok(
+            seenFailed.some((j) => j.errorCode === 'LOCAL_RELAY_UNCONFIRMED'),
+            `expected LOCAL_RELAY_UNCONFIRMED SSE event before history insert, got ${JSON.stringify(seenFailed)}`,
+          );
+          assert.equal(
+            (await call('DELETE', `${G}/local-sync/${String(bNext.body.leaseId)}`, {})).status,
+            200,
+          );
+        } finally {
+          releaseHist();
+          db.query = origQuery;
+          unsubSse();
+        }
+      },
+      { localSyncLeaseMs: 200 },
     ),
 );

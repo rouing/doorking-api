@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
+import { BOARD_CHANGED_OUT_OF_BAND, LOCAL_RELAY_UNCONFIRMED } from '../jobs/helpers.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 
@@ -106,14 +107,56 @@ export function localSyncRoutes(modules: Modules): Route[] {
         'DELETE',
         `${G}/local-sync/:leaseId`,
         'gate-admin',
-        async ({ session, gate, params, body }) => [
-          200,
-          await abortLocalSync(gate, session, params.leaseId, {
-            error: body.error,
-            log: body.log,
-            errorCode: body.errorCode,
-          }),
-        ],
+        async ({ session, gate, params, body }) => {
+          let errorCode: string | undefined;
+          if (body.errorCode === BOARD_CHANGED_OUT_OF_BAND) {
+            errorCode = BOARD_CHANGED_OUT_OF_BAND;
+          } else if (body.errorCode === LOCAL_RELAY_UNCONFIRMED) {
+            errorCode = LOCAL_RELAY_UNCONFIRMED;
+          } else if (body.errorCode !== undefined) {
+            throw dk.httpError(
+              `errorCode must be ${BOARD_CHANGED_OUT_OF_BAND} or ${LOCAL_RELAY_UNCONFIRMED}`,
+              400,
+            );
+          }
+          let codes: string | undefined;
+          if (body.codes !== undefined) {
+            if (typeof body.codes !== 'string' || !/^[01]{19}$/.test(body.codes)) {
+              throw dk.httpError('codes must be a 19-character 0/1 string', 400);
+            }
+            codes = body.codes;
+          }
+          let unconfirmedRelay: { relay: number; on: boolean; codes?: string } | undefined;
+          if (errorCode === LOCAL_RELAY_UNCONFIRMED) {
+            const relay = dk.bodyInt(body.relay, 'relay', {
+              min: 0,
+              max: 18,
+              message: 'relay must be an integer 0-18',
+            });
+            if (typeof body.on !== 'boolean') throw dk.httpError('on must be a boolean', 400);
+            unconfirmedRelay = { relay, on: body.on, ...(codes !== undefined ? { codes } : {}) };
+          } else {
+            if (body.relay !== undefined) {
+              dk.bodyInt(body.relay, 'relay', {
+                min: 0,
+                max: 18,
+                message: 'relay must be an integer 0-18',
+              });
+            }
+            if (body.on !== undefined && typeof body.on !== 'boolean') {
+              throw dk.httpError('on must be a boolean', 400);
+            }
+          }
+          return [
+            200,
+            await abortLocalSync(gate, session, params.leaseId, {
+              error: body.error,
+              log: body.log,
+              errorCode,
+              unconfirmedRelay,
+            }),
+          ];
+        },
         { leaseAuth: true },
       ),
     ),

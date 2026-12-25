@@ -2374,3 +2374,87 @@ test('PUT /admin/e220 records unconfirmed bridge audit entry on readback failure
     }
   });
 });
+
+test('A-8: POST /bridges/:id/local-auth-grant rejects non-integer ttlS with HTTP 400', async () => {
+  await withAdminApp(async ({ port, store, adminCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'LocalAuth Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+    });
+    const sim = await connectSimBridge({
+      port,
+      host: 'bridge.example.test',
+      keyPair: kp,
+      variant: 'p4-eth',
+      features: ['admin', 'local_auth'],
+      onAdmin: () => {},
+    });
+    try {
+      const res = await httpJson(
+        port,
+        'POST',
+        `/api/gates/5551234567/bridges/${kp.deviceId}/local-auth-grant`,
+        { cookie: adminCookie, body: { ttlS: '300' } },
+      );
+      assert.equal(res.status, 400);
+    } finally {
+      await sim.close();
+    }
+  });
+});
+
+test('A-6: GET /bridges/:id/audit clamps limit=500 with usable nextBefore cursor and rejects limit=abc', async () => {
+  await withAdminApp(async ({ port, store, adminCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'Audit Pagination Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+    });
+    await Promise.all(
+      Array.from({ length: 205 }, () =>
+        dk.writeBridgeAudit(store, {
+          deviceId: kp.deviceId,
+          gatePhone: '5551234567',
+          actor: 'adminuser',
+          action: 'test_event',
+        }),
+      ),
+    );
+    const badLimit = await httpJson(
+      port,
+      'GET',
+      `/api/gates/5551234567/bridges/${kp.deviceId}/audit?limit=abc`,
+      { cookie: adminCookie },
+    );
+    assert.equal(badLimit.status, 400);
+
+    const page1 = await httpJson(
+      port,
+      'GET',
+      `/api/gates/5551234567/bridges/${kp.deviceId}/audit?limit=500`,
+      { cookie: adminCookie },
+    );
+    assert.equal(page1.status, 200);
+    const entries1 = page1.body.entries as Array<{ id: number }>;
+    assert.equal(entries1.length, 200);
+    assert.equal(typeof page1.body.nextBefore, 'number');
+
+    const page2 = await httpJson(
+      port,
+      'GET',
+      `/api/gates/5551234567/bridges/${kp.deviceId}/audit?limit=500&before=${String(page1.body.nextBefore)}`,
+      { cookie: adminCookie },
+    );
+    assert.equal(page2.status, 200);
+    const entries2 = page2.body.entries as Array<{ id: number }>;
+    assert.equal(entries2.length, 5);
+    assert.equal(page2.body.nextBefore, null);
+  });
+});

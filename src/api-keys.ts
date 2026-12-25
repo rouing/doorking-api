@@ -12,7 +12,7 @@ import { checkRole, type GateRole } from './gate-list.ts';
 import { userKey } from './users.ts';
 import type { ApiKeyInfo, ApiKeyScope } from './types.ts';
 import { httpError } from './errors.ts';
-import { bodyText, toText } from './text.ts';
+import { bodyText, optionalBodyInt, toText } from './text.ts';
 
 export type { ApiKeyInfo, ApiKeyScope };
 const API_KEY_EXPIRY_DAYS = [0, 30, 90, 365]; // 0 = never
@@ -139,9 +139,10 @@ export async function createApiKey(
   if (!label || label.length > NAME_MAX)
     throw httpError(`Give the key a name of 1-${NAME_MAX} characters`);
   const checkedRole = checkRole(role);
-  const days = Number(expiresDays || 0);
-  if (!API_KEY_EXPIRY_DAYS.includes(days))
-    throw httpError('Expiry must be never, 30, 90 or 365 days');
+  const days = optionalBodyInt(expiresDays, 'expiresDays', 0, {
+    allowed: API_KEY_EXPIRY_DAYS,
+    message: 'Expiry must be never, 30, 90 or 365 days',
+  });
   const checkedScopes = normalizeScopes(scopes);
   const id = crypto.randomBytes(6).toString('hex');
   const key = `dkg_${id}_${crypto.randomBytes(32).toString('base64url')}`;
