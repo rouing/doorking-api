@@ -281,12 +281,13 @@ export const RADIO_FIELDS: readonly RadioFieldSpec[] = [
   { key: 'bw', at: 'BW', label: 'Bandwidth', min: 0, max: 2 },
   { key: 'cr', at: 'CR', label: 'Coding rate', min: 1, max: 4 },
   { key: 'pwr', at: 'PWR', label: 'Power', min: 10, max: 22 },
-  { key: 'netId', at: 'NETID', label: 'Network ID', min: 0, max: 65535 },
-  { key: 'txCh', at: 'TXCH', label: 'TX channel', min: 0, max: 80 },
-  { key: 'rxCh', at: 'RXCH', label: 'RX channel', min: 0, max: 80 },
+  { key: 'netId', at: 'NETID', label: 'Network ID', min: 0, max: 255 },
+  { key: 'txCh', at: 'TXCH', label: 'TX channel', min: 0, max: 81 },
+  { key: 'rxCh', at: 'RXCH', label: 'RX channel', min: 0, max: 81 },
   { key: 'addr', at: 'ADDR', label: 'Address', min: 0, max: 65535 },
   { key: 'lbt', at: 'LBT', label: 'Listen before talk', min: 0, max: 1 },
-  { key: 'key', at: 'KEY', label: 'Key', min: 0, max: 65535 },
+  // Non-zero KEY enables AES-128-CBC 16-byte padding and corrupts Series 30 frames.
+  { key: 'key', at: 'KEY', label: 'Key', min: 0, max: 0 },
 ];
 
 export interface CheckedRadioSettings {
@@ -331,7 +332,10 @@ export function checkRadioSettings(
     if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < spec.min || raw > spec.max) {
       throw bridgeAdminFailure('invalid_arg', {
         field: spec.key,
-        message: `${spec.label} must be from ${spec.min} to ${spec.max}.`,
+        message:
+          spec.min === spec.max
+            ? `${spec.label} must be ${spec.min}.`
+            : `${spec.label} must be from ${spec.min} to ${spec.max}.`,
       });
     }
     values[spec.key] = raw;
@@ -356,6 +360,11 @@ export function checkRadioSettings(
 }
 
 const AT_ALLOWED_CHARS_RE = /^[A-Z0-9+=?",]+$/;
+const STRICT_UINT_RE = /^(0|[1-9]\d*)$/;
+const RADIO_AT_BASE_MS = 9100; // 7300 ms base + 1800 ms echo confirm
+const RADIO_AT_LONG_MS = 2000; // AT+VER, AT+HELP
+const RADIO_AT_STD_MS = 1000; // all other valid commands
+const RADIO_AT_MAX_MS = 20000;
 const QUERYABLE_NAMES = new Set([
   'SF',
   'BW',
@@ -378,14 +387,14 @@ const SET_RANGES: Record<string, { min: number; max: number } | undefined> = {
   BW: { min: 0, max: 2 },
   CR: { min: 1, max: 4 },
   PWR: { min: 10, max: 22 },
-  NETID: { min: 0, max: 65535 },
+  NETID: { min: 0, max: 255 },
   LBT: { min: 0, max: 1 },
   MODE: { min: 1, max: 1 },
-  TXCH: { min: 0, max: 80 },
-  RXCH: { min: 0, max: 80 },
+  TXCH: { min: 0, max: 81 },
+  RXCH: { min: 0, max: 81 },
   RSSI: { min: 0, max: 0 },
   ADDR: { min: 0, max: 65535 },
-  KEY: { min: 0, max: 65535 },
+  KEY: { min: 0, max: 0 },
 };
 
 function rejectAt(index: number, command: string, reason: string): never {
@@ -404,7 +413,7 @@ export function checkAtCommands(list: unknown): string[] {
   }
 
   const normalized: string[] = [];
-  let slowCmdCount = 0;
+  let totalMs = RADIO_AT_BASE_MS;
 
   for (let i = 0; i < list.length; i++) {
     const raw: unknown = list[i];
@@ -434,6 +443,14 @@ export function checkAtCommands(list: unknown): string[] {
     if (rest.length === 0) {
       rejectAt(i, cmd, 'missing command name');
     }
+    if (rest.startsWith('REBOOT')) {
+      rejectAt(i, cmd, 'REBOOT is not allowed because it resets the radio link');
+    }
+    if (rest.startsWith('PORT')) {
+      rejectAt(i, cmd, 'PORT is not allowed because it changes the radio interface port');
+    }
+
+    let stepMs = RADIO_AT_STD_MS;
 
     // Bare form: AT+VER, AT+HELP
     if (!rest.includes('=') && !rest.endsWith('?')) {
@@ -449,62 +466,62 @@ export function checkAtCommands(list: unknown): string[] {
       if (!BARE_NAMES.has(rest)) {
         rejectAt(i, cmd, 'unsupported bare command');
       }
-      slowCmdCount++;
-      if (slowCmdCount > 6) {
-        rejectAt(i, cmd, 'at most 6 AT+VER/AT+HELP commands fit in the time budget');
-      }
-      normalized.push(cmd);
-      continue;
-    }
-
-    // Query form: AT+<NAME>?
-    if (rest.endsWith('?') && !rest.includes('=')) {
+      stepMs = RADIO_AT_LONG_MS;
+    } else if (rest.endsWith('?') && !rest.includes('=')) {
+      // Query form: AT+<NAME>?
       const name = rest.slice(0, -1);
       if (!QUERYABLE_NAMES.has(name)) {
         rejectAt(i, cmd, `query not allowed for ${name || 'command'}`);
       }
-      normalized.push(cmd);
-      continue;
-    }
-
-    // Set form: AT+<NAME>=<value>
-    const eqIdx = rest.indexOf('=');
-    if (eqIdx <= 0) {
-      rejectAt(i, cmd, 'invalid command syntax');
-    }
-    const name = rest.slice(0, eqIdx);
-    const val = rest.slice(eqIdx + 1);
-    if (val.length === 0) {
-      rejectAt(i, cmd, 'missing value');
-    }
-
-    if (name === 'BAUD') {
-      rejectAt(i, cmd, 'AT+BAUD is query-only; bridge baud rate is fixed at 19200');
-    }
-    if (name === 'ATE' || name === 'EXIT' || name === 'ALLP' || name === 'RESTORE') {
-      rejectAt(i, cmd, `${name} is not allowed`);
-    }
-
-    if (name === 'COMM') {
-      if (val !== '"8N1"' && val !== '8N1') {
-        rejectAt(i, cmd, 'COMM must be "8N1"');
+    } else {
+      // Set form: AT+<NAME>=<value>
+      const eqIdx = rest.indexOf('=');
+      if (eqIdx <= 0) {
+        rejectAt(i, cmd, 'invalid command syntax');
       }
-      normalized.push(cmd);
-      continue;
+      const name = rest.slice(0, eqIdx);
+      const val = rest.slice(eqIdx + 1);
+      if (val.length === 0) {
+        rejectAt(i, cmd, 'missing value');
+      }
+
+      if (name === 'BAUD') {
+        rejectAt(i, cmd, 'AT+BAUD is query-only; bridge baud rate is fixed at 19200');
+      }
+      if (name === 'ATE' || name === 'EXIT' || name === 'ALLP' || name === 'RESTORE') {
+        rejectAt(i, cmd, `${name} is not allowed`);
+      }
+
+      if (name === 'COMM') {
+        if (val !== '"8N1"') {
+          rejectAt(i, cmd, 'COMM must be "8N1"');
+        }
+      } else {
+        const range = SET_RANGES[name];
+        if (!range) {
+          rejectAt(i, cmd, `command ${name} is not in the allow-list`);
+        }
+        const num = Number(val);
+        if (!STRICT_UINT_RE.test(val) || num < range.min || num > range.max) {
+          rejectAt(
+            i,
+            cmd,
+            range.min === range.max
+              ? `${name} must be ${range.min}`
+              : `${name} must be from ${range.min} to ${range.max}`,
+          );
+        }
+      }
     }
 
-    const range = SET_RANGES[name];
-    if (!range) {
-      rejectAt(i, cmd, `command ${name} is not in the allow-list`);
+    totalMs += stepMs;
+    if (totalMs > RADIO_AT_MAX_MS) {
+      rejectAt(
+        i,
+        cmd,
+        `command exceeds the ${RADIO_AT_MAX_MS / 1000} s radio transaction time budget (${totalMs} ms > ${RADIO_AT_MAX_MS} ms)`,
+      );
     }
-    if (!/^\d+$/.test(val)) {
-      rejectAt(i, cmd, `${name} value must be an integer from ${range.min} to ${range.max}`);
-    }
-    const num = Number(val);
-    if (!Number.isSafeInteger(num) || num < range.min || num > range.max) {
-      rejectAt(i, cmd, `${name} must be from ${range.min} to ${range.max}`);
-    }
-
     normalized.push(cmd);
   }
 

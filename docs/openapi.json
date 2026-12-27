@@ -12240,7 +12240,7 @@
         "tags": ["Gate Admin"],
         "summary": "Run advanced allow-listed RC-9 AT commands on a Serial Bridge's LoRa USB stick (AC-26, RC-9)",
         "operationId": "postGatesByPhoneBridgesByIdRadioAt",
-        "description": "Runs 1 to 8 allow-listed `RC-9` AT commands inside a guarded Radio Command Transaction (`radio_at`) on a Serial Bridge owned by this gate (`AC-26`, `RC-9`, web-only gate-admin, requires step-up confirmation). Commands that mutate radio link parameters require `farUnitAcknowledged: true`.",
+        "description": "Runs 1 to 8 allow-listed `RC-9` AT commands inside a guarded Radio Command Transaction (`radio_at`) on a Serial Bridge owned by this gate (`AC-26`, `RC-9`, web-only gate-admin, requires step-up confirmation). Commands must fit within the 20,000 ms transaction budget (`9,100 ms` base + `2,000 ms` for `AT+VER`/`AT+HELP` + `1,000 ms` for other valid commands; at most 5 `AT+VER`/`AT+HELP` commands). Rejects `EXIT`, `+++`, `ATE`, `ALLP`, `RESTORE`, `REBOOT`, `PORT`, `BAUD=`, and leading-zero integer values (except `0`). Commands that mutate radio link parameters require `farUnitAcknowledged: true`.",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -19696,20 +19696,20 @@
           "netId": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 65535,
-            "description": "Network ID (`0` to `65535`)."
+            "maximum": 255,
+            "description": "Network ID (`0` to `255`)."
           },
           "txCh": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 80,
-            "description": "Transmit channel (`0` to `80`)."
+            "maximum": 81,
+            "description": "Transmit channel (`0` to `81`)."
           },
           "rxCh": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 80,
-            "description": "Receive channel (`0` to `80`)."
+            "maximum": 81,
+            "description": "Receive channel (`0` to `81`)."
           },
           "addr": {
             "type": "integer",
@@ -19726,8 +19726,8 @@
           "key": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 65535,
-            "description": "Encryption key (`0` to `65535`)."
+            "maximum": 0,
+            "description": "Encryption key (`0` only; non-zero `KEY` enables AES-128-CBC 16-byte padding and corrupts Series 30 serial frames)."
           }
         }
       },
@@ -19818,17 +19818,17 @@
           "netId": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 65535
+            "maximum": 255
           },
           "txCh": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 80
+            "maximum": 81
           },
           "rxCh": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 80
+            "maximum": 81
           },
           "addr": {
             "type": "integer",
@@ -19843,7 +19843,7 @@
           "key": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 65535
+            "maximum": 0
           }
         }
       },

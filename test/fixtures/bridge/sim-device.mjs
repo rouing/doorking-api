@@ -3,6 +3,8 @@ import https from 'node:https';
 import { WebSocket } from 'ws';
 import {
   ADMIN_NO_SESSION_OPS,
+  AT_BUDGET_BASE_MS,
+  AT_BUDGET_MAX_MS,
   BLE_CHAN_SEC2_CMD,
   BLE_CHAN_SEC2_SESSION,
   BOARD_FOR_VARIANT,
@@ -24,6 +26,7 @@ import {
   decodeStrictBase64,
   generateClaimCode,
   generateDeviceKeyPair,
+  getAtCommandDurationMs,
   getCloseBackoffSeconds,
   getHttpBackoffSeconds,
   isValidAdminId,
@@ -724,8 +727,13 @@ export class SimDevice {
     if (!Array.isArray(msg.commands) || msg.commands.length === 0 || msg.commands.length > 8) {
       return { ok: false, error: 'invalid_field', field: 'commands' };
     }
+    let totalMs = AT_BUDGET_BASE_MS;
     for (let i = 0; i < msg.commands.length; i += 1) {
       if (!isValidAtCommand(msg.commands[i])) {
+        return { ok: false, error: 'radio_command_rejected', index: i };
+      }
+      totalMs += getAtCommandDurationMs(msg.commands[i]);
+      if (totalMs > AT_BUDGET_MAX_MS) {
         return { ok: false, error: 'radio_command_rejected', index: i };
       }
     }

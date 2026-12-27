@@ -11,7 +11,12 @@ import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { createJobs } from '../web/jobs.ts';
-import { generateDeviceKeyPair, signAuthPayload } from './fixtures/bridge/protocol.mjs';
+import {
+  generateDeviceKeyPair,
+  isValidAtCommand,
+  signAuthPayload,
+} from './fixtures/bridge/protocol.mjs';
+import { SimDevice } from './fixtures/bridge/sim-device.mjs';
 import { must } from './helpers/assert.ts';
 
 function makeConn() {
@@ -442,10 +447,39 @@ test('Task 10.3: checkRadioSettings enforces RC-9 ranges, farUnitAcknowledged, f
   // Changed fields only, in fixed order SF, BW, CR, PWR, NETID, TXCH, RXCH, ADDR, LBT, KEY.
   const prev: dk.RadioSettingsValues = { sf: 9, bw: 0, cr: 1, pwr: 20, netId: 100 };
   const res = dk.checkRadioSettings(
-    { key: 1234, lbt: 1, sf: 9, pwr: 22, bw: 0, addr: 42, farUnitAcknowledged: true },
+    { key: 0, lbt: 1, sf: 9, pwr: 22, bw: 0, addr: 42, farUnitAcknowledged: true },
     prev,
   );
-  assert.deepEqual(res.commands, ['AT+PWR=22', 'AT+ADDR=42', 'AT+LBT=1', 'AT+KEY=1234']);
+  assert.deepEqual(res.commands, ['AT+PWR=22', 'AT+ADDR=42', 'AT+LBT=1', 'AT+KEY=0']);
+
+  // RC-9 exact bounds: NETID 0..255, TXCH/RXCH 0..81, KEY 0 only.
+  const maxOk = dk.checkRadioSettings({
+    netId: 255,
+    txCh: 81,
+    rxCh: 81,
+    key: 0,
+    addr: 65535,
+    farUnitAcknowledged: true,
+  });
+  assert.deepEqual(maxOk.commands, [
+    'AT+NETID=255',
+    'AT+TXCH=81',
+    'AT+RXCH=81',
+    'AT+ADDR=65535',
+    'AT+KEY=0',
+  ]);
+  for (const [body, field, pattern] of [
+    [{ netId: 256, farUnitAcknowledged: true }, 'netId', /0 to 255/],
+    [{ txCh: 82, farUnitAcknowledged: true }, 'txCh', /0 to 81/],
+    [{ rxCh: 82, farUnitAcknowledged: true }, 'rxCh', /0 to 81/],
+    [{ key: 1, farUnitAcknowledged: true }, 'key', /Key must be 0\./],
+  ] as const) {
+    assert.throws(
+      () => dk.checkRadioSettings(body),
+      (err: dk.BridgeAdminError) =>
+        err.status === 400 && err.field === field && pattern.test(err.message),
+    );
+  }
 
   // > 8 changed fields -> 400.
   assert.throws(
@@ -477,13 +511,33 @@ test('Task 10.3: checkAtCommands enforces RC-9 allow-list, uppercase, AT+BAUD qu
       err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === 1,
   );
 
-  // Refuses EXIT, +++, ATE, ALLP, RESTORE, unknown command, and > 8 commands.
+  // Valid RC-9 bounds (NETID 255, TXCH/RXCH 81, KEY 0, ADDR 65535).
+  assert.deepEqual(
+    dk.checkAtCommands(['AT+NETID=255', 'AT+TXCH=81', 'AT+RXCH=81', 'AT+KEY=0', 'AT+ADDR=65535']),
+    ['AT+NETID=255', 'AT+TXCH=81', 'AT+RXCH=81', 'AT+KEY=0', 'AT+ADDR=65535'],
+  );
+
+  // Refuses EXIT, +++, ATE, ALLP, RESTORE, REBOOT, PORT, out-of-range, leading zeros, unknown, and > 8 commands.
   for (const bad of [
     'AT+EXIT',
     '+++',
     'AT+ATE',
     'AT+ALLP',
     'AT+RESTORE',
+    'AT+REBOOT',
+    'AT+REBOOT?',
+    'AT+REBOOT=1',
+    'AT+PORT',
+    'AT+PORT?',
+    'AT+PORT=1',
+    'AT+NETID=256',
+    'AT+NETID=00',
+    'AT+NETID=01',
+    'AT+TXCH=82',
+    'AT+RXCH=82',
+    'AT+COMM=8N1',
+    'AT+KEY=1',
+    'AT+KEY=00',
     'AT+UNKNOWN=1',
     'AT+SF=99',
   ]) {
@@ -496,6 +550,73 @@ test('Task 10.3: checkAtCommands enforces RC-9 allow-list, uppercase, AT+BAUD qu
   assert.throws(
     () => dk.checkAtCommands(new Array(9).fill('AT+SF=9')),
     (err: dk.BridgeAdminError) => err.status === 400,
+  );
+
+  // Exact 20,000 ms budget (9100 base, 2000 for VER/HELP, 1000 for all other valid commands).
+  assert.equal(dk.checkAtCommands(new Array(8).fill('AT+SF=9')).length, 8); // 17,100 ms
+  assert.equal(dk.checkAtCommands(new Array(5).fill('AT+VER')).length, 5); // 19,100 ms
+  assert.equal(
+    dk.checkAtCommands(['AT+VER', 'AT+HELP', 'AT+VER', 'AT+HELP', 'AT+SF=9', 'AT+BAUD?']).length,
+    6,
+  ); // 19,100 ms
+  for (const [cmds, expectedIdx] of [
+    [new Array(6).fill('AT+VER'), 5], // 21,100 ms
+    [['AT+VER', 'AT+VER', 'AT+VER', 'AT+VER', 'AT+HELP', 'AT+SF=9'], 5], // 20,100 ms
+    [['AT+VER', 'AT+VER', 'AT+VER', 'AT+VER', 'AT+SF=9', 'AT+SF=9', 'AT+BAUD?'], 6], // 20,100 ms
+  ] as const) {
+    assert.throws(
+      () => dk.checkAtCommands([...cmds]),
+      (err: dk.BridgeAdminError) =>
+        err.status === 422 && err.code === 'BRIDGE_RADIO_REJECTED' && err.index === expectedIdx,
+    );
+  }
+
+  // Simulator fixture parity (protocol.mjs + sim-device.mjs).
+  for (const [cmd, expected] of [
+    ['AT+NETID=255', true],
+    ['AT+NETID=256', false],
+    ['AT+KEY=0', true],
+    ['AT+KEY=1', false],
+    ['AT+KEY=00', false],
+    ['AT+TXCH=81', true],
+    ['AT+TXCH=82', false],
+    ['AT+RXCH=81', true],
+    ['AT+RXCH=82', false],
+    ['AT+ADDR=65535', true],
+    ['AT+REBOOT', false],
+    ['AT+REBOOT?', false],
+    ['AT+REBOOT=1', false],
+    ['AT+PORT', false],
+    ['AT+PORT?', false],
+    ['AT+PORT=1', false],
+  ] as const) {
+    assert.equal(isValidAtCommand(cmd), expected, cmd);
+  }
+  const sim = new SimDevice({
+    deviceId: '0123456789abcdef',
+    serverUrl: 'wss://bridge.example.test/api/bridge/v1',
+    keys: generateDeviceKeyPair(),
+    radioProfileVerified: true,
+  });
+  assert.equal(sim._opRadioAt({ commands: new Array(5).fill('AT+VER') }).ok, true);
+  assert.deepEqual(sim._opRadioAt({ commands: new Array(6).fill('AT+VER') }), {
+    ok: false,
+    error: 'radio_command_rejected',
+    index: 5,
+  });
+  assert.deepEqual(
+    sim._opRadioAt({ commands: ['AT+VER', 'AT+VER', 'AT+VER', 'AT+VER', 'AT+HELP', 'AT+SF=9'] }),
+    { ok: false, error: 'radio_command_rejected', index: 5 },
+  );
+  assert.equal(
+    sim._opRadioAt({ commands: ['AT+VER', 'AT+VER', 'AT+VER', 'AT+VER', 'AT+SF=9', 'AT+SF=9'] }).ok,
+    true,
+  );
+  assert.deepEqual(
+    sim._opRadioAt({
+      commands: ['AT+VER', 'AT+VER', 'AT+VER', 'AT+VER', 'AT+SF=9', 'AT+SF=9', 'AT+SF=9'],
+    }),
+    { ok: false, error: 'radio_command_rejected', index: 6 },
   );
 
   // TC-5 stubs.
@@ -921,7 +1042,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
           ws.send(JSON.stringify({ type: 'admin_result', id: msg.id, ok: true, restarting: true }));
         } else if (msg.op === 'radio_at') {
           const cmds = (msg.commands as string[]) || [];
-          if (cmds.includes('AT+KEY=9999')) {
+          if (cmds.includes('AT+ADDR=9999')) {
             ws.send(
               JSON.stringify({
                 type: 'admin_result',
@@ -930,7 +1051,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
                 error: 'radio_no_reply',
                 radio: 'unknown',
                 exitConfirmed: false,
-                results: [{ command: 'AT+KEY=9999', reply: '', ok: false }],
+                results: [{ command: 'AT+ADDR=9999', reply: '', ok: false }],
               }),
             );
             return;
@@ -1140,7 +1261,7 @@ test('Task 10.4: all 10 Gate-Owned Bridge Admin routes end-to-end, RBAC, step-up
       // Fail with radio='unknown' -> clears DB-4
       const radioPutFail = await httpJson(port, 'PUT', `${ethBase}/radio`, {
         cookie: adminCookie,
-        body: { key: 9999, farUnitAcknowledged: true },
+        body: { addr: 9999, farUnitAcknowledged: true },
       });
       assert.equal(radioPutFail.status, 502);
       assert.equal(radioPutFail.body.code, 'BRIDGE_RADIO_NO_REPLY');

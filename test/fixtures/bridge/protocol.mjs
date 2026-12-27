@@ -790,6 +790,16 @@ export function isValidIpv4(ip) {
   );
 }
 
+export const AT_BUDGET_BASE_MS = 9100;
+export const AT_BUDGET_STD_MS = 1000;
+export const AT_BUDGET_LONG_MS = 2000;
+export const AT_BUDGET_MAX_MS = 20000;
+
+export function getAtCommandDurationMs(rawCmd) {
+  const cmd = rawCmd.trim().toUpperCase();
+  return cmd === 'AT+VER' || cmd === 'AT+HELP' ? AT_BUDGET_LONG_MS : AT_BUDGET_STD_MS;
+}
+
 const AT_QUERY_NAMES = new Set([
   'SF',
   'BW',
@@ -825,7 +835,7 @@ export function isValidAtCommand(rawCmd) {
   const [, name, val] = setMatch;
 
   if (name === 'COMM') return val === '"8N1"';
-  if (!/^\d+$/.test(val)) return false;
+  if (!/^(0|[1-9]\d*)$/.test(val)) return false;
   const num = Number(val);
   switch (name) {
     case 'SF':
@@ -837,16 +847,18 @@ export function isValidAtCommand(rawCmd) {
     case 'PWR':
       return num >= 10 && num <= 22;
     case 'NETID':
+      return num >= 0 && num <= 255;
     case 'ADDR':
-    case 'KEY':
       return num >= 0 && num <= 65535;
+    case 'KEY':
+      return num === 0;
     case 'LBT':
       return num >= 0 && num <= 1;
     case 'MODE':
       return num === 1;
     case 'TXCH':
     case 'RXCH':
-      return num >= 0 && num <= 80;
+      return num >= 0 && num <= 81;
     case 'RSSI':
       return num === 0;
     default:
