@@ -42,6 +42,7 @@ export function createLocalSync(
   pullSend: PullSend,
 ) {
   const {
+    alexaNotifier,
     capsOf,
     effectiveRelayLabels,
     emitWebhook,
@@ -116,7 +117,7 @@ export function createLocalSync(
     on: boolean,
     codes: string,
     setBy: string,
-  ): Promise<void> {
+  ): Promise<{ recorded: number[]; removed: number[] }> {
     const status = [...codes].map((code, index) => ({ relay: index, code }));
     if (!on && status[relay]?.code === '0') await dk.clearRelayHold(store, phone, relay);
     const { recorded, removed } = await dk.reconcileRelayHolds(
@@ -129,6 +130,26 @@ export function createLocalSync(
       logger('gate')
         .info`Gate ${phone}: relay hold record updated from the Web Serial status (recorded: ${recorded.join(', ') || 'none'}; removed: ${removed.join(', ') || 'none'})`;
     }
+    return { recorded, removed };
+  }
+
+  function notifyOtherReconciledRelays(
+    gate: Gate,
+    commandedRelay: number,
+    reconciled?: { recorded: number[]; removed: number[] },
+  ): void {
+    if (!reconciled) return;
+    const otherRelays = [
+      ...new Set(
+        [...reconciled.recorded, ...reconciled.removed].filter((r) => r !== commandedRelay),
+      ),
+    ];
+    if (!otherRelays.length) return;
+    alexaNotifier?.notifyRelayState(gate, {
+      relays: otherRelays,
+      cause: 'PERIODIC_POLL',
+      recordCause: 'PERIODIC_POLL',
+    });
   }
 
   /**
@@ -687,7 +708,13 @@ export function createLocalSync(
     try {
       // The hold record follows the event before the job is done, so a failed write leaves the lease open. A confirmed
       // release deletes the relay's row, timed or not, as a release through the server does.
-      await reconcileLocalRelayCodes(gate.phoneNumber, relay, on, codes, session.user);
+      const reconciled = await reconcileLocalRelayCodes(
+        gate.phoneNumber,
+        relay,
+        on,
+        codes,
+        session.user,
+      );
       const labels = await effectiveRelayLabels(gate);
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
@@ -715,7 +742,13 @@ export function createLocalSync(
         command,
         codes,
       });
-      broadcastRelayChange(gate, 'relay_changed');
+      // Notify other board-reconciled relays first so the commanded relay broadcast never tags them APP_INTERACTION.
+      notifyOtherReconciledRelays(gate, relay, reconciled);
+      broadcastRelayChange(gate, 'relay_changed', {
+        relays: [relay],
+        cause: 'APP_INTERACTION',
+        ...(on ? { recordCause: 'APP_INTERACTION' } : {}),
+      });
       return { ok: true };
     } catch (err) {
       rollbackLeaseCompletion(gate.phoneNumber, lease);
@@ -741,12 +774,19 @@ export function createLocalSync(
       throw dk.httpError('LOCAL_RELAY_UNCONFIRMED requires a relay lease.', 400);
     }
     const unconfirmedRelay = isUnconfirmedRelay ? opts.unconfirmedRelay : undefined;
+    let reconciled: { recorded: number[]; removed: number[] } | undefined;
     if (unconfirmedRelay) {
       lease.completing = true;
       const { relay, on, codes } = unconfirmedRelay;
       try {
         if (codes !== undefined) {
-          await reconcileLocalRelayCodes(gate.phoneNumber, relay, on, codes, session.user);
+          reconciled = await reconcileLocalRelayCodes(
+            gate.phoneNumber,
+            relay,
+            on,
+            codes,
+            session.user,
+          );
         } else if (on) {
           await dk.recordRelayHold(store, gate.phoneNumber, relay, null, session.user, {
             ifAbsent: true,
@@ -831,7 +871,14 @@ export function createLocalSync(
         })
         .catch(logged('server', 'History not saved'));
     }
-    if (isUnconfirmedRelay) broadcastRelayChange(gate, 'relay_changed');
+    if (isUnconfirmedRelay && unconfirmedRelay) {
+      notifyOtherReconciledRelays(gate, unconfirmedRelay.relay, reconciled);
+      broadcastRelayChange(gate, 'relay_changed', {
+        relays: [unconfirmedRelay.relay],
+        cause: 'APP_INTERACTION',
+        ...(unconfirmedRelay.on ? { recordCause: 'APP_INTERACTION' } : {}),
+      });
+    }
     return { ok: true };
   }
 

@@ -592,6 +592,7 @@ interface RelayStatus {
 interface ControlRelaysOptions {
   knownCurrent?: RelayStatus[];
   verifyAfter?: boolean;
+  beforeOpenDispatch?: () => void;
 }
 
 interface RelayCredentials {
@@ -1048,7 +1049,7 @@ export async function controlRelays(
 ): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }> {
   const { password, phoneNumber, masterCode } = cred;
   const userId = relayUserId(cred, 'control');
-  const { knownCurrent, verifyAfter = true } = options;
+  const { knownCurrent, verifyAfter = true, beforeOpenDispatch } = options;
   const before = knownCurrent
     ? knownCurrent.map((relay) => ({ ...relay }))
     : parseRelayStatus(await client.getRelays(userId, password, phoneNumber, masterCode));
@@ -1073,8 +1074,10 @@ export async function controlRelays(
   const settings = relayCommandLetter(cur, wanted) + des;
   /** DKS reaching the gate over cellular can time out; retry the same (idempotent) command a few times. */
   const { attempts = 4, retryMs = 2500, onStatus = () => {} } = cred;
+  const isOpening = Object.values(desired).some(Boolean);
   let reply: string;
   for (let i = 1; ; i++) {
+    if (isOpening) beforeOpenDispatch?.();
     reply = String(
       await client.setRelays(userId, password, phoneNumber, masterCode, settings),
     ).trim();
@@ -1429,9 +1432,13 @@ async function callRelay1812WithRetry<T>(
     retryMs = 2500,
     onStatus = () => {},
     sleep = defaultRelaySleep,
-  }: Pick<Relay1812Credentials, 'attempts' | 'retryMs' | 'onStatus' | 'sleep'>,
+    beforeAttempt,
+  }: Pick<Relay1812Credentials, 'attempts' | 'retryMs' | 'onStatus' | 'sleep'> & {
+    beforeAttempt?: () => void;
+  },
 ): Promise<T> {
   for (let i = 1; ; i++) {
+    beforeAttempt?.();
     let outcome: { ok: true; value: T } | { ok: false; reason: string };
     try {
       outcome = { ok: true, value: await fn() };
@@ -1496,13 +1503,14 @@ export async function controlRelays1812(
   if (settings === null) {
     return { before, settings: '', reply: 'NOOP', after: before.map((relay) => ({ ...relay })) };
   }
+  const beforeAttempt = Object.values(diff).some(Boolean) ? options.beforeOpenDispatch : undefined;
   const reply = String(
     await callRelay1812WithRetry(
       'SetRelays1812',
       () => client.setRelays1812(userId, password, phoneNumber, masterCode, settings),
       (text) => /^error/i.test(String(text).trim()),
       (text) => isTransientDksReply(String(text)),
-      cred,
+      beforeAttempt ? { ...cred, beforeAttempt } : cred,
     ),
   ).trim();
   const after = verifyAfter

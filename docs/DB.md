@@ -45,7 +45,7 @@ app's data and can run while the server runs.
 
 ## Encryption
 
-Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO `client_secret` values (`gate_sso_providers.client_secret`), per-gate BYO SMTP passwords (`gate_email_settings.smtp_password`), outbound webhook secrets, queued email bodies (`emails.body` and `emails.body_html`), pending Series-1812 working-copy secrets (`gate_working_secrets.ciphertext`), and the gate files are encrypted with **AES-256-GCM** using the key.
+Master codes, gates' DKS passwords, camera recorder passwords, per-gate OIDC SSO `client_secret` values (`gate_sso_providers.client_secret`), per-gate BYO SMTP passwords (`gate_email_settings.smtp_password`), outbound webhook secrets, queued email bodies (`emails.body` and `emails.body_html`), pending Series-1812 working-copy secrets (`gate_working_secrets.ciphertext`), Alexa Event Gateway LWA tokens (`alexa_event_grants.lwa_access_token_enc` and `alexa_event_grants.lwa_refresh_token_enc`), and the gate files are encrypted with **AES-256-GCM** using the key.
 An encrypted value is stored as text: `v1:<iv>:<tag>:<ciphertext>` (base64 parts, a new random 12-byte IV each
 time). Everything else in the database is plain text.
 

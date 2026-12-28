@@ -369,6 +369,11 @@ async function setupHarness(
       scheduleRunningFor: () => false,
     },
     webhooks: { emitWebhook: () => {} },
+    alexaNotifier: {
+      notifyRelayState: () => {},
+      sendDeferredResult: () => {},
+      alexaEventsIdle: async () => {},
+    },
     snapshots: {
       forgetSnapRun: () => {},
       snapRunOf: () => null,

@@ -5,7 +5,7 @@
  * persisted auto-release timer ("Safe Hold-Open"): the server releases the relay when time expires, even across
  * restarts. A row without one records a hold that has no auto-release.
  */
-import { all, one, phoneDigits, run, type Store } from './db.ts';
+import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { bodyInt, bodyText } from './text.ts';
 import type { RelayHold, RelayTimer } from './types.ts';
@@ -118,6 +118,71 @@ export async function recordRelayHold(
   );
   if (!row) throw new Error('Failed to load recorded relay hold');
   return holdFromRow(row);
+}
+
+/**
+ * Atomically snapshots any existing hold row (`SELECT ... FOR UPDATE`) and upserts a new timed
+ * hold inside one transaction so a pre-dispatch failure can restore the previous row conditionally.
+ */
+export async function recordProvisionalRelayHold(
+  store: Store,
+  phone: string,
+  relay: number,
+  releaseAt: Date,
+  setBy: string,
+): Promise<{ hold: RelayHold; previous: RelayHold | null }> {
+  const phoneKey = phoneDigits(phone);
+  return transaction(store, async (tx) => {
+    const prevRow = await one<RelayTimerRow>(
+      tx,
+      'SELECT * FROM relay_timers WHERE phone = $1 AND relay = $2 FOR UPDATE',
+      [phoneKey, relay],
+    );
+    const previous = prevRow ? holdFromRow(prevRow) : null;
+    const hold = await recordRelayHold(tx, phoneKey, relay, releaseAt, setBy);
+    return { hold, previous };
+  });
+}
+
+/**
+ * Reverts a provisional hold written by `recordProvisionalRelayHold`, applying only while the row
+ * still carries `expectedReleaseAt`. Restores `previous` in full, or deletes the row if there was none.
+ */
+export async function undoProvisionalRelayHold(
+  store: Store,
+  phone: string,
+  relay: number,
+  expectedReleaseAt: string,
+  previous: RelayHold | null,
+): Promise<boolean> {
+  const phoneKey = phoneDigits(phone);
+  if (previous === null) {
+    return (
+      (await run(
+        store,
+        'DELETE FROM relay_timers WHERE phone = $1 AND relay = $2 AND release_at = $3',
+        [phoneKey, relay, expectedReleaseAt],
+      )) > 0
+    );
+  }
+  return (
+    (await run(
+      store,
+      `UPDATE relay_timers
+      SET release_at = $4, set_by = $5, created_at = $6, attempts = $7, last_error = $8
+      WHERE phone = $1 AND relay = $2 AND release_at = $3`,
+      [
+        phoneKey,
+        relay,
+        expectedReleaseAt,
+        previous.releaseAt,
+        previous.setBy,
+        previous.createdAt,
+        previous.attempts,
+        previous.lastError,
+      ],
+    )) > 0
+  );
 }
 
 /**

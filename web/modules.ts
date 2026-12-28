@@ -9,12 +9,15 @@ import { createBridges } from './bridges.ts';
 import { createContext, type Services } from './context.ts';
 import { createEditing } from './editing.ts';
 import { createJobs } from './jobs.ts';
+import { createAlexaNotifier } from './jobs/alexa-notifier.ts';
 import { createLockManager } from './jobs/lock-manager.ts';
+import { createResidentOpen } from './jobs/resident-open.ts';
 import { createMail } from './mail.ts';
 import { createPush } from './push.ts';
 import { createSnapshots } from './snapshots.ts';
 import { createWebhooks } from './webhooks.ts';
 import { accountRoutes } from './routes/account.ts';
+import { alexaRoutes } from './routes/alexa.ts';
 import { authRoutes } from './routes/auth.ts';
 import { bridgesRoutes } from './routes/bridges.ts';
 import { camerasRoutes } from './routes/cameras.ts';
@@ -47,12 +50,34 @@ export function createModules(services: Services, listeningPort: () => number) {
   const editing = createEditing(context);
   const lockManager = createLockManager(context);
   const snapshots = createSnapshots({ ...context, ...editing }, lockManager);
+  const alexaNotifier = createAlexaNotifier(context);
   const jobs = createJobs(
-    { ...context, ...editing, ...mail, ...push, ...snapshots, ...webhooks },
+    {
+      ...context,
+      ...editing,
+      ...mail,
+      ...push,
+      ...snapshots,
+      ...webhooks,
+      alexaNotifier,
+    },
     lockManager,
   );
+  const residentOpen = createResidentOpen({ ...context, ...jobs, ...webhooks });
   const bridges = createBridges({ ...context, ...mail, isPublicHost: auth.isPublicHost });
-  return { context, auth, push, mail, webhooks, editing, snapshots, jobs, bridges };
+  return {
+    context,
+    auth,
+    push,
+    mail,
+    webhooks,
+    editing,
+    snapshots,
+    alexaNotifier,
+    jobs,
+    residentOpen,
+    bridges,
+  };
 }
 
 export type Modules = ReturnType<typeof createModules>;
@@ -68,6 +93,7 @@ export function createRoutes(modules: Modules): Route[] {
     ...docsRoutes(modules),
     ...authRoutes(modules),
     ...oauthAlexaRoutes(modules),
+    ...alexaRoutes(modules),
     ...bridgesRoutes(modules),
     ...accountRoutes(modules),
     ...portalRoutes(modules),

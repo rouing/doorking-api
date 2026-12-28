@@ -65,6 +65,25 @@ function makeFakeStore(
           return { rows: [], rowCount: 1 };
         }
         if (/^INSERT INTO relay_timers/i.test(sql)) {
+          if (
+            /VALUES \(\$1, \$2, NULL, \$3, \$4, 0, NULL\) ON CONFLICT \(phone, relay\) DO NOTHING/i.test(
+              sql,
+            )
+          ) {
+            const [phone, relay, set_by, created_at] = params;
+            const key = `${String(phone)}:${String(relay)}`;
+            if (timers.has(key)) return { rows: [], rowCount: 0 };
+            timers.set(key, {
+              phone,
+              relay,
+              release_at: null,
+              set_by,
+              created_at,
+              attempts: 0,
+              last_error: null,
+            });
+            return { rows: [], rowCount: 1 };
+          }
           const [phone, relay, release_at, set_by, created_at] = params;
           ops.push(`arm:${String(relay)}`);
           timers.set(`${String(phone)}:${String(relay)}`, {
@@ -76,6 +95,22 @@ function makeFakeStore(
             attempts: 0,
             last_error: null,
           });
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE relay_timers SET/i.test(sql)) {
+          const key = `${String(params[0])}:${String(params[1])}`;
+          const row = timers.get(key);
+          if (!row || row.release_at !== params[2]) return { rows: [], rowCount: 0 };
+          if (/release_at = \$4/i.test(sql)) {
+            timers.set(key, {
+              ...row,
+              release_at: params[3],
+              set_by: params[4],
+              created_at: params[5],
+              attempts: params[6],
+              last_error: params[7],
+            });
+          }
           return { rows: [], rowCount: 1 };
         }
         if (/^SELECT \* FROM relay_timers WHERE phone = \$1 AND relay = \$2/i.test(sql)) {
@@ -93,9 +128,33 @@ function makeFakeStore(
           const rows = [...timers.values()].filter((row) => row.phone === params[0]);
           return { rows, rowCount: rows.length };
         }
-        if (/^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2/i.test(sql)) {
+        if (
+          /^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2 AND release_at IS NULL/i.test(
+            sql,
+          )
+        ) {
+          const key = `${String(params[0])}:${String(params[1])}`;
+          const row = timers.get(key);
+          if (!row || row.release_at !== null) return { rows: [], rowCount: 0 };
+          timers.delete(key);
           ops.push(`clear:${String(params[1])}`);
+          return { rows: [], rowCount: 1 };
+        }
+        if (
+          /^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2 AND release_at = \$3/i.test(
+            sql,
+          )
+        ) {
+          const key = `${String(params[0])}:${String(params[1])}`;
+          const row = timers.get(key);
+          if (!row || row.release_at !== params[2]) return { rows: [], rowCount: 0 };
+          timers.delete(key);
+          ops.push(`clear:${String(params[1])}`);
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^DELETE FROM relay_timers WHERE phone = \$1 AND relay = \$2/i.test(sql)) {
           const existed = timers.delete(`${String(params[0])}:${String(params[1])}`);
+          if (existed) ops.push(`clear:${String(params[1])}`);
           return { rows: [], rowCount: existed ? 1 : 0 };
         }
         return { rows: [], rowCount: 0 };
@@ -300,7 +359,10 @@ test('pulseRelay (series1812): refuses unknown relay code 2 with 502 and skips a
   });
   try {
     assert.deepEqual(await open.jobs.pulseRelay(open.gate, 1, 2), { alreadyOpen: true });
-    assert.equal(open.timers.size, 0);
+    assert.equal(open.timers.size, 1);
+    const hold = open.timers.get(`${open.gate.phoneNumber}:1`);
+    assert.equal(hold?.release_at, null);
+    assert.equal(hold?.set_by, dk.RELAY_HOLD_SEEN_ON_BOARD);
     assert.equal(open.controlLog.length, 0);
   } finally {
     open.gateEvents.closeAll();

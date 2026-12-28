@@ -227,7 +227,7 @@ export function createScheduler(
         summary,
         result: 'done',
       });
-      broadcastRelayChange(gate, 'relay_changed');
+      broadcastRelayChange(gate, 'relay_changed', { relays: [timer.relay], useOpenerCause: true });
     } catch (err) {
       if ((err as { status?: number }).status === 409) return;
       if (gate.connType === 'serial_bridge' && (err as Error).message === BRIDGE_BUSY) return;

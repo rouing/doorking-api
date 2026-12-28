@@ -19,7 +19,6 @@ import { logger } from '../../src/logging.ts';
 import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 
 const P = '/api/portal/gates/:phone';
-const BUZZ_COOLDOWN_MS = 30000;
 
 /**
  * Portal and admin-portal routes.
@@ -32,9 +31,7 @@ export function portalRoutes(modules: Modules): Route[] {
     capsOf,
     config,
     effectiveRelayLabels,
-    gateEvents,
     isSocialResidentGateEligible,
-    logged,
     permittedRelaysForUser,
     prefsOf,
     serial,
@@ -58,27 +55,12 @@ export function portalRoutes(modules: Modules): Route[] {
     lockKeyOf,
     jobStatusFor,
     prepareGateSend,
-    pulseRelay,
     sameConnection,
     startSend,
     withAccount,
   } = modules.jobs;
   const { emitWebhook } = modules.webhooks;
-
-  // Per-resident Buzz Me In cooldown tracker (key: `${phone}:${username}` -> last buzz ms).
-  const lastBuzzAt = new Map<string, number>();
-
-  function pruneBuzzCooldowns(now = Date.now()): void {
-    for (const [k, at] of lastBuzzAt) if (at + BUZZ_COOLDOWN_MS <= now) lastBuzzAt.delete(k);
-  }
-
-  function restoreBuzzCooldown(key: string, prevBuzz: number): void {
-    if (prevBuzz) {
-      lastBuzzAt.set(key, prevBuzz);
-      return;
-    }
-    lastBuzzAt.delete(key);
-  }
+  const { openGateForResident, remainingBuzzCooldownSeconds } = modules.residentOpen;
 
   /** Fast portal access check (no binary rebuild) for high-frequency endpoints like /status and /requests. */
   async function verifyPortalAccess(gate: Gate, username: string) {
@@ -107,10 +89,13 @@ export function portalRoutes(modules: Modules): Route[] {
     if (wantKey && !owned.includes(wantKey)) {
       throw dk.httpError('You do not have access to that directory code.', 403);
     }
-    for (const codeKey of wantKey ? [wantKey] : owned) {
-      const found = await dk.getResidentCredentials(store, gate.phoneNumber, codeKey);
-      if (found) return { prefs, portal, isAdmin, unit: found };
-    }
+    const found = await dk.resolveRealOwnedPortalUnit(
+      store,
+      gate.phoneNumber,
+      username,
+      wantKey ? [wantKey] : owned,
+    );
+    if (found) return { prefs, portal, isAdmin, unit: found };
     if (isAdmin) return { prefs, portal, isAdmin, unit: adminUnit };
     throw dk.httpError('Your unit was not found in the gate directory.', 404);
   }
@@ -118,8 +103,7 @@ export function portalRoutes(modules: Modules): Route[] {
   /** Builds a resident-scoped status payload including per-user Buzz Me In cooldown seconds. */
   function portalStatusFor(gate: Gate, username: string): PortalStatusReply {
     const status = jobStatusFor(gate);
-    const last = lastBuzzAt.get(`${gate.phoneNumber}:${username}`) || 0;
-    const cooldownSeconds = Math.max(0, Math.ceil((last + BUZZ_COOLDOWN_MS - Date.now()) / 1000));
+    const cooldownSeconds = remainingBuzzCooldownSeconds(gate.phoneNumber, username);
     return { ...status, cooldownSeconds, liveRelaysSupported: capsOf(gate).liveRelays };
   }
 
@@ -561,65 +545,29 @@ export function portalRoutes(modules: Modules): Route[] {
               ];
             }
           }
-          const status = jobStatusFor(gate);
-          if (!status.available) {
-            if (status.busyReason === 'offline') {
-              return [503, { error: dk.BRIDGE_OFFLINE_RESIDENT }];
-            }
-            return [
-              409,
-              {
-                error: `The gate is currently ${status.busyReason || 'busy'}${status.percent !== null ? ` (${status.percent}%)` : ''}. Try again once it finishes.`,
-                status,
-              },
-            ];
-          }
-          const now = Date.now();
-          pruneBuzzCooldowns(now);
-          const key = `${gate.phoneNumber}:${session.user}`;
-          const prevBuzz = lastBuzzAt.get(key) || 0;
-          const waitSec = Math.ceil((prevBuzz + BUZZ_COOLDOWN_MS - now) / 1000);
-          if (waitSec > 0)
-            return [
-              429,
-              { error: `Please wait ${waitSec} seconds before opening the gate again.` },
-            ];
-          lastBuzzAt.set(key, now);
-          const labels = await effectiveRelayLabels(gate, { prefs });
-          const relayName = labels[String(relay)] || `Relay ${relay}`;
           try {
-            const res = await pulseRelay(gate, relay, portal.pulseSeconds);
-            if (res.alreadyOpen) restoreBuzzCooldown(key, prevBuzz);
-            const cooldownSeconds = res.alreadyOpen ? 0 : Math.ceil(BUZZ_COOLDOWN_MS / 1000);
-            if (!res.alreadyOpen)
-              gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(gate) });
-            const ev = await dk.recordPortalEvent(store, {
-              phone: gate.phoneNumber,
-              directoryCode: unit.directoryCode,
+            const res = await openGateForResident({
+              gate,
               username: session.user,
-              relay,
-              result: 'done',
-            });
-            await dk.addEvent(store, gate.phoneNumber, {
-              user: session.user,
-              action: 'relay',
-              result: 'done',
-              summary: res.alreadyOpen
-                ? `Portal Open (${relayName}) by unit ${unit.directoryCode} (already open)`
-                : `Portal Open (${relayName}) by unit ${unit.directoryCode}`,
-            });
-            emitWebhook(gate.phoneNumber, 'relay.changed', {
-              actor: session.user,
-              source: 'portal',
               directoryCode: unit.directoryCode,
               relay,
-              alreadyOpen: res.alreadyOpen,
+              pulseSeconds: portal.pulseSeconds,
+              source: 'portal',
+              prefs,
             });
-            logger('gate')
-              .info`Gate ${gate.phoneNumber}: Portal Open (${relayName}) by ${session.user} (unit ${unit.directoryCode})`;
-            return [200, { ok: true, alreadyOpen: res.alreadyOpen, cooldownSeconds, event: ev }];
+            return [200, { ok: true, ...res }];
           } catch (err) {
-            restoreBuzzCooldown(key, prevBuzz);
+            const errCode =
+              err !== null && typeof err === 'object' && 'code' in err ? err.code : undefined;
+            const errStatus =
+              err !== null && typeof err === 'object' && 'status' in err ? err.status : undefined;
+            if (
+              err instanceof Error &&
+              ((errStatus === 429 && errCode === 'RATE_LIMIT_EXCEEDED') ||
+                (errStatus === 503 && errCode === 'BRIDGE_OFFLINE'))
+            ) {
+              return [errStatus, { error: err.message }];
+            }
             const failure = dk.gateCallFailure(err);
             const msg = dk.isDirectConnType(gate.connType)
               ? dk.residentGateFailure(failure.status, failure.error, gate.connType)
@@ -627,26 +575,6 @@ export function portalRoutes(modules: Modules): Route[] {
             if (failure.status === 409) {
               return [409, { error: msg, status: jobStatusFor(gate) }];
             }
-            const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: failed buzz audit write`);
-            await dk
-              .recordPortalEvent(store, {
-                phone: gate.phoneNumber,
-                directoryCode: unit.directoryCode,
-                username: session.user,
-                relay,
-                result: 'failed',
-                error: msg,
-              })
-              .catch(onAuditErr);
-            await dk
-              .addEvent(store, gate.phoneNumber, {
-                user: session.user,
-                action: 'relay',
-                result: 'failed',
-                error: msg,
-                summary: `Portal Open (${relayName}) by unit ${unit.directoryCode}`,
-              })
-              .catch(onAuditErr);
             return [failure.status, { error: msg }];
           }
         },

@@ -23,6 +23,7 @@ import type { GateSyncReason, PushModule } from '../push.ts';
 import type { SnapshotsModule } from '../snapshots.ts';
 import type { WebhooksModule } from '../webhooks.ts';
 import { logger, withLogContext } from '../../src/logging.ts';
+import type { AlexaNotifier } from './alexa-notifier.ts';
 import { DELETING_GATE_TEXT, type LockManager } from './lock-manager.ts';
 
 export type JobsDeps = ContextModule &
@@ -30,7 +31,7 @@ export type JobsDeps = ContextModule &
   MailModule &
   PushModule &
   SnapshotsModule &
-  WebhooksModule;
+  WebhooksModule & { alexaNotifier?: AlexaNotifier };
 
 export interface PullSendBridge {
   jobStatusFor: (gate: Gate) => {
@@ -53,12 +54,36 @@ export interface PullSendBridge {
   ) => Promise<JobState>;
 }
 
+function bridgeStickUpdating(
+  bridgeLinks: ContextModule['bridgeLinks'],
+  deviceId: string | undefined,
+): boolean {
+  if (!deviceId) return false;
+  const live = bridgeLinks?.statusOf(deviceId);
+  return Boolean(
+    live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed',
+  );
+}
+
+export function isBridgeOffline(
+  deps: Pick<ContextModule, 'bridgeLinks' | 'config'>,
+  gate: Gate,
+): boolean {
+  if (gate.connType !== 'serial_bridge') return false;
+  if (!deps.config.transports.bridge.enabled) return true;
+  if (!gate.bridgeDevice) return true;
+  if (bridgeStickUpdating(deps.bridgeLinks, gate.bridgeDevice)) return true;
+  if (deps.bridgeLinks?.isReady(gate.bridgeDevice)) return false;
+  return !(deps.bridgeLinks?.isInStartupGrace() ?? false);
+}
+
 export function createTransfersCore(
   deps: JobsDeps,
   connections: LockManager,
   getPullSend: () => PullSendBridge,
 ) {
   const {
+    alexaNotifier,
     asGate,
     baseCapsOf,
     bridgeLinks,
@@ -91,20 +116,11 @@ export function createTransfersCore(
   } = connections;
 
   function isBridgeStickUpdating(deviceId: string | undefined): boolean {
-    if (!deviceId) return false;
-    const live = bridgeLinks?.statusOf(deviceId);
-    return Boolean(
-      live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed',
-    );
+    return bridgeStickUpdating(bridgeLinks, deviceId);
   }
 
   function bridgeOffline(gate: Gate): boolean {
-    if (gate.connType !== 'serial_bridge') return false;
-    if (!config.transports.bridge.enabled) return true;
-    if (!gate.bridgeDevice) return true;
-    if (isBridgeStickUpdating(gate.bridgeDevice)) return true;
-    if (bridgeLinks?.isReady(gate.bridgeDevice)) return false;
-    return !(bridgeLinks?.isInStartupGrace() ?? false);
+    return isBridgeOffline(deps, gate);
   }
 
   function publicJobFor(gate: Gate): JobEventPayload {
@@ -193,17 +209,30 @@ export function createTransfersCore(
     })();
   });
 
-  /** Broadcasts a relay/status change over SSE (gate + shared DKS account) and optionally triggers an FCM sync push. */
+  /** Broadcasts a relay/status change over SSE (gate + shared DKS account), optionally FCM sync push, and Alexa events. */
   function broadcastRelayChange(
     gate: Gate,
     reason: GateSyncReason | 'buzz_open' = 'relay_changed',
-    { push = true }: { push?: boolean } = {},
+    {
+      push = true,
+      relays,
+      cause,
+      recordCause,
+      useOpenerCause,
+    }: {
+      push?: boolean;
+      relays?: readonly number[];
+      cause?: dk.AlexaChangeCause;
+      recordCause?: dk.AlexaChangeCause;
+      useOpenerCause?: boolean;
+    } = {},
   ): void {
     const status = getPullSend().jobStatusFor(gate);
     gateEvents.emit(gate.phoneNumber, { type: 'status', status });
     gateEvents.emit(gate.phoneNumber, { type: 'relay', reason });
     emitAccountStatus(gate, status);
     if (push && reason !== 'buzz_open') void sendGateSyncPush(gate.phoneNumber, reason);
+    alexaNotifier?.notifyRelayState(gate, { relays, cause, recordCause, useOpenerCause });
   }
   /**
    * The gate-match config lives in the gate-scoped prefs (keyed by phone number), set under System Settings.
@@ -500,6 +529,30 @@ export function createTransfersCore(
     );
   }
 
+  async function revertProvisionalHold(
+    gate: Gate,
+    relay: number,
+    holdRecorded: boolean,
+    recordedReleaseAt: string,
+    previousHold: dk.RelayHold | null,
+    cause: dk.AlexaChangeCause,
+  ): Promise<void> {
+    if (!holdRecorded) return;
+    try {
+      const changed = await dk.undoProvisionalRelayHold(
+        store,
+        gate.phoneNumber,
+        relay,
+        recordedReleaseAt,
+        previousHold,
+      );
+      if (changed) alexaNotifier?.notifyRelayState(gate, { relays: [relay], cause });
+    } catch (undoErr) {
+      logger('gate')
+        .warn`Gate ${gate.phoneNumber}: provisional relay hold undo failed (safety timer stays armed): ${(undoErr as Error).message}`;
+    }
+  }
+
   /**
    * Fail-safe momentary gate pulse ("Buzz Me In"): checks `GetRelays` first (never touching an already-held relay, and
    * refusing HTTP 502 when relay status is unknown `'2'`), persists a `relay_timers` auto-release safety net, sends
@@ -516,6 +569,7 @@ export function createTransfersCore(
     gate: Gate,
     relay: number,
     pulseSeconds: number,
+    opts?: { notAfter?: number; onDispatched?: () => void; cause?: dk.AlexaChangeCause },
   ): Promise<{ alreadyOpen: boolean }> {
     const caps = capsOf(gate);
     if (!caps.liveRelays) {
@@ -533,17 +587,94 @@ export function createTransfersCore(
       if (target?.code === '2') {
         throw dk.httpError('Relay status unknown; refusing to pulse', 502);
       }
+      try {
+        const rec = await dk.reconcileRelayHolds(store, gate.phoneNumber, current);
+        if (rec.recorded.length > 0 || rec.removed.length > 0) {
+          alexaNotifier?.notifyRelayState(gate, {
+            relays: [...rec.recorded, ...rec.removed],
+            cause: 'PERIODIC_POLL',
+          });
+        }
+      } catch (err) {
+        if (target?.code === '1') {
+          throw dk.httpError('Could not reconcile active relay state with the gate.', 502);
+        }
+        logger('gate')
+          .warn`Gate ${gate.phoneNumber}: relay hold reconcile failed before pulse: ${(err as Error).message}`;
+      }
       if (target?.code === '1') return { alreadyOpen: true };
       const safetyRelease = new Date(Date.now() + Math.max(seconds + 20, 30) * 1000);
-      await dk.recordRelayHold(store, gate.phoneNumber, relay, safetyRelease, gate.actor);
-      // Leave the safety timer armed if controlRelays throws: SetRelays may have opened the gate before
-      // a cellular timeout, and releasing an already-closed relay 30s later is harmless.
-      await transportFor(gate).controlRelays(
-        { [relay]: true },
-        { knownCurrent: current, verifyAfter: false },
-      );
+      const cause: dk.AlexaChangeCause = opts?.cause ?? 'APP_INTERACTION';
+      let dispatched = false;
+      let holdRecorded = false;
+      let recordedReleaseAt = '';
+      let previousHold: dk.RelayHold | null = null;
+      const beforeOpenDispatch = () => {
+        if (opts?.notAfter !== undefined && Date.now() >= opts.notAfter) {
+          if (dispatched) {
+            throw dk.httpError(
+              'Gate relay command timed out after dispatch.',
+              504,
+              'UNLOCK_UNCONFIRMED',
+            );
+          }
+          throw dk.httpError('Gate relay command timed out before opening.', 504, 'UNLOCK_TIMEOUT');
+        }
+        if (!dispatched) {
+          dispatched = true;
+          opts?.onDispatched?.();
+        }
+      };
+      try {
+        if (opts?.notAfter !== undefined && Date.now() >= opts.notAfter) {
+          throw dk.httpError('Gate relay command timed out before opening.', 504, 'UNLOCK_TIMEOUT');
+        }
+        const prov = await dk.recordProvisionalRelayHold(
+          store,
+          gate.phoneNumber,
+          relay,
+          safetyRelease,
+          gate.actor,
+        );
+        holdRecorded = true;
+        recordedReleaseAt = prov.hold.releaseAt ?? safetyRelease.toISOString();
+        previousHold = prov.previous;
+        // Leave the safety timer armed if controlRelays throws after dispatch: SetRelays may have opened the gate
+        // before a timeout, and releasing an already-closed relay 30s later is harmless.
+        await transportFor(gate).controlRelays(
+          { [relay]: true },
+          { knownCurrent: current, verifyAfter: false, beforeOpenDispatch },
+        );
+      } catch (err) {
+        if (!dispatched) {
+          await revertProvisionalHold(
+            gate,
+            relay,
+            holdRecorded,
+            recordedReleaseAt,
+            previousHold,
+            cause,
+          );
+          throw err;
+        }
+        alexaNotifier?.notifyRelayState(gate, { relays: [relay], cause, recordCause: cause });
+        if (opts?.notAfter !== undefined) {
+          if ((err as { code?: unknown } | null)?.code === 'UNLOCK_UNCONFIRMED') throw err;
+          throw dk.httpError(
+            'Gate relay command could not be confirmed after dispatch.',
+            504,
+            'UNLOCK_UNCONFIRMED',
+          );
+        }
+        throw err;
+      }
       releaseScheduled = true;
-      broadcastRelayChange(gate, 'buzz_open', { push: false });
+      broadcastRelayChange(gate, 'buzz_open', {
+        push: false,
+        relays: [relay],
+        cause,
+        recordCause: cause,
+      });
       const timer = setTimeout(() => {
         void (async () => {
           try {
@@ -555,7 +686,8 @@ export function createTransfersCore(
           } finally {
             clearBuzzTimer(gate.phoneNumber, timer);
             releaseAccount(account);
-            broadcastRelayChange(gate, 'buzz_done');
+            // Always broadcast: on failed release the hold row remains, so Alexa never reports LOCKED.
+            broadcastRelayChange(gate, 'buzz_done', { relays: [relay], useOpenerCause: true });
           }
         })();
       }, seconds * 1000);

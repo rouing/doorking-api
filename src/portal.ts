@@ -14,6 +14,7 @@ import { httpError } from './errors.ts';
 import { bodyText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import { getGate } from './gate-list.ts';
+import { getResidentCredentials, type ResidentCredentials } from './gate-state.ts';
 import { capabilitiesFor, maxRelaysForFamily } from './gate-pull.ts';
 import { minuteKey } from './camera-log.ts';
 import { noteKey } from './notes.ts';
@@ -71,6 +72,7 @@ interface RecordPortalEventParams {
   directoryCode: string;
   username: string;
   relay: number;
+  eventType?: string;
   result: string;
   error?: string;
   ts?: Date;
@@ -339,6 +341,21 @@ export async function ownedPortalUnits(
   return rows.map((row) => row.code);
 }
 
+/** Returns the first enabled portal unit for `(phone, username)` that also has a live `gate_residents` row. */
+export async function resolveRealOwnedPortalUnit(
+  store: Store,
+  phone: string,
+  username: string,
+  candidateCodes?: readonly string[],
+): Promise<ResidentCredentials | null> {
+  const codes = candidateCodes ?? (await ownedPortalUnits(store, phone, username));
+  for (const codeKey of codes) {
+    const found = await getResidentCredentials(store, phone, codeKey);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Returns every `(phone, code)` resident portal unit enabled for `username` across all gates where they retain `gate_access`. */
 export async function ownedPortalUnitsAllGates(
   store: Store,
@@ -595,12 +612,13 @@ export async function recordPortalEvent(
   const row = await one<PortalEventRow>(
     store,
     `INSERT INTO portal_events (phone, directory_code, username, relay, event_type, access, ts, result, error)
-    VALUES ($1, $2, $3, $4, 'Portal Open', $5, $6, $7, $8) RETURNING *`,
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
     [
       phoneDigits(entry.phone),
       entry.directoryCode,
       userKey(entry.username),
       entry.relay,
+      entry.eventType ?? 'Portal Open',
       entry.result === 'done' ? 'Admit' : 'Denied',
       ts,
       entry.result,

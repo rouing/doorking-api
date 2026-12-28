@@ -182,7 +182,11 @@ export interface GateTransport {
   checkRelays(): Promise<RelayStatus[]>;
   controlRelays(
     desired: Record<number, boolean>,
-    options?: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean },
+    options?: {
+      knownCurrent?: RelayStatus[];
+      verifyAfter?: boolean;
+      beforeOpenDispatch?: () => void;
+    },
   ): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
 }
 
@@ -403,7 +407,11 @@ class SoapGateTransport implements GateTransport {
   }
   controlRelays(
     desired: Record<number, boolean>,
-    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+    options: {
+      knownCurrent?: RelayStatus[];
+      verifyAfter?: boolean;
+      beforeOpenDispatch?: () => void;
+    } = {},
   ) {
     if (!this.gate.connType) throw new Error('SoapGateTransport.controlRelays requires connType');
     return controlRelays(
@@ -559,7 +567,12 @@ class DirectGateTransport implements GateTransport {
     {
       knownCurrent,
       verifyAfter = true,
-    }: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+      beforeOpenDispatch,
+    }: {
+      knownCurrent?: RelayStatus[];
+      verifyAfter?: boolean;
+      beforeOpenDispatch?: () => void;
+    } = {},
   ) {
     const connect = await this.connector();
     const timing = { timing: this.effectiveTiming() };
@@ -570,7 +583,13 @@ class DirectGateTransport implements GateTransport {
     const wanted = before
       .map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code))
       .join('');
-    const { command, codes } = await setRelayCodes(connect, current, wanted, timing);
+    const onDispatched = Object.values(desired).some(Boolean) ? beforeOpenDispatch : undefined;
+    const { command, codes } = await setRelayCodes(
+      connect,
+      current,
+      wanted,
+      onDispatched ? { ...timing, onDispatched } : timing,
+    );
     const after = verifyAfter
       ? parseRelayStatus(await getRelayCodes(connect, timing))
       : parseRelayStatus(wanted);
@@ -679,7 +698,11 @@ class Series1812SoapTransport implements GateTransport {
   }
   async controlRelays(
     desired: Record<number, boolean>,
-    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+    options: {
+      knownCurrent?: RelayStatus[];
+      verifyAfter?: boolean;
+      beforeOpenDispatch?: () => void;
+    } = {},
   ) {
     this.assertRelayCapable();
     const maxRelays = await resolve1812MaxRelays(this.gate.phoneNumber, this.readBaseFile);
@@ -791,7 +814,11 @@ class Series1812DirectTransport implements GateTransport {
   }
   async controlRelays(
     desired: Record<number, boolean>,
-    options: { knownCurrent?: RelayStatus[]; verifyAfter?: boolean } = {},
+    options: {
+      knownCurrent?: RelayStatus[];
+      verifyAfter?: boolean;
+      beforeOpenDispatch?: () => void;
+    } = {},
   ) {
     if (this.kind !== 'tcp')
       throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);

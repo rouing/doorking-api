@@ -1558,6 +1558,13 @@ export async function workingDirDigits(store: Store, phone: string): Promise<num
   return row ? row.dir_digits : null;
 }
 
+export interface ResidentCredentials {
+  directoryCode: string;
+  name: string;
+  entryCode: string;
+  cards: string[];
+}
+
 /**
  * Lightweight single-resident lookup of directory code, display name, entry code, and assigned card numbers.
  * Avoids loading all working-copy rows when verifying a single unit's credentials or snapshot ownership.
@@ -1566,7 +1573,7 @@ export async function getResidentCredentials(
   store: Store,
   phone: string,
   directoryCode: string,
-): Promise<{ directoryCode: string; name: string; entryCode: string; cards: string[] } | null> {
+): Promise<ResidentCredentials | null> {
   const key = noteKey(directoryCode);
   if (!key) return null;
   const phoneKey = phoneDigits(phone);

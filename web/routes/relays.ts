@@ -18,6 +18,7 @@ import { logger } from '../../src/logging.ts';
 export function relaysRoutes(modules: Modules): Route[] {
   const { baseCapsOf, capsOf, effectiveRelayLabels, logged, prefsOf, store, transportFor } =
     modules.context;
+  const { alexaNotifier } = modules;
   const { broadcastRelayChange, pulseRelay, requireSameConnection, withAccount } = modules.jobs;
   const { gateAlert } = modules.mail;
   const { emitWebhook } = modules.webhooks;
@@ -76,6 +77,10 @@ export function relaysRoutes(modules: Modules): Route[] {
             if (recorded.length || removed.length) {
               logger('gate')
                 .info`Gate ${gate.phoneNumber}: relay hold record updated from the status read (recorded: ${recorded.join(', ') || 'none'}; removed: ${removed.join(', ') || 'none'})`;
+              alexaNotifier.notifyRelayState(gate, {
+                relays: [...recorded, ...removed],
+                cause: 'PERIODIC_POLL',
+              });
             }
           } catch (err) {
             logger('gate')
@@ -196,9 +201,12 @@ export function relaysRoutes(modules: Modules): Route[] {
         // Record each hold BEFORE calling controlRelays so a cellular timeout after SetRelays cannot leave the physical
         // gate stuck open without a safety timer or a record. A hold without a duration leaves an existing row (and its
         // timer) alone until the command has worked.
+        const openedRelays: number[] = [];
         for (const [key, on] of Object.entries(desired)) {
           if (!on) continue;
-          await dk.recordRelayHold(store, gate.phoneNumber, Number(key), releaseAt, session.user, {
+          const relayNum = Number(key);
+          openedRelays.push(relayNum);
+          await dk.recordRelayHold(store, gate.phoneNumber, relayNum, releaseAt, session.user, {
             ifAbsent: !releaseAt,
           });
         }
@@ -206,6 +214,13 @@ export function relaysRoutes(modules: Modules): Route[] {
         try {
           out = await transportFor(gate).controlRelays(desired);
         } catch (err) {
+          if (openedRelays.length) {
+            alexaNotifier.notifyRelayState(gate, {
+              relays: openedRelays,
+              cause: 'APP_INTERACTION',
+              recordCause: 'APP_INTERACTION',
+            });
+          }
           const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
           await record('failed', dk.scrubLinkTargets(error));
           return [status, { error }];
@@ -231,7 +246,15 @@ export function relaysRoutes(modules: Modules): Route[] {
           },
         ];
       });
-      if (reply[0] === 200) broadcastRelayChange(gate, 'relay_changed');
+      if (reply[0] === 200) {
+        const changedRelays = Object.keys(desired).map(Number);
+        const hasOpen = Object.values(desired).some(Boolean);
+        broadcastRelayChange(gate, 'relay_changed', {
+          relays: changedRelays,
+          cause: 'APP_INTERACTION',
+          ...(hasOpen ? { recordCause: 'APP_INTERACTION' } : {}),
+        });
+      }
       return reply;
     }),
 
@@ -399,7 +422,10 @@ export function relaysRoutes(modules: Modules): Route[] {
             `${session.user} removed ${what}.`,
             'adminAudit',
           ).catch(logged('email', 'Admin audit alert not sent'));
-          broadcastRelayChange(gate, 'relay_changed');
+          broadcastRelayChange(gate, 'relay_changed', {
+            relays: [relay],
+            cause: 'APP_INTERACTION',
+          });
           return [200, { relayHolds: await dk.listRelayHolds(store, gate.phoneNumber) }];
         },
       ),

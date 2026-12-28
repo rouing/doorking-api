@@ -73,6 +73,9 @@
     },
     {
       "name": "Alexa OAuth"
+    },
+    {
+      "name": "Alexa Smart Home"
     }
   ],
   "paths": {
@@ -14528,6 +14531,522 @@
           }
         }
       }
+    },
+    "/api/alexa/endpoints": {
+      "get": {
+        "tags": ["Alexa Smart Home"],
+        "summary": "List Alexa-accessible gate endpoints for the linked grant",
+        "operationId": "listAlexaEndpoints",
+        "security": [{ "alexaBearer": [] }],
+        "description": "Returns the sanitized, opaque-ID endpoints granted to the caller's Alexa OAuth access token. `proactivelyReported` is `true` only when `ALEXA_LWA_CLIENT_ID` is configured and the grant has an active event grant row.",
+        "responses": {
+          "200": {
+            "description": "Discovered Alexa endpoints.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaEndpointsResponse" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked, or expired Alexa Bearer token (`TOKEN_EXPIRED` or `TOKEN_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential is not an Alexa OAuth Bearer token (`ALEXA_SCOPE_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/alexa/endpoints/{endpointId}/state": {
+      "get": {
+        "tags": ["Alexa Smart Home"],
+        "summary": "Report current reachability and lock state for an Alexa endpoint",
+        "operationId": "getAlexaEndpointState",
+        "security": [{ "alexaBearer": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "responses": {
+          "200": {
+            "description": "Current endpoint state.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaEndpointStateResponse" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked, or expired Alexa Bearer token (`TOKEN_EXPIRED` or `TOKEN_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential is not an Alexa OAuth Bearer token (`ALEXA_SCOPE_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is disabled (`ALEXA_DISABLED`) or the endpoint is not granted/found (`ENDPOINT_NOT_FOUND`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/alexa/endpoints/{endpointId}/unlock": {
+      "post": {
+        "tags": ["Alexa Smart Home"],
+        "summary": "Unlock (pulse) an Alexa-granted gate relay",
+        "operationId": "unlockAlexaEndpoint",
+        "security": [{ "alexaBearer": [] }],
+        "description": "Pulses the gate relay mapped to `endpointId`. Server owns timing: with an event grant, races a 4.5s sync window against a 20s write deadline and may return `202 deferred`; without an event grant, uses a 5s write deadline and replies by 6.5s (`UNLOCK_TIMEOUT` if nothing was dispatched, else `UNLOCK_UNCONFIRMED`).",
+        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AlexaUnlockRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlock completed synchronously.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaUnlockCompletedResponse" }
+              }
+            }
+          },
+          "202": {
+            "description": "Unlock deferred; completion will be posted asynchronously to the regional Alexa Event Gateway.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaUnlockDeferredResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body (`INVALID_REQUEST`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked, or expired Alexa Bearer token (`TOKEN_EXPIRED` or `TOKEN_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization or policy refusal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "ALEXA_SCOPE_REQUIRED",
+                        "STEP_UP_REQUIRED",
+                        "RELAY_NOT_GRANTED",
+                        "BUZZ_DISABLED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is disabled (`ALEXA_DISABLED`) or the endpoint is not granted/found (`ENDPOINT_NOT_FOUND`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Gate is busy (`GATE_BUSY`) or live relays are unavailable (`LIVE_RELAYS_UNAVAILABLE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["GATE_BUSY", "LIVE_RELAYS_UNAVAILABLE"] }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (`RATE_LIMIT_EXCEEDED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["RATE_LIMIT_EXCEEDED"] }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Gate communication error (`GATE_ERROR`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["GATE_ERROR"] }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gate bridge is offline (`BRIDGE_OFFLINE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["BRIDGE_OFFLINE"] }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Unlock timed out (`UNLOCK_TIMEOUT`) or could not be confirmed (`UNLOCK_UNCONFIRMED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["UNLOCK_TIMEOUT", "UNLOCK_UNCONFIRMED"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/alexa/endpoints/{endpointId}/lock": {
+      "post": {
+        "tags": ["Alexa Smart Home"],
+        "summary": "Confirm an Alexa endpoint is locked without pulsing hardware",
+        "operationId": "lockAlexaEndpoint",
+        "security": [{ "alexaBearer": [] }],
+        "description": "Strict no-op: never pulses hardware. Returns `200` with `status: \"noop\"` only when no relay hold (timed or untimed) is recorded for the relay; otherwise returns `409 RELAY_ACTIVE`.",
+        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Endpoint has no recorded relay hold (timed or untimed) and is reported as locked.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaLockNoopResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body (`INVALID_REQUEST`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked, or expired Alexa Bearer token (`TOKEN_EXPIRED` or `TOKEN_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential is not an Alexa OAuth Bearer token (`ALEXA_SCOPE_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is disabled (`ALEXA_DISABLED`) or the endpoint is not granted/found (`ENDPOINT_NOT_FOUND`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A relay hold (timed or untimed) is currently recorded for this endpoint (`RELAY_ACTIVE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["RELAY_ACTIVE"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/alexa/accept-grant": {
+      "post": {
+        "tags": ["Alexa Smart Home"],
+        "summary": "Exchange an Alexa AcceptGrant LWA code for proactive event tokens",
+        "operationId": "acceptAlexaGrant",
+        "security": [{ "alexaBearer": [] }],
+        "description": "Exchanges the Login with Amazon authorization code for tokens, encrypts them with AES-256-GCM, and upserts the grant's `alexa_event_grants` row.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AlexaAcceptGrantRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Event grant stored.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaAcceptGrantResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body (`INVALID_REQUEST`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked, or expired Alexa Bearer token (`TOKEN_EXPIRED` or `TOKEN_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential is not an Alexa OAuth Bearer token (`ALEXA_SCOPE_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          },
+          "502": {
+            "description": "Login with Amazon token exchange failed (`LWA_EXCHANGE_FAILED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["LWA_EXCHANGE_FAILED"] }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Alexa event gateway credentials are not configured (`ALEXA_EVENTS_NOT_CONFIGURED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "code"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "code": { "type": "string", "enum": ["ALEXA_EVENTS_NOT_CONFIGURED"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -14553,6 +15072,12 @@
         "type": "http",
         "scheme": "basic",
         "description": "Confidential Alexa OAuth 2.0 client credentials (`ALEXA_CLIENT_ID` / `ALEXA_CLIENT_SECRET`)."
+      },
+      "alexaBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "dks_<64-hex>",
+        "description": "Alexa OAuth 2.0 Bearer access token bound to an `oauth_grants` row."
       }
     },
     "parameters": {
@@ -14609,6 +15134,13 @@
         "in": "query",
         "required": false,
         "schema": { "type": "string", "enum": ["1"] }
+      },
+      "alexaEndpointId": {
+        "name": "endpointId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "pattern": "^dk_[0-9a-f]{24}$" },
+        "description": "Opaque HMAC-derived Alexa endpoint identifier."
       },
       "txEventType": {
         "name": "eventType",
@@ -21220,6 +21752,175 @@
           },
           "error_description": {
             "type": "string"
+          }
+        }
+      },
+      "AlexaEndpoint": {
+        "type": "object",
+        "required": [
+          "endpointId",
+          "friendlyName",
+          "description",
+          "manufacturerName",
+          "reachable",
+          "lockState",
+          "proactivelyReported"
+        ],
+        "properties": {
+          "endpointId": {
+            "type": "string",
+            "pattern": "^dk_[0-9a-f]{24}$"
+          },
+          "friendlyName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "manufacturerName": {
+            "type": "string",
+            "enum": ["DoorKing"]
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "lockState": {
+            "type": "string",
+            "enum": ["LOCKED", "UNLOCKED"]
+          },
+          "proactivelyReported": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AlexaEndpointsResponse": {
+        "type": "object",
+        "required": ["endpoints"],
+        "properties": {
+          "endpoints": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AlexaEndpoint" }
+          }
+        }
+      },
+      "AlexaEndpointStateResponse": {
+        "type": "object",
+        "required": ["endpointId", "reachable", "lockState", "sampledAt"],
+        "properties": {
+          "endpointId": {
+            "type": "string",
+            "pattern": "^dk_[0-9a-f]{24}$"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "lockState": {
+            "type": "string",
+            "enum": ["LOCKED", "UNLOCKED"]
+          },
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AlexaUnlockRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["directiveId", "correlationToken"],
+        "properties": {
+          "directiveId": {
+            "type": "string"
+          },
+          "correlationToken": {
+            "type": "string"
+          }
+        }
+      },
+      "AlexaUnlockCompletedResponse": {
+        "type": "object",
+        "required": ["status", "endpointId", "lockState", "alreadyOpen", "sampledAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["completed"]
+          },
+          "endpointId": {
+            "type": "string",
+            "pattern": "^dk_[0-9a-f]{24}$"
+          },
+          "lockState": {
+            "type": "string",
+            "enum": ["UNLOCKED"]
+          },
+          "alreadyOpen": {
+            "type": "boolean"
+          },
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AlexaUnlockDeferredResponse": {
+        "type": "object",
+        "required": ["status", "endpointId", "estimatedDeferralInSeconds"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["deferred"]
+          },
+          "endpointId": {
+            "type": "string",
+            "pattern": "^dk_[0-9a-f]{24}$"
+          },
+          "estimatedDeferralInSeconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "AlexaLockNoopResponse": {
+        "type": "object",
+        "required": ["status", "endpointId", "lockState", "sampledAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["noop"]
+          },
+          "endpointId": {
+            "type": "string",
+            "pattern": "^dk_[0-9a-f]{24}$"
+          },
+          "lockState": {
+            "type": "string",
+            "enum": ["LOCKED"]
+          },
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AlexaAcceptGrantRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "region"],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string",
+            "enum": ["na", "eu", "fe"]
+          }
+        }
+      },
+      "AlexaAcceptGrantResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
           }
         }
       }

@@ -70,6 +70,7 @@ export interface Series1812RelayOptions {
 export interface Series1812ControlOptions {
   knownCurrent?: Series1812RelayStatus[];
   verifyAfter?: boolean;
+  beforeOpenDispatch?: () => void;
 }
 
 /** Matches `GateTransport.controlRelays` return value. */
@@ -395,6 +396,7 @@ async function sendRelayCommand(
   active: boolean,
   maxRelays: number,
   budget: RetryBudget,
+  beforeOpenDispatch?: () => void,
 ): Promise<{ sent: Buffer[]; replies: Buffer[]; status: Series1812RelayStatus[] | null }> {
   const cmdFrame = build1812RelayCommandFrame(relay, active);
   const wantCode = active ? '1' : '0';
@@ -405,6 +407,7 @@ async function sendRelayCommand(
   while (true) {
     const frame = nextIsStatus ? RELAY_1812_STATUS_FRAME : cmdFrame;
     const expectedLen = nextIsStatus ? 7 : 3;
+    if (!nextIsStatus && active) beforeOpenDispatch?.();
     sent.push(frame);
     await conn.write(frame);
 
@@ -483,13 +486,21 @@ async function applyRelayChanges(
   changes: Array<{ relay: number; active: boolean }>,
   maxRelays: number,
   verifyAfter: boolean,
+  beforeOpenDispatch?: () => void,
 ): Promise<Series1812ControlResult> {
   if (!changes.length) return { before, settings: '', reply: '', after: before };
   const sent: Buffer[] = [];
   const replies: Buffer[] = [];
   let lastStatus: Series1812RelayStatus[] | null = null;
   for (const change of changes) {
-    const result = await sendRelayCommand(conn, change.relay, change.active, maxRelays, budget);
+    const result = await sendRelayCommand(
+      conn,
+      change.relay,
+      change.active,
+      maxRelays,
+      budget,
+      beforeOpenDispatch,
+    );
     sent.push(...result.sent);
     replies.push(...result.replies);
     lastStatus = result.status;
@@ -533,13 +544,29 @@ export async function controlRelays1812Direct(
     const changes = diffRelayChanges(desired, before, maxRelays);
     if (!changes.length) return { before, settings: '', reply: '', after: before };
     return withRelaySession(gate, options, (conn, budget) =>
-      applyRelayChanges(conn, budget, before, changes, maxRelays, verifyAfter),
+      applyRelayChanges(
+        conn,
+        budget,
+        before,
+        changes,
+        maxRelays,
+        verifyAfter,
+        controlOptions.beforeOpenDispatch,
+      ),
     );
   }
 
   return withRelaySession(gate, options, async (conn, budget) => {
     const before = await readStatus(conn, maxRelays, budget);
     const changes = diffRelayChanges(desired, before, maxRelays);
-    return applyRelayChanges(conn, budget, before, changes, maxRelays, verifyAfter);
+    return applyRelayChanges(
+      conn,
+      budget,
+      before,
+      changes,
+      maxRelays,
+      verifyAfter,
+      controlOptions.beforeOpenDispatch,
+    );
   });
 }

@@ -76,7 +76,7 @@ export class Application {
    */
   async stop(reason = 'stop'): Promise<void> {
     if (!this.modules || this.stopping) return;
-    const { bridges, context, jobs, mail, snapshots, webhooks } = this.modules;
+    const { alexaNotifier, bridges, context, jobs, mail, snapshots, webhooks } = this.modules;
     this.stopping = true;
     bridges.beginStop();
     for (const timer of this.timers) clearInterval(timer);
@@ -115,7 +115,7 @@ export class Application {
     }
     context.cameras.stopAll();
     await Promise.race([
-      Promise.all([mail.mailIdle(), webhooks.webhooksIdle()]),
+      Promise.all([mail.mailIdle(), webhooks.webhooksIdle(), alexaNotifier.alexaEventsIdle()]),
       new Promise((resolve) => {
         setTimeout(resolve, Math.max(0, until - Date.now())).unref();
       }),

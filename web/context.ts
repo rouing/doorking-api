@@ -62,6 +62,7 @@ export interface AlexaGateAuthorization {
   role: GateRole;
   actuationPath: AlexaActuationPath;
   requiredScope: 'doorking:portal' | 'doorking:physical';
+  directoryCode: string | null;
   caps: dk.GateCapabilities;
   portal: ReturnType<typeof dk.normalizeResidentPortalPrefs>;
   prefs: GatePrefs;
@@ -77,6 +78,7 @@ export type AlexaRelayAuthResult =
       gate: dk.GateRecord;
       role: GateRole;
       actuationPath: AlexaActuationPath;
+      directoryCode: string | null;
       portal: ReturnType<typeof dk.normalizeResidentPortalPrefs>;
       prefs: GatePrefs;
       caps: dk.GateCapabilities;
@@ -160,6 +162,14 @@ export interface SnapRun {
   stopping?: boolean;
   done: Promise<SnapRun>;
 }
+export interface AlexaTimingOptions {
+  syncCutoffMs?: number;
+  deferredWriteDeadlineMs?: number;
+  syncWriteDeadlineMs?: number;
+  syncReplyDeadlineMs?: number;
+  eventRetryDelayMs?: number;
+  eventTimeoutMs?: number;
+}
 /** What the server is built from (created by web/server.ts, the entry point). */
 export interface Services {
   config: dk.ServerConfig;
@@ -176,6 +186,10 @@ export interface Services {
   localSyncLeaseMs?: number;
   /** Test seam overriding outbound webhook fetch transport; omitted in production. */
   webhookFetch?: typeof fetch;
+  /** Test seam overriding outbound Alexa Event Gateway fetch transport; omitted in production. */
+  alexaEventFetch?: typeof fetch;
+  /** Test seam overriding Alexa unlock and event deadlines/retry delays; omitted in production. */
+  alexaTiming?: AlexaTimingOptions;
 }
 export interface PrefsChange {
   before: Record<string, unknown>;
@@ -661,8 +675,11 @@ export function createContext(deps: Services) {
       if (authClass === 'social_resident' && portal.allowSocialLogin === false) return null;
     }
 
-    const owned = isStaff ? [] : await dk.ownedPortalUnits(store, gate.phoneNumber, username);
-    if (!isStaff && !owned.length) return null;
+    const realUnit = isStaff
+      ? null
+      : await dk.resolveRealOwnedPortalUnit(store, gate.phoneNumber, username);
+    if (!isStaff && !realUnit) return null;
+    const owned = realUnit ? [dk.noteKey(realUnit.directoryCode)] : [];
 
     let disabledReason: AlexaDisabledReason | null = null;
     let disabledMessage: string | null = null;
@@ -741,6 +758,7 @@ export function createContext(deps: Services) {
       role,
       actuationPath,
       requiredScope,
+      directoryCode: realUnit ? realUnit.directoryCode : null,
       caps,
       portal,
       prefs: resolvedPrefs,
@@ -858,6 +876,7 @@ export function createContext(deps: Services) {
       gate: rec,
       role,
       actuationPath: auth.actuationPath,
+      directoryCode: auth.directoryCode,
       portal: auth.portal,
       prefs: auth.prefs,
       caps: auth.caps,
@@ -952,6 +971,8 @@ export function createContext(deps: Services) {
   const domainResolver = deps.domainResolver;
   const gateEmailOptions = deps.gateEmailOptions;
   const webhookFetch = deps.webhookFetch;
+  const alexaEventFetch = deps.alexaEventFetch;
+  const alexaTiming = deps.alexaTiming;
   return {
     objectField,
     HERE,
@@ -975,6 +996,8 @@ export function createContext(deps: Services) {
     transportHooks,
     localSyncLeaseMs,
     webhookFetch,
+    alexaEventFetch,
+    alexaTiming,
     cameras,
     mailer,
     ssoFlowsOptions,
