@@ -205,6 +205,8 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `client`                  | TEXT                   | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`), `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`), or `'wear'` (device-scoped Wear OS session minted by `POST /api/session/watch-token`, sharing the native lifetime policy)                               |
 | `mcp_grant`               | JSONB, null            | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity, origin? }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions                                                                                                                                                                               |
 | `auth_class`              | TEXT, default `'full'` | `'full'` (password, passkey, or staff OIDC SSO session) or `'social_resident'` (consumer social sign-in session restricted to Resident Portal routes on gates where the user has role `'resident'` and `residentPortal.allowSocialLogin !== false`, with `strong_at = NULL` and account security mutations locked); `CHECK (auth_class IN ('full', 'social_resident'))` |
+| `oauth_grant_id`          | TEXT, null             | references `oauth_grants(id)` (`ON DELETE CASCADE`); partial index on `oauth_grant_id` (`WHERE oauth_grant_id IS NOT NULL`) for delegated Alexa OAuth access-token sessions                                                                                                                                                                                             |
+| `expires_at`              | TIMESTAMPTZ, null      | absolute expiry timestamp for short-lived delegated sessions such as Alexa OAuth access tokens (`null` for regular web/native/wear sessions)                                                                                                                                                                                                                            |
 
 ### `email_tokens`: one-use links in emails (`src/email.ts`)
 
@@ -629,11 +631,11 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
 `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
-## Schema changes & migrations (updated 2026-12-24)
+## Schema changes & migrations (updated 2026-12-28)
 
-`sql/schema.sql` is the canonical declarative schema (**50 tables**—48 application tables plus `meta` and `schema_migrations`—indexes, and **51 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
+`sql/schema.sql` is the canonical declarative schema (**54 tables**—52 application tables plus `meta` and `schema_migrations`—indexes, and **57 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
 
-- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`7` in `schema_migrations`.
+- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`8` in `schema_migrations`.
 - **Existing databases** run each pending numbered migration in its own advisory-locked transaction (re-checking `schema_migrations` after acquiring the lock), then apply idempotent `sql/schema.sql` DDL (`IF NOT EXISTS`):
   - `0001_backfill_pull_archive_files` (`sql/migrations/0001_backfill_pull_archive_files.sql`): backfills inline `gate_pull_archive` `names_bin`/`phone_bin`/`cards_bin` columns into `gate_pull_archive_files`, verifies row parity, and drops the inline columns.
   - `0002_emails_body_html` (`src/migrations.ts`): adds `emails.body_html` and splits queued legacy encrypted `{__dk_mime:1}` JSON envelopes into separate encrypted `body` and `body_html` columns.
@@ -642,8 +644,9 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
   - `0005_backfill_history_field_keys` (`src/migrations.ts`): backfills explicit `fieldKey` and `secret` metadata onto pre-Wave-2 `history.data->'details'` rows so clients never rely on English display labels to mask PII.
   - `0006_normalize_sql_naming_and_identity` (`src/migrations.ts`): idempotently converts the 6 legacy `BIGSERIAL` PKs (`bridge_audit_log`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `login_audit`) to `BIGINT GENERATED ALWAYS AS IDENTITY` preserving exact sequence `(last_value, is_called)` state, and normalizes all 38 legacy index names to end in `_idx` (non-unique) or `_uniq` (unique, including `bridge_console_auth_pending_device_uniq`). If an older build runs against a migrated DB, its `schema.sql` recreates the 38 old index names, and rolling forward skips `0006` unless you stop the server and run `DELETE FROM schema_migrations WHERE version = 6;` before starting the newer build again.
   - `0007_managed_gates_conn_type_check` (`src/migrations.ts`): idempotently adds `managed_gates_conn_type_check` restricting `managed_gates.conn_type` to the 8 canonical `CONN_TYPES` values (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`, `network_tcp`, `rs232`, `serial_bridge`, `local_serial`), matching `managed_gates_system_family_check`.
+  - `0008_oauth_alexa` (`src/migrations.ts`): adds the four Alexa Smart Home OAuth tables (`oauth_grants`, `oauth_consents`, `oauth_auth_codes`, `alexa_event_grants`), adds `sessions.oauth_grant_id` and `sessions.expires_at`, and creates their uniqueness and lookup indexes.
 
-All 51 foreign keys declared in `sql/schema.sql`:
+All 57 foreign keys declared in `sql/schema.sql`:
 
 - **30 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `bridge_devices` (also `ON UPDATE CASCADE`), `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
@@ -655,18 +658,24 @@ All 51 foreign keys declared in `sql/schema.sql`:
 - **2 gate-scoped `ON DELETE SET NULL` foreign keys** referencing `managed_gates(phone)`: `sessions(gate)` and `emails(gate_phone)`.
 - **1 gate-SSO `ON DELETE SET NULL` foreign key** referencing `gate_sso_providers(id)`: `gate_access(sso_provider_id)`.
 - **1 webhook-scoped `ON DELETE CASCADE` foreign key**: `webhook_deliveries(webhook_id)` referencing `webhooks(id)`.
-- **10 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
-  `user_identities`, `user_social_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, and `biometric_keys`.
+- **13 user-scoped `ON DELETE CASCADE` foreign keys** referencing `users(username)`: `sessions`, `gate_access`, `passkeys`,
+  `user_identities`, `user_social_identities`, `push_subscriptions`, `resident_requests`, `email_tokens`, `fcm_tokens`, `biometric_keys`,
+  `oauth_grants`, `oauth_consents`, and `oauth_auth_codes`.
 - **2 user-scoped `ON DELETE SET NULL` foreign keys** referencing `users(username)`: `bridge_devices(owner)` and `resident_portal(username)`.
 - **2 session-scoped `ON DELETE CASCADE` foreign keys** referencing `sessions(token_hash)`: `fcm_tokens(session_hash)` and
   `biometric_keys(session_hash)`.
+- **2 grant-scoped `ON DELETE CASCADE` foreign keys** referencing `oauth_grants(id)`: `sessions(oauth_grant_id)` and `alexa_event_grants(grant_id)`.
+- **1 grant-scoped `ON DELETE SET NULL` foreign key** referencing `oauth_grants(id)`: `oauth_auth_codes(grant_id)`.
 
 Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOWER(email))` and `users(webauthn_id)`
-(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `bridge_console_auth_device_status_idx` and partial unique `bridge_console_auth_pending_device_uniq` (`WHERE status = 'pending'`), `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `user_social_identities_username_idx` on `user_social_identities(username)`, `sessions(gate)`,
+(partial unique indexes where non-null), `api_keys(secret_hash)`, `biometric_keys(public_key_spki)`, `bridge_console_auth_device_status_idx` and partial unique `bridge_console_auth_pending_device_uniq` (`WHERE status = 'pending'`), `gate_logos(token, dark_token, banner_token, banner_dark_token)` and `gate_logos_slug_idx` on `gate_logos(slug)` (`WHERE slug IS NOT NULL`), `gate_domains_verified_domain_uniq` on `gate_domains(LOWER(domain))` (`WHERE status = 'verified'`), `gate_sso_providers_phone_idx` on `gate_sso_providers(phone)`, `user_social_identities_username_idx` on `user_social_identities(username)`, `sessions(gate)`, `sessions_oauth_grant_id_idx` on `sessions(oauth_grant_id)` (`WHERE oauth_grant_id IS NOT NULL`),
+`oauth_grants_refresh_token_hash_uniq` on `oauth_grants(refresh_token_hash)`, `oauth_grants_username_idx` on `oauth_grants(username)`, `oauth_grants_expires_idx` on `oauth_grants(expires_at)`,
+`oauth_consents_expires_idx` on `oauth_consents(expires_at)`, `oauth_consents_username_idx` on `oauth_consents(username)` (`WHERE username IS NOT NULL`),
+`oauth_auth_codes_expires_idx` on `oauth_auth_codes(expires_at)`, `oauth_auth_codes_username_idx` on `oauth_auth_codes(username)`,
 `emails_gate_phone_id_idx` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash_idx` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash_idx` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year_idx` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code_idx` on `gate_residents(phone, directory_code)`, and `gate_cards_phone_code_idx` on `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables and 51 foreign keys made match `sql/schema.sql`.
+A test checks that the tables and 57 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

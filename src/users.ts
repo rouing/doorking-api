@@ -669,6 +669,10 @@ export async function setPassword(
       name,
       keepSession,
     ]);
+    // Always wipe delegated OAuth consents, codes, and grants (even when keepSession is passed).
+    await run(tx, 'DELETE FROM oauth_consents WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM oauth_auth_codes WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM oauth_grants WHERE username = $1', [name]);
     await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'reset'", [name]); // older reset links stop working
   });
 }
@@ -901,6 +905,9 @@ export async function forcePasswordReset(
     );
     if (!updated) throw httpError(`No user "${name}"`, 404);
     const sessionsRevoked = await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM oauth_consents WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM oauth_auth_codes WHERE username = $1', [name]);
+    await run(tx, 'DELETE FROM oauth_grants WHERE username = $1', [name]);
     return { sessionsRevoked };
   });
 }
@@ -959,8 +966,9 @@ export interface McpGrant {
   allowActivity: boolean;
   origin?: string;
 }
-interface McpClientSessionInfo {
+export interface McpClientSessionInfo {
   id: string;
+  clientType: 'mcp' | 'alexa';
   clientName: string;
   scopes: string[];
   relays: Record<string, number[]>;
@@ -969,7 +977,7 @@ interface McpClientSessionInfo {
   createdAt: string;
   lastSeen: string;
 }
-interface SessionInfo {
+export interface SessionInfo {
   tokenHash: string;
   username: string;
   gate: string | null;
@@ -979,6 +987,7 @@ interface SessionInfo {
   createdAt: number;
   client: SessionClient;
   mcpGrant: McpGrant | null;
+  oauthGrantId: string | null;
   authClass: SessionAuthClass;
 }
 
@@ -1230,45 +1239,54 @@ export async function findSession(
     created_at: string;
     client?: string | null;
     mcp_grant?: unknown;
+    oauth_grant_id?: string | null;
+    expires_at?: string | null;
     auth_class?: string | null;
   }>(
     store,
-    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, auth_class FROM sessions WHERE token_hash = $1',
+    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, oauth_grant_id, expires_at, auth_class FROM sessions WHERE token_hash = $1',
     [hash],
   );
   if (!row) return null;
   const client = normalizeSessionClient(row.client);
+  const oauthGrantId = row.oauth_grant_id ?? null;
   const authClass: SessionAuthClass =
     row.auth_class === 'social_resident' ? 'social_resident' : 'full';
-  const effectiveIdleMs = isLongLivedClient(client) ? nativeIdleMs : idleMs;
-  const effectiveMaxAgeMs = isLongLivedClient(client) ? nativeMaxAgeMs : maxAgeMs;
   const seen = new Date(row.last_seen).getTime();
   const now = Date.now();
-  if (
-    now - seen > effectiveIdleMs ||
-    now - new Date(row.created_at).getTime() > effectiveMaxAgeMs
-  ) {
-    await run(store, 'DELETE FROM sessions WHERE token_hash = $1', [hash]);
-    return null;
+  if (row.expires_at !== null && row.expires_at !== undefined) {
+    // Explicit expires_at (Alexa access tokens) is the sole lifetime check; retain expired rows 7 days.
+    if (new Date(row.expires_at).getTime() <= now) return null;
+  } else {
+    const effectiveIdleMs = isLongLivedClient(client) ? nativeIdleMs : idleMs;
+    const effectiveMaxAgeMs = isLongLivedClient(client) ? nativeMaxAgeMs : maxAgeMs;
+    if (
+      now - seen > effectiveIdleMs ||
+      now - new Date(row.created_at).getTime() > effectiveMaxAgeMs
+    ) {
+      await run(store, 'DELETE FROM sessions WHERE token_hash = $1', [hash]);
+      return null;
+    }
   }
   if (now - seen > 60000)
     await run(store, 'UPDATE sessions SET last_seen = $2 WHERE token_hash = $1', [
       hash,
       new Date(now).toISOString(),
     ]);
+  const isDelegatedOAuth = oauthGrantId !== null;
   return {
     tokenHash: hash,
     username: row.username,
     gate: row.gate,
     lastSeen: now,
     strongAt:
-      authClass === 'social_resident'
+      authClass === 'social_resident' || isDelegatedOAuth
         ? null
         : row.strong_at
           ? new Date(row.strong_at).getTime()
           : null,
     passwordStepUpUntil:
-      authClass === 'social_resident'
+      authClass === 'social_resident' || isDelegatedOAuth
         ? null
         : row.password_step_up_until
           ? new Date(row.password_step_up_until).getTime()
@@ -1276,7 +1294,38 @@ export async function findSession(
     createdAt: new Date(row.created_at).getTime(),
     client,
     mcpGrant: sanitizeMcpGrant(row.mcp_grant),
+    oauthGrantId,
     authClass,
+  };
+}
+
+/**
+ * Checks whether a Bearer token matches a retained, expired Alexa session whose parent grant is still live.
+ * Used on `/api/alexa/*` 401 handling to distinguish `TOKEN_EXPIRED` from `TOKEN_INVALID`.
+ */
+export async function findExpiredAlexaSession(
+  store: Store,
+  token: string,
+): Promise<{ oauthGrantId: string; username: string; expiresAt: string } | null> {
+  const raw = token.startsWith('dks_') ? token.slice(4) : token;
+  if (!raw) return null;
+  const row = await one<{ oauth_grant_id: string; username: string; expires_at: string }>(
+    store,
+    `SELECT s.oauth_grant_id, s.username, s.expires_at
+     FROM sessions s
+     JOIN oauth_grants g ON g.id = s.oauth_grant_id
+     WHERE s.token_hash = $1
+       AND s.oauth_grant_id IS NOT NULL
+       AND s.expires_at IS NOT NULL
+       AND s.expires_at <= now()
+       AND g.expires_at > now()`,
+    [tokenHash(raw)],
+  );
+  if (!row) return null;
+  return {
+    oauthGrantId: row.oauth_grant_id,
+    username: row.username,
+    expiresAt: new Date(row.expires_at).toISOString(),
   };
 }
 
@@ -1309,7 +1358,7 @@ export async function listUserSessions(
     gate: string | null;
   }>(
     store,
-    'SELECT token_hash, client, auth_class, created_at, last_seen, gate FROM sessions WHERE username = $1 AND mcp_grant IS NULL ORDER BY last_seen DESC, created_at DESC',
+    'SELECT token_hash, client, auth_class, created_at, last_seen, gate FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND oauth_grant_id IS NULL ORDER BY last_seen DESC, created_at DESC',
     [userKey(username)],
   );
   const now = Date.now();
@@ -1352,33 +1401,45 @@ export async function revokeUserSession(
   return (
     (await run(
       store,
-      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND token_hash LIKE $2',
+      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NULL AND oauth_grant_id IS NULL AND token_hash LIKE $2',
       [userKey(username), `${prefix}%`],
     )) > 0
   );
 }
 
-/** Lists active delegated MCP / AI client sessions for `username`. */
+/** Lists active delegated MCP and Alexa client links for `username` (one row per Alexa grant). */
 export async function listMcpSessions(
   store: Store,
   username: string,
 ): Promise<McpClientSessionInfo[]> {
   const rows = await all<{
-    token_hash: string;
+    id: string;
+    client_type: string;
     created_at: string;
     last_seen: string;
-    mcp_grant: unknown;
+    grant_data: unknown;
   }>(
     store,
-    'SELECT token_hash, created_at, last_seen, mcp_grant FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL ORDER BY created_at DESC',
+    `SELECT id, client_type, created_at, last_seen, grant_data
+     FROM (
+       SELECT LEFT(token_hash, 16) AS id, 'mcp'::text AS client_type, created_at, last_seen, mcp_grant AS grant_data
+       FROM sessions
+       WHERE username = $1 AND mcp_grant IS NOT NULL AND oauth_grant_id IS NULL
+       UNION ALL
+       SELECT id, client_type, created_at, last_seen, grant_data
+       FROM oauth_grants
+       WHERE username = $1 AND expires_at > now()
+     ) AS clients
+     ORDER BY created_at DESC`,
     [userKey(username)],
   );
   const out: McpClientSessionInfo[] = [];
   for (const row of rows) {
-    const grant = sanitizeMcpGrant(row.mcp_grant);
+    const grant = sanitizeMcpGrant(row.grant_data);
     if (!grant) continue;
     out.push({
-      id: row.token_hash.slice(0, 16),
+      id: row.id,
+      clientType: row.client_type === 'alexa' ? 'alexa' : 'mcp',
       clientName: grant.clientName,
       scopes: grant.scopes,
       relays: grant.relays,
@@ -1391,7 +1452,7 @@ export async function listMcpSessions(
   return out;
 }
 
-/** Revokes a delegated MCP / AI client session by its 16-hex prefix ID. */
+/** Revokes a single delegated MCP session or Alexa OAuth grant by its 16-hex ID. */
 export async function revokeMcpSession(
   store: Store,
   username: string,
@@ -1401,11 +1462,18 @@ export async function revokeMcpSession(
     .trim()
     .toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(prefix)) return false;
+  const user = userKey(username);
+  if (
+    (await run(store, 'DELETE FROM oauth_grants WHERE username = $1 AND id = $2', [user, prefix])) >
+    0
+  ) {
+    return true;
+  }
   return (
     (await run(
       store,
-      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL AND token_hash LIKE $2',
-      [userKey(username), `${prefix}%`],
+      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL AND oauth_grant_id IS NULL AND token_hash LIKE $2',
+      [user, `${prefix}%`],
     )) > 0
   );
 }
@@ -1457,14 +1525,19 @@ export async function sweepSessions(
   const nativeOldest = new Date(
     Number.isFinite(nativeMaxAgeMs) ? now - nativeMaxAgeMs : 0,
   ).toISOString();
+  const expiredGraceCutoff = new Date(now - 7 * 86_400_000).toISOString();
   return (
-    await all<{ username: string }>(
+    await all<{ username: string; oauth_grant_id: string | null }>(
       store,
       `DELETE FROM sessions
-      WHERE (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
-         OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))
-     RETURNING username`,
-      [webIdle, webOldest, nativeIdle, nativeOldest],
+      WHERE (expires_at IS NULL AND (
+              (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
+           OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))))
+         OR (expires_at IS NOT NULL AND expires_at < $5)
+     RETURNING username, oauth_grant_id`,
+      [webIdle, webOldest, nativeIdle, nativeOldest, expiredGraceCutoff],
     )
-  ).map((row) => row.username);
+  )
+    .filter((row) => row.oauth_grant_id === null)
+    .map((row) => row.username);
 }

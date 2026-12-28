@@ -75,6 +75,13 @@
     "enabled": false,
     "providers": []
   },
+  "alexa": {
+    "clientId": "",
+    "clientSecret": "",
+    "lwaClientId": "",
+    "lwaClientSecret": "",
+    "redirectUris": []
+  },
   "transports": {
     "network": {
       "enabled": false,

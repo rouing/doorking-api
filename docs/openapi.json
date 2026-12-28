@@ -70,6 +70,9 @@
     },
     {
       "name": "Portal Admin"
+    },
+    {
+      "name": "Alexa OAuth"
     }
   ],
   "paths": {
@@ -7423,7 +7426,7 @@
     "/api/me/ai-clients": {
       "get": {
         "tags": ["Account"],
-        "summary": "List connected AI / MCP clients and their delegated relay permissions",
+        "summary": "List connected AI / MCP clients and Alexa grants with their delegated relay permissions",
         "operationId": "getMeAiClients",
         "x-auth": "session",
         "security": [
@@ -7436,7 +7439,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Active delegated MCP client sessions.",
+            "description": "Active delegated MCP client sessions and Alexa OAuth grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7555,7 +7558,7 @@
     "/api/me/ai-clients/{id}": {
       "delete": {
         "tags": ["Account"],
-        "summary": "Revoke a connected AI / MCP client session",
+        "summary": "Revoke a connected AI / MCP client session or Alexa OAuth grant",
         "operationId": "deleteMeAiClientsById",
         "x-auth": "session",
         "security": [
@@ -14208,6 +14211,323 @@
           }
         }
       }
+    },
+    "/api/oauth/alexa/authorize": {
+      "get": {
+        "tags": ["Alexa OAuth"],
+        "summary": "Start Alexa OAuth 2.0 authorization code flow",
+        "operationId": "getOauthAlexaAuthorize",
+        "security": [],
+        "description": "Validates the static confidential Alexa client, exact redirect URI, state, and mandatory PKCE S256 challenge, persists a 10-minute consent record bound to an HttpOnly cookie, and redirects to the consent page. Returns 404 ALEXA_DISABLED when Alexa is not configured.",
+        "parameters": [
+          { "$ref": "#/components/parameters/alexaClientId" },
+          { "$ref": "#/components/parameters/alexaRedirectUri" },
+          { "$ref": "#/components/parameters/alexaResponseType" },
+          { "$ref": "#/components/parameters/alexaState" },
+          { "$ref": "#/components/parameters/alexaCodeChallenge" },
+          { "$ref": "#/components/parameters/alexaCodeChallengeMethod" },
+          { "$ref": "#/components/parameters/alexaScope" }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to `/api/oauth/alexa/consent/{consentId}`.",
+            "headers": {
+              "Location": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid OAuth request, duplicate query parameters, unvalidated redirect URI, or missing PKCE S256.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many authorization attempts.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/alexa/consent/{consentId}": {
+      "get": {
+        "tags": ["Alexa OAuth"],
+        "summary": "Render mobile sign-in or per-relay Alexa consent page",
+        "operationId": "getOauthAlexaConsentByConsentId",
+        "security": [{ "sessionCookie": [] }, {}],
+        "description": "Renders a self-contained HTML page with a per-response CSP nonce. When signed out without `s=1`, emits a same-site hop so `SameSite=Strict` session cookies arrive; once signed in, binds the consent to the session and previews sanitized Alexa friendly names.",
+        "parameters": [
+          { "$ref": "#/components/parameters/alexaConsentId" },
+          { "$ref": "#/components/parameters/alexaSameSiteHop" }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML sign-in, same-site hop, or per-relay consent page.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or expired consent session or missing browser cookie.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization header rejected (HTML) or delegated MCP/Alexa token refused by dispatcher (JSON).",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/alexa/approve": {
+      "post": {
+        "tags": ["Alexa OAuth"],
+        "summary": "Approve or deny an Alexa OAuth consent request",
+        "operationId": "postOauthAlexaApprove",
+        "security": [{ "sessionCookie": [] }],
+        "description": "Validates the `Origin` header, bound cookie session, browser cookie, CSRF token, staff step-up state, and selected `relay` values intersected strictly against the caller's role-eligible relays. Redirects back to the validated Alexa redirect URI with `code` and `state` on approval, or `error=access_denied` on denial.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "$ref": "#/components/schemas/AlexaApproveRequest" }
+            }
+          }
+        },
+        "responses": {
+          "302": {
+            "description": "Redirect to the validated Alexa redirect URI with `code`/`state` or `error=access_denied`.",
+            "headers": {
+              "Location": {
+                "schema": { "type": "string", "format": "uri" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid submission, expired consent, duplicate parameter, or no eligible relays selected.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing or disallowed `Origin`, Authorization header present, session mismatch, failed CSRF check, missing staff step-up, password change required, or delegated token refusal.",
+            "content": {
+              "text/html": {
+                "schema": { "type": "string" }
+              },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/alexa/token": {
+      "post": {
+        "tags": ["Alexa OAuth"],
+        "summary": "Exchange authorization code or refresh token (RFC 6749)",
+        "operationId": "postOauthAlexaToken",
+        "security": [{ "alexaBasic": [] }, {}],
+        "description": "Authenticates the confidential Alexa client via HTTP Basic (optionally with a matching form `client_id`) or form body `client_id` + `client_secret` (never Basic + body `client_secret`). Supports `authorization_code` (mandatory PKCE S256; code replay revokes the issued grant) and `refresh_token` (stable sliding 365-day refresh token). Never returns `invalid_grant` on server faults.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "$ref": "#/components/schemas/AlexaTokenRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued 1-hour access token and stable sliding 365-day refresh token.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaTokenResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "RFC 6749 error (`invalid_request`, `invalid_grant`, or `unsupported_grant_type`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or missing client credentials (`invalid_client`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed client authentication attempts.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/alexa/revoke": {
+      "post": {
+        "tags": ["Alexa OAuth"],
+        "summary": "Revoke an Alexa OAuth grant by access or refresh token (RFC 7009)",
+        "operationId": "postOauthAlexaRevoke",
+        "security": [{ "alexaBasic": [] }, {}],
+        "description": "Deletes only the matching `oauth_grants` row (cascading its child sessions and event grant). Returns `200 {}` whether or not the token existed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "$ref": "#/components/schemas/AlexaRevokeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revocation acknowledged.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing token or conflicting dual client authentication.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or missing client credentials (`invalid_client`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "404": {
+            "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed client authentication attempts.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -14228,9 +14548,68 @@
         "in": "cookie",
         "name": "sid",
         "description": "HttpOnly SameSite=Strict browser session cookie."
+      },
+      "alexaBasic": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Confidential Alexa OAuth 2.0 client credentials (`ALEXA_CLIENT_ID` / `ALEXA_CLIENT_SECRET`)."
       }
     },
     "parameters": {
+      "alexaClientId": {
+        "name": "client_id",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "alexaRedirectUri": {
+        "name": "redirect_uri",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string", "format": "uri" }
+      },
+      "alexaResponseType": {
+        "name": "response_type",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string", "enum": ["code"] }
+      },
+      "alexaState": {
+        "name": "state",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "alexaCodeChallenge": {
+        "name": "code_challenge",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9\\-_]{43}$" }
+      },
+      "alexaCodeChallengeMethod": {
+        "name": "code_challenge_method",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string", "enum": ["S256"] }
+      },
+      "alexaScope": {
+        "name": "scope",
+        "in": "query",
+        "required": false,
+        "schema": { "type": "string" }
+      },
+      "alexaConsentId": {
+        "name": "consentId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+      },
+      "alexaSameSiteHop": {
+        "name": "s",
+        "in": "query",
+        "required": false,
+        "schema": { "type": "string", "enum": ["1"] }
+      },
       "txEventType": {
         "name": "eventType",
         "in": "query",
@@ -18130,6 +18509,10 @@
           "clientName": {
             "type": "string"
           },
+          "clientType": {
+            "type": "string",
+            "enum": ["mcp", "alexa"]
+          },
           "scopes": {
             "type": "array",
             "items": {
@@ -20690,6 +21073,153 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AlexaDisabledError": {
+        "type": "object",
+        "required": ["error", "code"],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": ["ALEXA_DISABLED"]
+          }
+        }
+      },
+      "AlexaApproveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["consentId", "csrf", "decision"],
+        "properties": {
+          "consentId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "csrf": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["approve", "deny"]
+          },
+          "relay": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowStaffPhysical": {
+            "type": "string",
+            "enum": ["1"]
+          }
+        }
+      },
+      "AlexaTokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["grant_type"],
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "enum": ["authorization_code", "refresh_token"]
+          },
+          "code": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "code_verifier": {
+            "type": "string"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "grant_type": { "const": "authorization_code" }
+              }
+            },
+            "then": {
+              "required": ["code", "redirect_uri", "code_verifier"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "grant_type": { "const": "refresh_token" }
+              }
+            },
+            "then": {
+              "required": ["refresh_token"]
+            }
+          }
+        ]
+      },
+      "AlexaTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in", "refresh_token"],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string",
+            "enum": ["Bearer"]
+          },
+          "expires_in": {
+            "type": "integer"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "AlexaRevokeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token"],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "token_type_hint": {
+            "type": "string",
+            "enum": ["access_token", "refresh_token"]
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string"
+          }
+        }
+      },
+      "AlexaOAuthError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "error_description": {
+            "type": "string"
           }
         }
       }

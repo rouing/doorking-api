@@ -11,6 +11,7 @@ import type { ApiKeyScope, GatePrefs, GateRole, JobErrorCode } from '../src/type
 import { logger, logMessages } from '../src/logging.ts';
 import { assert1812WritesEnabled, WRITES_1812_DISABLED_MESSAGE } from '../src/gate-pull.ts';
 import { attachBoardNotices } from '../src/families/index.ts';
+import { buildAlexaFriendlyName } from '../src/alexa-endpoints.ts';
 
 export type Body = Record<string, unknown>; // request JSON, checked by each handler
 export type Reply = readonly [number, unknown];
@@ -38,7 +39,59 @@ export interface Session {
     scopes: ApiKeyScope[] | null;
   };
   mcpGrant?: dk.McpGrant | null;
+  oauthGrantId: string | null;
 }
+
+export type AlexaActuationPath = 'resident' | 'staff';
+
+export type AlexaDisabledReason =
+  'passkey_required' | 'live_relays_unavailable' | 'buzz_disabled' | 'physical_scope_required';
+
+export interface AlexaRelayEligibility {
+  relay: number;
+  label: string;
+  friendlyName: string;
+  eligible: boolean;
+  disabledReason: AlexaDisabledReason | null;
+  disabledMessage: string | null;
+}
+
+export interface AlexaGateAuthorization {
+  phone: string;
+  siteName: string;
+  role: GateRole;
+  actuationPath: AlexaActuationPath;
+  requiredScope: 'doorking:portal' | 'doorking:physical';
+  caps: dk.GateCapabilities;
+  portal: ReturnType<typeof dk.normalizeResidentPortalPrefs>;
+  prefs: GatePrefs;
+  eligibleRelays: number[];
+  relays: AlexaRelayEligibility[];
+  disabledReason: AlexaDisabledReason | null;
+  disabledMessage: string | null;
+}
+
+export type AlexaRelayAuthResult =
+  | {
+      allowed: true;
+      gate: dk.GateRecord;
+      role: GateRole;
+      actuationPath: AlexaActuationPath;
+      portal: ReturnType<typeof dk.normalizeResidentPortalPrefs>;
+      prefs: GatePrefs;
+      caps: dk.GateCapabilities;
+    }
+  | {
+      allowed: false;
+      status: number;
+      code:
+        | 'ENDPOINT_NOT_FOUND'
+        | 'RELAY_NOT_GRANTED'
+        | 'STEP_UP_REQUIRED'
+        | 'LIVE_RELAYS_UNAVAILABLE'
+        | 'BUZZ_DISABLED';
+      error: string;
+    };
 /**
  * A managed gate as seen by one user: role is theirs, actor their username (for History); user/password are the
  * gate's DKS login (what buildSessionRequest and the relay calls read).
@@ -570,6 +623,246 @@ export function createContext(deps: Services) {
     const openableSet = new Set(openable);
     return portal.buzzRelays.filter((r) => openableSet.has(r));
   }
+  /**
+   * Evaluates §1 Invariant 3 Alexa Smart Home eligibility for one gate and user.
+   * Shared by consent preview, discovery, state, unlock, and Event Gateway fan-out.
+   */
+  async function alexaGateAuthorizationForUser(
+    gate: Parameters<typeof capsOf>[0] & { phoneNumber: string },
+    role: GateRole,
+    username: string,
+    {
+      authClass,
+      scopes,
+      includeDisabled = false,
+      prefs,
+    }: {
+      authClass: dk.SessionAuthClass;
+      scopes: readonly string[];
+      includeDisabled?: boolean;
+      prefs?: GatePrefs;
+    },
+  ): Promise<AlexaGateAuthorization | null> {
+    if (role === 'readonly') return null;
+    if (authClass === 'social_resident' && role !== 'resident') return null;
+
+    const resolvedPrefs = prefs ?? (await prefsOf(gate.phoneNumber));
+    const portal = dk.normalizeResidentPortalPrefs(resolvedPrefs.residentPortal, gate.systemFamily);
+    const caps = capsOf(gate);
+    const siteName = (resolvedPrefs.gateConfig || {}).siteName || '';
+    const isStaff = role === 'admin' || role === 'editor';
+    const actuationPath: AlexaActuationPath = isStaff ? 'staff' : 'resident';
+    const requiredScope: 'doorking:portal' | 'doorking:physical' = isStaff
+      ? 'doorking:physical'
+      : 'doorking:portal';
+
+    if (!isStaff) {
+      if (!portal.enabled) return null;
+      if (authClass === 'social_resident' && portal.allowSocialLogin === false) return null;
+    }
+
+    const owned = isStaff ? [] : await dk.ownedPortalUnits(store, gate.phoneNumber, username);
+    if (!isStaff && !owned.length) return null;
+
+    let disabledReason: AlexaDisabledReason | null = null;
+    let disabledMessage: string | null = null;
+    let eligibleRelays: number[] = [];
+
+    if (!caps.liveRelays) {
+      disabledReason = 'live_relays_unavailable';
+      disabledMessage =
+        caps.liveRelaysMessage || 'Live relay control is not available for this gate.';
+    } else if (portal.requirePasskeyForBuzz) {
+      disabledReason = 'passkey_required';
+      disabledMessage = 'Passkey confirmation is required to open this gate.';
+    } else if (isStaff) {
+      // Staff NEVER fall back to the resident buzz path (eliminates synthetic ADMIN unit bypasses).
+      if (!scopes.includes('doorking:physical')) {
+        disabledReason = 'physical_scope_required';
+        disabledMessage =
+          'Physical control permission (and step-up confirmation) is required for staff gate access.';
+      } else {
+        eligibleRelays = await openableRelaysFor(gate, resolvedPrefs);
+      }
+    } else {
+      if (!portal.buzzEnabled) {
+        disabledReason = 'buzz_disabled';
+        disabledMessage = 'Remote gate opening is not enabled for this community.';
+      } else if (scopes.includes('doorking:portal')) {
+        eligibleRelays = await permittedRelaysForUser(gate, 'resident', username, {
+          prefs: resolvedPrefs,
+          requireBuzzEnabled: true,
+          owned,
+        });
+      }
+    }
+
+    if (!eligibleRelays.length && !includeDisabled) return null;
+
+    let previewRelayIds: number[] = eligibleRelays;
+    if (includeDisabled && !previewRelayIds.length) {
+      if (isStaff) {
+        previewRelayIds = caps.liveRelays ? await openableRelaysFor(gate, resolvedPrefs) : [0];
+      } else {
+        const candidate = caps.liveRelays
+          ? await permittedRelaysForUser(gate, 'resident', username, {
+              prefs: resolvedPrefs,
+              requireBuzzEnabled: false,
+              owned,
+            })
+          : portal.buzzRelays;
+        previewRelayIds = candidate.length ? candidate : [0];
+      }
+    }
+
+    const labels = await effectiveRelayLabels(
+      { phoneNumber: gate.phoneNumber, systemFamily: gate.systemFamily },
+      { systemFamily: gate.systemFamily, prefs: resolvedPrefs },
+    );
+    const eligibleSet = new Set(eligibleRelays);
+    const relayCount = previewRelayIds.length;
+    const relays: AlexaRelayEligibility[] = previewRelayIds.map((relay) => {
+      const rawLabel = labels[String(relay)] ?? '';
+      const friendlyName = buildAlexaFriendlyName(siteName, rawLabel, relay, relayCount);
+      const eligible = eligibleSet.has(relay);
+      return {
+        relay,
+        label: rawLabel || `Relay ${relay}`,
+        friendlyName,
+        eligible,
+        disabledReason: eligible ? null : disabledReason,
+        disabledMessage: eligible ? null : disabledMessage,
+      };
+    });
+
+    return {
+      phone: gate.phoneNumber,
+      siteName,
+      role,
+      actuationPath,
+      requiredScope,
+      caps,
+      portal,
+      prefs: resolvedPrefs,
+      eligibleRelays,
+      relays,
+      disabledReason: eligibleRelays.length ? null : disabledReason,
+      disabledMessage: eligibleRelays.length ? null : disabledMessage,
+    };
+  }
+  /** Lists all gates evaluated under §1 Invariant 3 for Alexa consent, discovery, or event fan-out. */
+  async function alexaEligibleGatesForUser(
+    username: string,
+    opts: {
+      authClass: dk.SessionAuthClass;
+      scopes: readonly string[];
+      includeDisabled?: boolean;
+    },
+  ): Promise<AlexaGateAuthorization[]> {
+    const gates = await dk.userGates(store, username);
+    const results: AlexaGateAuthorization[] = [];
+    for (const g of gates) {
+      const entry = await alexaGateAuthorizationForUser(g, g.role, username, opts);
+      if (entry) results.push(entry);
+    }
+    return results;
+  }
+  /** Authorizes a single `(phone, relay)` Alexa actuation or state check against §1 Invariant 3 and consented relays. */
+  async function alexaAuthorizeRelay(
+    username: string,
+    phone: string,
+    relay: number,
+    opts: {
+      authClass: dk.SessionAuthClass;
+      scopes: readonly string[];
+      consentedRelays: Readonly<Record<string, readonly number[]>>;
+    },
+  ): Promise<AlexaRelayAuthResult> {
+    const digits = dk.phoneDigits(phone);
+    if (!digits) {
+      return {
+        allowed: false,
+        status: 404,
+        code: 'ENDPOINT_NOT_FOUND',
+        error: 'Endpoint not found.',
+      };
+    }
+    const [rec, role] = await Promise.all([
+      dk.getGate(store, digits),
+      dk.accessOf(store, digits, username),
+    ]);
+    if (!rec || !role) {
+      return {
+        allowed: false,
+        status: 404,
+        code: 'ENDPOINT_NOT_FOUND',
+        error: 'Endpoint not found.',
+      };
+    }
+    const auth = await alexaGateAuthorizationForUser(rec, role, username, {
+      authClass: opts.authClass,
+      scopes: opts.scopes,
+      includeDisabled: true,
+    });
+    if (!auth) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'RELAY_NOT_GRANTED',
+        error: 'You are not authorized to open this gate via Alexa.',
+      };
+    }
+    const granted = opts.consentedRelays[rec.phoneNumber] ?? [];
+    if (!granted.includes(relay)) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'RELAY_NOT_GRANTED',
+        error: 'This entrance was not granted to Alexa.',
+      };
+    }
+    if (auth.disabledReason === 'live_relays_unavailable') {
+      return {
+        allowed: false,
+        status: 409,
+        code: 'LIVE_RELAYS_UNAVAILABLE',
+        error: auth.disabledMessage || 'Live relay control is not available for this gate.',
+      };
+    }
+    if (auth.disabledReason === 'passkey_required') {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'STEP_UP_REQUIRED',
+        error: auth.disabledMessage || 'Passkey confirmation is required to open this gate.',
+      };
+    }
+    if (auth.disabledReason === 'buzz_disabled') {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'BUZZ_DISABLED',
+        error: auth.disabledMessage || 'Remote gate opening is not enabled for this community.',
+      };
+    }
+    if (!auth.eligibleRelays.includes(relay)) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'RELAY_NOT_GRANTED',
+        error: 'This entrance is not eligible for Alexa access.',
+      };
+    }
+    return {
+      allowed: true,
+      gate: rec,
+      role,
+      actuationPath: auth.actuationPath,
+      portal: auth.portal,
+      prefs: auth.prefs,
+      caps: auth.caps,
+    };
+  }
   const siteNameOf = async (phone: string): Promise<string> =>
     ((await prefsOf(phone)).gateConfig || {}).siteName || '';
   const gateInfo = async (
@@ -707,6 +1000,11 @@ export function createContext(deps: Services) {
     effectiveRelayLabels,
     openableRelaysFor,
     permittedRelaysForUser,
+    alexaGateAuthorizationForUser,
+    alexaEligibleGatesForUser,
+    alexaAuthorizeRelay,
+    isAlexaEnabled: () => dk.isAlexaEnabled(config),
+    isAlexaEventsConfigured: () => dk.isAlexaEventsConfigured(config),
     siteNameOf,
     gateInfo,
     serial,

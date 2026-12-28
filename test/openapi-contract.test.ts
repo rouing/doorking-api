@@ -49,9 +49,18 @@ function parseSource(filePath: string): ts.SourceFile {
   );
 }
 
+const RFC6749_ALEXA_SCHEMA_PREFIXES = [
+  '/components/schemas/AlexaTokenRequest/properties/',
+  '/components/schemas/AlexaTokenRequest/allOf/',
+  '/components/schemas/AlexaTokenResponse/properties/',
+  '/components/schemas/AlexaRevokeRequest/properties/',
+  '/components/schemas/AlexaOAuthError/properties/',
+];
+
 test('OpenAPI contract: every named JSON property key is camelCase', () => {
   const violations: string[] = [];
   walkOpenApiProperties(OPENAPI_SPEC, '', (key, _val, propPtr) => {
+    if (RFC6749_ALEXA_SCHEMA_PREFIXES.some((prefix) => propPtr.startsWith(prefix))) return;
     if (!CAMEL_CASE_RE.test(key)) violations.push(propPtr);
   });
   assert.deepEqual(violations, [], `non-camelCase OpenAPI property keys: ${violations.join(', ')}`);

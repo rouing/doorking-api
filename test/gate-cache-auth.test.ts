@@ -603,7 +603,7 @@ test(
         [store.schema],
       ),
     ).n;
-    assert.strictEqual(fkCount, 51, 'expected 51 total foreign keys in schema');
+    assert.strictEqual(fkCount, 57, 'expected 57 total foreign keys in schema');
 
     // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
     const enc = (v: string) => dk.encrypt(store, v);

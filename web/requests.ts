@@ -19,7 +19,23 @@ import { logger, withLogContext } from '../src/logging.ts';
 
 const P = '/api/portal/gates/:phone';
 const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
+const ALEXA_FORM_POST_ROUTES: Record<string, true> = {
+  '/api/oauth/alexa/approve': true,
+  '/api/oauth/alexa/token': true,
+  '/api/oauth/alexa/revoke': true,
+};
 const BRIDGE_OTA_RELEASE_PATH_RE = /^\/api\/admin\/bridge-ota\/releases(?:\?|$)/;
+const isAlexaFormPost = (req: FastifyRequest): boolean =>
+  req.method === 'POST' && Object.hasOwn(ALEXA_FORM_POST_ROUTES, req.routeOptions.url ?? '');
+const isAlexaOAuthPath = (routePattern: string): boolean =>
+  routePattern === '/api/oauth/alexa' || routePattern.startsWith('/api/oauth/alexa/');
+const isAlexaApiPath = (routePattern: string): boolean =>
+  routePattern === '/api/alexa' || routePattern.startsWith('/api/alexa/');
+const isAlexaBearerHeader = (header: string | undefined): string | null => {
+  if (!header) return null;
+  const match = /^Bearer\s+(dks_\S+)$/i.exec(header);
+  return match?.[1] ?? null;
+};
 const LOCAL_SYNC_INFLIGHT_POST_RE =
   /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
 const LOCAL_SYNC_INFLIGHT_DELETE_RE =
@@ -217,18 +233,46 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     }
     return done(null, parsed);
   });
-  // Narrow exception for Sign in with Apple `response_mode=form_post` callbacks ONLY; rejected (415) on every other route.
+  // Narrow exception for Sign in with Apple `response_mode=form_post` and Alexa OAuth POST routes; rejected (415) elsewhere.
   fastify.addContentTypeParser(
     'application/x-www-form-urlencoded',
     { parseAs: 'string', bodyLimit: 16384 },
     (req, body, done) => {
-      if (req.method !== 'POST' || !SOCIAL_CALLBACK_PATH_RE.test(req.url)) {
+      const isSocialForm = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
+      const isAlexaForm = isAlexaFormPost(req);
+      if (!isSocialForm && !isAlexaForm) {
         return done(dk.httpError('JSON required', 415));
       }
       const params = new URLSearchParams(typeof body === 'string' ? body : '');
-      const out: Record<string, string> = {};
+      if (!isAlexaForm) {
+        const out: Record<string, string> = {};
+        for (const [k, v] of params.entries()) {
+          if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
+        }
+        return done(null, out);
+      }
+      const isApprove = req.routeOptions.url === '/api/oauth/alexa/approve';
+      const out: Record<string, string | string[]> = {};
+      const seen = new Set<string>();
+      const relayValues: string[] = [];
       for (const [k, v] of params.entries()) {
-        if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (isApprove && k === 'relay') {
+          relayValues.push(v);
+          out.relay = relayValues;
+          continue;
+        }
+        if (seen.has(k)) {
+          return done(
+            isApprove
+              ? Object.assign(dk.httpError(`Duplicate form parameter: ${k}`, 400), {
+                  code: 'INVALID_REQUEST',
+                })
+              : dk.httpError('invalid_request', 400),
+          );
+        }
+        seen.add(k);
+        out[k] = v;
       }
       return done(null, out);
     },
@@ -296,15 +340,21 @@ function registerGlobalHooks(
     }
     if (req.method === 'POST' || req.method === 'PUT') {
       const ct = req.headers['content-type'] || '';
-      const isJson = /^application\/json/i.test(ct);
-      const isAppleFormPost =
-        isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
-      const isOtaBinaryPost =
-        req.method === 'POST' &&
-        BRIDGE_OTA_RELEASE_PATH_RE.test(req.url) &&
-        /^application\/octet-stream/i.test(ct);
-      if (!isJson && !isAppleFormPost && !isOtaBinaryPost) {
-        return reply.code(415).send({ error: 'JSON required' });
+      if (isAlexaFormPost(req)) {
+        if (!/^application\/x-www-form-urlencoded/i.test(ct)) {
+          return reply.code(415).send({ error: 'application/x-www-form-urlencoded required' });
+        }
+      } else {
+        const isJson = /^application\/json/i.test(ct);
+        const isAppleFormPost =
+          isSocialCallbackPost && /^application\/x-www-form-urlencoded/i.test(ct);
+        const isOtaBinaryPost =
+          req.method === 'POST' &&
+          BRIDGE_OTA_RELEASE_PATH_RE.test(req.url) &&
+          /^application\/octet-stream/i.test(ct);
+        if (!isJson && !isAppleFormPost && !isOtaBinaryPost) {
+          return reply.code(415).send({ error: 'JSON required' });
+        }
       }
     }
   });
@@ -540,6 +590,7 @@ export async function createFastifyServer(
       strongAt: null,
       signedInAt: 0,
       authClass: 'full',
+      oauthGrantId: null,
       apiKey: {
         id: apiKey.id,
         name: apiKey.name,
@@ -566,6 +617,19 @@ export async function createFastifyServer(
     pathname: string,
   ): Promise<Session | null | Reply> {
     if (route.pattern === '/api/bridge/v1/ota/:releaseId') return null;
+    if (
+      req.method === 'POST' &&
+      (route.pattern === '/api/oauth/alexa/token' || route.pattern === '/api/oauth/alexa/revoke')
+    ) {
+      return null;
+    }
+    if (
+      req.headers.authorization !== undefined &&
+      (route.pattern === '/api/oauth/alexa/consent/:consentId' ||
+        route.pattern === '/api/oauth/alexa/approve')
+    ) {
+      return null;
+    }
     if (req.headers.authorization === undefined) return currentSession(req);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization);
     const token = bearer?.[1];
@@ -627,8 +691,77 @@ export async function createFastifyServer(
     return withLogContext(
       { requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) },
       async () => {
+        if (
+          (isAlexaOAuthPath(route.pattern) || isAlexaApiPath(route.pattern)) &&
+          !modules.context.isAlexaEnabled()
+        ) {
+          return sendReply(
+            reply,
+            [404, { error: 'Alexa integration is not enabled.', code: 'ALEXA_DISABLED' }],
+            req,
+            pathname,
+          );
+        }
         const session = await sessionFor(req, route, params, pathname);
-        if (session && isReply(session)) return sendReply(reply, session, req, pathname);
+        if (isAlexaApiPath(route.pattern)) {
+          if (session && isReply(session)) {
+            // Never forward raw sessionFor() text on /api/alexa/* (API-key refusals contain gate phone numbers).
+            if (session[0] === 403) {
+              return sendReply(
+                reply,
+                [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
+                req,
+                pathname,
+              );
+            }
+            const bearerToken = isAlexaBearerHeader(req.headers.authorization);
+            const expired =
+              bearerToken && (await dk.findExpiredAlexaSession(store, bearerToken)) !== null;
+            return sendReply(
+              reply,
+              [
+                401,
+                expired
+                  ? { error: 'Access token expired.', code: 'TOKEN_EXPIRED' }
+                  : { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' },
+              ],
+              req,
+              pathname,
+            );
+          }
+          if (!session) {
+            return sendReply(
+              reply,
+              [401, { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' }],
+              req,
+              pathname,
+            );
+          }
+          if (!isAlexaBearerHeader(req.headers.authorization) || session.oauthGrantId === null) {
+            return sendReply(
+              reply,
+              [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
+              req,
+              pathname,
+            );
+          }
+        } else {
+          if (session && isReply(session)) return sendReply(reply, session, req, pathname);
+          if (session && session.oauthGrantId !== null) {
+            return sendReply(
+              reply,
+              [
+                403,
+                {
+                  error: 'Alexa tokens may only access Alexa endpoints.',
+                  code: 'ALEXA_SCOPE_REQUIRED',
+                },
+              ],
+              req,
+              pathname,
+            );
+          }
+        }
         return withLogContext({ ...(session && { user: session.user }) }, async () => {
           try {
             if (session?.mcpGrant) {

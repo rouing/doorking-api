@@ -11,6 +11,7 @@ import { runStartupMigrations } from './migrations.ts';
 import { createModules, createRoutes, type Modules } from './modules.ts';
 import { createFastifyServer, markStepUp } from './requests.ts';
 import { logger } from '../src/logging.ts';
+import { sweepAlexaOAuth } from '../src/oauth-alexa.ts';
 
 interface ApplicationOptions extends Omit<Services, 'store'> {
   storeOptions: dk.StoreOptions;
@@ -195,6 +196,7 @@ export class Application {
       setInterval(runScheduleCheck, SCHEDULE_TICK_MS).unref(),
       setInterval(() => {
         void sweepSessions();
+        sweepAlexaOAuth(store).catch(logged('session', 'Alexa OAuth clean-up failed'));
       }, 60000).unref(),
       setInterval(() => {
         modules.bridges.checkOffline().catch(logged('bridge', 'Offline check failed'));

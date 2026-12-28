@@ -31,6 +31,21 @@ type AuditLogin = (
   entry: Omit<Parameters<typeof dk.recordLoginAudit>[1], 'ip' | 'userAgent'>,
 ) => Promise<void>;
 
+const RETURN_TO_ALLOWLIST_RE = /^\/(?:oauth\/consent|api\/oauth\/alexa\/consent)\/[0-9a-f]{32}$/;
+
+/** Returns a validated same-origin OAuth consent return path from `dk_return_to`, or null. */
+export function readAllowedReturnTo(req: FastifyRequest): string | null {
+  const raw = String(req.cookies?.dk_return_to || '');
+  if (!raw) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  return RETURN_TO_ALLOWLIST_RE.test(decoded) ? decoded : null;
+}
+
 /**
  * Auth routes.
  *
@@ -1225,18 +1240,11 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           }),
           sessionCookieOpts(req),
         );
-        const rawReturnTo = String(req.cookies?.dk_return_to || '');
-        const returnTo = (() => {
-          try {
-            return decodeURIComponent(rawReturnTo);
-          } catch {
-            return rawReturnTo;
-          }
-        })();
-        if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {
+        const returnTo = readAllowedReturnTo(req);
+        if (returnTo) {
           reply.clearCookie('dk_return_to', { path: '/' });
           // Break the cross-site redirect chain from the IdP with a same-origin HTML hop so
-          // browsers send the SameSite=Strict session cookie on the /oauth/consent GET.
+          // browsers send the SameSite=Strict session cookie on the consent GET.
           return reply
             .code(200)
             .type('text/html; charset=utf-8')
@@ -1671,16 +1679,9 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         authClass: 'social_resident',
       });
       reply.setCookie('sid', tok, sessionCookieOpts(req));
-      const rawReturnTo = String(req.cookies?.dk_return_to || '');
-      const returnTo = (() => {
-        try {
-          return decodeURIComponent(rawReturnTo);
-        } catch {
-          return rawReturnTo;
-        }
-      })();
+      const returnTo = readAllowedReturnTo(req);
       let target = '/';
-      if (/^\/oauth\/consent\/[0-9a-f]{32}$/.test(returnTo)) {
+      if (returnTo) {
         reply.clearCookie('dk_return_to', { path: '/' });
         target = returnTo;
       }

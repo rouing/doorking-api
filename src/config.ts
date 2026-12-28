@@ -83,6 +83,13 @@ export interface SocialLoginConfig {
   enabled: boolean;
   providers: SocialProviderConfig[];
 }
+export interface AlexaConfig {
+  clientId?: string;
+  clientSecret?: string;
+  redirectUris?: string[];
+  lwaClientId?: string;
+  lwaClientSecret?: string;
+}
 export interface CustomDomainsConfig {
   enabled: boolean;
   cnameTarget: string;
@@ -157,6 +164,8 @@ export interface ServerConfig {
   apps: { androidPlayUrl: string; windowsStoreUrl: string; windowsDownloadUrl: string };
   /** Server-wide consumer OAuth/OIDC social login configuration for Resident Portal users. */
   socialLogin: SocialLoginConfig;
+  /** Optional Alexa Smart Home v3 OAuth 2.0 Account Linking and LWA Event Gateway settings. */
+  alexa?: AlexaConfig;
   transports: TransportsConfig;
   gateDefaults: typeof GATE_DEFAULTS;
 }
@@ -232,6 +241,19 @@ const SocialLoginSchema = z
       providers: z
         .array(SocialProviderSchema, { error: 'must be a list of social providers' })
         .default([]),
+    },
+    objError,
+  )
+  .prefault({});
+
+const AlexaConfigSchema = z
+  .strictObject(
+    {
+      clientId: textField(''),
+      clientSecret: textField(''),
+      redirectUris: z.array(textField(''), { error: 'must be a list of URLs' }).default([]),
+      lwaClientId: textField(''),
+      lwaClientSecret: textField(''),
     },
     objError,
   )
@@ -395,6 +417,7 @@ const ConfigSchema = z.strictObject({
     )
     .prefault({}),
   socialLogin: SocialLoginSchema,
+  alexa: AlexaConfigSchema,
   transports: z
     .strictObject(
       {
@@ -811,6 +834,44 @@ const OVERRIDES: [
     true,
   ],
   [
+    'ALEXA_CLIENT_ID',
+    null,
+    (s, v) => {
+      s.alexa.clientId = v;
+    },
+  ],
+  [
+    'ALEXA_CLIENT_SECRET',
+    null,
+    (s, v) => {
+      s.alexa.clientSecret = v;
+    },
+  ],
+  [
+    'ALEXA_REDIRECT_URIS',
+    null,
+    (s, v) => {
+      s.alexa.redirectUris = v
+        .split(',')
+        .map((uri) => uri.trim())
+        .filter(Boolean);
+    },
+  ],
+  [
+    'ALEXA_LWA_CLIENT_ID',
+    null,
+    (s, v) => {
+      s.alexa.lwaClientId = v;
+    },
+  ],
+  [
+    'ALEXA_LWA_CLIENT_SECRET',
+    null,
+    (s, v) => {
+      s.alexa.lwaClientSecret = v;
+    },
+  ],
+  [
     null,
     '--site-name',
     (s, v) => {
@@ -951,6 +1012,24 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
     checkPrivate(sections.push.fcmServiceAccountPath);
   }
   finalizeSocialLogin(sections.socialLogin, dir, configFile);
+  sections.alexa.clientId = sections.alexa.clientId.trim();
+  sections.alexa.clientSecret = sections.alexa.clientSecret.trim();
+  sections.alexa.lwaClientId = sections.alexa.lwaClientId.trim();
+  sections.alexa.lwaClientSecret = sections.alexa.lwaClientSecret.trim();
+  const seenRedirectUris = new Set<string>();
+  const redirectUris: string[] = [];
+  for (const [index, rawUri] of sections.alexa.redirectUris.entries()) {
+    const trimmed = String(rawUri).trim();
+    if (!trimmed || seenRedirectUris.has(trimmed)) continue;
+    if (!isHttpsUrl(trimmed)) {
+      fail(
+        `${configFile}: "alexa.redirectUris[${index}]" must be a valid https:// URL without credentials or a fragment`,
+      );
+    }
+    seenRedirectUris.add(trimmed);
+    redirectUris.push(trimmed);
+  }
+  sections.alexa.redirectUris = redirectUris;
 }
 
 function finalizeSocialLogin(
@@ -1076,6 +1155,39 @@ export function hubOriginForConfig(config: Pick<ServerConfig, 'server'>): string
   return host ? `https://${host}` : null;
 }
 
+function isHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'https:' &&
+      raw.startsWith('https://') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      !raw.includes('#')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** True iff Alexa clientId, clientSecret, and a non-empty list of valid HTTPS redirectUris are configured. */
+export function isAlexaEnabled(config: Pick<ServerConfig, 'alexa'>): boolean {
+  const alexa = config.alexa;
+  if (!alexa) return false;
+  return Boolean(
+    alexa.clientId?.trim() &&
+    alexa.clientSecret?.trim() &&
+    alexa.redirectUris?.length &&
+    alexa.redirectUris.every((uri) => isHttpsUrl(uri.trim())),
+  );
+}
+
+/** True iff Alexa is enabled and both LWA Event Gateway credentials are configured. */
+export function isAlexaEventsConfigured(config: Pick<ServerConfig, 'alexa'>): boolean {
+  if (!isAlexaEnabled(config)) return false;
+  return Boolean(config.alexa?.lwaClientId?.trim() && config.alexa?.lwaClientSecret?.trim());
+}
+
 /**
  * Loads and validates the effective server configuration: defaults < config file < environment variables < CLI flags.
  */
@@ -1163,5 +1275,14 @@ export function maskedConfig(config: ServerConfig): ServerConfig {
         ...(p.privateKey ? { privateKey: '***' } : {}),
       })),
     },
+    ...(config.alexa
+      ? {
+          alexa: {
+            ...config.alexa,
+            ...(config.alexa.clientSecret ? { clientSecret: '***' } : {}),
+            ...(config.alexa.lwaClientSecret ? { lwaClientSecret: '***' } : {}),
+          },
+        }
+      : {}),
   };
 }

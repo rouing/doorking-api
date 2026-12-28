@@ -16,7 +16,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..7 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..8 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -36,6 +36,7 @@ test(
           [5, '0005_backfill_history_field_keys'],
           [6, '0006_normalize_sql_naming_and_identity'],
           [7, '0007_managed_gates_conn_type_check'],
+          [8, '0008_oauth_alexa'],
         ],
       );
 
@@ -252,9 +253,20 @@ test(
         phone TEXT PRIMARY KEY REFERENCES managed_gates(phone) ON DELETE CASCADE,
         data JSONB NOT NULL
       );
+      CREATE TABLE users (
+        username TEXT PRIMARY KEY,
+        password_hash TEXT NOT NULL,
+        email TEXT UNIQUE,
+        dark BOOLEAN NOT NULL DEFAULT false,
+        must_change BOOLEAN NOT NULL DEFAULT false,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        created_by TEXT NOT NULL DEFAULT 'setup',
+        sign_ins INTEGER NOT NULL DEFAULT 0,
+        webauthn_id TEXT
+      );
       CREATE TABLE sessions (
         token_hash TEXT PRIMARY KEY,
-        username TEXT NOT NULL,
+        username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
         gate TEXT,
@@ -479,6 +491,33 @@ test(
         [schema],
       );
       assert.equal(idx?.indexname, 'bridge_console_auth_device_status_idx');
+
+      // 0008: Alexa OAuth columns and FK added onto legacy sessions table.
+      const cols0008 = await dk.all<{ column_name: string }>(
+        store,
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'sessions'
+           AND column_name IN ('oauth_grant_id', 'expires_at')
+         ORDER BY column_name`,
+        [schema],
+      );
+      assert.deepEqual(cols0008, [
+        { column_name: 'expires_at' },
+        { column_name: 'oauth_grant_id' },
+      ]);
+      const fk0008 = await dk.one<{ confrelname: string; confdeltype: string }>(
+        store,
+        `SELECT rc.relname AS confrelname, c.confdeltype
+         FROM pg_constraint c
+         JOIN pg_class tbl ON tbl.oid = c.conrelid
+         JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+         JOIN pg_class rc ON rc.oid = c.confrelid
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+         WHERE ns.nspname = $1 AND tbl.relname = 'sessions'
+           AND c.contype = 'f' AND a.attname = 'oauth_grant_id'`,
+        [schema],
+      );
+      assert.deepEqual(fk0008, { confrelname: 'oauth_grants', confdeltype: 'c' });
     } finally {
       await setupPool.end();
       if (store) await dropStore(store);
@@ -579,7 +618,7 @@ test('schema.sql contract: zero SERIAL/BIGSERIAL PKs and 100% _idx/_uniq index s
     const suffix = isUnique ? '_uniq' : '_idx';
     assert.ok(name.endsWith(suffix), `index ${name} must end with ${suffix}`);
   }
-  assert.equal(count, 50, 'expected all 50 declarative indexes in schema.sql');
+  assert.equal(count, 58, 'expected all 58 declarative indexes in schema.sql');
 });
 
 test(
@@ -785,6 +824,96 @@ test(
 
       // Replay migration 0007 on an already-constrained table is a clean no-op.
       await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 7');
+      await dk.closeStore(store);
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    } finally {
+      await dropStore(store);
+    }
+  }),
+);
+
+test(
+  'migration 0008 creates OAuth/Alexa tables, session columns, constraints, and cascades idempotently',
+  withDir(async (dir: string) => {
+    const { keyFile } = makeKeyFile(dir);
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    try {
+      // Simulate a pre-0008 schema: drop new tables/columns and delete version 8 record.
+      await dk.run(store, 'ALTER TABLE sessions DROP COLUMN IF EXISTS oauth_grant_id');
+      await dk.run(store, 'ALTER TABLE sessions DROP COLUMN IF EXISTS expires_at');
+      await dk.run(store, 'DROP TABLE IF EXISTS alexa_event_grants');
+      await dk.run(store, 'DROP TABLE IF EXISTS oauth_auth_codes');
+      await dk.run(store, 'DROP TABLE IF EXISTS oauth_consents');
+      await dk.run(store, 'DROP TABLE IF EXISTS oauth_grants');
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 8');
+      await dk.closeStore(store);
+
+      // Re-opening runs migration 0008 cleanly.
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+
+      const user = await dk.createUser(store, {
+        username: 'alexauser',
+        password: 'TestPassword!234',
+        email: 'alexa@example.org',
+        createdBy: 'setup',
+        mustChangePassword: false,
+      });
+
+      const grantId = '0123456789abcdef';
+      await dk.run(
+        store,
+        `INSERT INTO oauth_grants (id, username, client_id, client_name, grant_data, refresh_token_hash, expires_at)
+         VALUES ($1, $2, 'dk-alexa', 'Amazon Alexa', '{"clientName":"Amazon Alexa","scopes":["doorking:portal"],"relays":{},"allowActivity":false}'::jsonb, $3, now() + INTERVAL '365 days')`,
+        [grantId, user.username, 'a'.repeat(64)],
+      );
+      await dk.run(
+        store,
+        `INSERT INTO sessions (token_hash, username, created_at, last_seen, oauth_grant_id, expires_at)
+         VALUES ($1, $2, now(), now(), $3, now() + INTERVAL '1 hour')`,
+        ['b'.repeat(64), user.username, grantId],
+      );
+      await dk.run(
+        store,
+        `INSERT INTO alexa_event_grants (grant_id, region, lwa_access_token_enc, lwa_refresh_token_enc, lwa_expires_at)
+         VALUES ($1, 'na', 'enc-a', 'enc-r', now() + INTERVAL '1 hour')`,
+        [grantId],
+      );
+
+      // Deleting oauth_grants cascades child sessions and alexa_event_grants.
+      await dk.run(store, 'DELETE FROM oauth_grants WHERE id = $1', [grantId]);
+      assert.equal(
+        await dk.one(store, 'SELECT 1 FROM sessions WHERE token_hash = $1', ['b'.repeat(64)]),
+        undefined,
+      );
+      assert.equal(
+        await dk.one(store, 'SELECT 1 FROM alexa_event_grants WHERE grant_id = $1', [grantId]),
+        undefined,
+      );
+
+      // Check constraints reject invalid values.
+      await assert.rejects(
+        dk.run(
+          store,
+          `INSERT INTO oauth_grants (id, username, client_id, client_name, grant_data, refresh_token_hash, expires_at)
+           VALUES ('bad', $1, 'dk-alexa', 'Amazon Alexa', '{}'::jsonb, $2, now() + INTERVAL '1 day')`,
+          [user.username, 'c'.repeat(64)],
+        ),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'oauth_grants_id_check',
+      );
+      await assert.rejects(
+        dk.run(
+          store,
+          `INSERT INTO oauth_consents (id, browser_hash, client_id, redirect_uri, state, scope, code_challenge, expires_at)
+           VALUES ('short', 'bh', 'dk-alexa', 'https://example.com/cb', 'st', 'doorking:portal', 'ch', now() + INTERVAL '10 minutes')`,
+        ),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'oauth_consents_id_check',
+      );
+
+      // Replay migration 0008 on already-migrated schema is a clean no-op.
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 8');
       await dk.closeStore(store);
       store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
     } finally {

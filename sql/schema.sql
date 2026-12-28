@@ -172,14 +172,77 @@ CREATE TABLE IF NOT EXISTS gate_working_secrets (
   ciphertext TEXT NOT NULL,
   saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (phone, key));
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  client_type TEXT NOT NULL DEFAULT 'alexa',
+  auth_class TEXT NOT NULL DEFAULT 'full',
+  grant_data JSONB NOT NULL,
+  refresh_token_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT oauth_grants_id_check CHECK (id ~ '^[0-9a-f]{16}$'),
+  CONSTRAINT oauth_grants_client_type_check CHECK (client_type IN ('alexa')),
+  CONSTRAINT oauth_grants_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_refresh_token_hash_uniq ON oauth_grants (refresh_token_hash);
+CREATE INDEX IF NOT EXISTS oauth_grants_username_idx ON oauth_grants (username);
+CREATE INDEX IF NOT EXISTS oauth_grants_expires_idx ON oauth_grants (expires_at);
+CREATE TABLE IF NOT EXISTS oauth_consents (
+  id TEXT PRIMARY KEY,
+  browser_hash TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  state TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  username TEXT REFERENCES users(username) ON DELETE CASCADE,
+  session_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT oauth_consents_id_check CHECK (id ~ '^[0-9a-f]{32}$')
+);
+CREATE INDEX IF NOT EXISTS oauth_consents_expires_idx ON oauth_consents (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_consents_username_idx ON oauth_consents (username) WHERE username IS NOT NULL;
+CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+  code_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  auth_class TEXT NOT NULL DEFAULT 'full',
+  grant_data JSONB NOT NULL,
+  grant_id TEXT REFERENCES oauth_grants(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  CONSTRAINT oauth_auth_codes_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
+);
+CREATE INDEX IF NOT EXISTS oauth_auth_codes_expires_idx ON oauth_auth_codes (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_auth_codes_username_idx ON oauth_auth_codes (username);
+CREATE TABLE IF NOT EXISTS alexa_event_grants (
+  grant_id TEXT PRIMARY KEY REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  region TEXT NOT NULL,
+  lwa_access_token_enc TEXT NOT NULL,
+  lwa_refresh_token_enc TEXT NOT NULL,
+  lwa_expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT alexa_event_grants_region_check CHECK (region IN ('na', 'eu', 'fe'))
+);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
   gate TEXT CONSTRAINT sessions_gate_fkey REFERENCES managed_gates(phone) ON DELETE SET NULL,
   strong_at TIMESTAMPTZ, password_step_up_until TIMESTAMPTZ,
   client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
-  auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident')));
+  auth_class TEXT NOT NULL DEFAULT 'full' CHECK (auth_class IN ('full', 'social_resident')),
+  oauth_grant_id TEXT REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions (username);
 CREATE INDEX IF NOT EXISTS sessions_gate_idx ON sessions (gate) WHERE gate IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sessions_oauth_grant_id_idx ON sessions (oauth_grant_id) WHERE oauth_grant_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_sso_providers (
   id              TEXT PRIMARY KEY,
   phone           TEXT NOT NULL CONSTRAINT gate_sso_providers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,

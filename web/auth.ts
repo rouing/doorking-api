@@ -409,6 +409,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       signedInAt: found.createdAt,
       authClass: found.authClass,
       mcpGrant: found.mcpGrant,
+      oauthGrantId: found.oauthGrantId,
     };
   }
   async function currentSession(req: FastifyRequest): Promise<Session | null> {

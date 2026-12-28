@@ -459,6 +459,11 @@ const MIGRATIONS: readonly Migration[] = [
       await tx.db.query(MIGRATION_0007_SQL);
     },
   },
+  {
+    version: 8,
+    name: '0008_oauth_alexa',
+    apply: migrateOAuthAlexa,
+  },
 ];
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
@@ -667,6 +672,85 @@ BEGIN
   END IF;
 END $$;
 `;
+
+// First-class OAuth 2.0 grants, consents, codes, Alexa Event Gateway tokens, and explicit session expiry.
+const MIGRATION_0008_SQL = `
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  client_type TEXT NOT NULL DEFAULT 'alexa',
+  auth_class TEXT NOT NULL DEFAULT 'full',
+  grant_data JSONB NOT NULL,
+  refresh_token_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT oauth_grants_id_check CHECK (id ~ '^[0-9a-f]{16}$'),
+  CONSTRAINT oauth_grants_client_type_check CHECK (client_type IN ('alexa')),
+  CONSTRAINT oauth_grants_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_refresh_token_hash_uniq ON oauth_grants (refresh_token_hash);
+CREATE INDEX IF NOT EXISTS oauth_grants_username_idx ON oauth_grants (username);
+CREATE INDEX IF NOT EXISTS oauth_grants_expires_idx ON oauth_grants (expires_at);
+
+CREATE TABLE IF NOT EXISTS oauth_consents (
+  id TEXT PRIMARY KEY,
+  browser_hash TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  state TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  username TEXT REFERENCES users(username) ON DELETE CASCADE,
+  session_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT oauth_consents_id_check CHECK (id ~ '^[0-9a-f]{32}$')
+);
+CREATE INDEX IF NOT EXISTS oauth_consents_expires_idx ON oauth_consents (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_consents_username_idx ON oauth_consents (username) WHERE username IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+  code_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  auth_class TEXT NOT NULL DEFAULT 'full',
+  grant_data JSONB NOT NULL,
+  grant_id TEXT REFERENCES oauth_grants(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  CONSTRAINT oauth_auth_codes_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
+);
+CREATE INDEX IF NOT EXISTS oauth_auth_codes_expires_idx ON oauth_auth_codes (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_auth_codes_username_idx ON oauth_auth_codes (username);
+
+CREATE TABLE IF NOT EXISTS alexa_event_grants (
+  grant_id TEXT PRIMARY KEY REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  region TEXT NOT NULL,
+  lwa_access_token_enc TEXT NOT NULL,
+  lwa_refresh_token_enc TEXT NOT NULL,
+  lwa_expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT alexa_event_grants_region_check CHECK (region IN ('na', 'eu', 'fe'))
+);
+
+ALTER TABLE sessions
+  ADD COLUMN IF NOT EXISTS oauth_grant_id TEXT REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS sessions_oauth_grant_id_idx
+  ON sessions (oauth_grant_id) WHERE oauth_grant_id IS NOT NULL;
+`;
+
+async function migrateOAuthAlexa(tx: Store): Promise<void> {
+  if (!(await tableExists(tx, 'users')) || !(await tableExists(tx, 'sessions'))) return;
+  await tx.db.query(MIGRATION_0008_SQL);
+}
 
 // Applies declarative schema.sql and pending numbered migrations, serialized per PostgreSQL schema.
 export async function runMigrations(store: Store, schemaSql: string): Promise<void> {

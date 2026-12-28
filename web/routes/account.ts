@@ -109,7 +109,7 @@ export function accountRoutes(modules: Modules): Route[] {
             relays: relayList.map((r) => ({ relay: r, name: labels[String(r)] || `Relay ${r}` })),
           });
         }
-        return { ...s, relaySummary };
+        return { ...s, clientType: s.clientType ?? 'mcp', relaySummary };
       }),
     );
     return { clients: enriched };

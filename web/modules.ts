@@ -22,6 +22,7 @@ import { connectionsRoutes } from './routes/connections.ts';
 import { docsRoutes } from './routes/docs.ts';
 import { gatesRoutes } from './routes/gates.ts';
 import { localSyncRoutes } from './routes/local-sync.ts';
+import { oauthAlexaRoutes } from './routes/oauth-alexa.ts';
 import { portalRoutes } from './routes/portal.ts';
 import { relaysRoutes } from './routes/relays.ts';
 import { residentsRoutes } from './routes/residents.ts';
@@ -66,6 +67,7 @@ export function createRoutes(modules: Modules): Route[] {
   return [
     ...docsRoutes(modules),
     ...authRoutes(modules),
+    ...oauthAlexaRoutes(modules),
     ...bridgesRoutes(modules),
     ...accountRoutes(modules),
     ...portalRoutes(modules),
