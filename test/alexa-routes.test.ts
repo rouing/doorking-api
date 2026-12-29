@@ -1321,7 +1321,7 @@ test('transports (Series 30 SOAP, Series 1812 SOAP): pre-write timeout, post-dis
       let s30SawProvisional = false;
       const { result: s30Pre, committed: s30Committed } = await withDelayAfterProvisionalCommit(
         store,
-        180,
+        600,
         () =>
           call('POST', `/api/alexa/endpoints/${s30Ep}/unlock`, {
             bearer: grant.bearer,
@@ -1368,7 +1368,7 @@ test('transports (Series 30 SOAP, Series 1812 SOAP): pre-write timeout, post-dis
       let s18SawProvisional = false;
       const { result: s18Pre, committed: s18Committed } = await withDelayAfterProvisionalCommit(
         store,
-        180,
+        600,
         () =>
           call('POST', `/api/alexa/endpoints/${s1812Ep}/unlock`, {
             bearer: grant.bearer,
@@ -1412,7 +1412,7 @@ test('transports (Series 30 SOAP, Series 1812 SOAP): pre-write timeout, post-dis
     {
       configExtra: ALEXA_CFG,
       alexaTiming: {
-        syncWriteDeadlineMs: 120,
+        syncWriteDeadlineMs: 500,
         syncReplyDeadlineMs: 3500,
       },
     },
