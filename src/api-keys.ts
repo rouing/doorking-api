@@ -7,7 +7,7 @@
  * as "Authorization: Bearer <key>" (web/requests.ts and the route scopes in web/routes/ decide which routes a key may use).
  */
 import crypto from 'node:crypto';
-import { all, one, run, type Store, phoneDigits } from './db.ts';
+import { all, one, run, transaction, type Store, phoneDigits } from './db.ts';
 import { checkRole, type GateRole } from './gate-list.ts';
 import { userKey } from './users.ts';
 import type { ApiKeyInfo, ApiKeyScope } from './types.ts';
@@ -195,13 +195,25 @@ export async function listApiKeys(store: Store, phone: string): Promise<ApiKeyIn
  * @throws HTTP 404 error on invalid input or conflict.
  */
 export async function revokeApiKey(store: Store, phone: string, id: string): Promise<string> {
-  const removed = await one<{ name: string }>(
-    store,
-    'DELETE FROM api_keys WHERE phone = $1 AND id = $2 RETURNING name',
-    [phoneDigits(phone), String(id)],
-  );
-  if (!removed) throw httpError('API key not found', 404);
-  return removed.name;
+  const phoneKey = phoneDigits(phone);
+  const keyId = String(id);
+  return transaction(store, async (tx) => {
+    const locked = await one<{ id: string; name: string }>(
+      tx,
+      'SELECT id, name FROM api_keys WHERE phone = $1 AND id = $2 FOR UPDATE',
+      [phoneKey, keyId],
+    );
+    if (!locked) throw httpError('API key not found', 404);
+    await run(
+      tx,
+      `UPDATE gate_share_invites
+       SET status = 'revoked', responded_at = now(), invited_by_api_key_id = NULL
+       WHERE status = 'pending' AND invited_by_api_key_id = $1`,
+      [keyId],
+    );
+    await run(tx, 'DELETE FROM api_keys WHERE phone = $1 AND id = $2', [phoneKey, keyId]);
+    return locked.name;
+  });
 }
 
 /**

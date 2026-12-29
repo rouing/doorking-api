@@ -172,21 +172,48 @@ program
 program
   .command('create-admin <username>')
   .description('Create an account that becomes admin of every gate without an admin')
-  .action((username: string) =>
+  .option('--server-admin', 'Grant server administrator privileges')
+  .action((username: string, opts: { serverAdmin?: boolean }) =>
     withDatabase(async (store) => {
       dk.checkUsername(username);
       if (await dk.getUser(store, username))
         throw new Error(`The username "${dk.userKey(username)}" already exists`);
+      const isFirst = (await dk.userCount(store)) === 0;
       const user = await dk.createUser(store, {
         username,
         password: await newPassword(),
         createdBy: 'cli',
         mustChangePassword: false,
+        isServerAdmin: opts.serverAdmin === true || isFirst,
       });
       const gates = await dk.adoptAdminlessGates(store, user.username);
       console.error(
-        `Created ${user.username}; admin of ${gates.length} gate(s)${gates.length ? `: ${gates.join(', ')}` : ''}`,
+        `Created ${user.username}${user.isServerAdmin ? ' (server admin)' : ''}; admin of ${gates.length} gate(s)${gates.length ? `: ${gates.join(', ')}` : ''}`,
       );
+    }),
+  );
+
+program
+  .command('set-server-admin <username>')
+  .description('Grant or revoke server administrator privileges for an account')
+  .option('--revoke', 'Revoke server administrator privileges')
+  .action((username: string, opts: { revoke?: boolean }) =>
+    withDatabase(async (store) => {
+      const next = !opts.revoke;
+      const updated = await dk.setServerAdmin(store, username, next);
+      console.error(
+        `${updated.username} is ${updated.isServerAdmin ? 'now a server admin' : 'no longer a server admin'}`,
+      );
+    }),
+  );
+
+program
+  .command('list-server-admins')
+  .description('List all server administrator accounts')
+  .action(() =>
+    withDatabase(async (store) => {
+      const admins = await dk.listServerAdmins(store);
+      output(admins.length ? `${admins.map((u) => u.username).join('\n')}\n` : '', outOpt());
     }),
   );
 

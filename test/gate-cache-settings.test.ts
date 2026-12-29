@@ -1035,7 +1035,7 @@ test(
 
 test(
   'resident portal lifecycle: email binding across gates, turnover wipe (passkeys/sessions/password), and SSO block',
-  withStore(async (store) => {
+  withServer(async ({ store, call }) => {
     const GATE_B = { ...GATE_A, phoneNumber: '5550101' };
     await dk.createUser(store, {
       username: 'admin',
@@ -1046,6 +1046,12 @@ test(
     });
     await dk.registerGate(store, GATE_A, 'admin');
     await dk.registerGate(store, GATE_B, 'admin');
+    await dk.run(
+      store,
+      `INSERT INTO gate_residents (phone, seq, directory_code, type, name, hidden, area_code, phone_number, entry_code)
+       VALUES ($1, 0, '205', 'Resident', 'Jane Unit', false, '214', '5550205', '1234')`,
+      [GATE_B.phoneNumber],
+    );
 
     // 1. Enabling portal on Gate A with a brand-new email creates an invited resident account.
     const first = await dk.syncResidentPortal(store, {
@@ -1053,7 +1059,7 @@ test(
       code: '101',
       email: 'jane@unit.test',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.strictEqual(first.action, 'invited');
     assert.ok(first.inviteUsername);
@@ -1089,24 +1095,39 @@ test(
       },
     );
 
-    // 2. Enabling portal on Gate B with the SAME email binds directly to the existing user (no re-signup).
+    // 2. Enabling portal on Gate B with the SAME email creates a pending share invite requiring recipient acceptance.
     const bound = await dk.syncResidentPortal(store, {
       phone: GATE_B.phoneNumber,
       code: '205',
       email: 'jane@unit.test',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
-    assert.strictEqual(bound.action, 'bound');
-    assert.strictEqual(bound.boundUsername, resUser);
+    assert.strictEqual(bound.action, 'pending');
+    assert.ok(bound.shareInvite);
+    assert.strictEqual(await dk.accessOf(store, GATE_B.phoneNumber, resUser), null);
+    assert.strictEqual(
+      (await dk.getResidentPortal(store, GATE_B.phoneNumber, '205'))?.username,
+      null,
+    );
+    const resCookie = await signIn(call, resUser, PW);
+    const acceptRes = await call('POST', `/api/me/share-invites/${bound.shareInvite.id}/accept`, {
+      cookie: resCookie,
+      body: {},
+    });
+    assert.strictEqual(acceptRes.status, 200);
     assert.strictEqual(await dk.accessOf(store, GATE_B.phoneNumber, resUser), 'resident');
+    assert.strictEqual(
+      (await dk.getResidentPortal(store, GATE_B.phoneNumber, '205'))?.username,
+      resUser,
+    );
 
     // 3. Disabling Gate A keeps Jane's account & passkey intact because she still has Gate B.
     const disableA = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '101',
       enabled: false,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.strictEqual(disableA.action, 'revoked');
     assert.strictEqual(disableA.wipedPrevious, false);
@@ -1119,7 +1140,7 @@ test(
       code: '205',
       email: '',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.strictEqual(clearB.wipedPrevious, true);
     assert.strictEqual(await dk.getUser(store, resUser), null, 'user completely wiped');
@@ -1136,14 +1157,14 @@ test(
       code: '101',
       email: 'bob@unit.test',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     const replaced = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '101',
       email: 'carol@unit.test',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.strictEqual(replaced.action, 'replaced');
     assert.strictEqual(replaced.wipedPrevious, true);
@@ -1517,6 +1538,7 @@ test(
       email: 'admin@example.com',
       createdBy: 'test',
       mustChangePassword: false,
+      isServerAdmin: true,
     });
     await dk.createUser(store, {
       username: 'attacker',
@@ -1562,7 +1584,7 @@ test(
       code: '101',
       email: 'neighbor@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.notStrictEqual(
       synced.record?.username,
@@ -1571,7 +1593,8 @@ test(
     );
     assert.strictEqual(synced.action, 'invited');
 
-    // 2. Failed login with an unknown username (e.g. mistyped password) must be redacted as "unknown" in login_audit.
+    // 2. Failed login with an unknown username (e.g. mistyped password) must be redacted as "unknown"
+    //    with gate_phone = NULL (M-04): hidden from gate-scoped login-audit, visible to server admins.
     await call('POST', '/api/session', {
       body: { user: 'MySecretPassword99!', password: 'wrong' },
     });
@@ -1583,7 +1606,17 @@ test(
       auditRes.body.entries,
     );
     assert.ok(!auditEntries.some((e) => e.identifier.includes('MySecretPassword99!')));
-    assert.ok(auditEntries.some((e) => e.username === null && e.identifier === 'unknown'));
+    assert.ok(!auditEntries.some((e) => e.username === null && e.identifier === 'unknown'));
+
+    const adminAuditRes = await call('GET', '/api/admin/login-audit', {
+      cookie: adminCookie,
+    });
+    assert.strictEqual(adminAuditRes.status, 200);
+    const adminAuditEntries = asArr<{ identifier: string; username: string | null }>(
+      adminAuditRes.body.entries,
+    );
+    assert.ok(!adminAuditEntries.some((e) => e.identifier.includes('MySecretPassword99!')));
+    assert.ok(adminAuditEntries.some((e) => e.username === null && e.identifier === 'unknown'));
 
     // 3. GET /history must not expose private email/phone to read-only viewers.
     await dk.updateUserSettings(store, 'admin', { phone: '+12145550101' });
@@ -1776,13 +1809,19 @@ test(
         showSnapshots: true,
       },
     });
-    await dk.syncResidentPortal(store, {
+    const res1Sync = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '0101',
       email: 'res1@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
+    if (res1Sync.shareInvite) {
+      await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+        isSocialResident: false,
+        hasStepUp: false,
+      });
+    }
 
     const adminCookie = await signIn(call, 'admin', PW);
 
@@ -2933,13 +2972,19 @@ test(
     );
 
     // (d) Resident-only user calling POST /api/gates is rejected with 403.
-    await dk.syncResidentPortal(store, {
+    const res1Sync = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '101',
       email: 'res1@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
+    if (res1Sync.shareInvite) {
+      await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+        isSocialResident: false,
+        hasStepUp: false,
+      });
+    }
     const resCookie = await signIn(call, 'resident1', PW);
     const resAddGate = await call('POST', '/api/gates', {
       cookie: resCookie,
@@ -3041,20 +3086,32 @@ test(
     await pullInto(store);
     await dk.ensureCache(store, GATE_A.phoneNumber);
     await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
-    await dk.syncResidentPortal(store, {
+    const res1Sync = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '101',
       email: 'res1@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
-    await dk.syncResidentPortal(store, {
+    if (res1Sync.shareInvite) {
+      await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+        isSocialResident: false,
+        hasStepUp: false,
+      });
+    }
+    const res2Sync = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '102',
       email: 'res2@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
+    if (res2Sync.shareInvite) {
+      await dk.acceptShareInvite(store, 'resident2', res2Sync.shareInvite.id, {
+        isSocialResident: false,
+        hasStepUp: false,
+      });
+    }
     // Give resident2 access on gateB too so deleting from GATE_A keeps their user account alive.
     await dk.grantAccess(store, gateB.phoneNumber, 'resident2', 'readonly', 'admin');
 
@@ -3413,13 +3470,19 @@ test(
         await pullInto(store);
         await dk.ensureCache(store, GATE_A.phoneNumber);
         await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
-        await dk.syncResidentPortal(store, {
+        const res1Sync = await dk.syncResidentPortal(store, {
           phone: GATE_A.phoneNumber,
           code: '101',
           email: 'res1@example.com',
           enabled: true,
-          actor: 'admin',
+          actor: { kind: 'user', username: 'admin' },
         });
+        if (res1Sync.shareInvite) {
+          await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+            isSocialResident: false,
+            hasStepUp: false,
+          });
+        }
 
         const adminCookie = await signIn(call, 'admin', PW);
         assert.strictEqual(
@@ -3514,13 +3577,19 @@ test(
     await pullInto(store);
     await dk.ensureCache(store, GATE_A.phoneNumber);
     await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
-    await dk.syncResidentPortal(store, {
+    const res1Sync = await dk.syncResidentPortal(store, {
       phone: GATE_A.phoneNumber,
       code: '101',
       email: 'res1@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
+    if (res1Sync.shareInvite) {
+      await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+        isSocialResident: false,
+        hasStepUp: false,
+      });
+    }
 
     const adminCookie = await signIn(call, 'admin', PW);
     const res1Cookie = await signIn(call, 'resident1', PW);
@@ -3592,14 +3661,24 @@ test(
       '',
     );
 
-    // 2. Converting resident1 -> editor -> admin -> resident preserves resident_portal and portal access throughout.
+    // 2. Converting resident1 -> editor (via accepted invite, A2-04) -> admin -> resident preserves resident_portal and portal access throughout.
     const toEditor = await call('PUT', `/api/gates/${GATE_A.phoneNumber}/users/resident1`, {
       cookie: adminCookie,
       body: { role: 'editor' },
     });
-    assert.strictEqual(toEditor.status, 200);
+    assert.strictEqual(toEditor.status, 202);
+    assert.strictEqual(toEditor.body.invited, true);
+    const toEditorInviteId = String(asObj(toEditor.body.shareInvite).id);
+    const acceptEditor = await call('POST', `/api/me/share-invites/${toEditorInviteId}/accept`, {
+      cookie: res1Cookie,
+      body: {},
+    });
+    assert.strictEqual(acceptEditor.status, 200);
+    const usersAfterEditor = await call('GET', `/api/gates/${GATE_A.phoneNumber}/users`, {
+      cookie: adminCookie,
+    });
     const editorEntry = must(
-      asArr<GateUserRow>(toEditor.body.users).find((u) => u.username === 'resident1'),
+      asArr<GateUserRow>(usersAfterEditor.body.users).find((u) => u.username === 'resident1'),
     );
     assert.strictEqual(editorEntry.role, 'editor');
     assert.deepStrictEqual(editorEntry.portalUnits, ['101']);
@@ -4022,7 +4101,7 @@ test(
 );
 
 test(
-  'POST /api/gates/:phone/share resolves users by username, confirmed email, or pending invite email',
+  'POST /api/gates/:phone/share resolves users by username or confirmed email (rejects pending_email) and requires recipient acceptance',
   withServer(async ({ store, call }) => {
     await dk.createUser(store, {
       username: 'admin',
@@ -4063,45 +4142,53 @@ test(
       200,
     );
 
-    // Share by confirmed email (mixed case) via `username` field.
+    // Share by confirmed email (mixed case) via `username` field returns 202 pending invite.
     const shareConfirmed = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
       cookie: adminCookie,
       body: { username: 'ALICE@Example.COM', role: 'editor' },
     });
-    assert.strictEqual(shareConfirmed.status, 200);
-    const aliceRow = asArr<GateUserRow>(shareConfirmed.body.users).find(
-      (u) => u.username === 'alice',
-    );
-    assertDefined(aliceRow, 'returns resolved username alice');
-    assert.strictEqual(aliceRow.role, 'editor');
+    assert.strictEqual(shareConfirmed.status, 202);
+    assert.strictEqual(shareConfirmed.body.invited, true);
+    const aliceInviteId = String(asObj(shareConfirmed.body.shareInvite).id);
+    const aliceCookie = await signIn(call, 'alice', PW);
+    const aliceAccept = await call('POST', `/api/me/share-invites/${aliceInviteId}/accept`, {
+      cookie: aliceCookie,
+      body: {},
+    });
+    assert.strictEqual(aliceAccept.status, 200);
+    assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'alice'), 'editor');
 
-    // Share by pending invite email (mixed case) via `email` field.
+    // Share by pending invite email (mixed case) via `email` field is rejected (M-03).
     const sharePending = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
       cookie: adminCookie,
       body: { email: 'Bob.Pending@EXAMPLE.com', role: 'readonly' },
     });
-    assert.strictEqual(sharePending.status, 200);
-    const bobRow = asArr<GateUserRow>(sharePending.body.users).find((u) => u.username === 'bob');
-    assertDefined(bobRow, 'returns resolved username bob');
-    assert.strictEqual(bobRow.role, 'readonly');
+    assert.strictEqual(sharePending.status, 404);
 
-    // Share by username directly.
+    // Share by username directly returns 202 pending invite.
     const shareUsername = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
       cookie: adminCookie,
       body: { username: 'carol', role: 'readonly' },
     });
-    assert.strictEqual(shareUsername.status, 200);
-    assert.strictEqual(
-      must(asArr<GateUserRow>(shareUsername.body.users).find((u) => u.username === 'carol')).role,
-      'readonly',
-    );
+    assert.strictEqual(shareUsername.status, 202);
+    assert.strictEqual(shareUsername.body.invited, true);
+    const carolInviteId = String(asObj(shareUsername.body.shareInvite).id);
+    const carolCookie = await signIn(call, 'carol', PW);
+    const carolAccept = await call('POST', `/api/me/share-invites/${carolInviteId}/accept`, {
+      cookie: carolCookie,
+      body: {},
+    });
+    assert.strictEqual(carolAccept.status, 200);
+    assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'carol'), 'readonly');
 
-    // Duplicate share by email returns 409; unknown email returns 404.
+    // Existing staff share by email updates role in place (200 { users, invited: false }); unknown email returns 404.
     const dupShare = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
       cookie: adminCookie,
       body: { identifier: 'alice@example.com', role: 'readonly' },
     });
-    assert.strictEqual(dupShare.status, 409);
+    assert.strictEqual(dupShare.status, 200);
+    assert.strictEqual(dupShare.body.invited, false);
+    assert.strictEqual(await dk.accessOf(store, GATE_A.phoneNumber, 'alice'), 'readonly');
 
     const missingShare = await call('POST', `/api/gates/${GATE_A.phoneNumber}/share`, {
       cookie: adminCookie,
@@ -5225,7 +5312,7 @@ test(
       code: '101',
       email: 'a8res@example.com',
       enabled: true,
-      actor: 'admin',
+      actor: { kind: 'user', username: 'admin' },
     });
     assert.ok(synced.inviteUsername);
     await dk.acceptInvite(store, synced.inviteUsername, PW);

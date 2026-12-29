@@ -227,13 +227,13 @@ export function portalRoutes(modules: Modules): Route[] {
       });
       if (bridgeBlocked) bridgeOffline = true;
     }
-    if (canAutoSend && autoSend && !bridgeOffline && !accountBusy(gate)) {
+    if (canAutoSend && autoSend && !bridgeOffline && !(await accountBusy(gate))) {
       try {
         // The gate is claimed before the send is prepared and until its job is registered; a gate record read before a
         // Gate login save is not sent with, and the admins are emailed instead.
         await withAccount(
           gate,
-          async () => {
+          async (claim) => {
             if (!(await sameConnection(gate, { boardProfile: true }))) {
               logger('gate')
                 .warn`Gate ${gate.phoneNumber}: auto-send skipped: the gate's connection or board profile changed during the request`;
@@ -244,7 +244,7 @@ export function portalRoutes(modules: Modules): Route[] {
               bridgeUnsafe = true;
               return;
             }
-            void startSend(gate, prepared, { residentSelfService: true });
+            void startSend(gate, prepared, claim, { residentSelfService: true });
             syncing = true;
           },
           { send: true },

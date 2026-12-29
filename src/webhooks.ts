@@ -5,7 +5,7 @@
  * `src/email.ts`). Blocks loopback and cloud metadata URLs by default to prevent SSRF.
  */
 import crypto from 'node:crypto';
-import { all, decrypt, encrypt, one, phoneDigits, processOutbox, run, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { bodyText } from './text.ts';
 import { createSafeFetch, isBlockedHost } from './net-safety.ts';
@@ -22,7 +22,14 @@ export const WEBHOOK_EVENTS: readonly WebhookEvent[] = [
 const RETRY_MINUTES = [1, 5, 15, 60];
 const DELIVERY_BATCH = 20;
 const DELIVERY_TIMEOUT_MS = 10000;
+const DEFAULT_WEBHOOK_LEASE_MS = 60_000;
 const MAX_WEBHOOKS_PER_GATE = 10;
+
+export interface ClaimedWebhookDeliveryRow extends DeliveryRow {
+  url: string;
+  secret: string;
+  enabled: boolean;
+}
 
 interface WebhookRow {
   id: string;
@@ -331,23 +338,162 @@ async function postSigned(
   }
 }
 
-// Delivers due queued webhooks with retry backoff, clearing encrypted payloads once sent or exhausted.
-export function deliverQueuedWebhooks(
+/** Claims up to `limit` due webhook deliveries using `FOR UPDATE SKIP LOCKED` with a worker lease. */
+export async function claimWebhookDeliveries(
+  store: Store,
+  workerId: string,
+  limit = DELIVERY_BATCH,
+  leaseMs = DEFAULT_WEBHOOK_LEASE_MS,
+): Promise<ClaimedWebhookDeliveryRow[]> {
+  return all<ClaimedWebhookDeliveryRow>(
+    store,
+    `WITH due AS (
+       SELECT id FROM webhook_deliveries
+       WHERE status = 'queued'
+         AND next_try <= now()
+         AND (locked_until IS NULL OR locked_until < now())
+       ORDER BY next_try, id
+       LIMIT $1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE webhook_deliveries d
+     SET locked_by = $2,
+         locked_until = now() + ($3 * interval '1 millisecond')
+     FROM due, webhooks w
+     WHERE d.id = due.id AND w.id = d.webhook_id
+     RETURNING d.id, d.webhook_id, d.phone, d.event, d.payload, d.status, d.attempts,
+               d.last_status, d.last_error, d.created_at, d.sent_at,
+               w.url, w.secret, w.enabled`,
+    [limit, workerId, leaseMs],
+  );
+}
+
+/** Extends a worker's active lease on a queued webhook delivery row. Returns `false` if the lease was lost. */
+export async function renewWebhookDeliveryLease(
+  store: Store,
+  id: number,
+  workerId: string,
+  leaseMs = DEFAULT_WEBHOOK_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE webhook_deliveries
+       SET locked_until = now() + ($3 * interval '1 millisecond')
+       WHERE id = $1 AND status = 'queued' AND locked_by = $2`,
+      [id, workerId, leaseMs],
+    )) > 0
+  );
+}
+
+/** Marks a webhook delivery sent, clearing its encrypted payload and lease. Fences on `workerId` when provided. */
+export async function markWebhookDeliverySent(
+  store: Store,
+  id: number,
+  status: number | null = null,
+  workerId?: string,
+): Promise<boolean> {
+  const params: unknown[] = [id, status];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  return (
+    (await run(
+      store,
+      `UPDATE webhook_deliveries
+       SET status = 'sent', attempts = attempts + 1, sent_at = now(), payload = NULL,
+           last_error = NULL, last_status = $2, locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+/** Schedules a retry for a webhook delivery and clears its lease. Fences on `workerId` when provided. */
+export async function markWebhookDeliveryRetry(
+  store: Store,
+  id: number,
+  nextTry: Date | string,
+  error: string,
+  status: number | null = null,
+  workerId?: string,
+): Promise<boolean> {
+  const params: unknown[] = [
+    id,
+    nextTry instanceof Date ? nextTry.toISOString() : nextTry,
+    error.slice(0, 300),
+    status,
+  ];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  return (
+    (await run(
+      store,
+      `UPDATE webhook_deliveries
+       SET attempts = attempts + 1, next_try = $2, last_error = $3, last_status = $4,
+           locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+/** Marks a webhook delivery permanently failed, clearing payload and lease. Fences on `workerId` when provided. */
+export async function markWebhookDeliveryFailed(
+  store: Store,
+  id: number,
+  error: string,
+  status: number | null = null,
+  workerId?: string,
+  opts?: { countAttempt?: boolean },
+): Promise<boolean> {
+  const params: unknown[] = [id, error.slice(0, 300), status];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  const attemptsSet = opts?.countAttempt === false ? '' : 'attempts = attempts + 1, ';
+  return (
+    (await run(
+      store,
+      `UPDATE webhook_deliveries
+       SET status = 'failed', ${attemptsSet}payload = NULL, last_error = $2, last_status = $3,
+           locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+// Delivers due queued webhooks with fenced SKIP LOCKED claims, lease heartbeats, and retry backoff.
+export async function deliverQueuedWebhooks(
   store: Store,
   { fetchFn, log = () => {} }: { fetchFn?: typeof fetch; log?: (msg: string) => void } = {},
 ): Promise<{ sent: number; failed: number }> {
-  return processOutbox<DeliveryRow & { url: string; secret: string; enabled: boolean }>(store, {
-    table: 'webhook_deliveries',
-    selectSql: `SELECT d.*, w.url, w.secret, w.enabled FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
-      WHERE d.status = 'queued' AND d.next_try <= now() ORDER BY d.next_try, d.id LIMIT $1`,
-    payloadCol: 'payload',
-    errorCol: 'last_error',
-    statusCol: 'last_status',
-    retryMinutes: RETRY_MINUTES,
-    batch: DELIVERY_BATCH,
-    deliver: async (item) => {
-      if (!item.enabled || !item.payload) return { drop: 'Webhook disabled' };
-      const res = await postSigned(
+  const workerId = crypto.randomUUID();
+  const out = { sent: 0, failed: 0 };
+  for (let i = 0; i < DELIVERY_BATCH; i++) {
+    const [item] = await claimWebhookDeliveries(store, workerId, 1, DEFAULT_WEBHOOK_LEASE_MS);
+    if (!item) break;
+    if (!item.enabled || !item.payload) {
+      await markWebhookDeliveryFailed(store, item.id, 'Webhook disabled', null, workerId, {
+        countAttempt: false,
+      }).catch(async (err: unknown) => {
+        await run(
+          store,
+          'UPDATE webhook_deliveries SET locked_until = NULL, locked_by = NULL WHERE id = $1 AND locked_by = $2',
+          [item.id, workerId],
+        ).catch(() => {});
+        throw err;
+      });
+      continue;
+    }
+    const heartbeat = setInterval(
+      () => {
+        void renewWebhookDeliveryLease(store, item.id, workerId, DEFAULT_WEBHOOK_LEASE_MS).catch(
+          () => {},
+        );
+      },
+      Math.max(1000, Math.floor(DEFAULT_WEBHOOK_LEASE_MS / 3)),
+    );
+    heartbeat.unref();
+    let res: { ok: boolean; status: number; error?: string };
+    try {
+      res = await postSigned(
         item.url,
         decrypt(store, item.secret),
         item.event,
@@ -355,15 +501,50 @@ export function deliverQueuedWebhooks(
         decrypt(store, item.payload),
         fetchFn,
       );
-      return res.ok
-        ? { ok: true, status: res.status }
-        : { ok: false, status: res.status || null, error: res.error || 'Delivery failed' };
-    },
-    onFailure: (item, msg, wait) =>
-      log(
-        `Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${msg}`,
-      ),
-  });
+    } catch (err) {
+      res = { ok: false, status: 0, error: String((err as Error).message || err).slice(0, 300) };
+    } finally {
+      clearInterval(heartbeat);
+    }
+    let statusPersisted = false;
+    try {
+      if (res.ok) {
+        if (await markWebhookDeliverySent(store, item.id, res.status, workerId)) out.sent++;
+        statusPersisted = true;
+        continue;
+      }
+      const msg = res.error || 'Delivery failed';
+      const statusCode = res.status || null;
+      const wait = RETRY_MINUTES[item.attempts];
+      const updated =
+        wait === undefined
+          ? await markWebhookDeliveryFailed(store, item.id, msg, statusCode, workerId)
+          : await markWebhookDeliveryRetry(
+              store,
+              item.id,
+              new Date(Date.now() + wait * 60_000),
+              msg,
+              statusCode,
+              workerId,
+            );
+      statusPersisted = true;
+      if (updated) {
+        log(
+          `Webhook ${item.webhook_id} (${item.event}) failed${wait === undefined ? ', given up' : `, retrying in ${wait} min`}: ${msg}`,
+        );
+        out.failed++;
+      }
+    } finally {
+      if (!statusPersisted) {
+        await run(
+          store,
+          'UPDATE webhook_deliveries SET locked_until = NULL, locked_by = NULL WHERE id = $1 AND locked_by = $2',
+          [item.id, workerId],
+        ).catch(() => {});
+      }
+    }
+  }
+  return out;
 }
 
 /**

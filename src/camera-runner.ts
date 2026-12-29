@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { openTunnel } from 'dahua-p2p';
 import type { AddressInfo } from 'node:net';
 import type { Writable } from 'node:stream';
@@ -112,19 +113,13 @@ export const NO_CONNECTION = 'NO_CONNECTION';
  * @param ms - `number` value.
  * @param [signal] - AbortSignal to cancel the operation.
  */
-function pause(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal && signal.aborted) return reject(new Error(STOPPED_MSG));
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error(STOPPED_MSG));
-    };
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-  });
+async function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  try {
+    await sleep(ms, undefined, signal ? { signal } : undefined);
+  } catch (err) {
+    if (signal?.aborted) throw new Error(STOPPED_MSG, { cause: err });
+    throw err;
+  }
 }
 
 /** kill: stops the bridge (its tunnel and local port). */

@@ -4,15 +4,110 @@
  * Bridge firmware OTA start/status/abort, binary download, GitHub import, and release management routes.
  */
 import fs from 'node:fs';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import * as dk from '../../../index.ts';
+import type { Body } from '../../context.ts';
 import type { Modules } from '../../modules.ts';
 import { G, route, webOnly, type Route } from '../../routing.ts';
 import { requireAnyGateAdmin, type BridgeRouteHelpers } from './shared.ts';
+
+function parseOtaUploadRequest(req: FastifyRequest, body: Body) {
+  let binary: Buffer;
+  let version: unknown;
+  let boardVariant: unknown;
+  let sha256: string | null | undefined;
+  let notes: string | null | undefined;
+  let pqSig: unknown;
+
+  if (Buffer.isBuffer(body.rawBinary)) {
+    if (req.headers['x-dks-ota-release-id'] !== undefined) {
+      throw new dk.BridgeOtaValidationError(
+        'Release IDs are server-generated and cannot be supplied by callers.',
+        'BRIDGE_OTA_INVALID_RELEASE_ID',
+        'id',
+      );
+    }
+    binary = body.rawBinary;
+    version = req.headers['x-dks-ota-version'];
+    boardVariant = req.headers['x-dks-ota-variant'];
+    sha256 =
+      typeof req.headers['x-dks-ota-sha256'] === 'string'
+        ? req.headers['x-dks-ota-sha256']
+        : undefined;
+    notes =
+      typeof req.headers['x-dks-ota-notes'] === 'string'
+        ? req.headers['x-dks-ota-notes']
+        : undefined;
+    if (
+      typeof req.headers['x-dks-ota-pq-sig'] === 'string' &&
+      req.headers['x-dks-ota-pq-sig'].trim()
+    ) {
+      try {
+        pqSig = JSON.parse(req.headers['x-dks-ota-pq-sig']);
+      } catch {
+        throw new dk.BridgeOtaValidationError(
+          'x-dks-ota-pq-sig must be valid JSON.',
+          'BRIDGE_OTA_INVALID_PQ_SIG',
+          'pqSig',
+        );
+      }
+    }
+  } else {
+    if (body.id !== undefined) {
+      throw new dk.BridgeOtaValidationError(
+        'Release IDs are server-generated and cannot be supplied by callers.',
+        'BRIDGE_OTA_INVALID_RELEASE_ID',
+        'id',
+      );
+    }
+    if (typeof body.binaryBase64 !== 'string' || !body.binaryBase64.trim()) {
+      throw new dk.BridgeOtaValidationError(
+        'binaryBase64 must be a non-empty base64 string.',
+        'BRIDGE_OTA_INVALID_BINARY',
+        'binaryBase64',
+      );
+    }
+    binary = Buffer.from(body.binaryBase64.trim(), 'base64');
+    version = body.version;
+    boardVariant = body.boardVariant;
+    sha256 = typeof body.sha256 === 'string' ? body.sha256 : undefined;
+    notes = typeof body.notes === 'string' ? body.notes : undefined;
+    pqSig = body.pqSig;
+  }
+  return { binary, version, boardVariant, sha256, notes, pqSig };
+}
+
+async function sendOtaArtifact(
+  reply: FastifyReply,
+  release: dk.BridgeOtaRelease,
+  extraHeaders: Record<string, string>,
+): Promise<[404, { error: string }] | FastifyReply> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
+  const stat = await fs.promises.stat(release.filePath).catch(() => null);
+  if (!stat || !stat.isFile()) {
+    return [404, { error: 'OTA release artifact not found.' }];
+  }
+  reply
+    .code(200)
+    .header('Content-Type', 'application/octet-stream')
+    .header('Content-Length', String(stat.size))
+    .header('Cache-Control', 'no-store');
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    reply.header(k, v);
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
+  return reply.send(fs.createReadStream(release.filePath));
+}
 
 export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): Route[] {
   const { bridgeLinks, store } = modules.context;
   const { bridges } = modules;
   const { ensureEnabled, requireActiveOwnedBridge } = helpers;
+
+  const isCallerServerAdmin = async (username: string): Promise<boolean> => {
+    const user = await dk.getUser(store, username);
+    return user?.isServerAdmin === true;
+  };
 
   return [
     // AC-36: start bridge OTA update (RC-24, RC-26, SB-31, SB-34)
@@ -29,7 +124,9 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
           if (!live.features.includes('ota')) throw dk.bridgeAdminFailure('unsupported');
 
           const releaseId = dk.validateReleaseId(body.releaseId);
-          const release = await dk.getOtaRelease(store, releaseId);
+          const release = await dk.getOtaRelease(store, releaseId, {
+            gatePhone: gate.phoneNumber,
+          });
           if (!release) throw dk.httpError('OTA release not found.', 404);
 
           const deviceVariant = live.boardVariant ?? owned.board_variant;
@@ -42,11 +139,11 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
             throw new dk.BridgeOtaVariantMismatchError(owned.board_variant, release.boardVariant);
           }
 
-          const otaToken = dk.issueOtaToken(owned.id, release.id);
-          const payload = dk.buildOtaStartPayload(release, otaToken);
-
-          bridges.otaTracker.markStarting(owned.id, release);
+          // DM-04/A-6: issue token and markStarting inside withBridgeLock so lock errors never leave stale "starting" state.
           await modules.jobs.withBridgeLock(owned.id, async () => {
+            const otaToken = bridges.otaTokens.issue(owned.id, release.id, gate.phoneNumber);
+            const payload = dk.buildOtaStartPayload(release, otaToken);
+            bridges.otaTracker.markStarting(owned.id, release);
             try {
               await bridgeLinks.adminCall(
                 owned.id,
@@ -54,7 +151,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
                 payload as unknown as Record<string, unknown>,
               );
             } catch (err) {
-              dk.revokeOtaTokensForDevice(owned.id);
+              bridges.otaTokens.revokeForDevice(owned.id);
               bridges.otaTracker.reset(owned.id);
               throw err;
             }
@@ -101,7 +198,9 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
           await bridges.consumeAdminRead(session.user);
           let ota = bridges.otaTracker.get(owned.id);
           if (ota && ota.releaseId && (!ota.version || !ota.boardVariant)) {
-            const rel = await dk.getOtaRelease(store, ota.releaseId).catch(() => null);
+            const rel = await dk
+              .getOtaRelease(store, ota.releaseId, { gatePhone: gate.phoneNumber })
+              .catch(() => null);
             if (rel) {
               ota = bridges.otaTracker.enrichRelease(owned.id, rel) ?? {
                 ...ota,
@@ -153,7 +252,7 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
           ) {
             throw dk.bridgeAdminFailure('offline');
           }
-          dk.revokeOtaTokensForDevice(owned.id);
+          bridges.otaTokens.revokeForDevice(owned.id);
           bridges.otaTracker.markAborted(owned.id, current?.releaseId ?? null);
 
           await dk.writeBridgeAudit(store, {
@@ -182,30 +281,29 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
       const bearer = typeof auth === 'string' ? /^Bearer\s+(\S+)$/i.exec(auth) : null;
       const token = bearer?.[1] ?? '';
 
-      const consumed = dk.consumeOtaToken(token, releaseId);
+      const consumed = bridges.otaTokens.consume(token, releaseId);
       if (!consumed) {
         return [401, { error: 'Invalid or expired OTA token.' }];
       }
 
-      const release = await dk.getOtaRelease(store, releaseId);
+      const deviceRow = await dk.getBridgeDevice(store, consumed.deviceId);
+      const deviceGatePhone = deviceRow?.gate_phone
+        ? dk.phoneDigits(deviceRow.gate_phone) || null
+        : null;
+      if (!deviceRow || deviceRow.revoked_at !== null || deviceGatePhone !== consumed.gatePhone) {
+        return [401, { error: 'Invalid or expired OTA token.' }];
+      }
+
+      const release = await dk.getOtaRelease(store, releaseId, {
+        gatePhone: consumed.gatePhone,
+      });
       if (!release) {
         return [404, { error: 'OTA release not found.' }];
       }
 
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
-      const stat = await fs.promises.stat(release.filePath).catch(() => null);
-      if (!stat || !stat.isFile()) {
-        return [404, { error: 'OTA release artifact not found.' }];
-      }
-
-      reply
-        .code(200)
-        .header('Content-Type', 'application/octet-stream')
-        .header('Content-Length', String(stat.size))
-        .header('Cache-Control', 'no-store')
-        .header('X-DKS-OTA-SHA256', release.sha256);
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
-      return reply.send(fs.createReadStream(release.filePath));
+      return sendOtaArtifact(reply, release, {
+        'X-DKS-OTA-SHA256': release.sha256,
+      });
     }),
 
     // GitHub OTA release check (gate admin on at least one gate; ?refresh=1 bypasses 5-min cache)
@@ -239,7 +337,14 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
           boardVariant,
           mediaDir: modules.context.ROOT,
         });
-        return [200, result];
+        return [
+          200,
+          {
+            ...result,
+            imported: result.imported.map(dk.publicOtaRelease),
+            skipped: result.skipped.map(dk.publicOtaRelease),
+          },
+        ];
       }),
     ),
 
@@ -318,58 +423,53 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         'GET',
         `${G}/bridges/ota/releases/:releaseId/bin`,
         'gate-admin',
-        async ({ params, reply }) => {
+        async ({ gate, params, reply }) => {
           ensureEnabled();
           const releaseId = dk.validateReleaseId(params.releaseId);
-          const release = await dk.getOtaRelease(store, releaseId);
+          const release = await dk.getOtaRelease(store, releaseId, {
+            gatePhone: gate.phoneNumber,
+          });
           if (!release) {
             return [404, { error: 'OTA release not found.' }];
           }
-          // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
-          const stat = await fs.promises.stat(release.filePath).catch(() => null);
-          if (!stat || !stat.isFile()) {
-            return [404, { error: 'OTA release artifact not found.' }];
-          }
           const safeVer = release.version.replace(/[^A-Za-z0-9._-]/g, '_');
-          reply
-            .code(200)
-            .header('Content-Type', 'application/octet-stream')
-            .header('Content-Length', String(stat.size))
-            .header(
-              'Content-Disposition',
-              `attachment; filename="dks-bridge-${release.boardVariant}-v${safeVer}.bin"`,
-            )
-            .header('X-Bridge-Version', release.version)
-            .header('X-Bridge-Variant', release.boardVariant)
-            .header('X-Bridge-Sha256', release.sha256)
-            .header('Cache-Control', 'no-store')
-            .header(
-              'Access-Control-Expose-Headers',
+          return sendOtaArtifact(reply, release, {
+            'Content-Disposition': `attachment; filename="dks-bridge-${release.boardVariant}-v${safeVer}.bin"`,
+            'X-Bridge-Version': release.version,
+            'X-Bridge-Variant': release.boardVariant,
+            'X-Bridge-Sha256': release.sha256,
+            'Access-Control-Expose-Headers':
               'X-Bridge-Version, X-Bridge-Variant, X-Bridge-Sha256, Content-Disposition',
-            );
-          // eslint-disable-next-line security/detect-non-literal-fs-filename -- release.filePath comes from verified DB OTA release row
-          return reply.send(fs.createReadStream(release.filePath));
+          });
         },
       ),
     ),
 
-    // AC-35: list bridge OTA releases (optionally filtered by ?boardVariant=)
+    // AC-35: list bridge OTA releases (scoped to non-quarantined global + caller's admin gates' custom releases)
     webOnly(
       route('GET', '/api/admin/bridge-ota/releases', 'user', async ({ session, req }) => {
         ensureEnabled();
-        if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
+        const isServerAdmin = await isCallerServerAdmin(session.user);
+        const adminGates = await requireAnyGateAdmin(store, session.user);
+        if (!isServerAdmin && adminGates.length === 0) {
           return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
         }
         const q = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<
           string,
           unknown
         >;
-        const releases = await dk.listOtaReleases(store, { boardVariant: q.boardVariant });
-        return [200, { releases }];
+        const gatePhone = typeof q.gatePhone === 'string' ? q.gatePhone : null;
+        const releases = await dk.listOtaReleases(store, {
+          boardVariant: q.boardVariant,
+          gatePhone,
+          isServerAdmin,
+          adminGatePhones: adminGates.map((g) => g.phoneNumber),
+        });
+        return [200, { releases: releases.map(dk.publicOtaRelease) }];
       }),
     ),
 
-    // AC-35: upload a bridge OTA release (JSON base64 or raw binary + headers)
+    // AC-35: upload a global bridge OTA release (server admin only; server-generated IDs)
     webOnly(
       route(
         'POST',
@@ -377,80 +477,102 @@ export function bridgeOtaRoutes(modules: Modules, helpers: BridgeRouteHelpers): 
         'user',
         async ({ session, body, req }) => {
           ensureEnabled();
-          if ((await requireAnyGateAdmin(store, session.user)).length === 0) {
-            return [403, { error: 'Gate admin access is required to manage bridge OTA releases.' }];
+          if (!(await isCallerServerAdmin(session.user))) {
+            return [
+              403,
+              {
+                error: 'Only a server administrator can upload global bridge OTA releases.',
+                code: 'SERVER_ADMIN_REQUIRED',
+              },
+            ];
           }
-
-          let binary: Buffer;
-          let version: unknown;
-          let boardVariant: unknown;
-          let sha256: string | null | undefined;
-          let notes: string | null | undefined;
-          let pqSig: unknown;
-          let id: string | undefined;
-
-          if (Buffer.isBuffer(body.rawBinary)) {
-            binary = body.rawBinary;
-            version = req.headers['x-dks-ota-version'];
-            boardVariant = req.headers['x-dks-ota-variant'];
-            sha256 =
-              typeof req.headers['x-dks-ota-sha256'] === 'string'
-                ? req.headers['x-dks-ota-sha256']
-                : undefined;
-            notes =
-              typeof req.headers['x-dks-ota-notes'] === 'string'
-                ? req.headers['x-dks-ota-notes']
-                : undefined;
-            id =
-              typeof req.headers['x-dks-ota-release-id'] === 'string'
-                ? req.headers['x-dks-ota-release-id']
-                : undefined;
-            if (
-              typeof req.headers['x-dks-ota-pq-sig'] === 'string' &&
-              req.headers['x-dks-ota-pq-sig'].trim()
-            ) {
-              try {
-                pqSig = JSON.parse(req.headers['x-dks-ota-pq-sig']);
-              } catch {
-                throw new dk.BridgeOtaValidationError(
-                  'x-dks-ota-pq-sig must be valid JSON.',
-                  'BRIDGE_OTA_INVALID_PQ_SIG',
-                  'pqSig',
-                );
-              }
-            }
-          } else {
-            if (typeof body.binaryBase64 !== 'string' || !body.binaryBase64.trim()) {
-              throw new dk.BridgeOtaValidationError(
-                'binaryBase64 must be a non-empty base64 string.',
-                'BRIDGE_OTA_INVALID_BINARY',
-                'binaryBase64',
-              );
-            }
-            binary = Buffer.from(body.binaryBase64.trim(), 'base64');
-            version = body.version;
-            boardVariant = body.boardVariant;
-            sha256 = typeof body.sha256 === 'string' ? body.sha256 : undefined;
-            notes = typeof body.notes === 'string' ? body.notes : undefined;
-            pqSig = body.pqSig;
-            id = typeof body.id === 'string' ? body.id : undefined;
-          }
-
+          const upload = parseOtaUploadRequest(req, body);
           const release = await dk.createOtaRelease(store, {
-            id,
-            boardVariant,
-            version,
-            binary,
-            sha256,
-            pqSig,
-            notes,
+            boardVariant: upload.boardVariant,
+            version: upload.version,
+            binary: upload.binary,
+            sha256: upload.sha256,
+            pqSig: upload.pqSig,
+            notes: upload.notes,
+            gatePhone: null,
+            source: 'custom',
             uploadedBy: session.user,
             mediaDir: modules.context.ROOT,
           });
-
-          return [201, { release }];
+          return [201, { release: dk.publicOtaRelease(release) }];
         },
         { bodyLimit: 6 * 1024 * 1024 },
+      ),
+    ),
+
+    // Gate-scoped custom bridge OTA upload (gate-admin; scoped strictly to this gate)
+    webOnly(
+      route(
+        'POST',
+        `${G}/bridges/ota/releases`,
+        'gate-admin',
+        async ({ session, gate, body, req }) => {
+          ensureEnabled();
+          const upload = parseOtaUploadRequest(req, body);
+          const release = await dk.createOtaRelease(store, {
+            boardVariant: upload.boardVariant,
+            version: upload.version,
+            binary: upload.binary,
+            sha256: upload.sha256,
+            pqSig: upload.pqSig,
+            notes: upload.notes,
+            gatePhone: gate.phoneNumber,
+            source: 'custom',
+            uploadedBy: session.user,
+            mediaDir: modules.context.ROOT,
+          });
+          return [201, { release: dk.publicOtaRelease(release) }];
+        },
+        { bodyLimit: 6 * 1024 * 1024 },
+      ),
+    ),
+
+    // Delete global or caller-owned OTA release (A2-10)
+    webOnly(
+      route('DELETE', '/api/admin/bridge-ota/releases/:id', 'user', async ({ session, params }) => {
+        ensureEnabled();
+        const isServerAdmin = await isCallerServerAdmin(session.user);
+        if (!isServerAdmin) {
+          return [
+            403,
+            {
+              error: 'Only a server administrator can delete global bridge OTA releases.',
+              code: 'SERVER_ADMIN_REQUIRED',
+            },
+          ];
+        }
+        const releaseId = dk.validateReleaseId(params.id);
+        const deleted = await dk.deleteOtaRelease(store, releaseId, {
+          gatePhone: null,
+          isServerAdmin: true,
+        });
+        if (!deleted) return [404, { error: 'OTA release not found.' }];
+        return [200, { deleted: true }];
+      }),
+    ),
+
+    // Delete gate-scoped custom OTA release (A2-10)
+    webOnly(
+      route(
+        'DELETE',
+        `${G}/bridges/ota/releases/:id`,
+        'gate-admin',
+        async ({ session, gate, params }) => {
+          ensureEnabled();
+          const isServerAdmin = await isCallerServerAdmin(session.user);
+          const releaseId = dk.validateReleaseId(params.id);
+          const deleted = await dk.deleteOtaRelease(store, releaseId, {
+            gatePhone: gate.phoneNumber,
+            isServerAdmin,
+          });
+          if (!deleted) return [404, { error: 'OTA release not found.' }];
+          return [200, { deleted: true }];
+        },
       ),
     ),
   ];

@@ -207,6 +207,7 @@ function makeFakeTransport(
   ops: string[],
   relayStates: string[],
   controlLog: Array<{ desired: Record<number, boolean>; opts?: unknown }>,
+  onControlHold?: () => void,
 ) {
   const buildStatus = () =>
     relayStates.map((code, relay) => ({
@@ -228,6 +229,7 @@ function makeFakeTransport(
       for (const [key, on] of Object.entries(desired)) {
         ops.push(`control:${key}:${on ? 'hold' : 'release'}`);
         relayStates[Number(key)] = on ? '1' : '0';
+        if (on) onControlHold?.();
       }
       // When verifyAfter is false, return unverified unknown states to ensure pulseRelay never depends on fabricated `after`.
       const after =
@@ -241,7 +243,17 @@ function makeFakeTransport(
 
 function makeHarness(
   connType: dk.ConnType,
-  { enable1812Writes = false, initialStates = Array<string>(8).fill('0') } = {},
+  {
+    enable1812Writes = false,
+    initialStates = Array<string>(8).fill('0'),
+    pgLocks,
+    onControlHold,
+  }: {
+    enable1812Writes?: boolean;
+    initialStates?: string[];
+    pgLocks?: dk.PgLockPool;
+    onControlHold?: () => void;
+  } = {},
 ) {
   const ops: string[] = [];
   const timers = new Map<string, Record<string, unknown>>();
@@ -252,7 +264,7 @@ function makeHarness(
   const gateRow: Record<string, unknown> = {};
   const store = makeFakeStore(gateRow, timers, ops, scheduleRuns, () => scheduleRecorded.resolve());
   Object.assign(gateRow, make1812Row(store, gate));
-  const transport = makeFakeTransport(ops, initialStates, controlLog);
+  const transport = makeFakeTransport(ops, initialStates, controlLog, onControlHold);
   const gateEvents = createGateEventBus();
 
   const jobs = createJobs({
@@ -292,6 +304,7 @@ function makeHarness(
     sendGateSyncPush: async () => {},
     serial: async <T>(_phone: string, fn: () => Promise<T>) => fn(),
     siteNameOf: async () => 'Test 1812 Gate',
+    ...(pgLocks ? { pgLocks } : {}),
     store: store as unknown as dk.Store,
   } as unknown as JobsDeps);
 
@@ -397,18 +410,22 @@ test('startSend (series1812): throws 409 synchronously when writes disabled and 
   try {
     let threw: (Error & { status?: number }) | null = null;
     try {
-      void jobs.startSend(gate, {
-        files: {},
-        storedFiles: {},
-        storedBaseFiles: {},
-        maps: {},
-        mode: null,
-        baseMode: null,
-        changedBlocks: {},
-        counts: [0, 0],
-        preparedAt: new Date(),
-        profileBlockers: [],
-      });
+      void jobs.startSend(
+        gate,
+        {
+          files: {},
+          storedFiles: {},
+          storedBaseFiles: {},
+          maps: {},
+          mode: null,
+          baseMode: null,
+          changedBlocks: {},
+          counts: [0, 0],
+          preparedAt: new Date(),
+          profileBlockers: [],
+        },
+        [],
+      );
     } catch (err) {
       threw = err as Error & { status?: number };
     }
@@ -447,18 +464,22 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
 
     assert.throws(
       () =>
-        jobs.startSend(gate, {
-          files: { [DATA1812_FILE]: dupDev },
-          storedFiles: { [DATA1812_FILE]: dupDev },
-          storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
-          maps: {},
-          mode: null,
-          baseMode: null,
-          changedBlocks: { [DATA1812_FILE]: [0] },
-          counts: [0, 0],
-          preparedAt: new Date(),
-          profileBlockers: [],
-        }),
+        jobs.startSend(
+          gate,
+          {
+            files: { [DATA1812_FILE]: dupDev },
+            storedFiles: { [DATA1812_FILE]: dupDev },
+            storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
+            maps: {},
+            mode: null,
+            baseMode: null,
+            changedBlocks: { [DATA1812_FILE]: [0] },
+            counts: [0, 0],
+            preparedAt: new Date(),
+            profileBlockers: [],
+          },
+          [],
+        ),
       (err: Error & { status?: number }) =>
         err.status === 409 && /Fix these before sending:.*card 42001/i.test(err.message),
     );
@@ -483,18 +504,22 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
 
     assert.throws(
       () =>
-        jobs.startSend(gate, {
-          files: { [DATA1812_FILE]: dupDir },
-          storedFiles: { [DATA1812_FILE]: dupDir },
-          storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
-          maps: {},
-          mode: null,
-          baseMode: null,
-          changedBlocks: { [DATA1812_FILE]: [0] },
-          counts: [0, 0],
-          preparedAt: new Date(),
-          profileBlockers: [],
-        }),
+        jobs.startSend(
+          gate,
+          {
+            files: { [DATA1812_FILE]: dupDir },
+            storedFiles: { [DATA1812_FILE]: dupDir },
+            storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
+            maps: {},
+            mode: null,
+            baseMode: null,
+            changedBlocks: { [DATA1812_FILE]: [0] },
+            counts: [0, 0],
+            preparedAt: new Date(),
+            profileBlockers: [],
+          },
+          [],
+        ),
       (err: Error & { status?: number }) =>
         err.status === 409 && /Fix these before sending:.*Directory code 01/i.test(err.message),
     );
@@ -540,3 +565,36 @@ for (const connType of ['dks_cellular', 'network_tcp'] as const) {
     }
   });
 }
+
+test('pulseRelay (series1812): adopts claim before Hold so advisory lease abort inside controlRelays(true) does not fail', async () => {
+  const controller = new AbortController();
+  const fakePgLocks = {
+    acquire: async (keys: string | readonly string[]) => ({
+      keys: typeof keys === 'string' ? [keys] : keys,
+      signal: controller.signal,
+      release: async () => {},
+    }),
+  } as unknown as dk.PgLockPool;
+  const { jobs, gate, ops, timers, gateEvents } = makeHarness('network_tcp', {
+    pgLocks: fakePgLocks,
+    onControlHold: () => controller.abort(new Error('advisory lock lost')),
+  });
+  try {
+    const done = Promise.withResolvers<void>();
+    const unsub = gateEvents.subscribe(gate.phoneNumber, (event) => {
+      if (event.type === 'relay' && event.reason === 'buzz_done') done.resolve();
+    });
+    try {
+      const res = await jobs.pulseRelay(gate, 3, 2);
+      assert.deepEqual(res, { alreadyOpen: false });
+      await done.promise;
+      assert.equal(jobs.jobsIdle(), true);
+      assert.equal(timers.has(`${gate.phoneNumber}:3`), false);
+      assert.deepEqual(ops, ['check', 'arm:3', 'control:3:hold', 'control:3:release', 'clear:3']);
+    } finally {
+      unsub();
+    }
+  } finally {
+    gateEvents.closeAll();
+  }
+});

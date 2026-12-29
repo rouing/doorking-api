@@ -434,12 +434,11 @@ export function parseDeviceNumber1812(devType: DevType1812, raw: string): number
 
 // Decodes MSB-first Day+Hol byte (`0x80`=Sun .. `0x02`=Sat, `0x01`=Hol) into a 7-char `SMTWTFS` mask and holiday flag.
 export function decodeDayMask1812(byte: number): { days: string; holiday: boolean } {
-  const mask = byte === 0xff ? 0 : byte;
   let days = '';
   for (let i = 0; i < 7; i++) {
-    days += (mask & (0x80 >> i)) !== 0 ? DAY_LETTERS[i] : '-';
+    days += (byte & (0x80 >> i)) !== 0 ? DAY_LETTERS[i] : '-';
   }
-  return { days, holiday: (mask & 0x01) !== 0 };
+  return { days, holiday: (byte & 0x01) !== 0 };
 }
 
 // Encodes a 7-char `SMTWTFS` day mask (any char other than `'-'` sets the bit) and holiday flag MSB-first.
@@ -465,7 +464,6 @@ export function encodeDayMask1812(days: string, holiday = false): number {
 
 // Decodes an MSB-first relay bitmask (`0x80 >> i`) into ascending relay indices `0..7`.
 export function decodeRelayMask1812(byte: number): number[] {
-  if (byte === 0xff) return [];
   const relays: number[] = [];
   for (let i = 0; i < SERIES1812_MAX_RELAYS; i++) {
     if ((byte & (0x80 >> i)) !== 0) relays.push(i);

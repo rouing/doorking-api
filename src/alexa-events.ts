@@ -5,8 +5,9 @@
  * Gateway delivery, and Smart Home v3 payload builders. Pure `src/` module with zero `web/` imports.
  */
 import crypto from 'node:crypto';
+import { setTimeout as sleepDelay } from 'node:timers/promises';
 import { isAlexaEnabled, isAlexaEventsConfigured, type ServerConfig } from './config.ts';
-import { all, decrypt, encrypt, one, run, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { sanitizeMcpGrant, type SessionAuthClass } from './users.ts';
 
@@ -25,6 +26,23 @@ const DEFAULT_LWA_TIMEOUT_MS = 5_000;
 const DEFAULT_EVENT_TIMEOUT_MS = 2_500;
 const DEFAULT_RETRY_DELAY_MS = 1_000;
 const MAX_EVENT_ATTEMPTS = 3;
+const DEFAULT_OUTBOX_LEASE_MS = 60_000;
+
+export interface AlexaEventOutboxRow {
+  id: number;
+  grant_id: string;
+  phone: string;
+  relay: number;
+  payload: Record<string, unknown>;
+  status: 'queued' | 'sent' | 'failed';
+  attempts: number;
+  next_try: string;
+  locked_until: string | null;
+  locked_by: string | null;
+  last_error: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
 
 export interface AlexaEventGrant {
   grantId: string;
@@ -40,6 +58,7 @@ export interface AlexaEventGrantRecipient {
   region: AlexaRegion;
   username: string;
   authClass: SessionAuthClass;
+  strongAt: string | null;
   scopes: string[];
   relays: Record<string, number[]>;
 }
@@ -86,18 +105,28 @@ interface AlexaEventGrantRecipientRow {
   region: string;
   username: string;
   auth_class: string;
+  strong_at: string | Date | null;
   grant_data: unknown;
 }
+
+const recipientFromRow = (row: AlexaEventGrantRecipientRow): AlexaEventGrantRecipient | null => {
+  if (!isAlexaRegion(row.region)) return null;
+  const grantData = sanitizeMcpGrant(row.grant_data);
+  if (!grantData) return null;
+  return {
+    grantId: row.grant_id,
+    region: row.region,
+    username: row.username,
+    authClass: row.auth_class === 'social_resident' ? 'social_resident' : 'full',
+    strongAt: row.strong_at ? new Date(row.strong_at).toISOString() : null,
+    scopes: grantData.scopes,
+    relays: grantData.relays,
+  };
+};
 
 const EVENT_GRANT_COLS =
   'g.grant_id, g.region, g.lwa_access_token_enc, g.lwa_refresh_token_enc, g.lwa_expires_at, ' +
   `to_char(g.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`;
-
-const defaultSleep = (ms: number): Promise<void> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-};
 
 const grantFromRow = (store: Store, row: AlexaEventGrantRow): AlexaEventGrant | null => {
   if (!isAlexaRegion(row.region)) return null;
@@ -188,38 +217,195 @@ export async function hasAlexaEventGrant(store: Store, grantId: string): Promise
   return Boolean(row);
 }
 
-/** Lists active (non-expired) Event Gateway grant recipients without decrypting LWA tokens. */
-export async function listAlexaEventGrantRecipients(
+/** Looks up a single active (non-expired) Event Gateway grant recipient without decrypting LWA tokens. */
+export async function getAlexaEventGrantRecipient(
   store: Store,
-): Promise<AlexaEventGrantRecipient[]> {
-  const rows = await all<AlexaEventGrantRecipientRow>(
+  grantId: string,
+): Promise<AlexaEventGrantRecipient | null> {
+  const row = await one<AlexaEventGrantRecipientRow>(
     store,
-    `SELECT g.grant_id, g.region, og.username, og.auth_class, og.grant_data
+    `SELECT g.grant_id, g.region, og.username, og.auth_class, og.strong_at, og.grant_data
      FROM alexa_event_grants g
      JOIN oauth_grants og ON og.id = g.grant_id
-     WHERE og.expires_at > now()
-     ORDER BY g.grant_id`,
+     WHERE g.grant_id = $1 AND og.expires_at > now()`,
+    [grantId],
   );
-  const out: AlexaEventGrantRecipient[] = [];
-  for (const row of rows) {
-    if (!isAlexaRegion(row.region)) continue;
-    const grantData = sanitizeMcpGrant(row.grant_data);
-    if (!grantData) continue;
-    out.push({
-      grantId: row.grant_id,
-      region: row.region,
-      username: row.username,
-      authClass: row.auth_class === 'social_resident' ? 'social_resident' : 'full',
-      scopes: grantData.scopes,
-      relays: grantData.relays,
-    });
-  }
-  return out;
+  return row ? recipientFromRow(row) : null;
+}
+
+/**
+ * Returns `true` when this outbox row is superseded by a newer row for the same `(grant_id, phone, relay)`:
+ * - any newer row is already `'sent'` (a newer state was already delivered to Alexa), OR
+ * - this row is a retry (`attempts > 0`) and any newer row has been enqueued since.
+ * Fresh in-order transitions (`attempts === 0`) whose successor is still `'queued'` are NOT superseded.
+ */
+export async function hasNewerAlexaEvent(
+  store: Store,
+  input: { id: number; grantId: string; phone: string; relay: number; attempts?: number },
+): Promise<boolean> {
+  const row = await one<{ ok: number }>(
+    store,
+    `SELECT 1 AS ok
+     FROM alexa_event_outbox
+     WHERE grant_id = $1 AND phone = $2 AND relay = $3 AND id > $4
+       AND (status = 'sent' OR $5::integer > 0)
+     LIMIT 1`,
+    [input.grantId, input.phone, input.relay, input.id, input.attempts ?? 0],
+  );
+  return Boolean(row);
 }
 
 /** Deletes the parent `oauth_grants` row for `grantId` (cascading child sessions and event grant). */
 export async function deleteAlexaGrantById(store: Store, grantId: string): Promise<boolean> {
   return (await run(store, 'DELETE FROM oauth_grants WHERE id = $1', [grantId])) > 0;
+}
+
+/**
+ * Enqueues an `alexa_event_outbox` row for every active Alexa Event Gateway grant whose `grant_data.relays`
+ * includes `(phone, relay)`, filtering directly in SQL so unrelated grants are never loaded.
+ */
+export async function enqueueAlexaEventsForRelayChange(
+  store: Store,
+  input: {
+    phone: string;
+    relay: number;
+    payload: Record<string, unknown>;
+  },
+): Promise<number> {
+  const phoneKey = phoneDigits(input.phone);
+  return run(
+    store,
+    `INSERT INTO alexa_event_outbox (grant_id, phone, relay, payload)
+     SELECT g.grant_id, $1, $2, $3::jsonb
+     FROM alexa_event_grants g
+     JOIN oauth_grants og ON og.id = g.grant_id
+     WHERE og.client_type = 'alexa'
+       AND og.expires_at > now()
+       AND COALESCE(og.grant_data->'relays'->$1, '[]'::jsonb) @> to_jsonb($2::integer)`,
+    [phoneKey, input.relay, JSON.stringify(input.payload)],
+  );
+}
+
+/**
+ * Claims up to `limit` due `alexa_event_outbox` rows using `FOR UPDATE OF o SKIP LOCKED` with a worker lease.
+ * Holds at most one row per `(grant_id, phone, relay)` by skipping any row with an older due (queued and
+ * `next_try <= now()`) predecessor, while still allowing newer rows to supersede predecessors in future backoff.
+ */
+export async function claimAlexaEventOutbox(
+  store: Store,
+  workerId: string,
+  limit = 20,
+  leaseMs = DEFAULT_OUTBOX_LEASE_MS,
+): Promise<AlexaEventOutboxRow[]> {
+  return all<AlexaEventOutboxRow>(
+    store,
+    `WITH due AS (
+       SELECT o.id
+       FROM alexa_event_outbox o
+       WHERE o.status = 'queued'
+         AND o.next_try <= now()
+         AND (o.locked_until IS NULL OR o.locked_until < now())
+         AND NOT EXISTS (
+           SELECT 1 FROM alexa_event_outbox prev
+           WHERE prev.grant_id = o.grant_id
+             AND prev.phone = o.phone
+             AND prev.relay = o.relay
+             AND prev.id < o.id
+             AND prev.status = 'queued'
+             AND prev.next_try <= now()
+         )
+       ORDER BY o.next_try, o.id
+       LIMIT $1
+       FOR UPDATE OF o SKIP LOCKED
+     )
+     UPDATE alexa_event_outbox o
+     SET locked_by = $2,
+         locked_until = now() + ($3 * interval '1 millisecond')
+     FROM due
+     WHERE o.id = due.id
+     RETURNING o.*`,
+    [limit, workerId, leaseMs],
+  );
+}
+
+/** Extends a worker's active lease on an `alexa_event_outbox` row. Returns `false` if the lease was lost. */
+export async function renewAlexaEventLease(
+  store: Store,
+  id: number,
+  workerId: string,
+  leaseMs = DEFAULT_OUTBOX_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE alexa_event_outbox
+       SET locked_until = now() + ($3 * interval '1 millisecond')
+       WHERE id = $1 AND status = 'queued' AND locked_by = $2`,
+      [id, workerId, leaseMs],
+    )) > 0
+  );
+}
+
+/** Marks an `alexa_event_outbox` row sent, fencing strictly on `locked_by = workerId`. */
+export async function markAlexaEventSent(
+  store: Store,
+  id: number,
+  workerId: string,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE alexa_event_outbox
+       SET status = 'sent', attempts = attempts + 1, sent_at = now(),
+           last_error = NULL, locked_until = NULL, locked_by = NULL
+       WHERE id = $1 AND locked_by = $2`,
+      [id, workerId],
+    )) > 0
+  );
+}
+
+/** Schedules a retry for an `alexa_event_outbox` row, fencing strictly on `locked_by = workerId`. */
+export async function markAlexaEventRetry(
+  store: Store,
+  id: number,
+  workerId: string,
+  nextTry: Date | string,
+  error: string,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE alexa_event_outbox
+       SET attempts = attempts + 1, next_try = $3, last_error = $4,
+           locked_until = NULL, locked_by = NULL
+       WHERE id = $1 AND locked_by = $2`,
+      [
+        id,
+        workerId,
+        nextTry instanceof Date ? nextTry.toISOString() : nextTry,
+        error.slice(0, 300),
+      ],
+    )) > 0
+  );
+}
+
+/** Marks an `alexa_event_outbox` row permanently failed, fencing strictly on `locked_by = workerId`. */
+export async function markAlexaEventFailed(
+  store: Store,
+  id: number,
+  workerId: string,
+  error: string,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE alexa_event_outbox
+       SET status = 'failed', attempts = attempts + 1, last_error = $3,
+           locked_until = NULL, locked_by = NULL
+       WHERE id = $1 AND locked_by = $2`,
+      [id, workerId, error.slice(0, 300)],
+    )) > 0
+  );
 }
 
 function requireLwaCredentials(config: Pick<ServerConfig, 'alexa'>): {
@@ -385,7 +571,7 @@ export async function sendAlexaEvent(
     return { ok: false, skipped: true };
   }
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const sleep = opts.sleep ?? defaultSleep;
+  const sleep = opts.sleep ?? ((ms: number) => sleepDelay(ms));
   const now = opts.now ?? Date.now;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_EVENT_TIMEOUT_MS;
   const retryDelayMs = opts.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;

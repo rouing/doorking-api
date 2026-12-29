@@ -24,7 +24,22 @@ const ALEXA_FORM_POST_ROUTES: Record<string, true> = {
   '/api/oauth/alexa/token': true,
   '/api/oauth/alexa/revoke': true,
 };
-const BRIDGE_OTA_RELEASE_PATH_RE = /^\/api\/admin\/bridge-ota\/releases(?:\?|$)/;
+const BRIDGE_OTA_RELEASE_PATH_RE =
+  /^\/api\/(?:admin\/bridge-ota|gates\/[^/]+\/bridges\/ota)\/releases(?:\?|$)/;
+const isAccountSecurityRoute = (method: string, pattern: string): boolean =>
+  (method === 'DELETE' && pattern === '/api/me') ||
+  pattern === '/api/me/password' ||
+  pattern === '/api/me/mfa' ||
+  pattern === '/api/me/passkeys' ||
+  pattern.startsWith('/api/me/passkeys/') ||
+  pattern === '/api/me/biometric-keys' ||
+  pattern.startsWith('/api/me/biometric-keys/') ||
+  pattern === '/api/me/ai-clients' ||
+  pattern.startsWith('/api/me/ai-clients/');
+const isCoredumpDownload = (route: Route, req: FastifyRequest): boolean =>
+  route.method === 'GET' &&
+  route.pattern === `${G}/bridges/:id/admin/coredump` &&
+  (req.query as Record<string, unknown> | undefined)?.format !== 'json';
 const isAlexaFormPost = (req: FastifyRequest): boolean =>
   req.method === 'POST' && Object.hasOwn(ALEXA_FORM_POST_ROUTES, req.routeOptions.url ?? '');
 const isAlexaOAuthPath = (routePattern: string): boolean =>
@@ -175,6 +190,11 @@ const STEP_UP = [
   'POST /api/bridge/console-auth/:code/approve',
   'POST /api/bridge/ota-releases/github-import',
   'POST /api/admin/bridge-ota/releases',
+  'DELETE /api/admin/bridge-ota/releases/:id',
+  `POST ${G}/bridges/ota/releases`,
+  `DELETE ${G}/bridges/ota/releases/:id`,
+  `PUT ${G}/cameras`,
+  'DELETE /api/me',
 ];
 
 /**
@@ -500,19 +520,42 @@ export async function createFastifyServer(
     NO_GATE,
     prefsOf,
     SOCIAL_STAFF_FORBIDDEN,
+    STEP_UP_MS,
     store,
   } = modules.context;
   const {
     currentSession,
+    hasStrongStepUp,
     isAllowedHost,
     isAllowedOrigin,
     NATIVE_SESSION_PREFIX,
     sessionFromToken,
     stepUpRefusal,
     stepUpUntil,
-    strongUntil,
   } = modules.auth;
   const requestIds = new WeakMap<FastifyRequest, string>();
+  const stepUpOrReauthRefusal = async (route: Route, session: Session): Promise<Reply | null> => {
+    if (route.method === 'DELETE' && route.pattern === '/api/me') {
+      const [user, passkeys] = await Promise.all([
+        dk.getUser(store, session.user),
+        dk.listPasskeys(store, session.user),
+      ]);
+      const passwordless = Boolean(user && !user.hasPassword && passkeys.length === 0);
+      if (passwordless) {
+        return session.signedInAt + STEP_UP_MS <= Date.now()
+          ? [
+              403,
+              {
+                error: 'Sign in again with your sign-in provider to delete your account.',
+                code: 'REAUTH_REQUIRED',
+                reauthProvider: true,
+              },
+            ]
+          : null;
+      }
+    }
+    return stepUpRefusal(session);
+  };
   const fastify = Fastify({
     logger: false,
     bodyLimit: MAX_BODY_BYTES,
@@ -591,6 +634,7 @@ export async function createFastifyServer(
       signedInAt: 0,
       authClass: 'full',
       oauthGrantId: null,
+      oauthClientType: null,
       apiKey: {
         id: apiKey.id,
         name: apiKey.name,
@@ -764,6 +808,28 @@ export async function createFastifyServer(
         }
         return withLogContext({ ...(session && { user: session.user }) }, async () => {
           try {
+            if (
+              session &&
+              !session.apiKey &&
+              isAccountSecurityRoute(route.method, route.pattern) &&
+              (session.client === 'wear' ||
+                session.oauthClientType === 'mcp' ||
+                Boolean(session.mcpGrant))
+            ) {
+              return sendReply(
+                reply,
+                [
+                  403,
+                  {
+                    error:
+                      'Sign in directly on a primary browser or mobile session to manage account security.',
+                    code: 'REAUTH_REQUIRED',
+                  },
+                ],
+                req,
+                pathname,
+              );
+            }
             if (session?.mcpGrant) {
               const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
               if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
@@ -810,17 +876,34 @@ export async function createFastifyServer(
                 req,
                 pathname,
               );
+            const coredumpDownload = isCoredumpDownload(route, req);
             const gateRequiresStrong =
               !route.leaseAuth &&
-              req.method !== 'GET' &&
+              (req.method !== 'GET' || coredumpDownload) &&
               gate &&
               gate.role === 'admin' &&
               session &&
               !session.apiKey &&
-              !session.mcpGrant &&
               (route.scope === 'gate-admin' || route.scope === 'gate-editor') &&
               (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
-            if (gateRequiresStrong && session && !strongUntil(session)) {
+            if (gateRequiresStrong && session && !hasStrongStepUp(session)) {
+              if (session.mcpGrant) {
+                return sendReply(
+                  reply,
+                  [
+                    403,
+                    {
+                      error:
+                        'Strong authentication (passkey or MFA SSO) is required for staff access to this gate.',
+                      code: 'STRONG_AUTH_REQUIRED',
+                      stepUp: true,
+                      strongRequired: true,
+                    },
+                  ],
+                  req,
+                  pathname,
+                );
+              }
               return sendReply(
                 reply,
                 await stepUpRefusal(session, '', { requireStrong: true }),
@@ -829,13 +912,14 @@ export async function createFastifyServer(
               );
             }
             if (
-              route.stepUp &&
+              (route.stepUp || coredumpDownload) &&
               session &&
               !session.apiKey &&
               !session.mcpGrant &&
               !stepUpUntil(session)
             ) {
-              return sendReply(reply, await stepUpRefusal(session), req, pathname);
+              const refusal = await stepUpOrReauthRefusal(route, session);
+              if (refusal) return sendReply(reply, refusal, req, pathname);
             }
             const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
             const out = await route.handler({ session, gate, params, body, req, reply });

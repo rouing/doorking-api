@@ -60,7 +60,7 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
 
     // AC-3b: check whether a pending bridge is connected and ready to claim
     webOnly(
-      route('GET', `${G}/bridges/pending/:id`, 'gate-admin', async ({ params }) => {
+      route('GET', `${G}/bridges/pending/:id`, 'gate-admin', async ({ gate, params }) => {
         ensureEnabled();
         const deviceId = params.id;
         if (!/^[0-9a-f]{16}$/.test(deviceId)) {
@@ -71,6 +71,10 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
         }
         const existing = await dk.getBridgeDevice(store, deviceId);
         if (existing) {
+          // DM-04/A-13: never leak whether another gate owns this bridge ID.
+          if (existing.gate_phone !== dk.phoneDigits(gate.phoneNumber)) {
+            return [200, { deviceId, ready: false }];
+          }
           return [200, { deviceId, ready: false, alreadyRegistered: true }];
         }
         const info = bridges.getPendingInfo(deviceId);
@@ -94,35 +98,50 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       route('POST', `${G}/bridges`, 'gate-admin', async ({ session, gate, body }) => {
         ensureEnabled();
         const assign = body.assign === true;
-        if (assign) {
-          dk.checkConnTypeForFamily('serial_bridge', gate.systemFamily);
-          const busyJob = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber);
-          if (busyJob)
-            return [409, { error: 'A gate connection is running. Try again when it finishes.' }];
-        }
-        const verified = await verifyBridgeClaim(modules, session.user, {
-          deviceId: body.deviceId,
-          claimCode: body.claimCode,
-          name: body.name,
-        });
-        if (Array.isArray(verified)) return verified;
-        const row = await dk.registerBridgeDevice(store, {
-          ...verified,
-          owner: session.user,
-          gatePhone: gate.phoneNumber,
-        });
-        bridges.promotePendingToRegistered(row.id, 'assigned');
-        if (assign)
-          await dk.updateGateLogin(store, gate.phoneNumber, {
-            connType: 'serial_bridge',
-            bridgeDevice: row.id,
+        const claimAndRegister = async () => {
+          if (assign) {
+            dk.checkConnTypeForFamily('serial_bridge', gate.systemFamily);
+            const busyJob = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber);
+            if (busyJob)
+              return [
+                409,
+                { error: 'A gate connection is running. Try again when it finishes.' },
+              ] as const;
+          }
+          const verified = await verifyBridgeClaim(modules, session.user, {
+            deviceId: body.deviceId,
+            claimCode: body.claimCode,
+            name: body.name,
           });
-        await dk.addEvent(store, gate.phoneNumber, {
-          user: session.user,
-          action: 'bridge',
-          summary: `Registered bridge device "${row.name}" (${dk.displayIdOf(row.id)})${assign ? ' and switched the gate to it' : ''}`,
-        });
-        return [201, { bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), assign) }];
+          if (Array.isArray(verified)) return verified;
+          const row = await dk.transaction(store, async (tx) => {
+            const created = await dk.registerBridgeDevice(tx, {
+              ...verified,
+              owner: session.user,
+              gatePhone: gate.phoneNumber,
+            });
+            if (assign) {
+              await dk.updateGateLogin(tx, gate.phoneNumber, {
+                connType: 'serial_bridge',
+                bridgeDevice: created.id,
+              });
+            }
+            return created;
+          });
+          bridges.promotePendingToRegistered(row.id, 'assigned');
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session.user,
+            action: 'bridge',
+            summary: `Registered bridge device "${row.name}" (${dk.displayIdOf(row.id)})${assign ? ' and switched the gate to it' : ''}`,
+          });
+          return [
+            201,
+            { bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), assign) },
+          ] as const;
+        };
+        return assign
+          ? [...(await modules.jobs.withAccount(gate, claimAndRegister))]
+          : [...(await claimAndRegister())];
       }),
     ),
 

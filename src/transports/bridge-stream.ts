@@ -29,7 +29,7 @@ import {
   type StatusMsg,
 } from '../bridge-protocol.ts';
 import { logger } from '../logging.ts';
-import { byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
+import { abortProtocolError, byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
 import {
   S30_GAP_LEN,
   S30_HEADER_LEN,
@@ -381,6 +381,7 @@ export interface BridgeLinksOptions {
 
 export interface BridgeOpenOptions {
   creditWindowBytes?: number;
+  signal?: AbortSignal;
 }
 
 export interface BridgeLinks {
@@ -436,8 +437,9 @@ export interface BridgeLinks {
   onlineIds(): string[];
 }
 
-interface PendingWrite {
-  threshold: number;
+interface QueuedWrite {
+  data: Uint8Array;
+  offset: number;
   callback: (err?: Error | null) => void;
 }
 
@@ -451,7 +453,7 @@ interface ActiveSession {
   deviceWritten: number;
   socketClosed: boolean;
   duplex: EventEmitter & DuplexLike;
-  pendingWrites: PendingWrite[];
+  queuedWrites: QueuedWrite[];
   ackWaiter?: { resolve: (ack: SessionAckMsg) => void; reject: (err: Error) => void };
   busyWake?: (err?: Error) => void;
   closeWaiter?: () => void;
@@ -548,8 +550,52 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
   }
 
   function failPendingWrites(session: ActiveSession, err: Error): void {
-    const writes = session.pendingWrites.splice(0, session.pendingWrites.length);
+    const writes = session.queuedWrites.splice(0, session.queuedWrites.length);
     for (const w of writes) w.callback(err);
+  }
+
+  function flushQueuedWrites(session: ActiveSession): void {
+    const done: Array<(err?: Error | null) => void> = [];
+    while (session.queuedWrites.length > 0) {
+      if (session.socketClosed || session.state !== 'open') {
+        failPendingWrites(
+          session,
+          linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED'),
+        );
+        return;
+      }
+      const available = Math.max(
+        0,
+        session.creditWindowBytes - (session.totalSent - session.deviceWritten),
+      );
+      if (available <= 0) break;
+      const entry = session.queuedWrites[0];
+      if (!entry) break;
+      const remaining = entry.data.length - entry.offset;
+      if (remaining <= 0) {
+        session.queuedWrites.shift();
+        done.push(entry.callback);
+        continue;
+      }
+      const chunkLen = Math.min(remaining, available, BRIDGE_MAX_BINARY_BYTES);
+      const slice = entry.data.subarray(entry.offset, entry.offset + chunkLen);
+      const ok = session.conn.sendBinary(
+        Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength),
+      );
+      if (!ok) {
+        const err = linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
+        failPendingWrites(session, err);
+        for (const cb of done) cb(null);
+        return;
+      }
+      session.totalSent += chunkLen;
+      entry.offset += chunkLen;
+      if (entry.offset >= entry.data.length) {
+        session.queuedWrites.shift();
+        done.push(entry.callback);
+      }
+    }
+    for (const cb of done) cb(null);
   }
 
   function detach(deviceId: string, conn?: BridgeConnectionHandle): boolean {
@@ -780,6 +826,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           statusResult.network.wifiRssi = null;
         }
         if (rec && rec.conn === active.conn) {
+          const wasReady = rec.status.serialReady;
           rec.status.boardVariant = statusResult.boardVariant;
           rec.status.chipRev = statusResult.chipRev;
           rec.status.keySource = statusResult.keySource;
@@ -801,6 +848,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
             dropped: statusResult.serial.dropped,
           };
           rec.status.lastSeenAt = new Date().toISOString();
+          if (!wasReady && statusResult.serial.ready) emitReady(deviceId);
         }
       } else if (
         (active.op === 'radio_at' || active.op === 'radio_recover') &&
@@ -909,26 +957,34 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     return next;
   }
 
-  async function waitForReadyInGrace(deviceId: string): Promise<void> {
+  async function waitForReadyInGrace(deviceId: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw abortProtocolError(signal);
     if (isReady(deviceId)) return;
-    await new Promise<void>((resolve, reject) => {
-      let unsub = () => {};
-      const timer = setTimeout(() => {
-        unsub();
-        if (!isOnline(deviceId))
-          reject(linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE'));
-        else if (!isReady(deviceId))
-          reject(linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY'));
-        else resolve();
-      }, offlineWaitMs);
-      timer.unref?.();
-      unsub = onReady((readyId) => {
-        if (readyId !== deviceId) return;
-        clearTimeout(timer);
-        unsub();
-        resolve();
-      });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    let unsub = () => {};
+    const onAbort = () => {
+      clearTimeout(timer);
+      unsub();
+      reject(abortProtocolError(signal as AbortSignal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      unsub();
+      if (!isOnline(deviceId)) reject(linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE'));
+      else if (!isReady(deviceId))
+        reject(linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY'));
+      else resolve();
+    }, offlineWaitMs);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    unsub = onReady((readyId) => {
+      if (readyId !== deviceId) return;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      unsub();
+      resolve();
     });
+    await promise;
   }
 
   function handleSessionAck(
@@ -958,14 +1014,7 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
     if (credit.written > session.deviceWritten) {
       session.deviceWritten = credit.written;
     }
-    const remaining: PendingWrite[] = [];
-    const ready: PendingWrite[] = [];
-    for (const w of session.pendingWrites) {
-      if (session.deviceWritten >= w.threshold) ready.push(w);
-      else remaining.push(w);
-    }
-    session.pendingWrites = remaining;
-    for (const w of ready) w.callback(null);
+    flushQueuedWrites(session);
   }
 
   function handleBinary(
@@ -1008,24 +1057,29 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
       throw linkError(BRIDGE_SESSION_OPEN, 502, undefined, 'BRIDGE_SESSION_OPEN');
     }
 
+    const signal = openOpts.signal;
+    if (signal?.aborted) throw abortProtocolError(signal);
+
     if (!isOnline(deviceId)) {
-      if (inGrace(deviceId)) await waitForReadyInGrace(deviceId);
+      if (inGrace(deviceId)) await waitForReadyInGrace(deviceId, signal);
       else throw linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE');
     } else if (!isReady(deviceId)) {
       const liveStatus = statusOf(deviceId);
       if (liveStatus?.radio === 'updating' || liveStatus?.radio === 'replug_needed') {
         throw linkError(BRIDGE_IN_USE, 409, undefined, 'BRIDGE_IN_USE');
       }
-      if (inGrace(deviceId)) await waitForReadyInGrace(deviceId);
+      if (inGrace(deviceId)) await waitForReadyInGrace(deviceId, signal);
       else throw linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY');
     }
+
+    if (signal?.aborted) throw abortProtocolError(signal);
 
     const rec = links.get(deviceId);
     if (!rec) throw linkError(BRIDGE_OFFLINE, 503, undefined, 'BRIDGE_OFFLINE');
     if (!rec.status.serialReady)
       throw linkError(BRIDGE_NOT_READY, 503, undefined, 'BRIDGE_NOT_READY');
 
-    const creditWindowBytes = openOpts.creditWindowBytes ?? defaultCreditWindowBytes;
+    const creditWindowBytes = Math.max(1, openOpts.creditWindowBytes ?? defaultCreditWindowBytes);
     const emitter = new EventEmitter();
     let destroyed = false;
     const session: ActiveSession = {
@@ -1043,25 +1097,17 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
             callback(linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED'));
             return;
           }
-          for (let at = 0; at < data.length; at += BRIDGE_MAX_BINARY_BYTES) {
-            const slice = data.subarray(at, Math.min(at + BRIDGE_MAX_BINARY_BYTES, data.length));
-            const ok = session.conn.sendBinary(
-              Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength),
-            );
-            if (!ok) {
-              callback(linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED'));
-              return;
-            }
-            session.totalSent += slice.length;
-          }
-          if (session.totalSent - session.deviceWritten <= session.creditWindowBytes) {
+          if (data.length === 0 && session.queuedWrites.length === 0) {
             callback(null);
-          } else {
-            session.pendingWrites.push({
-              threshold: session.totalSent - session.creditWindowBytes,
-              callback,
-            });
+            return;
           }
+          // Copy so caller buffer mutation while queued cannot alter unsent bytes.
+          session.queuedWrites.push({
+            data: Buffer.from(data),
+            offset: 0,
+            callback,
+          });
+          flushQueuedWrites(session);
         },
         destroy(err?: Error) {
           if (destroyed) return;
@@ -1073,13 +1119,14 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           emitter.emit('close');
         },
       }),
-      pendingWrites: [],
+      queuedWrites: [],
     };
     sessions.set(deviceId, session);
 
     const busyDeadline = Date.now() + busyTimeoutMs;
     try {
       while (true) {
+        if (signal?.aborted) throw abortProtocolError(signal);
         const id = nextSessionId(deviceId);
         session.pendingId = id;
         const sentAt = Date.now();
@@ -1087,24 +1134,38 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
           throw linkError(BRIDGE_DISCONNECTED, 502, undefined, 'BRIDGE_DISCONNECTED');
         }
 
-        const ack = await new Promise<SessionAckMsg>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            session.ackWaiter = undefined;
-            session.conn.terminate();
-            reject(linkError(BRIDGE_NO_ACK, 502, undefined, 'BRIDGE_NO_ACK'));
-          }, ackTimeoutMs);
-          timer.unref?.();
-          session.ackWaiter = {
-            resolve: (msg) => {
-              clearTimeout(timer);
-              resolve(msg);
-            },
-            reject: (err) => {
-              clearTimeout(timer);
-              reject(err);
-            },
-          };
-        });
+        const {
+          promise: ackPromise,
+          resolve: resolveAck,
+          reject: rejectAck,
+        } = Promise.withResolvers<SessionAckMsg>();
+        const onAckAbort = () => {
+          clearTimeout(ackTimer);
+          session.ackWaiter = undefined;
+          session.conn.sendText({ type: 'session', state: 'closed', id });
+          rejectAck(abortProtocolError(signal as AbortSignal));
+        };
+        const ackTimer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAckAbort);
+          session.ackWaiter = undefined;
+          session.conn.terminate();
+          rejectAck(linkError(BRIDGE_NO_ACK, 502, undefined, 'BRIDGE_NO_ACK'));
+        }, ackTimeoutMs);
+        ackTimer.unref?.();
+        signal?.addEventListener('abort', onAckAbort, { once: true });
+        session.ackWaiter = {
+          resolve: (msg) => {
+            clearTimeout(ackTimer);
+            signal?.removeEventListener('abort', onAckAbort);
+            resolveAck(msg);
+          },
+          reject: (err) => {
+            clearTimeout(ackTimer);
+            signal?.removeEventListener('abort', onAckAbort);
+            rejectAck(err);
+          },
+        };
+        const ack = await ackPromise;
 
         logger('bridge')
           .debug`Bridge ${deviceId} session ${id} ack (${ack.state}) in ${Date.now() - sentAt} ms`;
@@ -1132,20 +1193,32 @@ export function createBridgeLinks(options: BridgeLinksOptions = {}): BridgeLinks
         if (remainingMs <= 0) {
           throw linkError(BRIDGE_BUSY, 503, undefined, 'BRIDGE_BUSY');
         }
-        await new Promise<void>((resolve, reject) => {
-          const delay = Math.min(busyPollMs, remainingMs);
-          const timer = setTimeout(() => {
-            session.busyWake = undefined;
-            resolve();
-          }, delay);
-          timer.unref?.();
-          session.busyWake = (err?: Error) => {
-            clearTimeout(timer);
-            session.busyWake = undefined;
-            if (err) reject(err);
-            else resolve();
-          };
-        });
+        const {
+          promise: waitPromise,
+          resolve: resolveWait,
+          reject: rejectWait,
+        } = Promise.withResolvers<void>();
+        const delay = Math.min(busyPollMs, remainingMs);
+        const onWaitAbort = () => {
+          clearTimeout(waitTimer);
+          session.busyWake = undefined;
+          rejectWait(abortProtocolError(signal as AbortSignal));
+        };
+        const waitTimer = setTimeout(() => {
+          signal?.removeEventListener('abort', onWaitAbort);
+          session.busyWake = undefined;
+          resolveWait();
+        }, delay);
+        waitTimer.unref?.();
+        signal?.addEventListener('abort', onWaitAbort, { once: true });
+        session.busyWake = (err?: Error) => {
+          clearTimeout(waitTimer);
+          signal?.removeEventListener('abort', onWaitAbort);
+          session.busyWake = undefined;
+          if (err) rejectWait(err);
+          else resolveWait();
+        };
+        await waitPromise;
       }
     } catch (err) {
       if (sessions.get(deviceId) === session) sessions.delete(deviceId);

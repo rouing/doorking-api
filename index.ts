@@ -16,6 +16,9 @@ export * from './src/prefs.ts';
 export * from './src/notes.ts';
 export * from './src/tx-history.ts';
 export * from './src/users.ts';
+export * from './src/share-invites.ts';
+export * from './src/pg-locks.ts';
+export * from './src/rate-limit.ts';
 export * from './src/gate-list.ts';
 export * from './src/api-keys.ts';
 export * from './src/passkeys.ts';
@@ -56,20 +59,13 @@ export * from './src/errors.ts';
 export * from './src/text.ts';
 export {
   assertSafeUrl,
-  BLOCKED_HOSTNAME_RE,
   createPinnedLookup,
   createSafeFetch,
   isBlockedHost,
-  isBlockedHostname,
   isBlockedIp,
   isLoopbackHost,
-  pinnedNodeFetch,
   resolveSafeTarget,
   type DnsLookupFn,
-  type ResolvedAddress,
-  type ResolvedTarget,
-  type ResolveSafeTargetOptions,
-  type SafeFetchOptions,
 } from './src/net-safety.ts';
 export { boardNoticesFor1812 } from './src/settings-1812.ts';
 export { attachBoardNotices } from './src/families/index.ts';

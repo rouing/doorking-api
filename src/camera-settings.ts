@@ -249,12 +249,19 @@ export async function saveCameraSettings(
     body && typeof body === 'object' ? (body as { password?: unknown }).password : '',
     'password',
   );
-  const old = await one<{ password: string }>(
+  const old = await one<{ password: string; data: Partial<CameraSettings> }>(
     store,
-    'SELECT password FROM cameras WHERE phone = $1',
+    'SELECT password, data FROM cameras WHERE phone = $1',
     [phoneDigits(phone)],
   );
   if (!password && !old) throw httpError('Recorder password is required');
+  if (
+    !password &&
+    old &&
+    (old.data?.serial !== settings.serial || old.data?.username !== settings.username)
+  ) {
+    throw httpError('Enter the recorder password when changing the serial number or username', 400);
+  }
   const savedPassword = password ? encrypt(store, password) : old?.password;
   if (!savedPassword) throw httpError('Recorder password is required');
   await run(

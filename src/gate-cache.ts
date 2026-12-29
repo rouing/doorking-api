@@ -517,6 +517,9 @@ export async function replaceBase(
   at: Date = new Date(),
 ): Promise<CacheStatus> {
   await transaction(store, async (tx) => {
+    await one(tx, 'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+      phoneDigits(phone),
+    ]);
     const { adapter } = await requireAdapterForGate(tx, phone);
     await setBase(tx, phone, adapter, fileMap(adapter, files, at), mode);
   });
@@ -533,6 +536,9 @@ export async function replaceBase(
  */
 export async function resetCache(store: Store, phone: string): Promise<CacheStatus> {
   await transaction(store, async (tx) => {
+    await one(tx, 'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+      phoneDigits(phone),
+    ]);
     const { adapter } = await requireAdapterForGate(tx, phone);
     const files = await loadFiles(tx, phone, adapter.cacheFiles);
     if (!files.base.size)
@@ -785,6 +791,9 @@ export async function applyPull(
 ): Promise<PullResult & { status: CacheStatus }> {
   const none = { kept: 0, fromGate: 0, conflicts: [], notKept: [] };
   const result = await transaction(store, async (tx): Promise<PullResult> => {
+    await one(tx, 'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+      phoneDigits(phone),
+    ]);
     const copies = await loadCopies(tx, phone);
     const { adapter } = copies;
     const pulled = fileMap(adapter, files, at);
@@ -1108,58 +1117,59 @@ export async function saveCacheFiles(
   files: BoardFiles,
   mode: AreaCodeMode | null,
 ): Promise<{ blocks: Record<string, number[]>; status: CacheStatus }> {
-  const gateMeta = await requireAdapterForGate(store, phone);
-  const { adapter } = gateMeta;
-  const copies = await loadCopies(store, phone, adapter.cacheFiles, {
-    build: !adapter.cacheFiles.every((file) => file in files),
-    gateMeta,
-  });
-  for (const name of Object.keys(files)) {
-    if (!adapter.cacheFiles.includes(name) || !copies.hasWorking) {
-      throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
-    }
-  }
-  if (!copies.baseOk) {
-    throw httpError(
-      'Editing is locked for this gate: its last pull could not be rebuilt byte for byte from its values (round-trip check). Nothing was saved.',
-      409,
-    );
-  }
-  const merged = new Map(copies.working);
-  for (const [name, data] of Object.entries(files)) {
-    const baseEntry = copies.base.get(name);
-    if (!baseEntry) throw new Error(`Missing base file ${name}`);
-    const base = baseEntry.data;
-    if (!adapter.sizeOk(name, base, data))
-      throw new Error(`${name} must stay ${base.length} bytes`);
-    merged.set(name, { data, savedAt: new Date() });
-  }
-  const baseFiles = boardFilesOf(adapter, copies.base);
-  const want = boardFilesOf(adapter, merged);
-  const state = adapter.directory.decodeWorking(want, mode);
-  const secrets = normalizeSecrets(adapter.directory.extractWorkingSecrets?.(baseFiles, want));
-  let rebuilt: BoardFiles;
-  try {
-    rebuilt = adapter.directory.buildFiles(baseFiles, copies.baseMode, state, {
-      masterCode: copies.masterCode,
-      ...(secrets ? { secrets } : {}),
+  return transaction(store, async (tx) => {
+    await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [phoneDigits(phone)]);
+    const gateMeta = await requireAdapterForGate(tx, phone);
+    const { adapter } = gateMeta;
+    const copies = await loadCopies(tx, phone, adapter.cacheFiles, {
+      build: !adapter.cacheFiles.every((file) => file in files),
+      gateMeta,
     });
-  } catch (err) {
-    throw httpError(
-      `This change can't be stored as gate values (${(err as Error).message}). Nothing was saved.`,
-      409,
-    );
-  }
-  const diff = adapter.directory.fileDifferences(want, rebuilt);
-  if (diff.length) {
-    throw httpError(
-      `This change can't be stored as gate values: rebuilding gives different bytes (${diff
-        .map((problem) => `${problem.file} ${problem.bytes} at ${problem.offsets.join(' ')}`)
-        .join('; ')}). Nothing was saved.`,
-      409,
-    );
-  }
-  await transaction(store, async (tx) => {
+    for (const name of Object.keys(files)) {
+      if (!adapter.cacheFiles.includes(name) || !copies.hasWorking) {
+        throw httpError(`${name} is not in the working copy. Pull residents from the gate.`, 404);
+      }
+    }
+    if (!copies.baseOk) {
+      throw httpError(
+        'Editing is locked for this gate: its last pull could not be rebuilt byte for byte from its values (round-trip check). Nothing was saved.',
+        409,
+      );
+    }
+    const merged = new Map(copies.working);
+    for (const [name, data] of Object.entries(files)) {
+      const baseEntry = copies.base.get(name);
+      if (!baseEntry) throw new Error(`Missing base file ${name}`);
+      const base = baseEntry.data;
+      if (!adapter.sizeOk(name, base, data))
+        throw new Error(`${name} must stay ${base.length} bytes`);
+      merged.set(name, { data, savedAt: new Date() });
+    }
+    const baseFiles = boardFilesOf(adapter, copies.base);
+    const want = boardFilesOf(adapter, merged);
+    const state = adapter.directory.decodeWorking(want, mode);
+    const secrets = normalizeSecrets(adapter.directory.extractWorkingSecrets?.(baseFiles, want));
+    let rebuilt: BoardFiles;
+    try {
+      rebuilt = adapter.directory.buildFiles(baseFiles, copies.baseMode, state, {
+        masterCode: copies.masterCode,
+        ...(secrets ? { secrets } : {}),
+      });
+    } catch (err) {
+      throw httpError(
+        `This change can't be stored as gate values (${(err as Error).message}). Nothing was saved.`,
+        409,
+      );
+    }
+    const diff = adapter.directory.fileDifferences(want, rebuilt);
+    if (diff.length) {
+      throw httpError(
+        `This change can't be stored as gate values: rebuilding gives different bytes (${diff
+          .map((problem) => `${problem.file} ${problem.bytes} at ${problem.offsets.join(' ')}`)
+          .join('; ')}). Nothing was saved.`,
+        409,
+      );
+    }
     await saveWorkingState(tx, phone, state, {
       baseOk: true,
       settingMeta: (key) => adapter.settings.settingMetadataByKey(key),
@@ -1167,22 +1177,22 @@ export async function saveCacheFiles(
     if (adapter.directory.extractWorkingSecrets) {
       await saveWorkingSecrets(tx, phone, secrets);
     }
-  });
-  return {
-    blocks: Object.fromEntries(
-      adapter.cacheFiles.flatMap((file): [string, number[]][] => {
-        const b = copies.base.get(file);
-        const m = merged.get(file);
-        return b && m ? [[file, changed(blockMap(b.data, m.data, adapter.blockSize))]] : [];
+    return {
+      blocks: Object.fromEntries(
+        adapter.cacheFiles.flatMap((file): [string, number[]][] => {
+          const b = copies.base.get(file);
+          const m = merged.get(file);
+          return b && m ? [[file, changed(blockMap(b.data, m.data, adapter.blockSize))]] : [];
+        }),
+      ),
+      status: statusOf({
+        ...copies,
+        working: merged,
+        workingMode: state.areaCodeMode,
+        workingSecrets: secrets,
       }),
-    ),
-    status: statusOf({
-      ...copies,
-      working: merged,
-      workingMode: state.areaCodeMode,
-      workingSecrets: secrets,
-    }),
-  };
+    };
+  });
 }
 
 /**
@@ -1361,18 +1371,21 @@ export async function acceptSentPull(
   sent: BoardFiles,
   sentMode: AreaCodeMode | null,
 ): Promise<(PullResult & { status: CacheStatus }) | null> {
-  const work = await readCacheFiles(store, phone);
-  const stillSent = Object.entries(work).every(
-    ([name, file]) => Boolean(sent[name]?.equals(file.data)) && file.mode === sentMode,
-  );
-  if (stillSent) {
-    await replaceBase(store, phone, pulled, mode);
-    return null;
-  }
-  return applyPull(store, phone, pulled, mode, undefined, {
-    files: sent,
-    mode: sentMode,
-    verified: true,
+  return transaction(store, async (tx) => {
+    await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [phoneDigits(phone)]);
+    const work = await readCacheFiles(tx, phone);
+    const stillSent = Object.entries(work).every(
+      ([name, file]) => Boolean(sent[name]?.equals(file.data)) && file.mode === sentMode,
+    );
+    if (stillSent) {
+      await replaceBase(tx, phone, pulled, mode);
+      return null;
+    }
+    return applyPull(tx, phone, pulled, mode, undefined, {
+      files: sent,
+      mode: sentMode,
+      verified: true,
+    });
   });
 }
 

@@ -111,6 +111,8 @@ Open **User Settings** from the gate list or under your username at the bottom o
 - **Connected AI Clients:** lists AI assistants (such as Gemini or Claude) authorized via Model Context Protocol (MCP) OAuth, showing the exact relays, **Recent activity**, or **Staging & relays** permissions granted and when the client was last used. Click **Revoke** to immediately end an AI assistant's access.
 - **Privacy & diagnostics:** when configured on the server, lets you opt in or out of anonymous analytics and performance timings (zero personal info, phone numbers, or gate codes) and click **Send test diagnostic**.
 - **Password:** change your password (signs out all other browsers). If your organization enforces required SSO with passwords disabled, this card notes that password sign-in is turned off.
+- **Delete account:** permanently delete your own account (`DELETE /api/me` with confirmation). Blocked if you are the sole admin of a gate or the sole server admin.
+- **Server administrators vs. gate administrators:** gate admins manage only their assigned gates (including gate-scoped custom bridge OTA releases and `GET /api/gates/:phone/login-audit`). Server administrators (`users.is_server_admin`, managed via `cli.ts`) also manage server-wide operations such as global bridge OTA releases and `GET /api/admin/login-audit`.
 
 ### Step-up confirmation ("Confirm it's you")
 

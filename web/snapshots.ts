@@ -152,35 +152,34 @@ export function createSnapshots(
    * Every gate with camera settings or a snapshots folder (folders named by gate phone digits only, so a copy such as
    * 5550100.bak is never taken for the gate). Skipped while the previous round still runs.
    */
-  let tidyingAll = false;
-  async function tidyAllSnapshots(): Promise<void> {
-    if (tidyingAll) return;
-    tidyingAll = true;
-    try {
-      const phones = new Set(
-        (await dk.all<{ phone: string }>(store, 'SELECT phone FROM cameras')).map(
-          (row) => row.phone,
-        ),
-      );
+  let tidyAllRun: Promise<void> | null = null;
+  function tidyAllSnapshots(): Promise<void> {
+    if (tidyAllRun) return tidyAllRun;
+    const run = tidyAllNow().finally(() => {
+      if (tidyAllRun === run) tidyAllRun = null;
+    });
+    tidyAllRun = run;
+    return run;
+  }
+  async function tidyAllNow(): Promise<void> {
+    const phones = new Set(
+      (await dk.all<{ phone: string }>(store, 'SELECT phone FROM cameras')).map((row) => row.phone),
+    );
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
+    if (fs.existsSync(ROOT)) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
-      if (fs.existsSync(ROOT)) {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- ROOT is configured data dir
-        for (const name of fs.readdirSync(ROOT)) {
-          // eslint-disable-next-line security/detect-non-literal-fs-filename -- name is digits-only under ROOT
-          if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots')))
-            phones.add(name);
-        }
+      for (const name of fs.readdirSync(ROOT)) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- name is digits-only under ROOT
+        if (/^\d+$/.test(name) && fs.existsSync(path.join(ROOT, name, 'snapshots')))
+          phones.add(name);
       }
-      for (const phone of phones) {
-        try {
-          await tidyGateSnapshots(phone, path.join(ROOT, phone));
-        } catch (err) {
-          logger('camera')
-            .error`Gate ${phone}: snapshot clean-up failed: ${(err as Error).message}`;
-        }
+    }
+    for (const phone of phones) {
+      try {
+        await tidyGateSnapshots(phone, path.join(ROOT, phone));
+      } catch (err) {
+        logger('camera').error`Gate ${phone}: snapshot clean-up failed: ${(err as Error).message}`;
       }
-    } finally {
-      tidyingAll = false;
     }
   }
   /**
@@ -285,6 +284,19 @@ export function createSnapshots(
   /** Stops every running snapshot run (server shutdown). */
   function stopAllSnapshots(): void {
     for (const phone of [...snapAborts.keys()]) stopSnapshots(phone);
+  }
+  /** Resolves once all active snapshot runs, refreshes, and clean-ups finish. */
+  async function snapshotsIdle(): Promise<void> {
+    while (true) {
+      const pending: Promise<unknown>[] = [
+        ...snapRefreshes.values(),
+        ...snapTidies.values(),
+        ...(tidyAllRun ? [tidyAllRun] : []),
+        ...[...snapRuns.values()].filter((run) => run.state === 'running').map((run) => run.done),
+      ];
+      if (!pending.length) return;
+      await Promise.allSettled(pending);
+    }
   }
   function stopSnapshots(phone: string): boolean {
     const abort = snapAborts.get(phone);
@@ -403,6 +415,7 @@ export function createSnapshots(
     queueSnapshots,
     scheduledSnapshots,
     stopAllSnapshots,
+    snapshotsIdle,
     stopSnapshots,
     saveCameras,
     sendMedia,

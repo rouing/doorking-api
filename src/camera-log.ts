@@ -26,6 +26,7 @@ const LEFTOVER = /\.(rec\d+|best|new)\.(mp4|jpg)$|\.parts\.txt$/;
 const DAY_MS = 86400000;
 const MAX_ATTEMPTS = 3;
 const MAX_MINUTES_PER_RUN = 60;
+export const DEFAULT_SNAPSHOT_LEASE_MS = 60_000;
 /**
  * Snapshot folder name for a transaction time: YYYYMMDD-HHMM (local).
  *
@@ -174,44 +175,135 @@ interface SnapshotRecord {
 }
 
 /**
- * video: the run was in video mode (counted in video_attempts too).
- *
- * @param store - Database store handle.
- * @param phone - Gate system phone number (digits or formatted).
- * @param minute - Transaction minute key (`YYYYMMDD-HHMM`).
- * @param options - Options object.
- * @param options.status - HTTP status code or relay status string.
- * @param options.files - Map of board filenames to binary buffers.
- * @param options.error - Error object or message.
- * @param options.shifts - Shifts.
- * @param options.short - Map of short video filenames to recorded durations in seconds.
- * @param [options.video] - When `true`, the run was in video mode (also counted in `video_attempts`).
+ * Claims an exclusive lease on `(phone, minute)` in `snapshots`, creating a pending row (`attempts = 0`,
+ * non-null error so crashes stay retryable) when absent. Returns `false` if removed or leased by another worker.
  */
-export async function recordSnapshot(
+export async function claimSnapshotLease(
   store: Store,
   phone: string,
   minute: string,
-  { status, files, error, shifts, short, video = false }: SnapshotRecord,
-): Promise<void> {
-  await run(
-    store,
-    `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, video_attempts, short)
-    VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9)
-    ON CONFLICT (phone, minute) DO UPDATE SET status = excluded.status, files = excluded.files, error = excluded.error,
-    attempts = snapshots.attempts + 1, at = excluded.at, shifts = excluded.shifts,
-    video_attempts = snapshots.video_attempts + excluded.video_attempts, short = excluded.short`,
-    [
-      phoneDigits(phone),
-      minute,
-      status,
-      JSON.stringify(files || []),
-      error || null,
-      new Date().toISOString(),
-      JSON.stringify(shiftsOf(files, shifts)),
-      video ? 1 : 0,
-      JSON.stringify(shiftsOf(files, short)),
-    ],
+  workerId: string,
+  leaseMs = DEFAULT_SNAPSHOT_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, video_attempts, short, locked_by, locked_until)
+       VALUES ($1, $2, 'failed', '[]', 'Snapshot pending', 0, now(), '{}', 0, '{}', $3, now() + ($4 * interval '1 millisecond'))
+       ON CONFLICT (phone, minute) DO UPDATE
+         SET locked_by = excluded.locked_by,
+             locked_until = excluded.locked_until
+         WHERE snapshots.status <> 'removed'
+           AND (snapshots.locked_until IS NULL OR snapshots.locked_until < now() OR snapshots.locked_by = excluded.locked_by)`,
+      [phoneDigits(phone), minute, workerId, leaseMs],
+    )) > 0
   );
+}
+
+/** Extends a worker's active lease on `(phone, minute)`. Returns `false` if the lease was lost. */
+export async function renewSnapshotLease(
+  store: Store,
+  phone: string,
+  minute: string,
+  workerId: string,
+  leaseMs = DEFAULT_SNAPSHOT_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE snapshots
+       SET locked_until = now() + ($4 * interval '1 millisecond')
+       WHERE phone = $1 AND minute = $2 AND locked_by = $3`,
+      [phoneDigits(phone), minute, workerId, leaseMs],
+    )) > 0
+  );
+}
+
+/** Records snapshot results and clears the lease only while `workerId` still owns `(phone, minute)`. */
+export async function recordSnapshotWithLease(
+  store: Store,
+  phone: string,
+  minute: string,
+  workerId: string,
+  { status, files, error, shifts, short, video = false }: SnapshotRecord,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE snapshots
+       SET status = $4, files = $5, error = $6, attempts = snapshots.attempts + 1,
+           at = $7, shifts = $8, video_attempts = snapshots.video_attempts + $9, short = $10,
+           locked_until = NULL, locked_by = NULL
+       WHERE phone = $1 AND minute = $2 AND locked_by = $3`,
+      [
+        phoneDigits(phone),
+        minute,
+        workerId,
+        status,
+        JSON.stringify(files || []),
+        error || null,
+        new Date().toISOString(),
+        JSON.stringify(shiftsOf(files, shifts)),
+        video ? 1 : 0,
+        JSON.stringify(shiftsOf(files, short)),
+      ],
+    )) > 0
+  );
+}
+
+/**
+ * Releases a worker's active lease on `(phone, minute)`. Deletes unrecorded `'Snapshot pending'` placeholder rows
+ * created by `claimSnapshotLease` (e.g. when aborted before recording), otherwise clears the lease columns.
+ */
+export async function releaseSnapshotLease(
+  store: Store,
+  phone: string,
+  minute: string,
+  workerId: string,
+): Promise<boolean> {
+  const phoneKey = phoneDigits(phone);
+  const deleted = await run(
+    store,
+    `DELETE FROM snapshots
+     WHERE phone = $1 AND minute = $2 AND locked_by = $3
+       AND attempts = 0 AND error = 'Snapshot pending' AND files = '[]'::jsonb`,
+    [phoneKey, minute, workerId],
+  );
+  if (deleted > 0) return true;
+  return (
+    (await run(
+      store,
+      `UPDATE snapshots
+       SET locked_until = NULL, locked_by = NULL
+       WHERE phone = $1 AND minute = $2 AND locked_by = $3`,
+      [phoneKey, minute, workerId],
+    )) > 0
+  );
+}
+
+function isOrphanStage(
+  itemPath: string,
+  minute: string,
+  name: string,
+  activeLeases: Map<string, string>,
+  now: number,
+): boolean {
+  const workerId = name.slice('.stage-'.length);
+  if (activeLeases.get(minute) === workerId) return false;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed snapshot staging directory
+  return fs.statSync(itemPath).mtimeMs < now - DEFAULT_SNAPSHOT_LEASE_MS;
+}
+
+function dirBytes(folder: string): number {
+  let bytes = 0;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed snapshot staging directory
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const full = path.join(folder, entry.name);
+    if (entry.isDirectory()) bytes += dirBytes(full);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- entry enumerated from server-managed snapshot staging directory
+    else bytes += fs.statSync(full).size;
+  }
+  return bytes;
 }
 
 /**
@@ -280,6 +372,15 @@ export async function tidySnapshots(
     const start = minuteStart(minute);
     return cutoff !== null && start !== null && start < cutoff;
   };
+  const phoneKey = phoneDigits(phone);
+  const activeLeases = new Map<string, string>();
+  for (const row of await all<{ minute: string; locked_by: string }>(
+    store,
+    'SELECT minute, locked_by FROM snapshots WHERE phone = $1 AND locked_by IS NOT NULL AND locked_until > now()',
+    [phoneKey],
+  )) {
+    activeLeases.set(row.minute, row.locked_by);
+  }
   const folder = path.join(dir, 'snapshots');
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshots directory
   if (fs.existsSync(folder)) {
@@ -288,13 +389,25 @@ export async function tidySnapshots(
       if (!entry.isDirectory()) continue;
       const sub = path.join(folder, entry.name);
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- subdirectory enumerated under gate snapshots directory
-      for (const file of fs.readdirSync(sub)) {
-        if (!LEFTOVER.test(file)) continue;
+      for (const item of fs.readdirSync(sub, { withFileTypes: true })) {
+        const itemPath = path.join(sub, item.name);
+        if (
+          item.isDirectory() &&
+          item.name.startsWith('.stage-') &&
+          isOrphanStage(itemPath, entry.name, item.name, activeLeases, now)
+        ) {
+          out.leftovers++;
+          out.leftoverBytes += dirBytes(itemPath);
+          fs.rmSync(itemPath, { recursive: true, force: true });
+          continue;
+        }
+        if (item.isDirectory() || !LEFTOVER.test(item.name)) continue;
         out.leftovers++;
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- leftover temp file under gate snapshots directory
-        out.leftoverBytes += fs.statSync(path.join(sub, file)).size;
-        fs.rmSync(path.join(sub, file), { force: true });
+        out.leftoverBytes += fs.statSync(itemPath).size;
+        fs.rmSync(itemPath, { force: true });
       }
+      if (activeLeases.has(entry.name)) continue;
       if (entry.name === 'live' || !old(entry.name)) {
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- removes empty directory under gate snapshots directory
         if (!fs.readdirSync(sub).length) fs.rmdirSync(sub);
@@ -307,12 +420,12 @@ export async function tidySnapshots(
       fs.rmSync(sub, { recursive: true, force: true });
     }
   }
-  const phoneKey = phoneDigits(phone);
   for (const row of await all<SnapshotRow>(
     store,
     "SELECT * FROM snapshots WHERE phone = $1 AND status <> 'removed'",
     [phoneKey],
   )) {
+    if (activeLeases.has(row.minute)) continue;
     if (!row.files.length) continue;
     const left = old(row.minute)
       ? []

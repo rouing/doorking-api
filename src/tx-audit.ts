@@ -24,6 +24,29 @@ import type {
 } from './types.ts';
 
 const DAY_MS = 86400000;
+const AUDIT_PAGE_SIZE = 5_000;
+const AUDIT_MAX_PAGES = 10;
+
+async function readBoundedAuditRecords(
+  store: Store,
+  phone: string,
+  systemFamily: SystemFamily,
+): Promise<RcvRecord[]> {
+  const records: RcvRecord[] = [];
+  let before: number | undefined;
+  for (let pageIndex = 0; pageIndex < AUDIT_MAX_PAGES; pageIndex++) {
+    const page = await readTransactionPage(store, phone, {
+      before,
+      limit: AUDIT_PAGE_SIZE,
+      systemFamily,
+    });
+    if (!page.records.length) break;
+    records.push(...page.records);
+    if (page.next === null || (before !== undefined && page.next >= before)) break;
+    before = page.next;
+  }
+  return records;
+}
 
 type ResidentState = WorkingState['residents'][number];
 type CardState = WorkingState['cards'][number];
@@ -361,8 +384,8 @@ export async function buildAccessAudit(
   }: { days?: number; now?: number; systemFamily?: SystemFamily } = {},
 ): Promise<AccessAuditReply> {
   const resolvedFamily = systemFamily ?? (await getGateFamily(store, phone));
-  const [{ records }, working, snapshots] = await Promise.all([
-    readTransactionPage(store, phone, { systemFamily: resolvedFamily }),
+  const [records, working, snapshots] = await Promise.all([
+    readBoundedAuditRecords(store, phone, resolvedFamily),
     loadWorkingState(store, phone),
     listSnapshots(store, phone),
   ]);

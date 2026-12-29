@@ -24,7 +24,12 @@ import type { SnapshotsModule } from '../snapshots.ts';
 import type { WebhooksModule } from '../webhooks.ts';
 import { logger, withLogContext } from '../../src/logging.ts';
 import type { AlexaNotifier } from './alexa-notifier.ts';
-import { DELETING_GATE_TEXT, type LockManager } from './lock-manager.ts';
+import { DELETING_GATE_TEXT, type AccountHold, type LockManager } from './lock-manager.ts';
+
+export interface ClaimOwner {
+  signal: AbortSignal;
+  confirm: () => Promise<void>;
+}
 
 export type JobsDeps = ContextModule &
   EditingModule &
@@ -49,6 +54,7 @@ export interface PullSendBridge {
   startPull: (
     gate: Gate,
     what: dk.PullKind,
+    claim: AccountHold,
     info?: JobInfo,
     steps?: PullSteps,
   ) => Promise<JobState>;
@@ -103,13 +109,14 @@ export function createTransfersCore(
   const { transportFor } = deps;
   const {
     jobs,
-    accountBusy,
+    accountBusyLocal,
     lockKeyOf,
     acquireAccount,
+    adoptClaim,
     clearBuzzTimer,
     currentJob,
     isDeleting,
-    releaseAccount,
+    releaseAccountAsync,
     requireSameConnection,
     setLeaseExpiryHandler,
     trackBuzzTimer,
@@ -133,11 +140,12 @@ export function createTransfersCore(
         phase: job.state === 'running' ? phase : null,
       };
     }
-    const showStatus = accountBusy(gate) || bridgeOffline(gate);
+    const busyNow = accountBusyLocal(gate);
+    const showStatus = busyNow || bridgeOffline(gate);
     return {
       state: 'idle',
       log: [],
-      busyElsewhere: accountBusy(gate),
+      busyElsewhere: busyNow,
       percent: showStatus ? percent : null,
       phase: showStatus ? phase : null,
       ...(bridgeOffline(gate) ? { linkOffline: true as const } : {}),
@@ -294,14 +302,20 @@ export function createTransfersCore(
   function startJob(
     gate: Gate,
     what: string,
+    claim: AccountHold,
     makeRequest: () => Promise<SessionRequest>,
-    run: (log: (line: string) => void, request: SessionRequest) => Promise<void>,
+    run: (log: (line: string) => void, request: SessionRequest, owner: ClaimOwner) => Promise<void>,
     info: JobInfo = {},
   ): Promise<JobState> {
-    if (isDeleting(gate.phoneNumber)) throw dk.httpError(DELETING_GATE_TEXT, 409);
+    if (isDeleting(gate.phoneNumber)) {
+      void releaseAccountAsync(claim, 'failed');
+      throw dk.httpError(DELETING_GATE_TEXT, 409);
+    }
     if (!capsOf(gate).serverInitiated) {
+      void releaseAccountAsync(claim, 'failed');
       throw dk.httpError(dk.LOCAL_SERIAL_ONLY, 409);
     }
+    const { signal, confirm, release } = adoptClaim(claim);
     const startedAt = new Date();
     const job: JobState = {
       state: 'running',
@@ -345,7 +359,7 @@ export function createTransfersCore(
           log(
             `Starting ${info.scheduled ? 'scheduled ' : ''}${what === 'send' ? 'send' : `${what} pull`} by ${gate.actor}: ${JSON.stringify(dk.maskRequest(request, gate.user))}`,
           );
-          await run(log, request);
+          await run(log, request, { signal, confirm });
         })()
           .then(
             () => null as (Error & { code?: string }) | null,
@@ -361,17 +375,26 @@ export function createTransfersCore(
           )
           .then(async (pullErr) => {
             let added = true;
+            let nextState: 'done' | 'failed';
+            let nextError: string | undefined;
+            let nextErrorCode: JobState['errorCode'];
             if (info.adding) {
               added = await getPullSend().finishAdding(gate, job, pullErr, log);
-              job.state = added ? 'done' : 'failed';
+              nextState = added ? 'done' : 'failed';
             } else if (pullErr) {
-              job.error = pullErr.message;
+              nextError = pullErr.message;
               if (pullErr.code === BOARD_CHANGED_OUT_OF_BAND)
-                job.errorCode = BOARD_CHANGED_OUT_OF_BAND;
-              job.state = 'failed';
+                nextErrorCode = BOARD_CHANGED_OUT_OF_BAND;
+              nextState = 'failed';
             } else {
-              job.state = 'done';
+              nextState = 'done';
             }
+            // Release DB job + advisory lock + relayCalls before publishing terminal state so a client
+            // observing done/failed never hits a transient 409 on the next request.
+            await release(nextState);
+            if (nextError !== undefined) job.error = nextError;
+            if (nextErrorCode !== undefined) job.errorCode = nextErrorCode;
+            job.state = nextState;
             const finishedAt = new Date();
             job.finishedAt = finishedAt;
             emitJobUpdate();
@@ -450,10 +473,11 @@ export function createTransfersCore(
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @returns Promise resolving to `JobState`.
    */
-  function startLoginCheck(gate: Gate): Promise<JobState> {
+  function startLoginCheck(gate: Gate, claim: AccountHold): Promise<JobState> {
     return getPullSend().startPull(
       gate,
       'residents',
+      claim,
       {},
       {
         // Hold rows written after the route's guard are seen here, before any board contact.
@@ -579,6 +603,7 @@ export function createTransfersCore(
     }
     const seconds = Math.min(15, Math.max(2, Math.round(pulseSeconds || 4)));
     const account = await acquireAccount(gate);
+    const { confirm, release } = adoptClaim(account);
     let releaseScheduled = false;
     try {
       await requireSameConnection(gate);
@@ -603,6 +628,7 @@ export function createTransfersCore(
           .warn`Gate ${gate.phoneNumber}: relay hold reconcile failed before pulse: ${(err as Error).message}`;
       }
       if (target?.code === '1') return { alreadyOpen: true };
+      await confirm();
       const safetyRelease = new Date(Date.now() + Math.max(seconds + 20, 30) * 1000);
       const cause: dk.AlexaChangeCause = opts?.cause ?? 'APP_INTERACTION';
       let dispatched = false;
@@ -685,7 +711,7 @@ export function createTransfersCore(
               .warn`Gate ${gate.phoneNumber}: Buzz Me In release failed (safety timer stays armed): ${(err as Error).message}`;
           } finally {
             clearBuzzTimer(gate.phoneNumber, timer);
-            releaseAccount(account);
+            await release();
             // Always broadcast: on failed release the hold row remains, so Alexa never reports LOCKED.
             broadcastRelayChange(gate, 'buzz_done', { relays: [relay], useOpenerCause: true });
           }
@@ -694,7 +720,7 @@ export function createTransfersCore(
       trackBuzzTimer(gate.phoneNumber, timer);
       return { alreadyOpen: false };
     } finally {
-      if (!releaseScheduled) releaseAccount(account);
+      if (!releaseScheduled) await release();
     }
   }
 

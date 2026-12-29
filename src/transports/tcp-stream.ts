@@ -11,7 +11,7 @@ import dns from 'node:dns/promises';
 import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
 import type { TransportsConfig } from '../config.ts';
-import { byteStreamOf, linkError } from './node-stream.ts';
+import { abortProtocolError, byteStreamOf, linkError } from './node-stream.ts';
 import type { ByteStream } from '@rouing/doorking-protocol/series30';
 import { checkNetHost, checkNetPort } from './link-target.ts';
 
@@ -107,7 +107,9 @@ export async function validateNetworkTarget(
   port: number,
   cfg: TransportsConfig['network'],
   lookupFn: LookupFn = defaultLookup,
+  signal?: AbortSignal,
 ): Promise<NetworkTarget> {
+  if (signal?.aborted) throw abortProtocolError(signal);
   if (!cfg.enabled) throw httpError('Network gate connections are turned off on this server', 403);
   const checkedPort = checkNetPort(port);
   if (!cfg.allowedPorts.includes(checkedPort))
@@ -122,9 +124,21 @@ export async function validateNetworkTarget(
     resolved = [{ address: name, family: name.includes(':') ? 6 : 4 }];
   } else {
     try {
-      resolved = await lookupFn(name);
-    } catch {
-      throw linkError('The gate host could not be resolved', 400, name);
+      if (signal) {
+        const { promise: abortPromise, reject: rejectAbort } = Promise.withResolvers<never>();
+        const onAbort = () => rejectAbort(abortProtocolError(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          resolved = await Promise.race([lookupFn(name), abortPromise]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
+      } else {
+        resolved = await lookupFn(name);
+      }
+    } catch (err) {
+      if (signal?.aborted) throw abortProtocolError(signal);
+      throw linkError('The gate host could not be resolved', 400, name, undefined, err);
     }
     if (!resolved.length) throw linkError('The gate host could not be resolved', 400, name);
   }
@@ -142,57 +156,72 @@ export async function validateNetworkTarget(
  * @param target - From validateNetworkTarget.
  * @returns The ByteStream.
  */
-export function openTcpStream(target: NetworkTarget): Promise<ByteStream> {
+export function openTcpStream(target: NetworkTarget, signal?: AbortSignal): Promise<ByteStream> {
+  if (signal?.aborted) return Promise.reject(abortProtocolError(signal));
   const shown = `${target.ip}:${target.port}`;
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({
-      host: target.ip,
-      port: target.port,
-      family: target.family,
-    });
-    socket.setNoDelay(true);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(linkError('Could not connect to the gate (timed out)', 502, shown));
-    }, TCP_CONNECT_TIMEOUT_MS);
-    timer.unref();
-    socket.once('error', (err) => {
-      clearTimeout(timer);
-      const code = (err as { code?: string }).code;
-      reject(
-        linkError(
-          `Could not connect to the gate${code ? ` (${code})` : ''}`,
-          502,
-          `${shown}: ${err.message}`,
-        ),
-      );
-    });
-    socket.once('connect', () => {
-      clearTimeout(timer);
-      socket.removeAllListeners('error');
-      resolve(
-        byteStreamOf(
-          socket,
-          () =>
-            new Promise<void>((done) => {
-              if (socket.destroyed) {
-                done();
-                return;
-              }
-              const fallback = setTimeout(() => {
-                socket.destroy();
-                done();
-              }, 1000);
-              fallback.unref();
-              socket.end(() => {
-                clearTimeout(fallback);
-                socket.destroy();
-                done();
-              });
-            }),
-          TCP_OPERATION_TIMEOUT_MS,
-        ),
-      );
-    });
+  const { promise, resolve, reject } = Promise.withResolvers<ByteStream>();
+  const socket = net.createConnection({
+    host: target.ip,
+    port: target.port,
+    family: target.family,
   });
+  socket.setNoDelay(true);
+  const cleanup = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  };
+  const onAbort = () => {
+    cleanup();
+    socket.destroy();
+    reject(abortProtocolError(signal as AbortSignal));
+  };
+  const timer = setTimeout(() => {
+    cleanup();
+    socket.destroy();
+    reject(linkError('Could not connect to the gate (timed out)', 502, shown));
+  }, TCP_CONNECT_TIMEOUT_MS);
+  timer.unref();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  socket.once('error', (err) => {
+    cleanup();
+    const code = 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+    reject(
+      linkError(
+        `Could not connect to the gate${code ? ` (${code})` : ''}`,
+        502,
+        `${shown}: ${err.message}`,
+        undefined,
+        err,
+      ),
+    );
+  });
+  socket.once('connect', () => {
+    cleanup();
+    socket.removeAllListeners('error');
+    resolve(
+      byteStreamOf(
+        socket,
+        () => {
+          const { promise: closePromise, resolve: done } = Promise.withResolvers<void>();
+          if (socket.destroyed) {
+            done();
+            return closePromise;
+          }
+          const fallback = setTimeout(() => {
+            socket.destroy();
+            done();
+          }, 1000);
+          fallback.unref();
+          socket.end(() => {
+            clearTimeout(fallback);
+            socket.destroy();
+            done();
+          });
+          return closePromise;
+        },
+        TCP_OPERATION_TIMEOUT_MS,
+      ),
+    );
+  });
+  return promise;
 }

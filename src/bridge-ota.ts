@@ -52,7 +52,18 @@ export interface BridgeOtaRelease {
   filePath: string;
   notes: string | null;
   uploadedBy: string | null;
+  gatePhone: string | null;
+  source: 'github' | 'custom';
+  quarantinedAt: string | null;
   createdAt: string;
+}
+
+export type PublicBridgeOtaRelease = Omit<BridgeOtaRelease, 'filePath'>;
+
+/** Strips server-internal `filePath` before returning an OTA release in any API response. */
+export function publicOtaRelease(release: BridgeOtaRelease): PublicBridgeOtaRelease {
+  const { filePath: _filePath, ...pub } = release;
+  return pub;
 }
 
 export interface CreateOtaReleaseInput {
@@ -64,6 +75,8 @@ export interface CreateOtaReleaseInput {
   pqSig?: unknown;
   notes?: string | null;
   uploadedBy?: string | null;
+  gatePhone?: string | null;
+  source?: 'github' | 'custom';
   mediaDir: string;
 }
 
@@ -118,6 +131,7 @@ export interface OtaResultFrame {
 export interface ConsumedOtaToken {
   deviceId: string;
   releaseId: string;
+  gatePhone: string | null;
 }
 
 /** 400 validation error for OTA release uploads, queries, or metadata (`AC-35`, `DB-9`, `DB-10`). */
@@ -305,7 +319,7 @@ export function otaArtifactPathFor(mediaDir: string, releaseId: string): string 
   return resolved;
 }
 
-async function writeOtaArtifactAtomic(
+async function writeOtaArtifactNoClobber(
   mediaDir: string,
   releaseId: string,
   data: Buffer,
@@ -315,16 +329,29 @@ async function writeOtaArtifactAtomic(
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-controlled OTA storage directory
   await fs.promises.mkdir(otaDir, { recursive: true, mode: 0o755 });
   const tmpPath = path.join(otaDir, `.${releaseId}.${crypto.randomBytes(8).toString('hex')}.tmp`);
+  let linked = false;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated randomBytes temp file inside OTA directory
-    await fs.promises.writeFile(tmpPath, data, { mode: 0o644 });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-generated randomBytes temp file with exclusive 'wx' create
+    const handle = await fs.promises.open(tmpPath, 'wx', 0o644);
+    try {
+      await handle.writeFile(data);
+    } finally {
+      await handle.close();
+    }
+    // POSIX link() atomically publishes the file without overwriting any existing artifact.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated OTA artifact path inside OTA directory
-    await fs.promises.rename(tmpPath, targetPath);
+    await fs.promises.link(tmpPath, targetPath);
+    linked = true;
     return targetPath;
   } catch (err) {
+    if (linked) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cleanup of newly linked file on error
+      await fs.promises.unlink(targetPath).catch(() => {});
+    }
+    throw err;
+  } finally {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- cleanup of server-generated temp file in OTA directory
     await fs.promises.unlink(tmpPath).catch(() => {});
-    throw err;
   }
 }
 
@@ -338,10 +365,18 @@ interface BridgeOtaReleaseRow {
   file_path: string;
   notes: string | null;
   uploaded_by: string | null;
-  created_at: string;
+  gate_phone: string | null;
+  source: 'github' | 'custom';
+  quarantined_at: string | Date | null;
+  created_at: string | Date;
 }
 
-const SELECT_RELEASE_COLS = `id, board_variant, version, sha256, size_bytes, pq_sig, file_path, notes, uploaded_by, created_at`;
+const SELECT_RELEASE_COLS = `id, board_variant, version, sha256, size_bytes, pq_sig, file_path, notes, uploaded_by, gate_phone, source, quarantined_at, created_at`;
+
+function toIsoNullable(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
 
 function rowToRelease(row: BridgeOtaReleaseRow): BridgeOtaRelease {
   return {
@@ -354,19 +389,27 @@ function rowToRelease(row: BridgeOtaReleaseRow): BridgeOtaRelease {
     filePath: row.file_path,
     notes: row.notes ?? null,
     uploadedBy: row.uploaded_by ?? null,
-    createdAt: row.created_at,
+    gatePhone: row.gate_phone ?? null,
+    source: row.source === 'github' ? 'github' : 'custom',
+    quarantinedAt: toIsoNullable(row.quarantined_at),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   };
 }
 
-/** Validates, stores the `.bin` artifact atomically, and inserts a `bridge_ota_releases` row (`DB-9`, `DB-10`, `AC-35`). */
+/** Validates, stores the `.bin` artifact with no-clobber writes, and inserts a `bridge_ota_releases` row with a server-generated immutable ID. */
 export async function createOtaRelease(
   store: Store,
   input: CreateOtaReleaseInput,
 ): Promise<BridgeOtaRelease> {
-  const id =
-    input.id !== undefined
-      ? validateReleaseId(input.id)
-      : `ota_${crypto.randomBytes(12).toString('hex')}`;
+  if (input.id !== undefined) {
+    throw new BridgeOtaValidationError(
+      'Release IDs are server-generated and cannot be supplied by callers.',
+      'BRIDGE_OTA_INVALID_RELEASE_ID',
+      'id',
+    );
+  }
+  const id = `ota_${crypto.randomBytes(16).toString('hex')}`;
   const boardVariant = parseBoardVariant(input.boardVariant);
   const version = validateOtaVersion(input.version);
   const { buffer, sha256, sizeBytes } = validateOtaBinary(input.binary, input.sha256);
@@ -377,14 +420,21 @@ export async function createOtaRelease(
     typeof input.uploadedBy === 'string' && input.uploadedBy.trim().length > 0
       ? input.uploadedBy.trim()
       : null;
+  const gatePhone =
+    typeof input.gatePhone === 'string' && input.gatePhone.trim().length > 0
+      ? input.gatePhone.replace(/\D/g, '') || null
+      : null;
+  const source: 'github' | 'custom' = input.source === 'github' ? 'github' : 'custom';
 
-  const filePath = await writeOtaArtifactAtomic(input.mediaDir, id, buffer);
+  const filePath = await writeOtaArtifactNoClobber(input.mediaDir, id, buffer);
+  let inserted = false;
   try {
     const row = await one<BridgeOtaReleaseRow>(
       store,
       `INSERT INTO bridge_ota_releases
-         (id, board_variant, version, sha256, size_bytes, pq_sig, file_path, notes, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+         (id, board_variant, version, sha256, size_bytes, pq_sig, file_path, notes, uploaded_by, gate_phone, source)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11)
+       ON CONFLICT DO NOTHING
        RETURNING ${SELECT_RELEASE_COLS}`,
       [
         id,
@@ -396,65 +446,165 @@ export async function createOtaRelease(
         filePath,
         notes,
         uploadedBy,
+        gatePhone,
+        source,
       ],
     );
-    if (!row) throw new Error('Failed to insert bridge_ota_releases row');
+    if (!row) {
+      throw new BridgeOtaValidationError(
+        'An identical OTA release already exists.',
+        'BRIDGE_OTA_CONFLICT',
+      );
+    }
+    inserted = true;
     return rowToRelease(row);
-  } catch (err) {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cleans up uploaded artifact after failed DB insert
-    await fs.promises.unlink(filePath).catch(() => {});
-    throw err;
+  } finally {
+    if (!inserted) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cleans up newly created artifact after failed/conflicting DB insert
+      await fs.promises.unlink(filePath).catch(() => {});
+    }
   }
 }
 
-/** Lists OTA releases newest-first, optionally filtered by `boardVariant` (`DB-10`, `AC-35`). */
+export interface ListOtaReleasesOptions {
+  boardVariant?: unknown;
+  isServerAdmin?: boolean;
+  adminGatePhones?: readonly string[];
+  gatePhone?: string | null;
+}
+
+/**
+ * Lists non-quarantined OTA releases newest-first, scoped by caller privilege (`H-05`, `A2-05`).
+ * Always returns global (`gate_phone IS NULL`) releases plus custom releases for allowed gates.
+ */
 export async function listOtaReleases(
   store: Store,
-  opts: { boardVariant?: unknown } = {},
+  opts: ListOtaReleasesOptions = {},
 ): Promise<BridgeOtaRelease[]> {
+  const where: string[] = ['quarantined_at IS NULL'];
+  const params: unknown[] = [];
+
   if (opts.boardVariant !== undefined && opts.boardVariant !== null && opts.boardVariant !== '') {
-    const variant = parseBoardVariant(opts.boardVariant);
-    const rows = await all<BridgeOtaReleaseRow>(
-      store,
-      `SELECT ${SELECT_RELEASE_COLS}
-       FROM bridge_ota_releases
-       WHERE board_variant = $1
-       ORDER BY created_at DESC, id DESC`,
-      [variant],
-    );
-    return rows.map(rowToRelease);
+    params.push(parseBoardVariant(opts.boardVariant));
+    where.push(`board_variant = $${params.length}`);
   }
+
+  const requestedPhone =
+    typeof opts.gatePhone === 'string' ? opts.gatePhone.replace(/\D/g, '') : '';
+  const allowedPhones = (opts.adminGatePhones ?? [])
+    .map((p) => p.replace(/\D/g, ''))
+    .filter(Boolean);
+
+  if (requestedPhone) {
+    const canSeeGate = opts.isServerAdmin || allowedPhones.includes(requestedPhone);
+    if (canSeeGate) {
+      params.push(requestedPhone);
+      where.push(`(gate_phone IS NULL OR gate_phone = $${params.length})`);
+    } else {
+      where.push('gate_phone IS NULL');
+    }
+  } else if (opts.isServerAdmin) {
+    // Server admins see all non-quarantined global and gate-custom releases.
+  } else if (allowedPhones.length > 0) {
+    params.push(allowedPhones);
+    where.push(`(gate_phone IS NULL OR gate_phone = ANY($${params.length}::text[]))`);
+  } else {
+    where.push('gate_phone IS NULL');
+  }
+
   const rows = await all<BridgeOtaReleaseRow>(
     store,
     `SELECT ${SELECT_RELEASE_COLS}
      FROM bridge_ota_releases
+     WHERE ${where.join(' AND ')}
+     ORDER BY created_at DESC, id DESC`,
+    params,
+  );
+  return rows.map(rowToRelease);
+}
+
+async function listGlobalGithubReleases(store: Store): Promise<BridgeOtaRelease[]> {
+  const rows = await all<BridgeOtaReleaseRow>(
+    store,
+    `SELECT ${SELECT_RELEASE_COLS}
+     FROM bridge_ota_releases
+     WHERE gate_phone IS NULL AND source = 'github' AND quarantined_at IS NULL
      ORDER BY created_at DESC, id DESC`,
   );
   return rows.map(rowToRelease);
 }
 
-/** Fetches a single OTA release by ID, returning `null` if missing or invalidly formatted. */
+export interface GetOtaReleaseOptions {
+  gatePhone?: string | null;
+  includeQuarantined?: boolean;
+}
+
+/**
+ * Fetches a single OTA release by ID, enforcing quarantine exclusion and gate scope (`A2-05`).
+ * Passing a `gatePhone` string allows global (`gate_phone IS NULL`) or that gate's custom release;
+ * omitting it or passing `null` restricts lookup strictly to global releases.
+ */
 export async function getOtaRelease(
   store: Store,
   releaseId: string,
+  opts: GetOtaReleaseOptions = {},
 ): Promise<BridgeOtaRelease | null> {
   if (typeof releaseId !== 'string' || !BRIDGE_OTA_RELEASE_ID_RE.test(releaseId)) return null;
+  const where: string[] = ['id = $1'];
+  const params: unknown[] = [releaseId];
+  if (!opts.includeQuarantined) {
+    where.push('quarantined_at IS NULL');
+  }
+  const phoneKey = typeof opts.gatePhone === 'string' ? opts.gatePhone.replace(/\D/g, '') : '';
+  if (phoneKey) {
+    params.push(phoneKey);
+    where.push(`(gate_phone IS NULL OR gate_phone = $${params.length})`);
+  } else {
+    where.push('gate_phone IS NULL');
+  }
+  const row = await one<BridgeOtaReleaseRow>(
+    store,
+    `SELECT ${SELECT_RELEASE_COLS} FROM bridge_ota_releases WHERE ${where.join(' AND ')}`,
+    params,
+  );
+  return row ? rowToRelease(row) : null;
+}
+
+/**
+ * Deletes an OTA release row and its artifact file, enforcing ownership (`A2-10`, `W2A1-19`):
+ * when `opts.gatePhone` is set, only custom releases belonging to that gate can be deleted
+ * (404 for server admins, 403 `SERVER_ADMIN_REQUIRED` otherwise).
+ */
+export async function deleteOtaRelease(
+  store: Store,
+  releaseId: string,
+  opts: { gatePhone: string | null; isServerAdmin: boolean },
+): Promise<boolean> {
+  if (typeof releaseId !== 'string' || !BRIDGE_OTA_RELEASE_ID_RE.test(releaseId)) return false;
   const row = await one<BridgeOtaReleaseRow>(
     store,
     `SELECT ${SELECT_RELEASE_COLS} FROM bridge_ota_releases WHERE id = $1`,
     [releaseId],
   );
-  return row ? rowToRelease(row) : null;
-}
-
-/** Deletes an OTA release row and removes its artifact file if present. */
-export async function deleteOtaRelease(store: Store, releaseId: string): Promise<boolean> {
-  const existing = await getOtaRelease(store, releaseId);
-  if (!existing) return false;
-  const deleted = await run(store, `DELETE FROM bridge_ota_releases WHERE id = $1`, [existing.id]);
+  if (!row) return false;
+  const isGateScoped = opts.gatePhone !== null;
+  const ownerPhone = opts.gatePhone !== null ? opts.gatePhone.replace(/\D/g, '') : '';
+  const isOwnedCustom = Boolean(
+    ownerPhone && row.gate_phone === ownerPhone && row.source === 'custom',
+  );
+  if (opts.isServerAdmin) {
+    if (isGateScoped && !isOwnedCustom) return false;
+  } else if (!isOwnedCustom) {
+    throw httpError(
+      "Only a server administrator can delete global or other gates' OTA releases.",
+      403,
+      'SERVER_ADMIN_REQUIRED',
+    );
+  }
+  const deleted = await run(store, `DELETE FROM bridge_ota_releases WHERE id = $1`, [row.id]);
   if (deleted > 0) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- deletes verified OTA artifact path stored in DB
-    await fs.promises.unlink(existing.filePath).catch(() => {});
+    await fs.promises.unlink(row.file_path).catch(() => {});
     return true;
   }
   return false;
@@ -476,11 +626,12 @@ export function assertOtaVariantMatch(
 interface OtaTokenEntry {
   deviceId: string;
   releaseId: string;
+  gatePhone: string | null;
   expiresAt: number;
 }
 
 /**
- * Single-use, short-lived `otaToken` registry scoped to `(deviceId, releaseId)` (`SB-31`).
+ * Single-use, short-lived `otaToken` registry scoped to `(deviceId, releaseId, gatePhone)` (`SB-31`, `W2A1-18`).
  */
 export class BridgeOtaTokenRegistry {
   private readonly tokens = new Map<string, OtaTokenEntry>();
@@ -496,7 +647,12 @@ export class BridgeOtaTokenRegistry {
     }
   }
 
-  issue(deviceId: string, releaseId: string, ttlMs = BRIDGE_OTA_DEFAULT_TOKEN_TTL_MS): string {
+  issue(
+    deviceId: string,
+    releaseId: string,
+    gatePhone: string | null = null,
+    ttlMs = BRIDGE_OTA_DEFAULT_TOKEN_TTL_MS,
+  ): string {
     if (!deviceId || typeof deviceId !== 'string') {
       throw new BridgeOtaValidationError(
         'deviceId must be a non-empty string.',
@@ -514,10 +670,13 @@ export class BridgeOtaTokenRegistry {
     }
     const nowMs = this.now();
     this.purgeExpired(nowMs);
+    const normalizedPhone =
+      typeof gatePhone === 'string' ? gatePhone.replace(/\D/g, '') || null : null;
     const token = crypto.randomBytes(32).toString('hex');
     this.tokens.set(token, {
       deviceId,
       releaseId,
+      gatePhone: normalizedPhone,
       expiresAt: nowMs + ttlMs,
     });
     return token;
@@ -534,7 +693,11 @@ export class BridgeOtaTokenRegistry {
     }
     if (entry.releaseId !== releaseId) return null;
     this.tokens.delete(token);
-    return { deviceId: entry.deviceId, releaseId: entry.releaseId };
+    return {
+      deviceId: entry.deviceId,
+      releaseId: entry.releaseId,
+      gatePhone: entry.gatePhone,
+    };
   }
 
   revokeForDevice(deviceId: string): number {
@@ -560,13 +723,14 @@ export class BridgeOtaTokenRegistry {
 
 const defaultTokenRegistry = new BridgeOtaTokenRegistry();
 
-/** Issues a 32-byte random hex `otaToken` scoped to `(deviceId, releaseId)` (`SB-31`). */
+/** Issues a 32-byte random hex `otaToken` scoped to `(deviceId, releaseId, gatePhone)` (`SB-31`, `W2A1-18`). */
 export function issueOtaToken(
   deviceId: string,
   releaseId: string,
+  gatePhone: string | null = null,
   ttlMs = BRIDGE_OTA_DEFAULT_TOKEN_TTL_MS,
 ): string {
-  return defaultTokenRegistry.issue(deviceId, releaseId, ttlMs);
+  return defaultTokenRegistry.issue(deviceId, releaseId, gatePhone, ttlMs);
 }
 
 /** Verifies `token` is unexpired and matches `releaseId`, then immediately deletes it (single-use) (`SB-31`). */
@@ -1224,7 +1388,7 @@ export async function fetchGithubLatestBridgeRelease(
     githubLatestCache.set(repo, cached);
   }
 
-  const existing = await listOtaReleases(store);
+  const existing = await listGlobalGithubReleases(store);
   const variants: GithubOtaVariantStatus[] = [];
   for (const key of BRIDGE_BOARD_VARIANTS) {
     const v = cached.variants[key];
@@ -1309,18 +1473,22 @@ export async function importGithubBridgeRelease(
   }
 
   const sha256SumsAsset = findGithubAsset(release, 'SHA256SUMS');
-  let sha256Sums: Map<string, string> | null = null;
-  if (sha256SumsAsset) {
-    const sumsBuf = await fetchGithubAssetBuffer(
-      sha256SumsAsset,
-      fetchImpl,
-      GITHUB_OTA_API_TIMEOUT_MS,
-      262_144,
+  if (!sha256SumsAsset) {
+    throw new BridgeOtaValidationError(
+      'GitHub release is missing required SHA256SUMS asset.',
+      'BRIDGE_OTA_MISSING_SHA256SUMS',
+      'sha256',
     );
-    sha256Sums = parseSha256Sums(sumsBuf.toString('utf8'));
   }
+  const sumsBuf = await fetchGithubAssetBuffer(
+    sha256SumsAsset,
+    fetchImpl,
+    GITHUB_OTA_API_TIMEOUT_MS,
+    262_144,
+  );
+  const sha256Sums = parseSha256Sums(sumsBuf.toString('utf8'));
 
-  const existingReleases = await listOtaReleases(store);
+  const existingReleases = await listGlobalGithubReleases(store);
   const imported: BridgeOtaRelease[] = [];
   const skipped: BridgeOtaRelease[] = [];
   const notes =
@@ -1359,29 +1527,53 @@ export async function importGithubBridgeRelease(
         'sha256',
       );
     }
-    if (sha256Sums !== null) {
-      const expectedFromSums =
-        sha256Sums.get(variant.ota) ?? sha256Sums.get(path.posix.basename(variant.ota));
-      if (!expectedFromSums || expectedFromSums !== computedSha256) {
-        throw new BridgeOtaValidationError(
-          `Downloaded ${variant.ota} SHA-256 (${computedSha256}) does not match SHA256SUMS.`,
-          'BRIDGE_OTA_SHA256_MISMATCH',
-          'sha256',
-        );
-      }
+    const expectedFromSums =
+      sha256Sums.get(variant.ota) ?? sha256Sums.get(path.posix.basename(variant.ota));
+    if (!expectedFromSums || expectedFromSums !== computedSha256) {
+      throw new BridgeOtaValidationError(
+        `Downloaded ${variant.ota} SHA-256 (${computedSha256}) does not match SHA256SUMS.`,
+        'BRIDGE_OTA_SHA256_MISMATCH',
+        'sha256',
+      );
     }
 
-    const created = await createOtaRelease(store, {
-      version: manifest.version,
-      boardVariant: variant.boardVariant,
-      binary,
-      sha256: computedSha256,
-      notes,
-      pqSig: variant.pqSig ?? null,
-      uploadedBy: userId,
-      mediaDir,
-    });
-    imported.push(created);
+    try {
+      const created = await createOtaRelease(store, {
+        version: manifest.version,
+        boardVariant: variant.boardVariant,
+        binary,
+        sha256: computedSha256,
+        notes,
+        pqSig: variant.pqSig ?? null,
+        uploadedBy: userId,
+        gatePhone: null,
+        source: 'github',
+        mediaDir,
+      });
+      imported.push(created);
+    } catch (err) {
+      if (err instanceof BridgeOtaValidationError && err.code === 'BRIDGE_OTA_CONFLICT') {
+        // Concurrent import won the unique index; re-fetch the winning row (A4-05).
+        const winner = await one<BridgeOtaReleaseRow>(
+          store,
+          `SELECT ${SELECT_RELEASE_COLS}
+           FROM bridge_ota_releases
+           WHERE board_variant = $1 AND sha256 = $2
+             AND gate_phone IS NULL AND source = 'github' AND quarantined_at IS NULL
+           LIMIT 1`,
+          [variant.boardVariant, computedSha256],
+        );
+        if (!winner) {
+          throw new Error(
+            `Concurrent GitHub OTA import conflict for ${variant.boardVariant} (${computedSha256}); retry import.`,
+            { cause: err },
+          );
+        }
+        skipped.push(rowToRelease(winner));
+        continue;
+      }
+      throw err;
+    }
   }
 
   return {
@@ -1592,16 +1784,52 @@ export async function fetchGithubAppBridgeBinary(
   };
 }
 
+function compareBridgeVersions(a: string, b: string): number {
+  const normA = a.replace(/^v/i, '');
+  const normB = b.replace(/^v/i, '');
+  const partsA = normA.split(/[-+]/, 1)[0]?.split('.').map(Number) ?? [];
+  const partsB = normB.split(/[-+]/, 1)[0]?.split('.').map(Number) ?? [];
+  const allNumeric =
+    partsA.length > 0 &&
+    partsB.length > 0 &&
+    partsA.every((n) => Number.isFinite(n)) &&
+    partsB.every((n) => Number.isFinite(n));
+  if (allNumeric) {
+    const len = Math.max(partsA.length, partsB.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (partsA[i] ?? 0) - (partsB[i] ?? 0);
+      if (diff !== 0) return diff;
+    }
+    const preA = normA.includes('-');
+    const preB = normB.includes('-');
+    if (preA !== preB) return preA ? -1 : 1;
+  }
+  return normA.localeCompare(normB, undefined, { numeric: true });
+}
+
+function pickHighestVersionRow(rows: BridgeOtaReleaseRow[]): BridgeOtaReleaseRow | undefined {
+  let best = rows[0];
+  for (let i = 1; i < rows.length; i++) {
+    const candidate = rows[i];
+    if (best && candidate && compareBridgeVersions(candidate.version, best.version) > 0) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 /**
  * Resolves an OTA release for `boardVariant` by `'latest'` or a specific version string
- * (with leading `'v'` stripped). Checks local DB and auto-pulls from GitHub Releases as needed;
- * for `'latest'`, falls back to the newest DB release for `boardVariant` if GitHub is unreachable.
+ * (with leading `'v'` stripped). Checks local DB first — active gate-scoped custom releases,
+ * then active global releases (picking the highest version for `'latest'`) — and falls back to
+ * a fresh SHA256SUMS-verified GitHub Release import when no stored release matches.
  */
 export async function resolveBridgeOtaRelease(
   store: Store,
   opts: {
     boardVariant: BridgeBoardVariant;
     version: string;
+    gatePhone?: string | null;
     mediaDir?: string;
     fetchImpl?: typeof fetch;
   },
@@ -1613,37 +1841,49 @@ export async function resolveBridgeOtaRelease(
   if (!normalized) return null;
 
   const mediaDir = opts.mediaDir ?? DEFAULT_MEDIA_DIR;
+  const gatePhone =
+    typeof opts.gatePhone === 'string' ? opts.gatePhone.replace(/\D/g, '') || null : null;
 
-  if (isLatest) {
-    try {
-      const pulled = await importGithubBridgeRelease(store, 'bridge_console', {
-        boardVariant,
-        mediaDir,
-        fetchImpl: opts.fetchImpl,
-      });
-      const hit = pulled.imported[0] ?? pulled.skipped[0];
-      if (hit) return hit;
-    } catch (err) {
-      logger('bridge')
-        .warn`GitHub OTA latest fetch failed for ${boardVariant}, falling back to DB releases: ${(err as Error).message}`;
-    }
-    const existing = await listOtaReleases(store, { boardVariant });
-    return existing[0] ?? null;
+  // Precedence (A2-05, A3-01): (1) gate-scoped custom -> (2) global -> (3) fresh GitHub SHA256SUMS-verified import.
+  if (gatePhone) {
+    const gateCustomRows = await all<BridgeOtaReleaseRow>(
+      store,
+      `SELECT ${SELECT_RELEASE_COLS}
+       FROM bridge_ota_releases
+       WHERE board_variant = $1 AND gate_phone = $2 AND source = 'custom' AND quarantined_at IS NULL
+       ORDER BY created_at DESC, id DESC`,
+      [boardVariant, gatePhone],
+    );
+    const gateHit = isLatest
+      ? pickHighestVersionRow(gateCustomRows)
+      : gateCustomRows.find((r) => r.version.replace(/^v/i, '') === normalized);
+    if (gateHit) return rowToRelease(gateHit);
   }
 
-  const dbReleases = await listOtaReleases(store, { boardVariant });
-  const existing = dbReleases.find((r) => r.version.replace(/^v/i, '') === normalized);
-  if (existing) return existing;
+  const globalRows = await all<BridgeOtaReleaseRow>(
+    store,
+    `SELECT ${SELECT_RELEASE_COLS}
+     FROM bridge_ota_releases
+     WHERE board_variant = $1 AND gate_phone IS NULL AND quarantined_at IS NULL
+     ORDER BY created_at DESC, id DESC`,
+    [boardVariant],
+  );
+  const globalHit = isLatest
+    ? pickHighestVersionRow(globalRows)
+    : globalRows.find((r) => r.version.replace(/^v/i, '') === normalized);
+  if (globalHit) return rowToRelease(globalHit);
 
   try {
     const pulled = await importGithubBridgeRelease(store, 'bridge_console', {
-      tag: `v${normalized}`,
+      ...(isLatest ? {} : { tag: `v${normalized}` }),
       boardVariant,
       mediaDir,
       fetchImpl: opts.fetchImpl,
     });
     return pulled.imported[0] ?? pulled.skipped[0] ?? null;
-  } catch {
+  } catch (err) {
+    logger('bridge')
+      .warn`GitHub OTA fetch failed for ${boardVariant} (${normalized}): ${(err as Error).message}`;
     return null;
   }
 }

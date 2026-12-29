@@ -202,34 +202,46 @@ test('SB-31: otaToken scoping, expiry, single-use, and device revocation', () =>
   let nowMs = 1_700_000_000_000;
   const registry = new BridgeOtaTokenRegistry(() => nowMs);
 
-  const tok1 = registry.issue('dev_aaa', 'rel_1');
+  const tok1 = registry.issue('dev_aaa', 'rel_1', '555-123-4567');
   assert.match(tok1, /^[0-9a-f]{64}$/);
 
   // Wrong releaseId is rejected without consuming the token.
   assert.equal(registry.consume(tok1, 'rel_other'), null);
-  assert.deepEqual(registry.consume(tok1, 'rel_1'), { deviceId: 'dev_aaa', releaseId: 'rel_1' });
+  assert.deepEqual(registry.consume(tok1, 'rel_1'), {
+    deviceId: 'dev_aaa',
+    releaseId: 'rel_1',
+    gatePhone: '5551234567',
+  });
   // Single-use: second consume returns null.
   assert.equal(registry.consume(tok1, 'rel_1'), null);
 
   // Expiry check.
-  const tokExp = registry.issue('dev_aaa', 'rel_1', 5_000);
+  const tokExp = registry.issue('dev_aaa', 'rel_1', '5551234567', 5_000);
   nowMs += 5_000;
   assert.equal(registry.consume(tokExp, 'rel_1'), null);
 
   // Device revocation removes only that device's tokens.
   const tokA1 = registry.issue('dev_aaa', 'rel_1');
   const tokA2 = registry.issue('dev_aaa', 'rel_2');
-  const tokB1 = registry.issue('dev_bbb', 'rel_1');
+  const tokB1 = registry.issue('dev_bbb', 'rel_1', '5559990000');
   assert.equal(registry.revokeForDevice('dev_aaa'), 2);
   assert.equal(registry.consume(tokA1, 'rel_1'), null);
   assert.equal(registry.consume(tokA2, 'rel_2'), null);
-  assert.deepEqual(registry.consume(tokB1, 'rel_1'), { deviceId: 'dev_bbb', releaseId: 'rel_1' });
+  assert.deepEqual(registry.consume(tokB1, 'rel_1'), {
+    deviceId: 'dev_bbb',
+    releaseId: 'rel_1',
+    gatePhone: '5559990000',
+  });
 
   // Module-level helpers work identically.
-  const mTok = issueOtaToken('dev_mod', 'rel_mod');
+  const mTok = issueOtaToken('dev_mod', 'rel_mod', '5550001111');
   assert.match(mTok, /^[0-9a-f]{64}$/);
   assert.equal(consumeOtaToken(mTok, 'wrong_rel'), null);
-  assert.deepEqual(consumeOtaToken(mTok, 'rel_mod'), { deviceId: 'dev_mod', releaseId: 'rel_mod' });
+  assert.deepEqual(consumeOtaToken(mTok, 'rel_mod'), {
+    deviceId: 'dev_mod',
+    releaseId: 'rel_mod',
+    gatePhone: '5550001111',
+  });
   assert.equal(consumeOtaToken(mTok, 'rel_mod'), null);
 
   const mTokRev = issueOtaToken('dev_mod_2', 'rel_mod');
@@ -318,9 +330,22 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
         err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_VARIANT',
     );
 
-    // Create p4-eth and p4-wifi6 releases.
+    // Reject caller-supplied release IDs (server-generated IDs only).
+    await assert.rejects(
+      createOtaRelease(store, {
+        id: 'rel_caller_supplied',
+        boardVariant: 'p4-eth',
+        version: '1.8.0',
+        binary: ethBin,
+        uploadedBy: 'admin@example.com',
+        mediaDir,
+      }),
+      (err: BridgeOtaValidationError) =>
+        err.status === 400 && err.code === 'BRIDGE_OTA_INVALID_RELEASE_ID',
+    );
+
+    // Create p4-eth and p4-wifi6 releases with server-generated IDs.
     const relEth = await createOtaRelease(store, {
-      id: 'rel_eth_180',
       boardVariant: 'p4-eth',
       version: '1.8.0',
       binary: ethBin,
@@ -329,6 +354,7 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
       uploadedBy: 'admin@example.com',
       mediaDir,
     });
+    assert.match(relEth.id, /^ota_[0-9a-f]{32}$/);
     assert.equal(relEth.boardVariant, 'p4-eth');
     assert.equal(relEth.sha256, ethSha);
     assert.equal(relEth.sizeBytes, ethBin.length);
@@ -337,7 +363,6 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     assert.equal(fs.readFileSync(relEth.filePath).equals(ethBin), true);
 
     const relWifi = await createOtaRelease(store, {
-      id: 'rel_wifi_180',
       boardVariant: 'p4-wifi6',
       version: '1.8.0',
       binary: wifiBin,
@@ -350,7 +375,6 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
 
     const nanoBin = Buffer.from('ESP32-P4-NANO-BIN-V1');
     const relNano = await createOtaRelease(store, {
-      id: 'rel_nano_180',
       boardVariant: 'p4-nano',
       version: '1.8.0',
       binary: nanoBin,
@@ -360,9 +384,9 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     assert.equal(relNano.boardVariant, 'p4-nano');
 
     // getOtaRelease & listOtaReleases with ?boardVariant= filter.
-    const fetched = await getOtaRelease(store, 'rel_eth_180');
+    const fetched = await getOtaRelease(store, relEth.id);
     assert.ok(fetched);
-    assert.equal(fetched.id, 'rel_eth_180');
+    assert.equal(fetched.id, relEth.id);
     assert.equal(await getOtaRelease(store, '../bad'), null);
 
     const allReleases = await listOtaReleases(store);
@@ -371,19 +395,19 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     const ethOnly = await listOtaReleases(store, { boardVariant: 'p4-eth' });
     assert.deepEqual(
       ethOnly.map((r) => r.id),
-      ['rel_eth_180'],
+      [relEth.id],
     );
 
     const wifiOnly = await listOtaReleases(store, { boardVariant: 'p4-wifi6' });
     assert.deepEqual(
       wifiOnly.map((r) => r.id),
-      ['rel_wifi_180'],
+      [relWifi.id],
     );
 
     const nanoOnly = await listOtaReleases(store, { boardVariant: 'p4-nano' });
     assert.deepEqual(
       nanoOnly.map((r) => r.id),
-      ['rel_nano_180'],
+      [relNano.id],
     );
 
     await assert.rejects(
@@ -393,8 +417,11 @@ test('AC-35 / DB-9 / DB-10: artifact path safety, > 4 MiB & validation rejection
     );
 
     // Delete release removes row and artifact.
-    assert.equal(await deleteOtaRelease(store, 'rel_eth_180'), true);
-    assert.equal(await getOtaRelease(store, 'rel_eth_180'), null);
+    assert.equal(
+      await deleteOtaRelease(store, relEth.id, { gatePhone: null, isServerAdmin: true }),
+      true,
+    );
+    assert.equal(await getOtaRelease(store, relEth.id), null);
     assert.equal(fs.existsSync(relEth.filePath), false);
   });
 });
@@ -557,13 +584,42 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
     mailer: null,
   });
   await app.start();
-  const store = (app as unknown as { store: Store }).store;
+  const { store, modules } = app as unknown as {
+    store: Store;
+    modules: { bridges: ReturnType<typeof createBridges> };
+  };
   const port = app.port();
 
   try {
+    const gatePhone = '5550001111';
+    const keys = generateDeviceKeyPair();
+    await dk.run(
+      store,
+      `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
+       VALUES ($1, 'hash', false, false, now(), 'test', 0)
+       ON CONFLICT (username) DO NOTHING`,
+      ['admin@example.test'],
+    );
+    await dk.run(
+      store,
+      `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+       VALUES ($1, 'enc', 'dks', 'enc', 'admin@example.test', NOW(), 'series30')
+       ON CONFLICT (phone) DO NOTHING`,
+      [gatePhone],
+    );
+    await dk.registerBridgeDevice(store, {
+      id: keys.deviceId,
+      spkiBase64: keys.publicKeySpkiBase64,
+      name: 'OTA HTTP Test Bridge',
+      owner: 'admin@example.test',
+      gatePhone,
+      boardVariant: 'p4-eth',
+      keySource: 'nvs_sw',
+      firmware: '1.8.0',
+    });
+
     const bin = Buffer.from('ESP32-P4-OTA-HTTP-INTEGRATION-IMAGE');
     const release = await createOtaRelease(store, {
-      id: 'rel_http_1',
       boardVariant: 'p4-eth',
       version: '1.9.0',
       binary: bin,
@@ -571,7 +627,7 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
       mediaDir: path.join(dir, 'media'),
     });
 
-    const token = issueOtaToken('0123456789abcdef', release.id);
+    const token = modules.bridges.otaTokens.issue(keys.deviceId, release.id, gatePhone);
     const baseUrl = `http://127.0.0.1:${port}/api/bridge/v1/ota/${release.id}`;
 
     // Query-string fallback must be rejected (G-8).
@@ -580,7 +636,19 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
     });
     assert.equal(queryRes.status, 401);
 
-    // Bearer token must reach the OTA handler instead of failing API-key auth (G-1).
+    // W2A1-18: wrong releaseId must NOT burn the token.
+    const wrongRelRes = await fetch(
+      `http://127.0.0.1:${port}/api/bridge/v1/ota/ota_wrong_release`,
+      {
+        headers: {
+          Host: host,
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    assert.equal(wrongRelRes.status, 401);
+
+    // Bearer token must still succeed with the right releaseId (G-1, W2A1-18).
     const okRes = await fetch(baseUrl, {
       headers: {
         Host: host,
@@ -602,6 +670,54 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
       },
     });
     assert.equal(replayRes.status, 401);
+
+    // W2A1-18: bridge WebSocket disconnect revokes any outstanding otaToken.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${dk.BRIDGE_WS_PATH}`, {
+      headers: {
+        Host: host,
+        Authorization: `DKS-Bridge ${keys.deviceId}`,
+      },
+    });
+    const welcomed = Promise.withResolvers<void>();
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
+      const msg = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
+      if (msg.type === 'challenge') {
+        ws.send(
+          JSON.stringify({
+            type: 'auth',
+            v: 1,
+            deviceId: keys.deviceId,
+            publicKey: keys.publicKeySpkiBase64,
+            signature: signAuthPayload({
+              privateKey: keys.privateKey,
+              host,
+              deviceId: keys.deviceId,
+              nonce: String(msg.nonce),
+            }),
+          }),
+        );
+      } else if (msg.type === 'welcome') {
+        welcomed.resolve();
+      }
+    });
+    ws.on('error', (err) => welcomed.reject(err));
+    await welcomed.promise;
+    const dcToken = modules.bridges.otaTokens.issue(keys.deviceId, release.id, gatePhone);
+    const closed = Promise.withResolvers<void>();
+    ws.once('close', () => closed.resolve());
+    ws.close();
+    await closed.promise;
+    // Poll for the server-side WS close handler to revoke the token without a fixed sleep.
+    for (let i = 0; i < 50 && modules.bridges.otaTokens.size > 0; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(modules.bridges.otaTokens.consume(dcToken, release.id), null);
   } finally {
     await app.stop();
     await store.pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
@@ -713,12 +829,12 @@ test('GitHub OTA: fetchGithubLatestBridgeRelease parses manifest, caches, refres
     };
 
     const existingEth = await createOtaRelease(store, {
-      id: 'rel_existing_eth',
       boardVariant: 'p4-eth',
       version: '2.1.0',
       binary: ethBin,
       sha256: ethSha,
       uploadedBy: 'admin@example.test',
+      source: 'github',
       mediaDir,
     });
 
@@ -913,6 +1029,11 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
               'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.2/ota-manifest.json',
           },
           {
+            name: 'SHA256SUMS',
+            browser_download_url:
+              'https://github.com/rouing/doorking-lora-bridge/releases/download/v3.0.2/SHA256SUMS',
+          },
+          {
             name: 'bridge-p4-eth.bin',
             browser_download_url: 'https://169.254.169.254/bridge-p4-eth.bin',
           },
@@ -930,6 +1051,7 @@ test('GitHub OTA: importGithubBridgeRelease verifies SHA-256 + SHA256SUMS, dedup
             },
           },
         }),
+        SHA256SUMS: `${'0'.repeat(64)}  bridge-p4-eth.bin\n`,
       },
     });
     await assert.rejects(
@@ -1222,7 +1344,6 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
 
     // Seed 1.14.0 in DB as fallback for 'latest' when GitHub is unreachable
     const dbRel114 = await createOtaRelease(store, {
-      id: 'rel_eth_114',
       boardVariant: 'p4-eth',
       version: '1.14.0',
       binary: bin114,
@@ -1256,6 +1377,10 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
                   'https://objects.githubusercontent.com/v1.16.0/ota-manifest.json',
               },
               {
+                name: 'SHA256SUMS',
+                browser_download_url: 'https://objects.githubusercontent.com/v1.16.0/SHA256SUMS',
+              },
+              {
                 name: 'bridge-p4-eth.bin',
                 browser_download_url:
                   'https://objects.githubusercontent.com/v1.16.0/bridge-p4-eth.bin',
@@ -1274,6 +1399,10 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
                 name: 'ota-manifest.json',
                 browser_download_url:
                   'https://objects.githubusercontent.com/v1.15.0/ota-manifest.json',
+              },
+              {
+                name: 'SHA256SUMS',
+                browser_download_url: 'https://objects.githubusercontent.com/v1.15.0/SHA256SUMS',
               },
               {
                 name: 'bridge-p4-eth.bin',
@@ -1301,6 +1430,13 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
           { status: 200 },
         );
       }
+      if (url.endsWith('/v1.16.0/SHA256SUMS')) {
+        const sums = Buffer.from(`${sha116}  bridge-p4-eth.bin\n`, 'utf8');
+        return new Response(new Uint8Array(sums), {
+          status: 200,
+          headers: { 'content-length': String(sums.length) },
+        });
+      }
       if (url.endsWith('/v1.16.0/bridge-p4-eth.bin')) {
         return new Response(new Uint8Array(bin116), {
           status: 200,
@@ -1323,6 +1459,13 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
           { status: 200 },
         );
       }
+      if (url.endsWith('/v1.15.0/SHA256SUMS')) {
+        const sums = Buffer.from(`${sha115}  bridge-p4-eth.bin\n`, 'utf8');
+        return new Response(new Uint8Array(sums), {
+          status: 200,
+          headers: { 'content-length': String(sums.length) },
+        });
+      }
       if (url.endsWith('/v1.15.0/bridge-p4-eth.bin')) {
         return new Response(new Uint8Array(bin115), {
           status: 200,
@@ -1331,6 +1474,15 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       }
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
+
+    // Precedence (A2-05, A3-01): active global row beats GitHub fetch for 'latest'.
+    const localPreferred = await resolveBridgeOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: 'latest',
+      mediaDir,
+      fetchImpl: githubFetch,
+    });
+    assert.equal(localPreferred?.id, dbRel114.id);
 
     // Unknown version returns null
     const unknownRes = await resolveBridgeOtaRelease(store, {
@@ -1365,6 +1517,7 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
       store,
       isPublicHost: (host: string) => host === 'hub.example.com',
       otaFetch: githubFetch,
+      withBridgeLock: async <T>(_deviceId: string, fn: () => Promise<T>): Promise<T> => fn(),
     } as unknown as BridgesDeps);
 
     const server = http.createServer();
@@ -1493,6 +1646,11 @@ test('bridge console ota_request: protocol schema, resolveBridgeOtaRelease, and 
     }
 
     try {
+      // Quarantine the seeded 1.14.0 row so step (2) yields no active global release and 'latest' fresh-imports 1.16.0 from GitHub.
+      await dk.run(store, 'UPDATE bridge_ota_releases SET quarantined_at = now() WHERE id = $1', [
+        dbRel114.id,
+      ]);
+
       // Case A: 'latest' auto-pulls 1.16.0 from GitHub, sends ack + ota_start, writes audit log, and rate-limits repeat
       const keysA = generateDeviceKeyPair();
       await registerDevice(keysA, '5551110001');
@@ -1626,6 +1784,12 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
               'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/ota-manifest.json',
           },
           {
+            name: 'SHA256SUMS',
+            url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/103',
+            browser_download_url:
+              'https://github.com/rouing/doorking-lora-bridge/releases/download/v4.0.0/SHA256SUMS',
+          },
+          {
             name: 'bridge-p4-eth.bin',
             url: 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/102',
             browser_download_url:
@@ -1680,6 +1844,27 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
             headers: {
               location: 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin',
             },
+          });
+        }
+        if (
+          url === 'https://api.github.com/repos/rouing/doorking-lora-bridge/releases/assets/103'
+        ) {
+          assert.equal(headers.get('accept'), 'application/octet-stream');
+          assert.equal(headers.get('authorization'), 'Bearer ghp_test_private_token');
+          assert.equal(init?.redirect, 'manual');
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: 'https://objects.githubusercontent.com/private/v4.0.0/SHA256SUMS',
+            },
+          });
+        }
+        if (url === 'https://objects.githubusercontent.com/private/v4.0.0/SHA256SUMS') {
+          assert.equal(headers.has('authorization'), false);
+          const body = Buffer.from(`${ethSha}  bridge-p4-eth.bin\n`, 'utf8');
+          return new Response(new Uint8Array(body), {
+            status: 200,
+            headers: { 'content-length': String(body.length) },
           });
         }
         if (url === 'https://objects.githubusercontent.com/private/v4.0.0/bridge-p4-eth.bin') {
@@ -1757,4 +1942,293 @@ test('GitHub OTA: private repo token authenticates API + asset.url, follows 302 
     }
     clearGithubOtaCache();
   }
+});
+
+test('W2A1-19: gate-scoped deleteOtaRelease denies server admins deleting global or other gate releases', async () => {
+  await withTestStore(async ({ store, mediaDir }) => {
+    await dk.run(
+      store,
+      `INSERT INTO users (username, password_hash, dark, must_change, created_at, created_by, sign_ins)
+       VALUES ('admin@example.test', 'hash', false, false, now(), 'test', 0)
+       ON CONFLICT (username) DO NOTHING`,
+    );
+    await dk.run(
+      store,
+      `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+       VALUES ('5551110001', 'enc', 'dks', 'enc', 'admin@example.test', NOW(), 'series30'),
+              ('5551110002', 'enc', 'dks', 'enc', 'admin@example.test', NOW(), 'series30')
+       ON CONFLICT (phone) DO NOTHING`,
+    );
+
+    const relGlobal = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.0.0',
+      binary: Buffer.from('GLOBAL-BIN'),
+      uploadedBy: 'admin@example.test',
+      mediaDir,
+    });
+    const relGateA = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.0.1',
+      binary: Buffer.from('GATE-A-BIN'),
+      uploadedBy: 'admin@example.test',
+      gatePhone: '5551110001',
+      source: 'custom',
+      mediaDir,
+    });
+    const relGateB = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.0.2',
+      binary: Buffer.from('GATE-B-BIN'),
+      uploadedBy: 'admin@example.test',
+      gatePhone: '5551110002',
+      source: 'custom',
+      mediaDir,
+    });
+
+    // Server admin through Gate A's scope cannot delete global or Gate B releases (returns false -> 404).
+    assert.equal(
+      await deleteOtaRelease(store, relGlobal.id, { gatePhone: '5551110001', isServerAdmin: true }),
+      false,
+    );
+    assert.equal(
+      await deleteOtaRelease(store, relGateB.id, { gatePhone: '5551110001', isServerAdmin: true }),
+      false,
+    );
+    assert.ok(await getOtaRelease(store, relGlobal.id));
+    assert.ok(await getOtaRelease(store, relGateB.id, { gatePhone: '5551110002' }));
+
+    // Non-server-admin through Gate A's scope still gets 403 SERVER_ADMIN_REQUIRED.
+    const isServerAdminRequired = (err: unknown): boolean =>
+      err instanceof Error &&
+      'status' in err &&
+      err.status === 403 &&
+      'code' in err &&
+      err.code === 'SERVER_ADMIN_REQUIRED';
+    await assert.rejects(
+      deleteOtaRelease(store, relGlobal.id, { gatePhone: '5551110001', isServerAdmin: false }),
+      isServerAdminRequired,
+    );
+    await assert.rejects(
+      deleteOtaRelease(store, relGateB.id, { gatePhone: '5551110001', isServerAdmin: false }),
+      isServerAdminRequired,
+    );
+
+    // Server admin through Gate A's scope CAN delete Gate A's own custom release.
+    assert.equal(
+      await deleteOtaRelease(store, relGateA.id, { gatePhone: '5551110001', isServerAdmin: true }),
+      true,
+    );
+    // Unscoped server admin CAN delete global release.
+    assert.equal(
+      await deleteOtaRelease(store, relGlobal.id, { gatePhone: null, isServerAdmin: true }),
+      true,
+    );
+  });
+});
+
+test('W2A1-19 (HTTP): DELETE /api/gates/:gateA/bridges/ota/releases/:id returns 404 for server admin on global and Gate B releases', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-ota-del-http-'));
+  const schema = `test_ota_del_${crypto.randomBytes(6).toString('hex')}`;
+  const host = 'ota-del.example.test';
+  const cfgPath = path.join(dir, 'config.json');
+  const listenPort = await freePort();
+  const mediaDir = path.join(dir, 'media');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      server: { port: listenPort, host: '127.0.0.1', publicHost: host, trustProxy: false },
+      transports: { bridge: { enabled: true } },
+      paths: { media: mediaDir, logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
+
+  const config = loadConfig({ file: cfgPath, env: {}, args: [] });
+  const app = new Application({
+    config,
+    storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
+    cameras: createCameraRunner({}),
+    mailer: null,
+  });
+  await app.start();
+  const { store } = app as unknown as { store: Store };
+  const port = app.port();
+
+  try {
+    const pw = 'synthetic test passphrase!';
+    await dk.createUser(store, {
+      username: 'serveradmin',
+      password: pw,
+      email: 'serveradmin@example.test',
+      createdBy: 'setup',
+      mustChangePassword: false,
+      isServerAdmin: true,
+    });
+    assert.equal((await dk.getUser(store, 'serveradmin'))?.isServerAdmin, true);
+
+    for (const phone of ['5551110001', '5551110002']) {
+      await dk.registerGate(
+        store,
+        {
+          phoneNumber: phone,
+          systemFamily: 'series30',
+          connType: 'local_serial',
+          masterCode: '1234',
+          dksUser: '',
+          dksPassword: '',
+        },
+        'serveradmin',
+      );
+    }
+
+    const relGlobal = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '3.0.0',
+      binary: Buffer.from('GLOBAL-HTTP-BIN'),
+      uploadedBy: 'serveradmin',
+      mediaDir,
+    });
+    const relGateA = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '3.0.1',
+      binary: Buffer.from('GATE-A-HTTP-BIN'),
+      uploadedBy: 'serveradmin',
+      gatePhone: '5551110001',
+      source: 'custom',
+      mediaDir,
+    });
+    const relGateB = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '3.0.2',
+      binary: Buffer.from('GATE-B-HTTP-BIN'),
+      uploadedBy: 'serveradmin',
+      gatePhone: '5551110002',
+      source: 'custom',
+      mediaDir,
+    });
+
+    const loginRes = await fetch(`http://127.0.0.1:${port}/api/session`, {
+      method: 'POST',
+      headers: { Host: host, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: 'serveradmin', password: pw }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ');
+
+    const stepUpRes = await fetch(`http://127.0.0.1:${port}/api/me/step-up`, {
+      method: 'POST',
+      headers: { Host: host, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    assert.equal(stepUpRes.status, 200);
+
+    // Through Gate A's DELETE route, even a server admin gets 404 for global and Gate B releases.
+    const delGlobalViaA = await fetch(
+      `http://127.0.0.1:${port}/api/gates/5551110001/bridges/ota/releases/${relGlobal.id}`,
+      { method: 'DELETE', headers: { Host: host, Cookie: cookie } },
+    );
+    assert.equal(delGlobalViaA.status, 404, await delGlobalViaA.clone().text());
+    assert.ok(await getOtaRelease(store, relGlobal.id));
+
+    const delGateBViaA = await fetch(
+      `http://127.0.0.1:${port}/api/gates/5551110001/bridges/ota/releases/${relGateB.id}`,
+      { method: 'DELETE', headers: { Host: host, Cookie: cookie } },
+    );
+    assert.equal(delGateBViaA.status, 404, await delGateBViaA.clone().text());
+    assert.ok(await getOtaRelease(store, relGateB.id, { gatePhone: '5551110002' }));
+
+    // Same server admin CAN delete Gate A's own custom release via Gate A's route.
+    const delGateAViaA = await fetch(
+      `http://127.0.0.1:${port}/api/gates/5551110001/bridges/ota/releases/${relGateA.id}`,
+      { method: 'DELETE', headers: { Host: host, Cookie: cookie } },
+    );
+    assert.equal(delGateAViaA.status, 200);
+    assert.equal(await getOtaRelease(store, relGateA.id, { gatePhone: '5551110001' }), null);
+
+    // Same session CAN delete the global release through the unscoped admin route.
+    const delGlobalAdmin = await fetch(
+      `http://127.0.0.1:${port}/api/admin/bridge-ota/releases/${relGlobal.id}`,
+      { method: 'DELETE', headers: { Host: host, Cookie: cookie } },
+    );
+    assert.equal(delGlobalAdmin.status, 200);
+    assert.equal(await getOtaRelease(store, relGlobal.id), null);
+  } finally {
+    await app.stop();
+    await store.pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('W2A1-20: resolveBridgeOtaRelease picks highest version for latest even when older version imported later', async () => {
+  await withTestStore(async ({ store, mediaDir }) => {
+    const rel110 = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '1.10.0',
+      binary: Buffer.from('V1-10-0'),
+      uploadedBy: 'admin@example.test',
+      mediaDir,
+    });
+    const rel19 = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '1.9.0',
+      binary: Buffer.from('V1-9-0'),
+      uploadedBy: 'admin@example.test',
+      mediaDir,
+    });
+    assert.notEqual(rel110.id, rel19.id);
+
+    const latest = await resolveBridgeOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: 'latest',
+      mediaDir,
+    });
+    assert.equal(latest?.version, '1.10.0');
+    assert.equal(latest?.id, rel110.id);
+
+    // Gate-scoped custom releases also use numeric version ordering (and prefer final over prerelease).
+    await dk.run(
+      store,
+      `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, system_family)
+       VALUES ('5551110099', 'enc', 'dks', 'enc', 'admin@example.test', NOW(), 'series30')
+       ON CONFLICT (phone) DO NOTHING`,
+    );
+    const custom210 = await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.10.0',
+      binary: Buffer.from('C-2-10-0'),
+      uploadedBy: 'admin@example.test',
+      gatePhone: '5551110099',
+      source: 'custom',
+      mediaDir,
+    });
+    await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.10.0-rc1',
+      binary: Buffer.from('C-2-10-0-RC1'),
+      uploadedBy: 'admin@example.test',
+      gatePhone: '5551110099',
+      source: 'custom',
+      mediaDir,
+    });
+    await createOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: '2.9.0',
+      binary: Buffer.from('C-2-9-0'),
+      uploadedBy: 'admin@example.test',
+      gatePhone: '5551110099',
+      source: 'custom',
+      mediaDir,
+    });
+    const customLatest = await resolveBridgeOtaRelease(store, {
+      boardVariant: 'p4-eth',
+      version: 'latest',
+      gatePhone: '5551110099',
+      mediaDir,
+    });
+    assert.equal(customLatest?.id, custom210.id);
+  });
 });

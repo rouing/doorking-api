@@ -109,7 +109,7 @@ function makeFakeLockDeps() {
   };
 }
 
-test('LockManager: pure reads do not mutate expired leases; armed timer expires once', (t) => {
+test('LockManager: pure reads do not mutate expired leases; armed timer expires once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
   const lm = createLockManager(makeFakeLockDeps());
   const gate = makeTestGate('5550101');
@@ -141,7 +141,7 @@ test('LockManager: pure reads do not mutate expired leases; armed timer expires 
   // Advance clock past expiry without arming: pure reads treat expired lease as not busy without mutating the job map.
   t.mock.timers.tick(1500);
   assert.equal(lm.currentJob(gate.phoneNumber).state, 'running');
-  assert.equal(lm.accountBusy(gate), false);
+  assert.equal(await lm.accountBusy(gate), false);
   assert.equal(lm.jobs.get(gate.phoneNumber)?.state, 'running');
   assert.equal(expired.length, 0);
 
@@ -151,7 +151,7 @@ test('LockManager: pure reads do not mutate expired leases; armed timer expires 
   assert.deepEqual(expired, [{ phone: gate.phoneNumber, state: 'failed', leaseId: 'lease-1' }]);
   assert.equal(lm.currentJob(gate.phoneNumber).state, 'failed');
   assert.equal(lm.currentJob(gate.phoneNumber).lease, undefined);
-  assert.equal(lm.accountBusy(gate), false);
+  assert.equal(await lm.accountBusy(gate), false);
 
   // clearLeaseTimer prevents expiry for a fresh lease.
   const lease2: LocalSyncLease = { ...lease, leaseId: 'lease-2', expiresAt: Date.now() + 500 };
@@ -185,7 +185,7 @@ test('LockManager: withGateDelete blocks concurrent acquire/delete/hold and clea
   await entered.promise;
 
   assert.equal(lm.isDeleting(gate.phoneNumber), true);
-  assert.equal(lm.accountBusy(gate), true);
+  assert.equal(await lm.accountBusy(gate), true);
   assert.deepEqual(lm.holdUnlessSending(gate), [409, { error: DELETING_GATE_TEXT }]);
   await assert.rejects(
     () => lm.acquireAccount(gate),
@@ -199,7 +199,7 @@ test('LockManager: withGateDelete blocks concurrent acquire/delete/hold and clea
   release.resolve();
   assert.equal(await deleting, 'deleted');
   assert.equal(lm.isDeleting(gate.phoneNumber), false);
-  assert.equal(lm.accountBusy(gate), false);
+  assert.equal(await lm.accountBusy(gate), false);
 
   await assert.rejects(
     () =>
@@ -209,7 +209,7 @@ test('LockManager: withGateDelete blocks concurrent acquire/delete/hold and clea
     /boom/,
   );
   assert.equal(lm.isDeleting(gate.phoneNumber), false);
-  assert.equal(lm.accountBusy(gate), false);
+  assert.equal(await lm.accountBusy(gate), false);
 });
 
 test('LockManager: buzz timer tracking keeps connectionsIdle false until cleared', () => {

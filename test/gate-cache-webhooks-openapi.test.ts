@@ -556,14 +556,17 @@ test(
       password: 'dks-secret',
       dir: '',
     };
+    const entered = Promise.withResolvers<void>();
     let finish!: () => void;
     const holding = app.modules.jobs.withAccount(
       gate,
       () =>
         new Promise<void>((resolve) => {
           finish = resolve;
+          entered.resolve();
         }),
     );
+    await entered.promise;
     assert.strictEqual((await remove(1)).status, 409);
     finish();
     await holding;
@@ -623,7 +626,7 @@ test(
     await dk.recordRelayHold(store, phone, 1, new Date(Date.now() - 1000), 'alice');
 
     // While the timer's delete waits, the gate is still busy: a new timed hold is refused and writes no row.
-    const held = holdQuery(store, CLEAR_RELAY_HOLD_SQL);
+    const held = holdQuery(store, /^DELETE FROM relay_timers\s+WHERE phone = \$1 AND relay = \$2/);
     const releasing = app.modules.jobs.checkRelayTimers();
     try {
       await held.atQuery;
@@ -669,7 +672,7 @@ test(
     const renewedAt = new Date(Date.now() - 1000);
     const query = store.db.query.bind(store.db);
     store.db.query = (async (sql: string, params?: unknown[]) => {
-      if (/^UPDATE relay_timers SET attempts = attempts \+ 1/.test(sql)) {
+      if (/^UPDATE relay_timers\s+SET attempts = attempts \+ 1/.test(sql)) {
         await query('UPDATE relay_timers SET release_at = $2 WHERE phone = $1', [
           phone,
           renewedAt.toISOString(),
@@ -985,16 +988,15 @@ test(
     assert.strictEqual(app.modules.jobs.lockKeyOf(gate), '');
     const calls = dks.relayCalls();
 
-    let finish!: () => void;
-    const holding = app.modules.jobs.withAccount(
-      gate,
-      () =>
-        new Promise<void>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = app.modules.jobs.withAccount(gate, async () => {
+      entered.resolve();
+      await release.promise;
+    });
     try {
-      assert.strictEqual(app.modules.jobs.accountBusy(gate), true);
+      await entered.promise;
+      assert.strictEqual(await app.modules.jobs.accountBusy(gate), true);
       await assert.rejects(
         app.modules.jobs.withAccount(gate, async () => 'ran'),
         (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === RELAY_BUSY_TEXT,
@@ -1004,11 +1006,11 @@ test(
         (err: unknown) => isHttpErr(err) && err.status === 409 && err.message === RELAY_BUSY_TEXT,
       );
     } finally {
-      finish();
+      release.resolve();
       await holding;
     }
     assert.strictEqual(dks.relayCalls(), calls, 'no relay call was made');
-    assert.strictEqual(app.modules.jobs.accountBusy(gate), false);
+    assert.strictEqual(await app.modules.jobs.accountBusy(gate), false);
   }),
 );
 
@@ -1058,14 +1060,17 @@ test(
         password: 'dks-secret',
         dir: '',
       };
+      const entered = Promise.withResolvers<void>();
       let finish!: () => void;
       const holding = app.modules.jobs.withAccount(
         other,
         () =>
           new Promise<void>((resolve) => {
             finish = resolve;
+            entered.resolve();
           }),
       );
+      await entered.promise;
       let busy;
       try {
         busy = await login({
@@ -1141,7 +1146,7 @@ test(
       'running',
       'no lease is left behind',
     );
-    assert.strictEqual(app.modules.jobs.accountBusy(stale), false);
+    assert.strictEqual(await app.modules.jobs.accountBusy(stale), false);
     // A gate read that throws leaves no lease behind either.
     const query = store.db.query.bind(store.db);
     store.db.query = (async (sql: string, params?: unknown[]) => {
@@ -2312,7 +2317,7 @@ test(
     );
     const cookie = await signInOn();
     await store.db.query(
-      "UPDATE sessions SET created_at = now() - interval '3 minutes' WHERE username = 'alice'",
+      "UPDATE sessions SET created_at = now() - interval '3 minutes', signed_in_at = now() - interval '3 minutes' WHERE username = 'alice'",
     );
     assert.strictEqual(
       (await autoOptions(cookie)).status,

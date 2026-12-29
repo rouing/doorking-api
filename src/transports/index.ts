@@ -166,6 +166,7 @@ export interface PushOptions {
   oldSendStamp?: string;
   /** Direct links: the stamps the board must still report before anything is written. */
   expectedStamps?: ExpectedStamps;
+  signal?: AbortSignal;
 }
 
 /** A link to one gate. */
@@ -175,24 +176,25 @@ export interface GateTransport {
   pull(
     what: PullKind,
     request: SessionParams,
-    options?: { onStatus?: OnStatus; transactionBytes?: string },
+    options?: { onStatus?: OnStatus; transactionBytes?: string; signal?: AbortSignal },
   ): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
   /** Sends resident files (and, for DKS Cloud incremental sends, their change maps). */
   push(request: SessionParams, options: PushOptions): Promise<PushResult>;
-  checkRelays(): Promise<RelayStatus[]>;
+  checkRelays(options?: { signal?: AbortSignal }): Promise<RelayStatus[]>;
   controlRelays(
     desired: Record<number, boolean>,
     options?: {
       knownCurrent?: RelayStatus[];
       verifyAfter?: boolean;
       beforeOpenDispatch?: () => void;
+      signal?: AbortSignal;
     },
   ): Promise<{ before: RelayStatus[]; settings: string; reply: string; after: RelayStatus[] }>;
 }
 
 /** Test seams: replace how direct links are opened (and shrink the protocol timers). */
 export interface TransportHooks {
-  openStream?: (gate: TransportGate) => Promise<ByteStream>;
+  openStream?: (gate: TransportGate, signal?: AbortSignal) => Promise<ByteStream>;
   timing?: Partial<Series30Timing>;
   series1812Timing?: Partial<Series1812Timing>;
   series1812RelayTiming?: Partial<Series1812RelayTiming>;
@@ -345,11 +347,14 @@ class SoapGateTransport implements GateTransport {
   async pull(
     what: PullKind,
     request: SessionParams,
-    options: { onStatus?: OnStatus; transactionBytes?: string } = {},
+    options: { onStatus?: OnStatus; transactionBytes?: string; signal?: AbortSignal } = {},
   ) {
     if (!this.gate.connType) throw new Error('SoapGateTransport.pull requires connType');
+    const { onStatus, transactionBytes, signal } = options;
     const { files } = await pullFromGate(this.client(), what, request, {
-      ...options,
+      onStatus,
+      transactionBytes,
+      ...(signal ? { waitOptions: { signal } } : {}),
       connType: this.gate.connType,
       startSession: this.startSession,
     });
@@ -465,10 +470,10 @@ class DirectGateTransport implements GateTransport {
     return this.hooks.timing;
   }
   /** Validates the target once per operation (one DNS lookup) and opens a fresh link per connection attempt. */
-  private async connector(): Promise<StreamFactory> {
+  private async connector(opSignal?: AbortSignal): Promise<StreamFactory> {
     if (this.hooks.openStream) {
       const open = this.hooks.openStream;
-      return () => open(this.gate);
+      return (signal) => open(this.gate, signal ?? opSignal);
     }
     if (this.kind === 'bridge') {
       if (!this.transports.bridge.enabled) throw httpError(BRIDGES_OFF, 403);
@@ -477,7 +482,7 @@ class DirectGateTransport implements GateTransport {
       const deviceId = this.gate.bridgeDevice;
       const bridges = this.bridges;
       const creditWindowBytes = this.transports.bridge.creditWindowBytes;
-      return () => bridges.open(deviceId, { creditWindowBytes });
+      return (signal) => bridges.open(deviceId, { creditWindowBytes, signal: signal ?? opSignal });
     }
     if (this.kind === 'tcp') {
       const target = await validateNetworkTarget(
@@ -485,8 +490,9 @@ class DirectGateTransport implements GateTransport {
         this.gate.netPort ?? defaultNetPortFor(this.gate.systemFamily),
         this.transports.network,
         this.hooks.lookup,
+        opSignal,
       );
-      return () => openTcpStream(target);
+      return (signal) => openTcpStream(target, signal ?? opSignal);
     }
     const target = await validateSerialTarget(
       this.gate.serialDevice ?? '',
@@ -495,16 +501,22 @@ class DirectGateTransport implements GateTransport {
       this.hooks.realpath,
       this.hooks.platform,
     );
-    return () => openSerialStream(target, this.hooks.serialLoader);
+    return (signal) =>
+      openSerialStream(target, this.hooks.serialLoader, undefined, { signal: signal ?? opSignal });
   }
-  async pull(what: PullKind, _request: SessionParams, { onStatus }: { onStatus?: OnStatus } = {}) {
+  async pull(
+    what: PullKind,
+    _request: SessionParams,
+    { onStatus, signal }: { onStatus?: OnStatus; signal?: AbortSignal } = {},
+  ) {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
-    const connect = await this.connector();
+    const connect = await this.connector(signal);
     const options = {
       masterCode,
       onStatus,
       timing: this.effectiveTiming(),
       firmwareRange: this.firmwareRange,
+      signal,
     };
     if (what === 'transactions')
       return {
@@ -519,7 +531,7 @@ class DirectGateTransport implements GateTransport {
   }
   async push(
     _request: SessionParams,
-    { files, onStatus, expectedStamps }: PushOptions,
+    { files, onStatus, expectedStamps, signal }: PushOptions,
   ): Promise<PushResult> {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
     for (const name of ['names.bin', 'phone.bin', 'cards.bin'])
@@ -533,12 +545,13 @@ class DirectGateTransport implements GateTransport {
     }
     let bodyStarted = false;
     try {
-      const result = await sendResidentsImage(await this.connector(), new Uint8Array(image), {
+      const result = await sendResidentsImage(await this.connector(signal), new Uint8Array(image), {
         masterCode,
         onStatus,
         timing: this.effectiveTiming(),
         firmwareRange: this.firmwareRange,
         expectedStamps,
+        signal,
         onBodyStart:
           this.kind === 'bridge'
             ? () => {
@@ -557,9 +570,12 @@ class DirectGateTransport implements GateTransport {
       throw err;
     }
   }
-  async checkRelays() {
+  async checkRelays({ signal }: { signal?: AbortSignal } = {}) {
     return parseRelayStatus(
-      await getRelayCodes(await this.connector(), { timing: this.effectiveTiming() }),
+      await getRelayCodes(await this.connector(signal), {
+        timing: this.effectiveTiming(),
+        signal,
+      }),
     );
   }
   async controlRelays(
@@ -568,17 +584,19 @@ class DirectGateTransport implements GateTransport {
       knownCurrent,
       verifyAfter = true,
       beforeOpenDispatch,
+      signal,
     }: {
       knownCurrent?: RelayStatus[];
       verifyAfter?: boolean;
       beforeOpenDispatch?: () => void;
+      signal?: AbortSignal;
     } = {},
   ) {
-    const connect = await this.connector();
-    const timing = { timing: this.effectiveTiming() };
+    const connect = await this.connector(signal);
+    const relayOpts = { timing: this.effectiveTiming(), signal };
     const before = knownCurrent
       ? knownCurrent.map((relay) => ({ ...relay }))
-      : parseRelayStatus(await getRelayCodes(connect, timing));
+      : parseRelayStatus(await getRelayCodes(connect, relayOpts));
     const current = before.map((relay) => relay.code).join('');
     const wanted = before
       .map((relay) => (relay.relay in desired ? (desired[relay.relay] ? '1' : '0') : relay.code))
@@ -588,10 +606,10 @@ class DirectGateTransport implements GateTransport {
       connect,
       current,
       wanted,
-      onDispatched ? { ...timing, onDispatched } : timing,
+      onDispatched ? { ...relayOpts, onDispatched } : relayOpts,
     );
     const after = verifyAfter
-      ? parseRelayStatus(await getRelayCodes(connect, timing))
+      ? parseRelayStatus(await getRelayCodes(connect, relayOpts))
       : parseRelayStatus(wanted);
     return { before, settings: command + codes, reply: 'O', after };
   }
@@ -663,11 +681,16 @@ class Series1812SoapTransport implements GateTransport {
       setClock: what === 'send',
     });
   }
-  async pull(what: PullKind, _request: SessionParams, options: { onStatus?: OnStatus } = {}) {
+  async pull(
+    what: PullKind,
+    _request: SessionParams,
+    options: { onStatus?: OnStatus; signal?: AbortSignal } = {},
+  ) {
     if (!this.gate.connType) throw new Error('Series1812SoapTransport.pull requires connType');
     const req = this.sessionRequest(what);
     const { files } = await pullFromGate1812(this.client(), what, req, {
       onStatus: options.onStatus,
+      ...(options.signal ? { waitOptions: { signal: options.signal } } : {}),
       connType: this.gate.connType,
     });
     return { files };
@@ -742,10 +765,10 @@ class Series1812DirectTransport implements GateTransport {
     this.enable1812Writes = Boolean(options.enable1812Writes);
     this.readBaseFile = options.readBaseFile;
   }
-  private async connector(): Promise<StreamFactory> {
+  private async connector(opSignal?: AbortSignal): Promise<StreamFactory> {
     if (this.hooks.openStream) {
       const open = this.hooks.openStream;
-      return () => open(this.gate);
+      return (signal) => open(this.gate, signal ?? opSignal);
     }
     if (this.kind === 'tcp') {
       const target = await validateNetworkTarget(
@@ -753,8 +776,9 @@ class Series1812DirectTransport implements GateTransport {
         this.gate.netPort ?? defaultNetPortFor('series1812'),
         this.transports.network,
         this.hooks.lookup,
+        opSignal,
       );
-      return () => openTcpStream(target);
+      return (signal) => openTcpStream(target, signal ?? opSignal);
     }
     const target = await validateSerialTarget(
       this.gate.serialDevice ?? '',
@@ -763,20 +787,25 @@ class Series1812DirectTransport implements GateTransport {
       this.hooks.realpath,
       this.hooks.platform,
     );
-    return () => openSerialStream(target, this.hooks.serialLoader, undefined, { rtscts: false });
+    return (signal) =>
+      openSerialStream(target, this.hooks.serialLoader, undefined, {
+        rtscts: false,
+        signal: signal ?? opSignal,
+      });
   }
   async pull(
     what: PullKind,
     _request: SessionParams,
-    { onStatus }: { onStatus?: OnStatus } = {},
+    { onStatus, signal }: { onStatus?: OnStatus; signal?: AbortSignal } = {},
   ): Promise<{ files: BoardFiles; boardInfo: BoardInfo }> {
     const masterCode = requireGateMasterCode(this.gate.masterCode);
-    const connect = await this.connector();
+    const connect = await this.connector(signal);
     const options = {
       masterCode,
       mode: this.kind === 'serial' ? ('serial' as const) : ('network' as const),
       onStatus,
       timing: this.hooks.series1812Timing,
+      signal,
     };
     if (what === 'transactions') {
       const result = await pullTransactions1812(connect, options);
@@ -785,16 +814,20 @@ class Series1812DirectTransport implements GateTransport {
     const result = await pullResidents1812(connect, options);
     return { files: { [DATA1812_FILE]: Buffer.from(result.data) }, boardInfo: result.boardInfo };
   }
-  async push(_request: SessionParams, { files, onStatus }: PushOptions): Promise<PushResult> {
+  async push(
+    _request: SessionParams,
+    { files, onStatus, signal }: PushOptions,
+  ): Promise<PushResult> {
     assert1812WritesEnabled(this.enable1812Writes);
     const masterCode = requireGateMasterCode(this.gate.masterCode);
     const image = requireData1812Image(files);
-    const connect = await this.connector();
+    const connect = await this.connector(signal);
     const result = await sendResidents1812(connect, new Uint8Array(image), {
       masterCode,
       mode: this.kind === 'serial' ? 'serial' : 'network',
       onStatus,
       timing: this.hooks.series1812Timing,
+      signal,
     });
     return {
       status: 'Complete',
@@ -802,7 +835,7 @@ class Series1812DirectTransport implements GateTransport {
       boardInfo: result.boardInfo,
     };
   }
-  async checkRelays() {
+  async checkRelays({ signal }: { signal?: AbortSignal } = {}) {
     if (this.kind !== 'tcp')
       throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
     return checkRelays1812Direct(this.gate, {
@@ -810,6 +843,7 @@ class Series1812DirectTransport implements GateTransport {
       readBaseFile: this.readBaseFile,
       lookup: this.hooks.lookup,
       timing: this.hooks.series1812RelayTiming,
+      signal,
     });
   }
   async controlRelays(
@@ -818,10 +852,12 @@ class Series1812DirectTransport implements GateTransport {
       knownCurrent?: RelayStatus[];
       verifyAfter?: boolean;
       beforeOpenDispatch?: () => void;
+      signal?: AbortSignal;
     } = {},
   ) {
     if (this.kind !== 'tcp')
       throw liveRelaysError(liveRelaysUnsupportedMessage(this.gate.connType, 'series1812'), 409);
+    const { signal, ...relayOptions } = options;
     return controlRelays1812Direct(
       this.gate,
       desired,
@@ -830,8 +866,9 @@ class Series1812DirectTransport implements GateTransport {
         readBaseFile: this.readBaseFile,
         lookup: this.hooks.lookup,
         timing: this.hooks.series1812RelayTiming,
+        signal,
       },
-      options,
+      relayOptions,
     );
   }
 }

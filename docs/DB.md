@@ -82,6 +82,7 @@ Stores active server-wide application metadata: `vapidPublicKey` (base64url P-25
 | `alert_prefs`                    | JSONB, null               | per-category `{ email, push }` toggles for `gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, and `adminAudit` (`adminAudit` defaults to `{ email: false, push: false }`; the other 5 default to `notify_alerts`) |
 | `reset_at`                       | TIMESTAMPTZ               | the last password reset by email link (a sign-in after it may change passkeys for `security.stepUpMinutes`)                                                                                                                                                  |
 | `hidden_relays`                  | JSONB                     | per-gate array of relay numbers (`0`–`18`) the user has hidden from their Resident Portal / Buzz Me In buttons (`{ "<phone>": [1, 2] }`, default `{}`)                                                                                                       |
+| `is_server_admin`                | BOOLEAN, default `false`  | grants server-wide administrator privileges (`GET /api/admin/login-audit`, global bridge OTA uploads/deletes, and `create-admin --server-admin` / `set-server-admin`)                                                                                        |
 
 `password_hash` is `!` for an invited account that hasn't accepted its invitation, and `!sso` for an account created or
 accepted through single sign-on that has no password (it can set one with a reset link, if allowed). Nothing matches
@@ -205,6 +206,7 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | `client`                  | TEXT                   | `'web'` (default, uses `security.sessionIdleMinutes` / `sessionMaxHours`), `'native'` (for `X-Client-Auth: bearer` and delegated MCP sessions, uses `security.nativeSessionIdleDays` / `nativeSessionMaxDays`), or `'wear'` (device-scoped Wear OS session minted by `POST /api/session/watch-token`, sharing the native lifetime policy)                               |
 | `mcp_grant`               | JSONB, null            | delegated MCP / AI client permission grant (`{ clientName, scopes, relays, allowActivity, origin? }`) minted via `POST /api/session/mint-bearer`; `null` for regular web/Android sessions                                                                                                                                                                               |
 | `auth_class`              | TEXT, default `'full'` | `'full'` (password, passkey, or staff OIDC SSO session) or `'social_resident'` (consumer social sign-in session restricted to Resident Portal routes on gates where the user has role `'resident'` and `residentPortal.allowSocialLogin !== false`, with `strong_at = NULL` and account security mutations locked); `CHECK (auth_class IN ('full', 'social_resident'))` |
+| `signed_in_at`            | TIMESTAMPTZ, null      | original sign-in timestamp (backfilled from `created_at` in migration `0009_audit_hardening_foundational`)                                                                                                                                                                                                                                                              |
 | `oauth_grant_id`          | TEXT, null             | references `oauth_grants(id)` (`ON DELETE CASCADE`); partial index on `oauth_grant_id` (`WHERE oauth_grant_id IS NOT NULL`) for delegated Alexa OAuth access-token sessions                                                                                                                                                                                             |
 | `expires_at`              | TIMESTAMPTZ, null      | absolute expiry timestamp for short-lived delegated sessions such as Alexa OAuth access tokens (`null` for regular web/native/wear sessions)                                                                                                                                                                                                                            |
 
@@ -223,13 +225,14 @@ Outgoing gate-scoped emails (`emails.gate_phone = phone`: invitations, post-sign
 | Column                          | Type                       | Meaning                                                                                                                                                                              |
 | ------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `id`                            | BIGINT, identity           |                                                                                                                                                                                      |
-| `to_addr`, `subject`, `kind`    | TEXT                       | `kind`: `verify`, `reset`, `invite`, `access`, `security` or `alert`                                                                                                                 |
+| `to_addr`, `subject`, `kind`    | TEXT                       | `kind`: `security`, `access`, `alert`, `invite`, `welcome`, `verify`, `reset`, or `share_invite` (`emails_kind_check`)                                                               |
 | `gate_phone`                    | TEXT, null                 | references `managed_gates(phone)` (`ON DELETE SET NULL`); partial index `emails_gate_phone_id_idx` on `(gate_phone, id DESC)` (`WHERE gate_phone IS NOT NULL`)                       |
 | `category`                      | TEXT, null                 | alert category when `kind = 'alert'` (`gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, or `adminAudit`)                                 |
 | `body`                          | TEXT, null                 | the plain-text body, **encrypted**; set to null once sent or given up                                                                                                                |
 | `body_html`                     | TEXT, null                 | the HTML body, **encrypted** and stored separately from `body` (split from legacy `{__dk_mime:1}` envelopes by migration `0002_emails_body_html`); set to null once sent or given up |
 | `status`                        | TEXT                       | `queued`, `sent` or `failed` (after 6 tries: waits of 1, 5, 15, 60 and 240 minutes)                                                                                                  |
 | `attempts`, `next_try`, `error` | INTEGER, TIMESTAMPTZ, TEXT | delivery tries, when the next one is due, the last SMTP error                                                                                                                        |
+| `locked_until`, `locked_by`     | TIMESTAMPTZ, TEXT (null)   | PostgreSQL worker lease and fencing owner (`emails_queued_lease_idx`)                                                                                                                |
 | `created_at`, `sent_at`         | TIMESTAMPTZ                |                                                                                                                                                                                      |
 
 ### `passkeys`: passkeys (WebAuthn) for signing in (`src/passkeys.ts`)
@@ -300,11 +303,11 @@ Indexes: `bridge_console_auth_device_status_idx` on `(device_id, status)`, and p
 
 ### `schema_migrations`: applied schema migrations (`src/migrations.ts`)
 
-| Column       | Type                         | Meaning                                                                                                                                                                                               |
-| ------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`    | INTEGER, primary key         | monotonically increasing migration number                                                                                                                                                             |
-| `name`       | TEXT, NOT NULL               | migration identifier (`0001_backfill_pull_archive_files`, `0002_emails_body_html`, `0003_history_prefs_board_model_and_secrets`, `0004_step_up_and_console_auth`, `0005_backfill_history_field_keys`) |
-| `applied_at` | TIMESTAMPTZ, default `now()` | when the migration was applied                                                                                                                                                                        |
+| Column       | Type                         | Meaning                                                                                               |
+| ------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `version`    | INTEGER, primary key         | monotonically increasing migration number                                                             |
+| `name`       | TEXT, NOT NULL               | migration identifier (`0001_backfill_pull_archive_files` through `0009_audit_hardening_foundational`) |
+| `applied_at` | TIMESTAMPTZ, default `now()` | when the migration was applied                                                                        |
 
 ### `fcm_tokens` and `push_subscriptions`: push notification registrations (`src/push.ts`, `src/fcm.ts`)
 
@@ -564,13 +567,14 @@ length isn't 64000/63104 with an empty directory (the layout is told from the le
 
 ### `relay_timers`: timed hold-open auto-release (`src/relay-timers.ts`)
 
-| Column                   | Type               | Meaning                                                                             |
-| ------------------------ | ------------------ | ----------------------------------------------------------------------------------- |
-| `phone`                  | TEXT               | references `managed_gates(phone)` (`ON DELETE CASCADE`)                             |
-| `relay`                  | INTEGER            | relay number (`0`–`18`)                                                             |
-| `release_at`             | TIMESTAMPTZ, null  | when the timer should release the relay; `NULL` for a hold recorded without a timer |
-| `set_by`, `created_at`   | TEXT, TIMESTAMPTZ  | user who started the timer, when                                                    |
-| `attempts`, `last_error` | INTEGER, TEXT null | release attempts and the latest error                                               |
+| Column                      | Type                     | Meaning                                                                             |
+| --------------------------- | ------------------------ | ----------------------------------------------------------------------------------- |
+| `phone`                     | TEXT                     | references `managed_gates(phone)` (`ON DELETE CASCADE`)                             |
+| `relay`                     | INTEGER                  | relay number (`0`–`18`)                                                             |
+| `release_at`                | TIMESTAMPTZ, null        | when the timer should release the relay; `NULL` for a hold recorded without a timer |
+| `set_by`, `created_at`      | TEXT, TIMESTAMPTZ        | user who started the timer, when                                                    |
+| `attempts`, `last_error`    | INTEGER, TEXT null       | release attempts and the latest error                                               |
+| `locked_until`, `locked_by` | TIMESTAMPTZ, TEXT (null) | PostgreSQL worker lease and fencing owner (`relay_timers_due_lease_idx`)            |
 
 Primary key (`phone`, `relay`); index `relay_timers_due_idx` on `release_at`. Every recorded relay hold has a row here: non-null `release_at` means a timed auto-release is scheduled, while `NULL` means the relay is recorded as held open with no timer (cleared by releasing the relay or by `DELETE /api/gates/{phone}/relays/{relay}/hold-record`).
 
@@ -613,7 +617,7 @@ Primary key (`pull_id`, `name`). Stores all archived board files exclusively for
 | `portal_events`         | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `relay`, `event_type`, `access`, `ts`, `result`, `error` (merged on read into transactions without modifying `tx_history`)                                                                                                                              |
 | `resident_code_rerolls` | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `old_code`, `new_code`, `synced_at`, `created_at`                                                                                                                                                                                                       |
 | `suspicious_reports`    | `id` (primary key), `phone` (references `managed_gates(phone)` `ON DELETE CASCADE`), `directory_code`, `username`, `tx_source`, `tx_key`, `tx_ts`, `tx_summary`, `note`, `status`, `created_at`, `reviewed_by`, `reviewed_at`, `review_note`. Unique (`phone`, `directory_code`, `tx_source`, `tx_key`)                                                                    |
-| `login_audit`           | `id` (primary key), `username`, `identifier`, `role`, `method`, `outcome`, `reason`, `ip`, `user_agent`, `created_at`                                                                                                                                                                                                                                                      |
+| `login_audit`           | `id` (primary key), `username`, `identifier`, `role`, `method`, `outcome` (`login_audit_outcome_check`: `'success'\|'failed'\|'rate_limited'`), `reason`, `ip`, `user_agent`, `gate_phone` (nullable FK to `managed_gates(phone)` `ON DELETE SET NULL ON UPDATE CASCADE`, `login_audit_gate_created_idx`), `created_at`                                                    |
 
 ## Deleting a gate's data
 
@@ -631,11 +635,11 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
 `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`) and clears `sessions.gate` and `emails.gate_phone` (`ON DELETE SET NULL`). The server then deletes
 `media/<phone>/` (camera pictures). Accounts and `meta` are not about one gate and are kept.
 
-## Schema changes & migrations (updated 2026-12-28)
+## Schema changes & migrations (updated 2026-12-29)
 
-`sql/schema.sql` is the canonical declarative schema (**54 tables**—52 application tables plus `meta` and `schema_migrations`—indexes, and **57 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
+`sql/schema.sql` is the canonical declarative schema (**60 tables**—58 application tables plus `meta` and `schema_migrations`—indexes, and **68 enforced foreign-key constraints**; no rows). `openStore` delegates to `runMigrations` in `src/migrations.ts`, which serializes execution per PostgreSQL schema under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`:
 
-- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`8` in `schema_migrations`.
+- **Greenfield databases** apply `sql/schema.sql` once and seed baseline versions `1`–`9` in `schema_migrations`.
 - **Existing databases** run each pending numbered migration in its own advisory-locked transaction (re-checking `schema_migrations` after acquiring the lock), then apply idempotent `sql/schema.sql` DDL (`IF NOT EXISTS`):
   - `0001_backfill_pull_archive_files` (`sql/migrations/0001_backfill_pull_archive_files.sql`): backfills inline `gate_pull_archive` `names_bin`/`phone_bin`/`cards_bin` columns into `gate_pull_archive_files`, verifies row parity, and drops the inline columns.
   - `0002_emails_body_html` (`src/migrations.ts`): adds `emails.body_html` and splits queued legacy encrypted `{__dk_mime:1}` JSON envelopes into separate encrypted `body` and `body_html` columns.
@@ -645,8 +649,19 @@ gate-scoped table (`gate_access`, `gate_sso_providers`, `api_keys`, `prefs`, `hi
   - `0006_normalize_sql_naming_and_identity` (`src/migrations.ts`): idempotently converts the 6 legacy `BIGSERIAL` PKs (`bridge_audit_log`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `login_audit`) to `BIGINT GENERATED ALWAYS AS IDENTITY` preserving exact sequence `(last_value, is_called)` state, and normalizes all 38 legacy index names to end in `_idx` (non-unique) or `_uniq` (unique, including `bridge_console_auth_pending_device_uniq`). If an older build runs against a migrated DB, its `schema.sql` recreates the 38 old index names, and rolling forward skips `0006` unless you stop the server and run `DELETE FROM schema_migrations WHERE version = 6;` before starting the newer build again.
   - `0007_managed_gates_conn_type_check` (`src/migrations.ts`): idempotently adds `managed_gates_conn_type_check` restricting `managed_gates.conn_type` to the 8 canonical `CONN_TYPES` values (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`, `network_tcp`, `rs232`, `serial_bridge`, `local_serial`), matching `managed_gates_system_family_check`.
   - `0008_oauth_alexa` (`src/migrations.ts`): adds the four Alexa Smart Home OAuth tables (`oauth_grants`, `oauth_consents`, `oauth_auth_codes`, `alexa_event_grants`), adds `sessions.oauth_grant_id` and `sessions.expires_at`, and creates their uniqueness and lookup indexes.
+  - `0009_audit_hardening_foundational` (`src/migrations.ts`): multi-tenant isolation, PostgreSQL coordination/leases/rate-limits, Wave 3 OAuth 2.1 preparation, and closed-enum `CHECK` constraints:
+    - **New tables (6):**
+      - `gate_share_invites`: recipient-accepted gate-share and Resident Portal invitations (`id`, `phone`, `target_username`, `role`, `portal_code`, `invited_by_kind` `'user'\|'api_key'`, `invited_by_user`, `invited_by_api_key_id`, `invited_by_label`, `status` `'pending'\|'accepted'\|'declined'\|'revoked'\|'expired'`, `created_at`, `expires_at`, `responded_at`), with `gate_share_invites_inviter_check` and partial unique index `gate_share_invites_pending_uniq`.
+      - `rate_limit_buckets`: PostgreSQL-backed rate limiter store (`key`, `points`, `expire`, partial index `rate_limit_buckets_expire_idx`).
+      - `gate_jobs`: durable cross-process job lock and log table (`id`, `phone`, `lock_key`, `kind`, `state` `'running'\|'leased'\|'done'\|'failed'\|'cancelled'`, `log`, `locked_until`, `locked_by`, `created_at`, `updated_at`), with `gate_jobs_active_lock_key_uniq`.
+      - `schedule_runs`: durable queued schedule execution rows (`id`, `schedule_id`, `phone`, `due_at`, `status` `'queued'\|'running'\|'done'\|'failed'`, `locked_until`, `locked_by`, `created_at`, `finished_at`, unique `(schedule_id, due_at)`).
+      - `alexa_event_outbox`: durable Alexa Event Gateway delivery outbox (`id`, `grant_id`, `phone`, `relay`, `payload`, `status` `'queued'\|'sent'\|'failed'`, `attempts`, `next_try`, `locked_until`, `locked_by`, `last_error`, `created_at`, `sent_at`).
+      - `oauth_clients`: dynamic OAuth 2.1 client registry provisioned for Wave 3 native MCP OAuth (`client_id`, `client_name`, `redirect_uris`, `token_endpoint_auth_method = 'none'`, `grant_types`, `response_types`, `scope`, `registered_origin`, `created_at`, `last_used_at`). No separate `mcp_oauth_*` tables exist; Wave 3 reuses `oauth_clients` and extends `oauth_grants`, `oauth_consents`, and `oauth_auth_codes` with `client_type` (`'alexa'\|'mcp'`), `resource`, `origin`, and `strong_at` (on `oauth_grants` and `oauth_auth_codes`).
+    - **New columns on existing tables:** `users.is_server_admin` (fail-closed single-founder promotion when exactly one `created_by = 'setup'` user exists and no `'setup'` username exists); `sessions.signed_in_at` (backfilled from `created_at`); `bridge_ota_releases.gate_phone`, `source` (`'github'\|'custom'`), and `quarantined_at` (pre-0009 releases are quarantined once so legacy custom uploads are never silently global-trusted); `login_audit.gate_phone`; and worker lease/fencing columns (`locked_until`, `locked_by`) on `relay_timers`, `snapshots`, `emails`, and `webhook_deliveries` (as well as the new `gate_jobs`, `schedule_runs`, and `alexa_event_outbox` tables).
+    - **Closed-enum `CHECK` constraints:** `bridge_console_auth_status_check`, `bridge_ota_releases_source_check`, `gate_jobs_state_check`, `schedule_runs_status_check`, `snapshots_status_check`, `oauth_clients_auth_method_check`, `oauth_grants_client_type_check`, `oauth_consents_client_type_check`, `oauth_auth_codes_client_type_check`, `alexa_event_outbox_status_check`, `gate_share_invites_*_check`, `resident_requests_status_check`, `suspicious_reports_status_check`, `login_audit_outcome_check` (migrating legacy `'ok'` rows to `'success'`), `emails_kind_check` (adding `'welcome'` and `'share_invite'`), and `gate_domains_status_check`.
+    - **Encrypted secrets:** `webhooks.secret` continues to be stored AES-256-GCM encrypted with `doorking.key` (`src/webhooks.ts`).
 
-All 57 foreign keys declared in `sql/schema.sql`:
+All 68 foreign keys declared in `sql/schema.sql`:
 
 - **30 gate-scoped `ON DELETE CASCADE` foreign keys** referencing `managed_gates(phone)`: `bridge_devices` (also `ON UPDATE CASCADE`), `prefs`, `history`, `schedules`,
   `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`,
@@ -675,7 +690,7 @@ Key uniqueness and query indexes declared in `sql/schema.sql` include `users(LOW
 `emails_gate_phone_id_idx` on `emails(gate_phone, id DESC)`, `fcm_tokens_session_hash_idx` on `fcm_tokens(session_hash)`, and `biometric_keys_session_hash_idx` on `biometric_keys(session_hash)`
 (partial indexes where non-null), `tx_history_phone_year_idx` on `tx_history(phone, year, raw text_pattern_ops)`, `webhook_deliveries(webhook_id)` and `(phone, id DESC)`, `resident_requests(username)`,
 `snapshots(phone)` (`WHERE status <> 'removed'`), `gate_residents_phone_code_idx` on `gate_residents(phone, directory_code)`, and `gate_cards_phone_code_idx` on `gate_cards(phone, directory_code, slot)`.
-A test checks that the tables and 57 foreign keys made match `sql/schema.sql`.
+A test checks that the tables and 68 foreign keys made match `sql/schema.sql`.
 
 ## Looking inside
 

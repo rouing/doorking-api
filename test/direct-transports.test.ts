@@ -24,6 +24,10 @@ import {
   type DuplexLike,
 } from '../src/transports/node-stream.ts';
 import { EventEmitter } from 'node:events';
+import { createLockManager } from '../web/jobs/lock-manager.ts';
+import { createTransfers } from '../web/jobs/transfers.ts';
+import type { JobsDeps } from '../web/jobs/transfers-core.ts';
+import type { Gate } from '../web/context.ts';
 import { must } from './helpers/assert.ts';
 
 type NetCfg = dk.TransportsConfig['network'];
@@ -1187,9 +1191,14 @@ test(
       const phone = String(res.body.phoneNumber);
       await verified(store, phone);
       const viewer = await callAs('viewer');
+      const shareRes = await call('POST', `/api/gates/${phone}/share`, {
+        username: 'viewer',
+        role: 'readonly',
+      });
+      assert.equal(shareRes.status, 202);
+      const shareInvite = shareRes.body.shareInvite as { id: string };
       assert.equal(
-        (await call('POST', `/api/gates/${phone}/share`, { username: 'viewer', role: 'readonly' }))
-          .status,
+        (await viewer('POST', `/api/me/share-invites/${shareInvite.id}/accept`, {})).status,
         200,
       );
       const leak = /192\.168\.1\.50|1040|ttyUSB/;
@@ -2273,20 +2282,21 @@ test('SB-10 & DC-11: BridgeLinks.open session lifecycle, busy retries, credits, 
     assert.equal(links.handleBinary(deviceId, Buffer.from([0x58])), true);
     assert.deepEqual(await stream.read(1, 50), Uint8Array.of(0x58));
 
-    // Write > 1024 bytes: splits into <= 1024 chunks and waits for credit.
+    // Write > 1024 bytes: clamps immediate send to creditWindowBytes (1024) and queues remainder until credit arrives.
     let writeDone = false;
     const writePromise = stream.write(new Uint8Array(1500).fill(0x41)).then(() => {
       writeDone = true;
     });
     await new Promise((r) => setTimeout(r, 5));
     assert.equal(writeDone, false);
-    assert.equal(conn.sentBinary.length, 2);
+    assert.equal(conn.sentBinary.length, 1);
     assert.equal(must(conn.sentBinary[0]).length, 1024);
-    assert.equal(must(conn.sentBinary[1]).length, 476);
 
     links.handleCredit(deviceId, { type: 'credit', id: secondId, written: 500 });
     await writePromise;
     assert.equal(writeDone, true);
+    assert.equal(conn.sentBinary.length, 2);
+    assert.equal(must(conn.sentBinary[1]).length, 476);
 
     // Close sends session closed and waits for session_ack closed.
     const closePromise = stream.close();
@@ -2724,3 +2734,266 @@ test('PB-17: LinkError.linkCode tags stream errors, remaps post-body bridge refu
     await fastify.close();
   }
 });
+
+test('SoapGateTransport.pull rejects and closes session when aborted during suspended polling', async () => {
+  const calls: string[] = [];
+  let releaseStatus: (() => void) | undefined;
+  const { promise: startedPromise, resolve: statusStarted } = Promise.withResolvers<void>();
+  const soapResult = (op: string, value: string): string =>
+    `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><${op}Response xmlns="http://offbyone.org/DkRemoteModemWebService"><${op}Result>${value}</${op}Result></${op}Response></soap:Body></soap:Envelope>`;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const action = String(req.headers.soapaction ?? '');
+      const op = /\/([^/"]+)"?$/.exec(action)?.[1] ?? '';
+      calls.push(op);
+      if (op === 'GetSessionStatus') {
+        statusStarted();
+        releaseStatus = () => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+            res.end(soapResult(op, 'In Progress'));
+          }
+        };
+        res.on('close', releaseStatus);
+        return;
+      }
+      const value = op === 'StartSessionSeries30' ? 'sess-30-abort' : 'OK';
+      res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+      res.end(soapResult(op, value));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as net.AddressInfo;
+  try {
+    const client = new dk.DksCloudClient({
+      url: `http://127.0.0.1:${port}/DkWebService.asmx`,
+      retryDelayMs: 0,
+    });
+    const transport = dk.createGateTransport(
+      {
+        phoneNumber: '5550100',
+        systemFamily: 'series30',
+        connType: 'dks_cellular',
+        user: 'acct1',
+        password: 'pw',
+        masterCode: '1234',
+      },
+      { client: () => client },
+    );
+    const ac = new AbortController();
+    const pending = transport.pull(
+      'residents',
+      {
+        userId: 'acct1',
+        password: 'pw',
+        phoneNumber: '5550100',
+        masterCode: '1234',
+        modelNumber: '1835',
+        areaCodes: '255 Area Codes',
+      } as dk.SessionParams,
+      { signal: ac.signal },
+    );
+    await startedPromise;
+    ac.abort(new Error('ownership lost'));
+    await assert.rejects(() => pending);
+    assert.ok(calls.includes('CancelSession'));
+    assert.ok(calls.includes('EndSession'));
+    assert.equal(calls.includes('GetDataFile'), false);
+  } finally {
+    releaseStatus?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test(
+  'startPull and startSend fail and leave board info, transactions, and working copy unchanged when ownership is lost as a pull returns',
+  { timeout: 60000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-pull-owner-'));
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    const store = await dk.openStore({
+      connection: TEST_DB,
+      keyFile: path.join(dir, 'key'),
+      schema,
+    });
+    try {
+      const phone = '5550199';
+      await dk.createUser(store, {
+        username: 'admin',
+        password: 'correct horse battery staple',
+        email: 'admin@example.org',
+        createdBy: 'setup',
+        mustChangePassword: false,
+      });
+      await dk.registerGate(
+        store,
+        {
+          phoneNumber: phone,
+          systemFamily: 'series30',
+          connType: 'dks_cellular',
+          masterCode: '1234',
+          dksUser: 'acct1',
+          dksPassword: 'pw',
+        },
+        'admin',
+      );
+      const initialFiles = syntheticFiles(255, '214');
+      await dk.applyPull(store, phone, initialFiles, 255);
+      const initialBoardInfo: dk.BoardInfo = {
+        boardId: 1001,
+        fwRev: 10,
+        compatSuffix: 'ORIG',
+      };
+      await dk.setGateBoardInfo(store, phone, initialBoardInfo);
+      const initialTx = Buffer.from('01/01/26 12:00:00  TEST ENTRY\r\n');
+      await dk.mergeTransactions(store, phone, initialTx, new Date(), {
+        incremental: false,
+        nextMarker: '000000000000000000000001',
+        systemFamily: 'series30',
+      });
+
+      const snapshotState = async () => {
+        const g = must(await dk.getGate(store, phone));
+        const txCount = must(
+          await dk.one<{ n: number }>(
+            store,
+            'SELECT COUNT(*)::int AS n FROM tx_history WHERE phone = $1',
+            [phone],
+          ),
+        ).n;
+        const working = await dk.loadWorkingState(store, phone);
+        return { boardInfo: g.boardInfo, txCount, working };
+      };
+      const before = await snapshotState();
+
+      const gateRecord = must(await dk.getGate(store, phone));
+      const gate: Gate = {
+        ...gateRecord,
+        dir: path.join(dir, phone),
+        user: 'acct1',
+        password: 'pw',
+        actor: 'admin',
+        role: 'admin',
+      };
+      const stolenBoardInfo: dk.BoardInfo = {
+        boardId: 9999,
+        fwRev: 99,
+        compatSuffix: 'STALE',
+      };
+      const changedFiles = syntheticFiles(255, '999');
+      const events: string[] = [];
+      let pushSawSignal = false;
+      let pullSawSignal = false;
+      const stealOwnership = async () => {
+        const updated = await dk.run(
+          store,
+          `UPDATE gate_jobs SET locked_by = 'other-worker' WHERE phone = $1 AND state = 'running'`,
+          [phone],
+        );
+        assert.ok(updated >= 1);
+      };
+      const clearStolenJobs = () =>
+        dk.run(store, 'DELETE FROM gate_jobs WHERE phone = $1', [phone]);
+      const fakeTransport: dk.GateTransport = {
+        kind: 'soap',
+        async pull(what, _req, opts) {
+          events.push(`pull:${what}`);
+          pullSawSignal = opts?.signal instanceof AbortSignal;
+          await stealOwnership();
+          if (what === 'transactions') {
+            return {
+              files: { 'rcv_out.bin': Buffer.from('01/02/26 09:00:00  STALE EVENT\r\n') },
+              boardInfo: stolenBoardInfo,
+            };
+          }
+          return { files: changedFiles, boardInfo: stolenBoardInfo };
+        },
+        async push(_req, opts) {
+          events.push('push');
+          pushSawSignal = 'signal' in opts;
+          return { status: 'Session Complete: Success' };
+        },
+        async checkRelays() {
+          return [];
+        },
+        async controlRelays() {
+          return { before: [], settings: '', reply: 'OK', after: [] };
+        },
+      };
+
+      const lockManager = createLockManager({ siteNameOf: async () => 'test', store });
+      const caps = dk.capabilitiesFor(
+        { connType: 'dks_cellular', systemFamily: 'series30' },
+        { enable1812Writes: false },
+      );
+      const deps = {
+        GATE_CONFIG_KEYS: dk.GATE_CONFIG_KEYS,
+        applyAreaCodeSetting: async () => {},
+        areaCodesFallback: () => '255 Area Codes',
+        baseCapsOf: () => caps,
+        capsOf: () => caps,
+        defaults: dk.GATE_DEFAULTS,
+        emitWebhook: () => {},
+        gateAlert: async () => {},
+        gateEvents: { emit: () => {}, emitForAccount: () => {} },
+        logged: () => () => {},
+        notifyResidentCodeChanged: async () => {},
+        prefsOf: async () => ({ gateConfig: { areaCodes: '255 Area Codes' } }),
+        queueSnapshots: async () => {},
+        sendGateSyncPush: () => {},
+        serial: { run: async (_k: string, fn: () => Promise<unknown>) => fn() },
+        siteNameOf: async () => 'test',
+        store,
+        transportFor: () => fakeTransport,
+        workingBuffers: async () => null,
+      } as unknown as JobsDeps;
+      const transfers = createTransfers(deps, lockManager);
+
+      // 1. Residents pull loses ownership right as it returns.
+      const resClaim = await lockManager.acquireAccount(gate);
+      const resJob = await transfers.startPull(gate, 'residents', resClaim);
+      assert.deepEqual(events, ['pull:residents']);
+      assert.equal(pullSawSignal, true);
+      assert.equal(resJob.state, 'failed');
+      assert.equal(resJob.error, 'Gate job lease was lost');
+      assert.deepEqual(await snapshotState(), before);
+      await clearStolenJobs();
+
+      // 2. Transactions pull loses ownership right as it returns.
+      events.length = 0;
+      pullSawSignal = false;
+      const txClaim = await lockManager.acquireAccount(gate);
+      const txJob = await transfers.startPull(gate, 'transactions', txClaim);
+      assert.deepEqual(events, ['pull:transactions']);
+      assert.equal(pullSawSignal, true);
+      assert.equal(txJob.state, 'failed');
+      assert.equal(txJob.error, 'Gate job lease was lost');
+      assert.deepEqual(await snapshotState(), before);
+      await clearStolenJobs();
+
+      // 3. Send check pull loses ownership right as it returns (and push never receives signal).
+      events.length = 0;
+      pullSawSignal = false;
+      const sendClaim = await lockManager.acquireAccount(gate, { send: true });
+      const prepared = await transfers.prepareGateSend(gate);
+      const sendJob = await transfers.startSend(gate, prepared, sendClaim);
+      assert.deepEqual(events, ['push', 'pull:residents']);
+      assert.equal(pushSawSignal, false);
+      assert.equal(pullSawSignal, true);
+      assert.equal(sendJob.state, 'failed');
+      assert.equal(sendJob.error, 'Gate job lease was lost');
+      assert.deepEqual(await snapshotState(), before);
+      await clearStolenJobs();
+    } finally {
+      await dk.closeStore(store);
+      const cleanup = new pg.Pool(TEST_DB);
+      try {
+        await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      } finally {
+        await cleanup.end();
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

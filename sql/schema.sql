@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT 
   dark BOOLEAN NOT NULL, must_change BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, created_by TEXT NOT NULL,
   last_sign_in TIMESTAMPTZ, sign_ins INTEGER NOT NULL, webauthn_id TEXT, pending_email TEXT, phone TEXT,
   notify_access BOOLEAN NOT NULL DEFAULT true, notify_alerts BOOLEAN NOT NULL DEFAULT true,
-  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, alert_prefs JSONB, reset_at TIMESTAMPTZ);
+  hidden_relays JSONB NOT NULL DEFAULT '{}'::jsonb, alert_prefs JSONB, reset_at TIMESTAMPTZ,
+  is_server_admin BOOLEAN NOT NULL DEFAULT false);
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uniq ON users (LOWER(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS users_webauthn_id_uniq ON users (webauthn_id) WHERE webauthn_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS bridge_devices (
@@ -80,7 +81,8 @@ CREATE INDEX IF NOT EXISTS bridge_audit_log_device_created_idx ON bridge_audit_l
 CREATE TABLE IF NOT EXISTS bridge_console_auth (
   code TEXT PRIMARY KEY,
   device_id TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT bridge_console_auth_status_check CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
   approved_by TEXT,
   request_id INTEGER,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -98,9 +100,17 @@ CREATE TABLE IF NOT EXISTS bridge_ota_releases (
   pq_sig JSONB,
   uploaded_by TEXT,
   notes TEXT,
+  gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE,
+  source TEXT NOT NULL DEFAULT 'custom'
+    CONSTRAINT bridge_ota_releases_source_check CHECK (source IN ('github', 'custom')),
+  quarantined_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS bridge_ota_releases_variant_created_idx ON bridge_ota_releases (board_variant, created_at DESC);
+CREATE INDEX IF NOT EXISTS bridge_ota_releases_gate_variant_created_idx
+  ON bridge_ota_releases (gate_phone, board_variant, created_at DESC) WHERE quarantined_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS bridge_ota_releases_global_github_sha_uniq
+  ON bridge_ota_releases (board_variant, sha256) WHERE gate_phone IS NULL AND source = 'github' AND quarantined_at IS NULL;
 CREATE TABLE IF NOT EXISTS prefs (
   phone TEXT PRIMARY KEY CONSTRAINT prefs_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL);
@@ -113,15 +123,51 @@ CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY,
   username TEXT NOT NULL, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_due TIMESTAMPTZ, last_run TIMESTAMPTZ,
   last_result TEXT, last_error TEXT);
 CREATE INDEX IF NOT EXISTS schedules_phone_idx ON schedules (phone);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE,
+  due_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued'
+    CONSTRAINT schedule_runs_status_check CHECK (status IN ('queued', 'running', 'done', 'failed')),
+  locked_until TIMESTAMPTZ,
+  locked_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ,
+  UNIQUE (schedule_id, due_at)
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_due_idx ON schedule_runs (due_at, id) WHERE status = 'queued';
+CREATE TABLE IF NOT EXISTS gate_jobs (
+  id TEXT PRIMARY KEY,
+  phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL ON UPDATE CASCADE,
+  lock_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL
+    CONSTRAINT gate_jobs_state_check CHECK (state IN ('running', 'leased', 'done', 'failed', 'cancelled')),
+  log TEXT NOT NULL DEFAULT '',
+  locked_until TIMESTAMPTZ,
+  locked_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gate_jobs_active_lock_key_uniq
+  ON gate_jobs (lock_key) WHERE state IN ('running', 'leased');
+CREATE INDEX IF NOT EXISTS gate_jobs_phone_state_idx
+  ON gate_jobs (phone, state) WHERE state IN ('running', 'leased');
 CREATE TABLE IF NOT EXISTS cameras (
   phone TEXT PRIMARY KEY CONSTRAINT cameras_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   data JSONB NOT NULL, password TEXT NOT NULL, saved_by TEXT NOT NULL, saved_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots (
   phone TEXT NOT NULL CONSTRAINT snapshots_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
-  minute TEXT NOT NULL, status TEXT NOT NULL,
+  minute TEXT NOT NULL,
+  status TEXT NOT NULL
+    CONSTRAINT snapshots_status_check CHECK (status IN ('done', 'partial', 'failed', 'removed')),
   files JSONB NOT NULL, error TEXT, attempts INTEGER NOT NULL, at TIMESTAMPTZ NOT NULL, shifts JSONB,
-  video_attempts INTEGER NOT NULL DEFAULT 0, short JSONB, PRIMARY KEY (phone, minute));
+  video_attempts INTEGER NOT NULL DEFAULT 0, short JSONB,
+  locked_until TIMESTAMPTZ, locked_by TEXT,
+  PRIMARY KEY (phone, minute));
 CREATE INDEX IF NOT EXISTS snapshots_phone_active_idx ON snapshots (phone) WHERE status <> 'removed';
+CREATE INDEX IF NOT EXISTS snapshots_lease_idx ON snapshots (phone, locked_until) WHERE status <> 'removed';
 CREATE TABLE IF NOT EXISTS notes (
   phone TEXT NOT NULL CONSTRAINT notes_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   code TEXT NOT NULL, note TEXT NOT NULL,
@@ -172,6 +218,21 @@ CREATE TABLE IF NOT EXISTS gate_working_secrets (
   ciphertext TEXT NOT NULL,
   saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (phone, key));
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  client_name TEXT NOT NULL,
+  redirect_uris JSONB NOT NULL,
+  token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none'
+    CONSTRAINT oauth_clients_auth_method_check CHECK (token_endpoint_auth_method = 'none'),
+  grant_types JSONB NOT NULL DEFAULT '["authorization_code","refresh_token"]'::jsonb,
+  response_types JSONB NOT NULL DEFAULT '["code"]'::jsonb,
+  scope TEXT,
+  registered_origin TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS oauth_clients_last_used_idx
+  ON oauth_clients (COALESCE(last_used_at, created_at));
 CREATE TABLE IF NOT EXISTS oauth_grants (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
@@ -181,11 +242,14 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
   auth_class TEXT NOT NULL DEFAULT 'full',
   grant_data JSONB NOT NULL,
   refresh_token_hash TEXT NOT NULL,
+  resource TEXT,
+  origin TEXT,
+  strong_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL,
   CONSTRAINT oauth_grants_id_check CHECK (id ~ '^[0-9a-f]{16}$'),
-  CONSTRAINT oauth_grants_client_type_check CHECK (client_type IN ('alexa')),
+  CONSTRAINT oauth_grants_client_type_check CHECK (client_type IN ('alexa', 'mcp')),
   CONSTRAINT oauth_grants_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_refresh_token_hash_uniq ON oauth_grants (refresh_token_hash);
@@ -195,15 +259,19 @@ CREATE TABLE IF NOT EXISTS oauth_consents (
   id TEXT PRIMARY KEY,
   browser_hash TEXT NOT NULL,
   client_id TEXT NOT NULL,
+  client_type TEXT NOT NULL DEFAULT 'alexa',
   redirect_uri TEXT NOT NULL,
-  state TEXT NOT NULL,
+  state TEXT,
   scope TEXT NOT NULL,
   code_challenge TEXT NOT NULL,
+  resource TEXT,
+  origin TEXT,
   username TEXT REFERENCES users(username) ON DELETE CASCADE,
   session_hash TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL,
-  CONSTRAINT oauth_consents_id_check CHECK (id ~ '^[0-9a-f]{32}$')
+  CONSTRAINT oauth_consents_id_check CHECK (id ~ '^[0-9a-f]{32}$'),
+  CONSTRAINT oauth_consents_client_type_check CHECK (client_type IN ('alexa', 'mcp'))
 );
 CREATE INDEX IF NOT EXISTS oauth_consents_expires_idx ON oauth_consents (expires_at);
 CREATE INDEX IF NOT EXISTS oauth_consents_username_idx ON oauth_consents (username) WHERE username IS NOT NULL;
@@ -211,18 +279,24 @@ CREATE TABLE IF NOT EXISTS oauth_auth_codes (
   code_hash TEXT PRIMARY KEY,
   username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
   client_id TEXT NOT NULL,
+  client_type TEXT NOT NULL DEFAULT 'alexa',
   redirect_uri TEXT NOT NULL,
   code_challenge TEXT NOT NULL,
   auth_class TEXT NOT NULL DEFAULT 'full',
   grant_data JSONB NOT NULL,
   grant_id TEXT REFERENCES oauth_grants(id) ON DELETE SET NULL,
+  resource TEXT,
+  origin TEXT,
+  strong_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL,
   consumed_at TIMESTAMPTZ,
+  CONSTRAINT oauth_auth_codes_client_type_check CHECK (client_type IN ('alexa', 'mcp')),
   CONSTRAINT oauth_auth_codes_auth_class_check CHECK (auth_class IN ('full', 'social_resident'))
 );
 CREATE INDEX IF NOT EXISTS oauth_auth_codes_expires_idx ON oauth_auth_codes (expires_at);
 CREATE INDEX IF NOT EXISTS oauth_auth_codes_username_idx ON oauth_auth_codes (username);
+CREATE INDEX IF NOT EXISTS oauth_auth_codes_grant_id_idx ON oauth_auth_codes (grant_id) WHERE grant_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS alexa_event_grants (
   grant_id TEXT PRIMARY KEY REFERENCES oauth_grants(id) ON DELETE CASCADE,
   region TEXT NOT NULL,
@@ -232,8 +306,26 @@ CREATE TABLE IF NOT EXISTS alexa_event_grants (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT alexa_event_grants_region_check CHECK (region IN ('na', 'eu', 'fe'))
 );
+CREATE TABLE IF NOT EXISTS alexa_event_outbox (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE,
+  relay INTEGER NOT NULL,
+  payload JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued'
+    CONSTRAINT alexa_event_outbox_status_check CHECK (status IN ('queued', 'sent', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_try TIMESTAMPTZ NOT NULL DEFAULT now(),
+  locked_until TIMESTAMPTZ,
+  locked_by TEXT,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS alexa_event_outbox_due_idx
+  ON alexa_event_outbox (next_try, id) WHERE status = 'queued';
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  created_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL, signed_in_at TIMESTAMPTZ, last_seen TIMESTAMPTZ NOT NULL,
   gate TEXT CONSTRAINT sessions_gate_fkey REFERENCES managed_gates(phone) ON DELETE SET NULL,
   strong_at TIMESTAMPTZ, password_step_up_until TIMESTAMPTZ,
   client TEXT NOT NULL DEFAULT 'web', mcp_grant JSONB,
@@ -273,12 +365,42 @@ CREATE TABLE IF NOT EXISTS gate_access (phone TEXT NOT NULL REFERENCES managed_g
   CONSTRAINT gate_access_staff_sso_check CHECK ((sso_mode = 'off' AND sso_provider_id IS NULL) OR role <> 'resident'),
   PRIMARY KEY (phone, username));
 CREATE INDEX IF NOT EXISTS gate_access_username_idx ON gate_access (username);
+CREATE INDEX IF NOT EXISTS gate_access_sso_provider_id_idx
+  ON gate_access (sso_provider_id) WHERE sso_provider_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, phone TEXT NOT NULL REFERENCES managed_gates ON DELETE CASCADE,
   name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'readonly')), secret_hash TEXT NOT NULL,
   created_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ, last_used_at TIMESTAMPTZ,
   scopes JSONB);
 CREATE INDEX IF NOT EXISTS api_keys_phone_idx ON api_keys (phone);
 CREATE UNIQUE INDEX IF NOT EXISTS api_keys_secret_hash_uniq ON api_keys (secret_hash);
+CREATE TABLE IF NOT EXISTS gate_share_invites (
+  id TEXT PRIMARY KEY CONSTRAINT gate_share_invites_id_check CHECK (id ~ '^[0-9a-f]{32}$'),
+  phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE ON UPDATE CASCADE,
+  target_username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+  role TEXT NOT NULL CONSTRAINT gate_share_invites_role_check CHECK (role IN ('admin', 'editor', 'readonly', 'resident')),
+  portal_code TEXT,
+  invited_by_kind TEXT NOT NULL CONSTRAINT gate_share_invites_invited_by_kind_check CHECK (invited_by_kind IN ('user', 'api_key')),
+  invited_by_user TEXT REFERENCES users(username) ON DELETE SET NULL,
+  invited_by_api_key_id TEXT REFERENCES api_keys(id) ON DELETE SET NULL,
+  invited_by_label TEXT NOT NULL CONSTRAINT gate_share_invites_invited_by_label_check CHECK (length(trim(invited_by_label)) > 0),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT gate_share_invites_status_check CHECK (status IN ('pending', 'accepted', 'declined', 'revoked', 'expired')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  responded_at TIMESTAMPTZ,
+  CONSTRAINT gate_share_invites_inviter_check CHECK (
+    (invited_by_kind = 'user' AND invited_by_api_key_id IS NULL)
+    OR (invited_by_kind = 'api_key' AND invited_by_user IS NULL)
+  )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gate_share_invites_pending_uniq
+  ON gate_share_invites (phone, target_username, COALESCE(portal_code, '')) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS gate_share_invites_target_pending_idx
+  ON gate_share_invites (target_username, expires_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS gate_share_invites_invited_by_user_idx
+  ON gate_share_invites (invited_by_user) WHERE invited_by_user IS NOT NULL;
+CREATE INDEX IF NOT EXISTS gate_share_invites_invited_by_api_key_idx
+  ON gate_share_invites (invited_by_api_key_id) WHERE invited_by_api_key_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   rp_id TEXT NOT NULL, public_key BYTEA NOT NULL, counter BIGINT NOT NULL, transports JSONB, name TEXT NOT NULL,
   device_type TEXT NOT NULL, backed_up BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL, last_used_at TIMESTAMPTZ);
@@ -323,7 +445,10 @@ CREATE TABLE IF NOT EXISTS resident_requests (id BIGINT GENERATED ALWAYS AS IDEN
   phone TEXT NOT NULL CONSTRAINT resident_requests_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, kind TEXT NOT NULL, payload JSONB NOT NULL,
-  note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT resident_requests_status_check CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_at TIMESTAMPTZ NOT NULL,
   reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT);
 CREATE INDEX IF NOT EXISTS resident_requests_phone_idx ON resident_requests (phone, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS resident_requests_username_idx ON resident_requests (username);
@@ -331,31 +456,44 @@ CREATE TABLE IF NOT EXISTS suspicious_reports (id BIGINT GENERATED ALWAYS AS IDE
   phone TEXT NOT NULL CONSTRAINT suspicious_reports_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   directory_code TEXT NOT NULL,
   username TEXT NOT NULL, tx_source TEXT NOT NULL, tx_key TEXT NOT NULL, tx_ts TIMESTAMPTZ NOT NULL,
-  tx_summary TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+  tx_summary TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open'
+    CONSTRAINT suspicious_reports_status_check CHECK (status IN ('open', 'resolved')),
   created_at TIMESTAMPTZ NOT NULL, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, review_note TEXT,
   UNIQUE (phone, directory_code, tx_source, tx_key));
 CREATE INDEX IF NOT EXISTS suspicious_reports_phone_idx ON suspicious_reports (phone, status, created_at DESC);
 CREATE TABLE IF NOT EXISTS login_audit (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, username TEXT, identifier TEXT NOT NULL, role TEXT,
-  method TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, ip TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '',
+  method TEXT NOT NULL,
+  outcome TEXT NOT NULL
+    CONSTRAINT login_audit_outcome_check CHECK (outcome IN ('success', 'failed', 'rate_limited')),
+  reason TEXT, ip TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '',
+  gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL ON UPDATE CASCADE,
   created_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS login_audit_created_idx ON login_audit (created_at DESC);
 CREATE INDEX IF NOT EXISTS login_audit_username_idx ON login_audit (username, created_at DESC);
+CREATE INDEX IF NOT EXISTS login_audit_gate_created_idx ON login_audit (gate_phone, created_at DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS email_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('verify', 'reset', 'invite')),
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE, data TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS email_tokens_username_idx ON email_tokens (username, kind);
 CREATE TABLE IF NOT EXISTS emails (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, to_addr TEXT NOT NULL, subject TEXT NOT NULL,
-  kind TEXT NOT NULL, gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
+  kind TEXT NOT NULL
+    CONSTRAINT emails_kind_check CHECK (kind IN ('security', 'access', 'alert', 'invite', 'welcome', 'verify', 'reset', 'share_invite')),
+  gate_phone TEXT REFERENCES managed_gates(phone) ON DELETE SET NULL, category TEXT,
   body TEXT, body_html TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
-  next_try TIMESTAMPTZ NOT NULL, error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
+  next_try TIMESTAMPTZ NOT NULL, locked_until TIMESTAMPTZ, locked_by TEXT,
+  error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS emails_due_idx ON emails (status, next_try);
+CREATE INDEX IF NOT EXISTS emails_queued_lease_idx ON emails (status, next_try, locked_until) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS emails_gate_phone_id_idx ON emails (gate_phone, id DESC) WHERE gate_phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS relay_timers (
   phone TEXT NOT NULL CONSTRAINT relay_timers_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   relay INTEGER NOT NULL, release_at TIMESTAMPTZ,
   set_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+  locked_until TIMESTAMPTZ, locked_by TEXT,
   PRIMARY KEY (phone, relay));
 CREATE INDEX IF NOT EXISTS relay_timers_due_idx ON relay_timers (release_at);
+CREATE INDEX IF NOT EXISTS relay_timers_due_lease_idx ON relay_timers (release_at, locked_until) WHERE release_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS gate_pull_archive (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   phone TEXT NOT NULL CONSTRAINT gate_pull_archive_phone_fkey REFERENCES managed_gates(phone) ON DELETE CASCADE,
   system_family TEXT NOT NULL
@@ -382,8 +520,11 @@ CREATE INDEX IF NOT EXISTS webhooks_phone_idx ON webhooks (phone);
 CREATE TABLE IF NOT EXISTS webhook_deliveries (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   webhook_id TEXT NOT NULL REFERENCES webhooks ON DELETE CASCADE, phone TEXT NOT NULL, event TEXT NOT NULL,
   payload TEXT, status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')), attempts INTEGER NOT NULL,
-  next_try TIMESTAMPTZ NOT NULL, last_status INTEGER, last_error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
+  next_try TIMESTAMPTZ NOT NULL, locked_until TIMESTAMPTZ, locked_by TEXT,
+  last_status INTEGER, last_error TEXT, created_at TIMESTAMPTZ NOT NULL, sent_at TIMESTAMPTZ);
 CREATE INDEX IF NOT EXISTS webhook_deliveries_due_idx ON webhook_deliveries (status, next_try);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_queued_lease_idx
+  ON webhook_deliveries (status, next_try, locked_until) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS webhook_deliveries_webhook_idx ON webhook_deliveries (webhook_id);
 CREATE INDEX IF NOT EXISTS webhook_deliveries_phone_id_idx ON webhook_deliveries (phone, id DESC);
 CREATE TABLE IF NOT EXISTS fcm_tokens (id TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -421,7 +562,8 @@ CREATE TABLE IF NOT EXISTS gate_domains (
   domain TEXT NOT NULL,
   verify_token TEXT NOT NULL,
   record_type TEXT,
-  status TEXT NOT NULL DEFAULT 'pending',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT gate_domains_status_check CHECK (status IN ('pending', 'verified')),
   verified_at TIMESTAMPTZ,
   last_checked_at TIMESTAMPTZ,
   last_error TEXT,
@@ -445,6 +587,13 @@ CREATE TABLE IF NOT EXISTS gate_email_settings (
   updated_by    TEXT NOT NULL DEFAULT '',
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+  key VARCHAR(255) PRIMARY KEY,
+  points INTEGER NOT NULL DEFAULT 0,
+  expire BIGINT
+);
+CREATE INDEX IF NOT EXISTS rate_limit_buckets_expire_idx
+  ON rate_limit_buckets (expire) WHERE expire IS NOT NULL;
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,

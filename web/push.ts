@@ -65,20 +65,33 @@ export function createPush(deps: ContextModule) {
     return fcmSender !== null;
   }
 
+  const inFlight = new Set<Promise<unknown>>();
+  function trackPush<T>(work: Promise<T>): Promise<T> {
+    inFlight.add(work);
+    void work.finally(() => {
+      inFlight.delete(work);
+    });
+    return work;
+  }
+
   /** Fans out a push payload across Web Push (VAPID) and Android FCM for `users`. */
-  async function deliverPush(
+  function deliverPush(
     users: string[],
     payload: { title: string; body: string; url: string; tag: string },
   ): Promise<{ sent: number; failed: number; removed: number }> {
-    const [web, fcm] = await Promise.all([
-      dk.sendPushToUsers(store, await vapid(), users, payload, { log: logMessages('server') }),
-      dk.sendFcmToUsers(store, fcmSender, users, payload, { log: logMessages('server') }),
-    ]);
-    return {
-      sent: web.sent + fcm.sent,
-      failed: web.failed + fcm.failed,
-      removed: web.removed + fcm.removed,
-    };
+    return trackPush(
+      (async () => {
+        const [web, fcm] = await Promise.all([
+          dk.sendPushToUsers(store, await vapid(), users, payload, { log: logMessages('server') }),
+          dk.sendFcmToUsers(store, fcmSender, users, payload, { log: logMessages('server') }),
+        ]);
+        return {
+          sent: web.sent + fcm.sent,
+          failed: web.failed + fcm.failed,
+          removed: web.removed + fcm.removed,
+        };
+      })(),
+    );
   }
 
   /**
@@ -141,9 +154,11 @@ export function createPush(deps: ContextModule) {
     payload: dk.FcmPayload,
   ): Promise<{ enabled: boolean; sent: number; failed: number; removed: number }> {
     if (!fcmSender) return { enabled: false, sent: 0, failed: 0, removed: 0 };
-    const result = await dk.sendFcmToUsers(store, fcmSender, [username], payload, {
-      log: logMessages('server'),
-    });
+    const result = await trackPush(
+      dk.sendFcmToUsers(store, fcmSender, [username], payload, {
+        log: logMessages('server'),
+      }),
+    );
     return { enabled: true, ...result };
   }
 
@@ -169,18 +184,22 @@ export function createPush(deps: ContextModule) {
     { timer: ReturnType<typeof setTimeout>; reason: GateSyncReason }
   >();
 
-  async function dispatchGateSyncPush(phone: string, reason: GateSyncReason): Promise<void> {
-    if (!fcmSender) return;
+  function dispatchGateSyncPush(phone: string, reason: GateSyncReason): Promise<void> {
+    if (!fcmSender) return Promise.resolve();
     syncPushLast.set(phone, Date.now());
-    try {
-      const users = await dk.fcmGateRecipients(store, phone);
-      if (!users.length) return;
-      await dk.sendFcmToUsers(store, fcmSender, users, buildGateSyncPayload(phone, reason), {
-        log: logMessages('server'),
-      });
-    } catch (err) {
-      logger('server').warn`Gate sync FCM push failed for ${phone}: ${(err as Error).message}`;
-    }
+    return trackPush(
+      (async () => {
+        try {
+          const users = await dk.fcmGateRecipients(store, phone);
+          if (!users.length) return;
+          await dk.sendFcmToUsers(store, fcmSender, users, buildGateSyncPayload(phone, reason), {
+            log: logMessages('server'),
+          });
+        } catch (err) {
+          logger('server').warn`Gate sync FCM push failed for ${phone}: ${(err as Error).message}`;
+        }
+      })(),
+    );
   }
 
   /**
@@ -215,6 +234,14 @@ export function createPush(deps: ContextModule) {
     await dispatchGateSyncPush(phone, reason);
   }
 
+  async function pushIdle(): Promise<void> {
+    for (const entry of syncPushPending.values()) clearTimeout(entry.timer);
+    syncPushPending.clear();
+    while (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
+    }
+  }
+
   return {
     publicKey,
     fcmEnabled,
@@ -224,6 +251,7 @@ export function createPush(deps: ContextModule) {
     sendTestFcm,
     sendFcmDataToUser,
     sendGateSyncPush,
+    pushIdle,
   };
 }
 

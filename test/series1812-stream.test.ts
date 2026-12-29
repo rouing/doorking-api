@@ -870,8 +870,8 @@ test('0x07 Set Clock reads with frameTimeoutMs so a late 0x0B (1100 ms) is consu
   let attempts = 0;
   let fakeNow = 1_700_000_000_000;
   const clockReadTimeouts: number[] = [];
-  const origDateNow = Date.now;
-  Date.now = () => fakeNow;
+  const origPerfNow = performance.now.bind(performance);
+  performance.now = () => fakeNow;
 
   try {
     const board = makeMockBoard({
@@ -905,7 +905,7 @@ test('0x07 Set Clock reads with frameTimeoutMs so a late 0x0B (1100 ms) is consu
     assert.equal(board.commands.filter((c) => c.op === S1812.FINALIZE).length, 1);
     assert.equal(board.disconnected, true);
   } finally {
-    Date.now = origDateNow;
+    performance.now = origPerfNow;
   }
 });
 

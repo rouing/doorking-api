@@ -66,8 +66,14 @@ export function authRoutes(modules: Modules): Route[] {
               ? 'resident'
               : 'staff'
             : null;
+      let gatePhone = entry.gatePhone ?? modules.auth.hostGatePhone(req) ?? null;
+      if (!gatePhone && entry.username) {
+        const gates = await dk.userGates(store, entry.username);
+        if (gates.length === 1 && gates[0]) gatePhone = gates[0].phoneNumber;
+      }
       await dk.recordLoginAudit(store, {
         ...entry,
+        gatePhone,
         role,
         ip: clientIp(req),
         userAgent: String(req.headers['user-agent'] || ''),
@@ -170,6 +176,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       email: body.email,
       createdBy: 'setup',
       mustChangePassword: false,
+      isServerAdmin: true,
     });
     const adopted = await dk.adoptAdminlessGates(store, user.username);
     const tok = await dk.createSession(store, user.username, { client: sessionClientFor(req) });
@@ -352,18 +359,20 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         }
       }
       const strongAt = strongUntil(session);
-      const [hasPasskey, gateCount, resolvedGate, currentRow] = await Promise.all([
-        dk.listPasskeys(store, user.username).then((keys) => keys.length > 0),
-        dk.verifiedGateCount(store),
-        rec && open ? gateInfo({ ...rec, role: open }) : Promise.resolve(null),
-        !session.apiKey && session.tokenHash
-          ? dk.one<{ client?: string | null; created_at: string; last_seen: string }>(
-              store,
-              'SELECT client, created_at, last_seen FROM sessions WHERE token_hash = $1',
-              [session.tokenHash],
-            )
-          : Promise.resolve(null),
-      ]);
+      const [hasPasskey, gateCount, pendingShareInviteCount, resolvedGate, currentRow] =
+        await Promise.all([
+          dk.listPasskeys(store, user.username).then((keys) => keys.length > 0),
+          dk.verifiedGateCount(store),
+          dk.countPendingShareInvites(store, user.username),
+          rec && open ? gateInfo({ ...rec, role: open }) : Promise.resolve(null),
+          !session.apiKey && session.tokenHash
+            ? dk.one<{ client?: string | null; created_at: string; last_seen: string }>(
+                store,
+                'SELECT client, created_at, last_seen FROM sessions WHERE token_hash = $1',
+                [session.tokenHash],
+              )
+            : Promise.resolve(null),
+        ]);
       const sessionClient: SessionClient =
         currentRow?.client === 'native' ? 'native' : currentRow?.client === 'wear' ? 'wear' : 'web';
       const expiresAt = currentRow
@@ -405,6 +414,8 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           authClass: session.authClass,
           accountSecurityLocked,
           hasHiddenStaffGates,
+          isServerAdmin: user.isServerAdmin,
+          pendingShareInviteCount,
           isResidentOnly,
           hasPortalUnit,
           ...(!isResidentOnly && { transports: transportsInfo() }),
@@ -655,6 +666,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           client: 'wear',
           gate: session.gate,
           authClass: session.authClass,
+          signedInAt: session.signedInAt,
         });
         const now = Date.now();
         const sessionId = sessionIdOf(tok);
@@ -700,9 +712,8 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     sessionClientFor,
     sessionCookieOpts,
     sessionTokenFor,
-    verifiedDomainOf,
   } = modules.auth;
-  const { appUrlForGate, mailTo, securityAlert, sendWelcome } = modules.mail;
+  const { mailTo, securityAlert, sendWelcome } = modules.mail;
   return [
     // Email links (public: they work without being signed in). verify { token }: confirms the address. Password reset:
     // request { identifier } (username or confirmed email; the reply is the same whether or not it exists), then
@@ -737,7 +748,7 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         },
       ];
       const ip = clientIp(req);
-      if (await overLimit(`reset:${ip}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('reset', ip), PER_ADDRESS)) {
         logger('session').warn`Password reset not sent: too many requests from ${ip}`;
         return reply;
       }
@@ -751,24 +762,9 @@ function emailLinkRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         logger('session').info`Password reset for "${id}": no account with a confirmed email`;
         return reply;
       }
-      const boundPhone = hostGatePhone(req);
-      let resetAppUrl = APP;
-      if (boundPhone) {
-        resetAppUrl = `https://${requestHost(req)}`;
-      } else {
-        const gates = await dk.userGates(store, user.username);
-        const onlyGate = gates.length === 1 ? gates[0] : undefined;
-        if (onlyGate && verifiedDomainOf(onlyGate.phoneNumber)) {
-          resetAppUrl = appUrlForGate(onlyGate.phoneNumber);
-        }
-      }
       await mailTo(
         user.email,
-        dk.messages.reset(
-          resetAppUrl,
-          user.username,
-          await dk.createToken(store, 'reset', user.username),
-        ),
+        dk.messages.reset(APP, user.username, await dk.createToken(store, 'reset', user.username)),
         'reset',
       );
       logger('session').info`Password reset link sent to ${user.username}`;
@@ -904,7 +900,7 @@ function passkeyRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     // suggestions), then POST session { response }; sets the sid cookie like a password sign-in. A passkey not
     // registered here: 401 { unknownCredential: true }.
     route('POST', '/api/passkey/options', 'public', async ({ req }) => {
-      if (await overLimit(`passkey:${clientIp(req)}`, PER_ADDRESS))
+      if (await overLimit(dk.addressRateKey('passkey', clientIp(req)), PER_ADDRESS))
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const rp = relyingParty(req);
       return rp
@@ -1051,7 +1047,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     // account has none). The provider sends the browser back to the callback, which signs in (or links) and goes to the
     // page: / signed in, /#sso=linked, or /#sso-error=<message>.
     route('POST', '/api/sso/start', 'public', async ({ req, reply, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS))
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS))
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
@@ -1061,14 +1057,65 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       if (!redirectUri) return [400, { error: modules.auth.NO_SSO_SITE }];
       const invite = dk.bodyText(body.invite, 'invite') || undefined;
       const native = body.native === true;
-      const { url, binding, nativeVerifier } = await dk.startSso(ssoFlows, provider, {
+      if (native) {
+        const { ticket, nativeVerifier } = dk.createNativeSsoInitTicket(ssoFlows, {
+          providerId: provider.id,
+          mode: invite ? 'invite' : 'signin',
+          redirectUri,
+          inviteToken: invite,
+        });
+        const origin = new URL(redirectUri).origin;
+        return [
+          200,
+          { url: `${origin}/api/sso/begin?t=${encodeURIComponent(ticket)}`, nativeVerifier },
+        ];
+      }
+      const { url, binding } = await dk.startSso(ssoFlows, provider, {
         mode: invite ? 'invite' : 'signin',
         redirectUri,
         inviteToken: invite,
-        native,
+        native: false,
       });
-      if (!native) reply.setCookie('dk_sso', binding, ssoCookieOpts(req, 600));
-      return [200, { url, ...(nativeVerifier && { nativeVerifier }) }];
+      reply.setCookie('dk_sso', binding, ssoCookieOpts(req, 600));
+      return [200, { url }];
+    }),
+    route('GET', '/api/sso/begin', 'public', async ({ req, reply }) => {
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Referrer-Policy', 'no-referrer');
+      const ticketId = dk.bodyText((req.query as Record<string, unknown>)?.t, 't');
+      const ticket = dk.consumeNativeSsoInitTicket(ssoFlows, ticketId);
+      if (!ticket) {
+        return reply.redirect(
+          `doorking://sso/callback?error=${encodeURIComponent('Sign-in link expired. Please try again.')}`,
+          302,
+        );
+      }
+      const provider = providerOf(ticket.providerId);
+      if (!provider) {
+        return reply.redirect(
+          `doorking://sso/callback?error=${encodeURIComponent('Unknown sign-in provider')}`,
+          302,
+        );
+      }
+      try {
+        const { url, binding } = await dk.startSso(ssoFlows, provider, {
+          mode: ticket.mode,
+          redirectUri: ticket.redirectUri,
+          username: ticket.username,
+          inviteToken: ticket.inviteToken,
+          native: true,
+          nativeVerifierHash: ticket.nativeVerifierHash,
+        });
+        reply.setCookie('dk_sso', binding, ssoCookieOpts(req, 600));
+        return reply.redirect(url, 302);
+      } catch (err) {
+        logger('session')
+          .warn`Native SSO begin failed for ${provider.id}: ${(err as Error).message}`;
+        return reply.redirect(
+          `doorking://sso/callback?error=${encodeURIComponent('Could not start sign-in. Please try again.')}`,
+          302,
+        );
+      }
     }),
     route('POST', '/api/sso/native-exchange', 'public', async ({ req, reply, body }) => {
       const { username, strong } = dk.consumeNativeSsoCode(ssoFlows, body.code, body.verifier);
@@ -1081,7 +1128,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       return [200, { ok: true, ...sessionTokenFor(req, tok) }];
     }),
     route('POST', '/api/sso/google-nonce', 'public', async ({ req, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS))
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS))
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
@@ -1102,7 +1149,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       ];
     }),
     route('POST', '/api/sso/google-id-token', 'public', async ({ req, reply, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS))
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS))
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       const provider = providerOf(body.provider);
       if (!provider) return [404, { error: 'Unknown sign-in provider' }];
@@ -1138,6 +1185,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           role: 'staff',
           method: `sso:${provider.id}`,
           outcome: 'success',
+          gatePhone: provider.scopePhone,
         });
         const tok = await dk.createSession(store, done.username, {
           strong: result.strong,
@@ -1154,6 +1202,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           method: `sso:${provider.id}`,
           outcome: 'failed',
           reason: err.message,
+          gatePhone: provider.scopePhone,
         });
         logger('session')
           .warn`Google ID token sign-in with ${provider.name} refused: ${err.message}`;
@@ -1189,8 +1238,6 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     }),
     route('GET', '/api/sso/:provider/callback', 'public', async ({ req, reply, params }) => {
       const query = new URL(req.url, 'http://local').searchParams;
-      const cachedRedirect = ssoFlows.getNativeCallback(query.get('state'));
-      if (cachedRedirect) return reply.redirect(cachedRedirect, 302);
       reply.clearCookie('dk_sso', ssoCookieOpts(req));
       const provider = providerOf(params.provider);
       const isNativeFlow = ssoFlows.isNativeState(query.get('state'));
@@ -1220,6 +1267,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           role: 'staff',
           method: `sso:${provider.id}`,
           outcome: 'success',
+          gatePhone: provider.scopePhone,
         });
         if (result.native && result.nativeVerifierHash) {
           const code = dk.issueNativeSsoCode(ssoFlows, {
@@ -1227,9 +1275,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
             strong: result.strong,
             verifierHash: result.nativeVerifierHash,
           });
-          const redirectUrl = `doorking://sso/callback?code=${encodeURIComponent(code)}`;
-          ssoFlows.rememberNativeCallback(query.get('state') || '', redirectUrl);
-          return reply.redirect(redirectUrl, 302);
+          return reply.redirect(`doorking://sso/callback?code=${encodeURIComponent(code)}`, 302);
         }
         reply.setCookie(
           'sid',
@@ -1262,6 +1308,7 @@ function ssoRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           method: `sso:${provider?.id || 'unknown'}`,
           outcome: 'failed',
           reason: err.message,
+          gatePhone: provider?.scopePhone ?? null,
         });
         logger('session')
           .warn`Single sign-on${provider ? ` with ${provider.name}` : ''} refused: ${err.message}`;
@@ -1471,7 +1518,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   return [
     // Starts a consumer social login or resident invite acceptance flow.
     route('POST', '/api/social/start', 'public', async ({ req, reply, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS)) {
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       }
       const provider = socialProviderOf(body.provider);
@@ -1696,7 +1743,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 
     // Native mobile/desktop exchange of single-use PKCE-bound code for a social_resident bearer token.
     route('POST', '/api/social/native-exchange', 'public', async ({ req, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS)) {
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       }
       const entry = socialFlows.consumeNativeCode(body.code, body.verifier);
@@ -1724,7 +1771,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 
     // Native Android Google Sign-In nonce issuer.
     route('POST', '/api/social/google-nonce', 'public', async ({ req, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS)) {
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       }
       const requestedId =
@@ -1749,7 +1796,7 @@ function socialRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
 
     // Native Android Google Sign-In ID token verification (supports signin & optional resident invite acceptance).
     route('POST', '/api/social/google-id-token', 'public', async ({ req, body }) => {
-      if (await overLimit(`sso:${clientIp(req)}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('sso', clientIp(req)), PER_ADDRESS)) {
         return [429, { error: 'Too many sign-in attempts. Try again in a few minutes.' }];
       }
       const requestedId =

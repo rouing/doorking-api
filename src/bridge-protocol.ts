@@ -47,7 +47,6 @@ const uint32 = z.int().min(0).max(0xffffffff);
 const deviceIdSchema = z.string().regex(/^[0-9a-f]{16}$/);
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
-export const BridgeStateEnum = z.enum(['pending', 'unassigned', 'assigned']);
 export const BridgeBoardVariantEnum = z.enum(['p4-eth', 'p4-wifi6', 'p4-nano']);
 export const BridgeKeySourceEnum = z.enum(['ecdsa_efuse', 'nvs_sw']);
 export const BridgeLinkEnum = z.enum(['ethernet', 'wifi']);
@@ -461,14 +460,6 @@ export const RC_RESULT_SCHEMAS = {
 
 export const ADMIN_OP_RESULT_SCHEMAS = RC_RESULT_SCHEMAS;
 export type BridgeAdminOp = keyof typeof RC_RESULT_SCHEMAS;
-export type ConfigSetParams = z.infer<typeof ConfigSetParamsSchema>;
-export type E220ConfigResult = z.infer<typeof E220ConfigResultSchema>;
-export type E220WriteParams = z.infer<typeof E220WriteParamsSchema>;
-export type BleSetResult = z.infer<typeof BleSetResultSchema>;
-export type RtcResult = z.infer<typeof RtcResultSchema>;
-export type LogLevel = z.infer<typeof LogLevelEnum>;
-export type LogLevelSetResult = z.infer<typeof LogLevelSetResultSchema>;
-export type CoredumpGetResult = z.infer<typeof CoredumpGetResultSchema>;
 
 export type AuthMsg = z.infer<typeof AuthMsgSchema>;
 export type HelloMsg = z.infer<typeof HelloMsgSchema>;

@@ -9,17 +9,7 @@
  */
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import {
-  all,
-  decrypt,
-  encrypt,
-  one,
-  phoneDigits,
-  processOutbox,
-  run,
-  transaction,
-  type Store,
-} from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { getGateLogoByPhone } from './branding.ts';
 import {
   extractEmailAddress,
@@ -39,8 +29,9 @@ type TokenKind = 'verify' | 'reset' | 'invite';
 const TOKEN_HOURS: Record<TokenKind, number> = { verify: 24, reset: 1, invite: 72 };
 const RETRY_MINUTES = [1, 5, 15, 60, 240]; // after each failed try; then given up
 const BATCH = 20;
+const DEFAULT_EMAIL_LEASE_MS = 60_000;
 
-interface QueuedEmailRow {
+export interface QueuedEmailRow {
   id: number;
   to_addr: string;
   subject: string;
@@ -61,11 +52,6 @@ interface OutboxEmailRow {
   error: string | null;
   created_at: string;
   sent_at: string | null;
-}
-export interface EmailMessage {
-  subject: string;
-  text: string;
-  html?: string;
 }
 export interface EmailAttachment {
   filename: string;
@@ -292,26 +278,140 @@ export async function queueEmail(
 }
 
 /**
- * Sends the queued emails that are due. A failure is tried again after RETRY_MINUTES; after the last it is given up.
- * Returns the counts. log(message) gets each failure.
+ * Claims up to `limit` due queued emails using `FOR UPDATE SKIP LOCKED` with a worker lease.
  */
-export function sendQueued(
+export async function claimQueuedEmails(
+  store: Store,
+  workerId: string,
+  limit = BATCH,
+  leaseMs = DEFAULT_EMAIL_LEASE_MS,
+): Promise<QueuedEmailRow[]> {
+  return all<QueuedEmailRow>(
+    store,
+    `WITH due AS (
+       SELECT id FROM emails
+       WHERE status = 'queued'
+         AND next_try <= now()
+         AND (locked_until IS NULL OR locked_until < now())
+       ORDER BY next_try, id
+       LIMIT $1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE emails e
+     SET locked_by = $2,
+         locked_until = now() + ($3 * interval '1 millisecond')
+     FROM due
+     WHERE e.id = due.id
+     RETURNING e.id, e.to_addr, e.subject, e.body, e.body_html, e.attempts, e.kind, e.gate_phone`,
+    [limit, workerId, leaseMs],
+  );
+}
+
+/** Extends a worker's active lease on a queued email row. Returns `false` if the lease was lost. */
+export async function renewEmailLease(
+  store: Store,
+  id: number,
+  workerId: string,
+  leaseMs = DEFAULT_EMAIL_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE emails
+       SET locked_until = now() + ($3 * interval '1 millisecond')
+       WHERE id = $1 AND status = 'queued' AND locked_by = $2`,
+      [id, workerId, leaseMs],
+    )) > 0
+  );
+}
+
+/** Marks an email sent, clearing its encrypted body and lease. Fences on `workerId` when provided. */
+export async function markEmailSent(store: Store, id: number, workerId?: string): Promise<boolean> {
+  const params: unknown[] = [id];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  return (
+    (await run(
+      store,
+      `UPDATE emails
+       SET status = 'sent', attempts = attempts + 1, sent_at = now(),
+           body = NULL, body_html = NULL, error = NULL, locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+/** Schedules a retry for an email and clears its lease. Fences on `workerId` when provided. */
+export async function markEmailRetry(
+  store: Store,
+  id: number,
+  nextTry: Date | string,
+  error: string,
+  workerId?: string,
+): Promise<boolean> {
+  const params: unknown[] = [
+    id,
+    nextTry instanceof Date ? nextTry.toISOString() : nextTry,
+    error.slice(0, 300),
+  ];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  return (
+    (await run(
+      store,
+      `UPDATE emails
+       SET attempts = attempts + 1, next_try = $2, error = $3, locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+/** Marks an email permanently failed, clearing its encrypted body and lease. Fences on `workerId` when provided. */
+export async function markEmailFailed(
+  store: Store,
+  id: number,
+  error: string,
+  workerId?: string,
+): Promise<boolean> {
+  const params: unknown[] = [id, error.slice(0, 300)];
+  const fence = workerId !== undefined ? ` AND locked_by = $${params.push(workerId)}` : '';
+  return (
+    (await run(
+      store,
+      `UPDATE emails
+       SET status = 'failed', attempts = attempts + 1, error = $2,
+           body = NULL, body_html = NULL, locked_until = NULL, locked_by = NULL
+       WHERE id = $1${fence}`,
+      params,
+    )) > 0
+  );
+}
+
+/**
+ * Sends the queued emails that are due using fenced `FOR UPDATE SKIP LOCKED` claims and lease heartbeats.
+ * A failure is tried again after RETRY_MINUTES; after the last it is given up.
+ */
+export async function sendQueued(
   store: Store,
   mailer: Mailer | null,
   from: string,
   log: (message: string) => void = () => {},
   opts?: GateEmailOptions,
 ): Promise<{ sent: number; failed: number }> {
-  return processOutbox<QueuedEmailRow>(store, {
-    table: 'emails',
-    selectSql:
-      "SELECT id, to_addr, subject, body, body_html, attempts, kind, gate_phone FROM emails WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1",
-    payloadCol: 'body',
-    extraClearCols: ['body_html'],
-    errorCol: 'error',
-    retryMinutes: RETRY_MINUTES,
-    batch: BATCH,
-    deliver: async (email) => {
+  const workerId = crypto.randomUUID();
+  const out = { sent: 0, failed: 0 };
+  for (let i = 0; i < BATCH; i++) {
+    const [email] = await claimQueuedEmails(store, workerId, 1, DEFAULT_EMAIL_LEASE_MS);
+    if (!email) break;
+    const heartbeat = setInterval(
+      () => {
+        void renewEmailLease(store, email.id, workerId, DEFAULT_EMAIL_LEASE_MS).catch(() => {});
+      },
+      Math.max(1000, Math.floor(DEFAULT_EMAIL_LEASE_MS / 3)),
+    );
+    heartbeat.unref();
+    let deliverError: string | null = null;
+    try {
       const text = decrypt(store, email.body);
       let html = email.body_html !== null ? decrypt(store, email.body_html) : undefined;
       let attachments: EmailAttachment[] | undefined;
@@ -329,24 +429,25 @@ export function sendQueued(
         // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control chars from email header/template site name
         siteName = (siteRow?.site_name || '').replace(/[\x00-\x1f\x7f]/g, '').trim();
         gateEmail = loadedGateEmail;
-        if (html && BRAND_HEADER_RE.test(html)) {
-          const logo = await getGateLogoByPhone(store, email.gate_phone);
-          if (logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
-            const brandName = siteName || 'DoorKing Gate Manager';
-            html = html.replace(
-              BRAND_HEADER_RE,
-              renderBrandHeader(brandName, 'gate-logo', logo.logoMode, logo.isBanner),
-            );
-            attachments = [
-              {
-                filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
-                content: logo.bytes,
-                contentType: logo.mime,
-                cid: 'gate-logo',
-                contentDisposition: 'inline',
-              },
-            ];
-          }
+        const logo =
+          html && BRAND_HEADER_RE.test(html)
+            ? await getGateLogoByPhone(store, email.gate_phone)
+            : null;
+        if (html && logo && (logo.mime === 'image/png' || logo.mime === 'image/jpeg')) {
+          const brandName = siteName || 'DoorKing Gate Manager';
+          html = html.replace(
+            BRAND_HEADER_RE,
+            renderBrandHeader(brandName, 'gate-logo', logo.logoMode, logo.isBanner),
+          );
+          attachments = [
+            {
+              filename: logo.mime === 'image/png' ? 'gate-logo.png' : 'gate-logo.jpg',
+              content: logo.bytes,
+              contentType: logo.mime,
+              cid: 'gate-logo',
+              contentDisposition: 'inline',
+            },
+          ];
         }
       }
       if (gateEmail?.mode === 'smtp' && gateEmail.smtp) {
@@ -364,28 +465,63 @@ export function sendQueued(
           ...(html !== undefined && { html }),
           ...(attachments && { attachments }),
         });
-        return;
+      } else {
+        if (!mailer) throw new Error('Email is not configured on this server');
+        const platformAddr = extractEmailAddress(from);
+        const displayName = email.gate_phone ? gateEmail?.fromName || siteName : '';
+        const fromHeader =
+          displayName && platformAddr ? formatFromHeader(displayName, platformAddr) : from;
+        await mailer.sendMail({
+          from: fromHeader,
+          ...(gateEmail?.replyTo && { replyTo: gateEmail.replyTo }),
+          to: email.to_addr,
+          subject: email.subject,
+          text,
+          ...(html !== undefined && { html }),
+          ...(attachments && { attachments }),
+        });
       }
-      if (!mailer) throw new Error('Email is not configured on this server');
-      const platformAddr = extractEmailAddress(from);
-      const displayName = email.gate_phone ? gateEmail?.fromName || siteName : '';
-      const fromHeader =
-        displayName && platformAddr ? formatFromHeader(displayName, platformAddr) : from;
-      await mailer.sendMail({
-        from: fromHeader,
-        ...(gateEmail?.replyTo && { replyTo: gateEmail.replyTo }),
-        to: email.to_addr,
-        subject: email.subject,
-        text,
-        ...(html !== undefined && { html }),
-        ...(attachments && { attachments }),
-      });
-    },
-    onFailure: (email, msg, wait) =>
-      log(
-        `Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${msg}`,
-      ),
-  });
+    } catch (err) {
+      deliverError = String((err as Error).message || err).slice(0, 300);
+    } finally {
+      clearInterval(heartbeat);
+    }
+    let statusPersisted = false;
+    try {
+      if (deliverError === null) {
+        if (await markEmailSent(store, email.id, workerId)) out.sent++;
+        statusPersisted = true;
+        continue;
+      }
+      const wait = RETRY_MINUTES[email.attempts];
+      const updated =
+        wait === undefined
+          ? await markEmailFailed(store, email.id, deliverError, workerId)
+          : await markEmailRetry(
+              store,
+              email.id,
+              new Date(Date.now() + wait * 60_000),
+              deliverError,
+              workerId,
+            );
+      statusPersisted = true;
+      if (updated) {
+        log(
+          `Email ${email.id} (${email.kind}) to ${email.to_addr} not sent${wait === undefined ? ', given up' : `, trying again in ${wait} min`}: ${deliverError}`,
+        );
+        out.failed++;
+      }
+    } finally {
+      if (!statusPersisted) {
+        await run(
+          store,
+          'UPDATE emails SET locked_until = NULL, locked_by = NULL WHERE id = $1 AND locked_by = $2',
+          [email.id, workerId],
+        ).catch(() => {});
+      }
+    }
+  }
+  return out;
 }
 
 /**

@@ -21,6 +21,8 @@ const DATA_FILES = [
   'RCV_OUT.BIN',
 ];
 const DATA1812_BYTE_LENGTH = 6_144;
+const MAX_SOAP_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_XML_NODES = 10_000;
 
 type Param = string | number | null | undefined;
 type ResidentFile = 'names.bin' | 'phone.bin' | 'cards.bin';
@@ -88,16 +90,81 @@ const xmlParser = new XMLParser({
  */
 function findTag(node: unknown, tag: string): string | undefined {
   if (!node || typeof node !== 'object') return undefined;
-  const obj = node as Record<string, unknown>;
-  if (tag in obj) {
-    const val = obj[tag];
-    return typeof val === 'string' ? val : val === null || val === undefined ? '' : undefined;
-  }
-  for (const child of Object.values(obj)) {
-    const found = findTag(child, tag);
-    if (found !== undefined) return found;
+  const stack: unknown[] = [node];
+  let visited = 0;
+  while (stack.length > 0 && visited < MAX_XML_NODES) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object') continue;
+    visited += 1;
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i--) stack.push(current[i]);
+      continue;
+    }
+    const obj = current as Record<string, unknown>;
+    if (Object.hasOwn(obj, tag)) {
+      const val = obj[tag];
+      if (typeof val === 'string') return val;
+      if (val === null || val === undefined) return '';
+      if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+      return undefined;
+    }
+    const values = Object.values(obj);
+    for (let i = values.length - 1; i >= 0; i--) stack.push(values[i]);
   }
   return undefined;
+}
+
+async function readBoundedText(res: Response, operation: string): Promise<string> {
+  const declared = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(declared) && declared > MAX_SOAP_RESPONSE_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`${operation}: SOAP response exceeded ${MAX_SOAP_RESPONSE_BYTES} bytes`);
+  }
+  if (!res.body) return '';
+  const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      const chunk = step.value;
+      if (!(chunk instanceof Uint8Array)) continue;
+      total += chunk.byteLength;
+      if (total > MAX_SOAP_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${operation}: SOAP response exceeded ${MAX_SOAP_RESPONSE_BYTES} bytes`);
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function sleepAbortableMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error('Session wait cancelled'),
+    );
+  }
+  const delay = Math.max(0, ms);
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (!signal) {
+    setTimeout(resolve, delay);
+    return promise;
+  }
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(signal.reason instanceof Error ? signal.reason : new Error('Session wait cancelled'));
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', onAbort);
+    resolve();
+  }, delay);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return promise;
 }
 
 /** Operations polled while a session runs; only their failures are logged. */
@@ -220,10 +287,14 @@ export class DksCloudClient {
    * @returns Promise resolving to `string`.
    * @throws Error when validation or the underlying operation fails.
    */
-  async call(operation: string, params: Record<string, Param>): Promise<string> {
+  async call(
+    operation: string,
+    params: Record<string, Param>,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const started = Date.now();
     try {
-      const result = await this.request(operation, params);
+      const result = await this.request(operation, params, signal);
       if (!POLLED.has(operation))
         this.log(`${operation}: ok after ${Date.now() - started} ms (${result.length} characters)`);
       return result;
@@ -233,7 +304,11 @@ export class DksCloudClient {
     }
   }
 
-  private async request(operation: string, params: Record<string, Param>): Promise<string> {
+  private async request(
+    operation: string,
+    params: Record<string, Param>,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const opBody: Record<string, unknown> = { '@_xmlns': NAMESPACE };
     for (const [k, v] of Object.entries(params)) opBody[k] = v ?? '';
     const envelope =
@@ -247,6 +322,7 @@ export class DksCloudClient {
         },
       });
 
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
     const res = await fetch(this.url, {
       method: 'POST',
       headers: {
@@ -254,9 +330,9 @@ export class DksCloudClient {
         SOAPAction: `"${NAMESPACE}/${operation}"`,
       },
       body: envelope,
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
     });
-    const xml = await res.text();
+    const xml = await readBoundedText(res, operation);
     let parsed: unknown = null;
     if (xml.trim().startsWith('<')) {
       // SOAP 1.1 forbids DOCTYPE declarations; rejecting them prevents custom entity expansion (XXE).
@@ -386,8 +462,8 @@ export class DksCloudClient {
    * @param sessionId - Active DKS Cloud session identifier.
    * @returns Promise resolving to `string`.
    */
-  getSessionStatus(sessionId: Param): Promise<string> {
-    return this.call('GetSessionStatus', { SessionID: sessionId });
+  getSessionStatus(sessionId: Param, signal?: AbortSignal): Promise<string> {
+    return this.call('GetSessionStatus', { SessionID: sessionId }, signal);
   }
 
   /**
@@ -592,18 +668,29 @@ export class DksCloudClient {
       intervalMs = 5000,
       timeoutMs = 15 * 60000,
       onStatus,
-    }: { intervalMs?: number; timeoutMs?: number; onStatus?: (status: string) => void } = {},
+      signal,
+    }: {
+      intervalMs?: number;
+      timeoutMs?: number;
+      onStatus?: (status: string) => void;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<{ status: string; success: boolean }> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const status = await this.getSessionStatus(sessionId);
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('Session wait cancelled');
+      }
+      const status = await this.getSessionStatus(sessionId, signal);
       if (onStatus) onStatus(status);
       if (status.includes('Session Complete: ')) {
         return { status, success: status.includes('Success') };
       }
-      if (Date.now() > deadline)
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
         throw new Error(`Session ${sessionId} timed out. Last status: ${status}`);
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      }
+      await sleepAbortableMs(Math.min(intervalMs, remainingMs), signal);
     }
   }
 }

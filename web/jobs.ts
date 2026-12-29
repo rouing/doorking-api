@@ -15,6 +15,7 @@ export {
   sanitizeClientLine,
   sanitizeClientLog,
 } from './jobs/helpers.ts';
+export type { AccountHold } from './jobs/lock-manager.ts';
 
 /**
  * Create jobs.
@@ -28,6 +29,8 @@ export function createJobs(deps: JobsDeps, lockManager: LockManager = createLock
   const scheduler = createScheduler(deps, lockManager, transfers);
   const {
     accountBusy,
+    acquireAccount,
+    releaseAccount,
     lockKeyOf,
     addingJobOf,
     busy,
@@ -74,6 +77,8 @@ export function createJobs(deps: JobsDeps, lockManager: LockManager = createLock
   } = transfers;
   return {
     accountBusy,
+    acquireAccount,
+    releaseAccount,
     lockKeyOf,
     addingJobOf,
     busy,

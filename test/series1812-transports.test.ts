@@ -481,6 +481,9 @@ test('Series1812DirectTransport live relays over TCP and scrubbed errors for non
     socket.on('data', (chunk) => {
       if (chunk.length === 3 && chunk[1] === 0x18) {
         const reply = Buffer.alloc(16, 0);
+        reply[0] = 0x18;
+        reply[1] = 0x18;
+        reply[2] = 0x10;
         reply[8] = (1234 >> 8) & 0xff;
         reply[9] = 1234 & 0xff;
         socket.write(reply);

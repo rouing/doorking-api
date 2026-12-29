@@ -3,7 +3,7 @@
   "info": {
     "title": "DoorKing Gate Manager API",
     "version": "1.0.0",
-    "description": "Complete REST API for DoorKing Gate Manager (OpenAPI 3.1). Supports three authentication modes: **Gate API keys** (`Authorization: Bearer dkg_...`, scoped to one gate and optional granular scopes), **Native bearer sessions** (`Authorization: Bearer dks_...`, used by Android and remote MCP), and **Browser session cookies** (`sid`, HttpOnly SameSite=Strict). Changes to residents and board settings modify the local **working copy**; only `POST /api/gates/{phone}/send` and `PUT /api/gates/{phone}/relays` (or Resident Portal Buzz) touch physical hardware."
+    "description": "Complete REST API for DoorKing Gate Manager (OpenAPI 3.1). Supports three authentication modes: **Gate API keys** (`Authorization: Bearer dkg_...`, scoped to one gate and optional granular scopes), **Native bearer sessions** (`Authorization: Bearer dks_...`, used by Android and remote MCP), and **Browser session cookies** (`sid`, HttpOnly SameSite=Strict). Changes to residents and board settings modify the local **working copy**; only `POST /api/gates/{phone}/send` and `PUT /api/gates/{phone}/relays` (or Resident Portal Buzz) touch physical hardware. This OpenAPI 3.1 document is contract-only and does not replace server-side validation, authorization, or rate limiting."
   },
   "servers": [
     {
@@ -249,7 +249,8 @@
                     "enum": ["residents", "transactions"]
                   }
                 },
-                "required": ["what"]
+                "required": ["what"],
+                "additionalProperties": false
               },
               "example": {
                 "what": "transactions"
@@ -371,9 +372,14 @@
                   "forceOverwrite": {
                     "type": "boolean",
                     "description": "Send even when the board's download stamps differ from the last pull's (direct links). Accepted only from a signed-in gate admin's session (403 from an API key or MCP session)."
+                  },
+                  "expectedDiffHash": {
+                    "type": "string",
+                    "description": "Optional canonical diffHash from GET /api/gates/{phone}/send (mandatory for MCP tokens; returns 409 MCP_GUARDRAIL_VIOLATION on mismatch)."
                   }
                 },
-                "required": ["confirm"]
+                "required": ["confirm"],
+                "additionalProperties": false
               },
               "example": {
                 "confirm": true
@@ -559,7 +565,8 @@
                       }
                     }
                   }
-                ]
+                ],
+                "unevaluatedProperties": false
               },
               "example": {
                 "directoryCode": "105",
@@ -711,7 +718,8 @@
                   "saveAdminPhone": {
                     "type": "boolean"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -798,7 +806,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ResidentFields"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ResidentFields"
+                  }
+                ],
+                "unevaluatedProperties": false
               },
               "example": {
                 "name": "Doe, J",
@@ -1017,7 +1030,8 @@
                     "maxLength": 500
                   }
                 },
-                "required": ["note"]
+                "required": ["note"],
+                "additionalProperties": false
               }
             }
           }
@@ -1124,7 +1138,8 @@
                     "type": "boolean"
                   }
                 },
-                "required": ["digits"]
+                "required": ["digits"],
+                "additionalProperties": false
               }
             }
           }
@@ -1470,7 +1485,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Prefs"
+                "$ref": "#/components/schemas/PrefsUpdateRequest"
               },
               "example": {
                 "relayLabels": {
@@ -1539,7 +1554,8 @@
                   "category": {
                     "$ref": "#/components/schemas/AlertCategory"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -1942,7 +1958,7 @@
         "tags": ["Gate Admin"],
         "summary": "Update a per-gate staff SSO provider",
         "operationId": "putGatesByPhoneSsoById",
-        "description": "Updates settings for a per-gate SSO provider. Omit or leave clientSecret empty to preserve the existing encrypted secret. Admin-only, web-only, and step-up protected.",
+        "description": "Updates settings for a per-gate SSO provider. Omit or leave clientSecret empty to preserve the existing encrypted secret. Admin-only, web-only, and step-up protected. Changing `issuer` or `clientId` without providing a new `clientSecret` returns 400; successful issuer/clientId change wipes linked `user_identities`.",
         "x-auth": "session",
         "x-role": "admin",
         "x-step-up": true,
@@ -2829,10 +2845,13 @@
                     "description": "Optional explicit auto-release timestamp between 1 minute and 24 hours from now."
                   }
                 },
-                "additionalProperties": {
-                  "type": "boolean"
-                },
-                "description": "relay number -> true (hold open) / false (release), plus optional `reason`, `holdMinutes`, or `releaseAt`."
+                "additionalProperties": false,
+                "description": "Relay number (0-18) -> true (hold open) / false (release), plus optional `reason`, `holdMinutes`, or `releaseAt`. MCP tokens must supply trimmed `reason` (>= 3 chars) and, when holding (`true`), `1 <= holdMinutes <= 15` with no `releaseAt` or indefinite hold (400 MCP_GUARDRAIL_VIOLATION).",
+                "patternProperties": {
+                  "^\\d{1,2}$": {
+                    "type": "boolean"
+                  }
+                }
               },
               "example": {
                 "1": true
@@ -3131,7 +3150,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "example": {}
             }
@@ -3221,7 +3241,7 @@
         "summary": "Save camera settings",
         "operationId": "putGatesByPhoneCameras",
         "x-role": "admin",
-        "description": "A blank `password` keeps the saved one.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "A blank `password` keeps the saved one.\n\n**Admin key only** (403 for a read-only key). Requires step-up confirmation. Changing `serial` or `username` without providing a new `password` returns 400.",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3234,7 +3254,7 @@
               "schema": {
                 "allOf": [
                   {
-                    "$ref": "#/components/schemas/CameraSettings"
+                    "$ref": "#/components/schemas/CameraSettingsInput"
                   },
                   {
                     "type": "object",
@@ -3244,7 +3264,8 @@
                       }
                     }
                   }
-                ]
+                ],
+                "unevaluatedProperties": false
               }
             }
           }
@@ -3273,7 +3294,8 @@
             "$ref": "#/components/responses/NotFound"
           }
         },
-        "x-auth": "apikey"
+        "x-auth": "apikey",
+        "x-step-up": true
       },
       "delete": {
         "tags": ["Cameras"],
@@ -3332,7 +3354,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "example": {}
             }
@@ -3554,7 +3577,8 @@
                   "minute": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               },
               "example": {}
             }
@@ -3612,7 +3636,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "example": {}
             }
@@ -3719,7 +3744,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               },
               "example": {}
             }
@@ -3791,7 +3817,8 @@
                     "type": "string",
                     "enum": ["mine", "gate"]
                   }
-                }
+                },
+                "additionalProperties": false
               },
               "example": {
                 "kind": "resident",
@@ -3931,8 +3958,14 @@
                     "maximum": 15,
                     "default": 4,
                     "description": "Momentary pulse duration in seconds (clamped to 2-15)."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Optional audit log reason recorded in gate history (mandatory >= 3 trimmed chars for MCP tokens; 400 MCP_GUARDRAIL_VIOLATION)."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4338,8 +4371,23 @@
                     "minItems": 1,
                     "maxItems": 500,
                     "items": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ResidentFields"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "directoryCode": {
+                              "type": "string"
+                            },
+                            "note": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      ],
+                      "unevaluatedProperties": false
                     },
                     "description": "Up to 500 resident/vendor/device row objects (plus optional `note`)."
                   },
@@ -4347,7 +4395,8 @@
                     "type": "boolean",
                     "description": "When true, simulates the import and returns preview counts, validation errors, and changes without saving."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4531,7 +4580,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4566,7 +4616,8 @@
                     "type": "string",
                     "description": "Optional device-bound hardware biometric step-up key ID to remove for the signing-out account."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4692,7 +4743,8 @@
                     "maxLength": 255,
                     "description": "Optional allowed URI origin (https://... or http://localhost...) where the OAuth consent flow completed."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4762,7 +4814,8 @@
                   "email": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4798,7 +4851,8 @@
                   "token": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4834,7 +4888,8 @@
                   "user": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4873,7 +4928,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4909,7 +4965,8 @@
                   "token": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4949,7 +5006,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -4980,7 +5038,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -5011,7 +5070,16 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["response"],
+                "properties": {
+                  "response": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "WebAuthn authentication assertion response."
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5049,7 +5117,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -5100,7 +5169,8 @@
                   "keyId": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5178,7 +5248,8 @@
                     "type": "string",
                     "description": "Base64-encoded ECDSA P-256 SHA-256 signature over challenge"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5274,7 +5345,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["response"],
+                "properties": {
+                  "auto": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "response": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "WebAuthn registration credential response."
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5318,7 +5404,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "auto": {
+                    "type": "boolean"
+                  },
+                  "approval": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5362,7 +5460,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -5413,7 +5512,8 @@
                     "type": "string",
                     "maxLength": 80
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5594,7 +5694,8 @@
                   "signature": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5666,7 +5767,8 @@
                   "name": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5748,8 +5850,13 @@
                   },
                   "native": {
                     "type": "boolean"
+                  },
+                  "invite": {
+                    "type": "string",
+                    "description": "Optional invitation token to accept via this SSO sign-in."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5781,12 +5888,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["code"],
+                "required": ["code", "verifier"],
                 "properties": {
                   "code": {
                     "type": "string"
+                  },
+                  "verifier": {
+                    "type": "string",
+                    "description": "PKCE native verifier paired with the nativeVerifier returned by POST /api/sso/start."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5823,7 +5935,8 @@
                   "provider": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5877,7 +5990,8 @@
                   "nonce": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5927,8 +6041,13 @@
                 "properties": {
                   "provider": {
                     "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": "Current account password when linking an SSO provider to a password-enabled account."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6092,7 +6211,8 @@
                   "gateSlug": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6237,7 +6357,8 @@
                   "verifier": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6285,7 +6406,8 @@
                   "provider": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6342,7 +6464,8 @@
                   "invite": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6459,7 +6582,8 @@
                   "native": {
                     "type": "boolean"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6640,6 +6764,15 @@
                           }
                         }
                       }
+                    },
+                    "isServerAdmin": {
+                      "type": "boolean",
+                      "description": "True when the signed-in user is a server administrator."
+                    },
+                    "pendingShareInviteCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Count of pending incoming gate share invitations for the signed-in user."
                     }
                   },
                   "additionalProperties": true
@@ -6704,7 +6837,8 @@
                         "push": {
                           "type": "boolean"
                         }
-                      }
+                      },
+                      "additionalProperties": false
                     }
                   },
                   "hiddenRelays": {
@@ -6718,7 +6852,8 @@
                       }
                     }
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6785,6 +6920,70 @@
             "$ref": "#/components/responses/Forbidden"
           }
         }
+      },
+      "delete": {
+        "tags": ["Account"],
+        "summary": "Permanently delete the signed-in user account",
+        "operationId": "deleteMe",
+        "description": "Requires step-up confirmation (or fresh `signedInAt + STEP_UP_MS > Date.now()` for passwordless social/SSO residents, else 403 `REAUTH_REQUIRED` with `reauthProvider: true`). Rejects `wear` and `dkm_` tokens. Transactionally cleans/disables linked `resident_portal` rows. Refuses deletion with 409 `LAST_GATE_ADMIN`, `LAST_SERVER_ADMIN`, or `ACCOUNT_ACCESS_CHANGED` when deleting would leave a gate without an admin, the server without a server admin, or concurrent access mutations prevent a clean lock snapshot.",
+        "x-auth": "session",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["confirm"],
+                "properties": {
+                  "confirm": {
+                    "const": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Account permanently deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["deleted"],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
       }
     },
     "/api/me/email/resend": {
@@ -6805,7 +7004,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -6857,7 +7057,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -6947,7 +7148,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["endpoint", "keys"],
+                "properties": {
+                  "endpoint": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "keys": {
+                    "type": "object",
+                    "required": ["p256dh", "auth"],
+                    "properties": {
+                      "p256dh": {
+                        "type": "string"
+                      },
+                      "auth": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 60
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -7031,7 +7257,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -7114,7 +7341,8 @@
                     "type": "string"
                   }
                 },
-                "required": ["token"]
+                "required": ["token"],
+                "additionalProperties": false
               }
             }
           }
@@ -7166,7 +7394,8 @@
                   "id": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -7244,7 +7473,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -7341,7 +7571,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -7821,8 +8052,7 @@
                     "description": "Optional MemPLUS flag (`Y` or `N`), only on families where `capabilities.supportsMemPlus` is true (`null` or blank = Not set)."
                   },
                   "gateConfig": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/GateConfigInput"
                   },
                   "dksPhone": {
                     "type": "string",
@@ -7865,7 +8095,8 @@
                     "description": "serial_bridge only: optional human-readable label for the claimed bridge device (defaults to `\"Serial Bridge\"`)."
                   }
                 },
-                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; serial_bridge needs bridgeDevice and bridgeClaimCode (plus optional bridgeName); their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated."
+                "description": "DKS Cloud types need dksUser and dksPassword (and phoneNumber unless dksPhone is given). network_tcp needs netHost; rs232 needs serialDevice; serial_bridge needs bridgeDevice and bridgeClaimCode (plus optional bridgeName); their DKS login is ignored. Without phoneNumber (or when it is taken and dksPhone is given) a synthetic numeric key starting with 900 is allocated.",
+                "additionalProperties": false
               }
             }
           }
@@ -8002,8 +8233,7 @@
                     "description": "Baud rate. Must be in the `serialBauds` the gate has after the request; a rate removed by the board profile answers `400`. When omitted, defaults to the highest value in `serialBauds`."
                   },
                   "gateConfig": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/GateConfigInput"
                   },
                   "initialImageB64": {
                     "type": "string",
@@ -8012,7 +8242,7 @@
                   "boardInfo": {
                     "anyOf": [
                       {
-                        "$ref": "#/components/schemas/BoardInfo"
+                        "$ref": "#/components/schemas/BoardInfoInput"
                       },
                       {
                         "type": "null"
@@ -8020,7 +8250,8 @@
                     ],
                     "description": "Optional handshake metadata reported by Series 1812 boards."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8328,7 +8559,8 @@
                     "pattern": "^[0-9a-f]{16}$",
                     "description": "serial_bridge only: 16-character lowercase hex ID of a non-revoked Serial Bridge device owned by this gate (omit to keep the gate's current bridge device or auto-select its sole non-revoked bridge)."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8436,7 +8668,7 @@
                   "boardInfo": {
                     "anyOf": [
                       {
-                        "$ref": "#/components/schemas/BoardInfo"
+                        "$ref": "#/components/schemas/BoardInfoInput"
                       },
                       {
                         "type": "null"
@@ -8444,7 +8676,8 @@
                     ],
                     "description": "Optional handshake metadata reported by Series 1812 boards."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8512,7 +8745,8 @@
                     "type": "boolean",
                     "description": "Allowed only with `what: \"send\"` (`400` otherwise). Skips the download-stamp check (`expectedStamps` becomes `null`)."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8681,7 +8915,8 @@
                     },
                     "description": "Optional buffered log lines (up to 50) appended in order."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8786,7 +9021,7 @@
                   "boardInfo": {
                     "anyOf": [
                       {
-                        "$ref": "#/components/schemas/BoardInfo"
+                        "$ref": "#/components/schemas/BoardInfoInput"
                       },
                       {
                         "type": "null"
@@ -8794,7 +9029,8 @@
                     ],
                     "description": "Optional handshake metadata reported by Series 1812 boards."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -8944,7 +9180,8 @@
                 },
                 "then": {
                   "required": ["relay", "on"]
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9033,7 +9270,8 @@
                     "type": "string",
                     "pattern": "^[01]{19}$"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9147,7 +9385,39 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["username"],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": ["admin", "editor", "readonly", "resident"]
+                  },
+                  "ssoMode": {
+                    "type": "string",
+                    "enum": ["off", "optional", "required"]
+                  },
+                  "ssoProviderId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^g-[0-9a-f]{8}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9164,11 +9434,20 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
           }
         }
       }
@@ -9200,7 +9479,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -9222,6 +9502,22 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "Email is not configured for this gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -9229,7 +9525,7 @@
     "/api/gates/{phone}/share": {
       "post": {
         "tags": ["Gate Admin"],
-        "summary": "Grant an existing user access to this gate",
+        "summary": "Grant or invite a user to access this gate",
         "operationId": "postGatesByPhoneShare",
         "x-auth": "session",
         "x-role": "admin",
@@ -9247,33 +9543,98 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "enum": ["admin", "editor", "readonly"]
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "identifier": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Existing staff member access updated immediately.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": ["users", "invited"],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "invited": {
+                      "type": "boolean",
+                      "const": false
+                    }
+                  }
                 }
               }
             }
+          },
+          "202": {
+            "description": "Pending share invitation created for recipient consent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["users", "invited", "shareInvite"],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "invited": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "shareInvite": {
+                      "$ref": "#/components/schemas/GateShareInvite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "description": "Existing staff-to-staff role updates return 200 `{ users, invited: false }`. Attaching a non-member or elevating a resident to staff creates a pending share invitation and returns 202 `{ users, invited: true, shareInvite }`."
       }
     },
     "/api/gates/{phone}/users/{username}": {
@@ -9281,7 +9642,7 @@
         "tags": ["Gate Admin"],
         "summary": "Update a gate user's role, email, phone, or SSO settings",
         "operationId": "putGatesByPhoneUsersByUsername",
-        "description": "Updates a user's gate role (`admin`, `editor`, `readonly`, or `resident`), email address, phone number, and/or staff-only SSO settings (`ssoMode`, `ssoProviderId`). At least one field must be provided. Admin-only, web-only, and step-up protected.",
+        "description": "Updates a user's gate role (`admin`, `editor`, `readonly`, or `resident`), email address, phone number, and/or staff-only SSO settings (`ssoMode`, `ssoProviderId`). At least one field must be provided. Admin-only, web-only, and step-up protected. Enforces the same resident-to-staff consent rule, unconditionally blocks non-server-admins from mutating `isServerAdmin` targets (403 SERVER_ADMIN_REQUIRED), and blocks cross-gate mutations without `isServerAdmin` (409 USER_SHARED_ACROSS_GATES).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9333,6 +9694,32 @@
               }
             }
           },
+          "202": {
+            "description": "Pending share invitation created for recipient consent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["users", "invited", "shareInvite"],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateUser"
+                      }
+                    },
+                    "invited": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "shareInvite": {
+                      "$ref": "#/components/schemas/GateShareInvite"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
@@ -9344,6 +9731,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       },
@@ -9404,6 +9794,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -9442,7 +9835,8 @@
                   "password": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9488,6 +9882,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -9552,6 +9949,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -9645,7 +10045,8 @@
                       "type": "string"
                     }
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9753,7 +10154,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["confirm"],
+                "properties": {
+                  "confirm": {
+                    "const": true
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9825,7 +10233,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -9932,7 +10341,34 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["name", "url", "events"],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "pull.completed",
+                        "send.completed",
+                        "send.failed",
+                        "relay.changed",
+                        "suspicious.reported"
+                      ]
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -9985,7 +10421,33 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "pull.completed",
+                        "send.completed",
+                        "send.failed",
+                        "relay.changed",
+                        "suspicious.reported"
+                      ]
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10080,7 +10542,8 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false
               }
             }
           }
@@ -10255,7 +10718,8 @@
                   "relay": {
                     "type": "integer"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10343,7 +10807,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10411,7 +10881,8 @@
                   "code": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10577,7 +11048,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["txKey"],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "txSource": {
+                    "type": "string",
+                    "enum": ["gate", "portal"]
+                  },
+                  "txKey": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10673,7 +11161,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": ["phone", "hidden", "cardIssue", "other"]
+                  },
+                  "payload": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Kind-specific change payload."
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10727,7 +11235,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10879,7 +11393,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "reviewNote": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -10993,7 +11513,8 @@
                   "note": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -11196,7 +11717,8 @@
                     "type": "boolean",
                     "description": "When `true`, also switches the gate's `connType` to `\"serial_bridge\"` and sets this bridge as the gate's active `bridgeDevice`."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -11351,7 +11873,8 @@
                     "type": "string",
                     "maxLength": 64
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -11483,7 +12006,8 @@
                     "default": 10,
                     "description": "Identify duration in seconds (1 to 60; defaults to 10)."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -11563,7 +12087,8 @@
                     "type": "boolean",
                     "const": true
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -12015,7 +12540,8 @@
                     "type": "boolean",
                     "description": "Optional confirmation flag."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -12620,7 +13146,8 @@
                     "type": "boolean",
                     "description": "Whether BLE advertising should be active."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -12793,7 +13320,8 @@
                     "minimum": 0,
                     "description": "Unix timestamp in seconds."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -12894,7 +13422,8 @@
                   "level": {
                     "$ref": "#/components/schemas/BridgeLogLevel"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -12958,7 +13487,7 @@
         "tags": ["Gate Admin"],
         "summary": "Check or download bridge coredump ELF",
         "operationId": "getGatesByPhoneBridgesByIdAdminCoredump",
-        "description": "When `?format=json`, returns coredump presence, size, and crash summary. Otherwise downloads the raw coredump ELF binary (`coredump_get`, web-only gate-admin).",
+        "description": "When `?format=json`, returns coredump presence, size, and crash summary. Otherwise downloads the raw coredump ELF binary (`coredump_get`, web-only gate-admin). When `format !== \"json\"`, requires step-up confirmation and honors `requireStrongAdmin` (403 STRONG_AUTH_REQUIRED).",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -13037,7 +13566,8 @@
           "504": {
             "$ref": "#/components/responses/BridgeAdminTimeout"
           }
-        }
+        },
+        "x-step-up": true
       },
       "delete": {
         "tags": ["Gate Admin"],
@@ -13155,7 +13685,8 @@
                     "maximum": 600,
                     "default": 300
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -13368,7 +13899,8 @@
                   "confirm": {
                     "type": "boolean"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -13793,7 +14325,8 @@
                   "gatePhone": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -13961,7 +14494,8 @@
                     "enum": ["p4-eth", "p4-wifi6", "p4-nano"],
                     "description": "Optional board variant filter; imports all variants in the manifest when omitted."
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -14080,7 +14614,7 @@
         "tags": ["System"],
         "summary": "List bridge firmware OTA releases (AC-35, DB-9, DB-10)",
         "operationId": "getAdminBridgeOtaReleases",
-        "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth`, `p4-wifi6`, or `p4-nano`).",
+        "description": "Lists stored bridge firmware OTA releases newest-first, optionally filtered by `boardVariant` (`p4-eth`, `p4-wifi6`, or `p4-nano`). Excludes quarantined releases. Optional `?gatePhone=` returns global releases plus custom releases for that gate.",
         "x-auth": "session",
         "security": [
           {
@@ -14093,6 +14627,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/otaBoardVariant"
+          },
+          {
+            "$ref": "#/components/parameters/otaGatePhone"
           }
         ],
         "responses": {
@@ -14130,7 +14667,7 @@
         "tags": ["System"],
         "summary": "Upload a bridge firmware OTA release (AC-35, DB-9, DB-10)",
         "operationId": "postAdminBridgeOtaReleases",
-        "description": "Uploads a bridge firmware `.bin` (up to 4 MiB) as JSON (`binaryBase64`) or raw `application/octet-stream` with `X-DKS-OTA-*` headers (`AC-35`, web-only staff admin, requires step-up confirmation).",
+        "description": "Uploads a bridge firmware `.bin` (up to 4 MiB) as JSON (`binaryBase64`) or raw `application/octet-stream` with `X-DKS-OTA-*` headers (`AC-35`, web-only staff admin, requires step-up confirmation). Requires `isServerAdmin` (403 SERVER_ADMIN_REQUIRED). Release IDs are generated immutably by the server.",
         "x-auth": "session",
         "x-step-up": true,
         "security": [
@@ -14149,10 +14686,6 @@
                 "type": "object",
                 "required": ["version", "boardVariant", "binaryBase64"],
                 "properties": {
-                  "id": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
-                  },
                   "version": {
                     "type": "string",
                     "minLength": 1,
@@ -14173,9 +14706,28 @@
                     "type": "string"
                   },
                   "pqSig": {
-                    "type": "object"
+                    "type": "object",
+                    "required": ["alg", "keyId", "sigB64"],
+                    "properties": {
+                      "alg": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "keyId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "sigB64": {
+                        "type": "string",
+                        "minLength": 4
+                      }
+                    },
+                    "additionalProperties": false
                   }
-                }
+                },
+                "additionalProperties": false
               }
             },
             "application/octet-stream": {
@@ -14223,20 +14775,36 @@
         "security": [],
         "description": "Validates the static confidential Alexa client, exact redirect URI, state, and mandatory PKCE S256 challenge, persists a 10-minute consent record bound to an HttpOnly cookie, and redirects to the consent page. Returns 404 ALEXA_DISABLED when Alexa is not configured.",
         "parameters": [
-          { "$ref": "#/components/parameters/alexaClientId" },
-          { "$ref": "#/components/parameters/alexaRedirectUri" },
-          { "$ref": "#/components/parameters/alexaResponseType" },
-          { "$ref": "#/components/parameters/alexaState" },
-          { "$ref": "#/components/parameters/alexaCodeChallenge" },
-          { "$ref": "#/components/parameters/alexaCodeChallengeMethod" },
-          { "$ref": "#/components/parameters/alexaScope" }
+          {
+            "$ref": "#/components/parameters/alexaClientId"
+          },
+          {
+            "$ref": "#/components/parameters/alexaRedirectUri"
+          },
+          {
+            "$ref": "#/components/parameters/alexaResponseType"
+          },
+          {
+            "$ref": "#/components/parameters/alexaState"
+          },
+          {
+            "$ref": "#/components/parameters/alexaCodeChallenge"
+          },
+          {
+            "$ref": "#/components/parameters/alexaCodeChallengeMethod"
+          },
+          {
+            "$ref": "#/components/parameters/alexaScope"
+          }
         ],
         "responses": {
           "302": {
             "description": "Redirect to `/api/oauth/alexa/consent/{consentId}`.",
             "headers": {
               "Location": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14244,7 +14812,9 @@
             "description": "Invalid OAuth request, duplicate query parameters, unvalidated redirect URI, or missing PKCE S256.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14252,7 +14822,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           },
@@ -14260,7 +14832,9 @@
             "description": "Too many authorization attempts.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -14272,18 +14846,29 @@
         "tags": ["Alexa OAuth"],
         "summary": "Render mobile sign-in or per-relay Alexa consent page",
         "operationId": "getOauthAlexaConsentByConsentId",
-        "security": [{ "sessionCookie": [] }, {}],
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {}
+        ],
         "description": "Renders a self-contained HTML page with a per-response CSP nonce. When signed out without `s=1`, emits a same-site hop so `SameSite=Strict` session cookies arrive; once signed in, binds the consent to the session and previews sanitized Alexa friendly names.",
         "parameters": [
-          { "$ref": "#/components/parameters/alexaConsentId" },
-          { "$ref": "#/components/parameters/alexaSameSiteHop" }
+          {
+            "$ref": "#/components/parameters/alexaConsentId"
+          },
+          {
+            "$ref": "#/components/parameters/alexaSameSiteHop"
+          }
         ],
         "responses": {
           "200": {
             "description": "HTML sign-in, same-site hop, or per-relay consent page.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14291,7 +14876,9 @@
             "description": "Invalid or expired consent session or missing browser cookie.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14299,10 +14886,14 @@
             "description": "Authorization header rejected (HTML) or delegated MCP/Alexa token refused by dispatcher (JSON).",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               },
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -14310,7 +14901,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           }
@@ -14322,13 +14915,19 @@
         "tags": ["Alexa OAuth"],
         "summary": "Approve or deny an Alexa OAuth consent request",
         "operationId": "postOauthAlexaApprove",
-        "security": [{ "sessionCookie": [] }],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
         "description": "Validates the `Origin` header, bound cookie session, browser cookie, CSRF token, staff step-up state, and selected `relay` values intersected strictly against the caller's role-eligible relays. Redirects back to the validated Alexa redirect URI with `code` and `state` on approval, or `error=access_denied` on denial.",
         "requestBody": {
           "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
-              "schema": { "$ref": "#/components/schemas/AlexaApproveRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/AlexaApproveRequest"
+              }
             }
           }
         },
@@ -14337,7 +14936,10 @@
             "description": "Redirect to the validated Alexa redirect URI with `code`/`state` or `error=access_denied`.",
             "headers": {
               "Location": {
-                "schema": { "type": "string", "format": "uri" }
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
               }
             }
           },
@@ -14345,10 +14947,14 @@
             "description": "Invalid submission, expired consent, duplicate parameter, or no eligible relays selected.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               },
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -14356,10 +14962,14 @@
             "description": "Missing or disallowed `Origin`, Authorization header present, session mismatch, failed CSRF check, missing staff step-up, password change required, or delegated token refusal.",
             "content": {
               "text/html": {
-                "schema": { "type": "string" }
+                "schema": {
+                  "type": "string"
+                }
               },
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -14367,7 +14977,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           },
@@ -14375,7 +14987,9 @@
             "description": "Content-Type must be `application/x-www-form-urlencoded`.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -14387,13 +15001,20 @@
         "tags": ["Alexa OAuth"],
         "summary": "Exchange authorization code or refresh token (RFC 6749)",
         "operationId": "postOauthAlexaToken",
-        "security": [{ "alexaBasic": [] }, {}],
+        "security": [
+          {
+            "alexaBasic": []
+          },
+          {}
+        ],
         "description": "Authenticates the confidential Alexa client via HTTP Basic (optionally with a matching form `client_id`) or form body `client_id` + `client_secret` (never Basic + body `client_secret`). Supports `authorization_code` (mandatory PKCE S256; code replay revokes the issued grant) and `refresh_token` (stable sliding 365-day refresh token). Never returns `invalid_grant` on server faults.",
         "requestBody": {
           "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
-              "schema": { "$ref": "#/components/schemas/AlexaTokenRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/AlexaTokenRequest"
+              }
             }
           }
         },
@@ -14402,7 +15023,9 @@
             "description": "Issued 1-hour access token and stable sliding 365-day refresh token.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaTokenResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaTokenResponse"
+                }
               }
             }
           },
@@ -14410,7 +15033,9 @@
             "description": "RFC 6749 error (`invalid_request`, `invalid_grant`, or `unsupported_grant_type`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14418,7 +15043,9 @@
             "description": "Invalid or missing client credentials (`invalid_client`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14426,7 +15053,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           },
@@ -14434,7 +15063,9 @@
             "description": "Content-Type must be `application/x-www-form-urlencoded`.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -14442,7 +15073,9 @@
             "description": "Too many failed client authentication attempts.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14450,7 +15083,9 @@
             "description": "Temporary server error (`server_error`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           }
@@ -14462,13 +15097,20 @@
         "tags": ["Alexa OAuth"],
         "summary": "Revoke an Alexa OAuth grant by access or refresh token (RFC 7009)",
         "operationId": "postOauthAlexaRevoke",
-        "security": [{ "alexaBasic": [] }, {}],
+        "security": [
+          {
+            "alexaBasic": []
+          },
+          {}
+        ],
         "description": "Deletes only the matching `oauth_grants` row (cascading its child sessions and event grant). Returns `200 {}` whether or not the token existed.",
         "requestBody": {
           "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
-              "schema": { "$ref": "#/components/schemas/AlexaRevokeRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/AlexaRevokeRequest"
+              }
             }
           }
         },
@@ -14477,7 +15119,9 @@
             "description": "Revocation acknowledged.",
             "content": {
               "application/json": {
-                "schema": { "type": "object" }
+                "schema": {
+                  "type": "object"
+                }
               }
             }
           },
@@ -14485,7 +15129,9 @@
             "description": "Missing token or conflicting dual client authentication.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14493,7 +15139,9 @@
             "description": "Invalid or missing client credentials (`invalid_client`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14501,7 +15149,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           },
@@ -14509,7 +15159,9 @@
             "description": "Content-Type must be `application/x-www-form-urlencoded`.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
@@ -14517,7 +15169,9 @@
             "description": "Too many failed client authentication attempts.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           },
@@ -14525,7 +15179,9 @@
             "description": "Temporary server error (`server_error`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaOAuthError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaOAuthError"
+                }
               }
             }
           }
@@ -14537,14 +15193,20 @@
         "tags": ["Alexa Smart Home"],
         "summary": "List Alexa-accessible gate endpoints for the linked grant",
         "operationId": "listAlexaEndpoints",
-        "security": [{ "alexaBearer": [] }],
+        "security": [
+          {
+            "alexaBearer": []
+          }
+        ],
         "description": "Returns the sanitized, opaque-ID endpoints granted to the caller's Alexa OAuth access token. `proactivelyReported` is `true` only when `ALEXA_LWA_CLIENT_ID` is configured and the grant has an active event grant row.",
         "responses": {
           "200": {
             "description": "Discovered Alexa endpoints.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaEndpointsResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaEndpointsResponse"
+                }
               }
             }
           },
@@ -14556,8 +15218,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"]
+                    }
                   }
                 }
               }
@@ -14571,8 +15238,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_SCOPE_REQUIRED"]
+                    }
                   }
                 }
               }
@@ -14582,7 +15254,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           }
@@ -14594,14 +15268,24 @@
         "tags": ["Alexa Smart Home"],
         "summary": "Report current reachability and lock state for an Alexa endpoint",
         "operationId": "getAlexaEndpointState",
-        "security": [{ "alexaBearer": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "security": [
+          {
+            "alexaBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/alexaEndpointId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Current endpoint state.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaEndpointStateResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaEndpointStateResponse"
+                }
               }
             }
           },
@@ -14613,8 +15297,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"]
+                    }
                   }
                 }
               }
@@ -14628,8 +15317,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_SCOPE_REQUIRED"]
+                    }
                   }
                 }
               }
@@ -14643,8 +15337,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"]
+                    }
                   }
                 }
               }
@@ -14658,14 +15357,24 @@
         "tags": ["Alexa Smart Home"],
         "summary": "Unlock (pulse) an Alexa-granted gate relay",
         "operationId": "unlockAlexaEndpoint",
-        "security": [{ "alexaBearer": [] }],
+        "security": [
+          {
+            "alexaBearer": []
+          }
+        ],
         "description": "Pulses the gate relay mapped to `endpointId`. Server owns timing: with an event grant, races a 4.5s sync window against a 20s write deadline and may return `202 deferred`; without an event grant, uses a 5s write deadline and replies by 6.5s (`UNLOCK_TIMEOUT` if nothing was dispatched, else `UNLOCK_UNCONFIRMED`).",
-        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/alexaEndpointId"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/AlexaUnlockRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/AlexaUnlockRequest"
+              }
             }
           }
         },
@@ -14674,7 +15383,9 @@
             "description": "Unlock completed synchronously.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaUnlockCompletedResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaUnlockCompletedResponse"
+                }
               }
             }
           },
@@ -14682,7 +15393,9 @@
             "description": "Unlock deferred; completion will be posted asynchronously to the regional Alexa Event Gateway.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaUnlockDeferredResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaUnlockDeferredResponse"
+                }
               }
             }
           },
@@ -14694,8 +15407,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["INVALID_REQUEST"]
+                    }
                   }
                 }
               }
@@ -14709,8 +15427,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"]
+                    }
                   }
                 }
               }
@@ -14724,7 +15447,9 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
+                    "error": {
+                      "type": "string"
+                    },
                     "code": {
                       "type": "string",
                       "enum": [
@@ -14747,8 +15472,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"]
+                    }
                   }
                 }
               }
@@ -14762,8 +15492,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["GATE_BUSY", "LIVE_RELAYS_UNAVAILABLE"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["GATE_BUSY", "LIVE_RELAYS_UNAVAILABLE"]
+                    }
                   }
                 }
               }
@@ -14777,8 +15512,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["RATE_LIMIT_EXCEEDED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["RATE_LIMIT_EXCEEDED"]
+                    }
                   }
                 }
               }
@@ -14792,8 +15532,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["GATE_ERROR"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["GATE_ERROR"]
+                    }
                   }
                 }
               }
@@ -14807,8 +15552,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["BRIDGE_OFFLINE"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["BRIDGE_OFFLINE"]
+                    }
                   }
                 }
               }
@@ -14822,8 +15572,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["UNLOCK_TIMEOUT", "UNLOCK_UNCONFIRMED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["UNLOCK_TIMEOUT", "UNLOCK_UNCONFIRMED"]
+                    }
                   }
                 }
               }
@@ -14837,9 +15592,17 @@
         "tags": ["Alexa Smart Home"],
         "summary": "Confirm an Alexa endpoint is locked without pulsing hardware",
         "operationId": "lockAlexaEndpoint",
-        "security": [{ "alexaBearer": [] }],
+        "security": [
+          {
+            "alexaBearer": []
+          }
+        ],
         "description": "Strict no-op: never pulses hardware. Returns `200` with `status: \"noop\"` only when no relay hold (timed or untimed) is recorded for the relay; otherwise returns `409 RELAY_ACTIVE`.",
-        "parameters": [{ "$ref": "#/components/parameters/alexaEndpointId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/alexaEndpointId"
+          }
+        ],
         "requestBody": {
           "required": false,
           "content": {
@@ -14856,7 +15619,9 @@
             "description": "Endpoint has no recorded relay hold (timed or untimed) and is reported as locked.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaLockNoopResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaLockNoopResponse"
+                }
               }
             }
           },
@@ -14868,8 +15633,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["INVALID_REQUEST"]
+                    }
                   }
                 }
               }
@@ -14883,8 +15653,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"]
+                    }
                   }
                 }
               }
@@ -14898,8 +15673,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_SCOPE_REQUIRED"]
+                    }
                   }
                 }
               }
@@ -14913,8 +15693,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_DISABLED", "ENDPOINT_NOT_FOUND"]
+                    }
                   }
                 }
               }
@@ -14928,8 +15713,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["RELAY_ACTIVE"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["RELAY_ACTIVE"]
+                    }
                   }
                 }
               }
@@ -14943,13 +15733,19 @@
         "tags": ["Alexa Smart Home"],
         "summary": "Exchange an Alexa AcceptGrant LWA code for proactive event tokens",
         "operationId": "acceptAlexaGrant",
-        "security": [{ "alexaBearer": [] }],
+        "security": [
+          {
+            "alexaBearer": []
+          }
+        ],
         "description": "Exchanges the Login with Amazon authorization code for tokens, encrypts them with AES-256-GCM, and upserts the grant's `alexa_event_grants` row.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/AlexaAcceptGrantRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/AlexaAcceptGrantRequest"
+              }
             }
           }
         },
@@ -14958,7 +15754,9 @@
             "description": "Event grant stored.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaAcceptGrantResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaAcceptGrantResponse"
+                }
               }
             }
           },
@@ -14970,8 +15768,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["INVALID_REQUEST"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["INVALID_REQUEST"]
+                    }
                   }
                 }
               }
@@ -14985,8 +15788,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"]
+                    }
                   }
                 }
               }
@@ -15000,8 +15808,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_SCOPE_REQUIRED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_SCOPE_REQUIRED"]
+                    }
                   }
                 }
               }
@@ -15011,7 +15824,9 @@
             "description": "Alexa integration is not enabled (`ALEXA_DISABLED`).",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AlexaDisabledError" }
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaDisabledError"
+                }
               }
             }
           },
@@ -15023,8 +15838,13 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["LWA_EXCHANGE_FAILED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["LWA_EXCHANGE_FAILED"]
+                    }
                   }
                 }
               }
@@ -15038,12 +15858,557 @@
                   "type": "object",
                   "required": ["error", "code"],
                   "properties": {
-                    "error": { "type": "string" },
-                    "code": { "type": "string", "enum": ["ALEXA_EVENTS_NOT_CONFIGURED"] }
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": ["ALEXA_EVENTS_NOT_CONFIGURED"]
+                    }
                   }
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/share-invites": {
+      "get": {
+        "tags": ["Gate Admin"],
+        "summary": "List outgoing pending share invitations for this gate",
+        "operationId": "getGatesByPhoneShareInvites",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["invites"],
+                  "properties": {
+                    "invites": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateShareInvite"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/share-invites/{id}": {
+      "delete": {
+        "tags": ["Gate Admin"],
+        "summary": "Revoke a pending outgoing share invitation",
+        "operationId": "deleteGatesByPhoneShareInvitesById",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invitation revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["invites"],
+                  "properties": {
+                    "invites": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateShareInvite"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/me/share-invites": {
+      "get": {
+        "tags": ["Account"],
+        "summary": "List incoming pending gate share invitations for the signed-in user",
+        "operationId": "getMeShareInvites",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["invites"],
+                  "properties": {
+                    "invites": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GateShareInvite"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/me/share-invites/{id}/accept": {
+      "post": {
+        "tags": ["Account"],
+        "summary": "Accept a pending gate share invitation",
+        "operationId": "postMeShareInvitesByIdAccept",
+        "description": "Requires step-up confirmation when `role === \"admin\"`. Blocks `social_resident` sessions from non-`resident` roles. Revalidates `(phone, portalCode)` when `portalCode` is non-null and rejects expired invites.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invitation accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["shareInvite"],
+                  "properties": {
+                    "shareInvite": {
+                      "$ref": "#/components/schemas/GateShareInvite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/me/share-invites/{id}/decline": {
+      "post": {
+        "tags": ["Account"],
+        "summary": "Decline a pending gate share invitation",
+        "operationId": "postMeShareInvitesByIdDecline",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invitation declined.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["shareInvite"],
+                  "properties": {
+                    "shareInvite": {
+                      "$ref": "#/components/schemas/GateShareInvite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/ota/releases": {
+      "post": {
+        "tags": ["Gate Admin"],
+        "summary": "Upload a gate-scoped custom bridge OTA release",
+        "operationId": "postGatesByPhoneBridgesOtaReleases",
+        "description": "Creates a custom bridge OTA release scoped strictly to this gate (`gatePhone` = `{phone}`, `source = \"custom\"`). Web-only gate-admin route requiring step-up confirmation. Release IDs are generated immutably by the server.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["version", "boardVariant", "binaryBase64"],
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "boardVariant": {
+                    "type": "string",
+                    "enum": ["p4-eth", "p4-wifi6", "p4-nano"]
+                  },
+                  "binaryBase64": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "pqSig": {
+                    "type": "object",
+                    "required": ["alg", "keyId", "sigB64"],
+                    "properties": {
+                      "alg": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "keyId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "sigB64": {
+                        "type": "string",
+                        "minLength": 4
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Release created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["release"],
+                  "properties": {
+                    "release": {
+                      "$ref": "#/components/schemas/BridgeOtaRelease"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/bridge-ota/releases/{id}": {
+      "delete": {
+        "tags": ["System"],
+        "summary": "Delete a bridge OTA release (server admin)",
+        "operationId": "deleteAdminBridgeOtaRelease",
+        "description": "Deletes a bridge firmware OTA release by ID (web-only, requires `isServerAdmin` and step-up confirmation; returns 403 `SERVER_ADMIN_REQUIRED` otherwise). Server admins bypass the custom/owner restriction and may delete global or any gate's custom release.",
+        "x-auth": "session",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OTA release deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["deleted"],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/bridges/ota/releases/{id}": {
+      "delete": {
+        "tags": ["Gate Admin"],
+        "summary": "Delete a gate-scoped custom bridge OTA release",
+        "operationId": "deleteGatesByPhoneBridgesOtaRelease",
+        "description": "Deletes a custom bridge firmware OTA release scoped to this gate (web-only gate-admin route, requires step-up confirmation). Non-server-admins may only delete custom releases belonging to `{phone}` (returns 403 `SERVER_ADMIN_REQUIRED` otherwise); server admins bypass the custom/owner restriction.",
+        "x-auth": "session",
+        "x-role": "admin",
+        "x-step-up": true,
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OTA release deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["deleted"],
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/admin/login-audit": {
+      "get": {
+        "tags": ["System"],
+        "summary": "List server-wide login audit events (isServerAdmin only)",
+        "operationId": "getAdminLoginAudit",
+        "description": "Server-administrator-only login audit view including unscoped `gatePhone: null` rows (hub, pre-0009, and deleted-gate events). Returns 403 SERVER_ADMIN_REQUIRED for non-server-admins.",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/auditLimit"
+          },
+          {
+            "$ref": "#/components/parameters/loginAuditOutcome"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LoginAuditEntry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/sso/begin": {
+      "get": {
+        "tags": ["Single Sign-On"],
+        "summary": "Consume a single-use native OIDC init ticket, set the flow cookie, and redirect to the IdP",
+        "operationId": "getSsoBegin",
+        "x-auth": "public",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ssoBeginTicket"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to SSO identity provider authorization endpoint"
           }
         }
       }
@@ -15085,61 +16450,88 @@
         "name": "client_id",
         "in": "query",
         "required": true,
-        "schema": { "type": "string" }
+        "schema": {
+          "type": "string"
+        }
       },
       "alexaRedirectUri": {
         "name": "redirect_uri",
         "in": "query",
         "required": true,
-        "schema": { "type": "string", "format": "uri" }
+        "schema": {
+          "type": "string",
+          "format": "uri"
+        }
       },
       "alexaResponseType": {
         "name": "response_type",
         "in": "query",
         "required": true,
-        "schema": { "type": "string", "enum": ["code"] }
+        "schema": {
+          "type": "string",
+          "enum": ["code"]
+        }
       },
       "alexaState": {
         "name": "state",
         "in": "query",
         "required": true,
-        "schema": { "type": "string" }
+        "schema": {
+          "type": "string"
+        }
       },
       "alexaCodeChallenge": {
         "name": "code_challenge",
         "in": "query",
         "required": true,
-        "schema": { "type": "string", "pattern": "^[A-Za-z0-9\\-_]{43}$" }
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9\\-_]{43}$"
+        }
       },
       "alexaCodeChallengeMethod": {
         "name": "code_challenge_method",
         "in": "query",
         "required": true,
-        "schema": { "type": "string", "enum": ["S256"] }
+        "schema": {
+          "type": "string",
+          "enum": ["S256"]
+        }
       },
       "alexaScope": {
         "name": "scope",
         "in": "query",
         "required": false,
-        "schema": { "type": "string" }
+        "schema": {
+          "type": "string"
+        }
       },
       "alexaConsentId": {
         "name": "consentId",
         "in": "path",
         "required": true,
-        "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
       },
       "alexaSameSiteHop": {
         "name": "s",
         "in": "query",
         "required": false,
-        "schema": { "type": "string", "enum": ["1"] }
+        "schema": {
+          "type": "string",
+          "enum": ["1"]
+        }
       },
       "alexaEndpointId": {
         "name": "endpointId",
         "in": "path",
         "required": true,
-        "schema": { "type": "string", "pattern": "^dk_[0-9a-f]{24}$" },
+        "schema": {
+          "type": "string",
+          "pattern": "^dk_[0-9a-f]{24}$"
+        },
         "description": "Opaque HMAC-derived Alexa endpoint identifier."
       },
       "txEventType": {
@@ -15648,6 +17040,34 @@
           "maximum": 2048,
           "default": 2048
         }
+      },
+      "otaGatePhone": {
+        "name": "gatePhone",
+        "in": "query",
+        "required": false,
+        "description": "Optional gate phone filter (returns global releases plus custom releases owned by that gate).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ssoBeginTicket": {
+        "name": "t",
+        "in": "query",
+        "required": true,
+        "description": "Single-use native OIDC init ticket returned by POST /api/sso/start.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "loginAuditOutcome": {
+        "name": "outcome",
+        "in": "query",
+        "required": false,
+        "description": "Optional outcome filter (\"failed\" returns only failed sign-in attempts).",
+        "schema": {
+          "type": "string",
+          "enum": ["failed"]
+        }
       }
     },
     "responses": {
@@ -15760,7 +17180,8 @@
             "type": "string"
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "Machine-readable UPPER_SNAKE_CASE error code (e.g., USER_SHARED_ACROSS_GATES, SERVER_ADMIN_REQUIRED, STRONG_AUTH_REQUIRED, REAUTH_REQUIRED, LAST_GATE_ADMIN, LAST_SERVER_ADMIN, ACCOUNT_ACCESS_CHANGED, COREDUMP_TIMEOUT, MCP_GUARDRAIL_VIOLATION)."
           },
           "reason": {
             "type": "string"
@@ -15773,6 +17194,14 @@
           },
           "canUsePassword": {
             "type": "boolean"
+          },
+          "reauthProvider": {
+            "type": "boolean",
+            "description": "True when a passwordless social/SSO session must re-authenticate with its provider."
+          },
+          "strongRequired": {
+            "type": "boolean",
+            "description": "True when strong authentication (passkey, biometric, or strong SSO) is required."
           }
         },
         "required": ["error"]
@@ -15842,7 +17271,8 @@
             "type": ["string", "null"],
             "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LogoSettingsBody": {
         "type": "object",
@@ -15854,7 +17284,8 @@
             "type": ["string", "null"],
             "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LogoReply": {
         "type": "object",
@@ -15900,7 +17331,8 @@
             "minLength": 1,
             "maxLength": 254
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AuthLookupReply": {
         "type": "object",
@@ -16204,7 +17636,8 @@
             "minLength": 1,
             "maxLength": 253
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateDomainVerifyReply": {
         "type": "object",
@@ -16297,7 +17730,7 @@
             "type": "boolean"
           },
           "roleMap": {
-            "$ref": "#/components/schemas/GateSsoRoleMap"
+            "$ref": "#/components/schemas/GateSsoRoleMapInput"
           },
           "strongAcrs": {
             "type": "array",
@@ -16326,7 +17759,8 @@
           "enabled": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateSsoUpdateBody": {
         "type": "object",
@@ -16359,7 +17793,7 @@
             "type": "boolean"
           },
           "roleMap": {
-            "$ref": "#/components/schemas/GateSsoRoleMap"
+            "$ref": "#/components/schemas/GateSsoRoleMapInput"
           },
           "strongAcrs": {
             "type": "array",
@@ -16388,7 +17822,8 @@
           "enabled": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateSsoTestReply": {
         "type": "object",
@@ -16446,7 +17881,8 @@
             "type": "string",
             "enum": ["optional", "required"]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateSsoApplyAllReply": {
         "type": "object",
@@ -16603,14 +18039,16 @@
                   "fromAddress": {
                     "type": "string"
                   }
-                }
+                },
+                "additionalProperties": false
               },
               {
                 "type": "null"
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateEmailDeleteReply": {
         "type": "object",
@@ -16676,7 +18114,8 @@
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GateInfo": {
         "type": "object",
@@ -16960,6 +18399,10 @@
             "type": ["string", "null"],
             "enum": ["header", "names", "phone", "cards", null],
             "description": "For serial_bridge gates in stream trigger-guard mode (AC-18, TC-3): the first board-image section containing the +++\\r\\n radio AT trigger sequence, or null/omitted when safe."
+          },
+          "diffHash": {
+            "type": "string",
+            "description": "Server-computed canonical SHA-256 hash of the pending send diff."
           }
         }
       },
@@ -17181,6 +18624,14 @@
           "deviceOnly": {
             "type": "boolean",
             "description": "Series 1812 only: when true and slotIndex/directoryCode are omitted, allocates from device-only slots 50..99 (`dev-51..dev-100`)."
+          },
+          "email": {
+            "type": "string",
+            "description": "Optional Resident Portal email address (creates a portal invite when portalEnabled is true or email is set)."
+          },
+          "portalEnabled": {
+            "type": "boolean",
+            "description": "Enable or disable Resident Portal access for this resident unit."
           }
         }
       },
@@ -17591,6 +19042,7 @@
           },
           "features": {
             "type": "object",
+            "description": "Gate UI feature flags summary (floors, elevators).",
             "properties": {
               "floors": {
                 "type": "boolean"
@@ -17620,6 +19072,10 @@
           },
           "alerts": {
             "$ref": "#/components/schemas/GateAlertSettings"
+          },
+          "requireStrongAdmin": {
+            "type": "boolean",
+            "description": "Require strong authentication (passkey, biometric, or strong SSO) for admin actions on this gate."
           }
         }
       },
@@ -17885,77 +19341,94 @@
             "type": "boolean"
           }
         },
-        "required": ["days", "time", "actions"]
+        "required": ["days", "time", "actions"],
+        "additionalProperties": false
       },
       "Schedule": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ScheduleInput"
+        "type": "object",
+        "required": ["days", "time", "actions"],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6,
+              "description": "0 = Sunday"
+            }
           },
-          {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "phoneNumber": {
-                "type": "string"
-              },
-              "user": {
-                "type": "string"
-              },
-              "createdAt": {
+          "time": {
+            "type": "string",
+            "example": "02:00"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "enum": ["send", "residents", "transactions", "snapshots"]
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "phoneNumber": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextRun": {
+            "anyOf": [
+              {
                 "type": "string",
                 "format": "date-time"
               },
-              "nextRun": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "format": "date-time"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "lastRun": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "format": "date-time"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "lastResult": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "lastError": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "queued": {
-                "type": "boolean"
+              {
+                "type": "null"
               }
-            }
+            ]
+          },
+          "lastRun": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastResult": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queued": {
+            "type": "boolean"
           }
-        ]
+        }
       },
       "CameraChannel": {
         "type": "object",
@@ -18563,6 +20036,15 @@
             "items": {
               "$ref": "#/components/schemas/BoardRevision"
             }
+          },
+          "isServerAdmin": {
+            "type": "boolean",
+            "description": "True when the signed-in user is a server administrator."
+          },
+          "pendingShareInviteCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Count of pending incoming gate share invitations for the signed-in user."
           }
         }
       },
@@ -20581,7 +22063,6 @@
       },
       "RadioSettingsValues": {
         "type": "object",
-        "additionalProperties": false,
         "description": "LoRa USB stick parameter values (`RC-9`, `DB-4`).",
         "properties": {
           "sf": {
@@ -21245,7 +22726,6 @@
       },
       "BoardNotice": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["severity", "code", "message"],
         "description": "Structured firmware or board notice produced server-side for clients.",
         "properties": {
@@ -21263,7 +22743,6 @@
       },
       "BoardInfo": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["boardId", "fwRev", "compatSuffix"],
         "description": "Handshake hardware metadata reported by DoorKing 1812 controller boards (persisted in `managed_gates.board_info`).",
         "properties": {
@@ -21492,7 +22971,16 @@
       },
       "BridgeOtaRelease": {
         "type": "object",
-        "required": ["id", "boardVariant", "version", "sha256", "sizeBytes", "createdAt"],
+        "required": [
+          "id",
+          "boardVariant",
+          "version",
+          "sha256",
+          "sizeBytes",
+          "createdAt",
+          "gatePhone",
+          "source"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -21522,6 +23010,15 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "gatePhone": {
+            "type": ["string", "null"],
+            "description": "Owning gate phone number for gate-scoped custom releases, or null for global releases."
+          },
+          "source": {
+            "type": "string",
+            "enum": ["github", "custom"],
+            "description": "Origin of the OTA release artifact."
           }
         }
       },
@@ -21682,7 +23179,9 @@
           {
             "if": {
               "properties": {
-                "grant_type": { "const": "authorization_code" }
+                "grant_type": {
+                  "const": "authorization_code"
+                }
               }
             },
             "then": {
@@ -21692,7 +23191,9 @@
           {
             "if": {
               "properties": {
-                "grant_type": { "const": "refresh_token" }
+                "grant_type": {
+                  "const": "refresh_token"
+                }
               }
             },
             "then": {
@@ -21799,7 +23300,9 @@
         "properties": {
           "endpoints": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/AlexaEndpoint" }
+            "items": {
+              "$ref": "#/components/schemas/AlexaEndpoint"
+            }
           }
         }
       },
@@ -21921,6 +23424,399 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "GateShareInvite": {
+        "type": "object",
+        "required": [
+          "id",
+          "phone",
+          "targetUsername",
+          "role",
+          "portalCode",
+          "invitedBy",
+          "invitedByKind",
+          "status",
+          "createdAt",
+          "expiresAt",
+          "respondedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "targetUsername": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["admin", "editor", "readonly", "resident"]
+          },
+          "portalCode": {
+            "type": ["string", "null"]
+          },
+          "invitedBy": {
+            "type": "string"
+          },
+          "invitedByKind": {
+            "type": "string",
+            "enum": ["user", "api_key"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "accepted", "declined", "revoked", "expired"]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "respondedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "AlertExtraRecipientInput": {
+        "type": "object",
+        "required": ["email", "categories"],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/AlertCategory"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "RepeatedDeniedRuleInput": {
+        "type": "object",
+        "required": ["enabled", "threshold", "windowMinutes"],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "threshold": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 20
+          },
+          "windowMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120
+          }
+        },
+        "additionalProperties": false
+      },
+      "GateAlertSettingsInput": {
+        "type": "object",
+        "required": ["extraRecipients", "repeatedDenied"],
+        "properties": {
+          "extraRecipients": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/AlertExtraRecipientInput"
+            }
+          },
+          "repeatedDenied": {
+            "$ref": "#/components/schemas/RepeatedDeniedRuleInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResidentPortalPrefsInput": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "buzzEnabled": {
+            "type": "boolean"
+          },
+          "buzzRelays": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "pulseSeconds": {
+            "type": "integer"
+          },
+          "maxRerollsPerDay": {
+            "type": "integer"
+          },
+          "autoSendReroll": {
+            "type": "boolean"
+          },
+          "autoSendVisibility": {
+            "type": "boolean"
+          },
+          "showSnapshots": {
+            "type": "boolean"
+          },
+          "allowRequests": {
+            "type": "boolean"
+          },
+          "requirePasskeyForBuzz": {
+            "type": "boolean"
+          },
+          "allowSocialLogin": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GateConfigInput": {
+        "type": "object",
+        "properties": {
+          "siteName": {
+            "type": "string"
+          },
+          "memorySize": {
+            "enum": ["1000", "2000", "3000"]
+          },
+          "areaCodes": {
+            "enum": ["10 Area Codes", "255 Area Codes"]
+          },
+          "antiPassBack": {
+            "enum": ["Y", "N"]
+          },
+          "interface1816": {
+            "enum": ["Y", "N"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrefsUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "gateConfig": {
+            "$ref": "#/components/schemas/GateConfigInput"
+          },
+          "relayLabels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 24
+            },
+            "description": "Relay number (0-18 on Series 30, 0-7 on Series 1812) -> name. On Series 1812 gates, relayLabels is derived from the board image (data1812.bin); sending relayLabels in PUT /prefs unconditionally returns 409 Conflict."
+          },
+          "deviceAssociation": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 12
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "features": {
+            "type": "object",
+            "properties": {
+              "floors": {
+                "type": "boolean"
+              },
+              "elevators": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "tracker": {
+            "type": "object",
+            "description": "Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept.",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "tracker1": {
+                "type": "boolean"
+              },
+              "tracker2": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "residentPortal": {
+            "$ref": "#/components/schemas/ResidentPortalPrefsInput"
+          },
+          "alerts": {
+            "$ref": "#/components/schemas/GateAlertSettingsInput"
+          },
+          "requireStrongAdmin": {
+            "type": "boolean",
+            "description": "Require strong authentication (passkey, biometric, or strong SSO) for admin actions on this gate (gate-admin only)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CameraChannelInput": {
+        "type": "object",
+        "required": ["channel", "name"],
+        "properties": {
+          "channel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "relays": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18
+            },
+            "description": "Optional gate relay numbers (0-18) associated with this camera channel"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CameraSettingsInput": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "serial": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CameraChannelInput"
+            }
+          },
+          "clockOffset": {
+            "type": "integer"
+          },
+          "mode": {
+            "enum": ["snapshots", "video"]
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "framesAfter": {
+            "type": "integer"
+          },
+          "clipTries": {
+            "type": "integer"
+          },
+          "events": {
+            "enum": ["access", "all"]
+          },
+          "backfillHours": {
+            "type": "integer"
+          },
+          "keepDays": {
+            "enum": [0, 15, 30, 60, 90]
+          },
+          "savedBy": {
+            "type": "string"
+          },
+          "savedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "GateSsoRoleMapInput": {
+        "type": "object",
+        "properties": {
+          "claim": {
+            "type": "string"
+          },
+          "map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["admin", "editor", "readonly"]
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "BoardNoticeInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "code", "message"],
+        "description": "Structured firmware or board notice produced server-side for clients.",
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["info", "warning"]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "BoardInfoInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["boardId", "fwRev", "compatSuffix"],
+        "description": "Handshake hardware metadata reported by DoorKing 1812 controller boards (persisted in `managed_gates.board_info`).",
+        "properties": {
+          "boardId": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 9999,
+            "description": "4-digit system ID reported in the 1812 Access Plus handshake (1971 on known boards; other IDs are accepted with a logged warning, as DoorKing's own software does)."
+          },
+          "fwRev": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999,
+            "description": "1812 firmware revision number."
+          },
+          "compatSuffix": {
+            "type": "string",
+            "maxLength": 8,
+            "description": "1812 compatibility suffix string."
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardNoticeInput"
+            }
           }
         }
       }

@@ -982,7 +982,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           'Gate B email falls back to hub domain',
         );
 
-        // Password reset requested on gate.oakridge.org uses https://gate.oakridge.org!
+        // Password reset requested on gate.oakridge.org must still use canonical hub URL (H-07).
         sentEmails.length = 0;
         const resetRes = await call('POST', '/api/password-reset/request', {
           headers: { Host: 'gate.oakridge.org', Origin: 'https://gate.oakridge.org' },
@@ -991,8 +991,12 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         assert.strictEqual(resetRes.status, 200);
         const resetEmail = await waitForEmail((m) => m.to === 'admina@oakridge.org');
         assert.ok(
-          resetEmail?.text.includes('https://gate.oakridge.org/'),
-          'password reset uses custom domain',
+          resetEmail?.text.includes('https://hub.example.com/'),
+          'password reset uses canonical hub domain',
+        );
+        assert.ok(
+          !resetEmail?.text.includes('https://gate.oakridge.org/'),
+          'password reset must not use custom domain',
         );
 
         // DELETE /api/gates/:phone/domain immediately evicts the custom domain from Host allowlist and /internal/caddy/ask!

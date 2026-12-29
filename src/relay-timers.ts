@@ -11,6 +11,7 @@ import { bodyInt, bodyText } from './text.ts';
 import type { RelayHold, RelayTimer } from './types.ts';
 
 const MAX_HOLD_MINUTES = 24 * 60;
+const DEFAULT_TIMER_LEASE_MS = 60_000;
 
 /** The set_by of a hold that a status read found on the board (no username or API-key actor can take this form). */
 export const RELAY_HOLD_SEEN_ON_BOARD = '(board)';
@@ -319,6 +320,117 @@ export async function dueRelayTimers(store: Store, now = new Date()): Promise<Re
     [now.toISOString()],
   );
   return rows.map(fromRow);
+}
+
+/**
+ * Claims all due auto-release timers using `FOR UPDATE SKIP LOCKED` on composite PK `(phone, relay)`.
+ */
+export async function claimDueRelayTimers(
+  store: Store,
+  workerId: string,
+  leaseMs = DEFAULT_TIMER_LEASE_MS,
+): Promise<RelayTimer[]> {
+  const rows = await all<RelayTimerRow>(
+    store,
+    `WITH due AS (
+       SELECT phone, relay FROM relay_timers
+       WHERE release_at IS NOT NULL
+         AND release_at <= now()
+         AND (locked_until IS NULL OR locked_until < now())
+       ORDER BY release_at, phone, relay
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE relay_timers t
+     SET locked_by = $1,
+         locked_until = now() + ($2 * interval '1 millisecond')
+     FROM due
+     WHERE t.phone = due.phone AND t.relay = due.relay
+     RETURNING t.*`,
+    [workerId, leaseMs],
+  );
+  return rows.map(fromRow);
+}
+
+/** Extends a worker's active lease on `(phone, relay)`. Returns `false` if the lease was lost. */
+export async function renewRelayTimerLease(
+  store: Store,
+  phone: string,
+  relay: number,
+  workerId: string,
+  leaseMs = DEFAULT_TIMER_LEASE_MS,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE relay_timers
+       SET locked_until = now() + ($4 * interval '1 millisecond')
+       WHERE phone = $1 AND relay = $2 AND locked_by = $3`,
+      [phoneDigits(phone), relay, workerId, leaseMs],
+    )) > 0
+  );
+}
+
+/** Releases a worker's lease on `(phone, relay)` without deleting or incrementing attempts. */
+export async function releaseRelayTimerLease(
+  store: Store,
+  phone: string,
+  relay: number,
+  workerId: string,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `UPDATE relay_timers
+       SET locked_until = NULL, locked_by = NULL
+       WHERE phone = $1 AND relay = $2 AND locked_by = $3`,
+      [phoneDigits(phone), relay, workerId],
+    )) > 0
+  );
+}
+
+/**
+ * Deletes a completed timer row only while `workerId` still holds the lease (and optionally while `release_at`
+ * still matches the claimed due timestamp).
+ */
+export async function clearRelayTimerWithLease(
+  store: Store,
+  phone: string,
+  relay: number,
+  workerId: string,
+  releaseAt?: string,
+): Promise<boolean> {
+  return (
+    (await run(
+      store,
+      `DELETE FROM relay_timers
+       WHERE phone = $1 AND relay = $2 AND locked_by = $3
+         AND ($4::timestamptz IS NULL OR release_at = $4)`,
+      [phoneDigits(phone), relay, workerId, releaseAt ?? null],
+    )) > 0
+  );
+}
+
+/**
+ * Records a failed auto-release attempt and clears the worker lease only while `workerId` still owns the row
+ * and `release_at` matches. Returns updated `attempts`, or `0` when the lease or timer was superseded.
+ */
+export async function recordRelayTimerFailureWithLease(
+  store: Store,
+  phone: string,
+  relay: number,
+  releaseAt: string,
+  error: string,
+  workerId: string,
+): Promise<number> {
+  const row = await one<{ attempts: number }>(
+    store,
+    `UPDATE relay_timers
+     SET attempts = attempts + 1, last_error = $4, locked_until = NULL, locked_by = NULL
+     WHERE phone = $1 AND relay = $2 AND release_at = $3 AND locked_by = $5
+     RETURNING attempts`,
+    [phoneDigits(phone), relay, releaseAt, error.slice(0, 300), workerId],
+  );
+  return row ? row.attempts : 0;
 }
 
 /**

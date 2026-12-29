@@ -10,6 +10,7 @@
 import { all, encrypt, decrypt, one, run, transaction, phoneDigits } from './db.ts';
 import type { Store } from './db.ts';
 import { noteKey } from './notes.ts';
+import { revokePendingPortalInvites } from './share-invites.ts';
 import {
   ALERT_CATEGORIES,
   deleteUserCompletely,
@@ -964,7 +965,10 @@ export async function updateGateLogin(
   phone: string,
   change: GateLoginChange,
 ): Promise<GateRecord> {
-  const apply = async (target: Store): Promise<GateRecord> => {
+  return transaction(store, async (target): Promise<GateRecord> => {
+    await one(target, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+      phoneDigits(phone),
+    ]);
     const gate = await getGate(target, phone);
     if (!gate) throw httpError('Gate not found', 404);
     const { code, type, link } = mergeGateLogin(gate, await withAutoBridge(target, gate, change));
@@ -1006,11 +1010,7 @@ export async function updateGateLogin(
     const updated = await getGate(target, gate.phoneNumber);
     if (!updated) throw httpError('Gate not found after update', 500);
     return updated;
-  };
-  if (change.connType === 'serial_bridge' || change.bridgeDevice !== undefined) {
-    return transaction(store, apply);
-  }
-  return apply(store);
+  });
 }
 
 /**
@@ -1270,7 +1270,7 @@ export async function grantAccess(
   const found = lookup
     ? await one<{ username: string }>(
         store,
-        'SELECT username FROM users WHERE username = $1 OR LOWER(email) = $1 OR LOWER(pending_email) = $1 LIMIT 1',
+        "SELECT username FROM users WHERE username = $1 OR (email IS NOT NULL AND LOWER(email) = $1 AND password_hash <> '!') LIMIT 1",
         [lookup],
       )
     : null;
@@ -1377,36 +1377,78 @@ export async function revokeAccess(
   store: Store,
   phone: string,
   username: string,
+  opts: { actorIsServerAdmin?: boolean } = {},
 ): Promise<{ portalDeactivated: boolean; userDeleted: boolean }> {
   const phoneKey = phoneDigits(phone);
   const name = userKey(username);
   return transaction(store, async (tx) => {
+    // Global lock order (A4-04): managed_gates -> resident_portal -> users -> gate_share_invites.
     const admins = await lockedAdmins(tx, phoneKey);
+    const portalRows = await all<{ code: string }>(
+      tx,
+      'SELECT code FROM resident_portal WHERE phone = $1 AND username = $2 ORDER BY code FOR UPDATE',
+      [phoneKey, name],
+    );
+    const targetUser = await one<{ username: string; is_server_admin: boolean }>(
+      tx,
+      'SELECT username, is_server_admin FROM users WHERE username = $1 FOR UPDATE',
+      [name],
+    );
     if (admins.length === 1 && admins[0] === name) throw httpError(LAST_ADMIN, 409);
     const accessRow = await one<{ role: GateRole }>(
       tx,
       'SELECT role FROM gate_access WHERE phone = $1 AND username = $2',
       [phoneKey, name],
     );
-    const prevRole = accessRow?.role ?? null;
-    const hadPortal = Boolean(
-      await one(
-        tx,
-        'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 LIMIT 1',
-        [phoneKey, name],
-      ),
-    );
-    if (
-      !(await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [
-        phoneKey,
-        name,
-      ]))
-    ) {
+    if (!accessRow) {
       throw httpError(`"${name}" has no access to this gate`, 404);
     }
-    const portalCleared = await run(
+    const prevRole = accessRow.role;
+    const hadPortal = portalRows.length > 0;
+    const otherAccess = await one(
       tx,
-      'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2',
+      'SELECT 1 AS x FROM gate_access WHERE username = $1 AND phone <> $2 LIMIT 1',
+      [name, phoneKey],
+    );
+    const otherPortal = await one(
+      tx,
+      'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE AND phone <> $2 LIMIT 1',
+      [name, phoneKey],
+    );
+    const sharedAcrossGates = Boolean(otherAccess || otherPortal);
+    const willDeleteUser = (prevRole === 'resident' || hadPortal) && !sharedAcrossGates;
+    if (
+      targetUser?.is_server_admin &&
+      (opts.actorIsServerAdmin === false || (willDeleteUser && !opts.actorIsServerAdmin))
+    ) {
+      throw httpError(
+        'Only a server administrator can remove or delete a server administrator account.',
+        403,
+        'SERVER_ADMIN_REQUIRED',
+      );
+    }
+    await run(tx, 'DELETE FROM gate_access WHERE phone = $1 AND username = $2', [phoneKey, name]);
+    const portalCleared = hadPortal
+      ? await run(
+          tx,
+          'UPDATE resident_portal SET enabled = FALSE, username = NULL WHERE phone = $1 AND username = $2',
+          [phoneKey, name],
+        )
+      : 0;
+    if (hadPortal) {
+      await revokePendingPortalInvites(
+        tx,
+        phoneKey,
+        portalRows.map((r) => r.code),
+      );
+    }
+    await run(
+      tx,
+      `UPDATE gate_share_invites
+       SET status = 'revoked', responded_at = now()
+       WHERE phone = $1
+         AND status = 'pending'
+         AND (target_username = $2 OR invited_by_user = $2)`,
       [phoneKey, name],
     );
     await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
@@ -1414,21 +1456,9 @@ export async function revokeAccess(
       phoneKey,
     ]);
     let userDeleted = false;
-    if (prevRole === 'resident' || hadPortal || portalCleared > 0) {
-      const anyAccess = await one(
-        tx,
-        'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1',
-        [name],
-      );
-      const anyPortal = await one(
-        tx,
-        'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE LIMIT 1',
-        [name],
-      );
-      if (!anyAccess && !anyPortal) {
-        await deleteUserCompletely(tx, name);
-        userDeleted = true;
-      }
+    if (willDeleteUser) {
+      await deleteUserCompletely(tx, name);
+      userDeleted = true;
     }
     return { portalDeactivated: portalCleared > 0, userDeleted };
   });

@@ -110,22 +110,38 @@ export function createResidentOpen(deps: ResidentOpenDeps): ResidentOpenModule {
       if (!res.alreadyOpen) {
         gateEvents.emit(gate.phoneNumber, { type: 'status', status: jobStatusFor(gate) });
       }
-      const ev = await dk.recordPortalEvent(store, {
-        phone: gate.phoneNumber,
+      const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: post-pulse audit write failed`);
+      const ev = (await dk
+        .recordPortalEvent(store, {
+          phone: gate.phoneNumber,
+          directoryCode,
+          username,
+          relay,
+          eventType,
+          result: 'done',
+        })
+        .catch(onAuditErr)) ?? {
+        id: 0,
+        phone: dk.phoneDigits(gate.phoneNumber),
         directoryCode,
         username,
         relay,
         eventType,
-        result: 'done',
-      });
-      await dk.addEvent(store, gate.phoneNumber, {
-        user: username,
-        action: 'relay',
-        result: 'done',
-        summary: res.alreadyOpen
-          ? `${eventType} (${relayName}) by unit ${directoryCode} (already open)`
-          : `${eventType} (${relayName}) by unit ${directoryCode}`,
-      });
+        access: 'Admit',
+        ts: new Date().toISOString(),
+        result: 'done' as const,
+        error: null,
+      };
+      await dk
+        .addEvent(store, gate.phoneNumber, {
+          user: username,
+          action: 'relay',
+          result: 'done',
+          summary: res.alreadyOpen
+            ? `${eventType} (${relayName}) by unit ${directoryCode} (already open)`
+            : `${eventType} (${relayName}) by unit ${directoryCode}`,
+        })
+        .catch(onAuditErr);
       emitWebhook(gate.phoneNumber, 'relay.changed', {
         actor: username,
         source,

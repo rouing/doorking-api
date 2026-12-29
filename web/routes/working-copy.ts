@@ -281,12 +281,14 @@ export function workingCopyRoutes(modules: Modules): Route[] {
               if (scheduleRunningFor(gate.phoneNumber))
                 return [409, { error: 'Wait for the scheduled transfer to finish' }];
               dropQueuedSchedules(gate.phoneNumber);
+              // Re-query inside the deleting guard so a bridge assigned between the outer read and lock acquisition is still disconnected.
+              const bridgesToDrop = await dk.listGateBridgeDevices(store, gate.phoneNumber);
               const prevGateSsoIds = (await dk.listGateSsoProviders(store, gate.phoneNumber)).map(
                 (p) => p.id,
               );
               const removed = await dk.deleteGateData(store, gate.phoneNumber);
               // The gate's rows (and the bridges it owns, `bridge_devices.gate_phone ... ON DELETE CASCADE`) are gone; drop the live sockets.
-              for (const bridge of ownedBridges)
+              for (const bridge of bridgesToDrop)
                 modules.bridges.disconnectLive(
                   bridge.id,
                   dk.BRIDGE_CLOSE_CODES.NORMAL,

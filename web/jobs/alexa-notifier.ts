@@ -5,21 +5,23 @@
  * `relay_timers` hold rows, tracks opener causes and last reported state, and delivers deferred async
  * `Alexa.Response` / `Alexa.ErrorResponse` events.
  */
+import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
 import { deriveAlexaEndpointId } from '../../src/alexa-endpoints.ts';
 import { logger } from '../../src/logging.ts';
 import type { ContextModule, Gate } from '../context.ts';
 
 const MAX_DELIVERY_CONCURRENCY = 8;
+const OUTBOX_RETRY_MINUTES = [1, 5, 15, 60] as const;
 
-type ReportedLockState = 'LOCKED' | 'UNLOCKED' | 'UNKNOWN';
+type ReportedLockState = 'LOCKED' | 'UNLOCKED';
 
-interface RelayStateObservation {
-  phone: string;
-  heldRelays: ReadonlySet<number>;
+interface OutboxPayload {
   sampledAt: string;
-  targetRelays: ReadonlySet<number>;
-  causeByRelay: ReadonlyMap<number, dk.AlexaChangeCause>;
+  lockState: 'LOCKED' | 'UNLOCKED';
+  cause: dk.AlexaChangeCause;
+  relay: number;
+  phone: string;
 }
 
 export interface NotifyRelayStateOptions {
@@ -42,6 +44,7 @@ export interface DeferredResultParams {
 export interface AlexaNotifier {
   notifyRelayState: (gate: Pick<Gate, 'phoneNumber'>, opts?: NotifyRelayStateOptions) => void;
   sendDeferredResult: (params: DeferredResultParams) => void;
+  drainAlexaOutbox: () => Promise<void>;
   alexaEventsIdle: (timeoutMs?: number) => Promise<void>;
 }
 
@@ -62,14 +65,21 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
     store,
   } = context;
 
+  const workerId = crypto.randomUUID();
+  const hasDb = Boolean(
+    store && typeof store === 'object' && 'pool' in store && store.pool !== null,
+  );
   const captureChains = new Map<string, Promise<void>>();
-  const deliveryChains = new Map<string, Promise<void>>();
   const inFlight = new Set<Promise<void>>();
   const openerCause = new Map<string, dk.AlexaChangeCause>();
   const lastReportedState = new Map<string, ReportedLockState>();
+  const uncertainStates = new Set<string>();
 
   let activeDeliveries = 0;
   const deliveryWaiters: Array<() => void> = [];
+  let drainingPromise: Promise<void> | null = null;
+  let drainAgain = false;
+  let lastSampledMs = 0;
 
   const eventsActive = (): boolean => isAlexaEnabled() && isAlexaEventsConfigured();
 
@@ -85,6 +95,9 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
     for (const key of lastReportedState.keys()) {
       if (key.startsWith(prefix)) lastReportedState.delete(key);
     }
+    for (const key of uncertainStates) {
+      if (key.startsWith(prefix)) uncertainStates.delete(key);
+    }
   }
 
   function trackTask(work: Promise<void>): void {
@@ -94,57 +107,107 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
     });
   }
 
+  // DM-04/A-8: hand the slot straight to the next waiter without decrementing so concurrency never overshoots.
   async function withDeliverySlot<T>(fn: () => Promise<T>): Promise<T> {
     if (activeDeliveries >= MAX_DELIVERY_CONCURRENCY) {
       const { promise, resolve } = Promise.withResolvers<void>();
       deliveryWaiters.push(resolve);
       await promise;
+    } else {
+      activeDeliveries += 1;
     }
-    activeDeliveries += 1;
     try {
       return await fn();
     } finally {
-      activeDeliveries -= 1;
-      deliveryWaiters.shift()?.();
+      const next = deliveryWaiters.shift();
+      if (next) {
+        next();
+      } else {
+        activeDeliveries -= 1;
+      }
     }
   }
 
-  async function deliverObservation(
-    obs: RelayStateObservation,
-    grant: dk.AlexaEventGrantRecipient,
-  ): Promise<void> {
-    if (!eventsActive()) return;
-    const liveGrant = await dk.findLiveAlexaEventGrant(store, grant.grantId);
-    if (!liveGrant) {
-      clearGrantState(grant.grantId);
-      return;
-    }
+  function parseOutboxPayload(raw: unknown): OutboxPayload | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const lockState =
+      obj.lockState === 'UNLOCKED' || obj.lockState === 'LOCKED' ? obj.lockState : null;
+    const sampledAt = typeof obj.sampledAt === 'string' ? obj.sampledAt : '';
+    const cause =
+      typeof obj.cause === 'string' ? (obj.cause as dk.AlexaChangeCause) : 'APP_INTERACTION';
+    const relay = typeof obj.relay === 'number' ? obj.relay : NaN;
+    const phone = typeof obj.phone === 'string' ? obj.phone : '';
+    if (!lockState || !sampledAt || !Number.isInteger(relay) || !phone) return null;
+    return { sampledAt, lockState, cause, relay, phone };
+  }
 
-    const candidates = new Set<number>(obs.targetRelays);
-    const grantGatePrefix = `${grant.grantId}:${obs.phone}:`;
-    for (const [key, state] of lastReportedState) {
-      if (key.startsWith(grantGatePrefix) && (state === 'UNLOCKED' || state === 'UNKNOWN')) {
-        candidates.add(Number(key.slice(grantGatePrefix.length)));
+  async function processOutboxRow(row: dk.AlexaEventOutboxRow): Promise<void> {
+    const heartbeat = setInterval(() => {
+      void dk.renewAlexaEventLease(store, row.id, workerId).catch(() => {});
+    }, 20_000);
+    heartbeat.unref();
+    let sendAttempted = false;
+    let currentStateKey: string | null = null;
+    try {
+      if (!eventsActive()) {
+        await dk.markAlexaEventRetry(
+          store,
+          row.id,
+          workerId,
+          new Date(Date.now() + 60_000),
+          'Events inactive',
+        );
+        return;
       }
-    }
-
-    for (const relay of candidates) {
-      const auth = await alexaAuthorizeRelay(grant.username, obs.phone, relay, {
+      const payload = parseOutboxPayload(row.payload);
+      if (!payload) {
+        await dk.markAlexaEventFailed(store, row.id, workerId, 'Invalid outbox payload');
+        return;
+      }
+      const grant = await dk.getAlexaEventGrantRecipient(store, row.grant_id);
+      if (!grant) {
+        clearGrantState(row.grant_id);
+        await dk.markAlexaEventFailed(store, row.id, workerId, 'Grant not found or expired');
+        return;
+      }
+      if (
+        await dk.hasNewerAlexaEvent(store, {
+          id: row.id,
+          grantId: row.grant_id,
+          phone: row.phone,
+          relay: row.relay,
+          attempts: row.attempts,
+        })
+      ) {
+        await dk.markAlexaEventSent(store, row.id, workerId);
+        return;
+      }
+      const auth = await alexaAuthorizeRelay(grant.username, payload.phone, payload.relay, {
         authClass: grant.authClass,
         scopes: grant.scopes,
         consentedRelays: grant.relays,
+        strongAuth: Boolean(grant.strongAt),
       });
-      if (!auth.allowed) continue;
-
-      const currentState: 'LOCKED' | 'UNLOCKED' = obs.heldRelays.has(relay) ? 'UNLOCKED' : 'LOCKED';
-      const stateKey = `${grant.grantId}:${obs.phone}:${relay}`;
-      const prevState = lastReportedState.get(stateKey);
-      if (prevState === currentState) continue;
-
-      const cause = obs.causeByRelay.get(relay) ?? 'APP_INTERACTION';
-      const endpointId = deriveAlexaEndpointId(store.key, grant.username, obs.phone, relay);
-      // Invalidate before awaiting so a rejected send never leaves a stale LOCKED/UNLOCKED entry.
-      lastReportedState.set(stateKey, 'UNKNOWN');
+      if (!auth.allowed) {
+        await dk.markAlexaEventSent(store, row.id, workerId);
+        return;
+      }
+      const stateKey = `${grant.grantId}:${payload.phone}:${payload.relay}`;
+      if (!uncertainStates.has(stateKey) && lastReportedState.get(stateKey) === payload.lockState) {
+        await dk.markAlexaEventSent(store, row.id, workerId);
+        return;
+      }
+      const endpointId = deriveAlexaEndpointId(
+        store.key,
+        grant.username,
+        payload.phone,
+        payload.relay,
+      );
+      const renewed = await dk.renewAlexaEventLease(store, row.id, workerId);
+      if (!renewed) return;
+      sendAttempted = true;
+      currentStateKey = stateKey;
       const res = await dk.sendAlexaEvent(
         store,
         config,
@@ -153,25 +216,94 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
           dk.buildAlexaChangeReportEvent({
             endpointId,
             lwaAccessToken,
-            lockState: currentState,
-            cause,
-            sampledAt: obs.sampledAt,
+            lockState: payload.lockState,
+            cause: payload.cause,
+            sampledAt: payload.sampledAt,
           }),
         httpOpts(),
       );
-      if (res.skipped) return;
       if (res.unlinked || res.invalidGrant) {
         clearGrantState(grant.grantId);
-        break;
+        await dk.markAlexaEventFailed(
+          store,
+          row.id,
+          workerId,
+          res.unlinked ? 'Grant unlinked' : 'Invalid grant',
+        );
+        return;
       }
-      if (res.ok) lastReportedState.set(stateKey, currentState);
+      if (res.ok || res.skipped) {
+        const marked = await dk.markAlexaEventSent(store, row.id, workerId);
+        if (res.ok && marked) {
+          uncertainStates.delete(stateKey);
+          lastReportedState.set(stateKey, payload.lockState);
+        }
+        return;
+      }
+      const waitMin = OUTBOX_RETRY_MINUTES[row.attempts];
+      const updated =
+        waitMin === undefined
+          ? await dk.markAlexaEventFailed(store, row.id, workerId, 'Delivery failed')
+          : await dk.markAlexaEventRetry(
+              store,
+              row.id,
+              workerId,
+              new Date(Date.now() + waitMin * 60_000),
+              'Delivery failed',
+            );
+      if (updated) uncertainStates.add(stateKey);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const waitMin = OUTBOX_RETRY_MINUTES[row.attempts];
+      const updated =
+        waitMin === undefined
+          ? await dk.markAlexaEventFailed(store, row.id, workerId, msg)
+          : await dk.markAlexaEventRetry(
+              store,
+              row.id,
+              workerId,
+              new Date(Date.now() + waitMin * 60_000),
+              msg,
+            );
+      if (updated && sendAttempted && currentStateKey) uncertainStates.add(currentStateKey);
+    } finally {
+      clearInterval(heartbeat);
     }
   }
 
+  function drainAlexaOutbox(): Promise<void> {
+    if (!hasDb || !eventsActive()) return Promise.resolve();
+    if (drainingPromise) {
+      drainAgain = true;
+      return drainingPromise;
+    }
+    const work = (async () => {
+      try {
+        let rows: dk.AlexaEventOutboxRow[] = [];
+        do {
+          drainAgain = false;
+          rows = await dk.claimAlexaEventOutbox(store, workerId, MAX_DELIVERY_CONCURRENCY);
+          await Promise.allSettled(
+            rows.map((row) => withDeliverySlot(() => processOutboxRow(row))),
+          );
+        } while ((rows.length > 0 || drainAgain) && eventsActive());
+      } catch (err) {
+        logger('gate').warn`Alexa outbox drain failed: ${(err as Error).message}`;
+      } finally {
+        drainingPromise = null;
+      }
+    })();
+    drainingPromise = work;
+    trackTask(work);
+    return work;
+  }
+
   async function captureAndEnqueue(phone: string, opts?: NotifyRelayStateOptions): Promise<void> {
-    if (!eventsActive()) return;
+    if (!eventsActive() || !hasDb) return;
     const holds = await dk.listRelayHolds(store, phone);
-    const sampledAt = new Date().toISOString();
+    const sampledMs = Math.max(Date.now(), lastSampledMs + 1);
+    lastSampledMs = sampledMs;
+    const sampledAt = new Date(sampledMs).toISOString();
     const heldRelays = new Set(holds.map((h) => h.relay));
     const optRelays = opts?.relays ?? [];
 
@@ -183,49 +315,42 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
 
     const targetRelays = new Set<number>(optRelays);
     for (const r of heldRelays) targetRelays.add(r);
-    const causeByRelay = new Map<number, dk.AlexaChangeCause>();
-    for (const r of targetRelays) {
-      const cause =
-        !opts?.useOpenerCause && opts?.cause && optRelays.includes(r)
-          ? opts.cause
-          : (openerCause.get(`${phone}:${r}`) ?? 'APP_INTERACTION');
-      causeByRelay.set(r, cause);
+    const marker = `:${phone}:`;
+    for (const [key, state] of lastReportedState) {
+      const idx = key.indexOf(marker);
+      if (idx !== -1 && state === 'UNLOCKED') {
+        const relay = Number(key.slice(idx + marker.length));
+        if (Number.isInteger(relay)) targetRelays.add(relay);
+      }
+    }
+    for (const key of uncertainStates) {
+      const idx = key.indexOf(marker);
+      if (idx !== -1) {
+        const relay = Number(key.slice(idx + marker.length));
+        if (Number.isInteger(relay)) targetRelays.add(relay);
+      }
     }
 
+    let enqueued = 0;
+    for (const relay of targetRelays) {
+      const cause =
+        !opts?.useOpenerCause && opts?.cause && optRelays.includes(relay)
+          ? opts.cause
+          : (openerCause.get(`${phone}:${relay}`) ?? 'APP_INTERACTION');
+      const lockState: 'LOCKED' | 'UNLOCKED' = heldRelays.has(relay) ? 'UNLOCKED' : 'LOCKED';
+      enqueued += await dk.enqueueAlexaEventsForRelayChange(store, {
+        phone,
+        relay,
+        payload: { sampledAt, lockState, cause, relay, phone },
+      });
+    }
     const causePrefix = `${phone}:`;
     for (const key of openerCause.keys()) {
       if (!key.startsWith(causePrefix)) continue;
       const relay = Number(key.slice(causePrefix.length));
       if (!heldRelays.has(relay)) openerCause.delete(key);
     }
-
-    const recipients = (await dk.listAlexaEventGrantRecipients(store)).filter(
-      (grant) => (grant.relays[phone] ?? []).length > 0,
-    );
-    const observation: RelayStateObservation = {
-      phone,
-      heldRelays,
-      sampledAt,
-      targetRelays,
-      causeByRelay,
-    };
-
-    for (const grant of recipients) {
-      const queueKey = `${phone}:${grant.grantId}`;
-      const prevDelivery = deliveryChains.get(queueKey) ?? Promise.resolve();
-      const nextDelivery = prevDelivery
-        .catch(() => {})
-        .then(() => withDeliverySlot(() => deliverObservation(observation, grant)))
-        .catch((err: unknown) => {
-          logger('gate').warn`Gate ${phone}: Alexa ChangeReport failed: ${(err as Error).message}`;
-        });
-      deliveryChains.set(queueKey, nextDelivery);
-      void nextDelivery.finally(() => {
-        if (deliveryChains.get(queueKey) === nextDelivery) deliveryChains.delete(queueKey);
-      });
-      // Track delivery before capture settles so alexaEventsIdle never sees a gap between phases.
-      trackTask(nextDelivery);
-    }
+    if (enqueued > 0) void drainAlexaOutbox();
   }
 
   function notifyRelayState(gate: Pick<Gate, 'phoneNumber'>, opts?: NotifyRelayStateOptions): void {
@@ -299,5 +424,5 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
     }
   }
 
-  return { notifyRelayState, sendDeferredResult, alexaEventsIdle };
+  return { notifyRelayState, sendDeferredResult, drainAlexaOutbox, alexaEventsIdle };
 }

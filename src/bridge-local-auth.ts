@@ -439,11 +439,6 @@ export function normalizeConsoleCode(input: string): string | null {
   return CONSOLE_CODE_RE.test(clean) ? clean : null;
 }
 
-/** Generates a random 8-character Crockford Base32 console sign-in code. */
-export function generateConsoleCode(): string {
-  return randomFromAlphabet(8, CROCKFORD_B32);
-}
-
 function toConsoleAuthRecord(row: ConsoleAuthRow): ConsoleAuthRecord {
   return {
     code: row.code,

@@ -309,7 +309,7 @@ const ConfigSchema = z.strictObject({
         name: textField('doorking'),
         user: textField('doorking'),
         password: textField(''),
-        poolSize: intRange(1, 100, 5),
+        poolSize: intRange(1, 100, 20),
         testName: textField('doorking_test'),
       },
       objError,
@@ -1016,6 +1016,9 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
   sections.alexa.clientSecret = sections.alexa.clientSecret.trim();
   sections.alexa.lwaClientId = sections.alexa.lwaClientId.trim();
   sections.alexa.lwaClientSecret = sections.alexa.lwaClientSecret.trim();
+  if (sections.alexa.clientSecret && sections.alexa.clientSecret.length < 32) {
+    fail(`${configFile}: "alexa.clientSecret" must be at least 32 characters`);
+  }
   const seenRedirectUris = new Set<string>();
   const redirectUris: string[] = [];
   for (const [index, rawUri] of sections.alexa.redirectUris.entries()) {

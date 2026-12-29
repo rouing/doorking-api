@@ -57,6 +57,7 @@ export function createWsUpgrade(
     makeConnHandle,
     offlineAlertSent,
     offlineSince,
+    otaTokens,
     otaTracker,
     pendingDevices,
     pingForDuplicate,
@@ -65,7 +66,6 @@ export function createWsUpgrade(
     schedulePendingExpiry,
     unauthByAddr,
     upgradeLimiter,
-    usedNonces,
     wss,
   } = state;
   const { checkTrialAfterReconnect, finalizeConfigTrial } = configTrialsMod;
@@ -233,7 +233,7 @@ export function createWsUpgrade(
             liveSockets.delete(headerDeviceId);
             lastConnectedAt.set(headerDeviceId, Date.now());
             offlineSince.set(headerDeviceId, Date.now());
-            dk.revokeOtaTokensForDevice(headerDeviceId);
+            otaTokens.revokeForDevice(headerDeviceId);
             bridgeLinks.detach(headerDeviceId, connHandle ?? undefined);
           } else {
             removePending(headerDeviceId, ws);
@@ -341,17 +341,6 @@ export function createWsUpgrade(
 
         async function handleAuth(authMsg: dk.AuthMsg): Promise<void> {
           try {
-            if (usedNonces.has(nonce)) {
-              await recordAuthFailure(addrKey);
-              ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
-              return;
-            }
-            usedNonces.add(nonce);
-            if (usedNonces.size > 10_000) {
-              const first = usedNonces.values().next().value;
-              if (first !== undefined) usedNonces.delete(first);
-            }
-
             const verified = dk.verifyBridgeAuth(authMsg, {
               host: reqHost,
               nonce,
@@ -762,7 +751,7 @@ export function createWsUpgrade(
           if (parsed.kind === 'ota_result') {
             const otaStatus = otaTracker.handleResult(deviceId, parsed.msg);
             if (!parsed.msg.ok || !parsed.msg.restarting) {
-              dk.revokeOtaTokensForDevice(deviceId);
+              otaTokens.revokeForDevice(deviceId);
             }
             void (async () => {
               const row = await dk.getBridgeDevice(store, deviceId).catch(() => null);

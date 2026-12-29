@@ -8,8 +8,19 @@ import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { CookieSerializeOptions } from '@fastify/cookie';
 import ipaddr from 'ipaddr.js';
-import { RateLimiterMemory } from 'rate-limiter-flexible';
 import * as dk from '../index.ts';
+
+const DEFAULT_STEP_UP_MS = 180 * 60_000;
+
+/** Returns whether `session` holds valid strong step-up proof (passkey/biometric/MFA SSO, or recorded `strongAt` on MCP grants). */
+export function hasStrongStepUp(
+  session: Session,
+  stepUpMs = DEFAULT_STEP_UP_MS,
+  now = Date.now(),
+): boolean {
+  if (session.mcpGrant) return Boolean(session.strongAt);
+  return Boolean(session.strongAt && session.strongAt + stepUpMs > now);
+}
 import type { Gate, GateSseEvent, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
@@ -153,13 +164,19 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       domain,
       slug: info.slug,
     }));
-  /** Rate limiters per point cap, window = SIGN_IN_WINDOW_MS (rate-limiter-flexible). */
+  /** PostgreSQL-backed rate limiters per point cap, window = SIGN_IN_WINDOW_MS (`rate_limit_buckets`). */
   const windowSec = Math.max(1, Math.ceil(SIGN_IN_WINDOW_MS / 1000));
-  const limiters = new Map<number, RateLimiterMemory>();
-  const limiterFor = (points: number): RateLimiterMemory => {
+  const limiters = new Map<number, dk.PgRateLimiter>();
+  const limiterFor = (points: number): dk.PgRateLimiter => {
     let limiter = limiters.get(points);
     if (!limiter) {
-      limiter = new RateLimiterMemory({ points, duration: windowSec });
+      limiter = dk.createPgRateLimiter(store.pool, {
+        keyPrefix: `auth_${points}`,
+        points,
+        duration: windowSec,
+        failClosed: true,
+        schemaName: store.schema,
+      });
       limiters.set(points, limiter);
     }
     return limiter;
@@ -198,12 +215,8 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
    * @returns Promise resolving to `true` when the limit is exceeded.
    */
   async function overLimit(key: string, limit: number): Promise<boolean> {
-    try {
-      await limiterFor(limit).consume(key);
-      return false;
-    } catch {
-      return true;
-    }
+    const res = await limiterFor(limit).consume(key);
+    return !res.allowed;
   }
   const clientIp = (req: FastifyRequest): string =>
     dk.clientAddress(
@@ -262,12 +275,11 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
    * @param ip - Client IP address.
    * @returns Computed result.
    */
-  const signInKeys = (user: string, ip: string) => dk.signInKeys(user, ip, MAX_FAILED_SIGN_INS);
-  /** Safely refunds 1 consumed point without ever driving a cleared or expired bucket negative. */
+  const signInKeys = (user: string, ip: string) =>
+    dk.signInKeys(user, dk.normalizeRateLimitIp(ip), MAX_FAILED_SIGN_INS);
+  /** Safely refunds 1 consumed point in `rate_limit_buckets` without driving a cleared or expired bucket negative. */
   async function safeReward(key: string, limit: number): Promise<void> {
-    const limiter = limiterFor(limit);
-    const state = await limiter.get(key);
-    if (state && state.consumedPoints > 0) await limiter.reward(key, 1).catch(() => {});
+    await limiterFor(limit).reward(key);
   }
 
   /**
@@ -281,15 +293,14 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
   async function countTry(keys: [string, number][]): Promise<(() => Promise<void>) | null> {
     const consumed: [string, number][] = [];
     for (const [key, limit] of keys) {
-      try {
-        await limiterFor(limit).consume(key);
-        consumed.push([key, limit]);
-      } catch {
+      const res = await limiterFor(limit).consume(key);
+      if (!res.allowed) {
         await Promise.all(
           consumed.map(([consumedKey, consumedLimit]) => safeReward(consumedKey, consumedLimit)),
         );
         return null;
       }
+      consumed.push([key, limit]);
     }
     for (const [key] of consumed) {
       if (key.includes('|')) rememberUserIp(key.slice(0, key.indexOf('|')), key);
@@ -307,7 +318,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
    * @param ip - Client IP address.
    */
   async function clearFailedSignIn(user: string, ip: string): Promise<void> {
-    const key = `${user}|${ip}`;
+    const key = `${user}|${dk.normalizeRateLimitIp(ip)}`;
     await limiterFor(MAX_FAILED_SIGN_INS).delete(key);
     const entries = userIpKeys.get(user);
     entries?.delete(key);
@@ -406,10 +417,12 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       mustChangePassword,
       strongAt: found.strongAt,
       passwordStepUpUntil: found.passwordStepUpUntil ?? null,
-      signedInAt: found.createdAt,
+      signedInAt: found.signedInAt,
       authClass: found.authClass,
       mcpGrant: found.mcpGrant,
       oauthGrantId: found.oauthGrantId,
+      oauthClientType: found.oauthClientType,
+      client: found.client,
     };
   }
   async function currentSession(req: FastifyRequest): Promise<Session | null> {
@@ -448,7 +461,16 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       : canUsePassword
         ? "Confirm it's you with your password to do this."
         : 'This needs a passkey. Add one in User Settings (Passkeys), then try again.';
-    return [403, { stepUp: true, hasPasskey, canUsePassword, error: message + extra }];
+    return [
+      403,
+      {
+        stepUp: true,
+        ...(requireStrong && { code: 'STRONG_AUTH_REQUIRED', strongRequired: true }),
+        hasPasskey,
+        canUsePassword,
+        error: message + extra,
+      },
+    ];
   }
   /**
    * Re-confirming who it is before a sensitive account change (email, adding or removing a passkey), so a stolen session
@@ -483,7 +505,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     if (need === 'step-up') return stepUpRefusal(session, change === 'email' ? '' : LOST_PASSKEY);
     return [403, { error: SIGN_IN_AGAIN }];
   }
-  const meReply = (user: dk.User) => ({
+  const meReply = async (user: dk.User) => ({
     username: user.username,
     email: user.email,
     pendingEmail: user.pendingEmail,
@@ -493,6 +515,8 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     notifyAlerts: user.notifyAlerts,
     alertPrefs: user.alertPrefs,
     hiddenRelays: user.hiddenRelays,
+    isServerAdmin: user.isServerAdmin,
+    pendingShareInviteCount: await dk.countPendingShareInvites(store, user.username),
   });
   /**
    * The site name passkeys are tied to for this request: the public name (over HTTPS), or localhost on the server
@@ -827,6 +851,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     sessionTokenFor,
     NATIVE_SESSION_PREFIX,
     currentSession,
+    hasStrongStepUp: (session: Session): boolean => hasStrongStepUp(session, STEP_UP_MS),
     strongUntil,
     stepUpUntil,
     markPasswordStepUp,

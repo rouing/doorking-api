@@ -120,6 +120,7 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       gates?: Array<{ phone: string; name: string; assigned: boolean }>;
       deviceId?: string;
       requestId?: number | null;
+      strongAuth?: boolean;
     },
   ): Promise<{ sent: boolean; deviceId: string | null }> {
     const code = dk.normalizeConsoleCode(rawCode);
@@ -136,6 +137,7 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       consoleSessions.set(deviceId, {
         user: opts.user,
         expiresAt: Date.now() + CONSOLE_AUTH_TTL_MS,
+        strongAuth: opts.strongAuth === true,
       });
     }
     const sent = sendToBridgeOrPending(deviceId, {
@@ -253,6 +255,27 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       });
       return;
     }
+    if (deps.isDeleting?.(gatePhone)) {
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'busy',
+      });
+      return;
+    }
+    // H-06: require strong step-up proof for console-initiated assignment to a requireStrongAdmin gate.
+    const targetPrefs = await deps.prefsOf(gatePhone);
+    const hasStrongConsoleAuth = 'strongAuth' in authSession && Boolean(authSession.strongAuth);
+    if (targetPrefs.requireStrongAdmin === true && !hasStrongConsoleAuth) {
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'strong_auth_required',
+      });
+      return;
+    }
     try {
       dk.checkConnTypeForFamily('serial_bridge', rec.systemFamily);
     } catch {
@@ -268,6 +291,9 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     const outcome = await dk.transaction(
       store,
       async (tx): Promise<{ ok: true; name: string } | { ok: false; error: string }> => {
+        if (deps.isDeleting?.(gatePhone)) {
+          return { ok: false, error: 'busy' };
+        }
         const row = await dk.getBridgeDevice(tx, deviceId);
         if (!row || row.revoked_at !== null) {
           return { ok: false, error: 'revoked' };
@@ -381,6 +407,7 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
     const release = await dk.resolveBridgeOtaRelease(store, {
       boardVariant,
       version: rawVersion,
+      gatePhone: row?.gate_phone ?? null,
       mediaDir,
       fetchImpl: deps.otaFetch,
     });
@@ -393,26 +420,54 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       return;
     }
 
-    const otaToken = dk.issueOtaToken(deviceId, release.id);
-    const payload = dk.buildOtaStartPayload(release, otaToken);
-    otaTracker.markStarting(deviceId, release);
-    sendToBridgeOrPending(deviceId, {
-      type: 'ota_request_ack',
-      ok: true,
-      version: release.version,
-      releaseId: release.id,
-    });
+    // Re-check busy/OTA state and issue token/markStarting inside withBridgeLock (DM-04/A-6, A-12).
+    const runStart = async (): Promise<boolean> => {
+      const liveNow = bridgeLinks.statusOf(deviceId);
+      const otaNow = otaTracker.get(deviceId);
+      const busyNow = Boolean(
+        bridgeLinks.hasActiveSession(deviceId) ||
+        bridgeLinks.isBridgeAdminInFlight(deviceId) ||
+        liveNow?.stickUpdate?.state === 'running' ||
+        (otaNow &&
+          (otaNow.state === 'starting' ||
+            otaNow.state === 'downloading' ||
+            otaNow.state === 'verifying' ||
+            otaNow.state === 'rebooting')),
+      );
+      if (busyNow) {
+        sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'busy' });
+        return false;
+      }
+      const otaToken = state.otaTokens.issue(deviceId, release.id, row?.gate_phone ?? null);
+      const payload = dk.buildOtaStartPayload(release, otaToken);
+      otaTracker.markStarting(deviceId, release);
+      sendToBridgeOrPending(deviceId, {
+        type: 'ota_request_ack',
+        ok: true,
+        version: release.version,
+        releaseId: release.id,
+      });
+      try {
+        await bridgeLinks.adminCall(
+          deviceId,
+          'ota_start',
+          payload as unknown as Record<string, unknown>,
+        );
+      } catch (err) {
+        state.otaTokens.revokeForDevice(deviceId);
+        otaTracker.reset(deviceId);
+        logger('bridge')
+          .warn`Bridge ${deviceId} console ota_start failed: ${(err as Error).message}`;
+        return false;
+      }
+      return true;
+    };
 
     try {
-      await bridgeLinks.adminCall(
-        deviceId,
-        'ota_start',
-        payload as unknown as Record<string, unknown>,
-      );
-    } catch (err) {
-      dk.revokeOtaTokensForDevice(deviceId);
-      otaTracker.reset(deviceId);
-      logger('bridge').warn`Bridge ${deviceId} console ota_start failed: ${(err as Error).message}`;
+      const started = await deps.withBridgeLock(deviceId, runStart);
+      if (!started) return;
+    } catch {
+      sendToBridgeOrPending(deviceId, { type: 'ota_request_ack', ok: false, error: 'busy' });
       return;
     }
 

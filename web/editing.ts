@@ -273,23 +273,35 @@ function createWorkingCopy(deps: ContextModule) {
    * @param phone - Gate system phone number (digits or formatted).
    * @returns Computed result.
    */
+  const CAMERA_TX_PAGE = 5000;
+  const CAMERA_TX_MAX_PAGES = 10;
   const cameraTransactions = async (phone: string): Promise<TxRow[]> => {
     const systemFamily = await dk.getGateFamily(store, phone);
-    const page = await dk.readTransactionPage(store, phone, { systemFamily });
     const txCodec = dk.getFamilyAdapter(systemFamily).transactions;
-    return page.records
-      .filter((record) => txCodec.hasValidDate(record))
-      .map((record) => {
+    const out: TxRow[] = [];
+    let before: number | undefined;
+    for (let pageIndex = 0; pageIndex < CAMERA_TX_MAX_PAGES; pageIndex++) {
+      const page = await dk.readTransactionPage(store, phone, {
+        systemFamily,
+        before,
+        limit: CAMERA_TX_PAGE,
+      });
+      for (const record of page.records) {
+        if (!txCodec.hasValidDate(record)) continue;
         const { eventType, access } = txCodec.decodeEvent(record);
         const relays = txCodec.decodeRelayNumbers(record);
-        return {
+        out.push({
           ts: txCodec.recordTime(record),
           eventType,
           access,
           relay: relays.length ? relays[0] : null,
           ...(relays.length > 1 && { relays }),
-        };
-      });
+        });
+      }
+      if (page.next === null) break;
+      before = page.next;
+    }
+    return out;
   };
   const TX_PAGE = 2000;
   const TX_PAGE_MAX = 10000;

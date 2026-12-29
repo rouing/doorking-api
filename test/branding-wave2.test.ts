@@ -605,13 +605,19 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
         store,
         "UPDATE users SET email = 'res@example.com', pending_email = NULL WHERE username = 'resident1'",
       );
-      await dk.syncResidentPortal(store, {
+      const res1Sync = await dk.syncResidentPortal(store, {
         phone: GATE_A.phoneNumber,
         code: '101',
         email: 'res@example.com',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
+      if (res1Sync.shareInvite) {
+        await dk.acceptShareInvite(store, 'resident1', res1Sync.shareInvite.id, {
+          isSocialResident: false,
+          hasStepUp: false,
+        });
+      }
       const resCookie = `sid=${await dk.createSession(store, 'resident1')}`;
       const portalMe = await call('GET', `/api/portal/gates/${GATE_A.phoneNumber}/me`, {
         cookie: resCookie,
@@ -696,13 +702,25 @@ describe('Wave 2 HTTP endpoints, dynamic sign-in branding & email CID embedding'
       await dk.registerGate(store, GATE_B, 'admin');
       await dk.setPrefs(store, GATE_B.phoneNumber, { gateConfig: { siteName: 'Pinehurst HOA' } });
       await dk.grantAccess(store, GATE_A.phoneNumber, 'staffa', 'readonly', 'admin');
-      await dk.syncResidentPortal(store, {
+      await dk.run(
+        store,
+        `INSERT INTO gate_residents (phone, seq, directory_code, type, name, hidden, area_code, phone_number, entry_code)
+         VALUES ($1, 0, '101', 'Resident', 'Res Only', false, '214', '5550101', '1234')`,
+        [GATE_A.phoneNumber],
+      );
+      const resOnlySync = await dk.syncResidentPortal(store, {
         phone: GATE_A.phoneNumber,
         code: '101',
         email: 'resonly@example.com',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
+      if (resOnlySync.shareInvite) {
+        await dk.acceptShareInvite(store, 'resonly', resOnlySync.shareInvite.id, {
+          isSocialResident: false,
+          hasStepUp: false,
+        });
+      }
 
       const multiRoot = await call('GET', '/api/session');
       assert.strictEqual(multiRoot.status, 200);

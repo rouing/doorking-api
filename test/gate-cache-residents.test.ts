@@ -297,7 +297,7 @@ test(
       'running',
       'no lease is left behind',
     );
-    assert.strictEqual(app.modules.jobs.accountBusy(record), false);
+    assert.strictEqual(await app.modules.jobs.accountBusy(record), false);
 
     // With the stored record the send goes out.
     assert.strictEqual(

@@ -178,6 +178,7 @@ export function alexaRoutes(modules: Modules): Route[] {
           authClass: grant.authClass,
           scopes: grant.grantData.scopes,
           includeDisabled: false,
+          strongAuth: Boolean(grant.strongAt),
         });
         const endpoints: Record<string, unknown>[] = [];
         for (const g of gates) {
@@ -228,6 +229,7 @@ export function alexaRoutes(modules: Modules): Route[] {
           authClass: grant.authClass,
           scopes: grant.grantData.scopes,
           consentedRelays: grant.grantData.relays,
+          strongAuth: Boolean(grant.strongAt),
         });
         if (!auth.allowed) {
           return [404, { error: 'Endpoint not found.', code: 'ENDPOINT_NOT_FOUND' }];
@@ -395,6 +397,7 @@ export function alexaRoutes(modules: Modules): Route[] {
             authClass: grant.authClass,
             scopes: grant.grantData.scopes,
             consentedRelays: grant.grantData.relays,
+            strongAuth: Boolean(grant.strongAt),
           });
           if (timedOut) return timeoutReply(dispatched);
           if (!auth.allowed) {
@@ -554,6 +557,7 @@ export function alexaRoutes(modules: Modules): Route[] {
           authClass: grant.authClass,
           scopes: grant.grantData.scopes,
           consentedRelays: grant.grantData.relays,
+          strongAuth: Boolean(grant.strongAt),
         });
         if (!auth.allowed) {
           return [404, { error: 'Endpoint not found.', code: 'ENDPOINT_NOT_FOUND' }];

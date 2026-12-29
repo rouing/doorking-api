@@ -1808,9 +1808,9 @@ describe('sendEmails outbox runner', () => {
     await withServer({ mailer }, async ({ app }) => {
       const { mailTo, mailIdle } = mailOf(app);
       await mailIdle();
-      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'test'));
+      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'access'));
       assert.ok(await within(held, 6000), 'the first email was not picked up');
-      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'test'));
+      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'access'));
       const idle = mailIdle();
       release();
       // Far below the 30-second timer that would otherwise be the next batch.
@@ -1837,9 +1837,9 @@ describe('sendEmails outbox runner', () => {
       await store.pool.query(
         'CREATE TRIGGER fail_once BEFORE UPDATE ON emails FOR EACH ROW EXECUTE FUNCTION fail_once()',
       );
-      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'test'));
+      assert.ok(await mailTo('one@oakridge.org', { subject: 'First', text: 'first' }, 'access'));
       assert.ok(await within(held, 6000), 'the first email was not picked up');
-      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'test'));
+      assert.ok(await mailTo('two@oakridge.org', { subject: 'Second', text: 'second' }, 'access'));
       const idle = mailIdle();
       release();
       assert.ok(await within(idle, 6000), 'the outbox did not settle');

@@ -305,7 +305,7 @@ export function accountRoutes(modules: Modules): Route[] {
       async ({ session }) => {
         const user = await dk.getUser(store, session.user);
         if (!user) return [401, { error: 'Not logged in' }];
-        const base = meReply(user);
+        const base = await meReply(user);
         const socialOnly = session.authClass === 'social_resident';
         const [linkedUnits, portalRelays] = await Promise.all([
           linkedResidentUnits(session.user, socialOnly),
@@ -414,7 +414,7 @@ export function accountRoutes(modules: Modules): Route[] {
         return [
           200,
           {
-            ...meReply(user),
+            ...(await meReply(user)),
             ...(warning && { warning }),
             ...(gatePhoneSync && { gatePhoneSync }),
           },
@@ -442,6 +442,11 @@ export function accountRoutes(modules: Modules): Route[] {
     route('PUT', '/api/me/password', 'user', async ({ session, body }) => {
       const off = await passwordOff(session.user);
       if (off) return [403, { error: off }];
+      const currentUser = await dk.getUser(store, session.user);
+      if (currentUser && !currentUser.hasPassword) {
+        const reauth = await reauthRefusal(session, 'email', body.current);
+        if (reauth) return [reauth[0], { ...(reauth[1] as object), code: 'REAUTH_REQUIRED' }];
+      }
       const refused = await confirmOwnPassword(session.user, body.current);
       if (refused) return refused;
       await dk.changeOwnPassword(store, session.user, {
@@ -454,6 +459,62 @@ export function accountRoutes(modules: Modules): Route[] {
       logger('session').info`${session.user} changed their password`;
       return [200, { ok: true }];
     }),
+
+    // Incoming recipient-accepted gate share and Resident Portal invitations.
+    route(
+      'GET',
+      '/api/me/share-invites',
+      'user',
+      async ({ session }) => [200, { invites: await dk.listMyShareInvites(store, session.user) }],
+      { socialAllowed: 'all' },
+    ),
+    route(
+      'POST',
+      '/api/me/share-invites/:id/accept',
+      'user',
+      async ({ session, params }) => {
+        try {
+          const invite = await dk.acceptShareInvite(store, session.user, params.id, {
+            isSocialResident: session.authClass === 'social_resident',
+            hasStepUp: Boolean(stepUpUntil(session)),
+          });
+          if (invite.role !== 'resident') gateEvents.closeForUser(session.user);
+          return [200, { accepted: true, invite }];
+        } catch (err) {
+          const e = err as { code?: string };
+          if (e?.code === 'STEP_UP_REQUIRED') return await stepUpRefusal(session);
+          throw err;
+        }
+      },
+      { socialAllowed: 'all' },
+    ),
+    route(
+      'POST',
+      '/api/me/share-invites/:id/decline',
+      'user',
+      async ({ session, params }) => {
+        await dk.declineShareInvite(store, session.user, params.id);
+        return [200, { declined: true }];
+      },
+      { socialAllowed: 'all' },
+    ),
+    // Self-service account deletion (R-7=B, PR1-12, A2-13).
+    route(
+      'DELETE',
+      '/api/me',
+      'user',
+      async ({ session, body, req, reply }) => {
+        if (body.confirm !== true) {
+          return [400, { error: 'Account deletion requires confirm: true.' }];
+        }
+        await dk.deleteSelfAccount(store, session.user);
+        gateEvents.closeForUser(session.user);
+        reply.clearCookie('sid', modules.auth.sessionCookieOpts(req));
+        logger('session').info`${session.user} deleted their account`;
+        return [200, { deleted: true }];
+      },
+      { socialAllowed: 'pure-resident' },
+    ),
 
     // Passkeys of the signed-in user (another way to sign in): { passkeys, userHandle } (userHandle: the account's
     // WebAuthn user handle, null before its first passkey). Adding one: POST options { password } (the current

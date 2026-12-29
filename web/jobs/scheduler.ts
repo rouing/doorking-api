@@ -3,6 +3,8 @@
  *
  * Scheduled gate transfers and relay timer automation.
  */
+import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as dk from '../../index.ts';
 import type { RelayTimer, Schedule, ScheduleAction } from '../../src/types.ts';
 import type { Gate } from '../context.ts';
@@ -15,9 +17,8 @@ import {
   BRIDGE_TRIGGER_MODE,
   scanBridgeImageForTrigger,
 } from '../../src/transports/bridge-stream.ts';
-import type { JobState } from '../context.ts';
 import { logger } from '../../src/logging.ts';
-import type { LockManager } from './lock-manager.ts';
+import type { AccountHold, LockManager } from './lock-manager.ts';
 import type { Transfers } from './transfers.ts';
 
 /**
@@ -49,11 +50,13 @@ export function createScheduler(
   const { transportFor } = deps;
   const {
     accountBusy,
+    acquireAccount,
     lockKeyOf,
     connectionsIdle,
     isDeleting,
     isStopping,
     runningSchedules,
+    runWithClaim,
     sameConnection,
     withAccount,
   } = connections;
@@ -86,28 +89,192 @@ export function createScheduler(
    * @param phone - Gate system phone number (digits or formatted).
    */
   function dropQueuedSchedules(phone: string): void {
-    for (let i = scheduleQueue.length - 1; i >= 0; i--)
-      if (scheduleQueue[i]?.schedule.phoneNumber === phone) scheduleQueue.splice(i, 1);
+    for (let i = scheduleQueue.length - 1; i >= 0; i--) {
+      const entry = scheduleQueue[i];
+      if (entry?.schedule.phoneNumber === phone) {
+        scheduleQueue.splice(i, 1);
+        trackTask(settleClaim(entry.schedule.id, 'failed'));
+      }
+    }
   }
-  const sleep = (ms: number) =>
-    new Promise((resolve) => {
-      setTimeout(resolve, ms);
+  const workerId = crypto.randomUUID();
+  const hasDb = Boolean(
+    store && typeof store === 'object' && 'pool' in store && store.pool !== null,
+  );
+  const SCHEDULE_RUN_LEASE_MS = 5 * 60_000;
+  const SETTLE_RETRY_ATTEMPTS = 3;
+  const SETTLE_RETRY_DELAY_MS = 1_000;
+  const trackedTasks = new Set<Promise<void>>();
+  function trackTask(work: Promise<void>): void {
+    trackedTasks.add(work);
+    void work.finally(() => {
+      trackedTasks.delete(work);
     });
+  }
+  const activeRunClaims = new Map<
+    string,
+    { id: number; heartbeat: ReturnType<typeof setInterval>; lost: boolean; lastRenewedAt: number }
+  >();
   /**
-   * Idle once every running connection and schedule ended (server shutdown).
+   * Idle once every running connection, schedule, queue drain, claim settle, and bridge-ready task ended.
    *
    * @returns True when the condition holds.
    */
-  const jobsIdle = (): boolean => connectionsIdle() && !runningSchedules.size;
-  async function queueSchedule(schedule: Schedule, now = false): Promise<boolean> {
-    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id))
+  const jobsIdle = (): boolean => connectionsIdle() && !runningSchedules.size && !trackedTasks.size;
+
+  interface ScheduleRunRow {
+    id: number;
+    schedule_id: string;
+    phone: string;
+    due_at: Date | string;
+  }
+
+  async function settleClaimById(
+    runId: number,
+    status: 'queued' | 'done' | 'failed',
+  ): Promise<void> {
+    if (!hasDb) return;
+    const sql =
+      status === 'queued'
+        ? `UPDATE schedule_runs
+           SET status = 'queued', locked_until = NULL, locked_by = NULL
+           WHERE id = $1 AND locked_by = $2`
+        : `UPDATE schedule_runs
+           SET status = $2, finished_at = now(), locked_until = NULL, locked_by = NULL
+           WHERE id = $1 AND locked_by = $3`;
+    const params = status === 'queued' ? [runId, workerId] : [runId, status, workerId];
+    await dk.run(store, sql, params).catch(() => {});
+  }
+
+  async function verifyRunOwnership(scheduleId: string): Promise<'ok' | 'lost' | 'error'> {
+    const claim = activeRunClaims.get(scheduleId);
+    if (!claim || !hasDb) return 'ok';
+    if (claim.lost) return 'lost';
+    try {
+      const updated = await dk.run(
+        store,
+        `UPDATE schedule_runs
+         SET locked_until = now() + ($3 * interval '1 millisecond')
+         WHERE id = $1 AND locked_by = $2`,
+        [claim.id, workerId, SCHEDULE_RUN_LEASE_MS],
+      );
+      if (activeRunClaims.get(scheduleId) !== claim) return 'lost';
+      if (!updated) {
+        claim.lost = true;
+        return 'lost';
+      }
+      claim.lastRenewedAt = Date.now();
+      return 'ok';
+    } catch (err) {
+      logger('schedule')
+        .error`Schedule ${scheduleId}: failed to renew run lease ${claim.id}: ${(err as Error).message}`;
+      if (Date.now() - claim.lastRenewedAt >= SCHEDULE_RUN_LEASE_MS) {
+        claim.lost = true;
+        return 'lost';
+      }
+      return 'error';
+    }
+  }
+
+  function clearActiveClaim(scheduleId: string): { id: number } | undefined {
+    const claim = activeRunClaims.get(scheduleId);
+    if (!claim) return undefined;
+    activeRunClaims.delete(scheduleId);
+    clearInterval(claim.heartbeat);
+    return claim;
+  }
+
+  async function settleClaim(
+    scheduleId: string,
+    status: 'queued' | 'done' | 'failed',
+  ): Promise<void> {
+    const claim = clearActiveClaim(scheduleId);
+    if (!claim) return;
+    await settleClaimById(claim.id, status);
+  }
+
+  async function claimDueScheduleRuns(limit = 20): Promise<ScheduleRunRow[]> {
+    if (!hasDb) return [];
+    const activeIds = [...activeRunClaims.values()].map((claim) => claim.id);
+    return dk.all<ScheduleRunRow>(
+      store,
+      `WITH due AS (
+         SELECT id FROM schedule_runs
+         WHERE due_at <= now()
+           AND (
+             (status = 'queued' AND (locked_until IS NULL OR locked_until < now()))
+             OR (status = 'running' AND locked_until IS NOT NULL AND locked_until < now())
+           )
+           AND id <> ALL($4::bigint[])
+         ORDER BY due_at, id
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE schedule_runs r
+       SET status = 'running',
+           locked_by = $2,
+           locked_until = now() + ($3 * interval '1 millisecond')
+       FROM due
+       WHERE r.id = due.id
+       RETURNING r.id, r.schedule_id, r.phone, r.due_at`,
+      [limit, workerId, SCHEDULE_RUN_LEASE_MS, activeIds],
+    );
+  }
+
+  async function enqueueDurableScheduleRun(sch: Schedule, dueAt: Date): Promise<boolean> {
+    if (!hasDb) {
+      await dk.updateScheduleRun(store, sch.id, { lastDue: dueAt.toISOString() });
+      return true;
+    }
+    // H-12 / A2-01: insert durable schedule_runs BEFORE advancing schedules.last_due.
+    return dk.transaction(store, async (tx) => {
+      const inserted = await dk.one<{ id: number }>(
+        tx,
+        `INSERT INTO schedule_runs (schedule_id, phone, due_at, status)
+         VALUES ($1, $2, $3, 'queued')
+         ON CONFLICT (schedule_id, due_at) DO NOTHING
+         RETURNING id`,
+        [sch.id, dk.phoneDigits(sch.phoneNumber), dueAt.toISOString()],
+      );
+      await dk.run(
+        tx,
+        `UPDATE schedules
+         SET last_due = GREATEST(COALESCE(last_due, $2::timestamptz), $2::timestamptz)
+         WHERE id = $1`,
+        [sch.id, dueAt.toISOString()],
+      );
+      return Boolean(inserted);
+    });
+  }
+
+  async function queueSchedule(schedule: Schedule, now = false, runId?: number): Promise<boolean> {
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) {
       return false;
+    }
     const rec = await dk.getGate(store, schedule.phoneNumber);
-    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id))
+    if (isStopping() || isDeleting(schedule.phoneNumber) || isScheduleQueued(schedule.id)) {
       return false;
+    }
+    if (runId !== undefined) {
+      const heartbeat = setInterval(
+        () => {
+          void verifyRunOwnership(schedule.id).then((status) => {
+            if (status === 'lost') clearInterval(heartbeat);
+          });
+        },
+        Math.max(1000, Math.floor(SCHEDULE_RUN_LEASE_MS / 3)),
+      );
+      heartbeat.unref();
+      activeRunClaims.set(schedule.id, {
+        id: runId,
+        heartbeat,
+        lost: false,
+        lastRenewedAt: Date.now(),
+      });
+    }
     scheduleQueue.push({ schedule, account: lockKeyOf(rec), now });
     for (const { account } of scheduleQueue)
-      if (!runningSchedules.has(account)) void runAccountQueue(account);
+      if (!runningSchedules.has(account)) trackTask(runAccountQueue(account));
     return true;
   }
   let checkingSchedules = false;
@@ -204,8 +371,18 @@ export function createScheduler(
         return;
       }
     }
-    if (accountBusy(gate)) return; // try again on next tick once the DKS login is free
+    if (await accountBusy(gate)) return; // try again on next tick once the DKS login is free
     runningTimers.add(key);
+    const leased = hasDb;
+    const heartbeat = leased
+      ? setInterval(() => {
+          void dk
+            .renewRelayTimerLease(store, gate.phoneNumber, timer.relay, workerId)
+            .catch(() => {});
+        }, 20_000)
+      : null;
+    heartbeat?.unref();
+    let leaseSettled = false;
     try {
       const sent = await withAccount(gate, async () => {
         const row = (await dk.listRelayHolds(store, gate.phoneNumber)).find(
@@ -213,32 +390,54 @@ export function createScheduler(
         );
         if (!row || row.releaseAt !== timer.releaseAt) return false;
         await transportFor(gate).controlRelays({ [timer.relay]: false });
-        await dk.clearRelayHold(store, gate.phoneNumber, timer.relay);
+        if (leased) {
+          leaseSettled = await dk.clearRelayTimerWithLease(
+            store,
+            gate.phoneNumber,
+            timer.relay,
+            workerId,
+            timer.releaseAt,
+          );
+        } else {
+          await dk.clearRelayHold(store, gate.phoneNumber, timer.relay);
+        }
         return true;
       });
       if (!sent) return;
       timerBackoff.delete(key);
       timerAlertAt.delete(alertKey);
-      const summary = `${label} auto-released (timed hold ended)`;
-      logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
-      await dk.addEvent(store, gate.phoneNumber, {
-        user: 'app',
-        action: 'relay',
-        summary,
-        result: 'done',
-      });
+      if (!leased || leaseSettled) {
+        const summary = `${label} auto-released (timed hold ended)`;
+        logger('gate').info`Gate ${gate.phoneNumber}: ${summary}`;
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: 'app',
+          action: 'relay',
+          summary,
+          result: 'done',
+        });
+      }
+      // Always broadcast when the relay moved, even if another worker reclaimed the timer lease.
       broadcastRelayChange(gate, 'relay_changed', { relays: [timer.relay], useOpenerCause: true });
     } catch (err) {
       if ((err as { status?: number }).status === 409) return;
       if (gate.connType === 'serial_bridge' && (err as Error).message === BRIDGE_BUSY) return;
       const message = dk.scrubLinkTargets((err as Error).message);
-      const attempts = await dk.recordRelayTimerFailure(
-        store,
-        gate.phoneNumber,
-        timer.relay,
-        timer.releaseAt,
-        message,
-      );
+      const attempts = leased
+        ? await dk.recordRelayTimerFailureWithLease(
+            store,
+            gate.phoneNumber,
+            timer.relay,
+            timer.releaseAt,
+            message,
+            workerId,
+          )
+        : await dk.recordRelayTimerFailure(
+            store,
+            gate.phoneNumber,
+            timer.relay,
+            timer.releaseAt,
+            message,
+          );
       if (!attempts) return;
       const failures = (timerBackoff.get(key)?.failures || 0) + 1;
       const delayMs = Math.min(30 * 60_000, 30_000 * 2 ** Math.min(failures - 1, 6));
@@ -267,6 +466,7 @@ export function createScheduler(
         }
       }
     } finally {
+      clearInterval(heartbeat ?? undefined);
       runningTimers.delete(key);
     }
   }
@@ -274,7 +474,9 @@ export function createScheduler(
   /** Releases any live relays whose timed hold-open (`relay_timers`) has expired, concurrently per gate. */
   async function checkRelayTimers(): Promise<void> {
     if (isStopping()) return;
-    const due = await dk.dueRelayTimers(store);
+    const due = hasDb
+      ? await dk.claimDueRelayTimers(store, workerId)
+      : await dk.dueRelayTimers(store);
     const dueKeys = new Set(due.map((t) => `${t.phone}:${t.relay}`));
     for (const key of timerBackoff.keys()) if (!dueKeys.has(key)) timerBackoff.delete(key);
     const dueAlertKeys = new Set(due.map((t) => `${t.phone}:${t.relay}:${t.releaseAt}`));
@@ -283,14 +485,24 @@ export function createScheduler(
     for (const timer of due) byGate.set(timer.phone, [...(byGate.get(timer.phone) || []), timer]);
     await Promise.allSettled(
       [...byGate.values()].map(async (timers) => {
-        for (const timer of timers) await runOneRelayTimer(timer);
+        for (const timer of timers) {
+          try {
+            await runOneRelayTimer(timer);
+          } finally {
+            if (hasDb) {
+              await dk
+                .releaseRelayTimerLease(store, timer.phone, timer.relay, workerId)
+                .catch(() => {});
+            }
+          }
+        }
       }),
     );
   }
 
   bridgeLinks?.onReady((deviceId) => {
     if (isStopping()) return;
-    void (async () => {
+    const task = (async () => {
       try {
         const row = await dk.one<{ phone: string }>(
           store,
@@ -315,19 +527,49 @@ export function createScheduler(
         logger('gate').error`Bridge ready handler failed (${deviceId}): ${(err as Error).message}`;
       }
     })();
+    trackTask(task);
   });
+
   async function checkSchedules() {
     if (checkingSchedules || isStopping()) return;
     checkingSchedules = true;
     const now = new Date();
     try {
-      void checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
+      await checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
       for (const sch of await dk.listSchedules(store)) {
         if (!dk.scheduleIsDue(sch, now)) continue;
         const dueAt = dk.lastDue(sch, now);
         if (!dueAt) continue;
-        await dk.updateScheduleRun(store, sch.id, { lastDue: dueAt.toISOString() });
-        await queueSchedule(sch);
+        const enqueued = await enqueueDurableScheduleRun(sch, dueAt);
+        if (!hasDb && enqueued) {
+          await queueSchedule(sch);
+        }
+      }
+      if (hasDb) {
+        const claimed = await claimDueScheduleRuns();
+        for (const runRow of claimed) {
+          let sch: Schedule | null;
+          try {
+            sch = await dk.getSchedule(store, runRow.phone, runRow.schedule_id);
+          } catch (err) {
+            logger('schedule')
+              .error`Gate ${runRow.phone}: schedule ${runRow.schedule_id} requeued (failed to read schedule: ${(err as Error).message})`;
+            await settleClaimById(runRow.id, 'queued');
+            continue;
+          }
+          if (isStopping()) {
+            await settleClaimById(runRow.id, 'queued');
+            continue;
+          }
+          if (!sch || !sch.enabled || isDeleting(runRow.phone)) {
+            await settleClaimById(runRow.id, 'failed');
+            continue;
+          }
+          const queued = await queueSchedule(sch, false, runRow.id);
+          if (!queued) {
+            await settleClaimById(runRow.id, isDeleting(runRow.phone) ? 'failed' : 'queued');
+          }
+        }
       }
     } catch (err) {
       logger('schedule').error`Schedule check failed: ${(err as Error).message}`;
@@ -335,6 +577,13 @@ export function createScheduler(
       checkingSchedules = false;
     }
   }
+  async function drainQueuedSchedules(): Promise<void> {
+    while (scheduleQueue.length > 0) {
+      const leftover = scheduleQueue.shift();
+      if (leftover) await settleClaim(leftover.schedule.id, 'queued');
+    }
+  }
+
   /**
    * Runs the account's queued entries one after another.
    *
@@ -351,64 +600,149 @@ export function createScheduler(
       if (!entry) continue;
       const { schedule: queued, now } = entry;
       runningSchedules.set(account, queued); // the login is busy from here, also while the schedule is reread
+      let settleStatus: 'queued' | 'done' | 'failed' = 'queued';
+      let startedAction = false;
       try {
+        if (isStopping()) continue;
         if (isDeleting(queued.phoneNumber)) {
+          settleStatus = 'failed';
           logger('schedule')
             .info`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (gate data being deleted)`;
           continue;
         }
         /**
          * As it is now: changed while it waited, it runs as changed; deleted (or turned off, unless run now), not at all.
-         * On DB failure, log and skip instead of running a potentially stale or deleted schedule.
+         * On DB failure, log and requeue instead of running a potentially stale or deleted schedule.
          */
         let schedule: Schedule | null;
         try {
           schedule = await dk.getSchedule(store, queued.phoneNumber, queued.id);
         } catch (err) {
           logger('schedule')
-            .error`Gate ${queued.phoneNumber}: schedule ${queued.id} skipped (failed to re-read schedule: ${(err as Error).message})`;
+            .error`Gate ${queued.phoneNumber}: schedule ${queued.id} requeued (failed to re-read schedule: ${(err as Error).message})`;
           continue;
         }
+        if (isStopping()) continue;
         if (!schedule || (!schedule.enabled && !now)) {
+          settleStatus = 'failed';
           logger('schedule')
             .info`Gate ${queued.phoneNumber}: schedule ${queued.id} not run (${schedule ? 'turned off' : 'deleted'} while it waited)`;
           continue;
         }
         runningSchedules.set(account, schedule);
-        await runSchedule(schedule);
+        await runSchedule(schedule, () => {
+          startedAction = true;
+        });
       } finally {
+        if (!startedAction || settleStatus !== 'queued') {
+          await settleClaim(queued.id, settleStatus);
+        } else {
+          // Never requeue a run after an action has started; only drop local tracking.
+          clearActiveClaim(queued.id);
+        }
+        if (isStopping()) await drainQueuedSchedules();
         runningSchedules.delete(account);
       }
     }
+    if (isStopping()) await drainQueuedSchedules();
   }
+
+  type ActionResult = 'not_started' | 'requeue' | { error?: string; note?: string };
+
+  async function checkBeforeAction(
+    gate: Gate,
+    scheduleId: string,
+  ): Promise<'not_started' | 'requeue' | { error: string } | null> {
+    if (isStopping()) return 'not_started';
+    if (isDeleting(gate.phoneNumber)) return { error: "not run, the gate's data is being deleted" };
+    const ownership = await verifyRunOwnership(scheduleId);
+    if (ownership === 'lost' || ownership === 'error') return 'requeue';
+    if (isStopping()) return 'not_started';
+    if (isDeleting(gate.phoneNumber)) return { error: "not run, the gate's data is being deleted" };
+    return null;
+  }
+
+  async function runWithScheduledClaim(
+    gate: Gate,
+    scheduleId: string,
+    send: boolean,
+    action: (claim: AccountHold) => Promise<ActionResult>,
+  ): Promise<ActionResult> {
+    for (;;) {
+      const blocked = await checkBeforeAction(gate, scheduleId);
+      if (blocked) return blocked;
+      if (await accountBusy(gate)) {
+        await delay(2000);
+        continue;
+      }
+      const recheck = await checkBeforeAction(gate, scheduleId);
+      if (recheck) return recheck;
+      let claim: AccountHold;
+      try {
+        claim = await acquireAccount(gate, { send });
+      } catch (err) {
+        if (typeof err === 'object' && err !== null && 'status' in err && err.status === 409) {
+          await delay(2000);
+          continue;
+        }
+        throw err;
+      }
+      return runWithClaim(claim, async () => {
+        const postClaim = await checkBeforeAction(gate, scheduleId);
+        if (postClaim) return postClaim;
+        return action(claim);
+      });
+    }
+  }
+
   /**
    * Runs an entry's transfers in SCHEDULE_ACTIONS order with the gate's DKS login. A failed transfer does
    * not stop the others; the entry's last result lists every error. Send is skipped when the working copy has
    * no changes. Snapshots do not use the gate connection.
    *
    * @param sch - Scheduled transfer entry.
+   * @param onStart - Called immediately when the first transfer or snapshot run is invoked.
    * @throws Error when validation or the underlying operation fails.
    */
-  async function runSchedule(sch: Schedule) {
+  async function runSchedule(sch: Schedule, onStart: () => void) {
     const errors: string[] = [];
     const notes: string[] = [];
     const since = new Date();
     logger('schedule')
       .info`Gate ${sch.phoneNumber}: schedule ${sch.id} started for ${sch.user} (${sch.actions.join(', ')})`;
+    let startedAction = false;
+    const markStarted = () => {
+      startedAction = true;
+      onStart();
+    };
     try {
+      if (isStopping()) return;
       const rec = await dk.getGate(store, sch.phoneNumber);
+      if (isStopping()) return;
       if (!rec) throw new Error('The gate is no longer managed here');
       const gate = asGate(rec, 'admin', sch.user);
       for (const what of dk.SCHEDULE_ACTIONS.filter((action) => sch.actions.includes(action))) {
-        const outcome = await runScheduledAction(gate, what, since).catch(
-          (err: Error): { error?: string; note?: string } => ({
+        const outcome = await runScheduledAction(gate, what, since, sch.id, markStarted).catch(
+          (err: Error): ActionResult => ({
             error: dk.scrubLinkTargets(err.message),
           }),
         );
+        if (outcome === 'not_started') {
+          if (!startedAction) return;
+          errors.push(`${what}: not run, the server was stopping`);
+          break;
+        }
+        if (outcome === 'requeue') {
+          if (!startedAction) return;
+          errors.push(`${what}: not run, run lease could not be verified`);
+          break;
+        }
+        if (outcome.error && !startedAction && isStopping()) return;
         if (outcome.error) errors.push(`${what}: ${outcome.error}`);
         if (outcome.note) notes.push(outcome.note);
       }
     } catch (err) {
+      if (!startedAction && isStopping()) return;
       errors.push(dk.scrubLinkTargets((err as Error).message));
     }
     await recordScheduleOutcome(sch, errors, notes);
@@ -419,16 +753,23 @@ export function createScheduler(
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @param what - Transfer kind (`residents`, `transactions`, `send`, or `snapshots`).
    * @param since - Lower-bound timestamp.
-   * @returns Promise resolving to `{ error?: string; note?: string }`.
+   * @param scheduleId - Schedule ID owning the active `schedule_runs` claim, if any.
+   * @param onStart - Called immediately when the underlying transfer or snapshot run is invoked.
+   * @returns Promise resolving to an action result or sentinel.
    */
   async function runScheduledAction(
     gate: Gate,
     what: ScheduleAction,
     since: Date,
-  ): Promise<{ error?: string; note?: string }> {
-    if (isStopping()) return { error: 'not run, the server was stopping' };
-    if (isDeleting(gate.phoneNumber)) return { error: "not run, the gate's data is being deleted" };
-    if (what === 'snapshots') return scheduledSnapshots(gate.phoneNumber, gate.dir, since);
+    scheduleId: string,
+    onStart: () => void,
+  ): Promise<ActionResult> {
+    const pre = await checkBeforeAction(gate, scheduleId);
+    if (pre) return pre;
+    if (what === 'snapshots') {
+      onStart();
+      return scheduledSnapshots(gate.phoneNumber, gate.dir, since);
+    }
     const caps = capsOf(gate);
     if (!caps.serverInitiated)
       return { note: 'Skipped: Local RS-232 gates require a connected browser' };
@@ -449,47 +790,79 @@ export function createScheduler(
         return { note: "Skipped: the gate's bridge device was offline" };
       }
     }
-    while (accountBusy(gate)) await sleep(2000);
-    if (isStopping()) return { error: 'not run, the server was stopping' };
     if (what !== 'send') {
-      const pulled = await startPull(gate, what, { scheduled: true });
-      return pulled.state === 'failed' ? { error: pulled.error } : {};
+      return runWithScheduledClaim(gate, scheduleId, false, async (claim) => {
+        onStart();
+        const pulled = await startPull(gate, what, claim, { scheduled: true });
+        return pulled.state === 'failed' ? { error: pulled.error } : {};
+      });
     }
-    // Claimed with no await since the busy test, and held while the send is prepared; it ends once the job is
-    // registered, or on a refusal. The gate record was read when the schedule started.
-    const started = await withAccount(
-      gate,
-      async (): Promise<{ error?: string; note?: string; job?: Promise<JobState> }> => {
-        if (!(await sameConnection(gate, { boardProfile: true }))) {
+    return runWithScheduledClaim(gate, scheduleId, true, async (claim) => {
+      if (!(await sameConnection(gate, { boardProfile: true }))) {
+        return {
+          note: "Send skipped: the gate's connection or board profile changed while the schedule ran",
+        };
+      }
+      const prepared = await prepareGateSend(gate, { preview: true });
+      const beforeSend = await checkBeforeAction(gate, scheduleId);
+      if (beforeSend) return beforeSend;
+      if (prepared.profileBlockers.length) {
+        return {
+          note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have`,
+        };
+      }
+      if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
+        const image = dk.packFullHttpBin(
+          prepared.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer },
+        );
+        if (scanBridgeImageForTrigger(image)) {
           return {
-            note: "Send skipped: the gate's connection or board profile changed while the schedule ran",
+            note: "Send skipped: the directory contains a byte sequence that the gate's radio link cannot carry",
           };
         }
-        const prepared = await prepareGateSend(gate, { preview: true });
-        if (isStopping()) return { error: 'not run, the server was stopping' };
-        if (prepared.profileBlockers.length) {
-          return {
-            note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have`,
-          };
-        }
-        if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
-          const image = dk.packFullHttpBin(
-            prepared.files as { 'names.bin': Buffer; 'phone.bin': Buffer; 'cards.bin': Buffer },
-          );
-          if (scanBridgeImageForTrigger(image)) {
-            return {
-              note: "Send skipped: the directory contains a byte sequence that the gate's radio link cannot carry",
-            };
-          }
-        }
-        return { job: startSend(gate, prepared, { scheduled: true }) };
-      },
-      { send: true },
-    );
-    if (!started.job) return started;
-    const job = await started.job;
-    return job.state === 'failed' ? { error: job.error } : {};
+      }
+      onStart();
+      const job = await startSend(gate, prepared, claim, { scheduled: true });
+      return job.state === 'failed' ? { error: job.error } : {};
+    });
   }
+  async function settleClaimAndSummary(
+    scheduleId: string,
+    status: 'done' | 'failed',
+    lastError: string | null,
+  ): Promise<boolean> {
+    const claim = activeRunClaims.get(scheduleId);
+    if (!claim) return false;
+    try {
+      for (let attempt = 1; attempt <= SETTLE_RETRY_ATTEMPTS; attempt++) {
+        try {
+          const updatedRows = await dk.run(
+            store,
+            `WITH settled AS (
+               UPDATE schedule_runs
+               SET status = $2, finished_at = now(), locked_until = NULL, locked_by = NULL
+               WHERE id = $1 AND locked_by = $3
+               RETURNING schedule_id
+             )
+             UPDATE schedules s
+             SET last_run = now(), last_result = $2, last_error = $4
+             FROM settled WHERE s.id = settled.schedule_id`,
+            [claim.id, status, workerId, lastError],
+          );
+          return updatedRows === 1;
+        } catch (err) {
+          logger('schedule')
+            .error`Schedule ${scheduleId}: failed to settle run ${claim.id} (attempt ${attempt}/${SETTLE_RETRY_ATTEMPTS}): ${(err as Error).message}`;
+          if (attempt < SETTLE_RETRY_ATTEMPTS) await delay(SETTLE_RETRY_DELAY_MS);
+        }
+      }
+      return false;
+    } finally {
+      clearInterval(claim.heartbeat);
+      if (activeRunClaims.get(scheduleId) === claim) activeRunClaims.delete(scheduleId);
+    }
+  }
+
   /**
    * Logs a schedule's run, alerts the gate's admins when it failed, and saves its last result.
    *
@@ -502,6 +875,23 @@ export function createScheduler(
     errors: string[],
     notes: string[],
   ): Promise<void> {
+    const status: 'done' | 'failed' = errors.length ? 'failed' : 'done';
+    const lastError = [...errors, ...notes].join('; ') || null;
+    const claim = activeRunClaims.get(sch.id);
+    if (claim && hasDb) {
+      if (!(await settleClaimAndSummary(sch.id, status, lastError))) return;
+    } else {
+      clearActiveClaim(sch.id);
+      try {
+        await dk.updateScheduleRun(store, sch.id, {
+          lastRun: new Date().toISOString(),
+          lastResult: status,
+          lastError,
+        });
+      } catch (err) {
+        logger('schedule').error`Schedule result not saved: ${(err as Error).message}`;
+      }
+    }
     logger('schedule')[
       errors.length ? 'error' : 'info'
     ]`Gate ${sch.phoneNumber}: schedule ${sch.id} ${errors.length ? `failed: ${errors.join('; ')}` : 'done'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
@@ -512,15 +902,6 @@ export function createScheduler(
         `Schedule ${sch.days.map((day) => DAY_NAMES[day]).join(' ')} ${sch.time} (${sch.actions.join(', ')}).\nErrors: ${errors.join('; ')}`,
         'gateFailures',
       ).catch(logged('email', 'Gate alert not sent'));
-    }
-    try {
-      await dk.updateScheduleRun(store, sch.id, {
-        lastRun: new Date().toISOString(),
-        lastResult: errors.length ? 'failed' : 'done',
-        lastError: [...errors, ...notes].join('; ') || null,
-      });
-    } catch (err) {
-      logger('schedule').error`Schedule result not saved: ${(err as Error).message}`;
     }
   }
 

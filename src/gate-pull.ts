@@ -4,6 +4,7 @@
  * Gate sessions through DKS Cloud: start a session, request transactions or resident data (or send resident
  * data), wait for the gate to finish, download the files and always end the session.
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   isTransientDksError,
   isTransientDksReply,
@@ -793,6 +794,7 @@ export async function pullFromGate(
     startSession = startSessionSeries30,
   }: PullFromGateOptions,
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
+  waitOptions?.signal?.throwIfAborted();
   const meta = metaOf(connType);
   const sessionId = await openSession(client, request, startSession);
   onStatus(`Session ${sessionId}`);
@@ -809,6 +811,7 @@ export async function pullFromGate(
       onStatus,
     });
     if (!success) throw new Error(`Session finished without success: ${status}`);
+    waitOptions?.signal?.throwIfAborted();
     let files: Record<string, Buffer> = {};
     if (what === 'residents' && meta.fullImageSync) {
       files = unpackFullHttpBin(await client.getDataFile(sessionId, 'names.bin'));
@@ -1228,6 +1231,7 @@ export async function pullFromGate1812(
   request: Session1812Params,
   { onStatus = () => {}, waitOptions, connType }: PullFromGate1812Options,
 ): Promise<{ sessionId: string; status: string; files: Record<string, Buffer> }> {
+  waitOptions?.signal?.throwIfAborted();
   const meta = metaOf(connType);
   const sessionId = await openSession1812(client, request, connType);
   onStatus(`Session ${sessionId}`);
@@ -1244,6 +1248,7 @@ export async function pullFromGate1812(
       onStatus,
     });
     if (!success) throw new Error(`Session finished without success: ${status}`);
+    waitOptions?.signal?.throwIfAborted();
     const files: Record<string, Buffer> =
       what === 'transactions'
         ? { 'rcv_out.bin': await client.getDataFile(sessionId, 'RCV_OUT.BIN') }
@@ -1417,8 +1422,7 @@ function requireRelay1812Creds(cred: Relay1812Credentials): {
   };
 }
 
-const defaultRelaySleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const defaultRelaySleep = (ms: number): Promise<void> => sleep(ms);
 
 // Retries a sessionless 1812 relay SOAP call on transient errors/replies (4 attempts, 2.5 s backoff by default).
 // Reply classification runs outside try/catch so non-transient error replies fail immediately on attempt 1.

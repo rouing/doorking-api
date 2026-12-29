@@ -10,13 +10,16 @@
  * Playback streams at about real-time speed, so a clip takes about VIDEO_SECS to fetch (verified 2026-10-19).
  * The recorder password is encrypted in the database (see db.ts) and given only to ffmpeg (the tunnel needs just the serial).
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { phoneDigits, run, type Store } from './db.ts';
+import { one, phoneDigits, run, transaction, type Store } from './db.ts';
 import type { CameraChannel, SnapshotMinute } from './types.ts';
 import { channelsForRelays, frameJobs, posterFile, type FrameJob } from './snapshot-files.ts';
 import {
   afterMs,
+  claimSnapshotLease,
+  DEFAULT_SNAPSHOT_LEASE_MS,
   finished,
   footageApplies,
   frameOfFile,
@@ -28,7 +31,9 @@ import {
   noFootageMinute,
   pendingMinutes,
   playbackTime,
-  recordSnapshot,
+  recordSnapshotWithLease,
+  releaseSnapshotLease,
+  renewSnapshotLease,
   shiftsOf,
 } from './camera-log.ts';
 import { createCameraRunner, NO_CONNECTION, STOPPED_MSG } from './camera-runner.ts';
@@ -145,6 +150,43 @@ const dropClip = (file: string): void => {
   fs.rmSync(file, { force: true });
   fs.rmSync(posterFile(file), { force: true });
 };
+
+const stageDir = (folder: string, workerId: string): string =>
+  path.join(folder, `.stage-${workerId}`);
+
+function publishStagedFiles(stage: string, folder: string, files: string[]): void {
+  for (const name of files) {
+    const from = path.join(stage, name);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- staged snapshot file inside worker staging directory
+    if (!fs.existsSync(from)) continue;
+    const to = path.join(folder, name);
+    if (name.endsWith('.mp4')) {
+      moveClip(from, to);
+      continue;
+    }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic rename from staging to canonical minute directory
+    fs.renameSync(from, to);
+  }
+}
+
+async function withSnapshotLock(
+  store: Store,
+  phone: string,
+  minute: string,
+  workerId: string,
+  fn: (tx: Store) => Promise<boolean>,
+): Promise<boolean> {
+  const phoneKey = phoneDigits(phone);
+  return transaction(store, async (tx) => {
+    const locked = await one<{ ok: number }>(
+      tx,
+      'SELECT 1 AS ok FROM snapshots WHERE phone = $1 AND minute = $2 AND locked_by = $3 FOR UPDATE',
+      [phoneKey, minute, workerId],
+    );
+    if (!locked) return false;
+    return fn(tx);
+  });
+}
 
 interface ClipOptions {
   signal?: AbortSignal;
@@ -447,6 +489,7 @@ async function snapshotMinute(
   cfg: RecorderConfig,
   dir: string,
   { minute, ts, channels }: PendingMinute,
+  stage: string,
   have: string[] = [],
   {
     signal,
@@ -456,8 +499,8 @@ async function snapshotMinute(
   }: { signal?: AbortSignal; onFrame?: () => void; log?: Log; short?: Shifts } = {},
 ) {
   const folder = path.join(dir, 'snapshots', minute);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
-  fs.mkdirSync(folder, { recursive: true });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed worker staging directory
+  fs.mkdirSync(stage, { recursive: true });
   const { kept, jobs } = missingFrames(cfg, dir, minute, have, given, channels);
   let unreachable = null as CodedError | null;
   const shifts: Shifts = {};
@@ -473,7 +516,7 @@ async function snapshotMinute(
         log(`${minute}/${file} failed, trying again (${query}): ${error.message}`);
       try {
         if (!video) {
-          const shift = await grabNearby(runner, cfg, channel, at, path.join(folder, file), {
+          const shift = await grabNearby(runner, cfg, channel, at, path.join(stage, file), {
             signal,
             onRetry,
             log: (message) => log(`${minute}/${message}`),
@@ -486,7 +529,7 @@ async function snapshotMinute(
           cfg,
           channel,
           at,
-          path.join(folder, file),
+          path.join(stage, file),
           clipHave(folder, file, have.includes(file), given),
           { signal, onRetry, log: (message) => log(`${minute}/${message}`) },
         );
@@ -550,6 +593,33 @@ interface SnapshotFileRef {
   file: string;
 }
 
+async function withMinuteLease<T>(
+  store: Store,
+  phone: string,
+  minute: string,
+  workerId: string,
+  leaseMs: number,
+  fn: () => Promise<T>,
+): Promise<{ claimed: false } | { claimed: true; value: T }> {
+  const claimed = await claimSnapshotLease(store, phone, minute, workerId, leaseMs);
+  if (!claimed) return { claimed: false };
+  const intervalMs = Math.max(10, Math.floor(leaseMs / 3));
+  const heartbeat = setInterval(() => {
+    void renewSnapshotLease(store, phone, minute, workerId, leaseMs)
+      .then((ok) => {
+        if (!ok) clearInterval(heartbeat);
+      })
+      .catch(() => {});
+  }, intervalMs);
+  heartbeat.unref();
+  try {
+    return { claimed: true, value: await fn() };
+  } finally {
+    clearInterval(heartbeat);
+    await releaseSnapshotLease(store, phone, minute, workerId).catch(() => {});
+  }
+}
+
 /**
  * Refresh snapshot.
  *
@@ -564,13 +634,41 @@ export async function refreshSnapshot(
   store: Store,
   runner: CameraRunner,
   ref: SnapshotFileRef,
-  { log: logTo = () => {} }: { log?: Log } = {},
+  {
+    log: logTo = () => {},
+    workerId = crypto.randomUUID(),
+    leaseMs = DEFAULT_SNAPSHOT_LEASE_MS,
+  }: { log?: Log; workerId?: string; leaseMs?: number } = {},
 ): Promise<SnapshotMinute | undefined> {
   const target = await refreshTarget(store, ref);
-  const log = (message: string) => logTo(`Gate ${ref.phone}: ${message}`);
-  const short: Shifts = { ...target.snapshot.short };
-  const { shift, clipError } = await fetchAgain(runner, target, short, log);
-  await saveRefreshed(store, target, { shift, clipError, short });
+  const leased = await withMinuteLease(
+    store,
+    ref.phone,
+    ref.minute,
+    workerId,
+    leaseMs,
+    async () => {
+      const stage = stageDir(target.folder, workerId);
+      try {
+        const log = (message: string) => logTo(`Gate ${ref.phone}: ${message}`);
+        const short: Shifts = { ...target.snapshot.short };
+        const { shift, clipError } = await fetchAgain(runner, target, stage, short, log);
+        const saved = await saveRefreshed(
+          store,
+          target,
+          stage,
+          { shift, clipError, short },
+          workerId,
+        );
+        if (!saved) throw httpError('Snapshot capture lease was lost; try again.', 409);
+      } finally {
+        fs.rmSync(stage, { recursive: true, force: true });
+      }
+    },
+  );
+  if (!leased.claimed) {
+    throw httpError('Snapshot capture is already running for this minute.', 409);
+  }
   return (await listSnapshots(store, ref.phone))[ref.minute];
 }
 
@@ -619,12 +717,14 @@ async function refreshTarget(store: Store, ref: SnapshotFileRef): Promise<Refres
 async function fetchAgain(
   runner: CameraRunner,
   { cfg, frame, at, snapshot, folder, minute, file }: RefreshTarget,
+  stage: string,
   short: Shifts,
   log: (message: string) => void,
 ): Promise<{ shift: number; clipError: CodedError | null }> {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed gate snapshot directory
-  fs.mkdirSync(folder, { recursive: true });
-  const tmp = path.join(folder, file.replace(/\.(jpg|mp4)$/, '.new.$1'));
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-managed worker staging directory
+  fs.mkdirSync(stage, { recursive: true });
+  const staged = path.join(stage, file);
+  const tmp = path.join(stage, file.replace(/\.(jpg|mp4)$/, '.new.$1'));
   const query = frame.video ? clipQuery(frame.channel, at) : playbackQuery(frame.channel, at);
   const opts: ClipOptions = {
     onRetry: (error) =>
@@ -634,8 +734,8 @@ async function fetchAgain(
   try {
     if (!frame.video) {
       const shift = await grabNearby(runner, cfg, frame.channel, at, tmp, opts);
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic temp-to-final rename inside snapshot folder
-      fs.renameSync(tmp, path.join(folder, file));
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- atomic temp-to-staged rename inside worker staging directory
+      fs.renameSync(tmp, staged);
       return { shift, clipError: null };
     }
     const clip = await saveClip(
@@ -643,7 +743,7 @@ async function fetchAgain(
       cfg,
       frame.channel,
       at,
-      path.join(folder, file),
+      staged,
       clipHave(folder, file, snapshot.files.includes(file), short),
       { ...opts, log: (message) => log(`${minute}/${message}`) },
     );
@@ -702,33 +802,41 @@ function refreshedStatus(
 async function saveRefreshed(
   store: Store,
   { cfg, snapshot, folder, phone, dir, minute, file }: RefreshTarget,
+  stage: string,
   { shift, clipError, short }: { shift: number; clipError: CodedError | null; short: Shifts },
-): Promise<void> {
-  const files = [...new Set([...snapshot.files, file])].filter((name) => {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
-    return fs.existsSync(path.join(folder, name));
+  workerId: string,
+): Promise<boolean> {
+  return withSnapshotLock(store, phone, minute, workerId, async (tx) => {
+    publishStagedFiles(stage, folder, [file]);
+    const files = [...new Set([...snapshot.files, file])].filter((name) => {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
+      return fs.existsSync(path.join(folder, name));
+    });
+    const complete = !missingFrames(cfg, dir, minute, files, short).jobs.length;
+    const status = refreshedStatus(complete, clipError, snapshot.status);
+    const shifts = { ...snapshot.shifts, [file]: shift };
+    const error = complete ? null : clipError ? clipError.message : snapshot.error || null;
+    return (
+      (await run(
+        tx,
+        `UPDATE snapshots
+         SET status = $4, files = $5, error = $6, at = $7, shifts = $8, short = $9,
+             locked_until = NULL, locked_by = NULL
+         WHERE phone = $1 AND minute = $2 AND locked_by = $3`,
+        [
+          phoneDigits(phone),
+          minute,
+          workerId,
+          status,
+          JSON.stringify(files),
+          error,
+          new Date().toISOString(),
+          JSON.stringify(shiftsOf(files, shifts)),
+          JSON.stringify(shiftsOf(files, short)),
+        ],
+      )) > 0
+    );
   });
-  const complete = !missingFrames(cfg, dir, minute, files, short).jobs.length;
-  const status = refreshedStatus(complete, clipError, snapshot.status);
-  const shifts = { ...snapshot.shifts, [file]: shift };
-  const error = complete ? null : clipError ? clipError.message : snapshot.error || null;
-  await run(
-    store,
-    `INSERT INTO snapshots (phone, minute, status, files, error, attempts, at, shifts, short)
-    VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8)
-    ON CONFLICT (phone, minute) DO UPDATE SET status = excluded.status, files = excluded.files, error = excluded.error, at = excluded.at,
-    shifts = excluded.shifts, short = excluded.short`,
-    [
-      phoneDigits(phone),
-      minute,
-      status,
-      JSON.stringify(files),
-      error,
-      new Date().toISOString(),
-      JSON.stringify(shiftsOf(files, shifts)),
-      JSON.stringify(shiftsOf(files, short)),
-    ],
-  );
 }
 
 /**
@@ -791,6 +899,8 @@ interface RunSnapshotsOptions {
   signal?: AbortSignal;
   log?: Log;
   minute?: string;
+  workerId?: string;
+  leaseMs?: number;
 }
 
 /**
@@ -833,6 +943,8 @@ export async function runSnapshots(
     signal,
     log: logTo = () => {},
     minute,
+    workerId = crypto.randomUUID(),
+    leaseMs = DEFAULT_SNAPSHOT_LEASE_MS,
   }: RunSnapshotsOptions = {},
 ): Promise<SnapshotResult | null> {
   const log = (message: string) => logTo(`Gate ${phone}: ${message}`);
@@ -866,49 +978,92 @@ export async function runSnapshots(
       out.stopped = true;
       break;
     }
-    progress.starting(item.minute);
-    const { files, errors, stopped, unreachable, shifts, short } = await snapshotMinute(
-      runner,
-      cfg,
-      dir,
-      item,
-      known[item.minute]?.files,
-      {
-        signal,
-        onFrame: () => progress.frameSaved(item.minute),
-        log,
-        short: known[item.minute]?.short,
-      },
-    );
-    if (stopped) {
-      out.stopped = true;
-      break;
-    }
-    progress.finished(item.minute);
-    const status: 'failed' | 'done' | 'partial' = !files.length
-      ? 'failed'
-      : finished({ error: errors.join('; ') })
-        ? 'done'
-        : 'partial';
-    await recordSnapshot(store, phone, item.minute, {
-      status,
-      files,
-      error: errors.join('; '),
-      shifts: { ...known[item.minute]?.shifts, ...shifts },
-      short,
-      video: cfg.mode === 'video',
+    const leased = await withMinuteLease(store, phone, item.minute, workerId, leaseMs, async () => {
+      const folder = path.join(dir, 'snapshots', item.minute);
+      const stage = stageDir(folder, workerId);
+      try {
+        progress.starting(item.minute);
+        const { files, errors, stopped, unreachable, shifts, short } = await snapshotMinute(
+          runner,
+          cfg,
+          dir,
+          item,
+          stage,
+          known[item.minute]?.files,
+          {
+            signal,
+            onFrame: () => progress.frameSaved(item.minute),
+            log,
+            short: known[item.minute]?.short,
+          },
+        );
+        if (stopped) {
+          out.stopped = true;
+          return 'stop' as const;
+        }
+        progress.finished(item.minute);
+        let status: 'failed' | 'done' | 'partial' = 'failed';
+        let publishedFiles = files;
+        let finalErrors = errors;
+        const saved = await withSnapshotLock(store, phone, item.minute, workerId, async (tx) => {
+          publishStagedFiles(stage, folder, files);
+          const onDisk = files.filter((name) => {
+            // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated snapshot filenames inside gate snapshot folder
+            return fs.existsSync(path.join(folder, name));
+          });
+          const allErrors =
+            onDisk.length < files.length
+              ? [...errors, 'Staged snapshot file disappeared before publish']
+              : errors;
+          const nextStatus: 'failed' | 'done' | 'partial' = !onDisk.length
+            ? 'failed'
+            : finished({ error: allErrors.join('; ') })
+              ? 'done'
+              : 'partial';
+          const ok = await recordSnapshotWithLease(tx, phone, item.minute, workerId, {
+            status: nextStatus,
+            files: onDisk,
+            error: allErrors.join('; '),
+            shifts: { ...known[item.minute]?.shifts, ...shifts },
+            short,
+            video: cfg.mode === 'video',
+          });
+          if (ok) {
+            status = nextStatus;
+            publishedFiles = onDisk;
+            finalErrors = allErrors;
+          }
+          return ok;
+        });
+        if (!saved) {
+          log(`${item.minute}: lease lost; discarded snapshot result`);
+          return 'continue' as const;
+        }
+        out[status]++;
+        onStatus(
+          `${item.minute}: ${publishedFiles.length} frames${finalErrors.length ? ` (${finalErrors.join('; ')})` : ''}`,
+        );
+        if (finalErrors.length)
+          log(
+            `${item.minute} ${status}: ${publishedFiles.length} frames saved (${finalErrors.join('; ')})`,
+          );
+        if (unreachable) {
+          out.error = unreachable;
+          log(`Snapshot run ended early: ${unreachable}`);
+          return 'stop' as const;
+        }
+        return 'continue' as const;
+      } finally {
+        fs.rmSync(stage, { recursive: true, force: true });
+      }
     });
-    out[status]++;
-    onStatus(
-      `${item.minute}: ${files.length} frames${errors.length ? ` (${errors.join('; ')})` : ''}`,
-    );
-    if (errors.length)
-      log(`${item.minute} ${status}: ${files.length} frames saved (${errors.join('; ')})`);
-    if (unreachable) {
-      out.error = unreachable;
-      log(`Snapshot run ended early: ${unreachable}`);
-      break;
+    if (!leased.claimed) {
+      if (minute) throw httpError('Snapshot capture is already running for this minute.', 409);
+      progress.finished(item.minute);
+      log(`${item.minute}: skipped (leased by another worker)`);
+      continue;
     }
+    if (leased.value === 'stop') break;
   }
   return out;
 }

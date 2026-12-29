@@ -44,6 +44,7 @@ export interface AlexaGrant {
   clientName: string;
   clientType: 'alexa';
   authClass: SessionAuthClass;
+  strongAt: string | null;
   grantData: McpGrant;
   createdAt: string;
   lastSeen: string;
@@ -85,6 +86,7 @@ interface OAuthGrantRow {
   client_name: string;
   client_type: string;
   auth_class: string;
+  strong_at: string | Date | null;
   grant_data: unknown;
   created_at: string;
   last_seen: string;
@@ -98,6 +100,7 @@ interface OAuthAuthCodeRow {
   redirect_uri: string;
   code_challenge: string;
   auth_class: string;
+  strong_at: string | Date | null;
   grant_data: unknown;
   grant_id: string | null;
   expires_at: string;
@@ -106,6 +109,9 @@ interface OAuthAuthCodeRow {
 
 const toAuthClass = (raw: string | null | undefined): SessionAuthClass =>
   raw === 'social_resident' ? 'social_resident' : 'full';
+
+const toIsoOrNull = (raw: string | Date | null | undefined): string | null =>
+  raw ? new Date(raw).toISOString() : null;
 
 const consentFromRow = (row: OAuthConsentRow): OAuthConsent => ({
   id: row.id,
@@ -131,6 +137,7 @@ const grantFromRow = (row: OAuthGrantRow): AlexaGrant | null => {
     clientName: row.client_name,
     clientType: 'alexa',
     authClass: toAuthClass(row.auth_class),
+    strongAt: toIsoOrNull(row.strong_at),
     grantData,
     createdAt: new Date(row.created_at).toISOString(),
     lastSeen: new Date(row.last_seen).toISOString(),
@@ -262,6 +269,7 @@ export async function consumeOAuthConsentAndIssueCode(
     username: string;
     sessionHash: string;
     authClass: SessionAuthClass;
+    strongAt?: string | null;
     grantData: McpGrant;
   },
 ): Promise<{ code: string; redirectUri: string; state: string } | null> {
@@ -293,8 +301,8 @@ export async function consumeOAuthConsentAndIssueCode(
     await run(
       tx,
       `INSERT INTO oauth_auth_codes
-         (code_hash, username, client_id, redirect_uri, code_challenge, auth_class, grant_data, grant_id, created_at, expires_at, consumed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NULL, $8, $9, NULL)`,
+         (code_hash, username, client_id, redirect_uri, code_challenge, auth_class, strong_at, grant_data, grant_id, created_at, expires_at, consumed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NULL, $9, $10, NULL)`,
       [
         hashOAuthToken(code),
         user,
@@ -302,6 +310,7 @@ export async function consumeOAuthConsentAndIssueCode(
         consent.redirect_uri,
         consent.code_challenge,
         authClass,
+        params.strongAt ?? null,
         JSON.stringify(sanitizedGrant),
         new Date(nowMs).toISOString(),
         expiresAt,
@@ -384,17 +393,20 @@ export async function exchangeAlexaAuthCode(
     const accessExpiresAt = new Date(nowMs + ALEXA_ACCESS_TOKEN_TTL_MS).toISOString();
     const refreshExpiresAt = new Date(nowMs + ALEXA_REFRESH_TOKEN_TTL_MS).toISOString();
 
+    const strongAt = toIsoOrNull(claimed.strong_at);
+
     await run(
       tx,
       `INSERT INTO oauth_grants
-         (id, username, client_id, client_name, client_type, auth_class, grant_data, refresh_token_hash, created_at, last_seen, expires_at)
-       VALUES ($1, $2, $3, $4, 'alexa', $5, $6::jsonb, $7, $8, $8, $9)`,
+         (id, username, client_id, client_name, client_type, auth_class, strong_at, grant_data, refresh_token_hash, created_at, last_seen, expires_at)
+       VALUES ($1, $2, $3, $4, 'alexa', $5, $6, $7::jsonb, $8, $9, $9, $10)`,
       [
         grantId,
         claimed.username,
         claimed.client_id,
         clientName,
         authClass,
+        strongAt,
         JSON.stringify(normalizedGrantData),
         hashOAuthToken(refreshToken),
         nowIso,
@@ -407,11 +419,12 @@ export async function exchangeAlexaAuthCode(
       tx,
       `INSERT INTO sessions
          (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate, auth_class, oauth_grant_id, expires_at)
-       VALUES ($1, $2, $3, $3, NULL, 'web', NULL, NULL, $4, $5, $6)`,
+       VALUES ($1, $2, $3, $3, $4, 'web', NULL, NULL, $5, $6, $7)`,
       [
         hashOAuthToken(rawAccessToken),
         claimed.username,
         nowIso,
+        strongAt,
         authClass,
         grantId,
         accessExpiresAt,
@@ -457,6 +470,7 @@ export async function refreshAlexaGrant(
       id: string;
       username: string;
       auth_class: string;
+      strong_at: string | Date | null;
       grant_data: unknown;
     }>(
       tx,
@@ -466,7 +480,7 @@ export async function refreshAlexaGrant(
        WHERE refresh_token_hash = $1
          AND client_id = $2
          AND expires_at > now()
-       RETURNING id, username, auth_class, grant_data`,
+       RETURNING id, username, auth_class, strong_at, grant_data`,
       [refreshHash, params.clientId, refreshExpiresAt],
     );
     if (!grant) return { ok: false, error: 'invalid_grant' };
@@ -479,11 +493,12 @@ export async function refreshAlexaGrant(
       tx,
       `INSERT INTO sessions
          (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate, auth_class, oauth_grant_id, expires_at)
-       VALUES ($1, $2, $3, $3, NULL, 'web', NULL, NULL, $4, $5, $6)`,
+       VALUES ($1, $2, $3, $3, $4, 'web', NULL, NULL, $5, $6, $7)`,
       [
         hashOAuthToken(rawAccessToken),
         grant.username,
         nowIso,
+        toIsoOrNull(grant.strong_at),
         toAuthClass(grant.auth_class),
         grant.id,
         accessExpiresAt,

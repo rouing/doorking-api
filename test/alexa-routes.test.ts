@@ -1221,6 +1221,7 @@ test(
         authClass: 'full',
         mcpGrant: null,
         oauthGrantId: grant.grantId,
+        oauthClientType: null,
       },
       params: { endpointId: epId },
       body: {},
@@ -1752,12 +1753,14 @@ test('provisional hold restore preserves previous row exactly & handles real Pos
           }
           return origConnect().then((client) => {
             const origClientQuery = client.query.bind(client);
+            let sawRelayTimers = false;
             client.query = (async (...args: unknown[]) => {
               const text = typeof args[0] === 'string' ? args[0] : '';
+              if (/relay_timers/i.test(text)) sawRelayTimers = true;
               const res: unknown = await (origClientQuery as (...a: unknown[]) => Promise<unknown>)(
                 ...args,
               );
-              if (commitHooked && /^COMMIT$/i.test(text.trim())) {
+              if (commitHooked && sawRelayTimers && /^COMMIT$/i.test(text.trim())) {
                 commitHooked = false;
                 const cancelled = await cancelConn.query(
                   `UPDATE relay_timers SET release_at = NULL, attempts = 0, last_error = NULL

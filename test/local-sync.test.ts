@@ -487,7 +487,7 @@ test(
         code: '101',
         email: 'res101@example.org',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
       const residentUser = must(must(synced.record).username);
       const residentToken = await dk.createSession(store, residentUser, { strong: true });
@@ -1736,6 +1736,11 @@ test(
         (await call('DELETE', `${G}/local-sync/${String(lease.body.leaseId)}`, {})).status,
         200,
       );
+      // DELETE /local-sync releases DB job rows asynchronously via trackRelease().
+      const releaseDeadline = Date.now() + 5000;
+      while (!modsOf(app).jobs.jobsIdle() && Date.now() < releaseDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       const gate = {
         ...must(await dk.getGate(store, phone)),
         role: 'admin' as const,
@@ -1744,49 +1749,60 @@ test(
         password: '',
         dir: '',
       };
-      let finish!: () => void;
+      const entered = Promise.withResolvers<void>();
+      let finish: (() => void) | undefined;
       const holding = modsOf(app).jobs.withAccount(
         gate,
         () =>
           new Promise<void>((resolve) => {
             finish = resolve;
+            entered.resolve();
           }),
       );
       try {
+        await Promise.race([entered.promise, holding]);
         const relayBusy = await call('PUT', `${G}/login`, { serialBaud: 9600 });
         assert.deepEqual(
           [relayBusy.status, relayBusy.body.error],
           [409, "A live relay check is running on this gate's connection. Try again in a moment."],
         );
       } finally {
-        finish();
+        finish?.();
         await holding;
       }
 
       // While POST /login/local-serial saves the login and applies its image, a login save and a relay lease are refused.
-      const db = (
-        store as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } }
-      ).db;
-      const query = db.query;
+      // updateGateLogin runs inside transaction() (H-11), so observe queries on pool.connect() clients.
+      const origConnect = store.pool.connect.bind(store.pool);
       let during2: { put?: number; lease?: number } = {};
       let armed = true;
-      db.query = async (sql, params) => {
-        if (armed && /^UPDATE managed_gates SET master_code/.test(sql)) {
-          armed = false;
-          during2 = {
-            put: (await call('PUT', `${G}/login`, { serialBaud: 9600 })).status,
-            lease: (await call('POST', `${G}/local-sync/begin`, { what: 'relays' })).status,
-          };
+      store.pool.connect = ((...connectArgs: unknown[]) => {
+        if (connectArgs.length > 0) {
+          return (origConnect as (...a: unknown[]) => unknown)(...connectArgs);
         }
-        return query.call(db, sql, params);
-      };
+        return origConnect().then((client) => {
+          const origClientQuery = client.query.bind(client);
+          client.query = (async (...args: unknown[]) => {
+            const sql = typeof args[0] === 'string' ? args[0] : '';
+            if (armed && /^UPDATE managed_gates SET master_code/.test(sql)) {
+              armed = false;
+              during2 = {
+                put: (await call('PUT', `${G}/login`, { serialBaud: 9600 })).status,
+                lease: (await call('POST', `${G}/local-sync/begin`, { what: 'relays' })).status,
+              };
+            }
+            return (origClientQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+          }) as typeof client.query;
+          return client;
+        });
+      }) as typeof store.pool.connect;
       try {
         assert.equal(
           (await call('POST', `${G}/login/local-serial`, { verifiedImageB64: updatedB64 })).status,
           200,
         );
       } finally {
-        db.query = query;
+        store.pool.connect = origConnect;
       }
       assert.deepEqual(during2, { put: 409, lease: 409 });
       assert.equal(await hasResident('102'), true);
@@ -1820,7 +1836,7 @@ test(
         );
       }
       assert.equal(must(await dk.getGate(store, phone)).masterCode, '1234');
-      assert.equal(modsOf(app).jobs.accountBusy(gate), false);
+      assert.equal(await modsOf(app).jobs.accountBusy(gate), false);
       assert.equal((await call('PUT', `${G}/login`, { serialBaud: 9600 })).status, 200);
     }),
 );
@@ -1853,27 +1869,37 @@ test(
         "A live relay check is running on this gate's connection. Try again in a moment.";
 
       // The requests are sent once the new connection is saved, while the image is applied (the round-trip check's write).
-      const db = (
-        store as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } }
-      ).db;
-      const query = db.query;
+      // updateGateLogin runs inside transaction() (H-11), so observe queries on pool.connect() clients.
+      const origConnect = store.pool.connect.bind(store.pool);
       let saved = false;
       let during: { lease?: [number, unknown]; put?: [number, unknown]; connType?: string } = {};
-      db.query = async (sql, params) => {
-        if (saved && /^INSERT INTO gate_state/.test(sql)) {
-          saved = false;
-          const lease = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
-          const put = await call('PUT', `${G}/login`, { serialBaud: 9600 });
-          during = {
-            lease: [lease.status, lease.body.error],
-            put: [put.status, put.body.error],
-            connType: must(await dk.getGate(store, phone)).connType,
-          };
+      store.pool.connect = ((...connectArgs: unknown[]) => {
+        if (connectArgs.length > 0) {
+          return (origConnect as (...a: unknown[]) => unknown)(...connectArgs);
         }
-        const result = await query.call(db, sql, params);
-        if (/^UPDATE managed_gates SET master_code/.test(sql) && !during.lease) saved = true;
-        return result;
-      };
+        return origConnect().then((client) => {
+          const origClientQuery = client.query.bind(client);
+          client.query = (async (...args: unknown[]) => {
+            const sql = typeof args[0] === 'string' ? args[0] : '';
+            if (saved && /^INSERT INTO gate_state/.test(sql)) {
+              saved = false;
+              const lease = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+              const put = await call('PUT', `${G}/login`, { serialBaud: 9600 });
+              during = {
+                lease: [lease.status, lease.body.error],
+                put: [put.status, put.body.error],
+                connType: must(await dk.getGate(store, phone)).connType,
+              };
+            }
+            const result: unknown = await (
+              origClientQuery as (...a: unknown[]) => Promise<unknown>
+            )(...args);
+            if (/^UPDATE managed_gates SET master_code/.test(sql) && !during.lease) saved = true;
+            return result;
+          }) as typeof client.query;
+          return client;
+        });
+      }) as typeof store.pool.connect;
       try {
         const switched = await call('POST', `${G}/login/local-serial`, {
           serialBaud: 19200,
@@ -1881,7 +1907,7 @@ test(
         });
         assert.equal(switched.status, 200, JSON.stringify(switched.body));
       } finally {
-        db.query = query;
+        store.pool.connect = origConnect;
       }
       assert.deepEqual(during, {
         lease: [409, busyText],
@@ -1909,7 +1935,7 @@ test(
         password: '',
         dir: '',
       };
-      assert.equal(modsOf(app).jobs.accountBusy(gate), false);
+      assert.equal(await modsOf(app).jobs.accountBusy(gate), false);
       assert.equal((await call('PUT', `${G}/login`, { serialBaud: 9600 })).status, 200);
     }),
 );
@@ -2538,7 +2564,7 @@ test(
       );
       const gateRec = must(await dk.getGate(store, phone));
       assert.equal(
-        modsOf(app).jobs.accountBusy({
+        await modsOf(app).jobs.accountBusy({
           ...gateRec,
           role: 'admin',
           actor: 'admin',

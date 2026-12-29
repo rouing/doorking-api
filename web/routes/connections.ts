@@ -7,6 +7,7 @@ import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { TransactionRow } from '../../src/types.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
+import type { AccountHold } from '../jobs.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
 import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
@@ -25,9 +26,10 @@ export function connectionsRoutes(modules: Modules): Route[] {
   const { capsOf, store } = modules.context;
   const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
   const {
-    busy,
+    acquireAccount,
     prepareGateSend,
     publicJobFor,
+    releaseAccount,
     requireSameConnection,
     startPull,
     startSend,
@@ -54,7 +56,28 @@ export function connectionsRoutes(modules: Modules): Route[] {
         });
         if (bridgeBlocked) return bridgeBlocked;
       }
-      return busy(gate) || (startPull(gate, what), [202, { ok: true }]);
+      let claim: AccountHold;
+      try {
+        claim = await acquireAccount(gate);
+      } catch (err) {
+        if (
+          typeof err === 'object' &&
+          err !== null &&
+          'status' in err &&
+          err.status === 409 &&
+          err instanceof Error
+        ) {
+          return [409, { error: err.message }];
+        }
+        throw err;
+      }
+      try {
+        void startPull(gate, what, claim);
+      } catch (err) {
+        releaseAccount(claim);
+        throw err;
+      }
+      return [202, { ok: true }];
     }),
 
     route('GET', `${G}/send`, 'gate', async ({ gate }) => {
@@ -95,7 +118,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
       // The gate is claimed (busy: 409) before the send is prepared and until its job is registered.
       return withAccount(
         gate,
-        async (): Promise<Reply> => {
+        async (claim): Promise<Reply> => {
           await requireSameConnection(gate, { boardProfile: true });
           if (gate.connType === 'serial_bridge') {
             const bridgeBlocked = await bridgeGatePrecheck(modules, gate.bridgeDevice, {
@@ -108,7 +131,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
             const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
             if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];
           }
-          void startSend(gate, prepared, {}, { forceOverwrite });
+          void startSend(gate, prepared, claim, {}, { forceOverwrite });
           return [202, { ok: true }];
         },
         { send: true },

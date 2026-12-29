@@ -187,7 +187,6 @@ type SsoOutcome = 'signed-in' | 'linked' | 'created' | 'invite-accepted';
 
 const FLOW_MS = 10 * 60000;
 const NATIVE_CODE_MS = 2 * 60000;
-const NATIVE_CALLBACK_MS = 60_000;
 const GOOGLE_NONCE_MS = 5 * 60000;
 const JWKS_MS = 3600_000;
 const SKEW_MS = 2 * 60000;
@@ -221,12 +220,22 @@ interface ProviderDiscovery {
   authTime: boolean | null;
 }
 
+export interface NativeSsoInitTicket {
+  providerId: string;
+  mode: SsoMode;
+  redirectUri: string;
+  username?: string;
+  inviteToken?: string;
+  nativeVerifierHash: Buffer;
+}
+
 interface StartSsoOptions {
   mode: SsoMode;
   redirectUri: string;
   username?: string;
   inviteToken?: string;
   native?: boolean;
+  nativeVerifierHash?: Buffer;
   now?: number;
 }
 
@@ -248,8 +257,8 @@ interface IssueNativeSsoOptions {
  */
 export class SsoFlows {
   private readonly flows = new TtlMap<Flow>(FLOW_MS, MAX_FLOWS);
+  private readonly initTickets = new TtlMap<NativeSsoInitTicket>(FLOW_MS, MAX_FLOWS);
   private readonly nativeCodes = new TtlMap<NativeExchange>(NATIVE_CODE_MS, MAX_FLOWS);
-  private readonly nativeCallbacks = new TtlMap<string>(NATIVE_CALLBACK_MS, MAX_FLOWS);
   private readonly googleNonces = new TtlMap<string>(GOOGLE_NONCE_MS, MAX_FLOWS);
   private readonly jwksCache = new TtlMap<crypto.JsonWebKey[]>(JWKS_MS);
   private readonly configs = new TtlMap<Promise<oidc.Configuration>>(CONFIG_MS);
@@ -295,12 +304,21 @@ export class SsoFlows {
     return Boolean(state && this.flows.get(state)?.native);
   }
 
-  rememberNativeCallback(state: string, url: string, now = Date.now()): void {
-    if (state) this.nativeCallbacks.set(state, url, now);
+  /** Issues a single-use browser-hop init ticket for native OIDC sign-in (`H-09`, `PR1-11`). */
+  issueInitTicket(ticket: NativeSsoInitTicket, now = Date.now()): string {
+    const id = crypto.randomBytes(32).toString('base64url');
+    this.initTickets.sweep(now);
+    if (this.initTickets.size >= MAX_FLOWS) {
+      throw httpError('Too many sign-ins are in progress. Try again in a few minutes.', 429);
+    }
+    this.initTickets.set(id, ticket, now);
+    return id;
   }
 
-  getNativeCallback(state: string | null | undefined, now = Date.now()): string | undefined {
-    return state ? this.nativeCallbacks.get(state, now) : undefined;
+  /** Consumes a single-use native OIDC init ticket; returns `undefined` if expired, unknown, or already used. */
+  takeInitTicket(id: string | null | undefined, now = Date.now()): NativeSsoInitTicket | undefined {
+    const key = typeof id === 'string' ? id.trim() : '';
+    return key ? this.initTickets.take(key, now) : undefined;
   }
 
   issueGoogleNonce(providerId: string, now = Date.now()): string {
@@ -457,16 +475,26 @@ export async function discoverProvider(
 export async function startSso(
   sso: SsoFlows,
   provider: SsoProvider,
-  { mode, redirectUri, username, inviteToken, native = false, now = Date.now() }: StartSsoOptions,
+  {
+    mode,
+    redirectUri,
+    username,
+    inviteToken,
+    native = false,
+    nativeVerifierHash: providedVerifierHash,
+    now = Date.now(),
+  }: StartSsoOptions,
 ): Promise<StartSsoReply> {
   const config = await sso.getConfig(provider, now);
   const verifier = oidc.randomPKCECodeVerifier();
   const state = oidc.randomState();
   const nonce = oidc.randomNonce();
   const binding = crypto.randomBytes(32).toString('base64url');
-  const nativeVerifier = native ? crypto.randomBytes(32).toString('base64url') : undefined;
-  const nativeVerifierHash = nativeVerifier
-    ? crypto.createHash('sha256').update(nativeVerifier).digest()
+  const nativeVerifier =
+    native && !providedVerifierHash ? crypto.randomBytes(32).toString('base64url') : undefined;
+  const nativeVerifierHash = native
+    ? (providedVerifierHash ??
+      (nativeVerifier ? crypto.createHash('sha256').update(nativeVerifier).digest() : undefined))
     : undefined;
   const params: Record<string, string> = {
     redirect_uri: redirectUri,
@@ -502,6 +530,25 @@ export async function startSso(
     binding,
     ...(nativeVerifier && { nativeVerifier }),
   };
+}
+
+export function createNativeSsoInitTicket(
+  sso: SsoFlows,
+  ticket: Omit<NativeSsoInitTicket, 'nativeVerifierHash'>,
+  now = Date.now(),
+): { ticket: string; nativeVerifier: string } {
+  const nativeVerifier = crypto.randomBytes(32).toString('base64url');
+  const nativeVerifierHash = crypto.createHash('sha256').update(nativeVerifier).digest();
+  const id = sso.issueInitTicket({ ...ticket, nativeVerifierHash }, now);
+  return { ticket: id, nativeVerifier };
+}
+
+export function consumeNativeSsoInitTicket(
+  sso: SsoFlows,
+  id: string | null | undefined,
+  now = Date.now(),
+): NativeSsoInitTicket | undefined {
+  return sso.takeInitTicket(id, now);
 }
 
 export function issueNativeSsoCode(sso: SsoFlows, opts: IssueNativeSsoOptions): string {
@@ -677,7 +724,7 @@ export async function finishSso(
     );
   if (!flow || flow.provider !== provider.id)
     throw httpError('This sign-in has expired or was already used. Try again.');
-  if (!flow.native && (!binding || !sameText(binding, flow.binding)))
+  if (!binding || !sameText(binding, flow.binding))
     throw httpError('This sign-in was started in another browser or tab. Try again.');
   const url = new URL(flow.redirectUri);
   url.search = query.toString();
@@ -1041,6 +1088,17 @@ async function completeInvite(
   );
   if (!staffRow) {
     throw httpError('This invitation does not grant staff access to this gate.', 403);
+  }
+  const otherStaff = await one<{ n: number }>(
+    store,
+    "SELECT COUNT(*)::int AS n FROM gate_access WHERE username = $1 AND role <> 'resident' AND phone <> $2",
+    [user.username, scopePhone],
+  );
+  if ((otherStaff?.n ?? 0) > 0) {
+    throw httpError(
+      'This account manages multiple gates. Accept your invitation with a password, then link this SSO provider from Account Settings.',
+      409,
+    );
   }
   checkTrusted(provider, id);
   if (await linkedUser(store, provider.id, id.subject))

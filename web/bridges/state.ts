@@ -37,9 +37,9 @@ export function createBridgeState(deps: BridgesDeps) {
   const lastDupHistoryAt = new Map<string, number>();
   const lastAuthFailHistoryAt = new Map<string, number>();
   const lastRadioAlertAt = new Map<string, number>();
-  const usedNonces = new Set<string>();
   const configTrials = new Map<string, ConfigTrialEntry>();
   const otaTracker = new dk.BridgeOtaTracker();
+  const otaTokens = new dk.BridgeOtaTokenRegistry();
   const consoleSessions = new Map<string, ConsoleSessionEntry>();
 
   const upgradeLimiter = new RateLimiterMemory({ points: 60, duration: UPGRADE_WINDOW_S });
@@ -381,9 +381,9 @@ export function createBridgeState(deps: BridgesDeps) {
     lastDupHistoryAt,
     lastAuthFailHistoryAt,
     lastRadioAlertAt,
-    usedNonces,
     configTrials,
     otaTracker,
+    otaTokens,
     consoleSessions,
     upgradeLimiter,
     authFailLimiter,

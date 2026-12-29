@@ -588,6 +588,10 @@ export async function updateGateSsoProvider(
     const nextNativeGoogle = input.nativeGoogle ?? Boolean(existing.native_google);
     const nextEnabled = input.enabled ?? Boolean(existing.enabled);
     const resetTested = nextIssuer !== existing.issuer || nextClientId !== existing.client_id;
+    const hasNewSecret = input.clientSecret !== undefined && input.clientSecret !== '';
+    if (resetTested && !hasNewSecret) {
+      throw httpError('Enter the client secret when changing the issuer URL or client ID', 400);
+    }
 
     if (existing.enabled && !nextEnabled) {
       await assertNoLockoutWithoutProvider(tx, {
@@ -647,6 +651,9 @@ export async function updateGateSsoProvider(
       ],
     );
     if (!updated) throw httpError('SSO provider could not be updated', 500);
+    if (resetTested) {
+      await run(tx, 'DELETE FROM user_identities WHERE provider = $1', [id]);
+    }
     return toProviderInfo(updated);
   });
 }

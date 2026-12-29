@@ -38,12 +38,19 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (value: string) => Number(value))
 interface Queryable {
   query(text: string, values?: unknown[]): Promise<pg.QueryResult>;
 }
+export const DEFAULT_POOL_SIZE = 20;
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000;
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+export const DEFAULT_IDLE_IN_TX_TIMEOUT_MS = 60_000;
+
 /** db: the pool, or inside transaction() the transaction's client. */
 export interface Store {
   pool: pg.Pool;
   db: Queryable;
   key: Buffer;
   schema: string;
+  /** Creates an isolated pg.Pool using the same DB connection and schema without exposing credentials. */
+  createPool?: (overrides?: pg.PoolConfig) => pg.Pool;
 }
 
 /** The schema (tables, indexes), applied every time a store opens; every statement is idempotent. */
@@ -84,18 +91,23 @@ async function connect({
   connection,
   keyFile,
   schema = 'public',
-  poolSize = 5,
+  poolSize,
 }: StoreOptions): Promise<Store> {
   const key = readKey(keyFile);
-  const pool = new pg.Pool({
-    ...connection,
-    max: poolSize,
-    ...(schema !== 'public' && { options: `-c search_path=${schema}` }),
-  });
+  const createPool = (overrides: pg.PoolConfig = {}): pg.Pool =>
+    new pg.Pool({
+      connectionTimeoutMillis: DEFAULT_CONNECTION_TIMEOUT_MS,
+      statement_timeout: DEFAULT_STATEMENT_TIMEOUT_MS,
+      idle_in_transaction_session_timeout: DEFAULT_IDLE_IN_TX_TIMEOUT_MS,
+      ...connection,
+      ...(schema !== 'public' && { options: `-c search_path=${schema}` }),
+      ...overrides,
+    });
+  const pool = createPool({ max: poolSize ?? connection.max ?? DEFAULT_POOL_SIZE });
   // An idle connection that fails (PostgreSQL restarted, network lost) is reported here; unhandled, it ends the process.
   // The pool drops that connection and opens a new one when next needed.
   pool.on('error', (error) => logger('server').error`Database connection lost: ${error.message}`);
-  const store: Store = { pool, db: pool, key, schema };
+  const store: Store = { pool, db: pool, key, schema, createPool };
   try {
     if (schema !== 'public') await pool.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
     await runMigrations(store, SCHEMA);
@@ -280,87 +292,6 @@ export async function setMeta(store: Store, key: string, value: unknown): Promis
     'INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
     [key, String(value)],
   );
-}
-
-type OutboxOutcome =
-  | { ok: true; status?: number | null }
-  | { ok: false; error: string; status?: number | null }
-  | { drop: string };
-
-interface OutboxOptions<Row extends { id: number; attempts: number }> {
-  table: string;
-  selectSql?: string;
-  payloadCol: string;
-  extraClearCols?: readonly string[];
-  errorCol: string;
-  statusCol?: string;
-  retryMinutes: readonly number[];
-  batch?: number;
-  deliver: (row: Row) => Promise<OutboxOutcome | void>;
-  onFailure?: (row: Row, error: string, wait: number | undefined) => void;
-}
-
-// Processes due queued rows from a PostgreSQL outbox table with retry backoff, clearing encrypted payloads on completion.
-export async function processOutbox<Row extends { id: number; attempts: number }>(
-  store: Store,
-  opts: OutboxOptions<Row>,
-): Promise<{ sent: number; failed: number }> {
-  const {
-    table,
-    payloadCol,
-    extraClearCols,
-    errorCol,
-    statusCol,
-    retryMinutes,
-    batch = 20,
-    deliver,
-    onFailure,
-  } = opts;
-  const clearSet = [payloadCol, ...(extraClearCols ?? [])].map((col) => `${col} = NULL`).join(', ');
-  const selectSql =
-    opts.selectSql ??
-    `SELECT * FROM ${table} WHERE status = 'queued' AND next_try <= now() ORDER BY next_try, id LIMIT $1`;
-  const out = { sent: 0, failed: 0 };
-  for (const row of await all<Row>(store, selectSql, [batch])) {
-    let res: OutboxOutcome;
-    try {
-      res = (await deliver(row)) ?? { ok: true };
-    } catch (err) {
-      res = { ok: false, error: String((err as Error).message || err).slice(0, 300) };
-    }
-    if ('drop' in res) {
-      await run(
-        store,
-        `UPDATE ${table} SET status = 'failed', ${clearSet}, ${errorCol} = $2 WHERE id = $1`,
-        [row.id, res.drop],
-      );
-      continue;
-    }
-    if (res.ok) {
-      await run(
-        store,
-        `UPDATE ${table} SET status = 'sent', attempts = attempts + 1, sent_at = now(), ${clearSet}, ${errorCol} = NULL${statusCol ? `, ${statusCol} = $2` : ''} WHERE id = $1`,
-        statusCol ? [row.id, res.status ?? null] : [row.id],
-      );
-      out.sent++;
-      continue;
-    }
-    const wait = retryMinutes[row.attempts];
-    const params: unknown[] = [row.id, res.error];
-    const statusSet = statusCol ? `, ${statusCol} = $${params.push(res.status ?? null)}` : '';
-    const tail =
-      wait === undefined
-        ? `status = 'failed', ${clearSet}`
-        : `next_try = now() + ($${params.push(String(wait))} || ' minutes')::interval`;
-    await run(
-      store,
-      `UPDATE ${table} SET attempts = attempts + 1, ${errorCol} = $2${statusSet}, ${tail} WHERE id = $1`,
-      params,
-    );
-    onFailure?.(row, res.error, wait);
-    out.failed++;
-  }
-  return out;
 }
 
 /**

@@ -8,6 +8,10 @@ import ipaddr from 'ipaddr.js';
 import { httpError } from '../errors.ts';
 import { logger } from '../logging.ts';
 import type { ByteStream } from '@rouing/doorking-protocol/series30';
+import { ProtocolError } from '@rouing/doorking-protocol/stream-utils';
+
+export const abortProtocolError = (signal: AbortSignal): ProtocolError =>
+  new ProtocolError('Operation aborted', false, { code: 'ABORTED', cause: signal.reason });
 
 /** The parts of a Node duplex the adapter needs (net.Socket and SerialPort both qualify). */
 export interface DuplexLike {
@@ -99,13 +103,14 @@ export function linkError(
   status: number,
   detail?: string,
   linkCode?: LinkErrorCode,
+  cause?: unknown,
 ): LinkError {
   if (detail) logger('gate').warn`${message} [${detail}]`;
-  return Object.assign(
-    httpError(message, status),
-    detail ? { detail } : {},
-    linkCode ? { linkCode } : {},
-  );
+  const options = cause !== undefined ? { cause } : undefined;
+  const err = new ProtocolError(message, status === 502, options);
+  // ProtocolError's class field initializes own property `code: undefined`; drop it so `'code' in err` stays false.
+  if (err.code === undefined) Reflect.deleteProperty(err, 'code');
+  return Object.assign(err, { status }, detail ? { detail } : {}, linkCode ? { linkCode } : {});
 }
 
 /**
@@ -205,45 +210,61 @@ export function byteStreamOf(
     return out;
   };
   return {
-    async read(count, timeoutMs) {
+    async read(count, timeoutMs, signal) {
+      if (signal?.aborted) throw abortProtocolError(signal);
       const waitMs = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : opMs;
       if (!bufferedBytes && waitMs > 0 && !failure && !closed) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            waiter = null;
-            resolve();
-          }, waitMs);
-          timer.unref?.();
-          waiter = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
+        const { promise, resolve, reject } = Promise.withResolvers<void>();
+        const onAbort = () => {
+          clearTimeout(timer);
+          waiter = null;
+          reject(abortProtocolError(signal as AbortSignal));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          waiter = null;
+          resolve();
+        }, waitMs);
+        timer.unref?.();
+        waiter = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        await promise;
       }
       if (bufferedBytes) return take(count);
       if (failure) throw failure;
       if (closed) throw closedError();
       return new Uint8Array(0);
     },
-    async write(data) {
+    async write(data, signal) {
+      if (signal?.aborted) throw abortProtocolError(signal);
       if (failure) throw failure;
       if (closed) throw closedError();
-      await new Promise<void>((resolve, reject) => {
-        const settle = (err?: Error | null) => {
-          if (!pendingWrites.delete(fail)) return;
-          clearTimeout(timer);
-          if (err) reject(err);
-          else resolve();
-        };
-        const fail = (err: Error) => settle(err);
-        pendingWrites.add(fail);
-        const timer = setTimeout(() => {
-          settle(linkError('Timed out writing to the gate', 502, undefined, 'WRITE_TIMEOUT'));
-          duplex.destroy?.();
-        }, opMs);
-        timer.unref?.();
-        duplex.write(data, (err) => settle(err ? linkFailure(err) : null));
-      });
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const onAbort = () => {
+        settle(abortProtocolError(signal as AbortSignal));
+        duplex.destroy?.();
+      };
+      const settle = (err?: Error | null) => {
+        if (!pendingWrites.delete(fail)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (err) reject(err);
+        else resolve();
+      };
+      const fail = (err: Error) => settle(err);
+      pendingWrites.add(fail);
+      const timer = setTimeout(() => {
+        settle(linkError('Timed out writing to the gate', 502, undefined, 'WRITE_TIMEOUT'));
+        duplex.destroy?.();
+      }, opMs);
+      timer.unref?.();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      duplex.write(data, (err) => settle(err ? linkFailure(err) : null));
+      await promise;
     },
     async drain(durationMs) {
       await new Promise((resolve) => {

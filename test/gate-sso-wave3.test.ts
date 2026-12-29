@@ -1143,10 +1143,24 @@ describe('Wave 3: Per-Gate OAuth / OIDC SSO (Staff/Admin Only)', () => {
       );
       assert.strictEqual(runtimeAfterKeep?.clientSecret, 'super-secret-gate-google');
 
-      // PUT changing clientId resets testedAt = null!
+      // PUT changing clientId without a new clientSecret is rejected (M-02).
+      const putMissingSecret = await call(
+        'PUT',
+        `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`,
+        {
+          cookie: adminCookie,
+          body: { clientId: 'gate-google-cid-2.apps.googleusercontent.com' },
+        },
+      );
+      assert.strictEqual(putMissingSecret.status, 400);
+
+      // PUT changing clientId with a new clientSecret succeeds and resets testedAt = null.
       const putReset = await call('PUT', `/api/gates/${GATE_P.phoneNumber}/sso/${createdId}`, {
         cookie: adminCookie,
-        body: { clientId: 'gate-google-cid-2.apps.googleusercontent.com' },
+        body: {
+          clientId: 'gate-google-cid-2.apps.googleusercontent.com',
+          clientSecret: 'super-secret-gate-google-2',
+        },
       });
       assert.strictEqual(putReset.status, 200);
       assert.strictEqual((putReset.body.provider as Record<string, unknown>).testedAt, null);

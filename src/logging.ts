@@ -26,13 +26,7 @@ import {
   type Sink,
 } from '@logtape/logtape';
 import { getRotatingFileSink } from '@logtape/file';
-import {
-  DEFAULT_REDACT_FIELDS,
-  EMAIL_ADDRESS_PATTERN,
-  redactByField,
-  redactByPattern,
-  type RedactionPatterns,
-} from '@logtape/redaction';
+import { DEFAULT_REDACT_FIELDS, EMAIL_ADDRESS_PATTERN, redactByField } from '@logtape/redaction';
 
 export { withContext as withLogContext };
 
@@ -66,13 +60,75 @@ export const logMessages =
   };
 
 const SECRET_FIELDS = [...DEFAULT_REDACT_FIELDS, /master.?code/i, /dks.?password/i];
-const SECRET_TEXT: RedactionPatterns = [
+const TOKEN_TEXT = [
   { pattern: /dkg_[0-9a-f]{12}_[\w-]+/g, replacement: 'dkg_[API key]' },
   { pattern: /dks_[0-9a-f]{64}/gi, replacement: 'dks_[session]' },
+  { pattern: /dkm_[A-Za-z0-9_-]{16,}/g, replacement: 'dkm_[MCP token]' },
+  { pattern: /dkr_[A-Za-z0-9_-]{16,}/g, replacement: 'dkr_[MCP refresh]' },
   { pattern: /whsec_[\w-]+/g, replacement: 'whsec_[secret]' },
-  { pattern: /(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g, replacement: '$1[login]@' },
-  EMAIL_ADDRESS_PATTERN,
-];
+] as const;
+const URL_CRED_RE = /(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/g;
+const EMAIL_RE = EMAIL_ADDRESS_PATTERN.pattern;
+const EMAIL_REPLACEMENT = EMAIL_ADDRESS_PATTERN.replacement;
+const MAX_PATH_LOG_LEN = 256;
+const MAX_UA_LOG_LEN = 200;
+
+function truncateLogValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const lower = key.toLowerCase();
+  if (lower === 'path' || lower === 'pathname' || lower === 'url') {
+    return value.length > MAX_PATH_LOG_LEN ? value.slice(0, MAX_PATH_LOG_LEN) : value;
+  }
+  if (lower === 'useragent' || lower === 'user_agent' || lower === 'ua') {
+    return value.length > MAX_UA_LOG_LEN ? value.slice(0, MAX_UA_LOG_LEN) : value;
+  }
+  return value;
+}
+
+function truncateRecord(record: LogRecord): LogRecord {
+  const props = record.properties;
+  if (!props || typeof props !== 'object') return record;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(props)) {
+    const t = truncateLogValue(k, v);
+    if (t !== v) changed = true;
+    next[k] = t;
+  }
+  const msg = record.message;
+  let msgChanged = false;
+  const nextMsg = msg.map((part, i) => {
+    if (i % 2 === 1 && typeof part === 'string') {
+      if (part.startsWith('/') && part.length > MAX_PATH_LOG_LEN) {
+        msgChanged = true;
+        return part.slice(0, MAX_PATH_LOG_LEN);
+      }
+    }
+    return part;
+  });
+  if (!changed && !msgChanged) return record;
+  return {
+    ...record,
+    ...(changed ? { properties: next } : {}),
+    ...(msgChanged ? { message: nextMsg } : {}),
+  };
+}
+
+function redactSecretText(text: string): string {
+  let out = text;
+  if (/dk[gsmr]_|whsec_/i.test(out)) {
+    for (const rule of TOKEN_TEXT) {
+      out = out.replace(rule.pattern, rule.replacement);
+    }
+  }
+  if (out.includes('://') && out.includes('@')) {
+    out = out.replace(URL_CRED_RE, '$1[login]@');
+  }
+  if (out.includes('@') && typeof EMAIL_REPLACEMENT === 'string') {
+    out = out.replace(EMAIL_RE, EMAIL_REPLACEMENT);
+  }
+  return out;
+}
 
 /**
  * One JSON object per line: { time, level, category, message, ...context and properties }. Text values in the message
@@ -148,11 +204,9 @@ export async function configureLogging({
 }: LoggingOptions): Promise<void> {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-configured logs directory
   fs.mkdirSync(logsDir, { recursive: true });
-  const text = redactByPattern(
-    getTextFormatter({ timestamp: 'none', category: '.', value: 'bare' }),
-    SECRET_TEXT,
-  );
-  const json = redactByPattern(jsonLine, SECRET_TEXT);
+  const baseText = getTextFormatter({ timestamp: 'none', category: '.', value: 'bare' });
+  const text = (record: LogRecord): string => redactSecretText(baseText(truncateRecord(record)));
+  const json = (record: LogRecord): string => redactSecretText(jsonLine(truncateRecord(record)));
   await configure({
     reset: true,
     contextLocalStorage: new AsyncLocalStorage(),

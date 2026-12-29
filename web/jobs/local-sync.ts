@@ -59,11 +59,14 @@ export function createLocalSync(
     acquireAccount,
     armLeaseTimer,
     busyMessage,
+    claimLocalSyncJob,
     clearLeaseTimer,
+    finishLocalSyncJob,
+    promoteHoldToLocalSync,
     isDeleting,
     isStopping,
     pruneExpiredLease,
-    releaseAccount,
+    releaseAccountAsync,
     requireSameConnection,
   } = connections;
   const { broadcastRelayChange, emitJobAndStatus, localSyncTag } = core;
@@ -215,7 +218,7 @@ export function createLocalSync(
             : null;
         if (baseNames) expectedStamps = dk.readDownloadStamps(baseNames);
       }
-      if (!claim && accountBusy(gate)) throw dk.httpError(await busyMessage(gate), 409);
+      if (!claim && (await accountBusy(gate))) throw dk.httpError(await busyMessage(gate), 409);
       const now = Date.now();
       const serialBaud = gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
       const defaultTtlMs =
@@ -265,6 +268,11 @@ export function createLocalSync(
       const whatLabel =
         what === 'send' ? 'send' : what === 'relays' ? 'relay command' : `${what} pull`;
       appendJobLog(job, `Starting local RS-232 ${whatLabel}${tag} by ${session.user}`);
+      if (claim) {
+        await promoteHoldToLocalSync(claim, gate, leaseId, what, lease.expiresAt);
+      } else {
+        await claimLocalSyncJob(gate, leaseId, what, lease.expiresAt);
+      }
       if (what === 'relays') {
         // The lease claims the gate while its record is read again; a refusal puts back the entry it replaced, in its place.
         const previous = jobs.get(gate.phoneNumber);
@@ -272,6 +280,7 @@ export function createLocalSync(
         try {
           await requireSameConnection(gate);
         } catch (err) {
+          await finishLocalSyncJob(leaseId, 'cancelled');
           if (previous) jobs.set(gate.phoneNumber, previous);
           else jobs.delete(gate.phoneNumber);
           throw err;
@@ -305,7 +314,7 @@ export function createLocalSync(
         }),
       };
     } finally {
-      if (claim) releaseAccount(claim);
+      if (claim) await releaseAccountAsync(claim);
     }
   }
 
@@ -446,7 +455,7 @@ export function createLocalSync(
           ),
         );
         const result = await applyResidentsPull(gate, files, mode, log);
-        clearLeaseTimer(gate.phoneNumber);
+        clearLeaseTimer(gate.phoneNumber, 'done');
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -482,7 +491,7 @@ export function createLocalSync(
           incremental: false,
           prevMarker: null,
         });
-        clearLeaseTimer(gate.phoneNumber);
+        clearLeaseTimer(gate.phoneNumber, 'done');
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -556,7 +565,7 @@ export function createLocalSync(
           log,
         );
         log(`Error: ${mismatchError}`);
-        clearLeaseTimer(gate.phoneNumber);
+        clearLeaseTimer(gate.phoneNumber, 'failed');
         job.state = 'failed';
         job.error = mismatchError;
         job.finishedAt = new Date();
@@ -605,7 +614,7 @@ export function createLocalSync(
         cutoff,
         log,
       );
-      clearLeaseTimer(gate.phoneNumber);
+      clearLeaseTimer(gate.phoneNumber, 'done');
       job.state = 'done';
       job.finishedAt = new Date();
       delete job.lease;
@@ -652,7 +661,7 @@ export function createLocalSync(
         },
       ];
     } catch (err) {
-      clearLeaseTimer(gate.phoneNumber);
+      clearLeaseTimer(gate.phoneNumber, 'failed');
       const safeMsg = dk.scrubLinkTargets((err as Error).message);
       log(`Error: ${safeMsg}`);
       job.state = 'failed';
@@ -719,7 +728,7 @@ export function createLocalSync(
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
       const summary = `${label} turned ${on ? 'on' : 'off'}${tag}`;
-      clearLeaseTimer(gate.phoneNumber);
+      clearLeaseTimer(gate.phoneNumber, 'done');
       appendJobLog(job, summary);
       job.state = 'done';
       job.finishedAt = new Date();
@@ -810,7 +819,7 @@ export function createLocalSync(
         : lease.what === 'relays'
           ? `Local RS-232 relay command${tag}`
           : `Pulled ${lease.what}${tag}`;
-    clearLeaseTimer(gate.phoneNumber);
+    clearLeaseTimer(gate.phoneNumber, failed ? 'failed' : 'cancelled');
     if (failed) {
       const errorText =
         reason ||

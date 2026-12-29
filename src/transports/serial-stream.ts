@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { httpError } from '../errors.ts';
 import { bodyText } from '../text.ts';
 import type { TransportsConfig } from '../config.ts';
-import { byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
+import { abortProtocolError, byteStreamOf, linkError, type DuplexLike } from './node-stream.ts';
 import type { ByteStream } from '@rouing/doorking-protocol/series30';
 import {
   COM_PORT_RE,
@@ -150,9 +150,11 @@ export async function openSerialStream(
   target: SerialTarget,
   loader: SerialPortLoader = defaultLoader,
   openTimeoutMs = SERIAL_OPEN_TIMEOUT_MS,
-  { rtscts = true }: { rtscts?: boolean } = {},
+  { rtscts = true, signal }: { rtscts?: boolean; signal?: AbortSignal } = {},
 ): Promise<ByteStream> {
+  if (signal?.aborted) throw abortProtocolError(signal);
   const SerialPort = await loader();
+  if (signal?.aborted) throw abortProtocolError(signal);
   const port = new SerialPort({
     path: target.device,
     baudRate: target.baud,
@@ -162,51 +164,59 @@ export async function openSerialStream(
     rtscts,
     autoOpen: false,
   });
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err: Error | null, why?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      port.removeListener('error', onError);
-      if (!err) {
-        resolve();
-        return;
-      }
-      if (why === 'timeout') {
-        try {
-          port.destroy?.();
-          port.close(() => {});
-        } catch {
-          /* not open */
-        }
-      }
-      reject(
-        linkError(
-          why === 'timeout'
-            ? 'Could not open the serial port (timed out)'
-            : 'Could not open the serial port',
-          502,
-          `${target.device}: ${err.message}`,
-        ),
-      );
-    };
-    const onError = (err: Error) => finish(err);
-    port.once('error', onError);
-    const timer = setTimeout(() => finish(new Error('open timed out'), 'timeout'), openTimeoutMs);
-    timer.unref?.();
-    try {
-      port.open((err) => finish(err ?? null));
-    } catch (err) {
-      finish(err as Error);
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  let settled = false;
+  const finish = (err: Error | null, why?: string) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    port.removeListener('error', onError);
+    signal?.removeEventListener('abort', onAbort);
+    if (!err) {
+      resolve();
+      return;
     }
-  });
+    if (why === 'timeout' || why === 'abort') {
+      try {
+        port.destroy?.();
+        port.close(() => {});
+      } catch {
+        /* not open */
+      }
+    }
+    reject(
+      why === 'abort'
+        ? err
+        : linkError(
+            why === 'timeout'
+              ? 'Could not open the serial port (timed out)'
+              : 'Could not open the serial port',
+            502,
+            `${target.device}: ${err.message}`,
+            undefined,
+            err,
+          ),
+    );
+  };
+  const onError = (err: Error) => finish(err);
+  const onAbort = () => finish(abortProtocolError(signal as AbortSignal), 'abort');
+  port.once('error', onError);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => finish(new Error('open timed out'), 'timeout'), openTimeoutMs);
+  timer.unref?.();
+  try {
+    port.open((err) => finish(err ?? null));
+  } catch (err) {
+    finish(err as Error);
+  }
+  await promise;
   return byteStreamOf(
     port,
-    () =>
-      new Promise<void>((done) => {
-        port.close(() => done());
-      }),
+    () => {
+      const { promise: closePromise, resolve: done } = Promise.withResolvers<void>();
+      port.close(() => done());
+      return closePromise;
+    },
     SERIAL_OPERATION_TIMEOUT_MS,
   );
 }

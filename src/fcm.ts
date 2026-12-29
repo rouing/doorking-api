@@ -54,8 +54,7 @@ export interface FcmSender {
   ): Promise<{ ok: true } | { ok: false; unregistered: boolean; error: string }>;
 }
 
-const b64url = (input: string | Buffer): string =>
-  Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+const b64url = (input: string | Buffer): string => Buffer.from(input).toString('base64url');
 
 /**
  * Builds the FCM HTTP v1 `message` payload. When `payload.silent` is true, omits the `notification` block and

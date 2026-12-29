@@ -17,6 +17,7 @@ import {
   signAuthPayload,
 } from './fixtures/bridge/protocol.mjs';
 import { SimDevice } from './fixtures/bridge/sim-device.mjs';
+import type { BridgeLinks } from '../src/transports/bridge-stream.ts';
 import { must } from './helpers/assert.ts';
 
 function makeConn() {
@@ -306,7 +307,7 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
 
   // While withBridgeLock holds bridge:<deviceId>, accountBusy(gate) is true and second withBridgeLock refuses 409 BRIDGE_IN_USE.
   const first = jobs.withBridgeLock(deviceId, async () => {
-    assert.equal(jobs.accountBusy(gate), true);
+    assert.equal(await jobs.accountBusy(gate), true);
     await assert.rejects(
       jobs.withBridgeLock(deviceId, async () => 'nope'),
       (err: dk.BridgeAdminError) => err.status === 409 && err.code === 'BRIDGE_IN_USE',
@@ -317,10 +318,10 @@ test('Task 10.2: withBridgeLock coordinates with gate jobs and concurrent admin 
 
   // Give microtask a tick to enter withBridgeLock body.
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(jobs.accountBusy(gate), true);
+  assert.equal(await jobs.accountBusy(gate), true);
   releaseHold();
   assert.equal(await first, 'done');
-  assert.equal(jobs.accountBusy(gate), false);
+  assert.equal(await jobs.accountBusy(gate), false);
 
   // Conversely, while withAccount holds the gate's bridge:<deviceId>, withBridgeLock refuses 409 BRIDGE_IN_USE.
   let releaseAcct!: () => void;
@@ -2575,5 +2576,104 @@ test('A-6: GET /bridges/:id/audit clamps limit=500 with usable nextBefore cursor
     const entries2 = page2.body.entries as Array<{ id: number }>;
     assert.equal(entries2.length, 5);
     assert.equal(page2.body.nextBefore, null);
+  });
+});
+
+test('W2A1-17: coredump download returns 504 COREDUMP_TIMEOUT on stalled page at deadline and late final page', async () => {
+  await withAdminApp(async ({ app, port, store, adminCookie }) => {
+    const kp = generateDeviceKeyPair();
+    await dk.registerBridgeDevice(store, {
+      id: kp.deviceId,
+      spkiBase64: kp.publicKeySpkiBase64,
+      name: 'Coredump Timeout Bridge',
+      owner: 'adminuser',
+      gatePhone: '5551234567',
+    });
+    const sim = await connectSimBridge({
+      port,
+      host: 'bridge.example.test',
+      keyPair: kp,
+      variant: 'p4-eth',
+      features: ['admin'],
+      onAdmin: () => {},
+    });
+
+    const appInternals = app as unknown as {
+      modules: { context: { bridgeLinks: BridgeLinks } };
+    };
+    const bridgeLinks = appInternals.modules.context.bridgeLinks;
+    const origAdminCall = bridgeLinks.adminCall.bind(bridgeLinks);
+    const origNow = Date.now;
+    let fakeNow = origNow();
+    Date.now = () => fakeNow;
+
+    try {
+      const seenTimeouts: Array<number | undefined> = [];
+
+      // Case 1: stalled page hits the 60 s deadline and rejects with BRIDGE_ADMIN_TIMEOUT -> 504 COREDUMP_TIMEOUT.
+      bridgeLinks.adminCall = async (
+        deviceId: string,
+        op: string,
+        payload?: Record<string, unknown>,
+        opts?: { timeoutMs?: number },
+      ) => {
+        if (op !== 'coredump_get') return origAdminCall(deviceId, op, payload, opts);
+        seenTimeouts.push(opts?.timeoutMs);
+        fakeNow += 60_000;
+        throw dk.bridgeAdminFailure('timeout');
+      };
+      const stalledRes = await httpJson(
+        port,
+        'GET',
+        `/api/gates/5551234567/bridges/${kp.deviceId}/admin/coredump`,
+        { cookie: adminCookie },
+      );
+      assert.equal(stalledRes.status, 504);
+      assert.equal(stalledRes.body.code, 'COREDUMP_TIMEOUT');
+      assert.equal(seenTimeouts[0], 15_000);
+
+      // Case 2: late final page finishes past the 60 s deadline -> 504 COREDUMP_TIMEOUT (and timeoutMs capped to remaining).
+      seenTimeouts.length = 0;
+      let pageIdx = 0;
+      bridgeLinks.adminCall = async (
+        deviceId: string,
+        op: string,
+        payload?: Record<string, unknown>,
+        opts?: { timeoutMs?: number },
+      ) => {
+        if (op !== 'coredump_get') return origAdminCall(deviceId, op, payload, opts);
+        seenTimeouts.push(opts?.timeoutMs);
+        pageIdx += 1;
+        if (pageIdx === 1) {
+          fakeNow += 55_000;
+          return {
+            present: true,
+            totalBytes: 4,
+            b64: Buffer.from('ab').toString('base64'),
+            done: false,
+          };
+        }
+        fakeNow += 10_000;
+        return {
+          present: true,
+          totalBytes: 4,
+          b64: Buffer.from('cd').toString('base64'),
+          done: true,
+        };
+      };
+      const lateRes = await httpJson(
+        port,
+        'GET',
+        `/api/gates/5551234567/bridges/${kp.deviceId}/admin/coredump`,
+        { cookie: adminCookie },
+      );
+      assert.equal(lateRes.status, 504);
+      assert.equal(lateRes.body.code, 'COREDUMP_TIMEOUT');
+      assert.deepEqual(seenTimeouts, [15_000, 5_000]);
+    } finally {
+      bridgeLinks.adminCall = origAdminCall;
+      Date.now = origNow;
+      await sim.close();
+    }
   });
 });

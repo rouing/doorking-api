@@ -16,7 +16,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..8 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..9 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -37,6 +37,7 @@ test(
           [6, '0006_normalize_sql_naming_and_identity'],
           [7, '0007_managed_gates_conn_type_check'],
           [8, '0008_oauth_alexa'],
+          [9, '0009_audit_hardening_foundational'],
         ],
       );
 
@@ -618,7 +619,7 @@ test('schema.sql contract: zero SERIAL/BIGSERIAL PKs and 100% _idx/_uniq index s
     const suffix = isUnique ? '_uniq' : '_idx';
     assert.ok(name.endsWith(suffix), `index ${name} must end with ${suffix}`);
   }
-  assert.equal(count, 58, 'expected all 58 declarative indexes in schema.sql');
+  assert.equal(count, 77, 'expected all 77 declarative indexes in schema.sql');
 });
 
 test(
@@ -656,7 +657,7 @@ test(
         user_agent TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL
       );
       INSERT INTO login_audit (id, identifier, method, outcome, ip, created_at)
-        VALUES (7, 'alice', 'password', 'ok', '127.0.0.1', now());
+        VALUES (7, 'alice', 'password', 'success', '127.0.0.1', now());
       SELECT setval(pg_get_serial_sequence('${schema}.login_audit', 'id')::regclass, 7, true);
       CREATE INDEX login_audit_created ON login_audit (created_at DESC);
 
@@ -729,7 +730,7 @@ test(
       // INSERT continuity: login_audit yields 8 (from last_value=7, is_called=true); bridge_audit_log yields 1 (from is_called=false).
       const nextLogin = await dk.one<{ id: string }>(
         store,
-        "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('bob', 'password', 'ok', '127.0.0.1', now()) RETURNING id::text AS id",
+        "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('bob', 'password', 'success', '127.0.0.1', now()) RETURNING id::text AS id",
       );
       assert.equal(nextLogin?.id, '8');
       const nextAudit = await dk.one<{ id: string }>(
@@ -759,7 +760,7 @@ test(
       store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
       const afterReplayLogin = await dk.one<{ id: string }>(
         store,
-        "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('carol', 'password', 'ok', '127.0.0.1', now()) RETURNING id::text AS id",
+        "INSERT INTO login_audit (identifier, method, outcome, ip, created_at) VALUES ('carol', 'password', 'success', '127.0.0.1', now()) RETURNING id::text AS id",
       );
       assert.equal(afterReplayLogin?.id, '9');
     } finally {
@@ -845,6 +846,7 @@ test(
       await dk.run(store, 'DROP TABLE IF EXISTS alexa_event_grants');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_auth_codes');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_consents');
+      await dk.run(store, 'DROP TABLE IF EXISTS alexa_event_outbox');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_grants');
       await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 8');
       await dk.closeStore(store);

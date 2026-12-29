@@ -64,7 +64,13 @@ export function createModules(services: Services, listeningPort: () => number) {
     lockManager,
   );
   const residentOpen = createResidentOpen({ ...context, ...jobs, ...webhooks });
-  const bridges = createBridges({ ...context, ...mail, isPublicHost: auth.isPublicHost });
+  const bridges = createBridges({
+    ...context,
+    ...mail,
+    isPublicHost: auth.isPublicHost,
+    isDeleting: lockManager.isDeleting,
+    withBridgeLock: lockManager.withBridgeLock,
+  });
   return {
     context,
     auth,

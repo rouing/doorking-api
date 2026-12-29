@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
+import { addEvent } from './audit.ts';
 import { all, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { bodyInt, bodyText, checkEmail, toText, userKey } from './text.ts';
@@ -78,6 +79,7 @@ export interface User {
   hiddenRelays: Record<string, number[]>;
   invited: boolean;
   hasPassword: boolean;
+  isServerAdmin: boolean;
   createdAt: string;
   createdBy: string;
   lastSignIn: string | null;
@@ -96,6 +98,7 @@ interface UserRow {
   notify_alerts: boolean;
   alert_prefs?: unknown;
   hidden_relays?: Record<string, unknown> | null;
+  is_server_admin?: boolean;
   created_at: string;
   created_by: string;
   last_sign_in: string | null;
@@ -147,6 +150,7 @@ const fromRow = (row: UserRow): User => ({
   hiddenRelays: normalizeGateRelayMap(row.hidden_relays),
   invited: row.password_hash === NO_PASSWORD,
   hasPassword: hasPasswordHash(row.password_hash),
+  isServerAdmin: Boolean(row.is_server_admin),
   createdAt: row.created_at,
   createdBy: row.created_by,
   lastSignIn: row.last_sign_in,
@@ -274,6 +278,7 @@ interface CreateUserParams {
   createdBy: string;
   mustChangePassword?: boolean;
   invite?: boolean;
+  isServerAdmin?: boolean;
 }
 export async function createUser(
   store: Store,
@@ -284,32 +289,76 @@ export async function createUser(
     createdBy,
     mustChangePassword = true,
     invite = false,
+    isServerAdmin,
   }: CreateUserParams,
 ): Promise<User> {
   const name = checkUsername(username);
   const mail = checkEmail(email);
   if (invite && !mail) throw httpError('An invitation needs an email address');
   const hash = invite ? NO_PASSWORD : await hashPassword(checkPassword(password));
+  const creator = userKey(createdBy);
   if (await getUser(store, name)) throw httpError(`The username "${name}" is already taken`, 409);
   if (await emailTaken(store, mail))
     throw httpError('That email address is already used by another account', 409);
+  const grantServerAdmin = isServerAdmin === true;
   const added = await run(
     store,
-    `INSERT INTO users (username, password_hash, pending_email, dark, must_change, created_at, created_by, sign_ins)
-    VALUES ($1, $2, $3, false, $4, $5, $6, 0) ON CONFLICT (username) DO NOTHING`,
+    `INSERT INTO users (username, password_hash, pending_email, dark, must_change, created_at, created_by, sign_ins, is_server_admin)
+    VALUES ($1, $2, $3, false, $4, $5, $6, 0, $7) ON CONFLICT (username) DO NOTHING`,
     [
       name,
       hash,
       mail || null,
       invite ? false : mustChangePassword,
       new Date().toISOString(),
-      userKey(createdBy),
+      creator,
+      grantServerAdmin,
     ],
   );
   if (!added) throw httpError(`The username "${name}" is already taken`, 409); // created at the same moment
   const created = await getUser(store, name);
   if (!created) throw new Error(`Failed to load created user "${name}"`);
   return created;
+}
+
+/** Lists all server administrator accounts ordered by username. */
+export async function listServerAdmins(store: Store): Promise<User[]> {
+  const rows = await all<UserRow>(
+    store,
+    'SELECT * FROM users WHERE is_server_admin = true ORDER BY username',
+  );
+  return rows.map(fromRow);
+}
+
+/** Grants or revokes `is_server_admin`, refusing to revoke the last remaining server administrator. */
+export async function setServerAdmin(
+  store: Store,
+  username: string,
+  isServerAdmin: boolean,
+): Promise<User> {
+  const name = userKey(username);
+  return transaction(store, async (tx) => {
+    const locked = await all<{ username: string; is_server_admin: boolean }>(
+      tx,
+      'SELECT username, is_server_admin FROM users WHERE is_server_admin = true OR username = $1 ORDER BY username FOR UPDATE',
+      [name],
+    );
+    const target = locked.find((r) => r.username === name);
+    if (!target) throw httpError(`There is no user "${name}"`, 404);
+    if (!isServerAdmin && target.is_server_admin) {
+      const serverAdmins = locked.filter((r) => r.is_server_admin);
+      if (serverAdmins.length <= 1) {
+        throw httpError('Cannot revoke the last server administrator.', 409, 'LAST_SERVER_ADMIN');
+      }
+    }
+    await run(tx, 'UPDATE users SET is_server_admin = $2 WHERE username = $1', [
+      name,
+      isServerAdmin,
+    ]);
+    const updated = await getUser(tx, name);
+    if (!updated) throw new Error(`Failed to load user "${name}"`);
+    return updated;
+  });
 }
 
 /**
@@ -550,7 +599,8 @@ export async function recordSignIn(store: Store, username: string): Promise<void
 }
 
 /**
- * Finds an existing account by its confirmed or pending email address (case-insensitive).
+ * Finds an existing active account by its confirmed email address (case-insensitive).
+ * Ignores unverified `pending_email` and unaccepted invited accounts (`M-03`).
  *
  * @param store - Database store handle.
  * @param email - Email address.
@@ -561,24 +611,8 @@ export async function findUserByEmail(store: Store, email: string): Promise<User
   if (!mail) return null;
   const row = await one<UserRow>(
     store,
-    'SELECT * FROM users WHERE email = $1 OR pending_email = $1 ORDER BY (email = $1) DESC LIMIT 1',
-    [mail],
-  );
-  return row ? fromRow(row) : null;
-}
-
-/**
- * Finds an existing account eligible to be bound to a Resident Portal unit for `email`:
- * matches only a confirmed `email` OR an unaccepted admin invitation (`pending_email` with `password_hash = '!'`).
- * Unverified `pending_email` changes on active accounts are intentionally ignored to prevent unit takeover.
- */
-export async function findUserForPortalBind(store: Store, email: string): Promise<User | null> {
-  const mail = userKey(email);
-  if (!mail) return null;
-  const row = await one<UserRow>(
-    store,
-    "SELECT * FROM users WHERE email = $1 OR (pending_email = $1 AND password_hash = '!') ORDER BY (email = $1) DESC LIMIT 1",
-    [mail],
+    'SELECT * FROM users WHERE email = $1 AND email IS NOT NULL AND password_hash <> $2 LIMIT 1',
+    [mail, NO_PASSWORD],
   );
   return row ? fromRow(row) : null;
 }
@@ -606,17 +640,168 @@ export async function deleteUserCompletely(store: Store, username: string): Prom
   const name = userKey(username);
   if (!name) return;
   await transaction(store, async (tx) => {
-    await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM passkeys WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM push_subscriptions WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM fcm_tokens WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM email_tokens WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM user_identities WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM user_social_identities WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM resident_requests WHERE username = $1', [name]);
+    const locked = await one<{ username: string }>(
+      tx,
+      'SELECT username FROM users WHERE username = $1 FOR UPDATE',
+      [name],
+    );
+    if (!locked) return;
+    await run(
+      tx,
+      `UPDATE gate_share_invites
+       SET status = 'revoked', responded_at = now(), invited_by_user = NULL
+       WHERE status = 'pending' AND invited_by_user = $1`,
+      [name],
+    );
+    // Child tables cascade via ON DELETE CASCADE on users(username).
     await run(tx, 'DELETE FROM users WHERE username = $1', [name]);
   });
+}
+
+/**
+ * Self-service account deletion (`R-7=B`, `A4-04`).
+ * Locks `managed_gates` -> `resident_portal` -> `users` in global canonical order, refuses if caller is
+ * the sole admin of any gate (`LAST_GATE_ADMIN`) or sole server admin (`LAST_SERVER_ADMIN`), disables and
+ * clears caller's `resident_portal` bindings, revokes pending invites they sent, and deletes the user.
+ */
+export async function deleteSelfAccount(store: Store, username: string): Promise<void> {
+  const name = userKey(username);
+  if (!name) throw httpError('Account not found', 404);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const retried = await transaction(store, async (tx): Promise<boolean> => {
+      const accessGates = await all<{ phone: string; role: string }>(
+        tx,
+        'SELECT phone, role FROM gate_access WHERE username = $1',
+        [name],
+      );
+      const portalGates = await all<{ phone: string }>(
+        tx,
+        'SELECT DISTINCT phone FROM resident_portal WHERE username = $1',
+        [name],
+      );
+      const adminPhoneSet = new Set(
+        accessGates.filter((r) => r.role === 'admin').map((r) => r.phone),
+      );
+      const allPhones = [
+        ...new Set([...accessGates.map((r) => r.phone), ...portalGates.map((r) => r.phone)]),
+      ].sort();
+      const lockedPhoneSet = new Set<string>();
+
+      // 1. managed_gates in ascending phone order (FOR UPDATE for admin gates, FOR KEY SHARE for all others)
+      // so history FK locks taken by addEvent never follow the users lock.
+      for (const phone of allPhones) {
+        const locked = adminPhoneSet.has(phone)
+          ? await one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [phone])
+          : await one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR KEY SHARE', [
+              phone,
+            ]);
+        if (locked) lockedPhoneSet.add(phone);
+      }
+
+      // 2. resident_portal in (phone, code) order FOR UPDATE, restricted to gates locked in step 1
+      // so a racing portal-only gate cannot enter lockedPortalSet without a managed_gates lock.
+      const portalRows = lockedPhoneSet.size
+        ? await all<{ phone: string; code: string }>(
+            tx,
+            'SELECT phone, code FROM resident_portal WHERE username = $1 AND phone = ANY($2::text[]) ORDER BY phone, code FOR UPDATE',
+            [name, [...lockedPhoneSet]],
+          )
+        : [];
+      const lockedPortalSet = new Set(portalRows.map((r) => `${r.phone}:${r.code}`));
+
+      // 3. users (caller + all server admins) in ascending username order FOR UPDATE
+      const lockedUsers = await all<{ username: string; is_server_admin: boolean }>(
+        tx,
+        'SELECT username, is_server_admin FROM users WHERE is_server_admin = true OR username = $1 ORDER BY username FOR UPDATE',
+        [name],
+      );
+      const self = lockedUsers.find((u) => u.username === name);
+      if (!self) throw httpError('Account not found', 404);
+
+      // Re-read all gate_access and portal bindings under the user lock; retry if any new gate or slot appeared.
+      const currentAccessGates = await all<{ phone: string; role: string }>(
+        tx,
+        'SELECT phone, role FROM gate_access WHERE username = $1 ORDER BY phone',
+        [name],
+      );
+      const currentPortalRows = await all<{ phone: string; code: string }>(
+        tx,
+        'SELECT phone, code FROM resident_portal WHERE username = $1 ORDER BY phone, code',
+        [name],
+      );
+      if (
+        currentAccessGates.some(
+          (r) =>
+            !lockedPhoneSet.has(r.phone) || (r.role === 'admin' && !adminPhoneSet.has(r.phone)),
+        ) ||
+        currentPortalRows.some((r) => !lockedPortalSet.has(`${r.phone}:${r.code}`))
+      ) {
+        return true;
+      }
+
+      // Re-check sole gate admin under lock.
+      for (const { phone, role } of currentAccessGates) {
+        if (role !== 'admin') continue;
+        const admins = await all<{ username: string }>(
+          tx,
+          "SELECT username FROM gate_access WHERE phone = $1 AND role = 'admin'",
+          [phone],
+        );
+        if (admins.length === 1 && admins[0]?.username === name) {
+          throw httpError(
+            'You are the only administrator of a gate. Transfer administration before deleting your account.',
+            409,
+            'LAST_GATE_ADMIN',
+          );
+        }
+      }
+
+      // Re-check sole server admin under lock.
+      if (self.is_server_admin) {
+        const serverAdmins = lockedUsers.filter((u) => u.is_server_admin);
+        if (serverAdmins.length <= 1) {
+          throw httpError(
+            'You are the only server administrator. Promote another server administrator before deleting your account.',
+            409,
+            'LAST_SERVER_ADMIN',
+          );
+        }
+      }
+
+      const disabledPortalGates = [...new Set(currentPortalRows.map((r) => r.phone))].sort();
+      const portalSet = new Set(disabledPortalGates);
+      const affectedGates = [
+        ...new Set([...currentAccessGates.map((r) => r.phone), ...disabledPortalGates]),
+      ].sort();
+
+      const now = new Date().toISOString();
+      if (currentPortalRows.length > 0) {
+        await run(
+          tx,
+          "UPDATE resident_portal SET enabled = FALSE, username = NULL, email = '', updated_by = $2, updated_at = $3 WHERE username = $1",
+          [name, name, now],
+        );
+      }
+
+      await deleteUserCompletely(tx, name);
+      for (const phone of affectedGates) {
+        await addEvent(tx, phone, {
+          user: name,
+          action: 'access',
+          summary: portalSet.has(phone)
+            ? `${name} deleted their account (portal deactivated)`
+            : `${name} deleted their account`,
+        });
+      }
+      return false;
+    });
+    if (!retried) return;
+  }
+  throw httpError(
+    'Your account access changed while deleting. Please try again.',
+    409,
+    'ACCOUNT_ACCESS_CHANGED',
+  );
 }
 
 /** True when `password` matches the user's current password. */
@@ -929,6 +1114,11 @@ export async function clearUserMfa(
       name,
     ]);
     await run(tx, 'UPDATE sessions SET strong_at = NULL WHERE username = $1', [name]);
+    await run(
+      tx,
+      'UPDATE oauth_grants SET strong_at = NULL WHERE username = $1 AND strong_at IS NOT NULL',
+      [name],
+    );
     return { passkeysRemoved, biometricKeysRemoved };
   });
 }
@@ -985,9 +1175,11 @@ export interface SessionInfo {
   strongAt: number | null;
   passwordStepUpUntil: number | null;
   createdAt: number;
+  signedInAt: number;
   client: SessionClient;
   mcpGrant: McpGrant | null;
   oauthGrantId: string | null;
+  oauthClientType: 'alexa' | 'mcp' | null;
   authClass: SessionAuthClass;
 }
 
@@ -1064,16 +1256,19 @@ export async function createSession(
     mcpGrant = null,
     gate = null,
     authClass = 'full',
+    signedInAt,
   }: {
     strong?: boolean;
     client?: SessionClient;
     mcpGrant?: McpGrant | null;
     gate?: string | null;
     authClass?: SessionAuthClass;
+    signedInAt?: number | string | Date;
   } = {},
 ): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date().toISOString();
+  const signedInIso = signedInAt !== undefined ? new Date(signedInAt).toISOString() : now;
   const sanitizedGrant = mcpGrant ? sanitizeMcpGrant(mcpGrant) : null;
   const effectiveClass: SessionAuthClass =
     authClass === 'social_resident' ? 'social_resident' : 'full';
@@ -1081,11 +1276,12 @@ export async function createSession(
   const effectiveStrong = effectiveClass === 'social_resident' ? false : strong;
   await run(
     store,
-    'INSERT INTO sessions (token_hash, username, created_at, last_seen, strong_at, client, mcp_grant, gate, auth_class) VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb, $7, $8)',
+    'INSERT INTO sessions (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, mcp_grant, gate, auth_class) VALUES ($1, $2, $3, $4, $3, $5, $6, $7::jsonb, $8, $9)',
     [
       tokenHash(token),
       userKey(username),
       now,
+      signedInIso,
       effectiveStrong ? now : null,
       client,
       sanitizedGrant ? JSON.stringify(sanitizedGrant) : null,
@@ -1237,14 +1433,20 @@ export async function findSession(
     strong_at: string | null;
     password_step_up_until?: string | null;
     created_at: string;
+    signed_in_at?: string | null;
     client?: string | null;
     mcp_grant?: unknown;
     oauth_grant_id?: string | null;
+    oauth_client_type?: string | null;
     expires_at?: string | null;
     auth_class?: string | null;
   }>(
     store,
-    'SELECT username, gate, last_seen, strong_at, password_step_up_until, created_at, client, mcp_grant, oauth_grant_id, expires_at, auth_class FROM sessions WHERE token_hash = $1',
+    `SELECT s.username, s.gate, s.last_seen, s.strong_at, s.password_step_up_until, s.created_at, s.signed_in_at,
+            s.client, s.mcp_grant, s.oauth_grant_id, s.expires_at, s.auth_class, g.client_type AS oauth_client_type
+     FROM sessions s
+     LEFT JOIN oauth_grants g ON g.id = s.oauth_grant_id
+     WHERE s.token_hash = $1`,
     [hash],
   );
   if (!row) return null;
@@ -1292,9 +1494,16 @@ export async function findSession(
           ? new Date(row.password_step_up_until).getTime()
           : null,
     createdAt: new Date(row.created_at).getTime(),
+    signedInAt: row.signed_in_at
+      ? new Date(row.signed_in_at).getTime()
+      : new Date(row.created_at).getTime(),
     client,
     mcpGrant: sanitizeMcpGrant(row.mcp_grant),
     oauthGrantId,
+    oauthClientType:
+      row.oauth_client_type === 'alexa' || row.oauth_client_type === 'mcp'
+        ? row.oauth_client_type
+        : null,
     authClass,
   };
 }

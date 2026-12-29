@@ -17,7 +17,12 @@ import {
 import type { TransportsConfig } from '../config.ts';
 import { httpError } from '../errors.ts';
 import { defaultNetPortFor } from './link-target.ts';
-import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
+import {
+  abortProtocolError,
+  linkError,
+  requireGateMasterCode,
+  scrubLinkTargets,
+} from './node-stream.ts';
 import {
   TCP_CONNECT_TIMEOUT_MS,
   validateNetworkTarget,
@@ -176,32 +181,47 @@ class RelayConnection {
     fn?.();
   }
 
-  // Writes a frame immediately; rejects if the socket is already closed or errors during write.
+  assertNotAborted(): void {
+    if (this.signal?.aborted) throw abortProtocolError(this.signal);
+  }
+
+  // Writes a frame immediately; rejects if aborted, closed, or errored (preserving socket for `01 0C 03` teardown).
   write(frame: Uint8Array): Promise<void> {
+    if (this.signal?.aborted) return Promise.reject(abortProtocolError(this.signal));
     if (this.failure) return Promise.reject(this.failure);
     if (this.closed || this.socket.destroyed || !this.socket.writable) {
       return Promise.reject(linkError('The gate closed the relay connection', 502, this.shown));
     }
-    return new Promise((resolve, reject) => {
-      this.socket.write(frame, (err) => {
-        if (err) {
-          reject(socketFailure('Failed to send relay command to gate', this.shown, err));
-          return;
-        }
-        resolve();
-      });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortProtocolError(this.signal as AbortSignal));
+    };
+    this.signal?.addEventListener('abort', onAbort, { once: true });
+    this.socket.write(frame, (err) => {
+      if (settled) return;
+      settled = true;
+      this.signal?.removeEventListener('abort', onAbort);
+      if (err) {
+        reject(socketFailure('Failed to send relay command to gate', this.shown, err));
+        return;
+      }
+      resolve();
     });
+    return promise;
   }
 
   // Reads exactly `length` bytes, throwing `ReadTimeoutError` if the per-frame timer expires.
   readExact(length: number): Promise<Buffer> {
+    if (this.signal?.aborted) {
+      return Promise.reject(abortProtocolError(this.signal));
+    }
     if (this.buffer.length >= length) {
       const out = this.buffer.subarray(0, length);
       this.buffer = this.buffer.subarray(length);
       return Promise.resolve(out);
-    }
-    if (this.signal?.aborted) {
-      return Promise.reject(linkError('Relay operation was cancelled', 502));
     }
     if (this.failure) return Promise.reject(this.failure);
     if (this.closed) {
@@ -210,48 +230,52 @@ class RelayConnection {
       );
     }
 
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        clearTimeout(timer);
-        if (this.signal) this.signal.removeEventListener('abort', onAbort);
-        if (this.waiter === onEvent) this.waiter = null;
-      };
-      const finishError = (err: Error) => {
-        if (settled) return;
+    const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      this.signal?.removeEventListener('abort', onAbort);
+      if (this.waiter === onEvent) this.waiter = null;
+    };
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAbort = () => finishError(abortProtocolError(this.signal as AbortSignal));
+    const timer = setTimeout(() => finishError(new ReadTimeoutError()), this.readTimeoutMs);
+    timer.unref();
+    this.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const onEvent = () => {
+      if (settled) return;
+      if (this.signal?.aborted) {
+        finishError(abortProtocolError(this.signal));
+        return;
+      }
+      if (this.buffer.length >= length) {
         settled = true;
         cleanup();
-        reject(err);
-      };
-      const onAbort = () => finishError(linkError('Relay operation was cancelled', 502));
-      const timer = setTimeout(() => finishError(new ReadTimeoutError()), this.readTimeoutMs);
-      timer.unref();
-      if (this.signal) this.signal.addEventListener('abort', onAbort, { once: true });
-
-      const onEvent = () => {
-        if (settled) return;
-        if (this.buffer.length >= length) {
-          settled = true;
-          cleanup();
-          const out = this.buffer.subarray(0, length);
-          this.buffer = this.buffer.subarray(length);
-          resolve(out);
-          return;
-        }
-        if (this.failure) {
-          finishError(this.failure);
-          return;
-        }
-        if (this.closed) {
-          finishError(
-            linkError('The gate closed the relay connection before replying', 502, this.shown),
-          );
-          return;
-        }
-        this.waiter = onEvent;
-      };
+        const out = this.buffer.subarray(0, length);
+        this.buffer = this.buffer.subarray(length);
+        resolve(out);
+        return;
+      }
+      if (this.failure) {
+        finishError(this.failure);
+        return;
+      }
+      if (this.closed) {
+        finishError(
+          linkError('The gate closed the relay connection before replying', 502, this.shown),
+        );
+        return;
+      }
       this.waiter = onEvent;
-    });
+    };
+    this.waiter = onEvent;
+    return promise;
   }
 
   // Sends fire-and-forget `01 0C 03` (no reply awaited) and destroys the socket immediately on flush or fallback.
@@ -275,31 +299,47 @@ class RelayConnection {
 }
 
 // Opens a fresh TCP connection to the SSRF-vetted pinned IP.
-function connectRelaySocket(target: NetworkTarget, connectTimeoutMs: number): Promise<net.Socket> {
+function connectRelaySocket(
+  target: NetworkTarget,
+  connectTimeoutMs: number,
+  signal?: AbortSignal,
+): Promise<net.Socket> {
+  if (signal?.aborted) return Promise.reject(abortProtocolError(signal));
   const shown = `${target.ip}:${target.port}`;
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({
-      host: target.ip,
-      port: target.port,
-      family: target.family,
-    });
-    socket.setNoDelay(true);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(linkError('Could not connect to the gate (timed out)', 502, shown));
-    }, connectTimeoutMs);
-    timer.unref();
-    socket.once('error', (err) => {
-      clearTimeout(timer);
-      socket.destroy();
-      reject(socketFailure('Could not connect to the gate', shown, err));
-    });
-    socket.once('connect', () => {
-      clearTimeout(timer);
-      socket.removeAllListeners('error');
-      resolve(socket);
-    });
+  const { promise, resolve, reject } = Promise.withResolvers<net.Socket>();
+  const socket = net.createConnection({
+    host: target.ip,
+    port: target.port,
+    family: target.family,
   });
+  socket.setNoDelay(true);
+  const cleanup = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  };
+  const onAbort = () => {
+    cleanup();
+    socket.destroy();
+    reject(abortProtocolError(signal as AbortSignal));
+  };
+  const timer = setTimeout(() => {
+    cleanup();
+    socket.destroy();
+    reject(linkError('Could not connect to the gate (timed out)', 502, shown));
+  }, connectTimeoutMs);
+  timer.unref();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  socket.once('error', (err) => {
+    cleanup();
+    socket.destroy();
+    reject(socketFailure('Could not connect to the gate', shown, err));
+  });
+  socket.once('connect', () => {
+    cleanup();
+    socket.removeAllListeners('error');
+    resolve(socket);
+  });
+  return promise;
 }
 
 // Validates the target, opens one fresh TCP socket, authenticates with `01 18 03`, runs `fn`, and closes with `01 0C 03`.
@@ -308,6 +348,7 @@ async function withRelaySession<T>(
   options: Series1812RelayOptions,
   fn: (conn: RelayConnection, budget: RetryBudget) => Promise<T>,
 ): Promise<T> {
+  if (options.signal?.aborted) throw abortProtocolError(options.signal);
   const masterCode = Number(requireGateMasterCode(gate.masterCode));
   const port = gate.netPort ?? defaultNetPortFor('series1812');
   const target = await validateNetworkTarget(
@@ -315,13 +356,14 @@ async function withRelaySession<T>(
     port,
     options.network,
     options.lookup,
+    options.signal,
   );
   const connectTimeoutMs = options.timing?.connectTimeoutMs ?? TCP_CONNECT_TIMEOUT_MS;
   const readTimeoutMs = options.timing?.readTimeoutMs ?? RELAY_1812_READ_TIMEOUT_MS;
   const maxRetries = options.timing?.maxRetries ?? RELAY_1812_MAX_RETRIES;
   const budget: RetryBudget = { retries: 0, maxRetries };
 
-  const socket = await connectRelaySocket(target, connectTimeoutMs);
+  const socket = await connectRelaySocket(target, connectTimeoutMs, options.signal);
   const conn = new RelayConnection(
     socket,
     `${target.ip}:${target.port}`,
@@ -353,6 +395,13 @@ async function authenticate(
         throw linkError('The gate did not respond to the relay login', 502);
       }
       throw err;
+    }
+    // Bytes 0..7 and 10..15 are not gated without a real 1812 capture or DKS1812.exe.c:92040-92118 confirmation.
+    if (reply.length !== 16) {
+      if (!consumeRetry(budget)) {
+        throw linkError('The gate returned an invalid relay login reply', 502);
+      }
+      continue;
     }
     const boardCode = ((reply[8] ?? 0) << 8) | (reply[9] ?? 0);
     if (boardCode !== masterCode) {
@@ -405,9 +454,13 @@ async function sendRelayCommand(
   let nextIsStatus = false;
 
   while (true) {
+    conn.assertNotAborted();
     const frame = nextIsStatus ? RELAY_1812_STATUS_FRAME : cmdFrame;
     const expectedLen = nextIsStatus ? 7 : 3;
-    if (!nextIsStatus && active) beforeOpenDispatch?.();
+    if (!nextIsStatus && active) {
+      beforeOpenDispatch?.();
+      conn.assertNotAborted();
+    }
     sent.push(frame);
     await conn.write(frame);
 
@@ -448,7 +501,7 @@ async function sendRelayCommand(
     if (!consumeRetry(budget)) {
       throw linkError('The gate did not acknowledge the relay command', 502);
     }
-    if (reply.length === 3 && reply[1] === 0x16) {
+    if (reply.length === 3 && reply[0] === 0x11 && reply[1] === 0x16) {
       nextIsStatus = true;
     }
   }

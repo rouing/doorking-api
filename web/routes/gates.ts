@@ -106,8 +106,121 @@ export function gatesRoutes(modules: Modules): Route[] {
     mailTo,
     securityAlert,
     sendInvite,
+    sendShareInviteEmail,
     sendVerification,
   } = modules.mail;
+  const callerIsServerAdmin = async (username: string, isApiKey: boolean): Promise<boolean> =>
+    !isApiKey && Boolean((await dk.getUser(store, username))?.isServerAdmin);
+  type LockedGateUserGuard =
+    | { ok: false; reply: Reply }
+    | {
+        ok: true;
+        targetRow: {
+          username: string;
+          is_server_admin: boolean;
+          email: string | null;
+          password_hash: string;
+        };
+        lockedRole: dk.GateRole | null;
+        portalRows: Array<{ code: string; email: string }>;
+      };
+  const lockAndGuardGateUser = async (
+    tx: dk.Store,
+    phone: string,
+    target: string,
+    actorUsername: string,
+    actorIsServerAdmin: boolean,
+    opts: {
+      requireAccess: boolean;
+      checkShared: boolean;
+      lockGateForUpdate?: boolean;
+      lockPortal?: boolean;
+      skipGuardsForNewMember?: boolean;
+    },
+  ): Promise<LockedGateUserGuard> => {
+    const phoneKey = dk.phoneDigits(phone);
+    // Global lock order (A4-04): managed_gates -> resident_portal -> users -> gate_share_invites.
+    await dk.one(
+      tx,
+      opts.lockGateForUpdate
+        ? 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE'
+        : 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR KEY SHARE',
+      [phoneKey],
+    );
+    const portalRows = opts.lockPortal
+      ? await dk.all<{ code: string; email: string }>(
+          tx,
+          'SELECT code, email FROM resident_portal WHERE phone = $1 AND username = $2 ORDER BY code FOR UPDATE',
+          [phoneKey, target],
+        )
+      : [];
+    const lockedUsers = await dk.all<{
+      username: string;
+      is_server_admin: boolean;
+      email: string | null;
+      password_hash: string;
+    }>(
+      tx,
+      'SELECT username, is_server_admin, email, password_hash FROM users WHERE username = ANY($1::text[]) ORDER BY username FOR UPDATE',
+      [[...new Set([target, actorUsername])].sort()],
+    );
+    const targetRow = lockedUsers.find((u) => u.username === target);
+    const lockedRole = targetRow ? await dk.accessOf(tx, phoneKey, target) : null;
+    if (opts.requireAccess && (!targetRow || !lockedRole)) {
+      return { ok: false, reply: [404, { error: `"${target}" has no access to this gate` }] };
+    }
+    if (!targetRow || (!lockedRole && opts.skipGuardsForNewMember)) {
+      return {
+        ok: true,
+        targetRow: targetRow ?? {
+          username: target,
+          is_server_admin: false,
+          email: null,
+          password_hash: '',
+        },
+        lockedRole,
+        portalRows,
+      };
+    }
+    if (targetRow.is_server_admin && !actorIsServerAdmin) {
+      return {
+        ok: false,
+        reply: [
+          403,
+          {
+            error: 'Only a server administrator can modify a server administrator account.',
+            code: 'SERVER_ADMIN_REQUIRED',
+          },
+        ],
+      };
+    }
+    if (opts.checkShared && !actorIsServerAdmin) {
+      const otherAccess = await dk.one(
+        tx,
+        'SELECT 1 AS x FROM gate_access WHERE username = $1 AND phone <> $2 LIMIT 1',
+        [target, phoneKey],
+      );
+      const otherPortal = await dk.one(
+        tx,
+        'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE AND phone <> $2 LIMIT 1',
+        [target, phoneKey],
+      );
+      if (otherAccess || otherPortal) {
+        return {
+          ok: false,
+          reply: [
+            409,
+            {
+              error:
+                'This account has access to multiple gates and cannot be modified by a single-gate administrator.',
+              code: 'USER_SHARED_ACROSS_GATES',
+            },
+          ],
+        };
+      }
+    }
+    return { ok: true, targetRow, lockedRole, portalRows };
+  };
   const platformEmailCtx: dk.PlatformEmailContext = {
     enabled: Boolean(mailer),
     from: config.email.from,
@@ -116,6 +229,7 @@ export function gatesRoutes(modules: Modules): Route[] {
   const { snapRunOf } = modules.snapshots;
   const {
     accountBusy,
+    acquireAccount,
     applyResidentsPull,
     lockKeyOf,
     addingJobOf,
@@ -124,6 +238,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     publicJobFor,
     pulledMode,
     recordGateState,
+    releaseAccount,
     roleText,
     startLoginCheck,
     startPull,
@@ -559,7 +674,7 @@ export function gatesRoutes(modules: Modules): Route[] {
       const busyError = direct
         ? 'A gate connection is running on this connection target. Try again when it finishes.'
         : 'A gate connection is running with this DKS login. Try again when it finishes.';
-      if (accountBusy(adding)) return [409, { error: busyError }];
+      if (await accountBusy(adding)) return [409, { error: busyError }];
       if (!direct) {
         const refused = await dksLoginRefusal(link.user, link.pw);
         if (refused) return refused;
@@ -570,21 +685,29 @@ export function gatesRoutes(modules: Modules): Route[] {
         session.user,
         bridgeClaim,
       );
-      if (bridgeClaim) modules.bridges.promotePendingToRegistered(bridgeClaim.id, 'assigned');
-      // Checked and claimed with nothing in between, so two adds at once can't both start.
-      if (accountBusy(adding) || currentJob(phoneNumber).state === 'running') {
+      const claim = await acquireAccount(adding).catch(async (err: unknown) => {
+        await dk.deletePendingGate(store, phoneNumber);
+        if (err && typeof err === 'object' && 'status' in err && err.status === 409) return null;
+        throw err;
+      });
+      if (!claim) return [409, { error: 'Try again in a moment.' }];
+      if (currentJob(phoneNumber).state === 'running') {
+        releaseAccount(claim);
         await dk.deletePendingGate(store, phoneNumber);
         return [409, { error: 'Try again in a moment.' }];
       }
+      if (bridgeClaim) modules.bridges.promotePendingToRegistered(bridgeClaim.id, 'assigned');
       logger('gates').info`${session.user} is adding gate ${phoneNumber} (${connType})`;
       try {
         void startPull(
           adding,
           'residents',
+          claim,
           { adding: true },
           { prepare: () => dk.setPrefs(store, phoneNumber, { gateConfig }) },
         );
       } catch (err) {
+        releaseAccount(claim);
         await dk.deletePendingGate(store, phoneNumber);
         throw err;
       }
@@ -915,7 +1038,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         let startedCheck = false;
         const refused = await withAccount(
           gate,
-          async (): Promise<Reply | null> => {
+          async (claim): Promise<Reply | null> => {
             const refusal =
               (await profileChangeRefusal(gate, profile, connType, link.serialBaud)) ??
               (await connTypeChangeRefusal(gate, connType));
@@ -936,8 +1059,8 @@ export function gatesRoutes(modules: Modules): Route[] {
               return null;
             }
             if (branch === 'check') {
-              // Claim jobs synchronously before withAccount releases relayCalls in finally.
-              void startLoginCheck(trial);
+              // Hand claim to startLoginCheck before withAccount's finally runs.
+              void startLoginCheck(trial, claim);
               startedCheck = true;
             }
             return null;
@@ -1169,6 +1292,7 @@ export function gatesRoutes(modules: Modules): Route[] {
             email: body.email,
             createdBy: session.user,
             invite,
+            isServerAdmin: false,
           });
           await dk.grantAccess(tx, gate.phoneNumber, created.username, role, session.user);
           if (hasExplicitSso) {
@@ -1225,12 +1349,34 @@ export function gatesRoutes(modules: Modules): Route[] {
         'gate-admin',
         async ({ session, gate, params }) => {
           if (!(await canSendForGate(gate.phoneNumber))) return [503, { error: NO_EMAIL }];
-          const user = await dk.getUser(store, params.username);
-          if (!user || !(await dk.accessOf(store, gate.phoneNumber, user.username)))
-            return [404, { error: `"${dk.userKey(params.username)}" has no access to this gate` }];
-          if (!user.invited)
-            return [409, { error: `${user.username} has already accepted their invitation` }];
-          await sendInvite(user.username, session.user, gate.phoneNumber);
+          const target = dk.userKey(params.username);
+          const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
+          const checked = await dk.transaction(
+            store,
+            async (tx): Promise<{ ok: false; reply: Reply } | { ok: true; username: string }> => {
+              const guard = await lockAndGuardGateUser(
+                tx,
+                gate.phoneNumber,
+                target,
+                session.user,
+                isAdmin,
+                { requireAccess: true, checkShared: true },
+              );
+              if (!guard.ok) return guard;
+              if (guard.targetRow.password_hash !== '!') {
+                return {
+                  ok: false,
+                  reply: [
+                    409,
+                    { error: `${guard.targetRow.username} has already accepted their invitation` },
+                  ],
+                };
+              }
+              return { ok: true, username: guard.targetRow.username };
+            },
+          );
+          if (!checked.ok) return checked.reply;
+          await sendInvite(checked.username, session.user, gate.phoneNumber);
           return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
         },
       ),
@@ -1239,40 +1385,142 @@ export function gatesRoutes(modules: Modules): Route[] {
       route('POST', `${G}/share`, 'gate-admin', async ({ session, gate, body }) => {
         const role = dk.checkRole(body.role || 'readonly');
         const rawTarget = dk.bodyText(body.username ?? body.identifier ?? body.email, 'username');
-        const target = await dk.grantAccess(store, gate.phoneNumber, rawTarget, role, session.user);
-        const [name, site] = await Promise.all([
-          gateName(gate.phoneNumber),
-          siteNameOf(gate.phoneNumber),
-        ]);
-        await accessEmail(
-          target,
-          (user) =>
-            dk.messages.accessGranted(
-              appUrlForGate(gate.phoneNumber),
-              user.username,
-              session.user,
-              name,
-              roleText(role),
-              { brandName: site || undefined },
-            ),
-          gate.phoneNumber,
+        const lookup = dk.userKey(rawTarget);
+        const matched = lookup
+          ? (await dk.getUser(store, lookup)) || (await dk.findUserByEmail(store, lookup))
+          : null;
+        if (!matched) {
+          return [404, { error: `There is no user "${lookup}"` }];
+        }
+        const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
+        const txResult = await dk.transaction(
+          store,
+          async (
+            tx,
+          ): Promise<
+            | { kind: 'updated' }
+            | { kind: 'invited'; shareInvite: dk.GateShareInvite }
+            | { kind: 'refused'; reply: Reply }
+          > => {
+            await dk.one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+              gate.phoneNumber,
+            ]);
+            const lockedUsers = await dk.all<{ username: string; is_server_admin: boolean }>(
+              tx,
+              'SELECT username, is_server_admin FROM users WHERE username = ANY($1::text[]) ORDER BY username FOR UPDATE',
+              [[...new Set([matched.username, session.user])].sort()],
+            );
+            const targetRow = lockedUsers.find((u) => u.username === matched.username);
+            if (!targetRow) {
+              return { kind: 'refused', reply: [404, { error: `There is no user "${lookup}"` }] };
+            }
+            const lockedRole = await dk.accessOf(tx, gate.phoneNumber, matched.username);
+            if (lockedRole && lockedRole !== 'resident') {
+              if (targetRow.is_server_admin && !isAdmin) {
+                return {
+                  kind: 'refused',
+                  reply: [
+                    403,
+                    {
+                      error:
+                        'Only a server administrator can modify a server administrator account.',
+                      code: 'SERVER_ADMIN_REQUIRED',
+                    },
+                  ],
+                };
+              }
+              await dk.setRole(tx, gate.phoneNumber, matched.username, role);
+              return { kind: 'updated' };
+            }
+            const shareInvite = await dk.createShareInvite(
+              tx,
+              {
+                phone: gate.phoneNumber,
+                targetUsername: matched.username,
+                role,
+                portalCode: null,
+                actor: { kind: 'user', username: session.user },
+              },
+              { inTx: true },
+            );
+            return { kind: 'invited', shareInvite };
+          },
         );
+        if (txResult.kind === 'refused') return txResult.reply;
+        if (txResult.kind === 'updated') {
+          const [name, site] = await Promise.all([
+            gateName(gate.phoneNumber),
+            siteNameOf(gate.phoneNumber),
+          ]);
+          await accessEmail(
+            matched.username,
+            (user) =>
+              dk.messages.roleChanged(
+                appUrlForGate(gate.phoneNumber),
+                user.username,
+                session.user,
+                name,
+                roleText(role),
+                { brandName: site || undefined },
+              ),
+            gate.phoneNumber,
+          );
+          await dk.addEvent(store, gate.phoneNumber, {
+            user: session.user,
+            action: 'access',
+            summary: `Changed ${matched.username} to ${roleText(role)}`,
+          });
+          return [200, { users: await dk.gateUsers(store, gate.phoneNumber), invited: false }];
+        }
+        await sendShareInviteEmail(matched.username, session.user, gate.phoneNumber, role, null);
         await dk.addEvent(store, gate.phoneNumber, {
           user: session.user,
           action: 'access',
-          summary: `Shared the gate with ${target} (${roleText(role)})`,
+          summary: `Invited ${matched.username} to ${roleText(role)} access`,
         });
         logger('gates')
-          .info`${session.user} shared gate ${gate.phoneNumber} with ${target} (${role})`;
-        await gateAlert(
-          gate.phoneNumber,
-          'Gate user added',
-          `${session.user} shared the gate with ${target} (${roleText(role)}).`,
-          'adminAudit',
-        ).catch(logged('email', 'Admin audit alert not sent'));
-        return [200, { users: await dk.gateUsers(store, gate.phoneNumber) }];
+          .info`${session.user} invited ${matched.username} to gate ${gate.phoneNumber} (${role})`;
+        return [
+          202,
+          {
+            users: await dk.gateUsers(store, gate.phoneNumber),
+            invited: true,
+            shareInvite: txResult.shareInvite,
+          },
+        ];
       }),
     ),
+    webOnly(
+      route('GET', `${G}/share-invites`, 'gate-admin', async ({ gate }) => [
+        200,
+        { invites: await dk.listGateShareInvites(store, gate.phoneNumber) },
+      ]),
+    ),
+    webOnly(
+      route('DELETE', `${G}/share-invites/:id`, 'gate-admin', async ({ gate, params }) => {
+        await dk.revokeGateShareInvite(store, gate.phoneNumber, params.id);
+        return [200, { revoked: true }];
+      }),
+    ),
+    route('GET', '/api/admin/login-audit', 'user', async ({ session, req }) => {
+      const caller = await dk.getUser(store, session.user);
+      if (!caller?.isServerAdmin) {
+        return [
+          403,
+          {
+            error: 'Server administrator access is required.',
+            code: 'SERVER_ADMIN_REQUIRED',
+          },
+        ];
+      }
+      const query = req.query as Record<string, string | undefined>;
+      const entries = await dk.listServerLoginAudit(store, {
+        limit: dk.queryInt(query.limit, 'limit', { fallback: 100 }),
+        outcome: query.outcome === 'failed' ? 'failed' : '',
+        gatePhone: typeof query.gatePhone === 'string' ? query.gatePhone : '',
+      });
+      return [200, { entries }];
+    }),
     webOnly(
       route(
         'PUT',
@@ -1281,9 +1529,6 @@ export function gatesRoutes(modules: Modules): Route[] {
         async ({ session, gate, params, body }) => {
           const target = dk.userKey(params.username);
           if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
-          if (!(await dk.accessOf(store, gate.phoneNumber, target))) {
-            return [404, { error: `"${target}" has no access to this gate` }];
-          }
           const hasRole = body.role !== undefined;
           const hasEmail = body.email !== undefined;
           const hasPhone = body.phone !== undefined;
@@ -1304,18 +1549,6 @@ export function gatesRoutes(modules: Modules): Route[] {
             : null;
           const nextEmail = hasEmail ? dk.checkEmail(body.email) : '';
           const nextPhone = hasPhone ? dk.checkUserPhone(body.phone) : '';
-          if (hasEmail && !nextEmail) {
-            const portalUnits = await dk.ownedPortalUnits(store, gate.phoneNumber, target);
-            if (portalUnits.length > 0) {
-              return [
-                400,
-                {
-                  error:
-                    'Cannot clear email while resident portal access is enabled for this user.',
-                },
-              ];
-            }
-          }
           let nextSsoMode: dk.SsoMode | null = null;
           if (hasSso) {
             if (body.ssoMode !== undefined) {
@@ -1326,30 +1559,149 @@ export function gatesRoutes(modules: Modules): Route[] {
               return [400, { error: 'ssoMode is required when setting ssoProviderId' }];
             }
           }
-          await dk.transaction(store, async (tx) => {
-            if (nextRole) await dk.setRole(tx, gate.phoneNumber, target, nextRole);
-            if (hasSso && nextSsoMode !== null) {
-              await dk.setUserGateSso(tx, gate.phoneNumber, target, {
-                ssoMode: nextSsoMode,
-                ssoProviderId:
-                  body.ssoProviderId === undefined ? null : (body.ssoProviderId as string | null),
-              });
-            }
-            if (hasEmail || hasPhone) {
-              await dk.adminUpdateUserContact(tx, {
-                username: target,
-                ...(hasEmail && { email: body.email }),
-                ...(hasPhone && { phone: body.phone }),
-              });
-            }
-            if (hasEmail) {
-              await dk.run(
+          const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
+          const txResult = await dk.transaction(
+            store,
+            async (
+              tx,
+            ): Promise<
+              | { kind: 'updated' }
+              | { kind: 'invited'; shareInvite: dk.GateShareInvite }
+              | { kind: 'refused'; reply: Reply }
+            > => {
+              const guard = await lockAndGuardGateUser(
                 tx,
-                'UPDATE resident_portal SET email = $3 WHERE phone = $1 AND username = $2',
-                [gate.phoneNumber, target, nextEmail],
+                gate.phoneNumber,
+                target,
+                session.user,
+                isAdmin,
+                {
+                  requireAccess: false,
+                  checkShared: hasEmail || hasPhone,
+                  lockGateForUpdate: true,
+                  lockPortal: true,
+                  skipGuardsForNewMember: true,
+                },
               );
-            }
-          });
+              if (!guard.ok) return { kind: 'refused', reply: guard.reply };
+              const { targetRow, lockedRole, portalRows } = guard;
+              // A2-04: existing non-members requesting a staff role go through invite-only 202 with no contact/SSO mutation.
+              if (!lockedRole) {
+                if (!targetRow.password_hash || !nextRole || nextRole === 'resident') {
+                  return {
+                    kind: 'refused',
+                    reply: [404, { error: `"${target}" has no access to this gate` }],
+                  };
+                }
+                if (hasEmail || hasPhone || hasSso) {
+                  return {
+                    kind: 'refused',
+                    reply: [
+                      400,
+                      {
+                        error:
+                          'Cannot modify contact or SSO settings for a user without access to this gate.',
+                      },
+                    ],
+                  };
+                }
+                const shareInvite = await dk.createShareInvite(
+                  tx,
+                  {
+                    phone: gate.phoneNumber,
+                    targetUsername: target,
+                    role: nextRole,
+                    portalCode: null,
+                    actor: { kind: 'user', username: session.user },
+                  },
+                  { inTx: true },
+                );
+                return { kind: 'invited', shareInvite };
+              }
+              if (hasEmail && !nextEmail) {
+                const activePortal =
+                  portalRows.length > 0 &&
+                  (await dk.ownedPortalUnits(tx, gate.phoneNumber, target)).length > 0;
+                if (activePortal) {
+                  return {
+                    kind: 'refused',
+                    reply: [
+                      400,
+                      {
+                        error:
+                          'Cannot clear email while resident portal access is enabled for this user.',
+                      },
+                    ],
+                  };
+                }
+              }
+              const elevatingToStaff = Boolean(
+                nextRole && nextRole !== 'resident' && lockedRole === 'resident',
+              );
+              if (nextRole && !elevatingToStaff) {
+                await dk.setRole(tx, gate.phoneNumber, target, nextRole);
+              }
+              if (hasSso && nextSsoMode !== null) {
+                await dk.setUserGateSso(tx, gate.phoneNumber, target, {
+                  ssoMode: nextSsoMode,
+                  ssoProviderId:
+                    body.ssoProviderId === undefined ? null : (body.ssoProviderId as string | null),
+                });
+              }
+              if (hasEmail || hasPhone) {
+                await dk.adminUpdateUserContact(tx, {
+                  username: target,
+                  ...(hasEmail && { email: body.email }),
+                  ...(hasPhone && { phone: body.phone }),
+                });
+              }
+              if (hasEmail) {
+                const changedCodes = portalRows
+                  .filter((row) => row.email.trim().toLowerCase() !== nextEmail.toLowerCase())
+                  .map((row) => row.code);
+                if (changedCodes.length) {
+                  await dk.revokePendingPortalInvites(tx, gate.phoneNumber, changedCodes);
+                }
+                await dk.run(
+                  tx,
+                  'UPDATE resident_portal SET email = $3 WHERE phone = $1 AND username = $2',
+                  [gate.phoneNumber, target, nextEmail],
+                );
+              }
+              if (elevatingToStaff && nextRole) {
+                const shareInvite = await dk.createShareInvite(
+                  tx,
+                  {
+                    phone: gate.phoneNumber,
+                    targetUsername: target,
+                    role: nextRole,
+                    portalCode: null,
+                    actor: { kind: 'user', username: session.user },
+                  },
+                  { inTx: true },
+                );
+                return { kind: 'invited', shareInvite };
+              }
+              return { kind: 'updated' };
+            },
+          );
+          if (txResult.kind === 'refused') return txResult.reply;
+          if (txResult.kind === 'invited' && nextRole) {
+            await sendShareInviteEmail(target, session.user, gate.phoneNumber, nextRole, null);
+            await dk.addEvent(store, gate.phoneNumber, {
+              user: session.user,
+              action: 'access',
+              summary: `Invited ${target} to ${roleText(nextRole)} access`,
+            });
+            return [
+              202,
+              {
+                users: await dk.gateUsers(store, gate.phoneNumber),
+                invited: true,
+                shareInvite: txResult.shareInvite,
+              },
+            ];
+          }
           const changes: string[] = [];
           if (nextRole) {
             gateEvents.closeForUser(target, gate.phoneNumber);
@@ -1404,31 +1756,55 @@ export function gatesRoutes(modules: Modules): Route[] {
         async ({ session, gate, params, body }) => {
           const target = dk.userKey(params.username);
           if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
-          const targetUser = await dk.getUser(store, target);
-          if (!targetUser || !(await dk.accessOf(store, gate.phoneNumber, target))) {
-            return [404, { error: `"${target}" has no access to this gate` }];
-          }
           const hasTemp =
             body.password !== undefined && body.password !== null && body.password !== '';
           if (hasTemp && typeof body.password !== 'string') {
             return [400, { error: 'Password must be a string' }];
           }
           const tempPassword = hasTemp ? dk.checkPassword(body.password) : undefined;
-          const { sessionsRevoked } = await dk.forcePasswordReset(store, target, tempPassword);
+          const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
+          const result = await dk.transaction(
+            store,
+            async (
+              tx,
+            ): Promise<
+              | { ok: false; reply: Reply }
+              | { ok: true; sessionsRevoked: number; email: string | null; invited: boolean }
+            > => {
+              const guard = await lockAndGuardGateUser(
+                tx,
+                gate.phoneNumber,
+                target,
+                session.user,
+                isAdmin,
+                { requireAccess: true, checkShared: true },
+              );
+              if (!guard.ok) return guard;
+              const { sessionsRevoked } = await dk.forcePasswordReset(tx, target, tempPassword);
+              return {
+                ok: true,
+                sessionsRevoked,
+                email: guard.targetRow.email,
+                invited: guard.targetRow.password_hash === '!',
+              };
+            },
+          );
+          if (!result.ok) return result.reply;
+          const { sessionsRevoked } = result;
           await clearFailures(target);
           gateEvents.closeForUser(target);
           let resetEmailSent = false;
           let warning = '';
           if (
             !tempPassword &&
-            targetUser.email &&
-            !targetUser.invited &&
+            result.email &&
+            !result.invited &&
             (await canSendForGate(gate.phoneNumber))
           ) {
             try {
               const resetToken = await dk.createToken(store, 'reset', target);
               await mailOrFail(
-                targetUser.email,
+                result.email,
                 dk.messages.reset(appUrlForGate(gate.phoneNumber), target, resetToken),
                 'reset',
                 { gatePhone: gate.phoneNumber },
@@ -1468,11 +1844,35 @@ export function gatesRoutes(modules: Modules): Route[] {
         async ({ session, gate, params }) => {
           const target = dk.userKey(params.username);
           if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
-          const targetUser = await dk.getUser(store, target);
-          if (!targetUser || !(await dk.accessOf(store, gate.phoneNumber, target))) {
-            return [404, { error: `"${target}" has no access to this gate` }];
-          }
-          const { passkeysRemoved, biometricKeysRemoved } = await dk.clearUserMfa(store, target);
+          const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
+          const result = await dk.transaction(
+            store,
+            async (
+              tx,
+            ): Promise<
+              | { ok: false; reply: Reply }
+              | {
+                  ok: true;
+                  passkeysRemoved: number;
+                  biometricKeysRemoved: number;
+                  email: string | null;
+                }
+            > => {
+              const guard = await lockAndGuardGateUser(
+                tx,
+                gate.phoneNumber,
+                target,
+                session.user,
+                isAdmin,
+                { requireAccess: true, checkShared: true },
+              );
+              if (!guard.ok) return guard;
+              const cleared = await dk.clearUserMfa(tx, target);
+              return { ok: true, ...cleared, email: guard.targetRow.email };
+            },
+          );
+          if (!result.ok) return result.reply;
+          const { passkeysRemoved, biometricKeysRemoved } = result;
           await dk.addEvent(store, gate.phoneNumber, {
             user: session.user,
             action: 'access',
@@ -1480,7 +1880,7 @@ export function gatesRoutes(modules: Modules): Route[] {
           });
           logger('gates')
             .info`${session.user} cleared MFA for ${target} on gate ${gate.phoneNumber} (passkeys=${passkeysRemoved}, biometricKeys=${biometricKeysRemoved})`;
-          if (mailer && targetUser.email) {
+          if (mailer && result.email) {
             await securityAlert(
               target,
               `Your passkeys and biometric keys were cleared by gate admin ${session.user}`,
@@ -1502,10 +1902,12 @@ export function gatesRoutes(modules: Modules): Route[] {
         const target = dk.userKey(params.username);
         if (target === session.user) return [403, { error: SELF_EDIT_ERROR }];
         const targetUser = await dk.getUser(store, target);
+        const isAdmin = await callerIsServerAdmin(session.user, Boolean(session.apiKey));
         const { portalDeactivated, userDeleted } = await dk.revokeAccess(
           store,
           gate.phoneNumber,
           target,
+          { actorIsServerAdmin: isAdmin },
         );
         gateEvents.closeForUser(target, userDeleted ? undefined : gate.phoneNumber);
         const [name, site] = await Promise.all([

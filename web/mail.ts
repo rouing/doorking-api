@@ -55,6 +55,7 @@ export function createMail(
    */
   let sending: Promise<unknown> | null = null;
   let sendAgain = false;
+  const logEmail = logMessages('email');
   function sendEmails(): void {
     if (sending) {
       sendAgain = true;
@@ -66,13 +67,7 @@ export function createMail(
           sendAgain = false;
           try {
             if (!mailer && !(await dk.hasAnyGateSmtp(store))) continue;
-            await dk.sendQueued(
-              store,
-              mailer,
-              config.email.from,
-              logMessages('email'),
-              gateEmailOptions,
-            );
+            await dk.sendQueued(store, mailer, config.email.from, logEmail, gateEmailOptions);
           } catch (err) {
             logger('email').error`Outbox failed: ${(err as Error).message}`;
           }
@@ -379,28 +374,29 @@ export function createMail(
   }
 
   /**
-   * Notifies an existing user that they were bound to a Resident Portal unit (no re-signup needed).
-   *
-   * @param username - Existing user's username.
-   * @param phone - Gate system phone number.
-   * @param directoryCode - Unit directory code.
+   * Sends a recipient-accepted gate share or Resident Portal invitation notification to an existing account.
    */
-  async function sendPortalBoundEmail(
-    username: string,
+  async function sendShareInviteEmail(
+    targetUsername: string,
+    byLabel: string,
     phone: string,
-    directoryCode: string,
+    role: dk.GateRole,
+    portalCode: string | null = null,
   ): Promise<void> {
-    const user = await dk.getUser(store, username);
+    const user = await dk.getUser(store, targetUsername);
     if (!user || !user.email || !(await canSendForGate(phone))) return;
     const name = await gateName(phone);
     const gateAppUrl = appUrlForGate(phone);
+    const scope = portalCode
+      ? `Resident Portal access (Directory Code ${portalCode})`
+      : `${role} access`;
     await mailTo(
       user.email,
       {
-        subject: `${name}: Resident Portal access enabled`,
-        text: `Hi ${user.username},\n\nResident Portal access for ${name} (Directory Code ${directoryCode}) has been linked to your existing account. Sign in with your existing password or passkey at ${gateAppUrl || '/'}.\n`,
+        subject: `${name}: Invitation to accept ${scope}`,
+        text: `Hi ${user.username},\n\n${byLabel} invited you to accept ${scope} for ${name}. Sign in and review your pending invitations at ${gateAppUrl || '/'}.\n\nThis invitation expires in 7 days.\n`,
       },
-      'access',
+      'share_invite',
       { gatePhone: phone },
     );
   }
@@ -467,7 +463,7 @@ export function createMail(
     sendWelcome,
     sendVerification,
     notifyResidentCodeChanged,
-    sendPortalBoundEmail,
+    sendShareInviteEmail,
     notifyResidentRequestReviewed,
   };
 }

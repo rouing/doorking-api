@@ -40,12 +40,18 @@ export interface Session {
   };
   mcpGrant?: dk.McpGrant | null;
   oauthGrantId: string | null;
+  oauthClientType: 'alexa' | 'mcp' | null;
+  client?: dk.SessionClient;
 }
 
 export type AlexaActuationPath = 'resident' | 'staff';
 
 export type AlexaDisabledReason =
-  'passkey_required' | 'live_relays_unavailable' | 'buzz_disabled' | 'physical_scope_required';
+  | 'passkey_required'
+  | 'strong_auth_required'
+  | 'live_relays_unavailable'
+  | 'buzz_disabled'
+  | 'physical_scope_required';
 
 export interface AlexaRelayEligibility {
   relay: number;
@@ -174,6 +180,7 @@ export interface AlexaTimingOptions {
 export interface Services {
   config: dk.ServerConfig;
   store: dk.Store;
+  pgLocks?: dk.PgLockPool;
   cameras: ReturnType<typeof dk.createCameraRunner>;
   mailer: dk.Mailer | null;
   ssoFlowsOptions?: dk.SsoFlowsOptions;
@@ -382,6 +389,7 @@ export function createContext(deps: Services) {
   const HUB_ORIGIN = dk.hubOriginForConfig(config);
   const ROOT = config.paths.media; // one folder per gate: media/<phone digits>
   const store = deps.store;
+  const pgLocks = deps.pgLocks;
   const IDLE_MS = config.security.sessionIdleMinutes * 60000;
   const MAX_AGE_MS = config.security.sessionMaxHours * 3600000;
   const STEP_UP_MS = config.security.stepUpMinutes * 60000;
@@ -650,11 +658,13 @@ export function createContext(deps: Services) {
       scopes,
       includeDisabled = false,
       prefs,
+      strongAuth = false,
     }: {
       authClass: dk.SessionAuthClass;
       scopes: readonly string[];
       includeDisabled?: boolean;
       prefs?: GatePrefs;
+      strongAuth?: boolean;
     },
   ): Promise<AlexaGateAuthorization | null> {
     if (role === 'readonly') return null;
@@ -694,7 +704,11 @@ export function createContext(deps: Services) {
       disabledMessage = 'Passkey confirmation is required to open this gate.';
     } else if (isStaff) {
       // Staff NEVER fall back to the resident buzz path (eliminates synthetic ADMIN unit bypasses).
-      if (!scopes.includes('doorking:physical')) {
+      if (resolvedPrefs.requireStrongAdmin === true && !strongAuth) {
+        disabledReason = 'strong_auth_required';
+        disabledMessage =
+          'Strong authentication (passkey or MFA SSO) is required for staff access to this gate.';
+      } else if (!scopes.includes('doorking:physical')) {
         disabledReason = 'physical_scope_required';
         disabledMessage =
           'Physical control permission (and step-up confirmation) is required for staff gate access.';
@@ -775,6 +789,7 @@ export function createContext(deps: Services) {
       authClass: dk.SessionAuthClass;
       scopes: readonly string[];
       includeDisabled?: boolean;
+      strongAuth?: boolean;
     },
   ): Promise<AlexaGateAuthorization[]> {
     const gates = await dk.userGates(store, username);
@@ -794,6 +809,7 @@ export function createContext(deps: Services) {
       authClass: dk.SessionAuthClass;
       scopes: readonly string[];
       consentedRelays: Readonly<Record<string, readonly number[]>>;
+      strongAuth?: boolean;
     },
   ): Promise<AlexaRelayAuthResult> {
     const digits = dk.phoneDigits(phone);
@@ -821,6 +837,7 @@ export function createContext(deps: Services) {
       authClass: opts.authClass,
       scopes: opts.scopes,
       includeDisabled: true,
+      strongAuth: opts.strongAuth,
     });
     if (!auth) {
       return {
@@ -847,7 +864,10 @@ export function createContext(deps: Services) {
         error: auth.disabledMessage || 'Live relay control is not available for this gate.',
       };
     }
-    if (auth.disabledReason === 'passkey_required') {
+    if (
+      auth.disabledReason === 'passkey_required' ||
+      auth.disabledReason === 'strong_auth_required'
+    ) {
       return {
         allowed: false,
         status: 403,
@@ -984,6 +1004,7 @@ export function createContext(deps: Services) {
     HUB_ORIGIN,
     ROOT,
     store,
+    pgLocks,
     IDLE_MS,
     MAX_AGE_MS,
     STEP_UP_MS,

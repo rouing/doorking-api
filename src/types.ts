@@ -13,8 +13,6 @@ import type {
   ConnType,
   GateCapabilities,
   GateRole,
-  GateSettingKind,
-  GateSettingOption,
   LogoMode,
   MemPlus,
   SystemFamily,
@@ -314,30 +312,6 @@ export interface ConflictView {
 }
 
 /**
- * GET G/settings: gate settings in the working copy's names.bin (value) and the last pull (gate). Secret values are
- * masked.
- */
-export interface GateSettingRow {
-  key: string;
-  group: string;
-  name: string;
-  offset: number;
-  size: number;
-  value: string;
-  gate: string;
-  editable: boolean;
-  secret: boolean;
-  note: string | null;
-  maxLength: number | null; // maxLength: text settings only
-  kind: GateSettingKind;
-  min?: number;
-  max?: number;
-  options?: GateSettingOption[];
-  minFwRev?: number;
-  maxFwRev?: number;
-  help?: string;
-}
-/**
  * GET /api/gates (master codes are never sent). siteName is '' until the user has connected to the gate.
  * admin: everything including sends, relays, users and DKS login; editor: working-copy edits only; readonly: view, pull and cameras.
  */
@@ -488,33 +462,6 @@ export interface SnapshotMinute {
   at: string;
   shifts: Record<string, number>;
   short: Record<string, number>;
-}
-
-export interface SnapshotRun {
-  state: 'running' | 'done' | 'stopped' | 'failed';
-  startedAt: string;
-  finishedAt?: string;
-  log: string[];
-  minute?: string;
-  again?: boolean;
-  stopping?: boolean;
-  error?: string;
-  progress?: {
-    minutes: number;
-    minutesDone: number;
-    frames: number;
-    framesDone: number;
-    current: string | null;
-    byMinute: Record<string, { frames: number; done: number }>;
-  };
-  result?: {
-    minutes: number;
-    done: number;
-    partial: number;
-    failed: number;
-    stopped: boolean;
-    error?: string;
-  } | null;
 }
 
 export interface Relay {
@@ -702,7 +649,7 @@ export interface SuspiciousReport {
   reviewNote: string | null;
 }
 
-/** One login audit event shown to gate admins. */
+/** One login audit event shown to gate admins (or server admins via /api/admin/login-audit). */
 export interface LoginAuditEntry {
   id: number;
   username: string | null;
@@ -713,6 +660,7 @@ export interface LoginAuditEntry {
   reason: string | null;
   ip: string;
   userAgent: string;
+  gatePhone?: string | null;
   createdAt: string;
 }
 
@@ -771,12 +719,6 @@ export interface PortalStatusReply {
   phase?: string | null;
   cooldownSeconds: number;
   liveRelaysSupported: boolean;
-}
-
-/** GET /api/portal/gates/:phone/activity response. */
-export interface PortalActivityReply {
-  rows: TransactionRow[];
-  showSnapshots: boolean;
 }
 
 /** One outbound webhook delivery log entry. */

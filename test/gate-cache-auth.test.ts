@@ -27,6 +27,20 @@ import type { SnapshotProgress } from '../src/cameras.ts';
 import type { CameraSettings } from '../src/types.ts';
 type DatabaseConfig = dk.ServerConfig['database'];
 
+async function seedSnapshot(
+  store: dk.Store,
+  phone: string,
+  minute: string,
+  record: Parameters<typeof dk.recordSnapshotWithLease>[4],
+): Promise<void> {
+  const workerId = `seed-${crypto.randomUUID()}`;
+  assert.strictEqual(await dk.claimSnapshotLease(store, phone, minute, workerId), true);
+  assert.strictEqual(
+    await dk.recordSnapshotWithLease(store, phone, minute, workerId, record),
+    true,
+  );
+}
+
 interface HttpErr extends Error {
   status?: number;
   code?: string;
@@ -603,7 +617,7 @@ test(
         [store.schema],
       ),
     ).n;
-    assert.strictEqual(fkCount, 57, 'expected 57 total foreign keys in schema');
+    assert.strictEqual(fkCount, 68, 'expected 68 total foreign keys in schema');
 
     // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
     const enc = (v: string) => dk.encrypt(store, v);
@@ -771,7 +785,7 @@ test(
     );
     await assert.rejects(
       () =>
-        dk.recordSnapshot(store, '5559999', '20261019-0956', {
+        seedSnapshot(store, '5559999', '20261019-0956', {
           status: 'done',
           files: ['ch1-00.jpg'],
         }),
@@ -987,7 +1001,7 @@ test(
     });
     await dk.setNote(store, '5550100', '101', 'note', 'owner');
     await dk.addEvent(store, '5550100', { user: 'owner', action: 'pull', summary: 'Pulled' });
-    await dk.recordSnapshot(store, '5550100', '20261019-0956', {
+    await seedSnapshot(store, '5550100', '20261019-0956', {
       status: 'done',
       files: ['ch1-00.jpg'],
     });
@@ -1963,12 +1977,12 @@ test(
         .length,
       0,
     );
-    await dk.recordSnapshot(store, '5550100', '20261019-0954', {
+    await seedSnapshot(store, '5550100', '20261019-0954', {
       status: 'failed',
       files: [],
       error: 'x',
     });
-    await dk.recordSnapshot(store, '5550100', '20261019-0956', {
+    await seedSnapshot(store, '5550100', '20261019-0956', {
       status: 'done',
       files: ['ch1-00.jpg'],
     });
@@ -1977,12 +1991,12 @@ test(
       dk.pendingMinutes(cfg, rows, done, now).map((p) => p.minute),
       ['20261019-0954'],
     );
-    await dk.recordSnapshot(store, '5550100', '20261019-0954', {
+    await seedSnapshot(store, '5550100', '20261019-0954', {
       status: 'failed',
       files: [],
       error: 'x',
     });
-    await dk.recordSnapshot(store, '5550100', '20261019-0954', {
+    await seedSnapshot(store, '5550100', '20261019-0954', {
       status: 'failed',
       files: [],
       error: 'x',
@@ -1996,7 +2010,7 @@ test(
       dk.pendingMinutes(vcfg, rows, done, now).map((p) => p.minute),
       ['20261019-0956', '20261019-0954'],
     );
-    await dk.recordSnapshot(store, '5550100', '20261019-0956', {
+    await seedSnapshot(store, '5550100', '20261019-0956', {
       status: 'done',
       files: ['ch1-00.jpg', 'ch1.mp4'],
       video: true,
@@ -2008,7 +2022,7 @@ test(
       ['20261019-0954'],
     );
     for (let i = 0; i < 3; i++)
-      await dk.recordSnapshot(store, '5550100', '20261019-0954', {
+      await seedSnapshot(store, '5550100', '20261019-0954', {
         status: 'failed',
         files: [],
         error: 'x',
@@ -2016,7 +2030,7 @@ test(
       });
     done = await dk.listSnapshots(store, '5550100');
     assert.strictEqual(dk.pendingMinutes(vcfg, rows, done, now).length, 0); // given up after 3 video tries
-    await dk.recordSnapshot(store, '5550100', '20261019-0954', {
+    await seedSnapshot(store, '5550100', '20261019-0954', {
       status: 'done',
       files: [],
       error: 'No recording at this time',
@@ -2079,42 +2093,57 @@ test(
       'ch1.best.mp4': 20,
       'ch1.best.jpg': 5,
     });
+    const staleTime = new Date(now - dk.DEFAULT_SNAPSHOT_LEASE_MS - 10_000);
+    const putStage = (name: string, bytes: number, mtime: Date) => {
+      const stage = path.join(dir, 'snapshots', '20261110-0900', name);
+      fs.mkdirSync(stage, { recursive: true });
+      fs.writeFileSync(path.join(stage, 'ch1-00.jpg'), Buffer.alloc(bytes));
+      fs.utimesSync(stage, mtime, mtime);
+    };
+    putStage('.stage-orphan', 12, staleTime);
+    putStage('.stage-active', 15, staleTime);
+    putStage('.stage-fresh', 18, new Date(now));
     put('20261111-0900', { 'ch1.rec2.mp4': 7, 'ch1.mp4.parts.txt': 3 }); // only leftovers: the folder goes too
     put('live', { 'ch1.jpg': 10, 'ch1.new.mp4': 3 });
-    await dk.recordSnapshot(store, '5550100', '20261001-0900', {
+    await seedSnapshot(store, '5550100', '20261001-0900', {
       status: 'done',
       files: ['ch1.mp4'],
       video: true,
     });
-    await dk.recordSnapshot(store, '5550100', '20261110-0900', {
+    await seedSnapshot(store, '5550100', '20261110-0900', {
       status: 'done',
       files: ['ch1.mp4'],
       video: true,
     });
-    await dk.recordSnapshot(store, '5550100', '20261015-0900', {
+    await seedSnapshot(store, '5550100', '20261015-0900', {
       status: 'done',
       files: ['ch1-00.jpg'],
     }); // its folder is gone
-    await dk.recordSnapshot(store, '5550100', '20261112-0900', {
+    await seedSnapshot(store, '5550100', '20261112-0900', {
       status: 'partial',
       files: ['ch1-00.jpg', 'ch1-20.jpg'],
       error: 'x',
       shifts: { 'ch1-00.jpg': 2, 'ch1-20.jpg': -2 },
     });
     put('20261112-0900', { 'ch1-00.jpg': 10 }); // ch1-20.jpg is gone
-    await dk.recordSnapshot(store, '5550100', '20261013-0900', {
+    await seedSnapshot(store, '5550100', '20261013-0900', {
       status: 'failed',
       files: [],
       error: 'x',
     });
 
-    // Forever: only leftovers and missing files.
+    assert.strictEqual(
+      await dk.claimSnapshotLease(store, '5550100', '20261110-0900', 'active'),
+      true,
+    );
+
+    // Forever: only leftovers (plus backdated unleased .stage-orphan) and missing files.
     assert.deepStrictEqual(await dk.tidySnapshots(store, '5550100', dir, 0, now), {
       minutes: 0,
       files: 0,
       bytes: 0,
-      leftovers: 6,
-      leftoverBytes: 88,
+      leftovers: 7,
+      leftoverBytes: 100,
       missing: 1,
     });
     assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'snapshots')).sort(), [
@@ -2124,9 +2153,12 @@ test(
       'live',
     ]);
     assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'snapshots', '20261110-0900')).sort(), [
+      '.stage-active',
+      '.stage-fresh',
       'ch1.jpg',
       'ch1.mp4',
     ]);
+    await dk.releaseSnapshotLease(store, '5550100', '20261110-0900', 'active');
     let log = await dk.listSnapshots(store, '5550100');
     const l1015 = must(log['20261015-0900']);
     const l1112 = must(log['20261112-0900']);
@@ -2140,22 +2172,54 @@ test(
     );
     assert.strictEqual(must(log['20261013-0900']).status, 'failed'); // had no files: left as it was
 
-    // 30 days: the October minutes go; the log keeps them as removed, so they are not fetched again.
+    // An old minute with an active lease keeps both its folder and its DB row across tidySnapshots.
+    put('20261002-0900', { 'ch1.mp4': 50 });
+    await seedSnapshot(store, '5550100', '20261002-0900', {
+      status: 'done',
+      files: ['ch1.mp4'],
+      video: true,
+    });
+    assert.strictEqual(
+      await dk.claimSnapshotLease(store, '5550100', '20261002-0900', 'old-active'),
+      true,
+    );
+
+    // 30 days: the October minutes go (plus .stage-active now that its lease is released); the log keeps removed minutes.
     assert.deepStrictEqual(await dk.tidySnapshots(store, '5550100', dir, 30, now), {
       minutes: 1,
       files: 1,
       bytes: 110,
-      leftovers: 0,
-      leftoverBytes: 0,
+      leftovers: 1,
+      leftoverBytes: 15,
       missing: 0,
     });
     assert.ok(
       !fs.existsSync(path.join(dir, 'snapshots', '20261001-0900')) &&
+        fs.existsSync(path.join(dir, 'snapshots', '20261002-0900')) &&
         fs.existsSync(path.join(dir, 'snapshots', 'live', 'ch1.jpg')),
     );
     log = await dk.listSnapshots(store, '5550100');
     assert.deepStrictEqual(
       [must(log['20261001-0900']).status, must(log['20261001-0900']).error],
+      ['removed', 'Deleted after 30 days'],
+    );
+    assert.strictEqual(must(log['20261002-0900']).status, 'done');
+    assert.strictEqual(must(log['20261110-0900']).status, 'done');
+
+    // Once the lease on the old minute is released, both its folder and DB row are removed.
+    await dk.releaseSnapshotLease(store, '5550100', '20261002-0900', 'old-active');
+    assert.deepStrictEqual(await dk.tidySnapshots(store, '5550100', dir, 30, now), {
+      minutes: 1,
+      files: 1,
+      bytes: 50,
+      leftovers: 0,
+      leftoverBytes: 0,
+      missing: 0,
+    });
+    assert.ok(!fs.existsSync(path.join(dir, 'snapshots', '20261002-0900')));
+    log = await dk.listSnapshots(store, '5550100');
+    assert.deepStrictEqual(
+      [must(log['20261002-0900']).status, must(log['20261002-0900']).error],
       ['removed', 'Deleted after 30 days'],
     );
     assert.strictEqual(must(log['20261110-0900']).status, 'done');
@@ -3091,3 +3155,210 @@ test('A-8: integer validators reject malformed inputs with HTTP 400', () => {
     assert.throws(fn, is400, label);
   }
 });
+
+test(
+  'W2A1-11: expired snapshot lease reclaimed by another worker cannot be overwritten (bulk, single-minute, refresh)',
+  withStore(async (store, dir) => {
+    const phone = '5550100';
+    const bulkMinute = '20261019-0956';
+    const singleMinute = '20261019-0957';
+    const ts = new Date(2026, 9, 19, 9, 56, 0).getTime();
+    await dk.createUser(store, {
+      username: 'user1',
+      password: 'user1-password-123',
+      createdBy: 't',
+    });
+    await dk.registerGate(store, GATE_A, 'user1');
+    await dk.saveCameraSettings(store, phone, 'u1', {
+      ...CAM,
+      channels: [{ channel: 1, name: 'Gate' }],
+      frames: 1,
+      clockOffset: 0,
+    });
+
+    type CameraRunner = ReturnType<typeof dk.createCameraRunner>;
+    const makePausedRunner = () => {
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const runner: CameraRunner = {
+        grabFrame: async (_cfg, _query, out) => {
+          entered.resolve();
+          await gate.promise;
+          fs.writeFileSync(out, 'stale-bytes');
+        },
+        clipSeconds: async () => 0,
+        finishClip: async () => 0,
+        liveStream: async () => {},
+        stopAll: () => {},
+        running: () => 0,
+      };
+      return { runner, entered: entered.promise, release: gate.resolve };
+    };
+
+    const waitEntered = (entered: Promise<void>, runPromise: Promise<unknown>) =>
+      Promise.race([
+        entered,
+        runPromise.then(
+          () => {
+            throw new Error('run exited before entering grabFrame');
+          },
+          (err: unknown) => {
+            throw err;
+          },
+        ),
+      ]);
+
+    const expireAndReclaim = async (
+      targetMinute: string,
+      workerB: string,
+      error: string | null,
+    ) => {
+      await dk.run(
+        store,
+        `UPDATE snapshots SET locked_until = now() - interval '1 second' WHERE phone = $1 AND minute = $2`,
+        [phone, targetMinute],
+      );
+      assert.strictEqual(await dk.claimSnapshotLease(store, phone, targetMinute, workerB), true);
+      const targetDir = path.join(dir, 'snapshots', targetMinute);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, 'ch1-00.jpg'), 'winner-bytes');
+      assert.strictEqual(
+        await dk.recordSnapshotWithLease(store, phone, targetMinute, workerB, {
+          status: 'done',
+          files: ['ch1-00.jpg'],
+          error,
+        }),
+        true,
+      );
+    };
+
+    const assertWinnerFile = (targetMinute: string) => {
+      const served = must(dk.snapshotFile(dir, targetMinute, 'ch1-00.jpg'));
+      assert.strictEqual(fs.readFileSync(served, 'utf8'), 'winner-bytes');
+      const entries = fs.readdirSync(path.join(dir, 'snapshots', targetMinute));
+      assert.deepStrictEqual(
+        entries.filter((name) => name.startsWith('.stage-')),
+        [],
+      );
+    };
+
+    // 1. Bulk runSnapshots: stale worker discards result without overwriting worker B's row.
+    const bulkPaused = makePausedRunner();
+    const bulkLogs: string[] = [];
+    const bulkPromise = dk.runSnapshots(
+      store,
+      bulkPaused.runner,
+      phone,
+      dir,
+      [{ ts, access: 'Admit' }],
+      {
+        now: ts + 600_000,
+        workerId: 'bulk-worker-a',
+        log: (m) => bulkLogs.push(m),
+      },
+    );
+    await waitEntered(bulkPaused.entered, bulkPromise);
+    await expireAndReclaim(bulkMinute, 'bulk-worker-b', 'from-bulk-b');
+    bulkPaused.release();
+    const bulkOut = must(await bulkPromise);
+    assert.deepStrictEqual(bulkOut, {
+      minutes: 1,
+      done: 0,
+      partial: 0,
+      failed: 0,
+      stopped: false,
+    });
+    assert.ok(bulkLogs.some((m) => m.includes('lease lost; discarded snapshot result')));
+    const afterBulk = must(await dk.listSnapshots(store, phone))[bulkMinute];
+    assert.deepStrictEqual(
+      [afterBulk?.status, afterBulk?.error, afterBulk?.files],
+      ['done', 'from-bulk-b', ['ch1-00.jpg']],
+    );
+    assertWinnerFile(bulkMinute);
+
+    // 2. Single-minute runSnapshots: invalid minute leaves no pending row; leased minute throws 409;
+    //    stale worker discards result without overwriting worker B's row.
+    await assert.rejects(
+      dk.runSnapshots(store, bulkPaused.runner, phone, dir, [], {
+        now: ts + 600_000,
+        minute: 'not-a-minute',
+      }),
+      /Not a transaction minute/,
+    );
+    assert.strictEqual((await dk.listSnapshots(store, phone))['not-a-minute'], undefined);
+
+    assert.strictEqual(
+      await dk.claimSnapshotLease(store, phone, singleMinute, 'other-holder'),
+      true,
+    );
+    await assert.rejects(
+      dk.runSnapshots(store, bulkPaused.runner, phone, dir, [], {
+        now: ts + 600_000,
+        minute: singleMinute,
+        workerId: 'blocked-single',
+      }),
+      (err: Error & { status?: number }) => err.status === 409,
+    );
+    const bulkSkipLogs: string[] = [];
+    const skippedOut = must(
+      await dk.runSnapshots(
+        store,
+        bulkPaused.runner,
+        phone,
+        dir,
+        [{ ts: ts + 60_000, access: 'Admit' }],
+        {
+          now: ts + 600_000,
+          workerId: 'skipped-bulk',
+          log: (m) => bulkSkipLogs.push(m),
+        },
+      ),
+    );
+    assert.deepStrictEqual(skippedOut.done, 0);
+    assert.ok(bulkSkipLogs.some((m) => m.includes('skipped (leased by another worker)')));
+    await dk.releaseSnapshotLease(store, phone, singleMinute, 'other-holder');
+
+    const singlePaused = makePausedRunner();
+    const singlePromise = dk.runSnapshots(store, singlePaused.runner, phone, dir, [], {
+      now: ts + 600_000,
+      minute: singleMinute,
+      workerId: 'single-worker-a',
+    });
+    await waitEntered(singlePaused.entered, singlePromise);
+    await expireAndReclaim(singleMinute, 'single-worker-b', 'from-single-b');
+    singlePaused.release();
+    const singleOut = must(await singlePromise);
+    assert.deepStrictEqual(singleOut, {
+      minutes: 1,
+      done: 0,
+      partial: 0,
+      failed: 0,
+      stopped: false,
+    });
+    const afterSingle = must(await dk.listSnapshots(store, phone))[singleMinute];
+    assert.deepStrictEqual(
+      [afterSingle?.status, afterSingle?.error, afterSingle?.files],
+      ['done', 'from-single-b', ['ch1-00.jpg']],
+    );
+    assertWinnerFile(singleMinute);
+
+    // 3. refreshSnapshot: stale worker cannot overwrite worker B's row (throws 409).
+    const refreshPaused = makePausedRunner();
+    const refreshPromise = dk.refreshSnapshot(
+      store,
+      refreshPaused.runner,
+      { phone, dir, minute: singleMinute, file: 'ch1-00.jpg' },
+      { workerId: 'refresh-worker-a' },
+    );
+    await waitEntered(refreshPaused.entered, refreshPromise);
+    await expireAndReclaim(singleMinute, 'refresh-worker-b', 'from-refresh-b');
+    refreshPaused.release();
+    await assert.rejects(refreshPromise, (err: Error & { status?: number }) => err.status === 409);
+    const afterRefresh = must(await dk.listSnapshots(store, phone))[singleMinute];
+    assert.deepStrictEqual(
+      [afterRefresh?.status, afterRefresh?.error, afterRefresh?.files],
+      ['done', 'from-refresh-b', ['ch1-00.jpg']],
+    );
+    assertWinnerFile(singleMinute);
+  }),
+);

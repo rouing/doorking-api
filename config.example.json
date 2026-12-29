@@ -24,7 +24,7 @@
     "name": "doorking",
     "user": "doorking",
     "password": "",
-    "poolSize": 5,
+    "poolSize": 20,
     "testName": "doorking_test"
   },
   "dks": {

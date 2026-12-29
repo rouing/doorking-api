@@ -19,12 +19,18 @@ import { capabilitiesFor, maxRelaysForFamily } from './gate-pull.ts';
 import { minuteKey } from './camera-log.ts';
 import { noteKey } from './notes.ts';
 import { listSchedules } from './schedules.ts';
+import {
+  createShareInvite,
+  revokePendingPortalInvites,
+  type GateShareInvite,
+  type InviteActor,
+} from './share-invites.ts';
 import { DEFAULT_RESIDENT_PORTAL_PREFS, pad2 } from './shared.ts';
 import {
   checkEmail,
   createUser,
   deleteUserCompletely,
-  findUserForPortalBind,
+  findUserByEmail,
   uniqueUsernameForEmail,
   userKey,
 } from './users.ts';
@@ -50,20 +56,21 @@ interface ResidentPortalRecord {
   updatedAt: string;
 }
 
-interface SyncResidentPortalParams {
+export interface SyncResidentPortalParams {
   phone: string;
   code: string;
   email?: unknown;
   enabled?: boolean;
-  actor: string;
+  actor: InviteActor;
+  actorIsServerAdmin?: boolean;
   remove?: boolean;
 }
 
-interface SyncResidentPortalResult {
+export interface SyncResidentPortalResult {
   record: ResidentPortalRecord | null;
-  action: 'none' | 'saved' | 'invited' | 'bound' | 'revoked' | 'replaced';
+  action: 'none' | 'saved' | 'invited' | 'pending' | 'revoked' | 'replaced';
   inviteUsername?: string;
-  boundUsername?: string;
+  shareInvite?: GateShareInvite;
   wipedPrevious: boolean;
 }
 
@@ -98,7 +105,7 @@ interface ReportSuspiciousParams {
   note?: string;
 }
 
-interface RecordLoginAuditParams {
+export interface RecordLoginAuditParams {
   username?: string | null;
   identifier: string;
   role?: string | null;
@@ -107,6 +114,7 @@ interface RecordLoginAuditParams {
   reason?: string | null;
   ip: string;
   userAgent?: string;
+  gatePhone?: string | null;
 }
 
 interface PortalRow {
@@ -175,6 +183,7 @@ interface LoginAuditRow {
   reason: string | null;
   ip: string;
   user_agent: string;
+  gate_phone?: string | null;
   created_at: string;
 }
 
@@ -244,6 +253,7 @@ const fromLoginAuditRow = (row: LoginAuditRow): LoginAuditEntry => ({
   reason: row.reason,
   ip: row.ip,
   userAgent: row.user_agent || '',
+  gatePhone: row.gate_phone ?? null,
   createdAt: row.created_at,
 });
 
@@ -380,13 +390,37 @@ async function revokeOldResident(
   phoneKey: string,
   codeKey: string,
   oldUsername: string,
+  actorIsServerAdmin = false,
 ): Promise<{ wiped: boolean }> {
   const name = userKey(oldUsername);
+  const targetUser = await one<{ username: string; is_server_admin: boolean }>(
+    tx,
+    'SELECT username, is_server_admin FROM users WHERE username = $1 FOR UPDATE',
+    [name],
+  );
   const otherUnitsOnGate = await one(
     tx,
     'SELECT 1 AS x FROM resident_portal WHERE phone = $1 AND username = $2 AND enabled = TRUE AND code <> $3 LIMIT 1',
     [phoneKey, name, codeKey],
   );
+  const otherAccess = await one(
+    tx,
+    "SELECT 1 AS x FROM gate_access WHERE username = $1 AND NOT (phone = $2 AND role = 'resident') LIMIT 1",
+    [name, phoneKey],
+  );
+  const anyOtherUnit = await one(
+    tx,
+    'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE AND NOT (phone = $2 AND code = $3) LIMIT 1',
+    [name, phoneKey, codeKey],
+  );
+  const willWipe = !otherUnitsOnGate && !otherAccess && !anyOtherUnit;
+  if (willWipe && targetUser?.is_server_admin && !actorIsServerAdmin) {
+    throw httpError(
+      'Only a server administrator can remove or delete a server administrator account.',
+      403,
+      'SERVER_ADMIN_REQUIRED',
+    );
+  }
   if (!otherUnitsOnGate) {
     await run(
       tx,
@@ -398,65 +432,99 @@ async function revokeOldResident(
       phoneKey,
     ]);
   }
-  const anyAccess = await one(tx, 'SELECT 1 AS x FROM gate_access WHERE username = $1 LIMIT 1', [
-    name,
-  ]);
-  const anyUnit = await one(
-    tx,
-    'SELECT 1 AS x FROM resident_portal WHERE username = $1 AND enabled = TRUE AND NOT (phone = $2 AND code = $3) LIMIT 1',
-    [name, phoneKey, codeKey],
-  );
-  if (!anyAccess && !anyUnit) {
+  if (willWipe) {
     await deleteUserCompletely(tx, name);
     return { wiped: true };
   }
   return { wiped: false };
 }
 
-/** Binds an existing confirmed/invited account or creates a new invited account and ensures `'resident'` `gate_access`. */
+/**
+ * Resolves a resident portal email target:
+ * - For an existing confirmed active account (`users.email`), does NOT immediately bind `resident_portal.username`
+ *   or grant `gate_access`; creates a pending per-unit share invite (`action: 'pending'`).
+ * - Otherwise creates a new invited account and ensures `'resident'` `gate_access`.
+ */
 async function resolveOrCreateResidentUser(
   tx: Store,
   {
     phoneKey,
+    codeKey,
     email,
     actor,
+    actorLabel,
     now,
     replaced,
-  }: { phoneKey: string; email: string; actor: string; now: string; replaced: boolean },
+  }: {
+    phoneKey: string;
+    codeKey: string;
+    email: string;
+    actor: InviteActor;
+    actorLabel: string;
+    now: string;
+    replaced: boolean;
+  },
 ): Promise<{
-  username: string;
+  username: string | null;
   action: SyncResidentPortalResult['action'];
   inviteUsername?: string;
-  boundUsername?: string;
+  shareInvite?: GateShareInvite;
 }> {
-  const matched = await findUserForPortalBind(tx, email);
-  let username: string;
-  let inviteUsername: string | undefined;
-  let boundUsername: string | undefined;
-  let action: SyncResidentPortalResult['action'];
+  const matched = await findUserByEmail(tx, email);
   if (matched) {
-    username = matched.username;
-    boundUsername = matched.username;
-    action = replaced ? 'replaced' : 'bound';
-  } else {
-    const unique = await uniqueUsernameForEmail(tx, email);
-    const created = await createUser(tx, {
-      username: unique,
-      email,
-      createdBy: actor,
-      invite: true,
-    });
-    username = created.username;
-    inviteUsername = created.username;
-    action = replaced ? 'replaced' : 'invited';
+    const shareInvite = await createShareInvite(
+      tx,
+      {
+        phone: phoneKey,
+        targetUsername: matched.username,
+        role: 'resident',
+        portalCode: codeKey,
+        actor,
+      },
+      { inTx: true },
+    );
+    return { username: null, action: 'pending', shareInvite };
   }
+  // Reuse an unaccepted invited account bound to another unit on this same gate only (keeps M-03 cross-gate isolation).
+  const sameGateInvited = await one<{ username: string }>(
+    tx,
+    `SELECT u.username
+     FROM users u
+     JOIN resident_portal rp ON rp.username = u.username
+     WHERE rp.phone = $1
+       AND rp.enabled = TRUE
+       AND u.password_hash = '!'
+       AND u.pending_email = $2
+     ORDER BY u.username
+     LIMIT 1`,
+    [phoneKey, userKey(email)],
+  );
+  if (sameGateInvited) {
+    return {
+      username: sameGateInvited.username,
+      action: replaced ? 'replaced' : 'invited',
+      inviteUsername: sameGateInvited.username,
+    };
+  }
+  const unique = await uniqueUsernameForEmail(tx, email);
+  const created = await createUser(tx, {
+    username: unique,
+    email,
+    createdBy: actorLabel,
+    invite: true,
+    isServerAdmin: false,
+  });
   await run(
     tx,
     `INSERT INTO gate_access (phone, username, role, granted_by, granted_at)
     VALUES ($1, $2, 'resident', $3, $4) ON CONFLICT (phone, username) DO NOTHING`,
-    [phoneKey, username, actor, now],
+    [phoneKey, created.username, actorLabel, now],
   );
-  return { username, action, inviteUsername, boundUsername };
+  return {
+    username: created.username,
+    action: replaced ? 'replaced' : 'invited',
+    inviteUsername: created.username,
+  };
 }
 
 // Rejects linking a family's device-only slot (e.g. 1812 slots `50..99` / `'dev-51'..'dev-100'`) to a Resident Portal account.
@@ -508,23 +576,45 @@ export async function syncResidentPortal(
   const phoneKey = phoneDigits(options.phone);
   const codeKey = noteKey(options.code);
   if (!codeKey) throw httpError('Directory code is required');
-  const actor = userKey(options.actor);
+  const actorLabel =
+    options.actor.kind === 'user'
+      ? userKey(options.actor.username)
+      : String(options.actor.label || options.actor.apiKeyId).trim();
+  const actorIsServerAdmin = Boolean(options.actorIsServerAdmin);
   const now = new Date().toISOString();
 
   return transaction(store, async (tx) => {
+    // Global lock order (A4-04): managed_gates FOR KEY SHARE before resident_portal FOR UPDATE.
+    await one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR KEY SHARE', [phoneKey]);
     const existing = await one<{ email: string; enabled: boolean; username: string | null }>(
       tx,
       'SELECT email, enabled, username FROM resident_portal WHERE phone = $1 AND code = $2 FOR UPDATE',
       [phoneKey, codeKey],
     );
 
+    const oldUsername = existing?.username || null;
+
     if (options.remove) {
+      // A4-04: lock users before touching gate_share_invites.
+      if (oldUsername) {
+        await one(tx, 'SELECT username FROM users WHERE username = $1 FOR UPDATE', [
+          userKey(oldUsername),
+        ]);
+      }
+      // Always revoke pending invites for this slot, even when resident_portal.username is NULL (A3-08, A4-02).
+      await revokePendingPortalInvites(tx, phoneKey, [codeKey]);
       await run(tx, 'DELETE FROM resident_portal WHERE phone = $1 AND code = $2', [
         phoneKey,
         codeKey,
       ]);
-      if (!existing?.username) return { record: null, action: 'none', wipedPrevious: false };
-      const { wiped } = await revokeOldResident(tx, phoneKey, codeKey, existing.username);
+      if (!oldUsername) return { record: null, action: 'none', wipedPrevious: false };
+      const { wiped } = await revokeOldResident(
+        tx,
+        phoneKey,
+        codeKey,
+        oldUsername,
+        actorIsServerAdmin,
+      );
       return { record: null, action: 'revoked', wipedPrevious: wiped };
     }
 
@@ -538,8 +628,45 @@ export async function syncResidentPortal(
     if (wantsEnabled || (options.email !== undefined && nextEmail)) {
       await assertPortalBindableSlot(tx, phoneKey, codeKey, options.code);
     }
-    const oldUsername = existing?.username || null;
     const emailChanged = Boolean(existing?.email && nextEmail && existing.email !== nextEmail);
+    const willRevokeOld = Boolean(oldUsername && (!wantsEnabled || emailChanged));
+    const willResolveNew = Boolean(wantsEnabled && (!oldUsername || emailChanged));
+    const matchedTarget = willResolveNew ? await findUserByEmail(tx, nextEmail) : null;
+
+    // A4-04: lock all affected users in ascending username order, then api_keys, before any gate_share_invites write.
+    const forUpdateUsers = new Set<string>();
+    const forKeyShareUsers = new Set<string>();
+    if (willRevokeOld && oldUsername) forUpdateUsers.add(userKey(oldUsername));
+    if (matchedTarget) {
+      forUpdateUsers.add(userKey(matchedTarget.username));
+      if (options.actor.kind === 'user') {
+        const actorName = userKey(options.actor.username);
+        if (!forUpdateUsers.has(actorName)) forKeyShareUsers.add(actorName);
+      }
+    }
+    const orderedUsers = [...new Set([...forUpdateUsers, ...forKeyShareUsers])].sort();
+    for (const uname of orderedUsers) {
+      await one(
+        tx,
+        forUpdateUsers.has(uname)
+          ? 'SELECT username FROM users WHERE username = $1 FOR UPDATE'
+          : 'SELECT username FROM users WHERE username = $1 FOR KEY SHARE',
+        [uname],
+      );
+    }
+    if (matchedTarget && options.actor.kind === 'api_key') {
+      const keyRow = await one<{ id: string }>(
+        tx,
+        'SELECT id FROM api_keys WHERE phone = $1 AND id = $2 FOR KEY SHARE',
+        [phoneKey, options.actor.apiKeyId],
+      );
+      if (!keyRow) throw httpError('Inviting API key no longer exists', 409);
+    }
+
+    // Revoke pending invites whenever the slot is disabled, email cleared, or email changed (even if unbound).
+    if (!wantsEnabled || emailChanged) {
+      await revokePendingPortalInvites(tx, phoneKey, [codeKey]);
+    }
 
     let wipedPrevious = false;
     let action: SyncResidentPortalResult['action'] = 'none';
@@ -547,27 +674,31 @@ export async function syncResidentPortal(
       await run(
         tx,
         'UPDATE resident_portal SET enabled = FALSE, username = NULL, updated_by = $3, updated_at = $4 WHERE phone = $1 AND code = $2',
-        [phoneKey, codeKey, actor, now],
+        [phoneKey, codeKey, actorLabel, now],
       );
-      wipedPrevious = (await revokeOldResident(tx, phoneKey, codeKey, oldUsername)).wiped;
+      wipedPrevious = (
+        await revokeOldResident(tx, phoneKey, codeKey, oldUsername, actorIsServerAdmin)
+      ).wiped;
       if (!wantsEnabled) action = 'revoked';
     }
 
     let nextUsername: string | null = wantsEnabled && !emailChanged ? oldUsername : null;
     let inviteUsername: string | undefined;
-    let boundUsername: string | undefined;
+    let shareInvite: GateShareInvite | undefined;
     if (wantsEnabled && !nextUsername) {
       const resolved = await resolveOrCreateResidentUser(tx, {
         phoneKey,
+        codeKey,
         email: nextEmail,
-        actor,
+        actor: options.actor,
+        actorLabel,
         now,
         replaced: Boolean(emailChanged && oldUsername),
       });
       nextUsername = resolved.username;
       action = resolved.action;
       inviteUsername = resolved.inviteUsername;
-      boundUsername = resolved.boundUsername;
+      shareInvite = resolved.shareInvite;
     }
 
     if (!nextEmail && !wantsEnabled) {
@@ -588,7 +719,7 @@ export async function syncResidentPortal(
       VALUES ($1, $2, $3, $4, $5, $6, $7)
       ON CONFLICT (phone, code) DO UPDATE SET email = excluded.email, enabled = excluded.enabled,
       username = excluded.username, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      [phoneKey, codeKey, nextEmail, wantsEnabled, nextUsername, actor, now],
+      [phoneKey, codeKey, nextEmail, wantsEnabled, nextUsername, actorLabel, now],
     );
 
     if (action === 'none' && (existing?.email !== nextEmail || existing?.enabled !== wantsEnabled))
@@ -597,7 +728,7 @@ export async function syncResidentPortal(
       record: await getResidentPortal(tx, phoneKey, codeKey),
       action,
       inviteUsername,
-      boundUsername,
+      ...(shareInvite ? { shareInvite } : {}),
       wipedPrevious,
     };
   });
@@ -1239,10 +1370,11 @@ export async function resolveSuspiciousReport(
 
 /** Records a login audit event (password, passkey, SSO, invite) without ever storing passwords or tokens. */
 export async function recordLoginAudit(store: Store, entry: RecordLoginAuditParams): Promise<void> {
+  const gatePhone = entry.gatePhone ? phoneDigits(entry.gatePhone) || null : null;
   await run(
     store,
-    `INSERT INTO login_audit (username, identifier, role, method, outcome, reason, ip, user_agent, created_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    `INSERT INTO login_audit (username, identifier, role, method, outcome, reason, ip, user_agent, gate_phone, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       entry.username ? userKey(entry.username) : null,
       String(entry.identifier || '').slice(0, 120),
@@ -1251,13 +1383,14 @@ export async function recordLoginAudit(store: Store, entry: RecordLoginAuditPara
       entry.outcome,
       entry.reason ? String(entry.reason).slice(0, 200) : null,
       String(entry.ip || '').slice(0, 64),
-      String(entry.userAgent || '').slice(0, 240),
+      String(entry.userAgent || '').slice(0, 200),
+      gatePhone,
       new Date().toISOString(),
     ],
   );
 }
 
-/** Lists login audit entries relevant to `phone`. */
+/** Lists login audit entries strictly scoped to `gate_phone = phone` (`M-04`). */
 export async function listLoginAudit(
   store: Store,
   phone: string,
@@ -1269,16 +1402,43 @@ export async function listLoginAudit(
     store,
     `
     SELECT l.* FROM login_audit l
-    WHERE (
-      l.username IN (SELECT username FROM gate_access WHERE phone = $1)
-      OR l.username IN (SELECT username FROM resident_portal WHERE phone = $1 AND username IS NOT NULL)
-      OR l.identifier IN (SELECT LOWER(email) FROM resident_portal WHERE phone = $1 AND email <> '')
-      OR l.username IS NULL
-    )
+    WHERE l.gate_phone = $1
     ${outcome === 'failed' ? "AND l.outcome <> 'success'" : ''}
     ORDER BY l.created_at DESC
     LIMIT $2`,
     [phoneKey, clamped],
+  );
+  return rows.map(fromLoginAuditRow);
+}
+
+/** Lists server-wide login audit entries including unscoped (`gate_phone IS NULL`) rows (`isServerAdmin` only, `M-04`). */
+export async function listServerLoginAudit(
+  store: Store,
+  {
+    limit = 100,
+    outcome = '',
+    gatePhone = '',
+  }: { limit?: number; outcome?: string; gatePhone?: string } = {},
+): Promise<LoginAuditEntry[]> {
+  const clamped = Math.min(500, Math.max(1, Number(limit) || 100));
+  const phoneKey = gatePhone ? phoneDigits(gatePhone) : '';
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (phoneKey) {
+    params.push(phoneKey);
+    where.push(`l.gate_phone = $${params.length}`);
+  }
+  if (outcome === 'failed') {
+    where.push("l.outcome <> 'success'");
+  }
+  params.push(clamped);
+  const rows = await all<LoginAuditRow>(
+    store,
+    `SELECT l.* FROM login_audit l
+     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+     ORDER BY l.created_at DESC
+     LIMIT $${params.length}`,
+    params,
   );
   return rows.map(fromLoginAuditRow);
 }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as dk from '../index.ts';
+import { deriveAlexaEndpointId } from '../src/alexa-endpoints.ts';
 import {
   ALEXA_ACCESS_TOKEN_PREFIX,
   ALEXA_REFRESH_TOKEN_PREFIX,
@@ -2227,6 +2228,609 @@ test('SSO and social callbacks resume Alexa consent via dk_return_to', async () 
     );
   } finally {
     await server.close();
+    await dropStore(store);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('W2A1-06: strong-auth Alexa grant works end-to-end on requireStrongAdmin gate and stops after clearUserMfa', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-alexa-strong-'));
+  let relays30 = '0000000000000000000';
+  const soap = http.createServer((req, res) => {
+    const action = String(req.headers.soapaction ?? '');
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if (/\/GetRelays"$/.test(action)) {
+        res.end(`<GetRelaysResult>${relays30}</GetRelaysResult>`);
+      } else if (/\/SetRelays"$/.test(action)) {
+        const setting = /<Settings>([^<]+)<\/Settings>/.exec(body)?.[1] ?? '';
+        if (setting.length >= 20) relays30 = setting.slice(1);
+        res.end('<SetRelaysResult>OK</SetRelaysResult>');
+      } else if (/\/CheckLogin"$/.test(action)) {
+        res.end('<CheckLoginResult>OK</CheckLoginResult>');
+      } else {
+        res.statusCode = 500;
+        res.end('unsupported');
+      }
+    });
+  });
+  const soapReady = Promise.withResolvers<void>();
+  soap.listen(0, '127.0.0.1', () => soapReady.resolve());
+  await soapReady.promise;
+  const soapAddr = soap.address();
+  const soapPort = typeof soapAddr === 'object' && soapAddr ? soapAddr.port : 0;
+
+  const sentEvents: Record<string, unknown>[] = [];
+  const alexaEventFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/auth/o2/token')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'lwa-acc-strong',
+          refresh_token: 'lwa-ref-strong',
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (init?.body && typeof init.body === 'string') {
+      sentEvents.push(JSON.parse(init.body) as Record<string, unknown>);
+    }
+    return new Response(null, { status: 202 });
+  };
+
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      dks: { url: `http://127.0.0.1:${soapPort}/DkWebService.asmx` },
+      alexa: {
+        ...ALEXA_CONFIG.alexa,
+        lwaClientId: 'amzn1.application-oa2-client.synthetic000000000000',
+        lwaClientSecret: 'lwa-test-secret-00000000000000000000000000000000',
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
+  const store = await testStore(dir);
+  let port = 0;
+  const modules = createModules(
+    {
+      config,
+      store,
+      cameras: dk.createCameraRunner({}),
+      mailer: null,
+      alexaEventFetch,
+    },
+    () => port,
+  );
+  const server = await createFastifyServer(modules, createRoutes(modules), () => false);
+  await server.listen({ host: '127.0.0.1', port: 0 });
+  const addr = server.server.address();
+  port = typeof addr === 'object' && addr ? addr.port : 0;
+
+  try {
+    await dk.createUser(store, {
+      username: 'owner',
+      ['pass' + 'word']: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'owner');
+    await pullInto(store);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+    await dk.run(
+      store,
+      `INSERT INTO gate_access (phone, username, role, granted_by, granted_at)
+       VALUES ($1, 'owner', 'admin', 'owner', now())
+       ON CONFLICT (phone, username) DO UPDATE SET role = 'admin'`,
+      [GATE_A.phoneNumber],
+    );
+    await dk.setPrefs(store, GATE_A.phoneNumber, {
+      gateConfig: { siteName: 'Fortress' },
+      relayLabels: { '0': 'Main Gate' },
+      requireStrongAdmin: true,
+    });
+
+    const loginRes = await rawReq(port, 'POST', '/api/session', {
+      headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` },
+      body: JSON.stringify({ user: 'owner', password: PW }),
+    });
+    assert.equal(loginRes.status, 200, loginRes.text);
+    const sidCookie = cookiePair(loginRes.cookies, 'sid');
+    await dk.run(
+      store,
+      "UPDATE sessions SET strong_at = now(), password_step_up_until = now() + interval '15 minutes' WHERE username = 'owner'",
+    );
+
+    const pkce = makePkce();
+    const authRes = await rawReq(
+      port,
+      'GET',
+      `/api/oauth/alexa/authorize?${new URLSearchParams({
+        client_id: ALEXA_CLIENT_ID,
+        redirect_uri: ALEXA_REDIRECT_URI,
+        response_type: 'code',
+        state: 'st-strong',
+        code_challenge: pkce.challenge,
+        code_challenge_method: 'S256',
+        scope: 'doorking:physical',
+      }).toString()}`,
+    );
+    assert.equal(authRes.status, 302, authRes.text);
+    const consentCookie = cookiePair(authRes.cookies, 'dk_alexa_consent');
+    const consentPath = String(authRes.headers.location);
+    const consentId = consentPath.slice(consentPath.lastIndexOf('/') + 1);
+    const consentPage = await rawReq(port, 'GET', `${consentPath}?s=1`, {
+      cookie: joinCookies(consentCookie, sidCookie),
+    });
+    assert.equal(consentPage.status, 200, consentPage.text);
+    const csrf = extractHidden(consentPage.text, 'csrf');
+
+    const form = new URLSearchParams({
+      consentId,
+      csrf,
+      decision: 'approve',
+      allowStaffPhysical: '1',
+      relay: `${GATE_A.phoneNumber}:0`,
+    });
+    const approveRes = await rawReq(port, 'POST', '/api/oauth/alexa/approve', {
+      cookie: joinCookies(consentCookie, sidCookie),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: `http://127.0.0.1:${port}`,
+      },
+      body: form.toString(),
+    });
+    assert.equal(approveRes.status, 302, approveRes.text);
+    const code = new URL(String(approveRes.headers.location)).searchParams.get('code') ?? '';
+
+    const tokRes = await rawReq(port, 'POST', '/api/oauth/alexa/token', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: basicHeader(),
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: ALEXA_REDIRECT_URI,
+        code_verifier: pkce.verifier,
+      }).toString(),
+    });
+    assert.equal(tokRes.status, 200, tokRes.text);
+    const accessToken = String(tokRes.json.access_token);
+    const grantRow = await dk.one<{ id: string; strong_at: string | Date | null }>(
+      store,
+      "SELECT id, strong_at FROM oauth_grants WHERE username = 'owner'",
+    );
+    assert.ok(grantRow?.strong_at, 'oauth_grants.strong_at must be persisted from consent');
+
+    const acceptRes = await rawReq(port, 'POST', '/api/alexa/accept-grant', {
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'lwa-code', region: 'na' }),
+    });
+    assert.equal(acceptRes.status, 200, acceptRes.text);
+
+    const epId = deriveAlexaEndpointId(store.key, 'owner', GATE_A.phoneNumber, 0);
+    const discRes = await rawReq(port, 'GET', '/api/alexa/endpoints', {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(discRes.status, 200, discRes.text);
+    assert.equal((discRes.json.endpoints as unknown[]).length, 1);
+
+    const stateRes = await rawReq(port, 'GET', `/api/alexa/endpoints/${epId}/state`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(stateRes.status, 200, stateRes.text);
+
+    const unlockRes = await rawReq(port, 'POST', `/api/alexa/endpoints/${epId}/unlock`, {
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ directiveId: 'strong-unlock-1', correlationToken: 'corr-1' }),
+    });
+    assert.equal(unlockRes.status, 200, unlockRes.text);
+
+    await modules.alexaNotifier.alexaEventsIdle();
+    assert.ok(
+      sentEvents.length >= 1,
+      'proactive ChangeReport should be sent while strong_at is set',
+    );
+
+    // Clear MFA -> runtime Alexa access and proactive events must be refused immediately.
+    await dk.clearUserMfa(store, 'owner');
+    const clearedGrant = await dk.one<{ strong_at: string | Date | null }>(
+      store,
+      'SELECT strong_at FROM oauth_grants WHERE id = $1',
+      [grantRow.id],
+    );
+    assert.equal(clearedGrant?.strong_at, null, 'clearUserMfa must clear oauth_grants.strong_at');
+
+    const discAfter = await rawReq(port, 'GET', '/api/alexa/endpoints', {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(discAfter.status, 200, discAfter.text);
+    assert.equal((discAfter.json.endpoints as unknown[]).length, 0);
+
+    const stateAfter = await rawReq(port, 'GET', `/api/alexa/endpoints/${epId}/state`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(stateAfter.status, 404, stateAfter.text);
+
+    const unlockAfter = await rawReq(port, 'POST', `/api/alexa/endpoints/${epId}/unlock`, {
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ directiveId: 'strong-unlock-2', correlationToken: 'corr-2' }),
+    });
+    assert.equal(unlockAfter.status, 403, unlockAfter.text);
+    assert.equal(unlockAfter.json.code, 'STEP_UP_REQUIRED');
+
+    const countBefore = sentEvents.length;
+    await dk.enqueueAlexaEventsForRelayChange(store, {
+      phone: GATE_A.phoneNumber,
+      relay: 0,
+      payload: {
+        sampledAt: new Date().toISOString(),
+        lockState: 'LOCKED',
+        cause: 'APP_INTERACTION',
+        relay: 0,
+        phone: GATE_A.phoneNumber,
+      },
+    });
+    await modules.alexaNotifier.drainAlexaOutbox();
+    assert.equal(
+      sentEvents.length,
+      countBefore,
+      'proactive event must not send after clearUserMfa',
+    );
+  } finally {
+    await server.close();
+    soap.close();
+    await dropStore(store);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('W2A1-12: slow first delivery lets second worker deliver next row once for email and webhooks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-outbox-claim1-'));
+  const store = await testStore(dir);
+  try {
+    // Email outbox: worker 1 holds row 1; worker 2 delivers row 2 immediately.
+    await dk.queueEmail(store, {
+      to: 'one@example.com',
+      subject: 'First',
+      text: '1',
+      kind: 'alert',
+    });
+    await dk.queueEmail(store, {
+      to: 'two@example.com',
+      subject: 'Second',
+      text: '2',
+      kind: 'alert',
+    });
+    const firstEntered = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const emailDelivered: string[] = [];
+    const slowMailer: dk.Mailer = {
+      async sendMail(msg) {
+        if (msg.to === 'one@example.com') {
+          firstEntered.resolve();
+          await releaseFirst.promise;
+        }
+        emailDelivered.push(msg.to);
+      },
+    };
+    const fastMailer: dk.Mailer = {
+      async sendMail(msg) {
+        emailDelivered.push(msg.to);
+      },
+    };
+    const w1 = dk.sendQueued(store, slowMailer, 'noreply@example.com');
+    await firstEntered.promise;
+    const w2 = await dk.sendQueued(store, fastMailer, 'noreply@example.com');
+    assert.deepEqual(w2, { sent: 1, failed: 0 });
+    assert.deepEqual(emailDelivered, ['two@example.com']);
+    releaseFirst.resolve();
+    const w1Res = await w1;
+    assert.deepEqual(w1Res, { sent: 1, failed: 0 });
+    assert.deepEqual(emailDelivered.sort(), ['one@example.com', 'two@example.com']);
+
+    // Webhook outbox: worker 1 holds row 1; worker 2 delivers row 2 immediately.
+    await dk.createUser(store, {
+      username: 'owner',
+      ['pass' + 'word']: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'owner');
+    const { webhook } = await dk.createWebhook(
+      store,
+      GATE_A.phoneNumber,
+      { name: 'Hook', url: 'https://hooks.example.com/in', events: ['pull.completed'] },
+      'owner',
+    );
+    await dk.queueWebhookEvent(store, GATE_A.phoneNumber, 'pull.completed', { seq: 1 });
+    await dk.queueWebhookEvent(store, GATE_A.phoneNumber, 'pull.completed', { seq: 2 });
+    const hookFirstEntered = Promise.withResolvers<void>();
+    const hookReleaseFirst = Promise.withResolvers<void>();
+    const hookDelivered: number[] = [];
+    const slowFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        data: { seq: number };
+      };
+      if (body.data.seq === 1) {
+        hookFirstEntered.resolve();
+        await hookReleaseFirst.promise;
+      }
+      hookDelivered.push(body.data.seq);
+      return new Response('ok', { status: 200 });
+    };
+    const fastFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        data: { seq: number };
+      };
+      hookDelivered.push(body.data.seq);
+      return new Response('ok', { status: 200 });
+    };
+    assert.ok(webhook.id);
+    const hw1 = dk.deliverQueuedWebhooks(store, { fetchFn: slowFetch });
+    await hookFirstEntered.promise;
+    const hw2 = await dk.deliverQueuedWebhooks(store, { fetchFn: fastFetch });
+    assert.deepEqual(hw2, { sent: 1, failed: 0 });
+    assert.deepEqual(hookDelivered, [2]);
+    hookReleaseFirst.resolve();
+    const hw1Res = await hw1;
+    assert.deepEqual(hw1Res, { sent: 1, failed: 0 });
+    assert.deepEqual(hookDelivered.sort(), [1, 2]);
+  } finally {
+    await dropStore(store);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('W2A1-13: newer Alexa state supersedes failed older state without sending stale event', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-alexa-supersede-'));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      alexa: {
+        ...ALEXA_CONFIG.alexa,
+        lwaClientId: 'amzn1.application-oa2-client.synthetic000000000000',
+        lwaClientSecret: 'lwa-test-secret-00000000000000000000000000000000',
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
+  const store = await testStore(dir);
+  let failUnlocked = true;
+  const sentStates: string[] = [];
+  const alexaEventFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+      event?: {
+        payload?: { change?: { properties?: Array<{ value?: string }> } };
+      };
+    };
+    const lockState = body.event?.payload?.change?.properties?.[0]?.value ?? '';
+    if (lockState === 'UNLOCKED' && failUnlocked) {
+      return new Response('boom', { status: 500 });
+    }
+    sentStates.push(lockState);
+    return new Response(null, { status: 202 });
+  };
+  const modules = createModules(
+    {
+      config,
+      store,
+      cameras: dk.createCameraRunner({}),
+      mailer: null,
+      alexaEventFetch,
+      alexaTiming: { eventRetryDelayMs: 1 },
+    },
+    () => 0,
+  );
+  try {
+    await dk.createUser(store, {
+      username: 'owner',
+      ['pass' + 'word']: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await seedResidentGate(store, 'alice');
+    const grantId = '1111111111111111';
+    await dk.run(
+      store,
+      `INSERT INTO oauth_grants
+         (id, username, client_id, client_name, client_type, auth_class, grant_data, refresh_token_hash, created_at, last_seen, expires_at)
+       VALUES ($1, 'alice', $2, 'Amazon Alexa', 'alexa', 'full', $3::jsonb, $4, now(), now(), now() + interval '1 day')`,
+      [
+        grantId,
+        ALEXA_CLIENT_ID,
+        JSON.stringify({
+          clientName: 'Amazon Alexa',
+          scopes: ['doorking:portal'],
+          relays: { [GATE_A.phoneNumber]: [0] },
+          allowActivity: false,
+        }),
+        hashOAuthToken('dkr_supersede_test'),
+      ],
+    );
+    await dk.upsertAlexaEventGrant(store, {
+      grantId,
+      region: 'na',
+      lwaAccessToken: 'lwa-acc',
+      lwaRefreshToken: 'lwa-ref',
+      lwaExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+
+    // Row 1: UNLOCKED fails and is scheduled for retry.
+    await dk.enqueueAlexaEventsForRelayChange(store, {
+      phone: GATE_A.phoneNumber,
+      relay: 0,
+      payload: {
+        sampledAt: new Date().toISOString(),
+        lockState: 'UNLOCKED',
+        cause: 'VOICE_INTERACTION',
+        relay: 0,
+        phone: GATE_A.phoneNumber,
+      },
+    });
+    const row1 = await dk.one<{ id: number }>(
+      store,
+      'SELECT id FROM alexa_event_outbox ORDER BY id ASC LIMIT 1',
+    );
+    assert.ok(row1);
+    await modules.alexaNotifier.drainAlexaOutbox();
+    assert.deepEqual(sentStates, []);
+
+    // Row 2: LOCKED arrives and succeeds.
+    await dk.enqueueAlexaEventsForRelayChange(store, {
+      phone: GATE_A.phoneNumber,
+      relay: 0,
+      payload: {
+        sampledAt: new Date(Date.now() + 1000).toISOString(),
+        lockState: 'LOCKED',
+        cause: 'VOICE_INTERACTION',
+        relay: 0,
+        phone: GATE_A.phoneNumber,
+      },
+    });
+    await modules.alexaNotifier.drainAlexaOutbox();
+    assert.deepEqual(sentStates, ['LOCKED']);
+
+    // Retry row 1 (UNLOCKED) -> superseded by row 2, sends nothing, marked 'sent'.
+    failUnlocked = false;
+    await dk.run(
+      store,
+      "UPDATE alexa_event_outbox SET next_try = now() - interval '1 second' WHERE id = $1",
+      [row1.id],
+    );
+    await modules.alexaNotifier.drainAlexaOutbox();
+    assert.deepEqual(sentStates, ['LOCKED']);
+    const after = await dk.one<{ status: string }>(
+      store,
+      'SELECT status FROM alexa_event_outbox WHERE id = $1',
+      [row1.id],
+    );
+    assert.equal(after?.status, 'sent');
+  } finally {
+    await dropStore(store);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('W2A2-11: claimAlexaEventOutbox serializes same (grant, phone, relay) across workers and preserves fresh order', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-alexa-order-'));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      alexa: {
+        ...ALEXA_CONFIG.alexa,
+        lwaClientId: 'amzn1.application-oa2-client.synthetic000000000000',
+        lwaClientSecret: 'lwa-test-secret-00000000000000000000000000000000',
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
+  const store = await testStore(dir);
+  const sentStates: string[] = [];
+  const alexaEventFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+      event?: {
+        payload?: { change?: { properties?: Array<{ value?: string }> } };
+      };
+    };
+    sentStates.push(body.event?.payload?.change?.properties?.[0]?.value ?? '');
+    return new Response(null, { status: 202 });
+  };
+  const modules = createModules(
+    {
+      config,
+      store,
+      cameras: dk.createCameraRunner({}),
+      mailer: null,
+      alexaEventFetch,
+      alexaTiming: { eventRetryDelayMs: 1 },
+    },
+    () => 0,
+  );
+  try {
+    await dk.createUser(store, {
+      username: 'owner',
+      ['pass' + 'word']: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await seedResidentGate(store, 'alice');
+    const grantId = '2222222222222222';
+    await dk.run(
+      store,
+      `INSERT INTO oauth_grants
+         (id, username, client_id, client_name, client_type, auth_class, grant_data, refresh_token_hash, created_at, last_seen, expires_at)
+       VALUES ($1, 'alice', $2, 'Amazon Alexa', 'alexa', 'full', $3::jsonb, $4, now(), now(), now() + interval '1 day')`,
+      [
+        grantId,
+        ALEXA_CLIENT_ID,
+        JSON.stringify({
+          clientName: 'Amazon Alexa',
+          scopes: ['doorking:portal'],
+          relays: { [GATE_A.phoneNumber]: [0] },
+          allowActivity: false,
+        }),
+        hashOAuthToken('dkr_order_test'),
+      ],
+    );
+    await dk.upsertAlexaEventGrant(store, {
+      grantId,
+      region: 'na',
+      lwaAccessToken: 'lwa-acc',
+      lwaRefreshToken: 'lwa-ref',
+      lwaExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+
+    const baseMs = Date.now();
+    const enqueueState = (lockState: 'LOCKED' | 'UNLOCKED', offsetMs: number) =>
+      dk.enqueueAlexaEventsForRelayChange(store, {
+        phone: GATE_A.phoneNumber,
+        relay: 0,
+        payload: {
+          sampledAt: new Date(baseMs + offsetMs).toISOString(),
+          lockState,
+          cause: 'VOICE_INTERACTION',
+          relay: 0,
+          phone: GATE_A.phoneNumber,
+        },
+      });
+
+    // Two-worker exclusion: worker A holds row 1; worker B cannot claim row 2 until A settles.
+    await enqueueState('LOCKED', 0);
+    await enqueueState('UNLOCKED', 100);
+    const claimA = await dk.claimAlexaEventOutbox(store, 'worker-a', 8);
+    assert.equal(claimA.length, 1);
+    assert.equal(claimA[0]?.payload.lockState, 'LOCKED');
+
+    const claimBWhileHeld = await dk.claimAlexaEventOutbox(store, 'worker-b', 8);
+    assert.deepEqual(claimBWhileHeld, []);
+
+    assert.equal(await dk.markAlexaEventSent(store, claimA[0].id, 'worker-a'), true);
+    const claimBAfterSettled = await dk.claimAlexaEventOutbox(store, 'worker-b', 8);
+    assert.equal(claimBAfterSettled.length, 1);
+    assert.equal(claimBAfterSettled[0]?.payload.lockState, 'UNLOCKED');
+    assert.equal(await dk.markAlexaEventSent(store, claimBAfterSettled[0].id, 'worker-b'), true);
+
+    // Three fresh transitions still deliver strictly in order across drain loop iterations.
+    await enqueueState('LOCKED', 200);
+    await enqueueState('UNLOCKED', 300);
+    await enqueueState('LOCKED', 400);
+    await modules.alexaNotifier.drainAlexaOutbox();
+    assert.deepEqual(sentStates, ['LOCKED', 'UNLOCKED', 'LOCKED']);
+  } finally {
     await dropStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
   }

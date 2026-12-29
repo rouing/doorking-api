@@ -112,6 +112,11 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
             if (!adminGates.some((g) => g.phoneNumber === selectedPhone)) {
               return [403, { error: 'You must be an admin of the selected gate.' }];
             }
+            const hasStrong = modules.auth.hasStrongStepUp(session);
+            const selectedPrefs = await modules.context.prefsOf(selectedPhone);
+            if (selectedPrefs.requireStrongAdmin === true && !hasStrong) {
+              return await modules.auth.stepUpRefusal(session, '', { requireStrong: true });
+            }
 
             const snap = pendingChallenge.pending;
             if (!snap) {
@@ -154,6 +159,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
               gates,
               deviceId: pendingChallenge.deviceId,
               requestId: pendingChallenge.requestId,
+              strongAuth: hasStrong,
             });
 
             await dk.writeBridgeAudit(store, {
@@ -173,6 +179,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
           }
 
           const existing = await dk.getConsoleAuth(store, params.code);
+          const hasStrong = modules.auth.hasStrongStepUp(session);
           if (existing) {
             const existingDevice = await dk.getBridgeDevice(store, existing.deviceId);
             if (!existingDevice) return [404, { error: 'Bridge not found.' }];
@@ -181,6 +188,12 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
                 403,
                 { error: 'Gate admin access is required to approve this bridge console sign-in.' },
               ];
+            }
+            if (body.approve) {
+              const ownerPrefs = await modules.context.prefsOf(existingDevice.gate_phone);
+              if (ownerPrefs.requireStrongAdmin === true && !hasStrong) {
+                return await modules.auth.stepUpRefusal(session, '', { requireStrong: true });
+              }
             }
           }
 
@@ -215,6 +228,7 @@ export function bridgeConsoleAuthRoutes(modules: Modules, helpers: BridgeRouteHe
             gates,
             deviceId: record.deviceId,
             requestId: record.requestId,
+            strongAuth: hasStrong,
           });
 
           await dk.writeBridgeAudit(store, {

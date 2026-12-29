@@ -1726,7 +1726,26 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
       cookie: saSid,
       body: { role: 'readonly' },
     });
-    assert.equal(promoteRes.status, 200);
+    assert.equal(promoteRes.status, 202);
+    const shareInvite = promoteRes.body.shareInvite as { id: string };
+    const pureFullLogin = await rawHttp(port, 'POST', '/api/session', {
+      host: hubHost,
+      origin: `https://${hubHost}`,
+      body: { user: 'pureres', password: 'Correct Horse Battery 1!' },
+    });
+    const pureFullSid = extractCookie(pureFullLogin.cookies, 'sid');
+    const acceptRes = await rawHttp(
+      port,
+      'POST',
+      `/api/me/share-invites/${shareInvite.id}/accept`,
+      {
+        host: hubHost,
+        origin: `https://${hubHost}`,
+        cookie: pureFullSid,
+        body: {},
+      },
+    );
+    assert.equal(acceptRes.status, 200);
 
     await waitFor(() => sseClosed);
     assert.equal(

@@ -17,12 +17,21 @@ export class ArchiveReader {
     return this.position >= this.buf.length;
   }
 
+  private need(length: number): void {
+    if (!Number.isInteger(length) || length < 0 || this.position + length > this.buf.length) {
+      throw new Error(
+        `Unexpected end of archive at 0x${this.position.toString(16)} (need ${length} byte(s), ${Math.max(0, this.buf.length - this.position)} remaining)`,
+      );
+    }
+  }
+
   /**
    * U8.
    *
    * @returns `number` result.
    */
   u8(): number {
+    this.need(1);
     return this.buf[this.position++] ?? 0;
   }
 
@@ -32,6 +41,7 @@ export class ArchiveReader {
    * @returns `number` result.
    */
   u16(): number {
+    this.need(2);
     const value = this.buf.readUInt16LE(this.position);
     this.position += 2;
     return value;
@@ -43,6 +53,7 @@ export class ArchiveReader {
    * @returns `number` result.
    */
   i16(): number {
+    this.need(2);
     const value = this.buf.readInt16LE(this.position);
     this.position += 2;
     return value;
@@ -54,6 +65,7 @@ export class ArchiveReader {
    * @returns `number` result.
    */
   u32(): number {
+    this.need(4);
     const value = this.buf.readUInt32LE(this.position);
     this.position += 4;
     return value;
@@ -66,6 +78,7 @@ export class ArchiveReader {
    * @returns `Buffer` result.
    */
   bytes(length: number): Buffer {
+    this.need(length);
     const value = this.buf.subarray(this.position, this.position + length);
     this.position += length;
     return value;
@@ -82,6 +95,7 @@ export class ArchiveReader {
       length = this.u16();
       if (length === 0xffff) length = this.u32();
     }
+    this.need(length);
     return this.buf.toString('latin1', this.position, (this.position += length));
   }
 
@@ -97,6 +111,7 @@ export class ArchiveReader {
     if (tag === 0xffff) {
       const schema = this.u16();
       const nameLen = this.u16();
+      this.need(nameLen);
       const name = this.buf.toString('latin1', this.position, (this.position += nameLen));
       this.classes.push({ name, schema });
       return name;

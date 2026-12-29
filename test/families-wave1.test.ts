@@ -1495,7 +1495,7 @@ test(
     await assert.rejects(jobs.pulseRelay(cellGate, 0, 4), isHttpStatus(502));
     assert.equal(checkCalls, 1);
     assert.equal(controlCalls, 0);
-    assert.equal(jobs.accountBusy(cellGate), false);
+    assert.equal(await jobs.accountBusy(cellGate), false);
     assert.equal(jobs.jobsIdle(), true);
     assert.equal(
       (await dk.one<{ c: number }>(store, 'SELECT COUNT(*)::int AS c FROM relay_timers'))?.c,

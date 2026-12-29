@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
-import type { Gate } from '../context.ts';
+import type { Gate, Session } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 
@@ -79,7 +79,50 @@ export function residentsRoutes(modules: Modules): Route[] {
     withHistory,
     workingFiles,
   } = modules.editing;
-  const { notifyResidentCodeChanged, sendPortalBoundEmail, sendResidentInvite } = modules.mail;
+  const { notifyResidentCodeChanged, sendResidentInvite, sendShareInviteEmail } = modules.mail;
+  const inviteActorOf = (session: Session): dk.InviteActor =>
+    session.apiKey
+      ? { kind: 'api_key', apiKeyId: session.apiKey.id, label: session.user }
+      : { kind: 'user', username: session.user };
+  const actorIsServerAdminOf = async (session: Session): Promise<boolean> =>
+    !session.apiKey && Boolean((await dk.getUser(store, session.user))?.isServerAdmin);
+
+  async function prelockPortalSlots(
+    tx: dk.Store,
+    phone: string,
+    codes: readonly string[] | 'all',
+  ): Promise<Array<{ code: string; username: string | null }>> {
+    const phoneKey = dk.phoneDigits(phone);
+    await dk.one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [phoneKey]);
+    if (codes !== 'all') {
+      const keys = [...new Set(codes.map((c) => dk.noteKey(c)).filter(Boolean))].sort();
+      if (!keys.length) return [];
+      const rows = await dk.all<{ code: string; username: string | null }>(
+        tx,
+        'SELECT code, username FROM resident_portal WHERE phone = $1 AND code = ANY($2::text[]) ORDER BY code FOR UPDATE',
+        [phoneKey, keys],
+      );
+      const users = [
+        ...new Set(rows.map((r) => r.username).filter((u): u is string => Boolean(u))),
+      ].sort();
+      for (const username of users) {
+        await dk.one(tx, 'SELECT username FROM users WHERE username = $1 FOR UPDATE', [username]);
+      }
+      return rows;
+    }
+    const rows = await dk.all<{ code: string; username: string | null }>(
+      tx,
+      'SELECT code, username FROM resident_portal WHERE phone = $1 ORDER BY code FOR UPDATE',
+      [phoneKey],
+    );
+    const users = [
+      ...new Set(rows.map((r) => r.username).filter((u): u is string => Boolean(u))),
+    ].sort();
+    for (const username of users) {
+      await dk.one(tx, 'SELECT username FROM users WHERE username = $1 FOR UPDATE', [username]);
+    }
+    return rows;
+  }
 
   /** Reads the gate's directory-code digit count from SQL without rebuilding `.bin` files. */
   async function workingDirDigitsOf(phone: string): Promise<number> {
@@ -96,25 +139,45 @@ export function residentsRoutes(modules: Modules): Route[] {
     return digits;
   }
 
-  /** Syncs a resident's email / Resident Portal toggle and dispatches invite or bound-access email. */
-  async function applyPortalUpdate(
+  /** Syncs a resident's email / Resident Portal toggle inside an active edit transaction (`A4-02`). */
+  async function syncPortalInTx(
+    tx: dk.Store,
     phone: string,
     code: string,
     body: Record<string, unknown>,
-    actor: string,
-  ) {
+    actor: dk.InviteActor,
+    actorIsServerAdmin: boolean,
+  ): Promise<dk.SyncResidentPortalResult | null> {
     if (body.email === undefined && body.portalEnabled === undefined) return null;
-    const synced = await dk.syncResidentPortal(store, {
+    return dk.syncResidentPortal(tx, {
       phone,
       code,
       ...(body.email !== undefined && { email: body.email }),
       ...(body.portalEnabled !== undefined && { enabled: body.portalEnabled === true }),
       actor,
+      actorIsServerAdmin,
     });
+  }
+
+  /** Dispatches invite, bound-access, or share-invite email strictly after transaction commit (`A4-02`). */
+  async function sendPortalEmail(
+    phone: string,
+    code: string,
+    synced: dk.SyncResidentPortalResult,
+    actorLabel: string,
+  ) {
     let emailError = '';
     try {
       if (synced.inviteUsername) await sendResidentInvite(synced.inviteUsername, phone, code);
-      else if (synced.boundUsername) await sendPortalBoundEmail(synced.boundUsername, phone, code);
+      else if (synced.shareInvite) {
+        await sendShareInviteEmail(
+          synced.shareInvite.targetUsername,
+          actorLabel,
+          phone,
+          synced.shareInvite.role,
+          synced.shareInvite.portalCode,
+        );
+      }
     } catch (err) {
       emailError = (err as Error).message;
     }
@@ -254,8 +317,11 @@ export function residentsRoutes(modules: Modules): Route[] {
       const { previewSummary, error } = adapter.directory.validateCreateBody(body);
       if (error) return [400, { error }];
       const opts = await editOpts(gate);
+      const actor = inviteActorOf(session);
+      const actorIsServerAdmin = await actorIsServerAdminOf(session);
       let createdCode = '';
       let portalEligible = false;
+      let portalSynced: dk.SyncResidentPortalResult | null = null;
       const historyEntry = { summary: previewSummary };
       const out = await withHistory(session, gate, historyEntry, async (ctx) => {
         let profileFields: Record<string, unknown> = {};
@@ -273,11 +339,26 @@ export function residentsRoutes(modules: Modules): Route[] {
           ctx,
         );
         refuseProfileEdit(gate, ctx, profileFields);
+        if (portalEligible && createdCode) {
+          portalSynced = await syncPortalInTx(
+            ctx.tx,
+            gate.phoneNumber,
+            createdCode,
+            body,
+            actor,
+            actorIsServerAdmin,
+          );
+        }
         return [201, { ...saved, ...(createdCode && { directoryCode: createdCode }) }];
       });
-      if (out[0] < 300 && portalEligible && createdCode) {
-        const portal = await applyPortalUpdate(gate.phoneNumber, createdCode, body, session.user);
-        if (portal) return [out[0], { ...(out[1] as object), portal }];
+      if (out[0] < 300 && portalSynced && createdCode) {
+        const portal = await sendPortalEmail(
+          gate.phoneNumber,
+          createdCode,
+          portalSynced,
+          session.user,
+        );
+        return [out[0], { ...(out[1] as object), portal }];
       }
       return out;
     }),
@@ -314,8 +395,16 @@ export function residentsRoutes(modules: Modules): Route[] {
             })
           : undefined;
       const opts = await editOpts(gate);
+      const actor = inviteActorOf(session);
+      const actorIsServerAdmin = await actorIsServerAdminOf(session);
       const historyEntry = { summary: `Bulk ${action}` };
       return withHistory(session, gate, historyEntry, async (ctx) => {
+        if (action === 'delete' || action === 'removeCode') {
+          const requestedCodes = parsed.codes
+            .map((raw) => (typeof raw === 'string' || typeof raw === 'number' ? String(raw) : ''))
+            .filter(Boolean);
+          await prelockPortalSlots(ctx.tx, gate.phoneNumber, requestedCodes);
+        }
         let codes: string[] = [];
         let profileFields: Record<string, unknown> | undefined;
         const [, saved] = await applyFilesToCache(
@@ -341,7 +430,8 @@ export function residentsRoutes(modules: Modules): Route[] {
             await dk.syncResidentPortal(ctx.tx, {
               phone: gate.phoneNumber,
               code,
-              actor: session.user,
+              actor,
+              actorIsServerAdmin,
               remove: true,
             });
           }
@@ -448,10 +538,13 @@ export function residentsRoutes(modules: Modules): Route[] {
       if (body.email !== undefined) dk.checkEmail(body.email);
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const opts = await editOpts(gate);
+      const actor = inviteActorOf(session);
+      const actorIsServerAdmin = await actorIsServerAdminOf(session);
       let wantCode = params.code;
       let prevEntryCode = '';
       let afterEntryCode = '';
       let sawAfterRow = false;
+      let portalSynced: dk.SyncResidentPortalResult | null = null;
       const out = await withHistory(
         session,
         gate,
@@ -487,12 +580,22 @@ export function residentsRoutes(modules: Modules): Route[] {
               sawAfterRow = true;
               afterEntryCode = after.row.entryCode;
             }
+            portalSynced = await syncPortalInTx(
+              ctx.tx,
+              gate.phoneNumber,
+              wantCode,
+              body,
+              actor,
+              actorIsServerAdmin,
+            );
           }
           return reply;
         },
       );
       if (out[0] < 300) {
-        const portal = await applyPortalUpdate(gate.phoneNumber, wantCode, body, session.user);
+        const portal = portalSynced
+          ? await sendPortalEmail(gate.phoneNumber, wantCode, portalSynced, session.user)
+          : null;
         if (sawAfterRow && afterEntryCode !== prevEntryCode) {
           const nextSend = await dk.nextScheduledSend(store, gate.phoneNumber, {
             enable1812Writes: config.dks.enable1812Writes,
@@ -548,11 +651,14 @@ export function residentsRoutes(modules: Modules): Route[] {
     route('DELETE', `${G}/residents/:code`, 'gate-editor', async ({ session, gate, params }) => {
       const adapter = dk.getFamilyAdapter(gate.systemFamily);
       const code = await resolveCode(gate, params.code, true);
+      const actor = inviteActorOf(session);
+      const actorIsServerAdmin = await actorIsServerAdminOf(session);
       return withHistory(
         session,
         gate,
         { summary: `Deleted the entry at directory code ${code}` },
         async (ctx) => {
+          await prelockPortalSlots(ctx.tx, gate.phoneNumber, [code]);
           const out = await applyFilesToCache(
             gate.phoneNumber,
             gate.systemFamily,
@@ -563,7 +669,8 @@ export function residentsRoutes(modules: Modules): Route[] {
           await dk.syncResidentPortal(ctx.tx, {
             phone: gate.phoneNumber,
             code,
-            actor: session.user,
+            actor,
+            actorIsServerAdmin,
             remove: true,
           });
           return out;
@@ -579,11 +686,14 @@ export function residentsRoutes(modules: Modules): Route[] {
       async ({ session, gate, params }) => {
         const adapter = dk.getFamilyAdapter(gate.systemFamily);
         const code = await resolveCode(gate, params.code, true);
+        const actor = inviteActorOf(session);
+        const actorIsServerAdmin = await actorIsServerAdminOf(session);
         return withHistory(
           session,
           gate,
           { summary: `Removed directory code ${code}` },
           async (ctx) => {
+            await prelockPortalSlots(ctx.tx, gate.phoneNumber, [code]);
             const out = await applyFilesToCache(
               gate.phoneNumber,
               gate.systemFamily,
@@ -594,7 +704,8 @@ export function residentsRoutes(modules: Modules): Route[] {
             await dk.syncResidentPortal(ctx.tx, {
               phone: gate.phoneNumber,
               code,
-              actor: session.user,
+              actor,
+              actorIsServerAdmin,
               remove: true,
             });
             return out;
@@ -624,11 +735,41 @@ export function residentsRoutes(modules: Modules): Route[] {
           },
         ];
       }
+      const adapter = dk.getFamilyAdapter(gate.systemFamily);
+      const actor = inviteActorOf(session);
+      const actorIsServerAdmin = await actorIsServerAdminOf(session);
       return withHistory(
         session,
         gate,
         { summary: `Changed directory code digits from ${from} to ${digits}` },
-        (ctx) => applyToCache(gate.phoneNumber, (bufs) => dk.convertDirDigits(bufs, digits), ctx),
+        async (ctx) => {
+          const lockedSlots =
+            digits < from ? await prelockPortalSlots(ctx.tx, gate.phoneNumber, 'all') : [];
+          const out = await applyToCache(
+            gate.phoneNumber,
+            (bufs) => dk.convertDirDigits(bufs, digits),
+            ctx,
+          );
+          if (digits < from && lockedSlots.length && ctx.afterFiles) {
+            const surviving = new Set(
+              adapter.directory
+                .parseDirectory(ctx.afterFiles, ctx.afterMode ?? null)
+                .rows.map((r) => dk.noteKey(r.directoryCode)),
+            );
+            for (const slot of lockedSlots) {
+              if (!surviving.has(dk.noteKey(slot.code))) {
+                await dk.syncResidentPortal(ctx.tx, {
+                  phone: gate.phoneNumber,
+                  code: slot.code,
+                  actor,
+                  actorIsServerAdmin,
+                  remove: true,
+                });
+              }
+            }
+          }
+          return out;
+        },
       );
     }),
   ];

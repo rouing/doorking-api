@@ -409,7 +409,7 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
               code: badCode,
               email: 'fob@example.test',
               enabled: true,
-              actor: 'admin',
+              actor: { kind: 'user', username: 'admin' },
             }),
           (err: unknown) =>
             err instanceof Error && (err as Error & { status?: number }).status === 400,
@@ -423,21 +423,21 @@ test('Series 1812 portal routes: /me, /visibility, /buzz, /reroll-code, nextSche
         code: '01',
         email: 'alice@example.test',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
       const u24 = await dk.syncResidentPortal(store, {
         phone: GATE_PHONE,
         code: '24',
         email: 'bob@example.test',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
       const u25 = await dk.syncResidentPortal(store, {
         phone: GATE_PHONE,
         code: '25',
         email: 'carol@example.test',
         enabled: true,
-        actor: 'admin',
+        actor: { kind: 'user', username: 'admin' },
       });
       const cookie01 = `sid=${await dk.createSession(store, must(must(u01.record).username), { strong: true })}`;
       const cookie24 = `sid=${await dk.createSession(store, must(must(u24.record).username), { strong: true })}`;

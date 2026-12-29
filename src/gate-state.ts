@@ -1349,6 +1349,8 @@ export async function saveWorkingState(
 ): Promise<void> {
   const phoneKey = phoneDigits(phone);
   await transaction(store, async (tx) => {
+    // Serialize directory replacement against invite creation/accept on this gate.
+    await one(tx, 'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE', [phoneKey]);
     for (const table of ['gate_residents', 'gate_cards', 'gate_settings'])
       await run(tx, `DELETE FROM ${table} WHERE phone = $1`, [phoneKey]);
     await run(
@@ -1423,6 +1425,21 @@ export async function saveWorkingState(
         working.extra ? JSON.stringify(working.extra) : null,
         working.sizes ? JSON.stringify(working.sizes) : null,
       ],
+    );
+    await run(
+      tx,
+      `UPDATE gate_share_invites
+       SET status = 'revoked', responded_at = now()
+       WHERE phone = $1
+         AND status = 'pending'
+         AND portal_code IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM gate_residents gr
+           WHERE gr.phone = $1
+             AND COALESCE(NULLIF(ltrim(regexp_replace(gr.directory_code, '[^0-9]', '', 'g'), '0'), ''), '0')
+               = COALESCE(NULLIF(ltrim(regexp_replace(gate_share_invites.portal_code, '[^0-9]', '', 'g'), '0'), ''), '0')
+         )`,
+      [phoneKey],
     );
   });
 }

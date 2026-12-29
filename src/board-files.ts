@@ -255,9 +255,16 @@ export function writePhoneFields(
       !(areaCodeIndex >= 0 && areaCodeIndex <= 9)
     )
       throw new Error(`Area-code index ${areaCodeIndex} does not fit 10-area-code mode`);
+    let digits = 'fffffff';
+    if (phone !== null && phone !== undefined && String(phone) !== '') {
+      const raw = String(phone).trim();
+      if (!/^\d+$/.test(raw)) throw new Error(`Phone number ${raw} must contain digits only`);
+      if (raw.length > 7) throw new Error(`Phone number ${raw} is longer than 7 digits`);
+      digits = raw.padStart(7, '0');
+    }
     const hex =
       (areaCodeIndex === null || areaCodeIndex === undefined ? 'f' : String(areaCodeIndex)) +
-      (phone === null || phone === undefined ? 'fffffff' : String(phone).padStart(7, '0'));
+      digits;
     Buffer.from(hex, 'hex').copy(buf, offset + 2);
     return;
   }
@@ -594,6 +601,17 @@ function relayText(flags: number, relayLabels?: RelayLabels): string {
  */
 export function decodeRcvEvent(transaction: { raw: string }, relayLabels?: RelayLabels): RcvEvent {
   const rec = Buffer.from(transaction.raw, 'hex');
+  if (rec.length < 8) {
+    return {
+      eventType: '',
+      number: '',
+      name: '',
+      access: '',
+      relay: '',
+      apb: '',
+      lookup: null,
+    };
+  }
   const type = rec[4] ?? 0;
   const isApb = type >= 0x22 && type <= 0x25;
   const event: RcvEvent = {
@@ -910,6 +928,11 @@ export const STAMPS_END = STAMP2_OFFSET + 4;
  * @returns `{ stamp1, stamp2 }`.
  */
 export function readDownloadStamps(names: Uint8Array): { stamp1: number; stamp2: number } {
+  if (names.byteLength < STAMPS_END) {
+    throw new Error(
+      `names.bin is too short for download stamps (${names.byteLength} < ${STAMPS_END})`,
+    );
+  }
   const buf = Buffer.from(names.buffer, names.byteOffset, names.byteLength);
   return { stamp1: buf.readUInt32LE(STAMP1_OFFSET), stamp2: buf.readUInt32LE(STAMP2_OFFSET) };
 }

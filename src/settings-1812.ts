@@ -461,12 +461,23 @@ function byteNumberField(
   };
 }
 
+function isBlankRange(buf: Buffer, offset: number, length: number): boolean {
+  const end = offset + length;
+  for (let i = offset; i < end; i++) {
+    if (buf[i] !== 0xff) return false;
+  }
+  return true;
+}
+
 function daysAndHolidayFields(
   prefix: string,
   group: SettingDef1812['group'],
   label: string,
   offset: number,
+  isBlank?: (buf: Buffer) => boolean,
 ): SettingDef1812[] {
+  const decode = (buf: Buffer) =>
+    isBlank?.(buf) ? { days: '-------', holiday: false } : decodeDayMask1812(buf[offset] ?? 0);
   return [
     {
       key: `${prefix}Days`,
@@ -476,9 +487,9 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'dayMask',
       editable: true,
-      decode: (buf) => decodeDayMask1812(buf[offset] ?? 0).days,
+      decode: (buf) => decode(buf).days,
       encode: (buf, value) => {
-        const currentHoliday = decodeDayMask1812(buf[offset] ?? 0).holiday;
+        const currentHoliday = decode(buf).holiday;
         buf[offset] = encodeDayMask1812(value, currentHoliday);
       },
     },
@@ -490,9 +501,9 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'bool',
       editable: true,
-      decode: (buf) => boolText(decodeDayMask1812(buf[offset] ?? 0).holiday),
+      decode: (buf) => boolText(decode(buf).holiday),
       encode: (buf, value) => {
-        const currentDays = decodeDayMask1812(buf[offset] ?? 0).days;
+        const currentDays = decode(buf).days;
         buf[offset] = encodeDayMask1812(currentDays, parseBoolText(value, `${label} holiday`));
       },
     },
@@ -505,6 +516,7 @@ function scheduleGroupFields(
   label: string,
   baseOffset: number,
 ): SettingDef1812[] {
+  const isBlank = (buf: Buffer) => isBlankRange(buf, baseOffset, 5);
   return [
     boolField(`${prefix}Active`, group, `${label} active`, baseOffset),
     {
@@ -518,7 +530,7 @@ function scheduleGroupFields(
       decode: (buf) => readTimeRange1812(buf, baseOffset + 1, baseOffset + 3),
       encode: (buf, value) => writeTimeRange1812(buf, baseOffset + 1, baseOffset + 3, value),
     },
-    ...daysAndHolidayFields(prefix, group, label, baseOffset + 5),
+    ...daysAndHolidayFields(prefix, group, label, baseOffset + 5, isBlank),
     {
       key: `${prefix}Relays`,
       group,
@@ -527,7 +539,7 @@ function scheduleGroupFields(
       size: 1,
       kind: 'relayMask',
       editable: true,
-      decode: (buf) => formatRelayMask1812(buf[baseOffset + 6] ?? 0),
+      decode: (buf) => (isBlank(buf) ? '' : formatRelayMask1812(buf[baseOffset + 6] ?? 0)),
       encode: (buf, value) => {
         buf[baseOffset + 6] = parseRelayMask1812(value);
       },
@@ -847,6 +859,7 @@ function buildFieldDefs(): SettingDef1812[] {
       'Call Forward',
       'Call forward',
       CALL_FORWARD_DAYS_OFFSET,
+      (buf) => buf[CALL_FORWARD_OFFSET] === 0xff && isBlankRange(buf, CALL_FORWARD_BEGIN_OFFSET, 4),
     ),
   );
 
@@ -864,7 +877,13 @@ function buildFieldDefs(): SettingDef1812[] {
       decode: (buf) => readTimeRange1812(buf, DND_BEGIN_OFFSET, DND_END_OFFSET),
       encode: (buf, value) => writeTimeRange1812(buf, DND_BEGIN_OFFSET, DND_END_OFFSET, value),
     },
-    ...daysAndHolidayFields('dnd', 'Do Not Disturb', 'Do Not Disturb', DND_DAYS_OFFSET),
+    ...daysAndHolidayFields(
+      'dnd',
+      'Do Not Disturb',
+      'Do Not Disturb',
+      DND_DAYS_OFFSET,
+      (buf) => buf[DND_OFFSET] === 0xff && isBlankRange(buf, DND_BEGIN_OFFSET, 4),
+    ),
   );
 
   // 7. Holidays 1..30

@@ -157,7 +157,9 @@ curl -H "Authorization: Bearer $KEY" http://localhost:8080/api/gates/5550100/res
 Run `node cli.ts --help` to inspect administrative and diagnostic commands:
 
 ```sh
-node cli.ts create-admin     # create an administrator account
+node cli.ts create-admin     # create an administrator account (--server-admin grants server admin)
+node cli.ts set-server-admin # grant or revoke server admin privileges (--revoke)
+node cli.ts list-server-admins # list all server administrator accounts
 node cli.ts reset-password   # reset a user's password
 node cli.ts grant            # grant gate access roles to a user
 node cli.ts test-email       # send a test email using current SMTP settings

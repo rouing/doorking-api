@@ -32,6 +32,8 @@ export interface ResolvedTarget {
 export interface ResolveSafeTargetOptions {
   allowLocal?: boolean;
   dnsLookup?: DnsLookupFn;
+  dnsTimeoutMs?: number;
+  signal?: AbortSignal;
   label?: string;
   validateUrl?: (url: URL, host: string) => void;
 }
@@ -48,8 +50,65 @@ export interface SafeFetchOptions extends ResolveSafeTargetOptions {
 
 export const BLOCKED_HOSTNAME_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i;
 const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_DNS_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
+
+async function resolveWithTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onCancel?: () => void,
+): Promise<T> {
+  if (signal?.aborted) {
+    onCancel?.();
+    throw signal.reason instanceof Error ? signal.reason : new Error('DNS resolution aborted');
+  }
+  const boundMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_DNS_TIMEOUT_MS;
+  const { promise: cancelRace, reject } = Promise.withResolvers<never>();
+  const onAbort = () => {
+    onCancel?.();
+    reject(signal?.reason instanceof Error ? signal.reason : new Error('DNS resolution aborted'));
+  };
+  const timer = setTimeout(() => {
+    onCancel?.();
+    reject(new Error(`DNS resolution timed out after ${boundMs} ms`));
+  }, boundMs);
+  timer.unref?.();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([work, cancelRace]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+async function resolveHostRecords(
+  host: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  dnsLookup?: DnsLookupFn,
+): Promise<Array<{ address: string; family: number }>> {
+  if (dnsLookup) {
+    return resolveWithTimeout(dnsLookup(host, { all: true }), timeoutMs, signal);
+  }
+  const resolver = new dns.Resolver();
+  const lookupPromise = Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]).then(
+    ([v4, v6]) => {
+      const records: Array<{ address: string; family: number }> = [];
+      if (v4.status === 'fulfilled') {
+        for (const address of v4.value) records.push({ address, family: 4 });
+      }
+      if (v6.status === 'fulfilled') {
+        for (const address of v6.value) records.push({ address, family: 6 });
+      }
+      if (!records.length) throw new Error(`No DNS records found for ${host}`);
+      return records;
+    },
+  );
+  return resolveWithTimeout(lookupPromise, timeoutMs, signal, () => resolver.cancel());
+}
 
 // Returns true for non-IP strings, zone-qualified IPv6, and any non-unicast IP address (fail-closed).
 export function isBlockedIp(raw: string): boolean {
@@ -136,7 +195,14 @@ export function createPinnedLookup(addresses: ResolvedAddress[]): net.LookupFunc
  */
 export async function resolveSafeTarget(
   rawUrl: string | URL,
-  { allowLocal = false, dnsLookup, label = 'Outbound', validateUrl }: ResolveSafeTargetOptions = {},
+  {
+    allowLocal = false,
+    dnsLookup,
+    dnsTimeoutMs = DEFAULT_DNS_TIMEOUT_MS,
+    signal,
+    label = 'Outbound',
+    validateUrl,
+  }: ResolveSafeTargetOptions = {},
 ): Promise<ResolvedTarget> {
   let url: URL;
   try {
@@ -164,7 +230,7 @@ export async function resolveSafeTarget(
     if (dnsLookup) {
       let records: Array<{ address: string; family: number }>;
       try {
-        records = await dnsLookup(host, { all: true });
+        records = await resolveHostRecords(host, dnsTimeoutMs, signal, dnsLookup);
       } catch {
         throw httpError(`Could not resolve ${label} host ${host}`, 502);
       }
@@ -191,10 +257,9 @@ export async function resolveSafeTarget(
     }
     return { url, addresses: [{ address: host, family: literalFamily === 6 ? 6 : 4 }] };
   }
-  const lookupFn: DnsLookupFn = dnsLookup ?? ((h, o) => dns.lookup(h, o));
   let records: Array<{ address: string; family: number }>;
   try {
-    records = await lookupFn(host, { all: true });
+    records = await resolveHostRecords(host, dnsTimeoutMs, signal, dnsLookup);
   } catch {
     throw httpError(`Could not resolve ${label} host ${host}`, 502);
   }
@@ -525,6 +590,7 @@ export function createSafeFetch({
   allowLocal = false,
   baseFetch,
   dnsLookup,
+  dnsTimeoutMs = DEFAULT_DNS_TIMEOUT_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   maxRedirects = DEFAULT_MAX_REDIRECTS,
@@ -551,6 +617,8 @@ export function createSafeFetch({
       const { url: safeUrl, addresses } = await resolveSafeTarget(currentUrl, {
         allowLocal,
         dnsLookup,
+        dnsTimeoutMs,
+        signal: currentInit.signal ?? undefined,
         label,
         validateUrl,
       });

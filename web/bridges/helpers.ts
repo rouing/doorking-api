@@ -3,10 +3,9 @@
  *
  * Shared constants, types, host/IP normalization, and upgrade-abort helper for serial bridges.
  */
-import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { WebSocket } from 'ws';
-import type * as dk from '../../index.ts';
+import * as dk from '../../index.ts';
 import { normalizeHostHeader } from '../auth.ts';
 import type { ContextModule } from '../context.ts';
 import type { MailModule } from '../mail.ts';
@@ -15,6 +14,8 @@ export type BridgesDeps = ContextModule &
   Pick<MailModule, 'gateAlert'> & {
     isPublicHost?: (host: string) => boolean;
     otaFetch?: typeof fetch;
+    isDeleting?: (phone: string) => boolean;
+    withBridgeLock: <T>(deviceId: string, fn: () => Promise<T>) => Promise<T>;
   };
 
 export const UPGRADE_WINDOW_S = 15 * 60;
@@ -62,32 +63,10 @@ export function bridgeHostOf(raw: unknown): string {
  * IPv4 addresses as-is (including `::ffff:`-mapped IPv4); IPv6 addresses by their `/64` prefix.
  */
 export function addressKeyOf(ip: string): string {
-  const raw = String(ip || '')
-    .trim()
-    .toLowerCase();
+  const raw = String(ip || '').trim();
   if (!raw) return 'unknown';
-  if (raw.startsWith('::ffff:')) {
-    const v4 = raw.slice(7);
-    if (net.isIPv4(v4)) return v4;
-  }
-  if (net.isIPv4(raw)) return raw;
-  if (!net.isIPv6(raw)) return raw;
-
   const zoneIdx = raw.indexOf('%');
-  const clean = zoneIdx === -1 ? raw : raw.slice(0, zoneIdx);
-  const parts = clean.split('::');
-  let groups: string[];
-  if (parts.length === 2) {
-    const left = parts[0] ? parts[0].split(':') : [];
-    const right = parts[1] ? parts[1].split(':') : [];
-    const missing = Math.max(0, 8 - left.length - right.length);
-    groups = [...left, ...Array<string>(missing).fill('0'), ...right];
-  } else {
-    groups = clean.split(':');
-  }
-  const padded = groups.slice(0, 4).map((g) => g.padStart(4, '0'));
-  while (padded.length < 4) padded.push('0000');
-  return `${padded.join(':')}::/64`;
+  return dk.normalizeRateLimitIp(zoneIdx === -1 ? raw : raw.slice(0, zoneIdx));
 }
 
 export function abortHandshake(socket: Duplex, status: number, message: string): void {
@@ -141,6 +120,7 @@ export interface ConfigTrialEntry {
 export interface ConsoleSessionEntry {
   user: string;
   expiresAt: number;
+  strongAuth?: boolean;
 }
 
 export interface PendingBridgeDevice {

@@ -20,7 +20,7 @@ import {
 } from '../context.ts';
 import { antiPassBackOn } from '../editing.ts';
 import { logger } from '../../src/logging.ts';
-import type { LockManager } from './lock-manager.ts';
+import type { AccountHold, LockManager } from './lock-manager.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
   MEMORY_CHIPS_FIELD,
@@ -48,7 +48,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     workingBuffers,
   } = deps;
   const { transportFor } = deps;
-  const { accountBusy, isStopping, jobs, lockKeyOf } = connections;
+  const { accountBusyLocal, isStopping, jobs, lockKeyOf } = connections;
   const { bridgeOffline, sessionRequest, startJob } = core;
 
   /**
@@ -542,6 +542,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
   function startPull(
     gate: Gate,
     what: dk.PullKind,
+    claim: AccountHold,
     info: JobInfo = {},
     steps: PullSteps = {},
   ): Promise<JobState> {
@@ -574,14 +575,18 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     return startJob(
       gate,
       what,
+      claim,
       makeRequest,
-      async (log, request) => {
+      async (log, request, owner) => {
         const incremental = what === 'transactions' && capsOf(gate).incrementalTransactions;
         const prevMarker = incremental ? await dk.txLastMarker(store, gate.phoneNumber) : null;
+        await owner.confirm();
         const { files, boardInfo } = await transportFor(gate).pull(what, request, {
           onStatus: log,
           transactionBytes: prevMarker ?? undefined,
+          signal: owner.signal,
         });
+        await owner.confirm();
         if (boardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
         for (const [name, data] of Object.entries(files))
           log(`Read ${name} (${data.length} bytes)`);
@@ -723,6 +728,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
   function startSend(
     gate: Gate,
     prepared: PreparedSend,
+    claim: AccountHold,
     info: JobInfo = {},
     { forceOverwrite = false }: { forceOverwrite?: boolean } = {},
   ): Promise<JobState> {
@@ -744,12 +750,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     return startJob(
       gate,
       'send',
+      claim,
       () =>
         sessionRequest(gate, 'send', {
           residentCounts: prepared.counts,
           ...(prepared.mode !== null && { areaCodes: `${prepared.mode} Area Codes` }),
         }),
-      async (log, request) => {
+      async (log, request, owner) => {
         const pullRequest = await sessionRequest(gate, 'residents');
         log(
           `Changed blocks: ${Object.entries(prepared.changedBlocks)
@@ -759,6 +766,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         if (caps.fullImageSync)
           log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes)`);
         if (forceOverwrite) await recordForceOverwrite(gate);
+        // Check lease before starting the board write, and never pass signal into push() so an in-progress write cannot be aborted.
+        await owner.confirm();
         // The stamps of the base the files were built from: a pull that replaced the base since then must not let them pass.
         const baseNames = caps.supportsDownloadStamps
           ? (prepared.storedBaseFiles['names.bin'] ?? null)
@@ -771,9 +780,12 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           expectedStamps: baseNames && !forceOverwrite ? dk.readDownloadStamps(baseNames) : null,
         });
         log('Send finished; pulling residents to check');
+        await owner.confirm();
         const { files, boardInfo } = await transportFor(gate).pull('residents', pullRequest, {
           onStatus: log,
+          signal: owner.signal,
         });
+        await owner.confirm();
         const nextBoardInfo = boardInfo ?? pushed.boardInfo;
         if (nextBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, nextBoardInfo);
         const check = await dk.verifySend(
@@ -869,7 +881,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         j.state === 'running' && (j.phoneNumber === gate.phoneNumber || (key && j.account === key)),
     );
     if (!busyJob) {
-      if (accountBusy(gate))
+      if (accountBusyLocal(gate))
         return {
           available: false,
           busyReason: 'relay',

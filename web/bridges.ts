@@ -52,10 +52,9 @@ export function createBridges(deps: BridgesDeps) {
     startConfigTrial: configTrials.startConfigTrial,
     getConfigTrial: configTrials.getConfigTrial,
     clearConfigTrial: configTrials.clearConfigTrial,
+    otaTokens: state.otaTokens,
     isInStartupGrace: state.isInStartupGrace,
     wasRecentlyConnected: state.wasRecentlyConnected,
     pendingCount: () => state.pendingDevices.size,
   };
 }
-
-export type BridgesModule = ReturnType<typeof createBridges>;

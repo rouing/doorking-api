@@ -14,6 +14,8 @@ import {
   writeAscii1812,
 } from '../src/board-1812.ts';
 import { DksCloudClient } from '../src/dks-cloud.ts';
+import { createGateTransport } from '../src/transports/index.ts';
+import type { SessionParams } from '../src/gate-pull.ts';
 import { must } from './helpers/assert.ts';
 import {
   build1812ModelNumber,
@@ -616,4 +618,71 @@ test('controlRelays1812 fails immediately on permanent errors (0 retries) and ex
       assert.deepEqual(delays, [2500, 2500, 2500]);
     },
   );
+});
+
+test('Series1812SoapTransport.pull rejects and closes session when aborted during suspended polling', async () => {
+  const calls: SoapCall[] = [];
+  let releaseStatus: (() => void) | undefined;
+  const { promise: startedPromise, resolve: statusStarted } = Promise.withResolvers<void>();
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const action = String(req.headers.soapaction ?? '');
+      const op = /\/([^/"]+)"?$/.exec(action)?.[1] ?? '';
+      const body = Buffer.concat(chunks).toString('utf8');
+      calls.push({ op, body });
+      if (op === 'GetSessionStatus') {
+        statusStarted();
+        releaseStatus = () => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+            res.end(soapResult(op, 'In Progress')[1]);
+          }
+        };
+        res.on('close', releaseStatus);
+        return;
+      }
+      const value =
+        op === 'StartSessionSystem1812' || op === 'StartSessionSystem1812Cell'
+          ? 'sess-1812-abort'
+          : 'OK';
+      const [status, xml] = soapResult(op, value);
+      res.writeHead(status, { 'Content-Type': 'text/xml; charset=utf-8' });
+      res.end(xml);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as net.AddressInfo;
+  try {
+    const client = new DksCloudClient({
+      url: `http://127.0.0.1:${port}/DkWebService.asmx`,
+      retryDelayMs: 0,
+    });
+    const transport = createGateTransport(
+      {
+        phoneNumber: '5550105',
+        systemFamily: 'series1812',
+        connType: 'dks_cellular',
+        user: 'acct1',
+        password: 'pw',
+        masterCode: '1234',
+      },
+      { client: () => client },
+    );
+    const ac = new AbortController();
+    const pending = transport.pull('residents', {} as SessionParams, { signal: ac.signal });
+    await startedPromise;
+    ac.abort(new Error('ownership lost'));
+    await assert.rejects(() => pending);
+    assert.ok(calls.some((c) => c.op === 'CancelSession'));
+    assert.ok(calls.some((c) => c.op === 'EndSession'));
+    assert.equal(
+      calls.some((c) => c.op === 'GetDataFile'),
+      false,
+    );
+  } finally {
+    releaseStatus?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

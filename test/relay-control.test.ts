@@ -237,7 +237,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
   assert.deepStrictEqual(setCalls, ['M1000000000000000000']);
   assert.strictEqual(timers.has('5550100:0'), true, 'safety timer remains armed while open');
   assert.strictEqual(
-    jobs.accountBusy(gate),
+    await jobs.accountBusy(gate),
     true,
     'account slot held until background release finishes',
   );
@@ -255,7 +255,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
   unsub();
 
   assert.strictEqual(jobs.jobsIdle(), true, 'jobsIdle becomes true after background release');
-  assert.strictEqual(jobs.accountBusy(gate), false);
+  assert.strictEqual(await jobs.accountBusy(gate), false);
   assert.strictEqual(timers.has('5550100:0'), false, 'safety timer cleared after background close');
   assert.deepStrictEqual(setCalls, ['M1000000000000000000', 'M0000000000000000000']);
   assert.strictEqual(

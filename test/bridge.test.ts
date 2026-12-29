@@ -477,8 +477,8 @@ test('golden vectors: claim code formatting, hashing, URLs, auth signature, and 
   }
 
   assert.equal(bridgeHostOf('BRIDGE.EXAMPLE.TEST:443'), 'bridge.example.test');
-  assert.equal(addressKeyOf('2001:db8:1:2::1'), '2001:0db8:0001:0002::/64');
-  assert.equal(addressKeyOf('2001:db8:1:2:ffff:ffff:ffff:ffff'), '2001:0db8:0001:0002::/64');
+  assert.equal(addressKeyOf('2001:db8:1:2::1'), '2001:db8:1:2::/64');
+  assert.equal(addressKeyOf('2001:db8:1:2:ffff:ffff:ffff:ffff'), '2001:db8:1:2::/64');
   assert.equal(addressKeyOf('::ffff:192.0.2.5'), '192.0.2.5');
 });
 

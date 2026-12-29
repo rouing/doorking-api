@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import type { CookieSerializeOptions } from '@fastify/cookie';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { RateLimiterMemory } from 'rate-limiter-flexible';
+import * as dk from '../../index.ts';
 import {
   ALEXA_CONSENT_TTL_MS,
   bindOAuthConsentSession,
@@ -98,6 +98,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
   const { alexaEligibleGatesForUser, config, defaults, store, SIGN_IN_WINDOW_MS } = modules.context;
   const {
     clientIp,
+    hasStrongStepUp,
     isPublic,
     loginSsoList,
     hostGatePhone,
@@ -107,9 +108,12 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
     stepUpUntil,
   } = modules.auth;
 
-  const failedAuthLimiter = new RateLimiterMemory({
+  const failedAuthLimiter = dk.createPgRateLimiter(store.pool, {
+    keyPrefix: 'alexa_auth_fail',
     points: FAILED_CLIENT_AUTH_LIMIT,
     duration: Math.max(1, Math.ceil(SIGN_IN_WINDOW_MS / 1000)),
+    failClosed: true,
+    schemaName: store.schema,
   });
 
   const consentCookieOpts = (req: FastifyRequest): CookieSerializeOptions => ({
@@ -153,9 +157,9 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
     );
 
   const csrfTokenFor = (consentId: string, browserHash: string, sessionHash: string): string => {
-    const secret = config.alexa?.clientSecret ?? '';
+    const key = crypto.createHmac('sha256', store.key).update('alexa-oauth-consent-csrf').digest();
     return crypto
-      .createHmac('sha256', secret)
+      .createHmac('sha256', key)
       .update(`${consentId}:${browserHash}:${sessionHash}`)
       .digest('hex');
   };
@@ -169,12 +173,9 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
     body: Record<string, unknown>,
     reply: FastifyReply,
   ): Promise<string | null> {
-    const ip = clientIp(req);
+    const ip = dk.normalizeRateLimitIp(clientIp(req));
     async function failClientAuth(description: string): Promise<null> {
-      const limited = await failedAuthLimiter.consume(ip).then(
-        () => false,
-        () => true,
-      );
+      const limited = !(await failedAuthLimiter.consume(ip)).allowed;
       if (limited) {
         reply.code(429).send({
           error: 'temporarily_unavailable',
@@ -242,7 +243,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
   return [
     route('GET', '/api/oauth/alexa/authorize', 'public', async ({ req, reply }) => {
       const nonce = crypto.randomBytes(16).toString('base64');
-      if (await overLimit(`alexa-auth:${clientIp(req)}`, PER_ADDRESS)) {
+      if (await overLimit(dk.addressRateKey('alexa_auth_fail', clientIp(req)), PER_ADDRESS)) {
         return sendHtml(
           reply,
           429,
@@ -452,6 +453,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
           authClass: session.authClass,
           scopes: requestedScopes,
           includeDisabled: true,
+          strongAuth: hasStrongStepUp(session),
         });
 
         return sendConsentPage(reply, 200, nonce, {
@@ -565,6 +567,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
       const hasPhysicalScope =
         session.authClass !== 'social_resident' && requestedScopes.includes('doorking:physical');
       const stepUpActive = stepUpUntil(session) !== null;
+      const strongActive = hasStrongStepUp(session);
       const rawRelays = Array.isArray(body.relay)
         ? body.relay
         : typeof body.relay === 'string'
@@ -575,6 +578,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
         authClass: session.authClass,
         scopes: requestedScopes,
         includeDisabled: true,
+        strongAuth: strongActive,
       });
       const gateByPhone = new Map(gates.map((g) => [g.phone, g]));
       const allowStaffPhysical =
@@ -592,6 +596,22 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
         const relayNum = Number(relayStr);
         const gate = gateByPhone.get(phone);
         if (!gate) continue;
+        if (
+          gate.actuationPath === 'staff' &&
+          gate.prefs.requireStrongAdmin === true &&
+          !strongActive
+        ) {
+          return sendConsentPage(reply, 403, nonce, {
+            consentId,
+            session,
+            csrfToken: expectedCsrf,
+            hasPhysicalScope,
+            stepUpActive,
+            gates,
+            error:
+              'Strong authentication (passkey or MFA SSO) is required for staff access to this gate.',
+          });
+        }
         if (gate.actuationPath === 'staff' && hasPhysicalScope && !stepUpActive) {
           return sendConsentPage(reply, 403, nonce, {
             consentId,
@@ -629,6 +649,10 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
         username: session.user,
         sessionHash: session.tokenHash,
         authClass: session.authClass,
+        strongAt:
+          strongActive && session.strongAt !== null
+            ? new Date(session.strongAt).toISOString()
+            : null,
         grantData: {
           clientName: 'Amazon Alexa',
           scopes: [...usedScopes],
