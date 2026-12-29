@@ -3,7 +3,7 @@
   "info": {
     "title": "DoorKing Gate Manager API",
     "version": "1.0.0",
-    "description": "Complete REST API for DoorKing Gate Manager (OpenAPI 3.1). Supports three authentication modes: **Gate API keys** (`Authorization: Bearer dkg_...`, scoped to one gate and optional granular scopes), **Native bearer sessions** (`Authorization: Bearer dks_...`, used by Android and remote MCP), and **Browser session cookies** (`sid`, HttpOnly SameSite=Strict). Changes to residents and board settings modify the local **working copy**; only `POST /api/gates/{phone}/send` and `PUT /api/gates/{phone}/relays` (or Resident Portal Buzz) touch physical hardware. This OpenAPI 3.1 document is contract-only and does not replace server-side validation, authorization, or rate limiting."
+    "description": "Complete REST API for DoorKing Gate Manager (OpenAPI 3.1). Supports four authentication modes: **Gate API keys** (`Authorization: Bearer dkg_...`, scoped to one gate and optional granular scopes), **Native bearer sessions** (`Authorization: Bearer dks_...`, used by Android and Windows apps), **MCP OAuth 2.1 access tokens** (`Authorization: Bearer dkm_...`, issued via PKCE authorization code flow and bound to an `oauth_grants` row and origin), and **Browser session cookies** (`sid`, HttpOnly SameSite=Strict). Changes to residents and board settings modify the local **working copy**; only `POST /api/gates/{phone}/send` and `PUT /api/gates/{phone}/relays` (or Resident Portal Buzz) touch physical hardware. This OpenAPI 3.1 document is contract-only and does not replace server-side validation, authorization, or rate limiting."
   },
   "servers": [
     {
@@ -76,6 +76,9 @@
     },
     {
       "name": "Alexa Smart Home"
+    },
+    {
+      "name": "MCP OAuth"
     }
   ],
   "paths": {
@@ -86,6 +89,20 @@
         "operationId": "getGatesByPhone",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -161,6 +178,20 @@
         "operationId": "getGatesByPhoneJob",
         "x-role": "readonly",
         "description": "Poll this after `POST /pull` or `POST /send` (every few seconds) until `state` is done or failed. One connection runs at a time across all gates.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -233,6 +264,20 @@
         "operationId": "postGatesByPhonePull",
         "x-role": "readonly",
         "description": "Reads residents or transactions from the gate through DKS Cloud (takes a minute or more). Progress: `GET /job`.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -317,6 +362,20 @@
         "operationId": "getGatesByPhoneSend",
         "x-role": "readonly",
         "description": "What `POST /send` would change (including 64-byte `changedBlocks` on Series 1812). Works on Series 1812 even while `capabilities.writesEnabled` is `false`.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -354,6 +413,20 @@
         "operationId": "postGatesByPhoneSend",
         "x-role": "admin",
         "description": "**Changes the gate.** Sends the changed blocks, then pulls residents to check the gate holds them. Refused (`409`) with duplicates (Series 30 and Series 1812), conflicts not yet decided, or a missing working copy.\n\n`forceOverwrite: true` (send even when the board's download stamps differ from the last pull's) is accepted only from a signed-in gate admin's session; from an API key or an AI client (MCP session) it is refused with `403`.\n\nOn Series 1812 gates, returns `409 Conflict` while `dks.enable1812Writes` is off (`capabilities.writesEnabled: false`).\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -375,7 +448,8 @@
                   },
                   "expectedDiffHash": {
                     "type": "string",
-                    "description": "Optional canonical diffHash from GET /api/gates/{phone}/send (mandatory for MCP tokens; returns 409 MCP_GUARDRAIL_VIOLATION on mismatch)."
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Optional canonical diffHash from GET /api/gates/{phone}/send (mandatory for MCP tokens; returns 400 MCP_GUARDRAIL_VIOLATION when missing and 409 MCP_GUARDRAIL_VIOLATION on mismatch)."
                   }
                 },
                 "required": ["confirm"],
@@ -404,7 +478,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid input or missing `expectedDiffHash` for an MCP token (`MCP_GUARDRAIL_VIOLATION`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -416,7 +497,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, board-profile blockers, another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`.",
+            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, board-profile blockers, another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`, or `MCP_GUARDRAIL_VIOLATION` when `expectedDiffHash` does not match the current pending diff.",
             "content": {
               "application/json": {
                 "schema": {
@@ -446,6 +527,20 @@
         "operationId": "getGatesByPhoneData",
         "x-role": "readonly",
         "description": "The transaction history, newest first, with names from the working copy, one page at a time: the newest `limit` hardware rows (default 2000, at most 10000); `transactions.next` is the `before` that asks for the older page (null when there is none). Optional filters (`eventType`, `cardNumber`, `directoryCode`, `from`, `to`, `query`) filter server-side across paginated chunks and return a `transactions.next` cursor when older history remains. In-window resident-portal events merged into a chunk may cause `rows.length` to exceed `limit` slightly so `transactions.next` stays an exact `tx_history` cursor without gaps or duplicates.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -509,6 +604,20 @@
         "operationId": "getGatesByPhoneResidents",
         "x-role": "readonly",
         "description": "The working copy (what the gate holds plus unsent changes).\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -543,6 +652,20 @@
         "operationId": "postGatesByPhoneResidents",
         "x-role": "editor",
         "description": "Fills a vacant code or inserts a new one in the working copy (sent with `POST /send`) and returns the resolved `directoryCode` across all families. On Series 30 and Series 4E gates, both `directoryCode` and `name` are required. Writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, accepts `slotIndex`, `deviceOnly` (`true` allocates from device-only slots `50..99` when `slotIndex`/`directoryCode` are omitted; otherwise allocates from `0..49`), `devType`, `deviceNumber`, `timeZones` (`T0..T6`), and `relayMode`; device-only slots allow an empty `name` when a device number is supplied, and submitting Resident Portal fields (`email` or `portalEnabled: true`) for a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -628,6 +751,20 @@
         "operationId": "getGatesByPhoneResidentsSuggestCode",
         "x-role": "readonly",
         "description": "Generates one or more cryptographically random, non-weak keypad entry codes that do not collide with existing entry codes, directory codes, or 1812 access-code devices in the gate's working copy (`4` digits on Series 30 / Series 4E, `5` digits on Series 1812).\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -756,6 +893,20 @@
         "operationId": "getGatesByPhoneResidentsByCode",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -793,6 +944,20 @@
         "operationId": "putGatesByPhoneResidentsByCode",
         "x-role": "editor",
         "description": "Only the fields given change (working copy). An entry code, card, or 1812 device held by another slot is refused (`409`), and writing `cards`, `securityLevel`, `floor`, or `elevatorRef` when unsupported by the active board profile returns `409 Conflict`. On Series 1812 gates, `:code` is authoritative (`slotIndex` and `directoryCode` in the body are ignored), device-only slots (`50..99` / `dev-51..dev-100`) allow clearing `name` when a device number is set, and linking Resident Portal fields (`email`, `portalEnabled`) to a device-only slot returns `400 Bad Request`.\n\n**Editor or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -855,6 +1020,20 @@
         "operationId": "deleteGatesByPhoneResidentsByCode",
         "x-role": "editor",
         "description": "The code stays as an empty unit.\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -897,6 +1076,20 @@
         "operationId": "getGatesByPhoneResidentsByCodeHistory",
         "x-role": "readonly",
         "description": "The changes History recorded for this directory code (its fields and its note), newest first, with who made each one and when. Pulls and sends that list it are included.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1010,6 +1203,20 @@
         "operationId": "putGatesByPhoneResidentsByCodeNote",
         "x-role": "editor",
         "description": "Up to 500 characters, kept in this app only (never on the gate). Blank clears it.\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1075,6 +1282,20 @@
         "operationId": "deleteGatesByPhoneDirectoryCodesByCode",
         "x-role": "editor",
         "description": "Takes the code off the gate entirely (working copy).\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1181,6 +1402,20 @@
         "operationId": "getGatesByPhoneSettings",
         "x-role": "readonly",
         "description": "Every decoded setting: working-copy value and the gate's value. Secret values are masked.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1215,6 +1450,20 @@
         "operationId": "putGatesByPhoneSettings",
         "x-role": "editor",
         "description": "Updates gate settings in the working copy. Secret fields are masked in `GET /settings`, and all-bullet (`•`) values submitted in `PUT /settings` are ignored. Validation returns `400 Bad Request` when an edited relay 0–2 entry-code range is incomplete (must set both `From` and `To` or clear both), has `From > To`, or overlaps another relay's valid range, or when a relay strike time is outside `0..99`. Assigning a duplicate relay tone-open digit on active relays returns `409 Conflict` across all board families, and editing fields gated off by the active board profile (including `outsideLineDigit`, Relay 0, security levels, Anti-Pass Back, and elevator settings) returns `409 Conflict`.\n\n**Editor or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1300,6 +1549,20 @@
         "operationId": "getGatesByPhoneWorkingCopy",
         "x-role": "readonly",
         "description": "Whether anything is unsent, the changed blocks per file, and the conflicts to decide. Each residents pull updates the working copy at once, with unsent changes kept on top.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1355,6 +1618,20 @@
         "operationId": "deleteGatesByPhoneWorkingCopy",
         "x-role": "editor",
         "description": "Throws away unsent changes and conflicts: the working copy becomes what the gate holds (the last pull). Refused (409) while a send of this gate runs, from its claim until its job or Web Serial lease has ended.\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -1441,6 +1718,20 @@
         "operationId": "getGatesByPhonePrefs",
         "x-role": "readonly",
         "description": "Kept in this app only, never sent to the gate.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2633,6 +2924,20 @@
         "operationId": "getGatesByPhoneHistory",
         "x-role": "readonly",
         "description": "Up to 500 events, newest first, and the gate's users. Key actions show as `api:<key name>`.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2747,6 +3052,20 @@
         "operationId": "getGatesByPhoneRelays",
         "x-role": "readonly",
         "description": "Asks the gate now (DKS `GetRelays` on Series 30; `GetRelays1812` / direct TCP on Series 1812). Each call reaches the gate: don't poll it often. On Series 1812, fills `name` from the board image labels and reports `{ code: '2', state: 'Unknown' }` on expansion communication errors.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2816,6 +3135,20 @@
         "operationId": "putGatesByPhoneRelays",
         "x-role": "admin",
         "description": "**Changes the gate now** (DKS `SetRelays` on Series 30; `SetRelays1812` / direct TCP on Series 1812). `true` = Active (held open) until set back to `false`. Series 30: relays 0-2 (except a Tracker command relay), 3-10 with Tracker 2, 11-18 with Tracker 1. Series 1812: relays 0-7 bounded to openable relays and `mcpGrant.relays`; `rs232` has no live relays.\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -2895,7 +3228,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid relay request or MCP guardrail refusal (`MCP_GUARDRAIL_VIOLATION`: missing/short `reason`, `releaseAt` used by an MCP token, or `holdMinutes` outside `1-15` when holding open).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2940,6 +3280,20 @@
         "operationId": "getGatesByPhoneSchedules",
         "x-role": "readonly",
         "description": "**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3463,6 +3817,20 @@
         "operationId": "getGatesByPhoneSnapshots",
         "x-role": "readonly",
         "description": "Per transaction minute (match a transaction's `minute`), and the current or last run.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3679,6 +4047,20 @@
         "operationId": "getGatesByPhoneSnapshotsByMinuteByFile",
         "x-role": "readonly",
         "description": "JPEG, or MP4 (supports Range requests).\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3793,6 +4175,20 @@
         "operationId": "postGatesByPhoneWorkingCopyConflicts",
         "x-role": "editor",
         "description": "Keeps the working copy's value (`mine`) or takes the gate's (`gate`, saved like an edit; recorded in History).\n\n**Admin key only** (403 for a read-only key).",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3935,6 +4331,9 @@
           },
           {
             "apiKey": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -4005,7 +4404,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid relay pulse request or MCP guardrail refusal (`MCP_GUARDRAIL_VIOLATION`: missing or short `reason`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -4134,6 +4540,20 @@
         "operationId": "getGatesByPhonePullArchive",
         "x-role": "readonly",
         "description": "Lists up to 50 distinct archived residents pulls for point-in-time comparison or rollback.\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -4225,6 +4645,20 @@
         "operationId": "getGatesByPhoneAudit",
         "x-role": "readonly",
         "description": "Returns dormant credentials, active unknown cards, high-frequency entry codes, and traffic statistics over the last `days` (1-730, default 90).\n\n**Read-only or admin key.**",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "apiKey": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -4539,7 +4973,18 @@
         "summary": "Get current session state",
         "operationId": "getSession",
         "x-auth": "public",
-        "security": [],
+        "security": [
+          {},
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/brandingGateSlug"
@@ -4604,7 +5049,18 @@
         "summary": "Sign out and revoke current session",
         "operationId": "deleteSession",
         "x-auth": "public",
-        "security": [],
+        "security": [
+          {},
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          },
+          {
+            "mcpBearer": []
+          }
+        ],
         "requestBody": {
           "required": false,
           "content": {
@@ -4676,108 +5132,6 @@
                 }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/api/session/mint-bearer": {
-      "post": {
-        "tags": ["Auth & Session"],
-        "summary": "Mint a delegated long-lived native bearer session with validated MCP grant",
-        "operationId": "postSessionMintBearer",
-        "x-auth": "session",
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "nativeSession": []
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "clientName": {
-                    "type": "string",
-                    "maxLength": 80
-                  },
-                  "scopes": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "doorking:read",
-                        "doorking:stage",
-                        "doorking:portal",
-                        "doorking:physical"
-                      ]
-                    }
-                  },
-                  "relays": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "type": "array",
-                      "items": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 18
-                      }
-                    }
-                  },
-                  "allowActivity": {
-                    "type": "boolean"
-                  },
-                  "origin": {
-                    "type": "string",
-                    "format": "uri",
-                    "maxLength": 255,
-                    "description": "Optional allowed URI origin (https://... or http://localhost...) where the OAuth consent flow completed."
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Minted delegated native bearer session token and resolved MCP grant.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["token", "user", "mcpGrant", "expiresAt"],
-                  "properties": {
-                    "token": {
-                      "type": "string"
-                    },
-                    "user": {
-                      "type": "string"
-                    },
-                    "mcpGrant": {
-                      "$ref": "#/components/schemas/McpGrant"
-                    },
-                    "expiresAt": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7935,6 +8289,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "responses": {
@@ -10582,6 +10939,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -10622,6 +10982,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -10702,6 +11065,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -10950,6 +11316,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -11441,6 +11810,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -11489,6 +11861,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -11630,6 +12005,9 @@
           },
           {
             "nativeSession": []
+          },
+          {
+            "mcpBearer": []
           }
         ],
         "parameters": [
@@ -16412,6 +16790,803 @@
           }
         }
       }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "tags": ["MCP OAuth"],
+        "summary": "OAuth 2.0 Authorization Server Metadata (RFC 8414)",
+        "operationId": "getOauthAuthorizationServerMetadata",
+        "x-auth": "public",
+        "security": [],
+        "description": "Returns RFC 8414 Authorization Server metadata for the request's allowed origin.",
+        "responses": {
+          "200": {
+            "description": "Authorization server metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthAuthorizationServerMetadata"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Forbidden host (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/register": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Register a public PKCE-only MCP OAuth client (RFC 7591)",
+        "operationId": "postRegister",
+        "x-auth": "public",
+        "security": [],
+        "description": "Alias of `POST /oauth/register`. Registers a public PKCE-only MCP OAuth client (`token_endpoint_auth_method: \"none\"`).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientRegistrationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered OAuth client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Forbidden host or invalid client metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 32 KiB registration limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded or maximum active clients reached (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Register a public PKCE-only MCP OAuth client (RFC 7591)",
+        "operationId": "postOauthRegister",
+        "x-auth": "public",
+        "security": [],
+        "description": "Registers a public PKCE-only MCP OAuth client (`token_endpoint_auth_method: \"none\"`).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientRegistrationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered OAuth client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Forbidden host or invalid client metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 32 KiB registration limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded or maximum active clients reached (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/authorize": {
+      "get": {
+        "tags": ["MCP OAuth"],
+        "summary": "Start MCP OAuth 2.1 authorization code flow",
+        "operationId": "getAuthorize",
+        "x-auth": "public",
+        "security": [],
+        "description": "Alias of `GET /oauth/authorize`. Validates the client, redirect URI, optional RFC 8707 `resource`, scopes, and mandatory PKCE S256 challenge, persists a consent record bound to an HttpOnly cookie, and redirects to `/oauth/consent/{id}`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/oauthClientId"
+          },
+          {
+            "$ref": "#/components/parameters/oauthRedirectUri"
+          },
+          {
+            "$ref": "#/components/parameters/oauthResponseType"
+          },
+          {
+            "$ref": "#/components/parameters/oauthState"
+          },
+          {
+            "$ref": "#/components/parameters/oauthCodeChallenge"
+          },
+          {
+            "$ref": "#/components/parameters/oauthCodeChallengeMethod"
+          },
+          {
+            "$ref": "#/components/parameters/oauthScope"
+          },
+          {
+            "$ref": "#/components/parameters/oauthResource"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to `/oauth/consent/{id}`.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid OAuth request, duplicate query parameters, unknown client, disallowed redirect URI, resource mismatch, unsupported scope, or missing PKCE S256.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many authorization attempts.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "tags": ["MCP OAuth"],
+        "summary": "Start MCP OAuth 2.1 authorization code flow",
+        "operationId": "getOauthAuthorize",
+        "x-auth": "public",
+        "security": [],
+        "description": "Validates the client, redirect URI, optional RFC 8707 `resource`, scopes, and mandatory PKCE S256 challenge, persists a consent record bound to an HttpOnly cookie, and redirects to `/oauth/consent/{id}`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/oauthClientId"
+          },
+          {
+            "$ref": "#/components/parameters/oauthRedirectUri"
+          },
+          {
+            "$ref": "#/components/parameters/oauthResponseType"
+          },
+          {
+            "$ref": "#/components/parameters/oauthState"
+          },
+          {
+            "$ref": "#/components/parameters/oauthCodeChallenge"
+          },
+          {
+            "$ref": "#/components/parameters/oauthCodeChallengeMethod"
+          },
+          {
+            "$ref": "#/components/parameters/oauthScope"
+          },
+          {
+            "$ref": "#/components/parameters/oauthResource"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to `/oauth/consent/{id}`.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid OAuth request, duplicate query parameters, unknown client, disallowed redirect URI, resource mismatch, unsupported scope, or missing PKCE S256.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many authorization attempts.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/consent/{id}": {
+      "get": {
+        "tags": ["MCP OAuth"],
+        "summary": "Render sign-in or scope/relay consent page for MCP OAuth",
+        "operationId": "getOauthConsentById",
+        "x-auth": "public",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {}
+        ],
+        "description": "Renders a self-contained HTML page with a per-response CSP nonce. When signed out without `s=1`, emits a same-site hop so `SameSite=Strict` session cookies arrive; once signed in, binds the consent to the session and displays eligible scopes, gates, and relays.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/oauthConsentId"
+          },
+          {
+            "$ref": "#/components/parameters/oauthSameSiteHop"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML sign-in, same-site hop, or consent page.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or expired consent session, missing browser cookie, or unknown client.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization header rejected (HTML) or delegated token refused (JSON).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/approve": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Approve or deny an MCP OAuth consent request",
+        "operationId": "postOauthApprove",
+        "x-auth": "public",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "description": "Validates the `Origin` header, bound cookie session, browser cookie, CSRF token, elevated-approval confirmation proof (`STEP_UP_REQUIRED` for passkey or password step-up on ordinary gates, `STRONG_AUTH_REQUIRED` for passkey or MFA SSO step-up on `requireStrongAdmin` gates), and selected scopes/relays intersected against the caller's permissions. Redirects to the registered redirect URI with `code` and `state` on approval, or `error=access_denied` on denial.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "302": {
+            "description": "Redirect to the registered client redirect URI with `code`/`state` or `error=access_denied`.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid submission, expired consent, scope dependency validation failure (`SCOPE_DEPENDENCY`, e.g. `doorking:stage`/`doorking:physical` requiring `doorking:read`, or activity history requiring `doorking:portal`), or no eligible scopes/entrances selected.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `Origin`, Authorization header present, session/CSRF mismatch, password change required, `STEP_UP_REQUIRED` (passkey or password step-up on ordinary gates), or `STRONG_AUTH_REQUIRED` (passkey or MFA SSO step-up on `requireStrongAdmin` gates).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many approval attempts.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/token": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Exchange authorization code or refresh token for MCP access tokens",
+        "operationId": "postToken",
+        "x-auth": "public",
+        "security": [],
+        "description": "Alias of `POST /oauth/token`. Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant) and `refresh_token` (rotating refresh tokens) with optional RFC 8707 `resource` binding.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued MCP access token and rotating refresh token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, or `unsupported_grant_type`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many token requests (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Exchange authorization code or refresh token for MCP access tokens",
+        "operationId": "postOauthToken",
+        "x-auth": "public",
+        "security": [],
+        "description": "Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant) and `refresh_token` (rotating refresh tokens) with optional RFC 8707 `resource` binding.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued MCP access token and rotating refresh token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, or `unsupported_grant_type`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many token requests (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/revoke": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Revoke an MCP OAuth access or refresh token (RFC 7009)",
+        "operationId": "postRevoke",
+        "x-auth": "public",
+        "security": [],
+        "description": "Alias of `POST /oauth/revoke`. Always returns `200 {}` whether or not the token existed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthRevokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revocation acknowledged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing `token` (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many revocation requests (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Revoke an MCP OAuth access or refresh token (RFC 7009)",
+        "operationId": "postOauthRevoke",
+        "x-auth": "public",
+        "security": [],
+        "description": "Always returns `200 {}` whether or not the token existed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthRevokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revocation acknowledged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing `token` (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many revocation requests (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -16443,6 +17618,12 @@
         "scheme": "bearer",
         "bearerFormat": "dks_<64-hex>",
         "description": "Alexa OAuth 2.0 Bearer access token bound to an `oauth_grants` row."
+      },
+      "mcpBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "dkm_<64-hex>",
+        "description": "MCP OAuth 2.1 Bearer access token bound to an `oauth_grants` row and origin."
       }
     },
     "parameters": {
@@ -17067,6 +18248,94 @@
         "schema": {
           "type": "string",
           "enum": ["failed"]
+        }
+      },
+      "oauthClientId": {
+        "name": "client_id",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "oauthRedirectUri": {
+        "name": "redirect_uri",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "oauthResponseType": {
+        "name": "response_type",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "enum": ["code"]
+        }
+      },
+      "oauthState": {
+        "name": "state",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "oauthCodeChallenge": {
+        "name": "code_challenge",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9\\-_]{43}$"
+        }
+      },
+      "oauthCodeChallengeMethod": {
+        "name": "code_challenge_method",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "enum": ["S256"]
+        }
+      },
+      "oauthScope": {
+        "name": "scope",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "oauthResource": {
+        "name": "resource",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "oauthConsentId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "oauthSameSiteHop": {
+        "name": "s",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": ["1"]
         }
       }
     },
@@ -18402,6 +19671,7 @@
           },
           "diffHash": {
             "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
             "description": "Server-computed canonical SHA-256 hash of the pending send diff."
           }
         }
@@ -23817,6 +25087,346 @@
             "items": {
               "$ref": "#/components/schemas/BoardNoticeInput"
             }
+          }
+        }
+      },
+      "OAuthAuthorizationServerMetadata": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "registration_endpoint",
+          "revocation_endpoint",
+          "response_types_supported",
+          "grant_types_supported",
+          "code_challenge_methods_supported",
+          "token_endpoint_auth_methods_supported",
+          "revocation_endpoint_auth_methods_supported",
+          "scopes_supported"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "format": "uri"
+          },
+          "authorization_endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "token_endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "registration_endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "revocation_endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "response_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["code"]
+            }
+          },
+          "grant_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["authorization_code", "refresh_token"]
+            }
+          },
+          "code_challenge_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["S256"]
+            }
+          },
+          "token_endpoint_auth_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["none"]
+            }
+          },
+          "revocation_endpoint_auth_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["none"]
+            }
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["doorking:read", "doorking:portal", "doorking:stage", "doorking:physical"]
+            }
+          }
+        }
+      },
+      "OAuthClientRegistrationRequest": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["redirect_uris"],
+        "properties": {
+          "redirect_uris": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "format": "uri",
+              "maxLength": 2048
+            }
+          },
+          "client_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "enum": ["none"]
+          },
+          "grant_types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": ["authorization_code", "refresh_token"]
+            }
+          },
+          "response_types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": ["code"]
+            }
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "OAuthClientRegistrationResponse": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_name",
+          "redirect_uris",
+          "token_endpoint_auth_method",
+          "grant_types",
+          "response_types",
+          "client_id_issued_at"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": "string"
+          },
+          "redirect_uris": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "enum": ["none"]
+          },
+          "grant_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["authorization_code", "refresh_token"]
+            }
+          },
+          "response_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["code"]
+            }
+          },
+          "scope": {
+            "type": "string"
+          },
+          "client_id_issued_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "OAuthApproveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["consentId", "csrf", "decision"],
+        "properties": {
+          "consentId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "csrf": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["approve", "deny"]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": ["doorking:read", "doorking:portal", "doorking:stage", "doorking:physical"]
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "doorking:read",
+                    "doorking:portal",
+                    "doorking:stage",
+                    "doorking:physical"
+                  ]
+                }
+              }
+            ]
+          },
+          "relay": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "allowActivity": {
+            "type": "string",
+            "enum": ["1"]
+          }
+        }
+      },
+      "OAuthTokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["grant_type", "client_id"],
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "enum": ["authorization_code", "refresh_token"]
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "code_verifier": {
+            "type": "string"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "grant_type": {
+                  "const": "authorization_code"
+                }
+              }
+            },
+            "then": {
+              "required": ["code", "redirect_uri", "code_verifier"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "grant_type": {
+                  "const": "refresh_token"
+                }
+              }
+            },
+            "then": {
+              "required": ["refresh_token"]
+            }
+          }
+        ]
+      },
+      "OAuthTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in", "refresh_token", "scope"],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string",
+            "enum": ["Bearer"]
+          },
+          "expires_in": {
+            "type": "integer"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "OAuthRevokeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token"],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "token_type_hint": {
+            "type": "string",
+            "enum": ["access_token", "refresh_token"]
+          },
+          "client_id": {
+            "type": "string"
+          }
+        }
+      },
+      "OAuthError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "error_description": {
+            "type": "string"
           }
         }
       }

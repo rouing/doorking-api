@@ -27,6 +27,7 @@ import {
   testStore,
   withServer,
 } from './helpers/gate-cache-harness.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 
 const ALEXA_CLIENT_ID = 'dk-alexa-test-client';
 const ALEXA_CLIENT_SECRET = 'alexa-test-secret-00000000000000000000000000000000';
@@ -986,7 +987,8 @@ test(
     assert.equal(ex.status, 200, ex.text);
     const alexaAccess = String(ex.json.access_token);
     const alexaRaw = alexaAccess.slice(ALEXA_ACCESS_TOKEN_PREFIX.length);
-    const mcpRaw = await dk.createSession(store, 'alice', {
+    const { rawToken: mcpRaw } = await seedMcpOAuthSession(store, {
+      username: 'alice',
       mcpGrant: {
         clientName: 'Test MCP',
         scopes: ['doorking:read'],
@@ -1020,7 +1022,8 @@ test(
     assert.equal(boundPage.status, 200);
     const csrf = extractHidden(boundPage.text, 'csrf');
 
-    // MCP & Alexa tokens as sid cookie (with and without junk Bearer) must be 403 on both /consent and /approve
+    // Alexa tokens as sid cookie (and any Authorization header) must be 403 on both /consent and /approve.
+    // MCP OAuth tokens as sid cookie are ignored by currentSession() (sign-in page 200, no consent form) and 403 on /approve.
     for (const [label, tok] of [
       ['alexa', alexaRaw],
       ['mcp', mcpRaw],
@@ -1033,7 +1036,12 @@ test(
           cookie: joinCookies(cCookie, `sid=${tok}`),
           headers,
         });
-        assert.equal(getRes.status, 403, `${label} GET auth=${extraAuth}: ${getRes.text}`);
+        if (label === 'mcp' && extraAuth === undefined) {
+          assert.equal(getRes.status, 200, `${label} GET auth=${extraAuth}: ${getRes.text}`);
+          assert.equal(getRes.text.includes('name="csrf"'), false);
+        } else {
+          assert.equal(getRes.status, 403, `${label} GET auth=${extraAuth}: ${getRes.text}`);
+        }
 
         const postRes = await rawReq(port, 'POST', '/api/oauth/alexa/approve', {
           cookie: joinCookies(cCookie, `sid=${tok}`),
@@ -1054,8 +1062,23 @@ test(
     }
 
     // Alexa token refused on EVERY registered non-Alexa route (as Bearer and as sid cookie).
+    // Public MCP OAuth discovery/protocol endpoints intentionally ignore sessions/tokens.
+    const MCP_OAUTH_PUBLIC_PATTERNS: Record<string, true> = {
+      '/.well-known/oauth-authorization-server': true,
+      '/register': true,
+      '/oauth/register': true,
+      '/authorize': true,
+      '/oauth/authorize': true,
+      '/token': true,
+      '/oauth/token': true,
+      '/revoke': true,
+      '/oauth/revoke': true,
+    };
     const routes = createRoutes(app.modules).filter(
-      (r) => !r.pattern.startsWith('/api/oauth/alexa') && !r.pattern.startsWith('/api/alexa'),
+      (r) =>
+        !r.pattern.startsWith('/api/oauth/alexa') &&
+        !r.pattern.startsWith('/api/alexa') &&
+        !Object.hasOwn(MCP_OAUTH_PUBLIC_PATTERNS, r.pattern),
     );
     assert.ok(routes.length > 50, 'expected full registered route table');
     for (const r of routes) {
@@ -1063,7 +1086,9 @@ test(
         name === 'phone' ? GATE_A.phoneNumber : name === 'id' ? '0123456789abcdef' : 'test1',
       );
       const isFormPost =
-        r.method === 'POST' && /^\/api\/social\/[^/]+\/callback$/.test(concretePath);
+        r.method === 'POST' &&
+        (/^\/api\/social\/[^/]+\/callback$/.test(concretePath) ||
+          concretePath === '/oauth/approve');
       const isBinaryPost = r.method === 'POST' && concretePath === '/api/admin/bridge-ota/releases';
       const bodyHeaders: Record<string, string> =
         r.method === 'POST' || r.method === 'PUT'
@@ -1107,6 +1132,18 @@ test(
           'Serial bridge gate connections are turned off on this server',
         );
         assert.equal(cookieRes.json.code, undefined);
+        continue;
+      }
+
+      if (r.pattern === '/oauth/consent/:id' || r.pattern === '/oauth/approve') {
+        // MCP consent pages reject any Authorization header directly (403 HTML) and reject Alexa cookies via ALEXA_SCOPE_REQUIRED.
+        assert.equal(bearerRes.status, 403, `bearer ${r.method} ${r.pattern}: ${bearerRes.text}`);
+        assert.equal(cookieRes.status, 403, `cookie ${r.method} ${r.pattern}: ${cookieRes.text}`);
+        assert.equal(
+          cookieRes.json.code,
+          'ALEXA_SCOPE_REQUIRED',
+          `cookie ${r.method} ${r.pattern}`,
+        );
         continue;
       }
 
@@ -1200,7 +1237,8 @@ test(
 
       // Native & MCP bearer tokens
       const nativeRaw = await dk.createSession(store, 'alice', { client: 'native' });
-      const mcpRaw = await dk.createSession(store, 'alice', {
+      const mcp = await seedMcpOAuthSession(store, {
+        username: 'alice',
         mcpGrant: {
           clientName: 'MCP',
           scopes: ['doorking:read'],
@@ -1256,7 +1294,7 @@ test(
         },
         {
           label: 'mcp',
-          bearer: `${ALEXA_ACCESS_TOKEN_PREFIX}${mcpRaw}`,
+          bearer: mcp.token,
           status: 403,
           code: 'ALEXA_SCOPE_REQUIRED',
         },

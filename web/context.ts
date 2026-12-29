@@ -41,6 +41,7 @@ export interface Session {
   mcpGrant?: dk.McpGrant | null;
   oauthGrantId: string | null;
   oauthClientType: 'alexa' | 'mcp' | null;
+  oauthOrigin: string | null;
   client?: dk.SessionClient;
 }
 

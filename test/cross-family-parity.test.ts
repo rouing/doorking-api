@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { must } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -498,13 +499,16 @@ test('cross-family parity: GET /residents/suggest-code returns safe non-collidin
       400,
     );
 
-    // Delegated MCP doorking:read Bearer token (minted via /api/session/mint-bearer) is allowed to call suggest-code.
-    const minted = await call('POST', '/api/session/mint-bearer', {
-      clientName: 'ReadBot',
-      scopes: ['doorking:read'],
+    // Delegated MCP doorking:read Bearer token is allowed to call suggest-code.
+    const { token: mcpToken } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      mcpGrant: {
+        clientName: 'ReadBot',
+        scopes: ['doorking:read'],
+        relays: {},
+        allowActivity: false,
+      },
     });
-    assert.equal(minted.status, 200);
-    const mcpToken = String(minted.body.token);
     const mcpS30 = await call('GET', '/api/gates/5553001/residents/suggest-code', undefined, {
       Authorization: `Bearer ${mcpToken}`,
       Cookie: '',

@@ -252,12 +252,7 @@ test('HTTP contracts: session expiresAt, watch-token, /api/me/sessions, gate-cap
       cookie,
       body: { clientName: 'TestBot', scopes: ['doorking:read'] },
     });
-    assert.strictEqual(mintRes.status, 200);
-    assert.ok(String(mintRes.body.token).startsWith('dks_'));
-    assert.ok(
-      typeof mintRes.body.expiresAt === 'string' &&
-        !Number.isNaN(Date.parse(mintRes.body.expiresAt)),
-    );
+    assert.strictEqual(mintRes.status, 404);
 
     const sessionsRes = await call('GET', '/api/me/sessions', { cookie });
     assert.strictEqual(sessionsRes.status, 200);

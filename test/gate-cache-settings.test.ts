@@ -24,6 +24,7 @@ import {
   workingMode,
 } from './helpers/gate-cache-harness.ts';
 import { must, assertDefined } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 import type { TransactionRow, ResidentRow } from '../src/types.ts';
 
 interface ErrLike {
@@ -1825,25 +1826,27 @@ test(
 
     const adminCookie = await signIn(call, 'admin', PW);
 
-    // 1. mcpGrant: mint read-only token; self-escalation to mint-bearer is blocked (403);
+    // 1. mcpGrant: POST /api/session/mint-bearer is retired (404). Seed MCP bearer sessions directly;
     //    PUT /relays and /api/me/* are blocked (403); GET /residents is allowed (200).
-    const mintedRead = await call('POST', '/api/session/mint-bearer', {
-      cookie: adminCookie,
-      body: { clientName: 'ReadBot', scopes: ['doorking:read'] },
-    });
-    assert.strictEqual(mintedRead.status, 200);
-    const readTok = dk.toText(mintedRead.body.token);
-
     assert.strictEqual(
       (
         await call('POST', '/api/session/mint-bearer', {
-          key: readTok,
-          body: { scopes: ['doorking:physical'] },
+          cookie: adminCookie,
+          body: { clientName: 'ReadBot', scopes: ['doorking:read'] },
         })
       ).status,
-      403,
-      'mcpGrant cannot mint another token',
+      404,
+      'POST /api/session/mint-bearer is retired',
     );
+    const { token: readTok } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      mcpGrant: {
+        clientName: 'ReadBot',
+        scopes: ['doorking:read'],
+        relays: {},
+        allowActivity: false,
+      },
+    });
     assert.strictEqual(
       (await call('GET', `/api/gates/${GATE_A.phoneNumber}/residents`, { key: readTok })).status,
       200,
@@ -1852,7 +1855,7 @@ test(
       (
         await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, {
           key: readTok,
-          body: { '0': true },
+          body: { '0': true, holdMinutes: 5, reason: 'Test hold' },
         })
       ).status,
       403,
@@ -1869,72 +1872,45 @@ test(
       'mcpGrant blocked from /users',
     );
 
-    // Minting doorking:physical or doorking:stage requires step-up (403); doorking:read does not.
-    const unsteppedPhys = await call('POST', '/api/session/mint-bearer', {
-      cookie: adminCookie,
-      body: { clientName: 'BlockedBot', scopes: ['doorking:read', 'doorking:physical'] },
-    });
-    assert.strictEqual(unsteppedPhys.status, 403);
-    assert.strictEqual(unsteppedPhys.body.stepUp, true);
-
-    const unsteppedStage = await call('POST', '/api/session/mint-bearer', {
-      cookie: adminCookie,
-      body: { clientName: 'BlockedStageBot', scopes: ['doorking:read', 'doorking:stage'] },
-    });
-    assert.strictEqual(unsteppedStage.status, 403);
-    assert.strictEqual(unsteppedStage.body.stepUp, true);
-
-    // Step up a separate password session (keeping adminCookie un-stepped-up for passkey checks below).
-    const steppedCookie = await signIn(call, 'admin', PW);
-    assert.strictEqual(
-      (
-        await call('POST', '/api/me/step-up', {
-          cookie: steppedCookie,
-          body: { ['pass' + 'word']: PW },
-        })
-      ).status,
-      200,
-    );
-
-    // Minting doorking:physical with empty relays ({}) denies PUT /relays (403).
-    const mintedNoRelays = await call('POST', '/api/session/mint-bearer', {
-      cookie: steppedCookie,
-      body: {
+    // Seeded doorking:physical with empty relays ({}) denies PUT /relays (403).
+    const { token: noRelaysTok } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      strongAt: new Date(),
+      mcpGrant: {
         clientName: 'NoRelayBot',
         scopes: ['doorking:read', 'doorking:physical'],
         relays: {},
+        allowActivity: false,
       },
     });
-    assert.strictEqual(mintedNoRelays.status, 200);
     assert.strictEqual(
       (
         await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, {
-          key: dk.toText(mintedNoRelays.body.token),
-          body: { '0': false },
+          key: noRelaysTok,
+          body: { '0': false, reason: 'Test release' },
         })
       ).status,
       403,
       'mcpGrant with empty relays denied PUT /relays',
     );
 
-    // Minting with explicit per-relay grant allows only granted relays (200), denies ungranted relays (403),
-    // allows POST /send without extra route.stepUp (202), and still blocks /api/me/*.
-    const mintedPhys = await call('POST', '/api/session/mint-bearer', {
-      cookie: steppedCookie,
-      body: {
+    // Seeded explicit per-relay grant allows only granted relays (200), denies ungranted relays (403),
+    // allows POST /send with expectedDiffHash without extra route.stepUp (202), and still blocks /api/me/*.
+    const { token: physTok } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      strongAt: new Date(),
+      mcpGrant: {
         clientName: 'OpsBot',
         scopes: ['doorking:read', 'doorking:stage', 'doorking:physical'],
         relays: { [GATE_A.phoneNumber]: [0] },
+        allowActivity: false,
       },
     });
-    assert.strictEqual(mintedPhys.status, 200);
-    const physTok = dk.toText(mintedPhys.body.token);
-    assert.ok(asArr<string>(asObj(mintedPhys.body.mcpGrant).scopes).includes('doorking:physical'));
     assert.strictEqual(
       (
         await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, {
           key: physTok,
-          body: { '0': false },
+          body: { '0': false, reason: 'Test release' },
         })
       ).status,
       200,
@@ -1943,7 +1919,7 @@ test(
       (
         await call('PUT', `/api/gates/${GATE_A.phoneNumber}/relays`, {
           key: physTok,
-          body: { '1': false },
+          body: { '1': false, reason: 'Test release' },
         })
       ).status,
       403,
@@ -1951,7 +1927,7 @@ test(
     );
     assert.strictEqual((await call('GET', '/api/me', { key: physTok })).status, 403);
 
-    // Stage an edit and POST /send with the MCP token (exempt from route.stepUp once minted after step-up).
+    // Stage an edit and POST /send with the MCP token (exempt from route.stepUp; requires expectedDiffHash).
     const synForSend = syntheticGate();
     dks.setResidentFiles({
       'names.bin': synForSend.names,
@@ -1967,9 +1943,11 @@ test(
       ).status,
       200,
     );
+    const mcpPreview = await call('GET', `/api/gates/${GATE_A.phoneNumber}/send`, { key: physTok });
+    assert.strictEqual(mcpPreview.status, 200);
     const mcpSend = await call('POST', `/api/gates/${GATE_A.phoneNumber}/send`, {
       key: physTok,
-      body: { confirm: true },
+      body: { confirm: true, expectedDiffHash: dk.toText(mcpPreview.body.diffHash) },
     });
     assert.strictEqual(mcpSend.status, 202, 'doorking:physical MCP token succeeds on POST /send');
     for (let i = 0; i < 60; i++) {
@@ -2036,31 +2014,15 @@ test(
     assert.strictEqual(refusedStepUp.body.hasPasskey, true);
     assert.strictEqual(refusedStepUp.body.canUsePassword, false);
 
-    // Passkey user requesting doorking:physical or doorking:stage on mint-bearer requires passkey step-up; doorking:read stays seamless.
-    const pkPhysRefused = await call('POST', '/api/session/mint-bearer', {
-      cookie: adminCookie,
-      body: { clientName: 'PkBot', scopes: ['doorking:read', 'doorking:physical'] },
-    });
-    assert.strictEqual(pkPhysRefused.status, 403);
-    assert.strictEqual(pkPhysRefused.body.stepUp, true);
-    assert.strictEqual(pkPhysRefused.body.hasPasskey, true);
-    assert.strictEqual(pkPhysRefused.body.canUsePassword, false);
-
-    const pkStageRefused = await call('POST', '/api/session/mint-bearer', {
-      cookie: adminCookie,
-      body: { clientName: 'PkStageBot', scopes: ['doorking:stage'] },
-    });
-    assert.strictEqual(pkStageRefused.status, 403);
-    assert.strictEqual(pkStageRefused.body.stepUp, true);
-
+    // Retired POST /api/session/mint-bearer always returns 404 (OAuth step-up is enforced on /oauth/approve).
     assert.strictEqual(
       (
         await call('POST', '/api/session/mint-bearer', {
           cookie: adminCookie,
-          body: { clientName: 'PkReadBot', scopes: ['doorking:read'] },
+          body: { clientName: 'PkBot', scopes: ['doorking:read', 'doorking:physical'] },
         })
       ).status,
-      200,
+      404,
     );
 
     // DELETE /schedules/:id requires step-up (403 without step-up, 200 with strong session).
@@ -5181,7 +5143,14 @@ test(
     const meAfter = await call('GET', '/api/me', { cookie });
     assert.deepStrictEqual(asObj(meAfter.body.hiddenRelays)[GATE_A.phoneNumber], [1]);
 
-    // A-2: mint-bearer rejects mixed valid/invalid relays array items.
+    // A-2: sanitizeMcpGrant drops invalid relay array items (mint-bearer itself is retired -> 404).
+    const sanMixed = dk.sanitizeMcpGrant({
+      clientName: 'BadRelaysBot',
+      scopes: ['doorking:read', 'doorking:physical'],
+      relays: { [GATE_A.phoneNumber]: [0, '1'] },
+      allowActivity: false,
+    });
+    assert.deepStrictEqual(sanMixed?.relays[GATE_A.phoneNumber], [0]);
     assert.strictEqual(
       (
         await call('POST', '/api/session/mint-bearer', {
@@ -5193,7 +5162,7 @@ test(
           },
         })
       ).status,
-      400,
+      404,
     );
 
     // A-4: residentPortal nulls preserve non-default values; strings/booleans return 400.

@@ -709,7 +709,7 @@ test('OpenAPI contract: 4-consumer synthetic payloads pass and unknown propertie
       consumer: 'windows',
       method: 'POST',
       path: '/api/gates/{phone}/send',
-      payload: { confirm: true, expectedDiffHash: 'abc123' },
+      payload: { confirm: true, expectedDiffHash: 'a'.repeat(64) },
     },
     {
       consumer: 'windows',
@@ -734,7 +734,7 @@ test('OpenAPI contract: 4-consumer synthetic payloads pass and unknown propertie
       consumer: 'mcp',
       method: 'POST',
       path: '/api/gates/{phone}/send',
-      payload: { confirm: true, expectedDiffHash: 'deadbeef' },
+      payload: { confirm: true, expectedDiffHash: '0'.repeat(64) },
     },
   ];
 
@@ -884,4 +884,276 @@ test('OpenAPI contract: Wave 2 endpoints and schema fields are documented', () =
   const put202 = responseSchemaOf('PUT', '/api/gates/{phone}/users/{username}', '202');
   const share202 = responseSchemaOf('POST', '/api/gates/{phone}/share', '202');
   assert.deepEqual(put202, share202);
+});
+
+test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and guardrail docs', () => {
+  const paths = OPENAPI_SPEC.paths;
+  assert.ok(isJsonNode(paths), 'missing paths');
+
+  // Retired and internal-only routes must not appear in public OpenAPI.
+  assert.equal(Object.hasOwn(paths, '/api/session/mint-bearer'), false);
+  assert.equal(Object.hasOwn(paths, '/internal/mcp/verify-token'), false);
+
+  const operationIds = new Set<string>();
+  for (const [method, routePath] of [
+    ['get', '/.well-known/oauth-authorization-server'],
+    ['post', '/register'],
+    ['post', '/oauth/register'],
+    ['get', '/authorize'],
+    ['get', '/oauth/authorize'],
+    ['get', '/oauth/consent/{id}'],
+    ['post', '/oauth/approve'],
+    ['post', '/token'],
+    ['post', '/oauth/token'],
+    ['post', '/revoke'],
+    ['post', '/oauth/revoke'],
+  ] as const) {
+    const item: unknown = paths[routePath];
+    assert.ok(isJsonNode(item), `missing ${routePath}`);
+    const op: unknown = item[method];
+    assert.ok(isJsonNode(op), `missing ${method.toUpperCase()} ${routePath}`);
+    const opId: unknown = op.operationId;
+    assert.ok(typeof opId === 'string', `missing operationId on ${method} ${routePath}`);
+    assert.match(opId, CAMEL_CASE_RE, `operationId must be camelCase: ${opId}`);
+    assert.equal(operationIds.has(opId), false, `duplicate operationId: ${opId}`);
+    operationIds.add(opId);
+  }
+
+  const components = OPENAPI_SPEC.components;
+  assert.ok(isJsonNode(components) && isJsonNode(components.schemas));
+  const compSchemas = components.schemas;
+
+  const sendPreview = compSchemas.SendPreview;
+  assert.ok(isJsonNode(sendPreview) && isJsonNode(sendPreview.properties));
+  assert.ok(isJsonNode(sendPreview.properties.diffHash));
+  assert.equal(sendPreview.properties.diffHash.pattern, '^[0-9a-f]{64}$');
+
+  const sendBody = requestSchemaOf('POST', '/api/gates/{phone}/send');
+  assert.ok(isJsonNode(sendBody.properties) && isJsonNode(sendBody.properties.expectedDiffHash));
+  assert.equal(sendBody.properties.expectedDiffHash.pattern, '^[0-9a-f]{64}$');
+  assert.ok(
+    validateSchema(sendBody, { confirm: true, expectedDiffHash: 'short' }, '$').errors.length > 0,
+    'expected short expectedDiffHash to fail pattern validation',
+  );
+
+  // Guardrail violation documentation on send, relays PUT, and relay pulse POST.
+  for (const [method, routePath, statuses] of [
+    ['post', '/api/gates/{phone}/send', ['400', '409']],
+    ['put', '/api/gates/{phone}/relays', ['400']],
+    ['post', '/api/gates/{phone}/relays/{relay}/pulse', ['400']],
+  ] as const) {
+    const item = paths[routePath];
+    assert.ok(isJsonNode(item) && isJsonNode(item[method]));
+    const responses = item[method].responses;
+    assert.ok(isJsonNode(responses));
+    for (const status of statuses) {
+      const resp = responses[status];
+      assert.ok(isJsonNode(resp), `missing ${status} on ${method} ${routePath}`);
+      assert.ok(
+        typeof resp.description === 'string',
+        `expected string description on ${method.toUpperCase()} ${routePath} ${status}`,
+      );
+      assert.match(
+        resp.description,
+        /MCP_GUARDRAIL_VIOLATION/,
+        `expected MCP_GUARDRAIL_VIOLATION in ${method.toUpperCase()} ${routePath} ${status}`,
+      );
+    }
+  }
+
+  // Updated intro prose distinguishes dks_ (native apps) from dkm_ (MCP OAuth 2.1) and dkg_ (API keys).
+  const info = OPENAPI_SPEC.info;
+  assert.ok(isJsonNode(info) && typeof info.description === 'string');
+  assert.match(info.description, /dkg_/);
+  assert.match(info.description, /dks_/);
+  assert.match(info.description, /dkm_/);
+  assert.doesNotMatch(info.description, /dks_[^.]*remote MCP/i);
+
+  // mcpBearer security scheme is defined for dkm_ MCP OAuth 2.1 access tokens.
+  assert.ok(isJsonNode(components.securitySchemes));
+  const mcpBearer = components.securitySchemes.mcpBearer;
+  assert.ok(isJsonNode(mcpBearer));
+  assert.equal(mcpBearer.type, 'http');
+  assert.equal(mcpBearer.scheme, 'bearer');
+  assert.ok(typeof mcpBearer.bearerFormat === 'string');
+  assert.match(mcpBearer.bearerFormat, /dkm_/);
+
+  // Every route permitted in MCP_ALWAYS_ALLOWED / MCP_SCOPE_ROUTES advertises mcpBearer while preserving existing auth.
+  const requestsSrc = fs.readFileSync(
+    path.join(import.meta.dirname, '..', 'web', 'requests.ts'),
+    'utf8',
+  );
+  const expandTemplate = (raw: string): string =>
+    raw
+      .replace(/\$\{G\}/g, '/api/gates/:phone')
+      .replace(/\$\{P\}/g, '/api/portal/gates/:phone')
+      .replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
+  const mcpRoutes = new Set<string>();
+  const alwaysMatch = /const MCP_ALWAYS_ALLOWED = new Set\(\[([\s\S]*?)\]\);/.exec(requestsSrc);
+  assert.ok(alwaysMatch?.[1], 'expected MCP_ALWAYS_ALLOWED in web/requests.ts');
+  for (const m of alwaysMatch[1].matchAll(/['"`](GET|POST|PUT|DELETE) ([^'"`]+)['"`]/g)) {
+    mcpRoutes.add(`${m[1]} ${expandTemplate(m[2] ?? '')}`);
+  }
+  const scopesMatch = /const MCP_SCOPE_ROUTES[\s\S]*?=\s*\{([\s\S]*?)\n\};/.exec(requestsSrc);
+  assert.ok(scopesMatch?.[1], 'expected MCP_SCOPE_ROUTES in web/requests.ts');
+  for (const m of scopesMatch[1].matchAll(/[`'"](GET|POST|PUT|DELETE) ([^`'"]+)[`'"]/g)) {
+    mcpRoutes.add(`${m[1]} ${expandTemplate(m[2] ?? '')}`);
+  }
+  assert.ok(mcpRoutes.size >= 40, `expected >= 40 MCP routes, got ${mcpRoutes.size}`);
+  for (const entry of mcpRoutes) {
+    const [method, routePath] = entry.split(' ');
+    assert.ok(method && routePath);
+    const item = paths[routePath];
+    assert.ok(isJsonNode(item), `missing path ${routePath} for MCP route ${entry}`);
+    const op = item[method.toLowerCase()];
+    assert.ok(isJsonNode(op), `missing operation ${entry}`);
+    assert.ok(Array.isArray(op.security), `missing security array on ${entry}`);
+    const hasScheme = (name: string): boolean =>
+      (op.security as unknown[]).some((alt) => isJsonNode(alt) && Object.hasOwn(alt, name));
+    assert.ok(hasScheme('mcpBearer'), `missing mcpBearer security on ${entry}`);
+    if (op['x-auth'] === 'apikey') {
+      assert.ok(hasScheme('apiKey'), `missing apiKey security on ${entry}`);
+    } else if (op['x-auth'] === 'session') {
+      assert.ok(hasScheme('sessionCookie'), `missing sessionCookie security on ${entry}`);
+      assert.ok(hasScheme('nativeSession'), `missing nativeSession security on ${entry}`);
+    } else if (op['x-auth'] === 'public') {
+      const hasOptional = (op.security as unknown[]).some(
+        (alt) => isJsonNode(alt) && Object.keys(alt).length === 0,
+      );
+      assert.ok(hasOptional, `missing optional {} security alternative on ${entry}`);
+    }
+  }
+
+  // Body-limit (413) and content-type (415) error responses on MCP OAuth POST endpoints.
+  for (const routePath of [
+    '/register',
+    '/oauth/register',
+    '/oauth/approve',
+    '/token',
+    '/oauth/token',
+    '/revoke',
+    '/oauth/revoke',
+  ]) {
+    const item = paths[routePath];
+    assert.ok(isJsonNode(item) && isJsonNode(item.post), `missing POST ${routePath}`);
+    const responses = item.post.responses;
+    assert.ok(isJsonNode(responses), `missing responses on POST ${routePath}`);
+    assert.ok(Object.hasOwn(responses, '413'), `missing 413 on POST ${routePath}`);
+    assert.ok(Object.hasOwn(responses, '415'), `missing 415 on POST ${routePath}`);
+  }
+
+  const approveItem = paths['/oauth/approve'];
+  assert.ok(isJsonNode(approveItem) && isJsonNode(approveItem.post));
+  const approveResponses = approveItem.post.responses;
+  assert.ok(isJsonNode(approveResponses));
+  const approve400 = approveResponses['400'];
+  assert.ok(isJsonNode(approve400) && typeof approve400.description === 'string');
+  assert.match(approve400.description, /SCOPE_DEPENDENCY/);
+  const approve403 = approveResponses['403'];
+  assert.ok(isJsonNode(approve403) && typeof approve403.description === 'string');
+  assert.match(approve403.description, /STEP_UP_REQUIRED/);
+  assert.match(approve403.description, /STRONG_AUTH_REQUIRED/);
+
+  // OAuthClientRegistrationRequest stays open for extensible RFC 7591 client metadata.
+  const regSchema = compSchemas.OAuthClientRegistrationRequest;
+  assert.ok(isJsonNode(regSchema));
+  assert.deepEqual(
+    validateSchema(
+      regSchema,
+      { redirect_uris: ['https://client.example.test/callback'], client_name: 'Synthetic MCP' },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.deepEqual(
+    validateSchema(
+      regSchema,
+      {
+        redirect_uris: ['https://client.example.test/callback'],
+        client_uri: 'https://client.example.test/',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+
+  const tokenSchema = compSchemas.OAuthTokenRequest;
+  assert.ok(isJsonNode(tokenSchema));
+  assert.deepEqual(
+    validateSchema(
+      tokenSchema,
+      {
+        grant_type: 'authorization_code',
+        client_id: 'dkc_0123456789abcdef0123456789abcdef',
+        code: 'code-1',
+        redirect_uri: 'https://client.example.test/callback',
+        code_verifier: 'verifier-1',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.deepEqual(
+    validateSchema(
+      tokenSchema,
+      {
+        grant_type: 'refresh_token',
+        client_id: 'dkc_0123456789abcdef0123456789abcdef',
+        refresh_token: 'rt-1',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.ok(
+    validateSchema(
+      tokenSchema,
+      {
+        grant_type: 'refresh_token',
+        client_id: 'dkc_0123456789abcdef0123456789abcdef',
+        refresh_token: 'rt-1',
+        unexpected: true,
+      },
+      '$',
+    ).errors.some((e) => e.includes('unexpected')),
+  );
+
+  const revokeSchema = compSchemas.OAuthRevokeRequest;
+  assert.ok(isJsonNode(revokeSchema));
+  assert.deepEqual(validateSchema(revokeSchema, { token: 'tok-1' }, '$').errors, []);
+  assert.ok(
+    validateSchema(revokeSchema, { token: 'tok-1', extra: 1 }, '$').errors.some((e) =>
+      e.includes('extra'),
+    ),
+  );
+
+  const approveSchema = compSchemas.OAuthApproveRequest;
+  assert.ok(isJsonNode(approveSchema));
+  assert.deepEqual(
+    validateSchema(
+      approveSchema,
+      {
+        consentId: '0'.repeat(32),
+        csrf: 'csrf-token',
+        decision: 'approve',
+        scope: ['doorking:read'],
+        relay: ['5550100:0'],
+        allowActivity: '1',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.ok(
+    validateSchema(
+      approveSchema,
+      {
+        consentId: '0'.repeat(32),
+        csrf: 'csrf-token',
+        decision: 'approve',
+        extra: true,
+      },
+      '$',
+    ).errors.some((e) => e.includes('extra')),
+  );
 });

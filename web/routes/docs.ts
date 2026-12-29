@@ -72,7 +72,7 @@ export function docsRoutes(modules: Modules): Route[] {
   return [
     // Internal-only Caddy On-Demand TLS ask check (O(1) memory lookup, never publicly routed).
     route('GET', '/internal/caddy/ask', 'public', ({ req, reply }) => {
-      if (!isInternalRequest(req)) return [403, { error: 'Forbidden' }];
+      if (!isInternalRequest(req)) return [404, { error: 'Not found' }];
       const raw = (req.query as Record<string, unknown> | undefined)?.domain;
       if (typeof raw !== 'string') return reply.code(403).type('text/plain').send('');
       const domain = raw.trim().toLowerCase().replace(/\.+$/, '');
@@ -81,7 +81,7 @@ export function docsRoutes(modules: Modules): Route[] {
     }),
     // Internal-only snapshot of allowed public hosts and verified gate custom domains (used by doorking-mcp).
     route('GET', '/internal/allowed-hosts', 'public', ({ req }) => {
-      if (!isInternalRequest(req)) return [403, { error: 'Forbidden' }];
+      if (!isInternalRequest(req)) return [404, { error: 'Not found' }];
       return [200, { hosts: allAllowedPublicHosts(), gateDomains: verifiedDomainsSnapshot() }];
     }),
 

@@ -12,6 +12,7 @@ import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
 import { must } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -763,12 +764,12 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         const askForwarded = await call('GET', '/internal/caddy/ask?domain=hub.example.com', {
           headers: { Host: 'api:8080', 'X-Forwarded-For': '1.2.3.4' },
         });
-        assert.strictEqual(askForwarded.status, 403);
+        assert.strictEqual(askForwarded.status, 404);
 
         const askPublicHost = await call('GET', '/internal/caddy/ask?domain=hub.example.com', {
           headers: { Host: 'hub.example.com' },
         });
-        assert.strictEqual(askPublicHost.status, 403);
+        assert.strictEqual(askPublicHost.status, 404);
 
         // Populate mock DNS + TXT and verify Gate A's custom domain!
         must(dnsState.cname)['gate.oakridge.org'] = ['hub.example.com'];
@@ -1565,8 +1566,8 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           undefined,
         );
 
-        // Mint bearer via top-level body.origin with verified custom domain origin -> 200 & persisted on session!
-        const mintCustom = await call('POST', '/api/session/mint-bearer', {
+        // POST /api/session/mint-bearer is retired (404); seeded MCP session preserves normalized origin.
+        const mintRetired = await call('POST', '/api/session/mint-bearer', {
           cookie: adminACookie,
           body: {
             clientName: 'CustomDomainMcp',
@@ -1574,12 +1575,18 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
             origin: 'https://GATE.OAKRIDGE.ORG:443/',
           },
         });
-        assert.strictEqual(mintCustom.status, 200);
-        assert.strictEqual(
-          (mintCustom.body.mcpGrant as Record<string, unknown>).origin,
-          'https://gate.oakridge.org',
-        );
-        const mintedToken = String(mintCustom.body.token);
+        assert.strictEqual(mintRetired.status, 404);
+
+        const { token: mintedToken } = await seedMcpOAuthSession(store, {
+          username: 'admina',
+          mcpGrant: {
+            clientName: 'CustomDomainMcp',
+            scopes: ['doorking:read'],
+            relays: {},
+            allowActivity: false,
+            origin: 'https://GATE.OAKRIDGE.ORG:443/',
+          },
+        });
 
         // Persisted origin is returned by GET /api/session for that Bearer token (survives MCP restart).
         const sessionWithOrigin = await call('GET', '/api/session', {
@@ -1590,52 +1597,6 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
           (sessionWithOrigin.body.mcpGrant as Record<string, unknown>).origin,
           'https://gate.oakridge.org',
         );
-
-        // Mint bearer via top-level body.origin with hub origin -> 200 & persisted.
-        const mintHub = await call('POST', '/api/session/mint-bearer', {
-          cookie: adminACookie,
-          body: {
-            clientName: 'HubMcp',
-            scopes: ['doorking:read'],
-            origin: 'https://hub.example.com',
-          },
-        });
-        assert.strictEqual(mintHub.status, 200);
-        assert.strictEqual(
-          (mintHub.body.mcpGrant as Record<string, unknown>).origin,
-          'https://hub.example.com',
-        );
-
-        // Mint bearer rejects disallowed origin (400) and insecure/malformed origin (400).
-        const mintDisallowed = await call('POST', '/api/session/mint-bearer', {
-          cookie: adminACookie,
-          body: {
-            clientName: 'EvilMcp',
-            scopes: ['doorking:read'],
-            origin: 'https://evil.example.org',
-          },
-        });
-        assert.strictEqual(mintDisallowed.status, 400);
-
-        const mintBadScheme = await call('POST', '/api/session/mint-bearer', {
-          cookie: adminACookie,
-          body: {
-            clientName: 'BadSchemeMcp',
-            scopes: ['doorking:read'],
-            origin: 'http://hub.example.com',
-          },
-        });
-        assert.strictEqual(mintBadScheme.status, 400);
-
-        const mintNotUrl = await call('POST', '/api/session/mint-bearer', {
-          cookie: adminACookie,
-          body: {
-            clientName: 'NotUrlMcp',
-            scopes: ['doorking:read'],
-            origin: 'not-a-valid-origin',
-          },
-        });
-        assert.strictEqual(mintNotUrl.status, 400);
 
         // L4: PUT /api/gates/:phone/domain rate-limits at 10 per window -> 429 on 11th call.
         let sawSet429 = false;

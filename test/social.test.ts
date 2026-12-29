@@ -10,6 +10,7 @@ import path from 'node:path';
 import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
 import { Application } from '../web/app.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
@@ -1541,30 +1542,24 @@ test('3-7. hybrid isolation, staff-only refusal, escalation blocking, mint-beare
     );
     assert.equal(resB.phone, '555-7777', 'Gate B unit phone SHOULD be updated');
 
-    // 5. POST /api/session/mint-bearer from social_resident
-    const badMintEmpty = await rawHttp(port, 'POST', '/api/session/mint-bearer', {
-      host: hubHost,
-      origin: `https://${hubHost}`,
-      cookie: hybridSocialSid,
-      body: { scopes: [] },
-    });
-    assert.equal(badMintEmpty.status, 403);
-    const badMintStaff = await rawHttp(port, 'POST', '/api/session/mint-bearer', {
-      host: hubHost,
-      origin: `https://${hubHost}`,
-      cookie: hybridSocialSid,
-      body: { scopes: ['doorking:read'] },
-    });
-    assert.equal(badMintStaff.status, 403);
-    const goodMint = await rawHttp(port, 'POST', '/api/session/mint-bearer', {
+    // 5. POST /api/session/mint-bearer is retired (404); verify seeded social_resident MCP session isolation
+    const retiredMint = await rawHttp(port, 'POST', '/api/session/mint-bearer', {
       host: hubHost,
       origin: `https://${hubHost}`,
       cookie: hybridSocialSid,
       body: { scopes: ['doorking:portal'] },
     });
-    assert.equal(goodMint.status, 200);
-    const mintedToken = String(goodMint.body.token);
-    assert.ok(mintedToken.startsWith('dks_'));
+    assert.equal(retiredMint.status, 404);
+    const { token: mintedToken } = await seedMcpOAuthSession(store, {
+      username: 'hybrid',
+      authClass: 'social_resident',
+      mcpGrant: {
+        clientName: 'PortalBot',
+        scopes: ['doorking:portal'],
+        relays: { [GATE_B]: [0] },
+        allowActivity: false,
+      },
+    });
     const mintedRow = await dk.findSession(store, mintedToken.slice(4), 60 * 60_000);
     assert.equal(mintedRow?.authClass, 'social_resident');
     assert.equal(

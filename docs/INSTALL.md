@@ -396,7 +396,13 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    	}
 
    	# Optional: uncomment if running doorking-mcp on 127.0.0.1:8081
-   	# @mcp path /mcp /mcp/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/* /authorize /token /register /revoke /oauth/*
+   	# @mcp_oauth path /.well-known/oauth-authorization-server /authorize /token /register /revoke /oauth/*
+   	# handle @mcp_oauth {
+   	# 	reverse_proxy 127.0.0.1:8080 {
+   	# 		flush_interval -1
+   	# 	}
+   	# }
+   	# @mcp path /mcp /mcp/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
    	# handle @mcp {
    	# 	reverse_proxy 127.0.0.1:8081 {
    	# 		flush_interval -1
@@ -422,7 +428,7 @@ With **Caddy** (Ubuntu: `sudo apt install caddy`), which gets and renews Let's E
    }
    ```
    `flush_interval -1` passes SSE event streams and live camera streams through unbuffered, and `stream_close_delay 5m` keeps active ESP32-P4 Serial Bridge WebSocket streams (`/api/bridge/v1`) open for up to 5 minutes across Caddy configuration reloads. Ensure no `redir` or trailing-slash rewrite rule matches `/api/bridge/v1`, because the bridge refuses any `3xx` response and waits 30 minutes (`DC-1`, `DC-4`). `cert_issuer acme` uses Let's Encrypt only
-   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST` or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, uncomment the `@mcp` block to route `/mcp*`, `/.well-known/oauth-*`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*` to `127.0.0.1:8081` (`doorking-mcp` polls `GET /internal/allowed-hosts` and serves dynamic per-origin OAuth 2.1 metadata for every verified custom domain).
+   (Ubuntu's Caddy 2.6 can't register with its ZeroSSL fallback). The `on_demand_tls` + `https://` block lets Caddy provision and renew Let's Encrypt certificates automatically with zero restarts for any verified per-gate custom domain (`community.example.org`), gated by the internal `GET /internal/caddy/ask` endpoint (which only answers `200` for hostnames in `PUBLIC_HOST` or verified `gate_domains`, and is never publicly routed). If you also run `doorking-mcp`, uncomment both `@mcp_oauth` and `@mcp`: `doorking-api` (`127.0.0.1:8080`) serves the native OAuth 2.1 Authorization Server endpoints (`/.well-known/oauth-authorization-server`, `/authorize`, `/token`, `/register`, `/revoke`, and `/oauth/*`), while `doorking-mcp` (`127.0.0.1:8081`) serves `/mcp*` and `/.well-known/oauth-protected-resource*` and validates tokens via internal `POST /internal/mcp/verify-token` (never publicly routed).
 
 **Kubernetes (`k8s/`):**
 

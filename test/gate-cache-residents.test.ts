@@ -27,6 +27,7 @@ import {
 import type { CallResponse, FakeDks, TestCall } from './helpers/gate-cache-harness.ts';
 import type { Schedule } from '../src/types.ts';
 import { must } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 
 interface HttpErr extends Error {
   status?: number;
@@ -417,15 +418,15 @@ test(
     const text =
       'An overwrite must be confirmed by a signed-in gate admin in the app. API keys and AI clients can send without forceOverwrite.';
     const { key } = await dk.createApiKey(store, phone, { name: 'script', role: 'admin' }, 'alice');
-    const minted = await call('POST', '/api/session/mint-bearer', {
-      cookie,
-      body: {
+    const { token: mcpToken } = await seedMcpOAuthSession(store, {
+      username: 'alice',
+      mcpGrant: {
         clientName: 'OpsBot',
         scopes: ['doorking:read', 'doorking:stage', 'doorking:physical'],
         relays: { [phone]: [0] },
+        allowActivity: false,
       },
     });
-    assert.strictEqual(minted.status, 200, JSON.stringify(minted.body));
     const sendEvents = async () =>
       (await dk.listHistory(store, phone)).filter((e) => e.action === 'send').length;
     const edit = async (name: string) =>
@@ -435,7 +436,7 @@ test(
       );
     for (const [who, token] of [
       ['API key', key],
-      ['AI client', dk.toText(minted.body.token)],
+      ['AI client', mcpToken],
     ] as const) {
       const sendsBefore = await sendEvents();
       const refused = await call('POST', `${G}/send`, {
@@ -446,8 +447,13 @@ test(
       assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.state, 'running', who);
       assert.strictEqual(await sendEvents(), sendsBefore, `${who}: nothing was sent`);
       for (const body of [{ confirm: true, forceOverwrite: false }, { confirm: true }]) {
+        const preview = who === 'AI client' ? await call('GET', `${G}/send`, { key: token }) : null;
+        const sendBody =
+          preview && typeof preview.body.diffHash === 'string'
+            ? { ...body, expectedDiffHash: preview.body.diffHash }
+            : body;
         assert.strictEqual(
-          (await call('POST', `${G}/send`, { key: token, body })).status,
+          (await call('POST', `${G}/send`, { key: token, body: sendBody })).status,
           202,
           `${who} ${JSON.stringify(body)}`,
         );

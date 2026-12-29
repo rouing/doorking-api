@@ -11,6 +11,7 @@ import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 
 const PW = 'correct horse battery staple';
 const GATE_PHONE = '5559900';
@@ -273,25 +274,26 @@ test('A-2: GET /api/gates/:phone/sso is webOnly and scoped API keys fail closed 
 
 test('A-3: POST /api/gates/:phone/pull requires doorking:stage, not doorking:read', () =>
   withApp(async ({ store, call }) => {
-    const { adminCookie } = await seedGateAndUsers(store);
+    await seedGateAndUsers(store);
 
-    const readMint = await call(
-      'POST',
-      '/api/session/mint-bearer',
-      { clientName: 'ReadBot', scopes: ['doorking:read'] },
-      { Cookie: adminCookie },
-    );
-    assert.equal(readMint.status, 200);
-    const readToken = String(readMint.body.token);
-
-    const stageMint = await call(
-      'POST',
-      '/api/session/mint-bearer',
-      { clientName: 'StageBot', scopes: ['doorking:stage'] },
-      { Cookie: adminCookie },
-    );
-    assert.equal(stageMint.status, 200);
-    const stageToken = String(stageMint.body.token);
+    const { token: readToken } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      mcpGrant: {
+        clientName: 'ReadBot',
+        scopes: ['doorking:read'],
+        relays: {},
+        allowActivity: false,
+      },
+    });
+    const { token: stageToken } = await seedMcpOAuthSession(store, {
+      username: 'admin',
+      mcpGrant: {
+        clientName: 'StageBot',
+        scopes: ['doorking:stage'],
+        relays: {},
+        allowActivity: false,
+      },
+    });
 
     const readPull = await call(
       'POST',

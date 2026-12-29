@@ -33,6 +33,7 @@ export * from './src/audit.ts';
 export * from './src/schedules.ts';
 export * from './src/relay-timers.ts';
 export * from './src/alexa-events.ts';
+export * from './src/oauth-mcp.ts';
 export * from './src/board-profiles.ts';
 export * from './src/pull-archive.ts';
 export * from './src/tx-audit.ts';

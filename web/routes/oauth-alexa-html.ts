@@ -28,7 +28,7 @@ export interface AlexaConsentPageParams {
   error?: string;
 }
 
-const WEBAUTHN_CLIENT_JS = `function b64uToBuf(s){
+export const WEBAUTHN_CLIENT_JS = `function b64uToBuf(s){
     const pad = s.replace(/-/g,'+').replace(/_/g,'/');
     const bin = atob(pad + '='.repeat((4 - pad.length % 4) % 4));
     const buf = new Uint8Array(bin.length);

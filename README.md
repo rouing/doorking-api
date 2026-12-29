@@ -74,7 +74,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 ### Resident Portal, MCP & REST API
 
 - **Resident Self-Service Portal:** Fast non-blocking "Buzz Me In" momentary relay pulse (`POST /api/portal/gates/:phone/buzz`, returning in ~1.5–2.2s with `cooldownSeconds` while background release is guarded by `relay_timers`; supports admin all-relay access and per-user `hiddenRelays`), daily-capped entry code rerolling, unit activity feed with suspicious-event reporting, self-service directory change requests, and `residentSelfService` auto-send routing (sending self-service code reroll and directory visibility auto-sends to `residentChanges` alerts rather than `adminAudit`).
-- **Delegated AI / MCP access:** Mint scoped, revocable bearer tokens (`POST /api/session/mint-bearer`) with per-gate and per-relay permissions (`social_resident` sessions restricted strictly to `doorking:portal`), manageable under **Connected AI & Voice Clients**.
+- **Delegated AI / MCP access:** Native PostgreSQL-backed OAuth 2.1 Authorization Server for MCP clients (`dkm_<64-hex>` 1-hour access tokens backed by `oauth_grants.grant_data`, HMAC-authenticated rotating `dkr_` refresh tokens with replay detection, per-gate and per-relay permissions, and `social_resident` sessions restricted strictly to `doorking:portal`), manageable under **Connected AI & Voice Clients**. The legacy `POST /api/session/mint-bearer` endpoint is retired (`404`).
 - **Optional Amazon Alexa Smart Home v3 integration:** Disabled by default (all `/api/oauth/alexa/*` and `/api/alexa/*` routes return `404 ALEXA_DISABLED` until configured). Supports OAuth 2.0 + mandatory PKCE `S256` account linking, per-relay user consent, voice-PIN-gated unlocking, and optional Event Gateway updates. See [`rouing/doorking-alexa`](https://github.com/rouing/doorking-alexa) for the AWS Lambda skill and setup runbook, and [docs/PRIVACY.md](docs/PRIVACY.md) for data-sharing and retention disclosures.
 - **OpenAPI 3.1 & Swagger UI:** Per-gate API keys, interactive Swagger UI at `/api/docs`, and machine-readable specification at `/api/openapi.json`.
 
@@ -249,4 +249,4 @@ This is an independent open-source project and is not affiliated with, endorsed 
 
 Licensed under the [MIT License](LICENSE).
 
-_Last reviewed: 2026-12-28_
+_Last reviewed: 2026-12-29_

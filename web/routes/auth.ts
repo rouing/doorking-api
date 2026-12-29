@@ -101,12 +101,10 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
   const {
     config,
     defaults,
-    eligibleSocialResidentGates,
     gateEvents,
     gateInfo,
     isSocialResidentGateEligible,
     mailer,
-    permittedRelaysForUser,
     prefsOf,
     SIGN_IN_WINDOW_MS,
     store,
@@ -125,7 +123,6 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     endSetup,
     gatePhoneForHost,
     hostGatePhone,
-    isAllowedOrigin,
     isInternalRequest,
     loginSsoList,
     oneSetupAtATime,
@@ -136,8 +133,6 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
     setupCodeMatches,
     signInKeys,
     socialProviders,
-    stepUpRefusal,
-    stepUpUntil,
     strongUntil,
   } = modules.auth;
   async function initialGateFor(req: FastifyRequest, username: string): Promise<string | null> {
@@ -366,9 +361,14 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
           dk.countPendingShareInvites(store, user.username),
           rec && open ? gateInfo({ ...rec, role: open }) : Promise.resolve(null),
           !session.apiKey && session.tokenHash
-            ? dk.one<{ client?: string | null; created_at: string; last_seen: string }>(
+            ? dk.one<{
+                client?: string | null;
+                created_at: string;
+                last_seen: string;
+                expires_at?: string | Date | null;
+              }>(
                 store,
-                'SELECT client, created_at, last_seen FROM sessions WHERE token_hash = $1',
+                'SELECT client, created_at, last_seen, expires_at FROM sessions WHERE token_hash = $1',
                 [session.tokenHash],
               )
             : Promise.resolve(null),
@@ -376,14 +376,16 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       const sessionClient: SessionClient =
         currentRow?.client === 'native' ? 'native' : currentRow?.client === 'wear' ? 'wear' : 'web';
       const expiresAt = currentRow
-        ? sessionExpiryIso(
-            {
-              client: sessionClient,
-              createdAt: new Date(currentRow.created_at).getTime(),
-              lastSeen: new Date(currentRow.last_seen).getTime(),
-            },
-            sessionTimeouts(),
-          )
+        ? currentRow.expires_at
+          ? new Date(currentRow.expires_at).toISOString()
+          : sessionExpiryIso(
+              {
+                client: sessionClient,
+                createdAt: new Date(currentRow.created_at).getTime(),
+                lastSeen: new Date(currentRow.last_seen).getTime(),
+              },
+              sessionTimeouts(),
+            )
         : null;
       return [
         200,
@@ -554,104 +556,6 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
       reply.clearCookie('sid', sessionCookieOpts(req));
       return [200, { ok: true }];
     }),
-
-    // Mints an independent long-lived native Bearer token for an already-authenticated user session
-    // (used by same-origin OAuth consent flows such as doorking-mcp after Passkey, SSO, or password sign-in).
-    // Persists validated per-relay and scope restrictions (`mcpGrant`) directly on the session row.
-    route(
-      'POST',
-      '/api/session/mint-bearer',
-      'user',
-      async ({ session, body }) => {
-        if (session.mcpGrant) {
-          return [403, { error: 'Delegated AI client tokens cannot mint new tokens.' }];
-        }
-        const isSocialSession = session.authClass === 'social_resident';
-        const isResidentOnly = await dk.isResidentOnlyUser(store, session.user);
-        const clientName =
-          dk.bodyText(body.clientName, 'clientName').trim().slice(0, 80) || 'AI Client';
-        const rawScopes = Array.isArray(body.scopes)
-          ? body.scopes.map(String)
-          : isSocialSession
-            ? []
-            : ['doorking:read'];
-        let scopes: string[];
-        if (isSocialSession) {
-          if (!rawScopes.length || rawScopes.some((s) => s !== 'doorking:portal')) {
-            return [
-              403,
-              {
-                error:
-                  'Social sign-in sessions can only mint Resident Portal (doorking:portal) tokens.',
-              },
-            ];
-          }
-          scopes = ['doorking:portal'];
-        } else {
-          const allowedScopes = rawScopes.filter((s) => {
-            if (s === 'doorking:stage' || s === 'doorking:physical') return !isResidentOnly;
-            return s === 'doorking:read' || s === 'doorking:portal';
-          });
-          scopes = allowedScopes.length ? [...new Set(allowedScopes)] : ['doorking:read'];
-          if (scopes.includes('doorking:physical') || scopes.includes('doorking:stage')) {
-            if (!stepUpUntil(session)) return await stepUpRefusal(session);
-          }
-        }
-
-        // Intersect requested per-gate relay grants strictly with what this user is authorized to open.
-        const gates = isSocialSession
-          ? await eligibleSocialResidentGates(session.user)
-          : await dk.userGates(store, session.user);
-        const rawRelays =
-          body.relays && typeof body.relays === 'object' && !Array.isArray(body.relays)
-            ? (body.relays as Record<string, unknown>)
-            : {};
-        const relays: Record<string, number[]> = {};
-        for (const g of gates) {
-          const wantedRaw = rawRelays[g.phoneNumber];
-          if (!Array.isArray(wantedRaw) || !wantedRaw.length) continue;
-          const wanted = wantedRaw.map((item) => dk.bodyInt(item, 'relays'));
-          const permitted = await permittedRelaysForUser(g, g.role, session.user);
-          const permittedSet = new Set(permitted);
-          const granted = [...new Set(wanted.filter((r) => permittedSet.has(r)))].sort(
-            (a, b) => a - b,
-          );
-          if (granted.length) relays[g.phoneNumber] = granted;
-        }
-
-        const rawOrigin = body.origin;
-        let origin: string | undefined;
-        if (rawOrigin !== undefined && rawOrigin !== null && rawOrigin !== '') {
-          const normalizedOrigin = dk.normalizeMcpOrigin(rawOrigin);
-          if (!normalizedOrigin || !isAllowedOrigin(normalizedOrigin)) {
-            return [400, { error: 'Origin is not an allowed origin for this server.' }];
-          }
-          origin = normalizedOrigin;
-        }
-
-        const mcpGrant: dk.McpGrant = {
-          clientName,
-          scopes,
-          relays,
-          allowActivity: body.allowActivity === true,
-          ...(origin ? { origin } : {}),
-        };
-        const tok = await dk.createSession(store, session.user, {
-          client: 'native',
-          mcpGrant,
-          authClass: isSocialSession ? 'social_resident' : 'full',
-        });
-        const now = Date.now();
-        const expiresAt = sessionExpiryIso(
-          { client: 'native', createdAt: now, lastSeen: now },
-          sessionTimeouts(),
-        );
-        logger('session')
-          .info`${session.user} minted delegated MCP bearer session for ${clientName} (scopes: ${scopes.join(',')})`;
-        return [200, { token: `dks_${tok}`, user: session.user, mcpGrant, expiresAt }];
-      },
-      { socialAllowed: 'all' },
-    ),
 
     // Mints a distinct device-scoped Wear OS session sharing the native lifetime policy and preserving authClass.
     route(

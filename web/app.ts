@@ -13,6 +13,7 @@ import { createModules, createRoutes, type Modules } from './modules.ts';
 import { createFastifyServer, markStepUp } from './requests.ts';
 import { logger } from '../src/logging.ts';
 import { sweepAlexaOAuth } from '../src/oauth-alexa.ts';
+import { sweepMcpOAuth } from '../src/oauth-mcp.ts';
 
 /** Tracks background async ticks under a shared root AbortController so shutdown drains them before closing DB pools. */
 class TaskGroup {
@@ -334,6 +335,7 @@ export class Application {
         async () => {
           await sweepSessions();
           await sweepAlexaOAuth(store).catch(logged('session', 'Alexa OAuth clean-up failed'));
+          await sweepMcpOAuth(store).catch(logged('session', 'MCP OAuth clean-up failed'));
           await dk
             .sweepExpiredRateLimits(store)
             .catch(logged('session', 'Rate limit bucket clean-up failed'));

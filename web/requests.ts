@@ -16,6 +16,7 @@ import type { Body, Gate, Reply, Session } from './context.ts';
 import { G, type Route } from './routing.ts';
 import type { Modules } from './modules.ts';
 import { logger, withLogContext } from '../src/logging.ts';
+import { MCP_ACCESS_TOKEN_PREFIX } from '../src/oauth-mcp.ts';
 
 const P = '/api/portal/gates/:phone';
 const SOCIAL_CALLBACK_PATH_RE = /^\/api\/social\/[a-z0-9][a-z0-9_-]{0,31}\/callback(?:\?|$)/;
@@ -24,6 +25,29 @@ const ALEXA_FORM_POST_ROUTES: Record<string, true> = {
   '/api/oauth/alexa/token': true,
   '/api/oauth/alexa/revoke': true,
 };
+const MCP_FORM_POST_ROUTES: Record<string, true> = {
+  '/token': true,
+  '/oauth/token': true,
+  '/revoke': true,
+  '/oauth/revoke': true,
+  '/oauth/approve': true,
+};
+const MCP_REGISTER_ROUTES: Record<string, true> = {
+  '/register': true,
+  '/oauth/register': true,
+};
+const MCP_PUBLIC_CORS_PATHS: Record<string, true> = {
+  '/.well-known/oauth-authorization-server': true,
+  '/register': true,
+  '/oauth/register': true,
+  '/token': true,
+  '/oauth/token': true,
+  '/revoke': true,
+  '/oauth/revoke': true,
+};
+const MCP_REGISTER_BODY_LIMIT = 32 * 1024;
+const pathnameOf = (url: string): string => (url || '/').split('?')[0] ?? '/';
+const isInternalPath = (p: string): boolean => p === '/internal' || p.startsWith('/internal/');
 const BRIDGE_OTA_RELEASE_PATH_RE =
   /^\/api\/(?:admin\/bridge-ota|gates\/[^/]+\/bridges\/ota)\/releases(?:\?|$)/;
 const isAccountSecurityRoute = (method: string, pattern: string): boolean =>
@@ -42,6 +66,21 @@ const isCoredumpDownload = (route: Route, req: FastifyRequest): boolean =>
   (req.query as Record<string, unknown> | undefined)?.format !== 'json';
 const isAlexaFormPost = (req: FastifyRequest): boolean =>
   req.method === 'POST' && Object.hasOwn(ALEXA_FORM_POST_ROUTES, req.routeOptions.url ?? '');
+const isMcpOAuthPath = (url: string): boolean => {
+  const pathname = pathnameOf(url);
+  return (
+    Object.hasOwn(MCP_PUBLIC_CORS_PATHS, pathname) ||
+    pathname === '/authorize' ||
+    pathname === '/oauth/authorize' ||
+    pathname === '/oauth/approve' ||
+    pathname.startsWith('/oauth/consent/')
+  );
+};
+const isMcpOAuthFormPost = (req: FastifyRequest): boolean =>
+  req.method === 'POST' && Object.hasOwn(MCP_FORM_POST_ROUTES, pathnameOf(req.url));
+const isMcpOAuthPublicPost = (req: FastifyRequest): boolean =>
+  isMcpOAuthFormPost(req) ||
+  (req.method === 'POST' && Object.hasOwn(MCP_REGISTER_ROUTES, pathnameOf(req.url)));
 const isAlexaOAuthPath = (routePattern: string): boolean =>
   routePattern === '/api/oauth/alexa' || routePattern.startsWith('/api/oauth/alexa/');
 const isAlexaApiPath = (routePattern: string): boolean =>
@@ -253,33 +292,42 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     }
     return done(null, parsed);
   });
-  // Narrow exception for Sign in with Apple `response_mode=form_post` and Alexa OAuth POST routes; rejected (415) elsewhere.
+  // Narrow exception for Sign in with Apple `response_mode=form_post`, Alexa OAuth, and MCP OAuth POST routes; rejected (415) elsewhere.
   fastify.addContentTypeParser(
     'application/x-www-form-urlencoded',
     { parseAs: 'string', bodyLimit: 16384 },
     (req, body, done) => {
       const isSocialForm = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
       const isAlexaForm = isAlexaFormPost(req);
-      if (!isSocialForm && !isAlexaForm) {
+      const isMcpForm = isMcpOAuthFormPost(req);
+      if (!isSocialForm && !isAlexaForm && !isMcpForm) {
         return done(dk.httpError('JSON required', 415));
       }
       const params = new URLSearchParams(typeof body === 'string' ? body : '');
-      if (!isAlexaForm) {
+      if (!isAlexaForm && !isMcpForm) {
         const out: Record<string, string> = {};
         for (const [k, v] of params.entries()) {
           if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') out[k] = v;
         }
         return done(null, out);
       }
-      const isApprove = req.routeOptions.url === '/api/oauth/alexa/approve';
+      const isAlexaApprove = req.routeOptions.url === '/api/oauth/alexa/approve';
+      const isMcpApprove = isMcpForm && pathnameOf(req.url) === '/oauth/approve';
+      const isApprove = isAlexaApprove || isMcpApprove;
       const out: Record<string, string | string[]> = {};
       const seen = new Set<string>();
       const relayValues: string[] = [];
+      const scopeValues: string[] = [];
       for (const [k, v] of params.entries()) {
         if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
         if (isApprove && k === 'relay') {
           relayValues.push(v);
           out.relay = relayValues;
+          continue;
+        }
+        if (isMcpApprove && k === 'scope') {
+          scopeValues.push(v);
+          out.scope = scopeValues;
           continue;
         }
         if (seen.has(k)) {
@@ -325,11 +373,13 @@ function registerGlobalHooks(
   {
     isAllowedHost,
     isAllowedOrigin,
+    isInternalRequest,
     isStopping,
     requestIds,
   }: {
     isAllowedHost: (host: string) => boolean;
     isAllowedOrigin: (origin: string) => boolean;
+    isInternalRequest: (req: FastifyRequest) => boolean;
     isStopping: () => boolean;
     requestIds: WeakMap<FastifyRequest, string>;
   },
@@ -339,18 +389,45 @@ function registerGlobalHooks(
     const requestId = crypto.randomUUID().slice(0, 8);
     requestIds.set(req, requestId);
     requestStarts.set(req, Date.now());
-    const pathname = req.url.split('?')[0] ?? req.url;
+    const pathname = pathnameOf(req.url);
     withLogContext({ requestId }, () => {
       logger('request').debug`-> ${req.method} ${pathname}`;
     });
     if (!req.url.startsWith('/assets/')) reply.header('Cache-Control', 'no-store');
+    let decodedPathname = pathname;
+    try {
+      decodedPathname = decodeURIComponent(pathname);
+    } catch {
+      /* malformed percent-encoding keeps raw pathname */
+    }
+    const routeUrl = req.routeOptions?.url;
+    if (
+      (isInternalPath(pathname) ||
+        isInternalPath(decodedPathname) ||
+        (typeof routeUrl === 'string' && isInternalPath(routeUrl))) &&
+      !isInternalRequest(req)
+    ) {
+      return reply.code(404).send({ error: 'Not found' });
+    }
     if (isStopping() && !isInFlightLocalSyncShutdownAllowed(req.method, pathname)) {
       return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
     }
     if (!isAllowedHost(requestHost(req))) return reply.code(403).send({ error: 'Forbidden host' });
+    const mcpCors = Object.hasOwn(MCP_PUBLIC_CORS_PATHS, pathname);
+    if (mcpCors) {
+      reply.header('Access-Control-Allow-Origin', '*');
+      if (req.method === 'OPTIONS') {
+        reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        reply.header(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, MCP-Protocol-Version',
+        );
+        return reply.code(204).send();
+      }
+    }
     const origin = req.headers.origin;
     const isSocialCallbackPost = req.method === 'POST' && SOCIAL_CALLBACK_PATH_RE.test(req.url);
-    if (req.method !== 'GET' && origin) {
+    if (req.method !== 'GET' && origin && !mcpCors) {
       const appleOriginAllowed =
         isSocialCallbackPost &&
         (origin === 'null' || origin.toLowerCase() === 'https://appleid.apple.com');
@@ -360,7 +437,7 @@ function registerGlobalHooks(
     }
     if (req.method === 'POST' || req.method === 'PUT') {
       const ct = req.headers['content-type'] || '';
-      if (isAlexaFormPost(req)) {
+      if (isAlexaFormPost(req) || isMcpOAuthFormPost(req)) {
         if (!/^application\/x-www-form-urlencoded/i.test(ct)) {
           return reply.code(415).send({ error: 'application/x-www-form-urlencoded required' });
         }
@@ -528,7 +605,9 @@ export async function createFastifyServer(
     hasStrongStepUp,
     isAllowedHost,
     isAllowedOrigin,
+    isInternalRequest,
     NATIVE_SESSION_PREFIX,
+    originForAllowedHost,
     sessionFromToken,
     stepUpRefusal,
     stepUpUntil,
@@ -565,7 +644,13 @@ export async function createFastifyServer(
   });
 
   await registerPlugins(fastify);
-  registerGlobalHooks(fastify, { isAllowedHost, isAllowedOrigin, isStopping, requestIds });
+  registerGlobalHooks(fastify, {
+    isAllowedHost,
+    isAllowedOrigin,
+    isInternalRequest,
+    isStopping,
+    requestIds,
+  });
 
   /**
    * Authenticates an `Authorization: Bearer <key>` request against the gate's API keys.
@@ -635,6 +720,7 @@ export async function createFastifyServer(
       authClass: 'full',
       oauthGrantId: null,
       oauthClientType: null,
+      oauthOrigin: null,
       apiKey: {
         id: apiKey.id,
         name: apiKey.name,
@@ -674,13 +760,50 @@ export async function createFastifyServer(
     ) {
       return null;
     }
+    if (isMcpOAuthPath(route.pattern)) {
+      if (isMcpOAuthPublicPost(req) && pathname !== '/oauth/approve') return null;
+      if (req.method === 'GET' && route.pattern === '/.well-known/oauth-authorization-server') {
+        return null;
+      }
+      if (req.headers.authorization !== undefined) return null;
+    }
     if (req.headers.authorization === undefined) return currentSession(req);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization);
     const token = bearer?.[1];
+    if (token && token.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+      const mcpSession = await sessionFromToken(token.slice(MCP_ACCESS_TOKEN_PREFIX.length));
+      if (!mcpSession || mcpSession.oauthClientType !== 'mcp') {
+        return route.scope === 'public'
+          ? null
+          : [401, { error: 'Session expired. Sign in again.' }];
+      }
+      if (mcpSession.oauthOrigin) {
+        const hasInternalOrigin =
+          isInternalRequest(req) && req.headers['x-doorking-mcp-origin'] !== undefined;
+        let reqOrigin: string | null;
+        if (hasInternalOrigin) {
+          const raw = req.headers['x-doorking-mcp-origin'];
+          const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+          reqOrigin = val && isAllowedOrigin(val) ? val : null;
+        } else {
+          reqOrigin = originForAllowedHost(requestHost(req));
+        }
+        if (!reqOrigin || mcpSession.oauthOrigin !== reqOrigin) {
+          return route.scope === 'public'
+            ? null
+            : [401, { error: 'Access token is not valid for this origin.' }];
+        }
+      }
+      return mcpSession;
+    }
     if (token && token.startsWith(NATIVE_SESSION_PREFIX)) {
       const nativeSession = await sessionFromToken(token.slice(NATIVE_SESSION_PREFIX.length));
-      if (nativeSession) return nativeSession;
-      return route.scope === 'public' ? null : [401, { error: 'Session expired. Sign in again.' }];
+      if (!nativeSession || nativeSession.oauthClientType === 'mcp') {
+        return route.scope === 'public'
+          ? null
+          : [401, { error: 'Session expired. Sign in again.' }];
+      }
+      return nativeSession;
     }
     return apiKeySession(req, route, params, pathname);
   }
@@ -781,7 +904,10 @@ export async function createFastifyServer(
               pathname,
             );
           }
-          if (!isAlexaBearerHeader(req.headers.authorization) || session.oauthGrantId === null) {
+          if (
+            !isAlexaBearerHeader(req.headers.authorization) ||
+            session.oauthClientType !== 'alexa'
+          ) {
             return sendReply(
               reply,
               [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
@@ -791,7 +917,7 @@ export async function createFastifyServer(
           }
         } else {
           if (session && isReply(session)) return sendReply(reply, session, req, pathname);
-          if (session && session.oauthGrantId !== null) {
+          if (session && session.oauthClientType === 'alexa') {
             return sendReply(
               reply,
               [
@@ -812,9 +938,7 @@ export async function createFastifyServer(
               session &&
               !session.apiKey &&
               isAccountSecurityRoute(route.method, route.pattern) &&
-              (session.client === 'wear' ||
-                session.oauthClientType === 'mcp' ||
-                Boolean(session.mcpGrant))
+              (session.client === 'wear' || session.oauthClientType === 'mcp')
             ) {
               return sendReply(
                 reply,
@@ -933,10 +1057,14 @@ export async function createFastifyServer(
   }
 
   for (const route of routes) {
+    const bodyLimit =
+      route.method === 'POST' && Object.hasOwn(MCP_REGISTER_ROUTES, route.pattern)
+        ? Math.min(route.bodyLimit ?? MCP_REGISTER_BODY_LIMIT, MCP_REGISTER_BODY_LIMIT)
+        : route.bodyLimit;
     fastify.route({
       method: route.method,
       url: route.pattern,
-      ...(route.bodyLimit && { bodyLimit: route.bodyLimit }),
+      ...(bodyLimit && { bodyLimit }),
       handler: (req, reply) => dispatchRoute(route, req, reply),
     });
   }

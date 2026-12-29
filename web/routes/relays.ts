@@ -29,6 +29,13 @@ export function relaysRoutes(modules: Modules): Route[] {
       ? [400, { error: `Relay must be 0-${maxRelay}` }]
       : null;
   };
+  const normalizeRelayReason = (raw: unknown): string =>
+    typeof raw === 'string'
+      ? raw
+          .replace(/[\r\n\t]+/g, ' ')
+          .trim()
+          .slice(0, 200)
+      : '';
   const relayUnavailableError = (
     gate: Gate,
     relay: number,
@@ -150,6 +157,7 @@ export function relaysRoutes(modules: Modules): Route[] {
         desired[key] = body[key];
       }
       if (!Object.keys(desired).length) return [400, { error: 'No relay states given' }];
+      const rawReason = normalizeRelayReason(body.reason);
       if (session.mcpGrant) {
         const granted = new Set(session.mcpGrant.relays[gate.phoneNumber] || []);
         const unauthorized = Object.keys(desired)
@@ -163,6 +171,40 @@ export function relaysRoutes(modules: Modules): Route[] {
             },
           ];
         }
+        if (rawReason.length < 3) {
+          return [
+            400,
+            {
+              error: 'A reason of at least 3 characters is required for AI relay control.',
+              code: 'MCP_GUARDRAIL_VIOLATION',
+            },
+          ];
+        }
+        if (Object.values(desired).some(Boolean)) {
+          if (body.releaseAt !== undefined && body.releaseAt !== null && body.releaseAt !== '') {
+            return [
+              400,
+              {
+                error: 'AI relay holds must use holdMinutes (1-15), not releaseAt.',
+                code: 'MCP_GUARDRAIL_VIOLATION',
+              },
+            ];
+          }
+          if (
+            typeof body.holdMinutes !== 'number' ||
+            !Number.isInteger(body.holdMinutes) ||
+            body.holdMinutes < 1 ||
+            body.holdMinutes > 15
+          ) {
+            return [
+              400,
+              {
+                error: 'AI relay holds require holdMinutes between 1 and 15.',
+                code: 'MCP_GUARDRAIL_VIOLATION',
+              },
+            ];
+          }
+        }
       }
       const releaseAt = dk.parseHoldDuration({
         holdMinutes: body.holdMinutes,
@@ -170,13 +212,6 @@ export function relaysRoutes(modules: Modules): Route[] {
       });
       const labels = await effectiveRelayLabels(gate, { prefs });
       const untilText = releaseAt ? ` (auto-release ${releaseAt.toLocaleTimeString('en-US')})` : '';
-      const rawReason =
-        typeof body.reason === 'string'
-          ? body.reason
-              .replace(/[\r\n\t]+/g, ' ')
-              .trim()
-              .slice(0, 200)
-          : '';
       const reasonText = rawReason ? ` — ${rawReason}` : '';
       const summary = `${Object.entries(desired)
         .map(
@@ -288,12 +323,23 @@ export function relaysRoutes(modules: Modules): Route[] {
             },
           ];
         }
+        const rawReason = normalizeRelayReason(body.reason);
         if (session.mcpGrant) {
           const granted = new Set(session.mcpGrant.relays[gate.phoneNumber] || []);
           if (!granted.has(relay)) {
             return [403, { error: `This AI client was not authorized to control relay ${relay}.` }];
           }
+          if (rawReason.length < 3) {
+            return [
+              400,
+              {
+                error: 'A reason of at least 3 characters is required for AI relay control.',
+                code: 'MCP_GUARDRAIL_VIOLATION',
+              },
+            ];
+          }
         }
+        const reasonText = rawReason ? ` — ${rawReason}` : '';
         const parsedSeconds = dk.optionalBodyInt(body.pulseSeconds, 'pulseSeconds', 4, {
           message: 'pulseSeconds must be a whole number.',
         });
@@ -307,9 +353,11 @@ export function relaysRoutes(modules: Modules): Route[] {
             ? null
             : ((await dk.listRelayTimers(store, gate.phoneNumber)).find((t) => t.relay === relay)
                 ?.releaseAt ?? null);
-          const summary = res.alreadyOpen
-            ? `${relayName} pulse skipped (already open)`
-            : `${relayName} pulsed (${pulseSeconds}s)`;
+          const summary = `${
+            res.alreadyOpen
+              ? `${relayName} pulse skipped (already open)`
+              : `${relayName} pulsed (${pulseSeconds}s)`
+          }${reasonText}`;
           logger('gate').info`Gate ${gate.phoneNumber}: ${summary} by ${session.user}`;
           await dk.addEvent(store, gate.phoneNumber, {
             user: session.user,
@@ -346,7 +394,7 @@ export function relaysRoutes(modules: Modules): Route[] {
           await dk.addEvent(store, gate.phoneNumber, {
             user: session.user,
             action: 'relay',
-            summary: `${relayName} pulse (${pulseSeconds}s)`,
+            summary: `${relayName} pulse (${pulseSeconds}s)${reasonText}`,
             result: 'failed',
             error: dk.scrubLinkTargets(failure.error),
           });

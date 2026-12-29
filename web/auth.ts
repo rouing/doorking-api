@@ -24,6 +24,7 @@ export function hasStrongStepUp(
 import type { Gate, GateSseEvent, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
+import { MCP_ACCESS_TOKEN_PREFIX } from '../src/oauth-mcp.ts';
 
 interface OpenSseOptions {
   req: FastifyRequest;
@@ -392,10 +393,14 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
     wantsBearerSession(req) ? { sessionToken: `${NATIVE_SESSION_PREFIX}${tok}` } : {};
 
   async function sessionFromToken(sid: string | undefined): Promise<Session | null> {
-    if (!sid || !/^[a-f0-9]{64}$/.test(sid)) return null;
+    const rawSid =
+      sid && (sid.startsWith(NATIVE_SESSION_PREFIX) || sid.startsWith(MCP_ACCESS_TOKEN_PREFIX))
+        ? sid.slice(4)
+        : sid;
+    if (!rawSid || !/^[a-f0-9]{64}$/.test(rawSid)) return null;
     const found = await dk.findSession(
       store,
-      sid,
+      rawSid,
       IDLE_MS,
       MAX_AGE_MS,
       NATIVE_IDLE_MS,
@@ -422,11 +427,15 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       mcpGrant: found.mcpGrant,
       oauthGrantId: found.oauthGrantId,
       oauthClientType: found.oauthClientType,
+      oauthOrigin: found.oauthOrigin,
       client: found.client,
     };
   }
   async function currentSession(req: FastifyRequest): Promise<Session | null> {
-    return sessionFromToken(req.cookies?.sid);
+    const sid = req.cookies?.sid;
+    if (!sid || !/^[a-f0-9]{64}$/.test(sid)) return null;
+    const session = await sessionFromToken(sid);
+    return session?.oauthClientType === 'mcp' ? null : session;
   }
   /** Until when strong confirmation (passkey, hardware biometric, or MFA SSO) is valid (ms), or null. */
   const strongUntil = (session: Session): number | null =>
@@ -741,7 +750,7 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
           return !requireStaff || apiKey.role !== 'resident';
         }
         const nativeSession = await sessionFromToken(token.slice(NATIVE_SESSION_PREFIX.length));
-        if (!nativeSession) return false;
+        if (!nativeSession || nativeSession.oauthClientType === 'mcp') return false;
         const role = await dk.accessOf(store, gate.phoneNumber, nativeSession.user);
         if (!role || (requireStaff && role === 'resident')) return false;
         return verifyAccess ? await verifyAccess() : true;

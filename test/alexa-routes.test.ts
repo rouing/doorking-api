@@ -21,6 +21,7 @@ import type { AlexaTimingOptions } from '../web/context.ts';
 import { createModules, type Modules } from '../web/modules.ts';
 import { alexaRoutes } from '../web/routes/alexa.ts';
 import { must } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 import {
   GATE_A,
   PW,
@@ -690,8 +691,8 @@ test(
     const epId = deriveAlexaEndpointId(store.key, 'alice', GATE_A.phoneNumber, 0);
     const aliceSid = await signIn(call, 'alice', PW);
     const nativeRaw = await dk.createSession(store, 'alice', { client: 'native' });
-    const mcpRaw = await dk.createSession(store, 'alice', {
-      client: 'native',
+    const mcp = await seedMcpOAuthSession(store, {
+      username: 'alice',
       mcpGrant: {
         clientName: 'MCP Test',
         scopes: ['doorking:portal', 'doorking:physical'],
@@ -748,7 +749,7 @@ test(
       },
       {
         label: 'mcp-bearer',
-        bearer: `${ALEXA_ACCESS_TOKEN_PREFIX}${mcpRaw}`,
+        bearer: mcp.token,
         status: 403,
         code: 'ALEXA_SCOPE_REQUIRED',
       },
@@ -1222,6 +1223,7 @@ test(
         mcpGrant: null,
         oauthGrantId: grant.grantId,
         oauthClientType: null,
+        oauthOrigin: null,
       },
       params: { endpointId: epId },
       body: {},

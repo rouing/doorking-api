@@ -469,6 +469,14 @@ const MIGRATIONS: readonly Migration[] = [
     name: '0009_audit_hardening_foundational',
     apply: migrateAuditHardeningFoundational,
   },
+  {
+    version: 10,
+    name: '0010_purge_legacy_mcp_sessions',
+    apply: async (tx) => {
+      if (!(await tableExists(tx, 'sessions'))) return;
+      await run(tx, 'DELETE FROM sessions WHERE mcp_grant IS NOT NULL AND oauth_grant_id IS NULL');
+    },
+  },
 ];
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.

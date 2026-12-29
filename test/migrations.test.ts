@@ -7,6 +7,8 @@ import pg from 'pg';
 import * as dk from '../index.ts';
 import { TEST_DB, dropStore, withDir } from './helpers/gate-cache-harness.ts';
 import { must } from './helpers/assert.ts';
+import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
+import { hashOAuthToken } from '../src/oauth-mcp.ts';
 
 function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
   const key = crypto.randomBytes(32);
@@ -16,7 +18,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..9 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..10 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -38,6 +40,7 @@ test(
           [7, '0007_managed_gates_conn_type_check'],
           [8, '0008_oauth_alexa'],
           [9, '0009_audit_hardening_foundational'],
+          [10, '0010_purge_legacy_mcp_sessions'],
         ],
       );
 
@@ -918,6 +921,104 @@ test(
       await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 8');
       await dk.closeStore(store);
       store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    } finally {
+      await dropStore(store);
+    }
+  }),
+);
+
+test(
+  'migration 0010 purges legacy mcp_grant sessions while preserving native/Alexa/dkm_ sessions, and findSession fails closed on legacy rows',
+  withDir(async (dir: string) => {
+    const { keyFile } = makeKeyFile(dir);
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    try {
+      const user = await dk.createUser(store, {
+        username: 'alice',
+        ['pass' + 'word']: 'correct horse battery staple',
+        email: 'alice@example.com',
+        createdBy: 'test',
+        mustChangePassword: false,
+      });
+
+      const nativeRaw = await dk.createSession(store, user.username, { client: 'native' });
+      const mcp = await seedMcpOAuthSession(store, {
+        username: user.username,
+        mcpGrant: {
+          clientName: 'OAuth MCP',
+          scopes: ['doorking:read'],
+          relays: {},
+          allowActivity: false,
+        },
+      });
+      const alexaGrantId = crypto.randomBytes(8).toString('hex');
+      const alexaRaw = crypto.randomBytes(32).toString('hex');
+      await dk.run(
+        store,
+        `INSERT INTO oauth_grants (id, username, client_id, client_name, client_type, grant_data, refresh_token_hash, expires_at)
+         VALUES ($1, $2, 'dk-alexa', 'Amazon Alexa', 'alexa', '{}'::jsonb, $3, now() + INTERVAL '30 days')`,
+        [alexaGrantId, user.username, hashOAuthToken(crypto.randomBytes(32).toString('hex'))],
+      );
+      await dk.run(
+        store,
+        `INSERT INTO sessions (token_hash, username, created_at, last_seen, client, mcp_grant, oauth_grant_id, expires_at)
+         VALUES ($1, $2, now(), now(), 'web', NULL, $3, now() + INTERVAL '1 hour')`,
+        [hashOAuthToken(alexaRaw), user.username, alexaGrantId],
+      );
+
+      const legacyRaw = crypto.randomBytes(32).toString('hex');
+      const legacyGrant = JSON.stringify({
+        clientName: 'Legacy',
+        scopes: ['doorking:read'],
+        relays: {},
+        allowActivity: false,
+      });
+      await dk.run(
+        store,
+        `INSERT INTO sessions (token_hash, username, created_at, last_seen, client, mcp_grant, oauth_grant_id)
+         VALUES ($1, $2, now(), now(), 'web', $3::jsonb, NULL)`,
+        [hashOAuthToken(legacyRaw), user.username, legacyGrant],
+      );
+
+      // Simulate upgrading across migration 0010.
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 10');
+      await dk.closeStore(store);
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+
+      assert.equal(
+        await dk.one(store, 'SELECT 1 FROM sessions WHERE token_hash = $1', [
+          hashOAuthToken(legacyRaw),
+        ]),
+        undefined,
+        'migration 0010 must delete legacy mcp_grant sessions without oauth_grant_id',
+      );
+      assert.ok(
+        await dk.findSession(store, nativeRaw, 60_000),
+        'native session must survive migration 0010',
+      );
+      assert.ok(
+        await dk.findSession(store, alexaRaw, 60_000),
+        'Alexa OAuth session must survive migration 0010',
+      );
+      assert.ok(
+        await dk.findSession(store, mcp.rawToken, 60_000),
+        'dkm_ MCP OAuth session must survive migration 0010',
+      );
+
+      // A legacy row inserted AFTER migration 0010 must fail closed in findSession().
+      const postLegacyRaw = crypto.randomBytes(32).toString('hex');
+      await dk.run(
+        store,
+        `INSERT INTO sessions (token_hash, username, created_at, last_seen, client, mcp_grant, oauth_grant_id)
+         VALUES ($1, $2, now(), now(), 'web', $3::jsonb, NULL)`,
+        [hashOAuthToken(postLegacyRaw), user.username, legacyGrant],
+      );
+      assert.equal(
+        await dk.findSession(store, postLegacyRaw, 60_000),
+        null,
+        'findSession must fail closed on legacy mcp_grant row without oauth_grant_id',
+      );
     } finally {
       await dropStore(store);
     }

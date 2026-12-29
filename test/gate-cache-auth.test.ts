@@ -340,7 +340,7 @@ test(
   }),
 );
 
-test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-key roles) and its references resolve', () => {
+test('docs/openapi.json matches every /api/* and public MCP OAuth route (paths, methods, auth, API-key roles) and its references resolve', () => {
   const root = path.join(import.meta.dirname, '..');
   const routesDir = path.join(root, 'web', 'routes');
   const routeFiles = fs
@@ -357,6 +357,14 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
     'GET /api/docs/{file}',
   ]);
   const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
+  const isDocumentedPath = (p: string): boolean =>
+    p.startsWith('/api/') ||
+    p === '/.well-known/oauth-authorization-server' ||
+    p === '/register' ||
+    p === '/authorize' ||
+    p === '/token' ||
+    p === '/revoke' ||
+    p.startsWith('/oauth/');
   const PATH_PREFIX_CONSTS = new Map([
     ['G', '/api/gates/{phone}'],
     ['P', '/api/portal/gates/{phone}'],
@@ -411,7 +419,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
           ts.isStringLiteralLike(scopeArg)
         ) {
           const p = resolveRoutePath(pathArg);
-          if (p && p.startsWith('/api/') && !IGNORED_META.has(`${methodArg.text} ${p}`)) {
+          if (p && isDocumentedPath(p) && !IGNORED_META.has(`${methodArg.text} ${p}`)) {
             const key = `${methodArg.text.toLowerCase()} ${p}`;
             allRoutes.add(key);
             const scope = scopeArg.text;
@@ -437,7 +445,7 @@ test('docs/openapi.json matches every /api/* route (paths, methods, auth, API-ke
   assert.deepStrictEqual(
     { missing, extra },
     { missing: [], extra: [] },
-    'every /api/* route is in docs/openapi.json, and nothing extra',
+    'every /api/* and public MCP OAuth route is in docs/openapi.json, and nothing extra',
   );
   for (const [k, role] of apiKeyRoutes) {
     const op = must(fromSpec.get(k));

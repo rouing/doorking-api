@@ -189,8 +189,8 @@ export async function createOAuthConsent(
   const row = await one<OAuthConsentRow>(
     store,
     `INSERT INTO oauth_consents
-       (id, browser_hash, client_id, redirect_uri, state, scope, code_challenge, created_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, created_at, expires_at)
+     VALUES ($1, $2, $3, 'alexa', $4, $5, $6, $7, $8, $9)
      RETURNING *`,
     [
       id,
@@ -217,7 +217,7 @@ export async function findOAuthConsent(
   if (!CONSENT_ID_RE.test(id)) return null;
   const row = await one<OAuthConsentRow>(
     store,
-    'SELECT * FROM oauth_consents WHERE id = $1 AND expires_at > now()',
+    "SELECT * FROM oauth_consents WHERE id = $1 AND client_type = 'alexa' AND expires_at > now()",
     [id],
   );
   return row ? consentFromRow(row) : null;
@@ -235,7 +235,7 @@ export async function bindOAuthConsentSession(
       store,
       `UPDATE oauth_consents
        SET username = $3, session_hash = $4
-       WHERE id = $1 AND browser_hash = $2 AND expires_at > now()`,
+       WHERE id = $1 AND browser_hash = $2 AND client_type = 'alexa' AND expires_at > now()`,
       [id, params.browserHash, userKey(params.username), params.sessionHash],
     )) > 0
   );
@@ -251,7 +251,7 @@ export async function deleteOAuthConsent(
   if (!CONSENT_ID_RE.test(id)) return null;
   const row = await one<OAuthConsentRow>(
     store,
-    'DELETE FROM oauth_consents WHERE id = $1 AND browser_hash = $2 RETURNING *',
+    "DELETE FROM oauth_consents WHERE id = $1 AND browser_hash = $2 AND client_type = 'alexa' RETURNING *",
     [id, browserHash],
   );
   return row ? consentFromRow(row) : null;
@@ -289,6 +289,7 @@ export async function consumeOAuthConsentAndIssueCode(
          AND browser_hash = $2
          AND username = $3
          AND session_hash = $4
+         AND client_type = 'alexa'
          AND expires_at > now()
        RETURNING *`,
       [id, params.browserHash, user, params.sessionHash],
@@ -301,8 +302,8 @@ export async function consumeOAuthConsentAndIssueCode(
     await run(
       tx,
       `INSERT INTO oauth_auth_codes
-         (code_hash, username, client_id, redirect_uri, code_challenge, auth_class, strong_at, grant_data, grant_id, created_at, expires_at, consumed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NULL, $9, $10, NULL)`,
+         (code_hash, username, client_id, client_type, redirect_uri, code_challenge, auth_class, strong_at, grant_data, grant_id, created_at, expires_at, consumed_at)
+       VALUES ($1, $2, $3, 'alexa', $4, $5, $6, $7, $8::jsonb, NULL, $9, $10, NULL)`,
       [
         hashOAuthToken(code),
         user,
@@ -346,7 +347,7 @@ export async function exchangeAlexaAuthCode(
       tx,
       `UPDATE oauth_auth_codes
        SET consumed_at = now()
-       WHERE code_hash = $1 AND consumed_at IS NULL
+       WHERE code_hash = $1 AND client_type = 'alexa' AND consumed_at IS NULL
        RETURNING *`,
       [codeHash],
     );
@@ -354,13 +355,15 @@ export async function exchangeAlexaAuthCode(
     if (!claimed) {
       const existing = await one<{ grant_id: string | null; consumed_at: string | null }>(
         tx,
-        'SELECT grant_id, consumed_at FROM oauth_auth_codes WHERE code_hash = $1',
+        "SELECT grant_id, consumed_at FROM oauth_auth_codes WHERE code_hash = $1 AND client_type = 'alexa'",
         [codeHash],
       );
       if (existing?.consumed_at) {
         if (existing.grant_id) {
           // Commit replay revocation by returning rather than throwing.
-          await run(tx, 'DELETE FROM oauth_grants WHERE id = $1', [existing.grant_id]);
+          await run(tx, "DELETE FROM oauth_grants WHERE id = $1 AND client_type = 'alexa'", [
+            existing.grant_id,
+          ]);
         }
         return { ok: false, error: 'invalid_grant', replayed: true };
       }
@@ -431,10 +434,11 @@ export async function exchangeAlexaAuthCode(
       ],
     );
 
-    await run(tx, 'UPDATE oauth_auth_codes SET grant_id = $2 WHERE code_hash = $1', [
-      codeHash,
-      grantId,
-    ]);
+    await run(
+      tx,
+      "UPDATE oauth_auth_codes SET grant_id = $2 WHERE code_hash = $1 AND client_type = 'alexa'",
+      [codeHash, grantId],
+    );
 
     return {
       ok: true,
@@ -479,6 +483,7 @@ export async function refreshAlexaGrant(
            last_seen = CASE WHEN last_seen < now() - INTERVAL '1 minute' THEN now() ELSE last_seen END
        WHERE refresh_token_hash = $1
          AND client_id = $2
+         AND client_type = 'alexa'
          AND expires_at > now()
        RETURNING id, username, auth_class, strong_at, grant_data`,
       [refreshHash, params.clientId, refreshExpiresAt],
@@ -525,9 +530,11 @@ export async function revokeAlexaToken(store: Store, token: string): Promise<boo
   if (!token) return false;
   if (token.startsWith(ALEXA_REFRESH_TOKEN_PREFIX)) {
     return (
-      (await run(store, 'DELETE FROM oauth_grants WHERE refresh_token_hash = $1', [
-        hashOAuthToken(token),
-      ])) > 0
+      (await run(
+        store,
+        "DELETE FROM oauth_grants WHERE refresh_token_hash = $1 AND client_type = 'alexa'",
+        [hashOAuthToken(token)],
+      )) > 0
     );
   }
   if (token.startsWith(ALEXA_ACCESS_TOKEN_PREFIX)) {
@@ -537,9 +544,10 @@ export async function revokeAlexaToken(store: Store, token: string): Promise<boo
       (await run(
         store,
         `DELETE FROM oauth_grants
-         WHERE id = (
-           SELECT oauth_grant_id FROM sessions WHERE token_hash = $1 AND oauth_grant_id IS NOT NULL
-         )`,
+         WHERE client_type = 'alexa'
+           AND id = (
+             SELECT oauth_grant_id FROM sessions WHERE token_hash = $1 AND oauth_grant_id IS NOT NULL
+           )`,
         [hashOAuthToken(raw)],
       )) > 0
     );
@@ -552,7 +560,7 @@ export async function findAlexaGrant(store: Store, grantId: string): Promise<Ale
   if (!GRANT_ID_RE.test(grantId)) return null;
   const row = await one<OAuthGrantRow>(
     store,
-    'SELECT * FROM oauth_grants WHERE id = $1 AND expires_at > now()',
+    "SELECT * FROM oauth_grants WHERE id = $1 AND client_type = 'alexa' AND expires_at > now()",
     [grantId],
   );
   return row ? grantFromRow(row) : null;
@@ -562,8 +570,17 @@ export async function findAlexaGrant(store: Store, grantId: string): Promise<Ale
 export async function sweepAlexaOAuth(
   store: Store,
 ): Promise<{ consents: number; authCodes: number; grants: number }> {
-  const consents = await run(store, 'DELETE FROM oauth_consents WHERE expires_at <= now()');
-  const authCodes = await run(store, 'DELETE FROM oauth_auth_codes WHERE expires_at <= now()');
-  const grants = await run(store, 'DELETE FROM oauth_grants WHERE expires_at <= now()');
+  const consents = await run(
+    store,
+    "DELETE FROM oauth_consents WHERE client_type = 'alexa' AND expires_at <= now()",
+  );
+  const authCodes = await run(
+    store,
+    "DELETE FROM oauth_auth_codes WHERE client_type = 'alexa' AND expires_at <= now()",
+  );
+  const grants = await run(
+    store,
+    "DELETE FROM oauth_grants WHERE client_type = 'alexa' AND expires_at <= now()",
+  );
   return { consents, authCodes, grants };
 }

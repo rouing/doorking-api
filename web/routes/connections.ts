@@ -3,6 +3,7 @@
  *
  * Gate connections (pull, send, login check) and the pulled data views.
  */
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { TransactionRow } from '../../src/types.ts';
@@ -15,6 +16,26 @@ import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 const FORCE_OVERWRITE_PERSON_ONLY =
   'An overwrite must be confirmed by a signed-in gate admin in the app. ' +
   'API keys and AI clients can send without forceOverwrite.';
+
+/** Deterministic canonical JSON serialization with sorted object keys for diff hashing. */
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}
+
+function computeSendDiffHash(changedBlocks: unknown, changes: unknown): string {
+  return crypto
+    .createHash('sha256')
+    .update(canonicalJson({ changedBlocks, changes }))
+    .digest('hex');
+}
 
 /**
  * Connections routes.
@@ -87,6 +108,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
       ]);
       const bridgeUnsafeSection =
         gate.connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
+      const diffHash = computeSendDiffHash(changedBlocks, changes);
       return [
         200,
         {
@@ -94,6 +116,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
           residentCounts: counts,
           changes,
           profileBlockers,
+          diffHash,
           ...(bridgeUnsafeSection && { bridgeUnsafeSection }),
         },
       ];
@@ -106,15 +129,28 @@ export function connectionsRoutes(modules: Modules): Route[] {
         return [409, { error: WRITES_1812_DISABLED }];
       }
       // forceOverwrite: send even when the board reports download stamps other than the last pull's (direct links).
-      const { forceOverwrite } = parseInput(
+      const { forceOverwrite, expectedDiffHash } = parseInput(
         z.object({
           confirm: z.literal(true, { message: 'Send must be confirmed' }),
           forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
+          expectedDiffHash: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/, 'expectedDiffHash must be a 64-char hex SHA-256 hash')
+            .optional(),
         }),
         body,
       );
       if (forceOverwrite && (session.apiKey || session.mcpGrant))
         return [403, { error: FORCE_OVERWRITE_PERSON_ONLY }];
+      if (session.mcpGrant && !expectedDiffHash) {
+        return [
+          400,
+          {
+            error: 'expectedDiffHash from preview_pending_changes is required for AI sends.',
+            code: 'MCP_GUARDRAIL_VIOLATION',
+          },
+        ];
+      }
       // The gate is claimed (busy: 409) before the send is prepared and until its job is registered.
       return withAccount(
         gate,
@@ -127,6 +163,19 @@ export function connectionsRoutes(modules: Modules): Route[] {
             if (bridgeBlocked) return bridgeBlocked;
           }
           const prepared = await prepareGateSend(gate);
+          if (expectedDiffHash) {
+            const changes = await workingCopyDiff(gate.phoneNumber);
+            const currentDiffHash = computeSendDiffHash(prepared.changedBlocks, changes);
+            if (currentDiffHash !== expectedDiffHash) {
+              return [
+                409,
+                {
+                  error: 'Pending changes changed since preview; re-preview before sending.',
+                  code: 'MCP_GUARDRAIL_VIOLATION',
+                },
+              ];
+            }
+          }
           if (gate.connType === 'serial_bridge') {
             const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
             if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];

@@ -1119,6 +1119,11 @@ export async function clearUserMfa(
       'UPDATE oauth_grants SET strong_at = NULL WHERE username = $1 AND strong_at IS NOT NULL',
       [name],
     );
+    await run(
+      tx,
+      'UPDATE oauth_auth_codes SET strong_at = NULL WHERE username = $1 AND strong_at IS NOT NULL',
+      [name],
+    );
     return { passkeysRemoved, biometricKeysRemoved };
   });
 }
@@ -1180,6 +1185,7 @@ export interface SessionInfo {
   mcpGrant: McpGrant | null;
   oauthGrantId: string | null;
   oauthClientType: 'alexa' | 'mcp' | null;
+  oauthOrigin: string | null;
   authClass: SessionAuthClass;
 }
 
@@ -1253,14 +1259,12 @@ export async function createSession(
   {
     strong = false,
     client = 'web',
-    mcpGrant = null,
     gate = null,
     authClass = 'full',
     signedInAt,
   }: {
     strong?: boolean;
     client?: SessionClient;
-    mcpGrant?: McpGrant | null;
     gate?: string | null;
     authClass?: SessionAuthClass;
     signedInAt?: number | string | Date;
@@ -1269,14 +1273,13 @@ export async function createSession(
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date().toISOString();
   const signedInIso = signedInAt !== undefined ? new Date(signedInAt).toISOString() : now;
-  const sanitizedGrant = mcpGrant ? sanitizeMcpGrant(mcpGrant) : null;
   const effectiveClass: SessionAuthClass =
     authClass === 'social_resident' ? 'social_resident' : 'full';
   // Social resident sessions are never granted strong (passkey-elevated) privileges.
   const effectiveStrong = effectiveClass === 'social_resident' ? false : strong;
   await run(
     store,
-    'INSERT INTO sessions (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, mcp_grant, gate, auth_class) VALUES ($1, $2, $3, $4, $3, $5, $6, $7::jsonb, $8, $9)',
+    'INSERT INTO sessions (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, gate, auth_class) VALUES ($1, $2, $3, $4, $3, $5, $6, $7, $8)',
     [
       tokenHash(token),
       userKey(username),
@@ -1284,7 +1287,6 @@ export async function createSession(
       signedInIso,
       effectiveStrong ? now : null,
       client,
-      sanitizedGrant ? JSON.stringify(sanitizedGrant) : null,
       gate ? phoneDigits(gate) : null,
       effectiveClass,
     ],
@@ -1435,18 +1437,22 @@ export async function findSession(
     created_at: string;
     signed_in_at?: string | null;
     client?: string | null;
-    mcp_grant?: unknown;
     oauth_grant_id?: string | null;
     oauth_client_type?: string | null;
+    oauth_origin?: string | null;
+    grant_data?: unknown;
     expires_at?: string | null;
     auth_class?: string | null;
   }>(
     store,
     `SELECT s.username, s.gate, s.last_seen, s.strong_at, s.password_step_up_until, s.created_at, s.signed_in_at,
-            s.client, s.mcp_grant, s.oauth_grant_id, s.expires_at, s.auth_class, g.client_type AS oauth_client_type
+            s.client, s.oauth_grant_id, s.expires_at, s.auth_class,
+            g.client_type AS oauth_client_type, g.origin AS oauth_origin,
+            g.grant_data AS grant_data
      FROM sessions s
      LEFT JOIN oauth_grants g ON g.id = s.oauth_grant_id
-     WHERE s.token_hash = $1`,
+     WHERE s.token_hash = $1
+       AND (s.mcp_grant IS NULL OR s.oauth_grant_id IS NOT NULL)`,
     [hash],
   );
   if (!row) return null;
@@ -1475,18 +1481,19 @@ export async function findSession(
       hash,
       new Date(now).toISOString(),
     ]);
+  const oauthClientType =
+    row.oauth_client_type === 'alexa' || row.oauth_client_type === 'mcp'
+      ? row.oauth_client_type
+      : null;
   const isDelegatedOAuth = oauthGrantId !== null;
+  const isMcpOAuth = isDelegatedOAuth && oauthClientType === 'mcp';
+  const blockStrong = authClass === 'social_resident' || (isDelegatedOAuth && !isMcpOAuth);
   return {
     tokenHash: hash,
     username: row.username,
     gate: row.gate,
     lastSeen: now,
-    strongAt:
-      authClass === 'social_resident' || isDelegatedOAuth
-        ? null
-        : row.strong_at
-          ? new Date(row.strong_at).getTime()
-          : null,
+    strongAt: blockStrong ? null : row.strong_at ? new Date(row.strong_at).getTime() : null,
     passwordStepUpUntil:
       authClass === 'social_resident' || isDelegatedOAuth
         ? null
@@ -1498,12 +1505,10 @@ export async function findSession(
       ? new Date(row.signed_in_at).getTime()
       : new Date(row.created_at).getTime(),
     client,
-    mcpGrant: sanitizeMcpGrant(row.mcp_grant),
+    mcpGrant: isMcpOAuth ? sanitizeMcpGrant(row.grant_data) : null,
     oauthGrantId,
-    oauthClientType:
-      row.oauth_client_type === 'alexa' || row.oauth_client_type === 'mcp'
-        ? row.oauth_client_type
-        : null,
+    oauthClientType,
+    oauthOrigin: row.oauth_origin ?? null,
     authClass,
   };
 }
@@ -1525,6 +1530,7 @@ export async function findExpiredAlexaSession(
      JOIN oauth_grants g ON g.id = s.oauth_grant_id
      WHERE s.token_hash = $1
        AND s.oauth_grant_id IS NOT NULL
+       AND g.client_type = 'alexa'
        AND s.expires_at IS NOT NULL
        AND s.expires_at <= now()
        AND g.expires_at > now()`,
@@ -1630,15 +1636,8 @@ export async function listMcpSessions(
   }>(
     store,
     `SELECT id, client_type, created_at, last_seen, grant_data
-     FROM (
-       SELECT LEFT(token_hash, 16) AS id, 'mcp'::text AS client_type, created_at, last_seen, mcp_grant AS grant_data
-       FROM sessions
-       WHERE username = $1 AND mcp_grant IS NOT NULL AND oauth_grant_id IS NULL
-       UNION ALL
-       SELECT id, client_type, created_at, last_seen, grant_data
-       FROM oauth_grants
-       WHERE username = $1 AND expires_at > now()
-     ) AS clients
+     FROM oauth_grants
+     WHERE username = $1 AND expires_at > now()
      ORDER BY created_at DESC`,
     [userKey(username)],
   );
@@ -1672,18 +1671,9 @@ export async function revokeMcpSession(
     .toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(prefix)) return false;
   const user = userKey(username);
-  if (
+  return (
     (await run(store, 'DELETE FROM oauth_grants WHERE username = $1 AND id = $2', [user, prefix])) >
     0
-  ) {
-    return true;
-  }
-  return (
-    (await run(
-      store,
-      'DELETE FROM sessions WHERE username = $1 AND mcp_grant IS NOT NULL AND oauth_grant_id IS NULL AND token_hash LIKE $2',
-      [user, `${prefix}%`],
-    )) > 0
   );
 }
 

@@ -115,7 +115,7 @@ async function seedVersion8Schema(schema: string, keyFile: string): Promise<dk.S
   await store.pool.query('DROP INDEX IF EXISTS oauth_auth_codes_grant_id_idx');
   await store.pool.query('DROP INDEX IF EXISTS gate_access_sso_provider_id_idx');
 
-  await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 9');
+  await dk.run(store, 'DELETE FROM schema_migrations WHERE version >= 9');
   return store;
 }
 
@@ -738,7 +738,7 @@ test(
 // 4. Migration 0009 Full Matrix (A3-05, A3-06, A4-06)
 
 test(
-  'greenfield openStore seeds schema_migrations versions 1..9',
+  'greenfield openStore seeds schema_migrations versions 1..10',
   withDir(async (dir) => {
     const keyFile = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -750,9 +750,10 @@ test(
       );
       assert.deepEqual(
         rows.map((r) => r.version),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
       );
       assert.equal(rows[8]?.name, '0009_audit_hardening_foundational');
+      assert.equal(rows[9]?.name, '0010_purge_legacy_mcp_sessions');
     } finally {
       await dropStore(store);
     }
