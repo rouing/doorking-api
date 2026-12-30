@@ -1499,7 +1499,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     webOnly(
       route('DELETE', `${G}/share-invites/:id`, 'gate-admin', async ({ gate, params }) => {
         await dk.revokeGateShareInvite(store, gate.phoneNumber, params.id);
-        return [200, { revoked: true }];
+        return [200, { invites: await dk.listGateShareInvites(store, gate.phoneNumber) }];
       }),
     ),
     route('GET', '/api/admin/login-audit', 'user', async ({ session, req }) => {

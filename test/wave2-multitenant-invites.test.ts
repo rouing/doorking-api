@@ -341,6 +341,11 @@ test(
       body: {},
     });
     assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.accepted, undefined);
+    assert.equal(accepted.body.invite, undefined);
+    const acceptedInvite = accepted.body.shareInvite as { id: string; status: string };
+    assert.equal(acceptedInvite.id, invite1.id);
+    assert.equal(acceptedInvite.status, 'accepted');
 
     // Existing staff role update -> 200 { users, invited: false }.
     const staffUpdate = await call('POST', `${G}/share`, {
@@ -375,6 +380,10 @@ test(
       body: {},
     });
     assert.equal(socialDecline.status, 200);
+    assert.equal(socialDecline.body.declined, undefined);
+    const declinedInvite = socialDecline.body.shareInvite as { id: string; status: string };
+    assert.equal(declinedInvite.id, promoteInvite.id);
+    assert.equal(declinedInvite.status, 'declined');
 
     // Expired invite is rejected (409) on accept, marked 'expired', and cleanly reissued.
     const expInvite = await dk.createShareInvite(store, {
@@ -408,6 +417,46 @@ test(
     });
     assert.notEqual(reissued.id, expInvite.id);
     assert.equal(reissued.status, 'pending');
+  }),
+);
+
+test(
+  'DELETE /api/gates/:phone/share-invites/:id returns updated pending invites list',
+  withServer(async ({ store, call }) => {
+    await seedUser(store, 'owner', { email: 'owner@example.test' });
+    await seedUser(store, 'first', { email: 'first@example.test' });
+    await seedUser(store, 'second', { email: 'second@example.test' });
+    await dk.registerGate(store, GATE_A, 'owner');
+
+    const ownerCookie = await signIn(call, 'owner', PW);
+    const G = `/api/gates/${GATE_A.phoneNumber}`;
+
+    const inv1 = await dk.createShareInvite(store, {
+      phone: GATE_A.phoneNumber,
+      targetUsername: 'first',
+      role: 'readonly',
+      actor: { kind: 'user', username: 'owner' },
+    });
+    const inv2 = await dk.createShareInvite(store, {
+      phone: GATE_A.phoneNumber,
+      targetUsername: 'second',
+      role: 'editor',
+      actor: { kind: 'user', username: 'owner' },
+    });
+
+    const delRes = await call('DELETE', `${G}/share-invites/${inv1.id}`, { cookie: ownerCookie });
+    assert.equal(delRes.status, 200, JSON.stringify(delRes.body));
+    assert.equal(delRes.body.revoked, undefined);
+    const remaining = delRes.body.invites as Array<{ id: string; status: string }>;
+    assert.ok(Array.isArray(remaining));
+    assert.equal(
+      remaining.some((i) => i.id === inv1.id),
+      false,
+    );
+    assert.equal(
+      remaining.some((i) => i.id === inv2.id && i.status === 'pending'),
+      true,
+    );
   }),
 );
 

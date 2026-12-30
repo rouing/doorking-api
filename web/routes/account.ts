@@ -479,7 +479,7 @@ export function accountRoutes(modules: Modules): Route[] {
             hasStepUp: Boolean(stepUpUntil(session)),
           });
           if (invite.role !== 'resident') gateEvents.closeForUser(session.user);
-          return [200, { accepted: true, invite }];
+          return [200, { shareInvite: invite }];
         } catch (err) {
           const e = err as { code?: string };
           if (e?.code === 'STEP_UP_REQUIRED') return await stepUpRefusal(session);
@@ -493,8 +493,8 @@ export function accountRoutes(modules: Modules): Route[] {
       '/api/me/share-invites/:id/decline',
       'user',
       async ({ session, params }) => {
-        await dk.declineShareInvite(store, session.user, params.id);
-        return [200, { declined: true }];
+        const shareInvite = await dk.declineShareInvite(store, session.user, params.id);
+        return [200, { shareInvite }];
       },
       { socialAllowed: 'all' },
     ),
