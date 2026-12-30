@@ -829,7 +829,7 @@ test('OpenAPI contract: Wave 2 endpoints and schema fields are documented', () =
     ['delete', '/api/me'],
     ['get', '/api/sso/begin'],
   ] as const) {
-    const item = paths[routePath];
+    const item: unknown = paths[routePath];
     assert.ok(
       isJsonNode(item) && isJsonNode(item[method]),
       `missing ${method.toUpperCase()} ${routePath}`,
@@ -857,7 +857,7 @@ test('OpenAPI contract: Wave 2 endpoints and schema fields are documented', () =
     ],
     ['delete', '/api/gates/{phone}/users/{username}/mfa', ['200', '401', '403', '404', '409']],
   ] as const) {
-    const item = paths[routePath];
+    const item: unknown = paths[routePath];
     assert.ok(isJsonNode(item) && isJsonNode(item[method]), `missing ${method} ${routePath}`);
     const responses = item[method].responses;
     assert.ok(isJsonNode(responses), `missing responses for ${method} ${routePath}`);
@@ -942,12 +942,12 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ['put', '/api/gates/{phone}/relays', ['400']],
     ['post', '/api/gates/{phone}/relays/{relay}/pulse', ['400']],
   ] as const) {
-    const item = paths[routePath];
+    const item: unknown = paths[routePath];
     assert.ok(isJsonNode(item) && isJsonNode(item[method]));
     const responses = item[method].responses;
     assert.ok(isJsonNode(responses));
     for (const status of statuses) {
-      const resp = responses[status];
+      const resp: unknown = responses[status];
       assert.ok(isJsonNode(resp), `missing ${status} on ${method} ${routePath}`);
       assert.ok(
         typeof resp.description === 'string',
@@ -1003,7 +1003,7 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
   for (const entry of mcpRoutes) {
     const [method, routePath] = entry.split(' ');
     assert.ok(method && routePath);
-    const item = paths[routePath];
+    const item: unknown = paths[routePath];
     assert.ok(isJsonNode(item), `missing path ${routePath} for MCP route ${entry}`);
     const op = item[method.toLowerCase()];
     assert.ok(isJsonNode(op), `missing operation ${entry}`);
@@ -1034,7 +1034,7 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     '/revoke',
     '/oauth/revoke',
   ]) {
-    const item = paths[routePath];
+    const item: unknown = paths[routePath];
     assert.ok(isJsonNode(item) && isJsonNode(item.post), `missing POST ${routePath}`);
     const responses = item.post.responses;
     assert.ok(isJsonNode(responses), `missing responses on POST ${routePath}`);

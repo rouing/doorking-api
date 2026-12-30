@@ -10,7 +10,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/github/license/rouing/doorking-api?style=flat-square&color=blue" alt="License: MIT" /></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D24-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 24" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D26-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 26" />
     <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18" />
     <img src="https://img.shields.io/badge/Fastify-5-000000?style=flat-square&logo=fastify&logoColor=white" alt="Fastify 5" />
     <img src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" alt="OpenAPI 3.1" />
@@ -80,7 +80,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 
 ## Requirements
 
-- **Node.js** `>= 24` (executes TypeScript natively; no build step required)
+- **Node.js** `>= 26` (executes TypeScript natively; no build step required)
 - **PostgreSQL** `18` (14+ supported)
 - **DKS Cloud account or direct gate link:** DKS Cloud credentials with each gate's 10-digit system phone number and 4-digit master code, a server-side direct TCP (`network_tcp`) / RS-232 (`rs232`, via optional `npm install serialport`) connection enabled under `transports` in `config.json`, or a browser-bridged **Local RS-232 (Web Serial)** connection (`local_serial`, from desktop Chrome/Edge over HTTPS with a USB-to-RS-232 adapter and zero server native addons)
 - **ffmpeg** (optional; required only for Dahua/Amcrest camera snapshots and video clips)

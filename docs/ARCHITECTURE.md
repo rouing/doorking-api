@@ -28,15 +28,15 @@ DoorKing Gate Manager spans 8 public repositories (plus the optional `doorking-a
 
 | Repository                            | Stack                                                                       | Role                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`doorking-api`** (`api/`)           | Fastify 5 + Node.js 24 (native TypeScript) + PostgreSQL 18                  | Headless REST API, DKS Cloud SOAP client, direct transports, Dahua/Amcrest P2P camera `ffmpeg` runner, OAuth 2.1 Authorization Server, and background workers. Also serves `/help`, `/privacy`, `/download`, `/api/docs`, `/api/openapi.json`, and `/.well-known/assetlinks.json`. |
+| **`doorking-api`** (`api/`)           | Fastify 5 + Node.js 26 (native TypeScript) + PostgreSQL 18                  | Headless REST API, DKS Cloud SOAP client, direct transports, Dahua/Amcrest P2P camera `ffmpeg` runner, OAuth 2.1 Authorization Server, and background workers. Also serves `/help`, `/privacy`, `/download`, `/api/docs`, `/api/openapi.json`, and `/.well-known/assetlinks.json`. |
 | **`doorking-webui`** (`web-ui/`)      | React 19 + Material 3 (`floor/material`) + Vite 8 PWA                       | Standalone browser and installable Progressive Web App served as static assets (via a `caddy:2-alpine` container or Caddy static root), talking to `doorking-api` over `/api/*`, with Web Serial (`local_serial`) and live bridge provisioning.                                    |
-| **`doorking-mcp`** (`mcp/`)           | `@rouing/doorking-mcp` (Node.js 24 + `@modelcontextprotocol/sdk`)           | REST-backed MCP server supporting local `stdio` and remote Streamable HTTP (`/mcp`), delegating OAuth 2.1 + PKCE, dynamic client registration (`oauth_clients`), and token verification (`POST /internal/mcp/verify-token`) to `doorking-api`.                                     |
+| **`doorking-mcp`** (`mcp/`)           | `@rouing/doorking-mcp` (Node.js 26 + `@modelcontextprotocol/server`)        | REST-backed MCP server supporting local `stdio` and remote Streamable HTTP (`/mcp`), delegating OAuth 2.1 + PKCE, dynamic client registration (`oauth_clients`), and token verification (`POST /internal/mcp/verify-token`) to `doorking-api`.                                     |
 | **`doorking-protocol`** (`protocol/`) | `@rouing/doorking-protocol` (browser-safe TypeScript ESM)                   | Shared Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts consumed by the TypeScript repositories.                                                                                                                                                           |
 | **`doorking-android`** (`android/`)   | Kotlin + Jetpack Compose Material 3 (`:app`, `:core-network`, `:wear`)      | Native Android phone/tablet client (`com.doorking.gate`) and Wear OS companion (`com.doorking.gate.wear`) with Glance widgets, Wear OS Remote Compose widgets, Quick Settings tiles, Android Auto (`androidx.car.app.category.IOT`), and Android 16+ AppFunctions.                 |
 | **`doorking-win`** (`doorking-win/`)  | Windows 11 WinUI 3 + Windows App SDK + .NET 10 (`Doorking.Core`, `WinUI`)   | Native Windows desktop client (x64 & ARM64) with Windows DPAPI (`CurrentUser`) encrypted session storage, native Windows WebAuthn (`webauthn.dll`) passkey sign-in and step-up, Windows Hello app unlock, and a System Tray quick-buzz menu.                                       |
 | **`doorking-lora-bridge`**            | ESP32-P4 Rev 3.x firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`) | RS-232/LoRa USB-to-WSS bridge firmware dialing out to `/api/bridge/v1` for remote Series 30 gate links.                                                                                                                                                                            |
 | **`doorking-docker`** (`docker/`)     | Docker Compose + Caddy 2.10+ + PostgreSQL 18                                | Public production Compose stack consuming multi-arch GHCR images on a single HTTPS origin with post-quantum TLS (`X25519MLKEM768`) and On-Demand TLS (`/internal/caddy/ask`).                                                                                                      |
-| **`doorking-alexa`** _(optional)_     | Node.js 24 ARM64 AWS Lambda (SAM / ASK)                                     | Optional Amazon Alexa Smart Home v3 adapter talking to `/api/oauth/alexa/*` and `/api/alexa/*`.                                                                                                                                                                                    |
+| **`doorking-alexa`** _(optional)_     | Node.js 26 ARM64 AWS Lambda (SAM / ASK)                                     | Optional Amazon Alexa Smart Home v3 adapter talking to `/api/oauth/alexa/*` and `/api/alexa/*`.                                                                                                                                                                                    |
 
 ## Signing in and gate access
 
@@ -429,7 +429,7 @@ per-test PostgreSQL schemas (`t_<random>`) inside `doorking_test` (see [DB.md](D
 
 ```
 doorkings/
-  api/                   doorking-api: Fastify 5 + Node.js 24 + PostgreSQL 18 headless REST API (detailed below)
+  api/                   doorking-api: Fastify 5 + Node.js 26 + PostgreSQL 18 headless REST API (detailed below)
   web-ui/                doorking-webui: React 19 + Material 3 (floor/material) + Vite 8 PWA
   mcp/                   doorking-mcp: @rouing/doorking-mcp (stdio + Streamable HTTP + OAuth 2.1 + PKCE)
   protocol/              doorking-protocol: @rouing/doorking-protocol (browser-safe streams & contracts)
@@ -445,10 +445,10 @@ doorkings/
 api/
   README.md              overview, features, quickstart, CLI and documentation links
   LICENSE                MIT license
-  Dockerfile             production Node.js 24 container image
+  Dockerfile             production Node.js 26 container image
   docker-compose.yml     standalone API + PostgreSQL compose file
   config.example.json    committed configuration template (copy to config.json, mode 0600)
-  package.json           Node.js 24 server dependencies and scripts (no frontend/UI packages)
+  package.json           Node.js 26 server dependencies and scripts (no frontend/UI packages)
   tsconfig.json          TypeScript typecheck configuration (tsc --noEmit)
   index.ts               re-exports every module in src/
   cli.ts                 command-line tool (parsers, DKS Cloud tools, db-setup, account & SSO commands)

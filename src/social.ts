@@ -287,7 +287,10 @@ export class SocialFlows {
   private readonly googleNonces = new TtlMap<string>(GOOGLE_NONCE_MS, MAX_ENTRIES);
   private readonly configs = new Map<string, { config: oidc.Configuration; at: number }>();
   private readonly appleMetadata = new Map<string, { metadata: oidc.ServerMetadata; at: number }>();
-  private readonly jwksCache = new Map<string, { keys: crypto.JsonWebKey[]; at: number }>();
+  private readonly jwksCache = new Map<
+    string,
+    { keys: crypto.webcrypto.JsonWebKey[]; at: number }
+  >();
   private readonly opts: SocialFlowsOptions;
 
   constructor(opts: SocialFlowsOptions = {}) {
@@ -360,7 +363,7 @@ export class SocialFlows {
   async getJwks(
     jwksUri: string,
     { forceRefresh = false, now = Date.now() } = {},
-  ): Promise<crypto.JsonWebKey[]> {
+  ): Promise<crypto.webcrypto.JsonWebKey[]> {
     const cached = this.jwksCache.get(jwksUri);
     if (!forceRefresh && cached && now - cached.at < JWKS_MS) return cached.keys;
     const res = await this.safeFetch()(jwksUri, { headers: { accept: 'application/json' } });
@@ -368,7 +371,7 @@ export class SocialFlows {
     const body = (await res.json()) as { keys?: unknown };
     if (!body || !Array.isArray(body.keys))
       throw httpError('Google signing keys response was invalid', 502);
-    const keys = body.keys as crypto.JsonWebKey[];
+    const keys = body.keys as crypto.webcrypto.JsonWebKey[];
     this.jwksCache.set(jwksUri, { keys, at: now });
     return keys;
   }
@@ -770,7 +773,7 @@ export async function verifySocialGoogleIdToken(
   idToken: string,
   nonce: string,
   now = Date.now(),
-  jwksOverride?: { keys: crypto.JsonWebKey[] },
+  jwksOverride?: { keys: crypto.webcrypto.JsonWebKey[] },
 ): Promise<SocialClaims> {
   if (provider.kind !== 'google' || !provider.nativeGoogle) {
     throw httpError(`${provider.name} does not support native Google ID token sign-in`, 400);
@@ -779,7 +782,7 @@ export async function verifySocialGoogleIdToken(
     throw httpError('This sign-in has expired or was already used. Try again.', 401);
   }
   const parsed = parseGoogleJwt(idToken);
-  let jwk: crypto.JsonWebKey | undefined;
+  let jwk: crypto.webcrypto.JsonWebKey | undefined;
   if (jwksOverride) {
     jwk = findMatchingJwk(jwksOverride.keys, parsed.kid, parsed.alg);
   } else {

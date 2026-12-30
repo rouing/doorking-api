@@ -260,7 +260,7 @@ export class SsoFlows {
   private readonly initTickets = new TtlMap<NativeSsoInitTicket>(FLOW_MS, MAX_FLOWS);
   private readonly nativeCodes = new TtlMap<NativeExchange>(NATIVE_CODE_MS, MAX_FLOWS);
   private readonly googleNonces = new TtlMap<string>(GOOGLE_NONCE_MS, MAX_FLOWS);
-  private readonly jwksCache = new TtlMap<crypto.JsonWebKey[]>(JWKS_MS);
+  private readonly jwksCache = new TtlMap<crypto.webcrypto.JsonWebKey[]>(JWKS_MS);
   private readonly configs = new TtlMap<Promise<oidc.Configuration>>(CONFIG_MS);
   private readonly opts: SsoFlowsOptions;
 
@@ -335,7 +335,7 @@ export class SsoFlows {
   async getJwks(
     uri: string,
     { forceRefresh = false, now = Date.now() }: { forceRefresh?: boolean; now?: number } = {},
-  ): Promise<crypto.JsonWebKey[]> {
+  ): Promise<crypto.webcrypto.JsonWebKey[]> {
     if (!forceRefresh) {
       const cached = this.jwksCache.get(uri, now);
       if (cached) return cached;
@@ -347,7 +347,7 @@ export class SsoFlows {
     if (!res.ok) throw httpError(`Failed to fetch signing keys (HTTP ${res.status})`, 502);
     const data = (await res.json()) as { keys?: unknown };
     if (!Array.isArray(data?.keys)) throw httpError('Signing key response was invalid', 502);
-    const keys = data.keys as crypto.JsonWebKey[];
+    const keys = data.keys as crypto.webcrypto.JsonWebKey[];
     this.jwksCache.set(uri, keys, now);
     return keys;
   }
@@ -765,13 +765,13 @@ function decodeJwtObject(segment: string): Record<string, unknown> {
 }
 
 export function findMatchingJwk(
-  keys: crypto.JsonWebKey[],
+  keys: crypto.webcrypto.JsonWebKey[],
   kid: string,
   alg: 'RS256' | 'ES256',
-): crypto.JsonWebKey | undefined {
+): crypto.webcrypto.JsonWebKey | undefined {
   const expectedKty = alg === 'RS256' ? 'RSA' : 'EC';
   return keys.find((key) => {
-    const k = key as crypto.JsonWebKey & { kid?: string; use?: string };
+    const k = key as crypto.webcrypto.JsonWebKey & { kid?: string; use?: string };
     if (k.kty !== expectedKty) return false;
     if (k.use && k.use !== 'sig') return false;
     if (kid && k.kid !== kid) return false;
@@ -813,8 +813,8 @@ async function resolveGoogleJwk(
   kid: string,
   alg: JwtAlg,
   now: number,
-  jwksOverride?: { keys: crypto.JsonWebKey[] },
-): Promise<crypto.JsonWebKey> {
+  jwksOverride?: { keys: crypto.webcrypto.JsonWebKey[] },
+): Promise<crypto.webcrypto.JsonWebKey> {
   if (jwksOverride) {
     const found = findMatchingJwk(jwksOverride.keys, kid, alg);
     if (!found) throw httpError('Google ID token signing key not found', 401);
@@ -831,7 +831,7 @@ async function resolveGoogleJwk(
 }
 
 export function verifyGoogleJwtSignature(
-  jwk: crypto.JsonWebKey,
+  jwk: crypto.webcrypto.JsonWebKey,
   alg: JwtAlg,
   signingInput: Buffer,
   signature: Buffer,
@@ -904,7 +904,7 @@ export async function verifyGoogleIdToken(
   nonce: string,
   now = Date.now(),
   stepUpMs = 180 * 60000,
-  jwksOverride?: { keys: crypto.JsonWebKey[] },
+  jwksOverride?: { keys: crypto.webcrypto.JsonWebKey[] },
 ): Promise<SsoResult> {
   if (!isNativeGoogleAllowed(provider))
     throw httpError(`${provider.name} does not support native Google ID token sign-in`, 400);

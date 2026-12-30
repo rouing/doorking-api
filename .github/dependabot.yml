@@ -57,4 +57,4 @@ updates:
     ignore:
       - dependency-name: '@types/node'
         versions:
-          - '>= 25'
+          - '>= 27'
