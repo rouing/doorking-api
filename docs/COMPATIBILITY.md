@@ -1,6 +1,6 @@
 # COMPATIBILITY.md — DoorKing Model, Control Board, Software & Bitmap Compatibility Matrix
 
-_Updated 2026-12-19._ Authoritative cross-reference for humans and AI agents
+_Updated 2026-12-29._ Authoritative cross-reference for humans and AI agents
 mapping **Entry-System Model × Control Board P/N × Board Revision × Software
 Version × UI Account Combo × Wire Transport × Bitmap Spec**.
 
@@ -156,6 +156,8 @@ All five binary references agree: Add-Account wizard (`DoorKing32.exe.c:113124`)
 - **Series 30 (10-AC & 255-AC) & 4E:** verified byte-identical across **RAM 5.6 (2005, 10-AC/4E)** → **6.3bLE (2011)** → **6.3f (2014)** → **6.5b (2025)** (`0xFA00/0xF680/0x7580/0x7D00/0x1380`, `0x0243`, `0x0983`, `0x09C3`, `0x0A04`, `0x0A41`, `0x0C3F`, `0x01BF`, `0x0341`). Every byte `0x000..0xF7F` accounted for (`0x01D` = outside-line digit `0xFF`/raw `0..9`; `0xFF` gaps: `0x012`, `0x033–0x03F`, `0x043` [10-AC] / `0x043–0x057` [255-AC], `0x09F–0x0AB`, `0x0B8–0x0BE`, `0x0C5`, `0x0CE–0x0F6`, `0x0FC–0x0FF`, `0x18D–0x18F`, `0x230`, `0x983–0x9C2`, `0xA1A–0xA28`, `0xA41–0xBFF` [10-AC] / `0xC3F–0xF7F` [255-AC]).
 - **Plain 40 & 50 Series:** verified consistent across **1998 v4.2 (`DOORKING.EXE`)** → **2005 RAM 5.6 (`DOORKING.EXE`)** (`0xEE80/0x9C80/0x6980`, `0x5DC0/0x5E20`, `0x1E00/0x1800`), plus Plain 40 verified byte-for-byte against live offline packer output (`~/research/legacy40-capture/`).
 - **1812:** verified consistent across **Access Plus 1.04A (~2005)** → **Access Plus 1.08A (2020)** (`0x1800` total, `0x0110` SystemRelayTimes, `0x02D1` DevicestoNotifyOn, `0x0321` Holiday, `0x06C1` Residents, `0x17D4..0x17E8` 21 B Network/MAC block).
+
+**DoorKing Gate Manager (this server) and Series 4E:** supports the **1803PC**, **1815**, **1817**, and **1818** (`systemFamily: "series4e"`, account byte `0x2A`, direct-link firmware range `0x15`–`0x1E`) over `im_server_modem`, `rs232`, and `local_serial` only. Live relays, direct TCP, and `outsideLineDigit` are not supported on Series 4E (`400` / server-published capabilities).
 
 **DoorKing Gate Manager (this server) and the 1812:** supports the **1812 Access Plus** (the handshake reports a 4-digit system ID, `1971` on known boards; other IDs are accepted with a logged warning, but the compatibility code must be `AA`). The standalone 1812 Plus and keypad-only 1812 Classic cannot be programmed from a computer and are not supported. `series1812` gates are supported over DKS Cellular, IM Server Modem, direct TCP (default port `1500`), RS-232, and Web Serial; DKS Data over IP, DKS VoIP, and Serial Bridge are refused. Sending changes to a 1812 board is disabled by default (`dks.enable1812Writes`, env `DKS_ENABLE_1812_WRITES`) and has not yet been verified on physical hardware; pulls, live relays, and working-copy editing do not depend on it.
 

@@ -1157,3 +1157,50 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ).errors.some((e) => e.includes('extra')),
   );
 });
+
+const API_MD_PATH = path.join(import.meta.dirname, '..', 'docs', 'API.md');
+const FULL_API_MD_PATH_RE =
+  /^\/(?:(?:api|\.well-known|oauth|alexa)(?:\/|$)|(?:authorize|token|register|revoke|download|help|privacy)$)/;
+const HTTP_METHOD_CELL_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/;
+const HEADING_PREFIX_RE = /prefix\s+`([^`]+)`/i;
+
+function normalizeRoutePath(raw: string): string {
+  const withoutQuery = raw.split('?')[0] ?? raw;
+  const trimmed = withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, '') : withoutQuery;
+  return trimmed.replace(/\{[^}]+\}/g, '{}').replace(/:[a-zA-Z0-9_]+/g, '{}');
+}
+
+function collectApiMdPaths(markdown: string): Set<string> {
+  const paths = new Set<string>();
+  let prefix = '';
+  for (const line of markdown.split(/\r?\n/)) {
+    if (/^#{2,4}\s/.test(line)) {
+      prefix = HEADING_PREFIX_RE.exec(line)?.[1] ?? '';
+      continue;
+    }
+    if (!line.startsWith('|') || /^\|[\s\-|]+\|$/.test(line)) continue;
+    const cols = line.split('|').map((cell) => cell.trim());
+    const methodCell = cols[1];
+    const pathCell = cols[2];
+    if (!methodCell || !pathCell || !HTTP_METHOD_CELL_RE.test(methodCell)) continue;
+    for (const match of pathCell.matchAll(/`(\/[^`]*)`/g)) {
+      const token = match[1];
+      if (!token) continue;
+      const base = token.split('?')[0] ?? token;
+      const full = FULL_API_MD_PATH_RE.test(base) ? base : `${prefix}${base}`;
+      paths.add(normalizeRoutePath(full));
+    }
+  }
+  return paths;
+}
+
+test('OpenAPI contract: every documented OpenAPI path appears in docs/API.md', () => {
+  const paths = OPENAPI_SPEC.paths;
+  assert.ok(isJsonNode(paths), 'expected openapi paths object');
+  const documented = collectApiMdPaths(fs.readFileSync(API_MD_PATH, 'utf8'));
+  assert.ok(documented.size > 0, 'expected at least one route path in docs/API.md');
+  const missing = Object.keys(paths)
+    .sort()
+    .filter((routePath) => !documented.has(normalizeRoutePath(routePath)));
+  assert.deepEqual(missing, [], `OpenAPI paths missing from docs/API.md: ${missing.join(', ')}`);
+});

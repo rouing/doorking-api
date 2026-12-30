@@ -68,7 +68,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 
 ### Outbound Email & Notifications
 
-- **Per-gate outbound email (`gate_email_settings`):** Each gate can send mail through the shared platform SMTP server or its own Bring-Your-Own (BYO) SMTP server (`GET/PUT/DELETE /api/gates/:phone/email-settings`). Per-gate SMTP credentials are encrypted at rest with AES-256-GCM, sent over a DNS-pinned SSRF-safe transport, support custom `fromName` and `replyTo` headers, and include a live verification endpoint (`POST /api/gates/:phone/email-settings/test`) and delivery log (`GET /api/gates/:phone/emails`).
+- **Per-gate outbound email (`gate_email_settings`):** Each gate can send mail through the shared platform SMTP server or its own Bring-Your-Own (BYO) SMTP server (`GET/PUT/DELETE /api/gates/:phone/email`). Per-gate SMTP credentials are encrypted at rest with AES-256-GCM, sent over a DNS-pinned SSRF-safe transport, support custom `fromName` and `replyTo` headers, and include a live verification endpoint (`POST /api/gates/:phone/email/test`) and delivery log (`GET /api/gates/:phone/emails`).
 - **Push & email alerts:** Web Push and FCM notifications, per-user Email & Push `alertPrefs`, and per-gate `alerts` rules (extra recipients, repeated denied entry code thresholds, admin audit alerts, and `POST /api/gates/:phone/alerts/test`).
 
 ### Resident Portal, MCP & REST API
@@ -95,13 +95,14 @@ See **[`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)** to
 
 ### Option B: Standalone Headless API Server
 
-Before running `npm install`, add a GitHub personal access token (classic) with `read:packages` to `~/.npmrc` so npm can download `@rouing/doorking-protocol`:
+Before running `npm install`, configure GitHub Packages with a personal access token (`read:packages` scope) in `~/.npmrc` so npm can download `@rouing/doorking-protocol`:
 
 ```ini
-//npm.pkg.github.com/:_authToken=<TOKEN>
+@rouing:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=<GITHUB_TOKEN_WITH_READ_PACKAGES>
 ```
 
-Run `chmod 600 ~/.npmrc`. The repo-local `.npmrc` already sets `@rouing:registry=https://npm.pkg.github.com` and contains no token.
+Run `chmod 600 ~/.npmrc`. The repo-local `.npmrc` also sets `@rouing:registry=https://npm.pkg.github.com` and contains no token.
 
 ```sh
 git clone https://github.com/rouing/doorking-api.git
@@ -187,29 +188,12 @@ node cli.ts emails           # inspect outbound email delivery history
 - **Local-only listener:** Fastify binds to `127.0.0.1` by default; public traffic terminates at an HTTPS reverse proxy such as Caddy.
 - **Encryption at rest:** DKS Cloud credentials, gate master codes, camera passwords, per-gate SMTP passwords, and raw board snapshots are encrypted in PostgreSQL with AES-256-GCM using `doorking.key`. Keep `doorking.key` and `config.json` mode `0600` and backed up separately from database dumps.
 - **Hashed credentials:** User passwords use `scrypt`; session tokens and API keys are stored strictly as SHA-256 digests. Authentication endpoints enforce per-IP and per-account rate limits.
-- **Step-up verification:** Sensitive actions—sending changes to a gate, managing users or API keys, and editing DKS credentials—require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session.
+- **Step-up verification & server-admin separation:** Sensitive gate actions (sending changes, managing users or API keys, and editing DKS credentials) require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session (and gates can opt into `requireStrongAdmin` to require strong sign-in for every admin action). Global operations such as `GET /api/admin/login-audit` and global bridge OTA uploads/deletes require `users.is_server_admin`, granted via `node cli.ts create-admin --server-admin` or `node cli.ts set-server-admin`.
 - **SSRF & direct-transport protection:** Outbound OIDC discovery, per-gate SMTP, and direct `network_tcp` gate connections resolve and pin DNS records while blocking loopback, link-local, and cloud metadata IP ranges. Direct TCP (`transports.network`, `allowedPorts` default `[1040, 1500]`) and RS-232 (`transports.serial`) links default to disabled (`false`), enforce CIDR/port/device allowlists, and keep direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`) restricted to `GET/PUT /api/gates/:phone/login`. Sending changes to DoorKing 1812 boards is an operator kill switch that defaults to off (`dks.enable1812Writes: false`, env `DKS_ENABLE_1812_WRITES`) until it has been verified on physical 1812 hardware.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
 
-## Related Repositories
-
-| Repository                                                                      | Description                                                                                                                                       |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **[`rouing/doorking-api`](https://github.com/rouing/doorking-api)**             | Headless Fastify REST API, PostgreSQL 18 store, DKS Cloud SOAP & direct transports, Series 30 / 4E / 1812 binary codecs, and OpenAPI docs         |
-| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui)             | React 19 + Material 3 (`floor/material`) + Vite 8 PWA with Web Serial (`local_serial`) and live bridge provisioning                               |
-| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp)                 | REST-backed MCP server (`@rouing/doorking-mcp`) with stdio & Streamable HTTP, OAuth 2.1, and per-relay scopes                                     |
-| [`rouing/doorking-protocol`](https://github.com/rouing/doorking-protocol)       | Shared browser-safe TypeScript package (`@rouing/doorking-protocol`) for Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts |
-| [`rouing/doorking-android`](https://github.com/rouing/doorking-android)         | Native Kotlin + Jetpack Compose Material 3 app for Android, Wear OS widgets, Android Auto, and AppFunctions                                       |
-| [`rouing/doorking-win`](https://github.com/rouing/doorking-win)                 | Native Windows 11 WinUI 3 + Windows App SDK + .NET 10 desktop client (ARM64 & x64)                                                                |
-| [`rouing/doorking-lora-bridge`](https://github.com/rouing/doorking-lora-bridge) | ESP32-P4 Rev 3.x RS-232/LoRa USB-to-WSS bridge firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`)                                         |
-| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)           | Public Docker Compose + Caddy On-Demand TLS deployment consuming multi-arch GHCR images                                                           |
-
-## Contributing
-
-Contributions, bug reports, and pull requests are welcome.
-
-### Development Setup
+## Development & Tests
 
 The API server runs TypeScript directly on Node.js 24 without a compilation step:
 
@@ -236,10 +220,28 @@ To skip the initial formatting commit in `git blame`:
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
-Before opening a pull request:
+## Contributing
+
+Contributions, bug reports, and pull requests are welcome. Before opening a pull request:
 
 1. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test` and confirm all pass.
 2. Update `docs/openapi.json` and `docs/API.md` if you add or modify any `/api/*` route, parameter, or response schema.
+3. Keep synthetic data only (never commit private hostnames, real phone numbers, IPs, or secrets).
+
+## Related Repositories
+
+| Repository                                                                      | Description                                                                                                                                       |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **[`rouing/doorking-api`](https://github.com/rouing/doorking-api)**             | Headless Fastify REST API, PostgreSQL 18 store, DKS Cloud SOAP & direct transports, Series 30 / 4E / 1812 binary codecs, and OpenAPI docs         |
+| [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui)             | React 19 + Material 3 (`floor/material`) + Vite 8 PWA with Web Serial (`local_serial`) and live bridge provisioning                               |
+| [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp)                 | REST-backed MCP server (`@rouing/doorking-mcp`) with stdio & Streamable HTTP, OAuth 2.1, and per-relay scopes                                     |
+| [`rouing/doorking-protocol`](https://github.com/rouing/doorking-protocol)       | Shared browser-safe TypeScript package (`@rouing/doorking-protocol`) for Series 30/4E & 1812 byte streams, bridge-host helpers, and API contracts |
+| [`rouing/doorking-android`](https://github.com/rouing/doorking-android)         | Native Kotlin + Jetpack Compose Material 3 app for Android, Wear OS widgets, Android Auto, and AppFunctions                                       |
+| [`rouing/doorking-win`](https://github.com/rouing/doorking-win)                 | Native Windows 11 WinUI 3 + Windows App SDK + .NET 10 desktop client (ARM64 & x64)                                                                |
+| [`rouing/doorking-lora-bridge`](https://github.com/rouing/doorking-lora-bridge) | ESP32-P4 Rev 3.x RS-232/LoRa USB-to-WSS bridge firmware (ESP-IDF v6.1.1; `p4-eth`, `p4-wifi6`, `p4-nano`)                                         |
+| [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)           | Public Docker Compose + Caddy On-Demand TLS deployment consuming multi-arch GHCR images                                                           |
+
+The optional Amazon Alexa Smart Home v3 integration lives in [`rouing/doorking-alexa`](https://github.com/rouing/doorking-alexa).
 
 ## Disclaimer
 

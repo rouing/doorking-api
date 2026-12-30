@@ -464,7 +464,7 @@ Lists everyone with access to this gate (both staff and Resident Portal accounts
   - **Remove user / Remove portal user**: remove a staff member from this gate (keeping their account for any other gates they use) or deactivate a resident's portal access without deleting their directory entry.
 - **Create or share a gate account:**
   - **Create an account for this gate:** enter a username, role (**Read only**, **Editor**, or **Admin**), and either an **Email** (sends a 72-hour invitation link) or a **Temporary password** (12+ characters). If the username already exists on the server, click **Share this gate with … instead**.
-  - **Share with an existing account:** grant an existing username or email access to this gate with the chosen role.
+  - **Share with an existing account:** send a gate-share invitation (`POST /api/gates/:phone/share`) to an existing username or email with the chosen role; the recipient accepts or declines it from their incoming invitations (`GET /api/me/share-invites`, `POST /api/me/share-invites/:id/accept`, or `POST /api/me/share-invites/:id/decline`), and admins can revoke pending invites under **Share invites**.
 - Every gate must always keep at least one **Admin**.
 
 ### Security & Resident Portal
