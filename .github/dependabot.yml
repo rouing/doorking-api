@@ -21,6 +21,10 @@ updates:
       docker:
         patterns:
           - '*'
+    ignore:
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: docker-compose
     directory: /
@@ -32,6 +36,10 @@ updates:
       docker-compose:
         patterns:
           - '*'
+    ignore:
+      - dependency-name: postgres
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: npm
     directory: /
