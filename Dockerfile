@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Lean headless REST API runtime (Node 24 executes server .ts directly; web-ui/ builds & serves separately)
-FROM node:24-slim AS runtime
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/rouing/doorking-api" \
       org.opencontainers.image.description="Headless REST API and DKS Cloud worker for DoorKing telephone-entry gates"
 WORKDIR /app
