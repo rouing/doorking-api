@@ -1239,6 +1239,7 @@ test(
       const nativeRaw = await dk.createSession(store, 'alice', { client: 'native' });
       const mcp = await seedMcpOAuthSession(store, {
         username: 'alice',
+        origin: `http://${allowedHost}`,
         mcpGrant: {
           clientName: 'MCP',
           scopes: ['doorking:read'],

@@ -12,7 +12,7 @@ import type { McpGrant, SessionAuthClass } from '../../src/users.ts';
 export interface SeedMcpOAuthOptions {
   username: string;
   mcpGrant: McpGrant;
-  origin?: string | null;
+  origin?: string;
   resource?: string | null;
   strongAt?: string | Date | number | null;
   clientId?: string;
@@ -45,7 +45,7 @@ export async function seedMcpOAuthSession(
   const rawToken = crypto.randomBytes(32).toString('hex');
   const refreshSecret = crypto.randomBytes(32).toString('hex');
   const refreshTokenHash = hashOAuthToken(`${MCP_REFRESH_TOKEN_PREFIX}${grantId}_${refreshSecret}`);
-  const origin = opts.origin ?? null;
+  const origin = opts.origin ?? 'https://hub.example.com';
   const resource = opts.resource ?? null;
   const strongAt =
     authClass === 'social_resident' || opts.strongAt === null || opts.strongAt === undefined
@@ -62,12 +62,7 @@ export async function seedMcpOAuthSession(
        (client_id, client_name, redirect_uris, token_endpoint_auth_method, grant_types, response_types, registered_origin)
      VALUES ($1, $2, $3::jsonb, 'none', '["authorization_code","refresh_token"]'::jsonb, '["code"]'::jsonb, $4)
      ON CONFLICT (client_id) DO NOTHING`,
-    [
-      clientId,
-      sanitized.clientName,
-      JSON.stringify(['https://mcp.example.com/cb']),
-      origin ?? 'https://hub.example.com',
-    ],
+    [clientId, sanitized.clientName, JSON.stringify(['https://mcp.example.com/cb']), origin],
   );
 
   await dk.run(

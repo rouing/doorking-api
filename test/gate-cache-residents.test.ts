@@ -413,13 +413,14 @@ test(
 test(
   "server: forceOverwrite on POST /send is refused to an API key and to an AI client, and accepted from a gate admin's session",
   { timeout: 60000 },
-  withServer(async ({ store, call, dks }) => {
+  withServer(async ({ app, store, call, dks }) => {
     const { phone, G, cookie } = await gateWithUnsentCard(store, call, dks);
     const text =
       'An overwrite must be confirmed by a signed-in gate admin in the app. API keys and AI clients can send without forceOverwrite.';
     const { key } = await dk.createApiKey(store, phone, { name: 'script', role: 'admin' }, 'alice');
     const { token: mcpToken } = await seedMcpOAuthSession(store, {
       username: 'alice',
+      origin: `http://127.0.0.1:${app.port()}`,
       mcpGrant: {
         clientName: 'OpsBot',
         scopes: ['doorking:read', 'doorking:stage', 'doorking:physical'],

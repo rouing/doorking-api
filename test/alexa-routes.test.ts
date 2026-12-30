@@ -693,6 +693,7 @@ test(
     const nativeRaw = await dk.createSession(store, 'alice', { client: 'native' });
     const mcp = await seedMcpOAuthSession(store, {
       username: 'alice',
+      origin: `http://127.0.0.1:${port}`,
       mcpGrant: {
         clientName: 'MCP Test',
         scopes: ['doorking:portal', 'doorking:physical'],
@@ -1467,7 +1468,7 @@ test('transports (Series 1812 TCP): pre-write timeout, login failure, post-dispa
         let tcpSawProvisional = false;
         const { result: pre, committed: tcpCommitted } = await withDelayAfterProvisionalCommit(
           store,
-          180,
+          600,
           () =>
             call('POST', `/api/alexa/endpoints/${ep}/unlock`, {
               bearer: grant.bearer,
@@ -1541,10 +1542,16 @@ test('transports (Series 1812 TCP): pre-write timeout, login failure, post-dispa
             network: { enabled: true, allowPrivateIps: true, allowedPorts: [TEST_PORT] },
           },
         },
-        transportHooks: { series1812RelayTiming: FAST_S1812_TIMING },
+        transportHooks: {
+          series1812RelayTiming: {
+            ...FAST_S1812_TIMING,
+            connectTimeoutMs: 800,
+            readTimeoutMs: 650,
+          },
+        },
         alexaTiming: {
-          syncWriteDeadlineMs: 120,
-          syncReplyDeadlineMs: 2500,
+          syncWriteDeadlineMs: 500,
+          syncReplyDeadlineMs: 3500,
         },
       },
     );
@@ -1583,7 +1590,7 @@ test('transports (Series 30 Direct): pre-write timeout undoes hold, post-dispatc
       let s30dSawProvisional = false;
       const { result: pre, committed: s30dCommitted } = await withDelayAfterProvisionalCommit(
         store,
-        180,
+        600,
         () =>
           call('POST', `/api/alexa/endpoints/${ep}/unlock`, {
             bearer: grant.bearer,
@@ -1622,8 +1629,8 @@ test('transports (Series 30 Direct): pre-write timeout undoes hold, post-dispatc
       },
       transportHooks: { openStream: fakeStream.openStream, timing: FAST_S30_TIMING },
       alexaTiming: {
-        syncWriteDeadlineMs: 120,
-        syncReplyDeadlineMs: 2500,
+        syncWriteDeadlineMs: 500,
+        syncReplyDeadlineMs: 3500,
       },
     },
   );

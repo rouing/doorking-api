@@ -777,22 +777,20 @@ export async function createFastifyServer(
           ? null
           : [401, { error: 'Session expired. Sign in again.' }];
       }
-      if (mcpSession.oauthOrigin) {
-        const hasInternalOrigin =
-          isInternalRequest(req) && req.headers['x-doorking-mcp-origin'] !== undefined;
-        let reqOrigin: string | null;
-        if (hasInternalOrigin) {
-          const raw = req.headers['x-doorking-mcp-origin'];
-          const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-          reqOrigin = val && isAllowedOrigin(val) ? val : null;
-        } else {
-          reqOrigin = originForAllowedHost(requestHost(req));
-        }
-        if (!reqOrigin || mcpSession.oauthOrigin !== reqOrigin) {
-          return route.scope === 'public'
-            ? null
-            : [401, { error: 'Access token is not valid for this origin.' }];
-        }
+      const hasInternalOrigin =
+        isInternalRequest(req) && req.headers['x-doorking-mcp-origin'] !== undefined;
+      let reqOrigin: string | null;
+      if (hasInternalOrigin) {
+        const raw = req.headers['x-doorking-mcp-origin'];
+        const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+        reqOrigin = val && isAllowedOrigin(val) ? val : null;
+      } else {
+        reqOrigin = originForAllowedHost(requestHost(req));
+      }
+      if (!mcpSession.oauthOrigin || !reqOrigin || mcpSession.oauthOrigin !== reqOrigin) {
+        return route.scope === 'public'
+          ? null
+          : [401, { error: 'Access token is not valid for this origin.' }];
       }
       return mcpSession;
     }

@@ -1322,6 +1322,31 @@ test(
       });
       assert.equal(r.status, expected, `loopback ${label}: ${r.status} ${r.text}`);
     }
+
+    // Null oauth_grants.origin must fail closed (401) on both allowed Host and internal header.
+    await dk.run(
+      store,
+      `UPDATE oauth_grants SET origin = NULL
+        WHERE id = (SELECT oauth_grant_id FROM sessions WHERE token_hash = $1)`,
+      [hashOAuthToken(refreshedAccess.slice(MCP_ACCESS_TOKEN_PREFIX.length))],
+    );
+    const nullOriginHost = await rawReq(port, 'GET', '/api/gates', {
+      host: HUB_HOST,
+      headers: { Authorization: `Bearer ${refreshedAccess}` },
+    });
+    assert.equal(nullOriginHost.status, 401, `null origin host: ${nullOriginHost.text}`);
+    const nullOriginInternal = await rawReq(port, 'GET', '/api/gates', {
+      host: INTERNAL_HOST,
+      headers: {
+        Authorization: `Bearer ${refreshedAccess}`,
+        'X-Doorking-Mcp-Origin': HUB_ORIGIN,
+      },
+    });
+    assert.equal(
+      nullOriginInternal.status,
+      401,
+      `null origin internal: ${nullOriginInternal.text}`,
+    );
   }, MCP_CFG),
 );
 

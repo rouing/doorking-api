@@ -1840,6 +1840,7 @@ test(
     );
     const { token: readTok } = await seedMcpOAuthSession(store, {
       username: 'admin',
+      origin: `http://127.0.0.1:${app.port()}`,
       mcpGrant: {
         clientName: 'ReadBot',
         scopes: ['doorking:read'],
@@ -1875,6 +1876,7 @@ test(
     // Seeded doorking:physical with empty relays ({}) denies PUT /relays (403).
     const { token: noRelaysTok } = await seedMcpOAuthSession(store, {
       username: 'admin',
+      origin: `http://127.0.0.1:${app.port()}`,
       strongAt: new Date(),
       mcpGrant: {
         clientName: 'NoRelayBot',
@@ -1898,6 +1900,7 @@ test(
     // allows POST /send with expectedDiffHash without extra route.stepUp (202), and still blocks /api/me/*.
     const { token: physTok } = await seedMcpOAuthSession(store, {
       username: 'admin',
+      origin: `http://127.0.0.1:${app.port()}`,
       strongAt: new Date(),
       mcpGrant: {
         clientName: 'OpsBot',
