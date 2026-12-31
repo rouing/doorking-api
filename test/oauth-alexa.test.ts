@@ -25,6 +25,7 @@ import {
   pullInto,
   signIn,
   testStore,
+  waitForAppIdle,
   withServer,
 } from './helpers/gate-cache-harness.ts';
 import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
@@ -847,7 +848,7 @@ test(
       ...createRoutes(app.modules),
       route('POST', '/api/alexa/endpoints', 'user', async () => [200, { ok: true }]),
     ];
-    const stubServer = await createFastifyServer(app.modules, stubRoutes, () => false);
+    const stubServer = await createFastifyServer(app.modules, stubRoutes, () => true);
     await stubServer.listen({ host: '127.0.0.1', port: 0 });
     const addr = stubServer.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -1191,7 +1192,7 @@ test(
       ...createRoutes(app.modules),
       route('POST', '/api/alexa/endpoints', 'user', async () => [200, { ok: true }]),
     ];
-    const stubServer = await createFastifyServer(app.modules, stubRoutes, () => false);
+    const stubServer = await createFastifyServer(app.modules, stubRoutes, () => true);
     await stubServer.listen({ host: '127.0.0.1', port: 0 });
     const addr = stubServer.server.address();
     const stubPort = typeof addr === 'object' && addr ? addr.port : 0;
@@ -2155,7 +2156,7 @@ test('SSO and social callbacks resume Alexa consent via dk_return_to', async () 
     },
     () => port,
   );
-  const server = await createFastifyServer(modules, createRoutes(modules), () => false);
+  const server = await createFastifyServer(modules, createRoutes(modules), () => true);
   await server.listen({ host: '127.0.0.1', port: 0 });
   const addr = server.server.address();
   port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -2266,6 +2267,7 @@ test('SSO and social callbacks resume Alexa consent via dk_return_to', async () 
       `expected ${returnPath} in ${finishRes.text}`,
     );
   } finally {
+    await waitForAppIdle(modules);
     await server.close();
     await dropStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2347,7 +2349,7 @@ test('W2A1-06: strong-auth Alexa grant works end-to-end on requireStrongAdmin ga
     },
     () => port,
   );
-  const server = await createFastifyServer(modules, createRoutes(modules), () => false);
+  const server = await createFastifyServer(modules, createRoutes(modules), () => true);
   await server.listen({ host: '127.0.0.1', port: 0 });
   const addr = server.server.address();
   port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -2524,6 +2526,7 @@ test('W2A1-06: strong-auth Alexa grant works end-to-end on requireStrongAdmin ga
       'proactive event must not send after clearUserMfa',
     );
   } finally {
+    await waitForAppIdle(modules);
     await server.close();
     soap.close();
     await dropStore(store);
@@ -2756,6 +2759,7 @@ test('W2A1-13: newer Alexa state supersedes failed older state without sending s
     );
     assert.equal(after?.status, 'sent');
   } finally {
+    await waitForAppIdle(modules);
     await dropStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2870,6 +2874,7 @@ test('W2A2-11: claimAlexaEventOutbox serializes same (grant, phone, relay) acros
     await modules.alexaNotifier.drainAlexaOutbox();
     assert.deepEqual(sentStates, ['LOCKED', 'UNLOCKED', 'LOCKED']);
   } finally {
+    await waitForAppIdle(modules);
     await dropStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
   }

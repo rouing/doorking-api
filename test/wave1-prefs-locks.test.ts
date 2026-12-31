@@ -59,6 +59,7 @@ function makeTestGate(phoneNumber = '5550100'): Gate {
     boardModel: null,
     boardRevision: null,
     memPlus: null,
+    dkCloudEnabled: false,
     addedBy: 'alice',
     addedAt: '2026-12-01T00:00:00.000Z',
     boardInfo: null,
@@ -164,7 +165,7 @@ test('LockManager: pure reads do not mutate expired leases; armed timer expires 
     log: [],
   });
   lm.armLeaseTimer(gate.phoneNumber, lease2.expiresAt);
-  lm.clearLeaseTimer(gate.phoneNumber);
+  await lm.clearLeaseTimer(gate.phoneNumber);
   t.mock.timers.tick(1000);
   assert.equal(lm.currentJob(gate.phoneNumber).state, 'running');
   assert.equal(expired.length, 1);

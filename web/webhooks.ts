@@ -21,6 +21,7 @@ export function createWebhooks(deps: ContextModule) {
    * after it, so the new webhook does not wait for the 30-second timer; a failed batch is not repeated for its own sake.
    * `delivering` is cleared in the same step that sees no further request, so no call can fall between the two.
    */
+  const pendingEnqueues = new Set<Promise<unknown>>();
   let delivering: Promise<unknown> | null = null;
   let deliverAgain = false;
   function deliverWebhooks(): void {
@@ -55,7 +56,8 @@ export function createWebhooks(deps: ContextModule) {
    * @param data - Event data payload.
    */
   function emitWebhook(phone: string, event: WebhookEvent, data: Record<string, unknown>): void {
-    dk.queueWebhookEvent(store, phone, event, data)
+    const work = dk
+      .queueWebhookEvent(store, phone, event, data)
       .then((count) => {
         if (count > 0) deliverWebhooks();
       })
@@ -63,10 +65,18 @@ export function createWebhooks(deps: ContextModule) {
         (err) =>
           logger('server').warn`Webhook enqueue failed (${event}): ${(err as Error).message}`,
       );
+    pendingEnqueues.add(work);
+    void work.finally(() => {
+      pendingEnqueues.delete(work);
+    });
   }
 
-  /** Resolves when no webhook delivery batch is in flight (waited for during shutdown). */
-  const webhooksIdle = () => delivering ?? Promise.resolve();
+  /** Resolves when no webhook enqueue or delivery batch is in flight (waited for during shutdown). */
+  async function webhooksIdle(): Promise<void> {
+    while (pendingEnqueues.size > 0 || delivering !== null) {
+      await Promise.allSettled([...pendingEnqueues, ...(delivering ? [delivering] : [])]);
+    }
+  }
   return { deliverWebhooks, emitWebhook, webhooksIdle };
 }
 

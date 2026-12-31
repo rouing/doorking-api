@@ -12,6 +12,7 @@ import path from 'node:path';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
+import { holdAfterLoads, watchPhoneQueueWait } from './helpers/hold-query.ts';
 import { Application } from '../web/app.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -247,6 +248,8 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
     supportsRelay0: true,
     supportsCards: true,
     supportsSecurityLevels: true,
+    supportsDkCloud: true,
+    supportsLocalSerialSend: true,
     serialBauds: [9600, 19200],
     localRelays: true,
     manualRelayRefreshOnly: false,
@@ -298,6 +301,7 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
     dk.capabilitiesFor({ connType: 'local_serial', systemFamily: 'series30' }, wOff),
     {
       ...s30Base,
+      supportsDkCloud: false,
       liveRelays: false,
       liveRelaysReason: 'connection',
       liveRelaysMessage: dk.liveRelaysUnsupportedMessage('local_serial', 'series30'),
@@ -313,6 +317,7 @@ test('checkConnType / capabilitiesFor / CONN_TYPE_META', () => {
   for (const t of ['network_tcp', 'rs232', 'serial_bridge'] as const) {
     assert.deepEqual(dk.capabilitiesFor({ connType: t, systemFamily: 'series30' }, wOff), {
       ...s30Base,
+      supportsDkCloud: false,
       liveRelays: true,
       liveRelaysMessage: null,
       fullImageSync: true,
@@ -1573,6 +1578,8 @@ test(
         profileCheck: { state: 'unknown', chip: 0xff },
         relayHolds: [],
         firmwareRange: [0x1f, 0x32],
+        dkCloudEnabled: false,
+        dkCloudEntrySystemId: null,
       });
 
       // Live relays go through the "/client" communication type.
@@ -2028,10 +2035,16 @@ const MODE_BLOCKER_TEXT =
   "255 area codes need board revision E or later, and this gate's board revision is set to A. If that is wrong, change it in Gate login. " +
   'Undo them before sending.';
 const MODE_BLOCKER = {
-  key: 'areaCodeMode',
-  label: 'Area-code mode of the working copy',
-  change: 'changed',
-  fields: [{ field: 'Area codes', from: '10', to: '255' }],
+  source: 'board_profile',
+  code: 'SEND_BLOCKED_PROFILE',
+  change: {
+    key: 'areaCodeMode',
+    label: 'Area-code mode of the working copy',
+    change: 'changed',
+    fields: [{ field: 'Area codes', from: '10', to: '255' }],
+  },
+  message:
+    "255 area codes need board revision E or later, and this gate's board revision is set to A. If that is wrong, change it in Gate login.",
 };
 
 for (const how of ['restore', 'revert'] as const) {
@@ -2073,7 +2086,7 @@ for (const how of ['restore', 'revert'] as const) {
         assert.deepEqual([await baseModesOf(store), await workingModeOf(store)], [[10], 255]);
 
         const preview = await call('GET', `${G_URL}/send`);
-        assert.deepEqual([preview.status, preview.body.profileBlockers], [200, [MODE_BLOCKER]]);
+        assert.deepEqual([preview.status, preview.body.sendBlockers], [200, [MODE_BLOCKER]]);
         soap.length = 0;
         const send = await call('POST', `${G_URL}/send`, { confirm: true });
         assert.deepEqual([send.status, send.body.error], [409, MODE_BLOCKER_TEXT]);
@@ -2090,7 +2103,7 @@ for (const how of ['restore', 'revert'] as const) {
           (await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status,
           200,
         );
-        assert.deepEqual((await call('GET', `${G_URL}/send`)).body.profileBlockers, []);
+        assert.deepEqual((await call('GET', `${G_URL}/send`)).body.sendBlockers, []);
         const job = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
         assert.equal(job.state, 'done', job.log);
         assert.equal(dk.namesModeEvidence(must(board.files['names.bin'])), 10);
@@ -2124,12 +2137,26 @@ test(
       );
       assert.equal((await call('POST', `${G_URL}/send`, { confirm: true })).status, 409);
 
-      // The send waits at the first query after it loaded the files to send (its only load before the job).
+      // The send waits with the files to send loaded, still in its preparation (its only load before the job). The
+      // preparation holds the gate's queue, so the change of area codes waits for it.
       soap.length = 0;
-      const send = await sendHeldAfterLoad(store, call, async () => {
-        assert.equal((await call('PUT', `${G_URL}/prefs`, { gateConfig: TEN })).status, 200);
+      const held = holdAfterLoads(store, 1, 'inside');
+      let send: Reply;
+      try {
+        const sending = call('POST', `${G_URL}/send`, { confirm: true });
+        await held.atQuery;
+        const waiter = watchPhoneQueueWait(GATE.phoneNumber);
+        const changing = call('PUT', `${G_URL}/prefs`, { gateConfig: TEN });
+        await waiter.wait(changing, 'PUT /prefs during blocked send preparation');
+        held.release();
+        const [sent, changed] = await Promise.all([sending, changing]);
+        assert.equal(changed.status, 200);
         assert.equal(await workingModeOf(store), 10);
-      });
+        send = sent;
+      } finally {
+        held.release();
+        held.restore();
+      }
       if (send.status === 202)
         await waitFor(async () =>
           ['done', 'failed'].includes(String((await call('GET', `${G_URL}/job`)).body.state)),
@@ -2171,7 +2198,7 @@ test(
         (await call('PUT', `${G_URL}/residents/101`, { name: 'Smith, Joan' })).status,
         200,
       );
-      assert.deepEqual((await call('GET', `${G_URL}/send`)).body.profileBlockers, []);
+      assert.deepEqual((await call('GET', `${G_URL}/send`)).body.sendBlockers, []);
       soap.length = 0;
       const kept = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
       assert.equal(kept.state, 'done', kept.log);
@@ -2180,7 +2207,7 @@ test(
       // Converting down to a mode the board holds.
       assert.equal((await call('PUT', `${G_URL}/prefs`, { gateConfig: TEN })).status, 200);
       assert.deepEqual([await baseModesOf(store), await workingModeOf(store)], [[255], 10]);
-      assert.deepEqual((await call('GET', `${G_URL}/send`)).body.profileBlockers, []);
+      assert.deepEqual((await call('GET', `${G_URL}/send`)).body.sendBlockers, []);
       soap.length = 0;
       const converted = await runJob(call, 'POST', `${G_URL}/send`, { confirm: true });
       assert.equal(converted.state, 'done', converted.log);
@@ -2618,44 +2645,14 @@ test(
     }),
 );
 
-// Holds the first store query after the `loads`-th load of the gate's copies (a load ends by reading gate_settings)
-// until release() is called; atQuery resolves once that query is waiting.
-function holdAfterLoads(store: dk.Store, loads: number) {
-  const db = dbOf(store);
-  const query = db.query;
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const atQuery = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  let seen = 0;
-  let held = false;
-  db.query = async (sql, params) => {
-    if (!held && seen === loads) {
-      held = true;
-      reached();
-      await gate;
-    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
-    return query.call(db, sql, params);
-  };
-  return {
-    atQuery,
-    release,
-    restore: () => {
-      db.query = query;
-    },
-  };
-}
 // Runs `during` while POST G/send waits after it loaded the files to send, then returns the send's reply.
 async function sendHeldAfterLoad(
   store: dk.Store,
   call: (m: string, u: string, b?: Record<string, unknown>) => Promise<Reply>,
   during: () => Promise<void>,
+  point: 'after' | 'inside' = 'after',
 ) {
-  const held = holdAfterLoads(store, 1);
+  const held = holdAfterLoads(store, 1, point);
   try {
     const sending = call('POST', `${G_URL}/send`, { confirm: true });
     await held.atQuery;
@@ -2685,14 +2682,19 @@ test(
       assert.equal((await call('PUT', `${G_URL}/residents/101`, { phone: '5550199' })).status, 200);
 
       soap.length = 0;
-      const send = await sendHeldAfterLoad(store, call, async () => {
-        const pull = await call('POST', `${G_URL}/pull`, { what: 'residents' });
-        assert.deepEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
-        assert.ok(
-          must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin')).equals(base),
-          'the base is untouched',
-        );
-      });
+      const send = await sendHeldAfterLoad(
+        store,
+        call,
+        async () => {
+          const pull = await call('POST', `${G_URL}/pull`, { what: 'residents' });
+          assert.deepEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
+          assert.ok(
+            must(await dk.readBaseFile(store, GATE.phoneNumber, 'names.bin')).equals(base),
+            'the base is untouched',
+          );
+        },
+        'inside',
+      );
       assert.equal(send.status, 202, JSON.stringify(send.body));
       const job = await waitFor(async () => {
         const res = await call('GET', `${G_URL}/job`);
@@ -2711,7 +2713,7 @@ test(
 );
 
 test(
-  'DKS Cloud send: the resident counts of the session are those of the uploaded files when a resident is added while the send is prepared',
+  'DKS Cloud send: the resident counts of the session are those of the uploaded files when a resident is added after the send is prepared',
   { timeout: 60000 },
   () =>
     withServer(async ({ store, call, soap, board }) => {

@@ -16,6 +16,7 @@ import { Application } from '../web/app.ts';
 import { createGateEventBus, type ContextModule, type Gate } from '../web/context.ts';
 import { createJobs } from '../web/jobs.ts';
 import { must } from './helpers/assert.ts';
+import { waitForAppIdle } from './helpers/gate-cache-harness.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixtures & test helpers
@@ -1491,25 +1492,29 @@ test(
       dir: path.join(os.tmpdir(), rec.phoneNumber),
     });
 
-    const cellGate = toGate(cellRec);
-    await assert.rejects(jobs.pulseRelay(cellGate, 0, 4), isHttpStatus(502));
-    assert.equal(checkCalls, 1);
-    assert.equal(controlCalls, 0);
-    assert.equal(await jobs.accountBusy(cellGate), false);
-    assert.equal(jobs.jobsIdle(), true);
-    assert.equal(
-      (await dk.one<{ c: number }>(store, 'SELECT COUNT(*)::int AS c FROM relay_timers'))?.c,
-      0,
-    );
+    try {
+      const cellGate = toGate(cellRec);
+      await assert.rejects(jobs.pulseRelay(cellGate, 0, 4), isHttpStatus(502));
+      assert.equal(checkCalls, 1);
+      assert.equal(controlCalls, 0);
+      assert.equal(await jobs.accountBusy(cellGate), false);
+      assert.equal(jobs.jobsIdle(), true);
+      assert.equal(
+        (await dk.one<{ c: number }>(store, 'SELECT COUNT(*)::int AS c FROM relay_timers'))?.c,
+        0,
+      );
 
-    await assert.rejects(jobs.pulseRelay(toGate(rs232Rec), 0, 4), isHttpStatus(409));
-    await assert.rejects(jobs.pulseRelay(toGate(localRec), 0, 4), isHttpStatus(409));
-    assert.equal(checkCalls, 1);
-    assert.equal(controlCalls, 0);
-    assert.equal(
-      (await dk.one<{ c: number }>(store, 'SELECT COUNT(*)::int AS c FROM relay_timers'))?.c,
-      0,
-    );
+      await assert.rejects(jobs.pulseRelay(toGate(rs232Rec), 0, 4), isHttpStatus(409));
+      await assert.rejects(jobs.pulseRelay(toGate(localRec), 0, 4), isHttpStatus(409));
+      assert.equal(checkCalls, 1);
+      assert.equal(controlCalls, 0);
+      assert.equal(
+        (await dk.one<{ c: number }>(store, 'SELECT COUNT(*)::int AS c FROM relay_timers'))?.c,
+        0,
+      );
+    } finally {
+      await waitForAppIdle({ jobs });
+    }
   }),
 );
 
@@ -1800,7 +1805,7 @@ const systemFamilyChecks = (store: dk.Store) =>
     store,
     `SELECT t.tbl, c.conname, pg_get_constraintdef(c.oid) LIKE '%''series4e''%' AS series4e
    FROM unnest(ARRAY['managed_gates', 'gate_pull_archive']) AS t(tbl)
-   JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%' AND pg_get_constraintdef(c.oid) NOT LIKE '%area_code_mode%'
+   JOIN pg_constraint c ON c.conrelid = to_regclass(t.tbl) AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%system_family%' AND pg_get_constraintdef(c.oid) NOT LIKE '%area_code_mode%' AND pg_get_constraintdef(c.oid) NOT LIKE '%dk_cloud_enabled%'
    ORDER BY t.tbl, c.conname`,
   );
 

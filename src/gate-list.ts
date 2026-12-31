@@ -35,10 +35,12 @@ import {
   type SystemFamily,
 } from './types.ts';
 import type { BoardModelProfile, ProfileInputs } from './board-profiles.ts';
+import { endOperationForBindingChange } from './cloud-operations.ts';
 import { httpError } from './errors.ts';
 import { bodyText } from './text.ts';
 import { getFamilyAdapter } from './families/index.ts';
 import {
+  capabilitiesFor,
   checkConnType,
   familySupportsMemPlus,
   SERIES1812_CONN_TYPES,
@@ -82,6 +84,10 @@ export interface GateRecord {
   boardModel: BoardModel | null;
   boardRevision: BoardRevision | null;
   memPlus: MemPlus | null;
+  /** Whether the DK Cloud overlay is enabled on this Series 30 SOAP gate. */
+  dkCloudEnabled: boolean;
+  /** Admin-only DK Cloud Entry System ID (never returned on GateInfo, userGates, or non-admin responses). */
+  dkCloudEntrySystemId?: string;
   dksPhone?: string;
   netHost?: string;
   netPort?: number;
@@ -107,6 +113,8 @@ export interface GateInput {
   boardModel?: BoardModel | null;
   boardRevision?: BoardRevision | null;
   memPlus?: MemPlus | null;
+  dkCloudEnabled?: unknown;
+  dkCloudEntrySystemId?: unknown;
 }
 
 /** The checked link fields stored with a gate (DKS login empty for direct links, target fields null for DKS Cloud). */
@@ -150,6 +158,8 @@ interface GateRow {
   board_model?: string | null;
   board_revision?: string | null;
   mem_plus?: string | null;
+  dk_cloud_enabled?: boolean | null;
+  dk_cloud_entry_system_id?: string | null;
   dks_phone?: string | null;
   net_host?: string | null;
   net_port?: number | null;
@@ -486,8 +496,93 @@ async function attachClaimedBridge(
   await run(tx, 'UPDATE managed_gates SET bridge_device = $2 WHERE phone = $1', [phone, bridge.id]);
 }
 
-function throwBridgeConstraintError(err: unknown): never {
+const DK_CLOUD_ENTRY_ID_RE = /^[0-9]{1,12}$/;
+
+/**
+ * Validates a DK Cloud Entry System ID (`1..12` ASCII digits; blank/null/undefined -> `null`).
+ *
+ * @param value - Candidate entry system ID.
+ * @returns Normalized digit string or `null`.
+ * @throws HTTP 400 when non-blank and not `1..12` digits.
+ */
+export function checkDkCloudEntrySystemId(value: unknown): string | null {
+  if (blankInput(value)) return null;
+  const trimmed = bodyText(value, 'dkCloudEntrySystemId').trim();
+  if (!DK_CLOUD_ENTRY_ID_RE.test(trimmed)) {
+    throw httpError('DK Cloud Entry System ID must be 1 to 12 digits', 400);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates and resolves the DK Cloud overlay fields against the target connection's `supportsDkCloud`
+ * capability and optional stored gate state. Enforces the DB biconditional invariant
+ * `dkCloudEnabled === (dkCloudEntrySystemId !== null)`.
+ */
+export function checkDkCloudOverlay(
+  input: { dkCloudEnabled?: unknown; dkCloudEntrySystemId?: unknown },
+  supportsDkCloud: boolean,
+  saved?: { dkCloudEnabled: boolean; dkCloudEntrySystemId?: string },
+): { dkCloudEnabled: boolean; dkCloudEntrySystemId: string | null } {
+  const rawEnabled = input.dkCloudEnabled;
+  if (rawEnabled !== undefined && typeof rawEnabled !== 'boolean') {
+    throw httpError('dkCloudEnabled must be true or false', 400);
+  }
+  const hasId = input.dkCloudEntrySystemId !== undefined;
+  const checkedId = hasId ? checkDkCloudEntrySystemId(input.dkCloudEntrySystemId) : undefined;
+  if (rawEnabled === true) {
+    if (!supportsDkCloud) {
+      throw httpError(
+        'DK Cloud is only supported for Series 30 gates using a DKS Cloud connection type.',
+        400,
+      );
+    }
+    const id = checkedId !== undefined ? checkedId : (saved?.dkCloudEntrySystemId ?? null);
+    if (!id) {
+      throw httpError('A DK Cloud Entry System ID is required to enable DK Cloud.', 400);
+    }
+    return { dkCloudEnabled: true, dkCloudEntrySystemId: id };
+  }
+  if (rawEnabled === false) {
+    return { dkCloudEnabled: false, dkCloudEntrySystemId: null };
+  }
+  if (!supportsDkCloud) {
+    if (checkedId) {
+      throw httpError(
+        'DK Cloud is only supported for Series 30 gates using a DKS Cloud connection type.',
+        400,
+      );
+    }
+    return { dkCloudEnabled: false, dkCloudEntrySystemId: null };
+  }
+  if (hasId) {
+    if (!checkedId) {
+      if (saved?.dkCloudEnabled) {
+        throw httpError('Set dkCloudEnabled to false to disable DK Cloud.', 400);
+      }
+      return { dkCloudEnabled: false, dkCloudEntrySystemId: null };
+    }
+    if (!saved?.dkCloudEnabled) {
+      throw httpError('Set dkCloudEnabled to true to enable DK Cloud.', 400);
+    }
+    return { dkCloudEnabled: true, dkCloudEntrySystemId: checkedId };
+  }
+  const enabled = saved?.dkCloudEnabled === true;
+  return {
+    dkCloudEnabled: enabled,
+    dkCloudEntrySystemId: enabled ? (saved?.dkCloudEntrySystemId ?? null) : null,
+  };
+}
+
+function throwGateConstraintError(err: unknown): never {
   const pg = err as { code?: string; constraint?: string };
+  if (pg?.code === '23505' && pg.constraint?.includes('dk_cloud_entry_system_id')) {
+    throw httpError(
+      'That DK Cloud Entry System ID is already assigned to another gate.',
+      409,
+      'DK_CLOUD_ID_CONFLICT',
+    );
+  }
   if (pg?.code === '23505' && (!pg.constraint || pg.constraint.includes('bridge_device'))) {
     throw httpError('That bridge is already assigned to another gate.', 409);
   }
@@ -508,6 +603,8 @@ const fromRow = (store: Store, row: GateRow): GateRecord => ({
   boardInfo: parseBoardInfo(row.board_info),
   connType: rowConnType(row.conn_type),
   ...rowBoardProfile(row, rowSystemFamily(row.system_family)),
+  dkCloudEnabled: row.dk_cloud_enabled === true,
+  ...(row.dk_cloud_entry_system_id && { dkCloudEntrySystemId: row.dk_cloud_entry_system_id }),
   ...(row.dks_phone && { dksPhone: row.dks_phone }),
   ...(row.net_host && { netHost: row.net_host }),
   ...(row.net_port && { netPort: Number(row.net_port) }),
@@ -597,26 +694,52 @@ export async function getGateFamily(store: Store, phone: string): Promise<System
 }
 
 /**
- * Resolves a gate's `system_family` and decrypted `master_code` across BOTH verified and staged (`verified = false`)
- * rows so working-copy operations (`gate-cache.ts`) work during initial onboarding before `confirmGate`.
+ * Resolves a gate's `system_family`, decrypted `master_code`, connection/profile metadata, and DK Cloud
+ * overlay state across BOTH verified and staged (`verified = false`) rows so working-copy operations
+ * (`gate-cache.ts`) work during initial onboarding before `confirmGate`.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
- * @returns Promise resolving to `{ systemFamily, masterCode }`, or `null` when no gate row exists.
+ * @returns Promise resolving to gate auth/capability metadata, or `null` when no gate row exists.
  */
 export async function getGateAuthMeta(
   store: Store,
   phone: string,
-): Promise<{ systemFamily: SystemFamily; masterCode: string } | null> {
-  const row = await one<{ system_family: string | null; master_code: string }>(
+): Promise<
+  | ({
+      systemFamily: SystemFamily;
+      masterCode: string;
+      connType: ConnType;
+      dkCloudEnabled: boolean;
+      dkCloudEntrySystemId: string | null;
+    } & ProfileInputs)
+  | null
+> {
+  const row = await one<{
+    system_family: string | null;
+    master_code: string;
+    conn_type: string | null;
+    board_model: string | null;
+    board_revision: string | null;
+    mem_plus: string | null;
+    dk_cloud_enabled: boolean | null;
+    dk_cloud_entry_system_id: string | null;
+  }>(
     store,
-    'SELECT system_family, master_code FROM managed_gates WHERE phone = $1',
+    `SELECT system_family, master_code, conn_type, board_model, board_revision, mem_plus,
+            dk_cloud_enabled, dk_cloud_entry_system_id
+     FROM managed_gates WHERE phone = $1`,
     [phoneDigits(phone)],
   );
   if (!row) return null;
+  const systemFamily = rowSystemFamily(row.system_family);
   return {
-    systemFamily: rowSystemFamily(row.system_family),
+    systemFamily,
     masterCode: decrypt(store, row.master_code),
+    connType: rowConnType(row.conn_type),
+    ...rowBoardProfile(row, systemFamily),
+    dkCloudEnabled: row.dk_cloud_enabled === true,
+    dkCloudEntrySystemId: row.dk_cloud_entry_system_id ?? null,
   };
 }
 
@@ -710,6 +833,10 @@ export async function beginAddGate(
   const connType = checkConnType(gate.connType);
   const link = checkGateLink(gate, connType, systemFamily);
   const profile = profileOf(gate);
+  const overlay = checkDkCloudOverlay(
+    gate,
+    capabilitiesFor({ systemFamily, connType }, { enable1812Writes: false }).supportsDkCloud,
+  );
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
     let added = 0;
@@ -717,8 +844,9 @@ export async function beginAddGate(
       added = await run(
         tx,
         `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, verified, conn_type,
-        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
-        VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
+        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus,
+        dk_cloud_enabled, dk_cloud_entry_system_id)
+        VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (phone) DO NOTHING`,
         [
           phone,
           encrypt(tx, code),
@@ -736,10 +864,12 @@ export async function beginAddGate(
           profile.boardModel,
           profile.boardRevision,
           profile.memPlus,
+          overlay.dkCloudEnabled,
+          overlay.dkCloudEntrySystemId,
         ],
       );
     } catch (err) {
-      throwBridgeConstraintError(err);
+      throwGateConstraintError(err);
     }
     if (!added) {
       const existing = await one<{ verified: boolean }>(
@@ -841,6 +971,10 @@ export async function registerGate(
   const connType = checkConnType(gate.connType);
   const link = checkGateLink(gate, connType, systemFamily);
   const profile = profileOf(gate);
+  const overlay = checkDkCloudOverlay(
+    gate,
+    capabilitiesFor({ systemFamily, connType }, { enable1812Writes: false }).supportsDkCloud,
+  );
   const now = new Date().toISOString();
   await transaction(store, async (tx) => {
     let added = 0;
@@ -848,8 +982,9 @@ export async function registerGate(
       added = await run(
         tx,
         `INSERT INTO managed_gates (phone, master_code, dks_user, dks_password, added_by, added_at, conn_type,
-        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (phone) DO NOTHING`,
+        system_family, dks_phone, net_host, net_port, serial_device, serial_baud, board_model, board_revision, mem_plus,
+        dk_cloud_enabled, dk_cloud_entry_system_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (phone) DO NOTHING`,
         [
           phone,
           encrypt(tx, code),
@@ -867,10 +1002,12 @@ export async function registerGate(
           profile.boardModel,
           profile.boardRevision,
           profile.memPlus,
+          overlay.dkCloudEnabled,
+          overlay.dkCloudEntrySystemId,
         ],
       );
     } catch (err) {
-      throwBridgeConstraintError(err);
+      throwGateConstraintError(err);
     }
     if (!added) throw httpError(ALREADY_ADDED, 409);
     await run(
@@ -901,7 +1038,13 @@ export function mergeGateLogin(
   gate: GateRecord,
   change: GateLoginChange,
   serialBauds?: readonly number[],
-): { code: string; type: ConnType; link: GateLink } {
+): {
+  code: string;
+  type: ConnType;
+  link: GateLink;
+  dkCloudEnabled: boolean;
+  dkCloudEntrySystemId: string | null;
+} {
   if (!blank(change.systemFamily) && checkSystemFamily(change.systemFamily) !== gate.systemFamily) {
     throw httpError("A gate's system family cannot be changed after creation", 400);
   }
@@ -927,7 +1070,18 @@ export function mergeGateLogin(
     serialBauds,
   );
   if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
-  return { code, type, link };
+  const overlay = checkDkCloudOverlay(
+    change,
+    capabilitiesFor(
+      { systemFamily: gate.systemFamily, connType: type },
+      { enable1812Writes: false },
+    ).supportsDkCloud,
+    {
+      dkCloudEnabled: gate.dkCloudEnabled,
+      dkCloudEntrySystemId: gate.dkCloudEntrySystemId,
+    },
+  );
+  return { code, type, link, ...overlay };
 }
 
 /**
@@ -950,20 +1104,62 @@ export async function withAutoBridge(
   return sole ? { ...change, bridgeDevice: sole } : change;
 }
 
+/** True when changing from `current` to `next` enables, disables, or alters the gate's DK Cloud binding. */
+export function isCloudBindingChanged(
+  current: {
+    dkCloudEnabled: boolean;
+    dkCloudEntrySystemId?: string | null;
+    connType: string;
+    dksPhone?: string | null;
+    masterCode: string;
+    dksUser: string;
+  },
+  next: {
+    dkCloudEnabled: boolean;
+    dkCloudEntrySystemId?: string | null;
+    connType: string;
+    dksPhone?: string | null;
+    masterCode: string;
+    dksUser: string;
+  },
+): boolean {
+  return (
+    (current.dkCloudEnabled &&
+      (!next.dkCloudEnabled ||
+        (next.dkCloudEntrySystemId ?? null) !== (current.dkCloudEntrySystemId ?? null) ||
+        next.connType !== current.connType ||
+        (next.dksPhone ?? null) !== (current.dksPhone ?? null) ||
+        next.masterCode !== current.masterCode ||
+        next.dksUser !== current.dksUser)) ||
+    (!current.dkCloudEnabled && next.dkCloudEnabled)
+  );
+}
+
+/** Options for {@link updateGateLogin}. */
+export interface UpdateGateLoginOptions {
+  /** Username recorded in History if an expired `transmit_unknown` operation is abandoned. */
+  actor?: string;
+  /** Clock override for deterministic tests. */
+  now?: Date;
+}
+
 /**
  * Changes the gate's master code, connection type, DKS login, System Phone and/or direct-link target (only the
- * values given; a blank password keeps the saved one). A direct link stores no DKS login.
+ * values given; a blank password keeps the saved one). A direct link stores no DKS login. Under its row lock,
+ * calls {@link endOperationForBindingChange} in the same transaction when the DK Cloud binding changes.
  *
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param change - The values to change.
+ * @param [options] - Optional History actor and clock override.
  * @returns Promise resolving to `GateRecord`.
- * @throws HTTP 404 error on invalid input or conflict.
+ * @throws HTTP 404/409 error on missing gate, invalid input, or active DK Cloud operation.
  */
 export async function updateGateLogin(
   store: Store,
   phone: string,
   change: GateLoginChange,
+  options?: UpdateGateLoginOptions,
 ): Promise<GateRecord> {
   return transaction(store, async (target): Promise<GateRecord> => {
     await one(target, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
@@ -971,7 +1167,26 @@ export async function updateGateLogin(
     ]);
     const gate = await getGate(target, phone);
     if (!gate) throw httpError('Gate not found', 404);
-    const { code, type, link } = mergeGateLogin(gate, await withAutoBridge(target, gate, change));
+    const { code, type, link, dkCloudEnabled, dkCloudEntrySystemId } = mergeGateLogin(
+      gate,
+      await withAutoBridge(target, gate, change),
+    );
+    const disablingOverlay = gate.dkCloudEnabled && !dkCloudEnabled;
+    const bindingChanged = isCloudBindingChanged(gate, {
+      dkCloudEnabled,
+      dkCloudEntrySystemId,
+      connType: type,
+      dksPhone: link.dksPhone,
+      masterCode: code,
+      dksUser: link.user,
+    });
+    await endOperationForBindingChange(target, {
+      phone: gate.phoneNumber,
+      bindingChanged,
+      disablingOverlay,
+      actor: options?.actor,
+      now: options?.now,
+    });
     if (type === 'serial_bridge' && link.bridgeDevice) {
       const device = await one<{ revoked_at: string | null; gate_phone: string }>(
         target,
@@ -989,7 +1204,8 @@ export async function updateGateLogin(
       await run(
         target,
         `UPDATE managed_gates SET master_code = $2, dks_user = $3, dks_password = $4, conn_type = $5,
-        dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10, bridge_device = $11 WHERE phone = $1`,
+        dks_phone = $6, net_host = $7, net_port = $8, serial_device = $9, serial_baud = $10, bridge_device = $11,
+        dk_cloud_enabled = $12, dk_cloud_entry_system_id = $13 WHERE phone = $1`,
         [
           gate.phoneNumber,
           encrypt(target, code),
@@ -1002,10 +1218,12 @@ export async function updateGateLogin(
           link.serialDevice,
           link.serialBaud,
           link.bridgeDevice,
+          dkCloudEnabled,
+          dkCloudEntrySystemId,
         ],
       );
     } catch (err) {
-      throwBridgeConstraintError(err);
+      throwGateConstraintError(err);
     }
     const updated = await getGate(target, gate.phoneNumber);
     if (!updated) throw httpError('Gate not found after update', 500);
@@ -1052,6 +1270,7 @@ export async function userGates(
     systemFamily: SystemFamily;
     boardInfo: BoardInfo | null;
     connType: ConnType;
+    dkCloudEnabled: boolean;
   } & ProfileInputs)[]
 > {
   return (
@@ -1065,9 +1284,10 @@ export async function userGates(
       board_model: string | null;
       board_revision: string | null;
       mem_plus: string | null;
+      dk_cloud_enabled: boolean | null;
     }>(
       store,
-      `SELECT g.phone, g.system_family, g.board_info, g.conn_type, g.board_model, g.board_revision, g.mem_plus, a.role, g.added_at
+      `SELECT g.phone, g.system_family, g.board_info, g.conn_type, g.board_model, g.board_revision, g.mem_plus, g.dk_cloud_enabled, a.role, g.added_at
     FROM gate_access a JOIN managed_gates g ON g.phone = a.phone WHERE a.username = $1 AND g.verified = true ORDER BY g.added_at, a.phone`,
       [userKey(username)],
     )
@@ -1079,6 +1299,7 @@ export async function userGates(
     boardInfo: parseBoardInfo(row.board_info),
     connType: rowConnType(row.conn_type),
     ...rowBoardProfile(row, rowSystemFamily(row.system_family)),
+    dkCloudEnabled: row.dk_cloud_enabled === true,
   }));
 }
 

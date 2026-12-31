@@ -5,16 +5,18 @@
  */
 import * as dk from '../../index.ts';
 import type { RecordChange } from '../../src/audit.ts';
-import type { JobErrorCode } from '../../src/types.ts';
-import type { Gate } from '../context.ts';
+import type { CloudSendMeta } from '../../src/transports/dk-cloud.ts';
+import type { JobErrorCode, SendBlocker } from '../../src/types.ts';
 
 export const MAX_JOB_LOG = 500;
 
-/** profileBlockers: unsent changes that need what the gate's board profile removes (a send is refused while any). */
+/** sendBlockers: reasons a send is currently blocked (board profile or DK Cloud; refused while any). */
 export type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & {
   counts: number[];
-  preparedAt?: Date;
-  profileBlockers: RecordChange[];
+  preparedAt: Date;
+  sendBlockers: SendBlocker[];
+  changes: RecordChange[];
+  cloud?: CloudSendMeta;
 };
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -65,34 +67,6 @@ export function decodeStrictBase64(
   return buf;
 }
 
-/**
- * The send shape of a names.bin on a non-IP DKS Cloud link: a 64,000-byte working copy in 10-area-code mode loses
- * [0xC00, 0xF80), and is refused (409) when that range holds data; a 64,000-byte base is cut the same way, for the
- * change map only, when it reads as 10-area-code mode, and never refused. Other files, 63,104-byte files and
- * 255-mode copies are left as they are.
- */
-export function namesForNonIpSend(
-  name: string,
-  bytes: Buffer,
-  copy: 'base' | 'working',
-  mode: dk.AreaCodeMode | null,
-): Buffer {
-  if (name !== 'names.bin' || bytes.length !== dk.FULLHTTP_NAMES_LEN) return bytes;
-  if (copy === 'base')
-    return dk.namesLayout(bytes, mode).areaCodeMode === 10
-      ? dk.namesFromWire(bytes, dk.NAMES_10_LENGTH)
-      : bytes;
-  if (mode !== 10) return bytes;
-  const cut = dk.namesFromWire(bytes, dk.NAMES_10_LENGTH);
-  if (cut.length !== dk.NAMES_10_LENGTH) {
-    throw dk.httpError(
-      'The working copy holds names.bin data that a 10-area-code send over DKS Cloud cannot carry. Pull residents first.',
-      409,
-    );
-  }
-  return cut;
-}
-
 /** The files with a 63,104-byte names.bin in its wire shape, so a send check compares wire offsets (as its ignore ranges are). */
 export function namesInWireShape<T extends Record<string, Buffer | undefined>>(
   adapter: dk.GateFamilyAdapter,
@@ -104,41 +78,46 @@ export function namesInWireShape<T extends Record<string, Buffer | undefined>>(
 }
 
 /**
- * The 409 text of a send refused for profileBlockers: what they are (the configuration rows first, so they are not cut
- * off), and why: the first record row's reason, then each configuration row's, each sentence once.
+ * The 409 text of a send refused for board-profile blockers: what they are (the configuration rows first, so they are
+ * not cut off), and why: the first record row's reason, then each configuration row's, each sentence once.
  */
-export function profileBlockersText(
-  gate: Gate,
-  blockers: readonly RecordChange[],
-  configBlockers: readonly { row: RecordChange; capability: keyof dk.GateCapabilities }[],
-  caps: dk.GateCapabilities,
-  blankLevel: string,
-  blankCodes: ReadonlySet<string>,
+export function sendBlockersText(
+  recordBlockers: readonly SendBlocker[],
+  configBlockers: readonly SendBlocker[],
+  cloudBlockers: readonly SendBlocker[] = [],
 ): string {
-  const labels = [
-    ...new Set(
-      [...configBlockers.map(({ row }) => row), ...blockers].map((blocker) => blocker.label),
-    ),
-  ];
-  const shown =
-    labels.length > 10
-      ? `${labels.slice(0, 10).join('; ')}; and ${labels.length - 10} more`
-      : labels.join('; ');
-  const reasons = [
-    dk.profileChangeRefusal(gate, blockers, caps, blankLevel, blankCodes) ?? '',
-    ...configBlockers.map(({ capability }) => dk.profileUnsupportedMessage(gate, capability)),
-  ];
-  // A reason may end without a full stop, and reasons share sentences ("If the model is wrong, ...").
-  const sentences = new Set(
-    reasons
-      .flatMap((reason) => reason.split(/(?<=\.)\s+/))
-      .filter(Boolean)
-      .map((sentence) => (sentence.endsWith('.') ? sentence : `${sentence}.`)),
-  );
-  return (
-    `These unsent changes need what this gate's board does not have: ${shown}. ${[...sentences].join(' ')}` +
-    ' Undo them before sending.'
-  );
+  const parts: string[] = [];
+  if (recordBlockers.length || configBlockers.length) {
+    const labels = [
+      ...new Set(
+        [...configBlockers, ...recordBlockers].map(
+          (blocker) => blocker.change?.label ?? blocker.message,
+        ),
+      ),
+    ];
+    const shown =
+      labels.length > 10
+        ? `${labels.slice(0, 10).join('; ')}; and ${labels.length - 10} more`
+        : labels.join('; ');
+    const reasons = [recordBlockers[0]?.message ?? '', ...configBlockers.map((b) => b.message)];
+    // A reason may end without a full stop, and reasons share sentences ("If the model is wrong, ...").
+    const sentences = new Set(
+      reasons
+        .flatMap((reason) => reason.split(/(?<=\.)\s+/))
+        .filter(Boolean)
+        .map((sentence) => (sentence.endsWith('.') ? sentence : `${sentence}.`)),
+    );
+    parts.push(
+      `These unsent changes need what this gate's board does not have: ${shown}. ${[...sentences].join(' ')} Undo them before sending.`,
+    );
+  }
+  if (cloudBlockers.length) {
+    const messages = [...new Set(cloudBlockers.map((b) => b.message))];
+    parts.push(
+      `DK Cloud cannot send these changes: ${messages.slice(0, 10).join(' ')}${messages.length > 10 ? ` (and ${messages.length - 10} more)` : ''}`,
+    );
+  }
+  return parts.join(' ');
 }
 
 /** Whether two names.bin copies hold different download stamps (0x15-0x1C). */

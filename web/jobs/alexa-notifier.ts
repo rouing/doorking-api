@@ -45,7 +45,7 @@ export interface AlexaNotifier {
   notifyRelayState: (gate: Pick<Gate, 'phoneNumber'>, opts?: NotifyRelayStateOptions) => void;
   sendDeferredResult: (params: DeferredResultParams) => void;
   drainAlexaOutbox: () => Promise<void>;
-  alexaEventsIdle: (timeoutMs?: number) => Promise<void>;
+  alexaEventsIdle: (timeoutMs?: number) => Promise<boolean>;
 }
 
 /**
@@ -407,12 +407,13 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
     trackTask(work);
   }
 
-  async function alexaEventsIdle(timeoutMs = 5000): Promise<void> {
-    if (!inFlight.size) return;
+  /** Resolves `true` once all in-flight Alexa events finish, or `false` if `timeoutMs` elapsed first. */
+  async function alexaEventsIdle(timeoutMs = 5000): Promise<boolean> {
+    if (!inFlight.size) return true;
     const deadline = Date.now() + timeoutMs;
     while (inFlight.size > 0) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return;
+      if (remaining <= 0) return false;
       const delay = Promise.withResolvers<void>();
       const timer = setTimeout(delay.resolve, remaining);
       timer.unref();
@@ -422,6 +423,7 @@ export function createAlexaNotifier(context: ContextModule): AlexaNotifier {
         clearTimeout(timer);
       }
     }
+    return inFlight.size === 0;
   }
 
   return { notifyRelayState, sendDeferredResult, drainAlexaOutbox, alexaEventsIdle };

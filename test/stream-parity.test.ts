@@ -73,6 +73,19 @@ test('OpenAPI GateInfo, GateCapabilities, BoardInfo, Job, and SendPreview match 
   assert.ok('manualRelayRefreshOnly' in must(gateCaps.properties));
   assert.ok(must(gateCaps.required).includes('manualRelayRefreshOnly'));
   assert.ok('liveRelaysMessage' in must(gateCaps.properties));
+  assert.ok('supportsDkCloud' in must(gateCaps.properties));
+  assert.ok(must(gateCaps.required).includes('supportsDkCloud'));
+  assert.ok('supportsLocalSerialSend' in must(gateCaps.properties));
+  assert.ok(must(gateCaps.required).includes('supportsLocalSerialSend'));
+  assert.ok('dkCloudEnabled' in must(must(schemas.GateInfo).properties));
+  assert.equal('dkCloudEntrySystemId' in must(must(schemas.GateInfo).properties), false);
+  assert.ok('sendBlockers' in must(must(schemas.SendPreview).properties));
+  assert.equal('profileBlockers' in must(must(schemas.SendPreview).properties), false);
+  assert.deepEqual([...must(must(schemas.SendBlocker).required)].sort(), [
+    'code',
+    'message',
+    'source',
+  ]);
 
   assert.ok('notices' in must(must(schemas.BoardInfo).properties));
   assert.deepEqual([...must(must(schemas.BoardNotice).required)].sort(), [

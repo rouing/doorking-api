@@ -15,6 +15,96 @@ import { logger } from '../src/logging.ts';
 import { sweepAlexaOAuth } from '../src/oauth-alexa.ts';
 import { sweepMcpOAuth } from '../src/oauth-mcp.ts';
 
+/** Consumer queues drained strictly after job/task producers settle during shutdown. */
+export interface IdleConsumerTargets {
+  mail?: { mailIdle: () => Promise<unknown> };
+  webhooks?: { webhooksIdle: () => Promise<unknown> };
+  alexaNotifier?: { alexaEventsIdle: (timeoutMs?: number) => Promise<boolean> };
+  push?: { pushIdle: () => Promise<unknown> };
+  snapshots?: { snapshotsIdle: () => Promise<unknown> };
+}
+
+/** Outcome returned by {@link drainIdleConsumers}. */
+export interface ConsumerDrainResult {
+  drained: boolean;
+  /** Names of consumers that did not settle before the deadline. */
+  pending: string[];
+  /** Rejections thrown by any consumer drain. */
+  errors: Array<{ name: string; error: unknown }>;
+}
+
+/**
+ * Single consumer-drain list used by both `Application.stop()` and `waitForAppIdle()`.
+ * Returns which consumers were still pending when `timeoutMs` elapsed (never mistakes timeout for idle).
+ */
+export async function drainIdleConsumers(
+  targets: IdleConsumerTargets,
+  timeoutMs = 5_000,
+): Promise<ConsumerDrainResult> {
+  const budgetMs = Math.max(0, timeoutMs);
+  const entries: Array<{ name: string; work: Promise<boolean> }> = [];
+  if (targets.mail) {
+    entries.push({
+      name: 'mail',
+      work: targets.mail.mailIdle().then(() => true),
+    });
+  }
+  if (targets.webhooks) {
+    entries.push({
+      name: 'webhooks',
+      work: targets.webhooks.webhooksIdle().then(() => true),
+    });
+  }
+  if (targets.alexaNotifier) {
+    entries.push({
+      name: 'alexaEvents',
+      work: targets.alexaNotifier.alexaEventsIdle(budgetMs),
+    });
+  }
+  if (targets.push) {
+    entries.push({
+      name: 'push',
+      work: targets.push.pushIdle().then(() => true),
+    });
+  }
+  if (targets.snapshots) {
+    entries.push({
+      name: 'snapshots',
+      work: targets.snapshots.snapshotsIdle().then(() => true),
+    });
+  }
+  if (!entries.length) return { drained: true, pending: [], errors: [] };
+
+  const done = new Set<string>();
+  const timedOut = new Set<string>();
+  const errors: Array<{ name: string; error: unknown }> = [];
+  const tracked = entries.map(({ name, work }) =>
+    work.then(
+      (ok) => {
+        if (ok) done.add(name);
+        else timedOut.add(name);
+      },
+      (error: unknown) => {
+        done.add(name);
+        errors.push({ name, error });
+      },
+    ),
+  );
+
+  const timer = Promise.withResolvers<void>();
+  const handle = setTimeout(timer.resolve, budgetMs);
+  handle.unref();
+  try {
+    await Promise.race([Promise.all(tracked), timer.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+  const pending = entries
+    .map((entry) => entry.name)
+    .filter((name) => timedOut.has(name) || !done.has(name));
+  return { drained: pending.length === 0 && errors.length === 0, pending, errors };
+}
+
 /** Tracks background async ticks under a shared root AbortController so shutdown drains them before closing DB pools. */
 class TaskGroup {
   private readonly controller = new AbortController();
@@ -54,20 +144,27 @@ class TaskGroup {
     return true;
   }
 
-  async waitIdle(): Promise<void> {
-    while (this.tasks.size > 0) {
-      await Promise.allSettled([...this.tasks]);
-    }
+  isIdle(): boolean {
+    return this.tasks.size === 0;
   }
 }
 
 interface ApplicationOptions extends Omit<Services, 'store'> {
   storeOptions: dk.StoreOptions;
+  /** Optional clock override used by shutdown tests. */
+  now?: () => number;
 }
 
 /**
- * How long stop() waits for a running gate connection and its schedule, so a send isn't cut off before its check
- * pull. Pulls take about 1.5-2 minutes; doorking.service's TimeoutStopSec (330 s) must stay longer.
+ * Container/systemd stop limit (docker-compose.yml `stop_grace_period: 330s`, bare-metal `TimeoutStopSec=330`,
+ * k8s `terminationGracePeriodSeconds: 330`). `stop()` stays strictly inside this with a close/flush margin.
+ */
+const CONTAINER_STOP_LIMIT_MS = 330_000;
+const STOP_CLOSE_MARGIN_MS = 10_000;
+const CLOSE_POOL_TIMEOUT_MS = 5_000;
+/**
+ * How long stop() waits for running producers and consumers to finish before closing locks and the database.
+ * Leaves 30 s inside the 330 s container limit for advisory-lock close, DB close, and log flush.
  */
 const STOP_WAIT_MS = 5 * 60000;
 
@@ -94,6 +191,16 @@ export async function pruneCoordinationTables(store: dk.Store): Promise<void> {
 }
 
 export class Application {
+  private readonly activeHttpRequests = new Set<symbol>();
+  private readonly requestTracker = {
+    enter: () => {
+      const token = Symbol();
+      this.activeHttpRequests.add(token);
+      return () => {
+        this.activeHttpRequests.delete(token);
+      };
+    },
+  };
   private store: dk.Store | null = null;
   private pgLocks: dk.PgLockPool | null = null;
   private modules: Modules | null = null;
@@ -133,7 +240,12 @@ export class Application {
         .warn`Custom domain TXT ownership verification is disabled (CUSTOM_DOMAIN_REQUIRE_TXT=false); any gate admin can verify a domain pointing to this server without a _doorking-verify TXT record`;
     }
     await this.offerFirstSetup(modules);
-    this.fastify = await createFastifyServer(modules, routes, () => this.stopping);
+    this.fastify = await createFastifyServer(
+      modules,
+      routes,
+      modules.jobs.canAdmit,
+      this.requestTracker,
+    );
     this.fastify.server.on('upgrade', (req, socket, head) => {
       void modules.bridges.handleUpgrade(req, socket, head);
     });
@@ -144,9 +256,11 @@ export class Application {
   }
 
   /**
-   * Refuses new requests, lets schedules start nothing new, waits up to STOP_WAIT_MS for the running gate connection
-   * (and the schedule it belongs to), stops snapshot runs and camera bridges, waits (within the same limit) for an email
-   * being sent, and closes the database.
+   * Refuses new requests (except in-flight critical browser USB local syncs during drain), cancels
+   * non-critical local syncs, closes SSE streams, stops snapshot runs and camera bridges, waits up
+   * to the stop limit for critical local syncs, closes admission and the listener, waits for all
+   * producers (route handlers, SSE auth checks, jobs, and task-group tasks) to go idle, then drains
+   * consumers and closes bridges, locks, and the database.
    *
    * @param [reason] - Reason.
    */
@@ -160,90 +274,117 @@ export class Application {
     this.timers = [];
     jobs.stopNewJobs();
     jobs.cancelNonCriticalLocalSyncs();
-    const running = jobs
-      .runningJobs()
-      .map((job) => `${job.what} of gate ${job.phoneNumber}`)
-      .join(', ');
+    const formatRunningJobs = (): string =>
+      jobs
+        .runningJobs()
+        .map((job) => `${job.what} of gate ${job.phoneNumber}`)
+        .join(', ');
+    const running = formatRunningJobs();
     logger('server')
       .info`${reason}: shutting down${running ? `, waiting for the running ${running}` : ''}`;
     context.gateEvents.closeAll();
     snapshots.stopAllSnapshots();
-    const until = Date.now() + stopWaitMs;
-    if (jobs.hasCriticalLocalSync()) {
-      const localUntil = Date.now() + Math.min(60_000, stopWaitMs);
-      while (jobs.hasCriticalLocalSync() && Date.now() < localUntil) {
-        await delay(500);
-      }
+    // Stop camera bridges immediately alongside snapshots so connecting live views abort before USB drain.
+    context.cameras.stopAll();
+
+    const now = this.options.now ?? Date.now;
+    const stopStartedAt = now();
+    const until =
+      stopStartedAt + Math.min(stopWaitMs, CONTAINER_STOP_LIMIT_MS - STOP_CLOSE_MARGIN_MS);
+    const remaining = () => Math.max(0, until - now());
+
+    // Keep the listener open until no critical browser USB local sync remains or the stop limit
+    // is reached. onRequest already rejects every non-local-sync route with 503.
+    while (jobs.hasCriticalLocalSync() && now() < until) {
+      await delay(Math.min(500, Math.max(10, until - now())));
     }
+    // Transition usbDrain -> closed synchronously before closing the listener and running the final
+    // producer-idle check so even an already-uploading USB route cannot enter after idle is sampled.
+    jobs.closeAdmission();
     this.fastify?.server.close();
     this.fastify?.server.closeIdleConnections();
-    while (!jobs.jobsIdle() && Date.now() < until) await delay(500);
+
+    // Admission is now closed; wait until route handlers, SSE auth re-checks, jobs, and task-group
+    // tasks are ALL idle in the same turn. Only then drain consumers, close bridges/HTTP, locks, and database.
+    const producersIdleNow = (): boolean =>
+      this.activeHttpRequests.size === 0 &&
+      context.gateEvents.authChecksIdle() &&
+      jobs.jobsIdle() &&
+      this.taskGroup.isIdle();
+    while (!producersIdleNow() && now() < until) {
+      if (!this.taskGroup.isIdle()) {
+        await this.taskGroup.drain(Math.min(50, remaining()));
+        continue;
+      }
+      await delay(Math.min(50, remaining()));
+    }
+    const producersIdle = producersIdleNow();
+    const dropped: string[] = [];
     if (!jobs.jobsIdle()) {
-      const still = jobs
-        .runningJobs()
-        .map((job) => `${job.what} of gate ${job.phoneNumber}`)
-        .join(', ');
+      const still = formatRunningJobs();
       logger('server')
         .warn`Stopped without waiting longer for the ${still || 'scheduled transfer'}`;
+      dropped.push(still || 'scheduled transfer');
     }
-    context.cameras.stopAll();
-    const remainingMs = Math.max(0, until - Date.now());
-    const allDrains = Promise.all([
-      this.taskGroup.drain(remainingMs),
-      mail.mailIdle().then(() => true),
-      webhooks.webhooksIdle().then(() => true),
-      alexaNotifier.alexaEventsIdle(remainingMs).then(() => true),
-      push.pushIdle().then(() => true),
-      snapshots.snapshotsIdle().then(() => true),
-    ]);
-    const drainTimer = Promise.withResolvers<null>();
-    const drainHandle = setTimeout(() => drainTimer.resolve(null), remainingMs);
-    drainHandle.unref();
-    let drained: boolean;
-    try {
-      const outcome = await Promise.race([allDrains, drainTimer.promise]);
-      drained = outcome !== null && outcome.every(Boolean) && jobs.jobsIdle();
-    } finally {
-      clearTimeout(drainHandle);
+    if (this.activeHttpRequests.size > 0) dropped.push('HTTP requests');
+    if (!context.gateEvents.authChecksIdle()) dropped.push('SSE auth checks');
+    if (!this.taskGroup.isIdle()) dropped.push('background tasks');
+    const consumerResult = await drainIdleConsumers(
+      { mail, webhooks, alexaNotifier, push, snapshots },
+      remaining(),
+    );
+    for (const item of consumerResult.errors) {
+      context.logged('server', `${item.name} drain failed`)(item.error);
     }
-    if (!drained) {
-      // Force-destroy stalled advisory-lock clients immediately before waiting on Fastify close.
+    if (consumerResult.pending.length > 0) {
+      dropped.push(...consumerResult.pending);
+    }
+    if (dropped.length > 0) {
       logger('server')
-        .warn`Shutdown drain timed out; force-closing advisory lock pool and deferring DB pool close until active tasks settle`;
-      if (this.pgLocks) {
-        await this.pgLocks
-          .close(0)
-          .catch(context.logged('server', 'Advisory lock pool not closed'));
-      }
+        .warn`Shutdown limit reached; dropping unfinished work: ${dropped.join(', ')}`;
     }
+
+    const closeBounded = async (
+      label: string,
+      timeoutMs: number,
+      fn: () => Promise<void>,
+    ): Promise<void> => {
+      const timer = Promise.withResolvers<'timeout'>();
+      const handle = setTimeout(() => timer.resolve('timeout'), Math.max(0, timeoutMs));
+      handle.unref();
+      try {
+        const result = await Promise.race([
+          fn()
+            .then(() => 'ok' as const)
+            .catch((err: unknown) => {
+              context.logged('server', `${label} not closed`)(err);
+              return 'ok' as const;
+            }),
+          timer.promise,
+        ]);
+        if (result === 'timeout') {
+          logger('server').warn`Shutdown limit reached; dropping unfinished ${label}`;
+        }
+      } finally {
+        clearTimeout(handle);
+      }
+    };
+
     bridges.closeAll(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
     this.fastify?.server.closeAllConnections();
-    await this.fastify?.close().catch(() => {});
-    if (drained) {
-      if (this.pgLocks) {
-        await this.pgLocks
-          .close(Math.min(10_000, Math.max(0, until - Date.now())))
-          .catch(context.logged('server', 'Advisory lock pool not closed'));
-      }
-      if (this.store) {
-        await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
-      }
-    } else {
-      const waitJobsIdle = async (): Promise<void> => {
-        while (!jobs.jobsIdle()) {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          const handle = setTimeout(resolve, 50);
-          handle.unref();
-          await promise;
-        }
-      };
-      void Promise.allSettled([this.taskGroup.waitIdle(), allDrains, waitJobsIdle()]).then(
-        async () => {
-          if (this.store) {
-            await dk.closeStore(this.store).catch(context.logged('server', 'Database not closed'));
-          }
-        },
+    if (this.fastify) {
+      const fastify = this.fastify;
+      await closeBounded('HTTP server', CLOSE_POOL_TIMEOUT_MS, () => fastify.close());
+    }
+    if (this.pgLocks) {
+      const pgLocks = this.pgLocks;
+      await closeBounded('advisory lock pool', CLOSE_POOL_TIMEOUT_MS, () =>
+        pgLocks.close(producersIdle ? CLOSE_POOL_TIMEOUT_MS : 0),
       );
+    }
+    if (this.store) {
+      const store = this.store;
+      await closeBounded('database pool', CLOSE_POOL_TIMEOUT_MS, () => dk.closeStore(store));
     }
   }
 

@@ -27,8 +27,9 @@ import { EventEmitter } from 'node:events';
 import { createLockManager } from '../web/jobs/lock-manager.ts';
 import { createTransfers } from '../web/jobs/transfers.ts';
 import type { JobsDeps } from '../web/jobs/transfers-core.ts';
-import type { Gate } from '../web/context.ts';
+import { createPhoneQueue, type Gate } from '../web/context.ts';
 import { must } from './helpers/assert.ts';
+import { holdAfterLoads } from './helpers/hold-query.ts';
 
 type NetCfg = dk.TransportsConfig['network'];
 const NET: NetCfg = {
@@ -528,6 +529,7 @@ test('lockKeyOf: TCP host:port, serial device, or the DKS login', () => {
     boardModel: null,
     boardRevision: null,
     memPlus: null,
+    dkCloudEnabled: false,
     connType: 'dks_voip',
   };
   assert.equal(dk.mergeGateLogin(saved, { dksPhone: '5550100' }).link.dksPhone, null);
@@ -967,6 +969,8 @@ test(
         profileCheck: { state: 'unknown', chip: 0xff },
         relayHolds: [],
         firmwareRange: [0x1f, 0x32],
+        dkCloudEnabled: false,
+        dkCloudEntrySystemId: null,
       });
       const serLogin = (await call('GET', `/api/gates/${serPhone}/login`)).body;
       assert.deepEqual([serLogin.serialDevice, serLogin.serialBaud], ['/dev/ttyUSB0', 9600]);
@@ -993,6 +997,7 @@ test(
         bridgeEnabled: false,
         bridgeHost: null,
         radioUpdateEnabled: false,
+        cloudWebEnabled: false,
       });
 
       // Live relays over the stream: 'K' then 'M'/'P'/'R'/'T' + packed bytes.
@@ -1755,39 +1760,6 @@ test(
     }),
 );
 
-// Holds the first store query after the `loads`-th load of a gate's copies (a load ends by reading gate_settings)
-// until release() is called; atQuery resolves once that query is waiting.
-function holdAfterLoads(store: dk.Store, loads: number) {
-  type QueryFn = (sql: string, params?: unknown[]) => Promise<unknown>;
-  const db = (store as unknown as { db: { query: QueryFn } }).db;
-  const query = db.query;
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const atQuery = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  let seen = 0;
-  let held = false;
-  db.query = async (sql, params) => {
-    if (!held && seen === loads) {
-      held = true;
-      reached();
-      await gate;
-    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
-    return query.call(db, sql, params);
-  };
-  return {
-    atQuery,
-    release,
-    restore: () => {
-      db.query = query;
-    },
-  };
-}
-
 test(
   'routes: a direct send claims the gate before it is prepared, so a residents pull is refused meanwhile and the send expects the stamps of its snapshot',
   { timeout: 60000 },
@@ -1830,8 +1802,8 @@ test(
       );
       const baseBefore = Buffer.from(must(await dk.readBaseFile(store, phone, 'names.bin')));
 
-      // The send waits at the first query after it loaded the files to send; a residents pull is refused meanwhile.
-      const held = holdAfterLoads(store, 1);
+      // The send waits with the files to send loaded, still in its preparation; a residents pull is refused meanwhile.
+      const held = holdAfterLoads(store, 1, 'inside');
       let send: Reply;
       try {
         const sending = call('POST', `${G}/send`, { confirm: true });
@@ -1918,8 +1890,8 @@ test(
         201,
       );
 
-      // The first send waits after its snapshot; a second send is refused meanwhile, so it cannot run to its end first.
-      const held = holdAfterLoads(store, 1);
+      // The first send waits in its preparation; a second send is refused meanwhile, so it cannot run to its end first.
+      const held = holdAfterLoads(store, 1, 'inside');
       let send: Reply;
       try {
         const sending = call('POST', `${G}/send`, { confirm: true });
@@ -2722,7 +2694,7 @@ test('PB-17: LinkError.linkCode tags stream errors, remaps post-body bridge refu
         throw tagged;
       }),
     ],
-    () => false,
+    () => true,
   );
   try {
     const res = await fastify.inject({ method: 'GET', url: '/api/test-link-error' });
@@ -2944,7 +2916,7 @@ test(
         prefsOf: async () => ({ gateConfig: { areaCodes: '255 Area Codes' } }),
         queueSnapshots: async () => {},
         sendGateSyncPush: () => {},
-        serial: { run: async (_k: string, fn: () => Promise<unknown>) => fn() },
+        serial: createPhoneQueue(),
         siteNameOf: async () => 'test',
         store,
         transportFor: () => fakeTransport,

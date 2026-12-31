@@ -29,6 +29,7 @@ import {
   dropStore,
   pullInto,
   signIn,
+  waitForAppIdle,
   withServer,
 } from './helpers/gate-cache-harness.ts';
 
@@ -2329,7 +2330,7 @@ test('proactive ChangeReport: uncertain write, causes (VOICE/APP/PERIODIC), fail
       );
       await dk.recordRelayHold(store, GATE_A.phoneNumber, 0, new Date(Date.now() - 1000), 'alice');
       await freshModules.jobs.checkRelayTimers();
-      await freshModules.alexaNotifier.alexaEventsIdle();
+      await waitForAppIdle(freshModules);
       assert.ok(
         changeProps().some((c) => c.value === 'LOCKED' && c.cause === 'APP_INTERACTION'),
         `expected restart auto-release LOCKED APP_INTERACTION, got ${JSON.stringify(changeProps())}`,
@@ -2727,7 +2728,7 @@ test('Gateway delivery: retries 429/5xx/AbortError, recovers from LWA 5xx after 
         { phoneNumber: GATE_A.phoneNumber },
         { relays: [0], cause: 'APP_INTERACTION' },
       );
-      await localMods.alexaNotifier.alexaEventsIdle();
+      await waitForAppIdle(localMods);
       assert.equal(
         notifierEvents.filter((e) => e.value === 'LOCKED' && e.cause === 'APP_INTERACTION').length,
         2,
@@ -2813,7 +2814,7 @@ test('Gateway delivery: retries 429/5xx/AbortError, recovers from LWA 5xx after 
         { phoneNumber: GATE_A.phoneNumber },
         { relays: [0], cause: 'APP_INTERACTION' },
       );
-      await rejectMods.alexaNotifier.alexaEventsIdle();
+      await waitForAppIdle(rejectMods);
       assert.equal(
         rejectEvents.filter((e) => e.value === 'LOCKED' && e.cause === 'APP_INTERACTION').length,
         2,
@@ -3006,7 +3007,7 @@ test('notifier ordering, revocation during block & backoff, and LWA refresh gene
         beforeUnblockMs = Date.now();
         await new Promise((r) => setTimeout(r, 15));
         releaseFirst.resolve();
-        await mods.alexaNotifier.alexaEventsIdle();
+        await waitForAppIdle(mods);
       } finally {
         store.db.query = origQuery;
       }
@@ -3096,7 +3097,7 @@ test('notifier ordering, revocation during block & backoff, and LWA refresh gene
       await slotsFull.promise;
       await dk.deleteAlexaGrantById(store, queuedGrant.grantId);
       releaseSlots.resolve();
-      await slotMods.alexaNotifier.alexaEventsIdle();
+      await waitForAppIdle(slotMods);
       assert.equal(
         queuedDelivered.includes('lwa-queued-revoked'),
         false,
@@ -3316,7 +3317,7 @@ test('remaining Fix #11 paths: failed pulse release buzz_done, Web Serial fresh 
         command: 'R',
         codes: '0100000000000000000',
       });
-      await freshMods.alexaNotifier.alexaEventsIdle();
+      await waitForAppIdle(freshMods);
       assert.ok(
         events.some(
           (e) => e.endpointId === ep0 && e.value === 'LOCKED' && e.cause === 'APP_INTERACTION',

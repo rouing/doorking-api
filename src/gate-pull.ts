@@ -47,6 +47,7 @@ import { SERIAL_BAUDS } from './transports/link-target.ts';
 import {
   CONN_TYPES,
   isClientConnType,
+  isSoapConnType,
   type AreaCodeMode,
   type BoardModel,
   type BoardRevision,
@@ -453,6 +454,8 @@ function series30Values(connType: ConnType): FamilyCapabilities {
     supportsRelay0: true,
     supportsCards: true,
     supportsSecurityLevels: true,
+    supportsDkCloud: isSoapConnType(connType),
+    supportsLocalSerialSend: true,
     serialBauds: [...SERIAL_BAUDS],
     localRelays: true,
     manualRelayRefreshOnly: false,
@@ -475,6 +478,7 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
       areaCodeModes: familyAreaCodeModes('series4e'),
       supportsOutsideLineDigit: false,
       supportsMemPlus: familySupportsMemPlus('series4e'),
+      supportsDkCloud: false,
       localRelays: false,
     }),
   },
@@ -512,6 +516,8 @@ const FAMILY_CAPABILITIES: Record<SystemFamily, FamilyCapabilitySet> = {
       supportsRelay0: true,
       supportsCards: false,
       supportsSecurityLevels: false,
+      supportsDkCloud: false,
+      supportsLocalSerialSend: true,
       serialBauds: [...SERIAL_BAUDS],
       localRelays: false,
       manualRelayRefreshOnly: connType === 'network_tcp',
@@ -535,11 +541,14 @@ export function capabilitiesFor(
     boardModel?: BoardModel | null;
     boardRevision?: BoardRevision | null;
     memPlus?: MemPlus | null;
+    dkCloudEnabled?: boolean;
   },
   opts: { enable1812Writes: boolean },
 ): GateCapabilities {
   const family = FAMILY_CAPABILITIES[gate.systemFamily];
   const liveRelays = family.liveRelaysOn(gate.connType);
+  const values = family.values(gate.connType, opts);
+  const dkCloudActive = gate.dkCloudEnabled === true && values.supportsDkCloud;
   const base: GateCapabilities = {
     systemFamily: gate.systemFamily,
     liveRelays,
@@ -548,7 +557,11 @@ export function capabilitiesFor(
         ? ('connection' as const)
         : ('family' as const),
     }),
-    ...family.values(gate.connType, opts),
+    ...values,
+    ...(dkCloudActive && {
+      supportsDirDigits: false,
+      supportsLocalSerialSend: false,
+    }),
     allowedConnTypes: [...family.connTypes],
   };
   const inputs = {

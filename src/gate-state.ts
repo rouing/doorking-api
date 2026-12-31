@@ -37,10 +37,10 @@ import { getFamilyAdapter } from './families/index.ts';
 import { noteKey } from './notes.ts';
 import {
   GATE_SETTING_FIELDS,
-  RELAY1_RANGE_TO,
   RELAY1_RANGE_TO_MIRROR,
   WRITTEN_FIELDS,
   decodeGateSettings,
+  syncRelay1RangeToMirror,
 } from './gate-settings.ts';
 import {
   addEntry,
@@ -172,6 +172,7 @@ function coveredHeader(names: Buffer, mode: AreaCodeMode | null): Uint8Array {
   const covered = new Uint8Array(Math.min(directoryOffset, names.length));
   const mark = (from: number, to: number) => covered.fill(1, from, Math.min(to, covered.length));
   for (const field of GATE_SETTING_FIELDS) mark(field.offset, field.offset + field.type.size);
+  mark(RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR + 2);
   mark(NAMES_DIR_DIGITS_OFFSET, NAMES_DIR_DIGITS_OFFSET + 1);
   mark(NAMES_MIDDLE_POINTER_OFFSET, NAMES_MIDDLE_POINTER_OFFSET + 3);
   mark(areaCodeOffset, areaCodeOffset + areaCodeSlots * 2);
@@ -476,19 +477,27 @@ export function buildFiles(
   }
   for (const resident of working.residents) {
     const existing = have.get(resident.directoryCode);
-    if (existing && differs(existing, resident))
-      bufs = applyResidentEdit(bufs, editOf(resident), opts);
+    if (existing && differs(existing, resident)) {
+      const edit = editOf(resident);
+      bufs = applyResidentEdit(bufs, sameLayout ? edit : { ...edit, areaCode: '' }, opts);
+    } else if (!sameLayout && existing?.areaCode) {
+      // Clear old-table index before shrinking so convertAreaCodeMode never sees >10 stale entries.
+      bufs = applyResidentEdit(bufs, { directoryCode: resident.directoryCode, areaCode: '' }, opts);
+    }
   }
   for (const resident of working.residents) {
-    if (!have.has(resident.directoryCode))
+    if (!have.has(resident.directoryCode)) {
+      const edit = editOf(resident);
+      const next = sameLayout ? edit : { ...edit, areaCode: '' };
       bufs = String(resident.name ?? '').trim()
-        ? addEntry(bufs, editOf(resident), opts)
-        : addStoredEntry(bufs, editOf(resident), opts);
+        ? addEntry(bufs, next, opts)
+        : addStoredEntry(bufs, next, opts);
+    }
   }
   if (!sameLayout) {
     bufs = convertAreaCodeMode(bufs, working.areaCodeMode);
     writeAreaCodes(bufs.names, bufs.areaCodeMode, working.areaCodes);
-    // The residents' area codes were written against the old table; point each at its place in the new one.
+    // Point each resident at its reserved slot in working.areaCodes (already written above).
     for (const resident of working.residents)
       if (resident.areaCode)
         bufs = applyResidentEdit(
@@ -513,7 +522,7 @@ export function buildFiles(
       throw httpError(`${field.name}: ${(err as Error).message}`, 400);
     }
   }
-  clearRangeMirror(names, base.names, working);
+  syncRelay1RangeToMirror(names, base.names);
   const mode = working.areaCodeMode;
   writeExtra(names, mode, working.extra);
   orderDirectory(names, mode, working.residents);
@@ -528,20 +537,6 @@ export function buildFiles(
     cards: buildCards(base.cards.length, working.cards),
     areaCodeMode: mode,
   };
-}
-
-// When Relay 1's range "to" differs from the base, blanks its 0x013-0x014 mirror; writeExtra then writes back a non-blank
-// mirror (applyGateSettings writes it, decodeWorking keeps it in extra), so a cleared range leaves FF FF.
-function clearRangeMirror(names: Buffer, baseNames: Buffer, working: WorkingState): void {
-  const value = working.settings[RELAY1_RANGE_TO];
-  const field = GATE_SETTING_FIELDS.find((candidate) => candidate.key === RELAY1_RANGE_TO);
-  if (
-    !field ||
-    value === undefined ||
-    value === field.type.decode(baseNames.subarray(field.offset, field.offset + field.type.size))
-  )
-    return;
-  names.fill(0xff, RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR + 2);
 }
 
 /**
@@ -614,6 +609,18 @@ export function checkRebuild(files: BoardBuffers, opts: BuildOptions = {}): Rebu
       ok: false,
       problems: [{ file: 'all', bytes: 0, offsets: [], error: (err as Error).message }],
     };
+  }
+  // 0x013-0x014 is a write-only mirror of 0x0B2-0x0B3; real pulls can hold a blank or stale copy.
+  if (
+    files.names.length >= RELAY1_RANGE_TO_MIRROR + 2 &&
+    out.names.length >= RELAY1_RANGE_TO_MIRROR + 2
+  ) {
+    files.names.copy(
+      out.names,
+      RELAY1_RANGE_TO_MIRROR,
+      RELAY1_RANGE_TO_MIRROR,
+      RELAY1_RANGE_TO_MIRROR + 2,
+    );
   }
   const problems = labelled(files, out);
   return { ok: !problems.length, problems };

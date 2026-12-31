@@ -26,6 +26,19 @@ import { toText } from './text.ts';
  */
 export const phoneDigits = (phone: unknown): string => toText(phone).replace(/\D/g, '');
 
+const dbErrors = new WeakSet<object>();
+
+/** Marks an error as originating from a database call boundary. */
+export function markDbError<T>(err: T): T {
+  if (typeof err === 'object' && err !== null) dbErrors.add(err);
+  return err;
+}
+
+/** True when `err` was marked at a database call boundary rather than a sidecar or lease-abort failure. */
+export function isDbError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && dbErrors.has(err);
+}
+
 /** Timestamps come back as ISO strings (as stored before), bigints (COUNT, identities) as numbers. */
 const parseTimestamptz = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (
   value: string,
@@ -181,6 +194,12 @@ export async function run(store: Store, sql: string, params: unknown[] = []): Pr
   return (await store.db.query(sql, params)).rowCount ?? 0;
 }
 
+/** Options controlling the SQL `BEGIN` mode for a top-level {@link transaction}. */
+export interface TransactionOptions {
+  isolation?: 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE';
+  readOnly?: boolean;
+}
+
 /**
  * Runs fn inside one transaction; fn gets a store whose queries use the transaction.
  *
@@ -189,11 +208,19 @@ export async function run(store: Store, sql: string, params: unknown[] = []): Pr
  * @returns Promise resolving to `T`.
  * @throws Error when validation or the underlying operation fails.
  */
-export async function transaction<T>(store: Store, fn: (tx: Store) => Promise<T>): Promise<T> {
+export async function transaction<T>(
+  store: Store,
+  fn: (tx: Store) => Promise<T>,
+  options?: TransactionOptions,
+): Promise<T> {
   if (store.db !== store.pool) return fn(store);
   const client = await store.pool.connect();
+  const begin =
+    options?.isolation || options?.readOnly
+      ? `BEGIN${options.isolation ? ` ISOLATION LEVEL ${options.isolation}` : ''}${options.readOnly ? ' READ ONLY' : ''}`
+      : 'BEGIN';
   try {
-    await client.query('BEGIN');
+    await client.query(begin);
     const out = await fn({ ...store, db: client });
     await client.query('COMMIT');
     return out;

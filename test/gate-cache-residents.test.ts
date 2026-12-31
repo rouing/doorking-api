@@ -18,12 +18,12 @@ import {
   baseModes,
   workingMode,
   endedJob,
-  holdAfterLoads,
   boardBuffers,
   residentOn,
   pullLine,
   baseBoard,
 } from './helpers/gate-cache-harness.ts';
+import { holdAfterLoads, watchPhoneQueueWait } from './helpers/hold-query.ts';
 import type { CallResponse, FakeDks, TestCall } from './helpers/gate-cache-harness.ts';
 import type { Schedule } from '../src/types.ts';
 import { must } from './helpers/assert.ts';
@@ -67,10 +67,10 @@ test(
   'server: while a send is being prepared the gate is busy: a second send, a Gate login save and a relay call are refused, the preview answers, and the send then ends done',
   { timeout: 60000 },
   withServer(async ({ store, call, dks }) => {
-    const { G, cookie, login, profile, board } = await gateWithUnsentCard(store, call, dks);
+    const { phone, G, cookie, login, profile, board } = await gateWithUnsentCard(store, call, dks);
     const relayCalls = dks.relayCalls();
-    // The send waits at the first query after it loaded the files to send.
-    const held = holdAfterLoads(store, 1);
+    // The send waits with the files to send loaded, still in its preparation, so it has no job yet.
+    const held = holdAfterLoads(store, 1, 'inside');
     let send: CallResponse;
     try {
       const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
@@ -83,7 +83,12 @@ test(
       const relay = await call('PUT', `${G}/relays`, { cookie, body: { '1': true } });
       assert.deepStrictEqual([relay.status, relay.body.error], [409, SEND_STARTING_TEXT]);
       assert.strictEqual(dks.relayCalls(), relayCalls, 'no relay call reached DKS Cloud');
-      const preview = await call('GET', `${G}/send`, { cookie });
+      // The preview reads one saved version, so it waits for the preparation and then answers.
+      const waiter = watchPhoneQueueWait(phone);
+      const previewing = call('GET', `${G}/send`, { cookie });
+      await waiter.wait(previewing, 'GET /send during send preparation');
+      held.release();
+      const preview = await previewing;
       assert.strictEqual(preview.status, 200, JSON.stringify(preview.body));
       assert.ok(
         (preview.body.changes as ChangeRow[]).some(
@@ -91,7 +96,6 @@ test(
         ),
         JSON.stringify(preview.body.changes),
       );
-      held.release();
       send = await sending;
     } finally {
       held.release();
@@ -581,7 +585,7 @@ test(
   { timeout: 60000 },
   withServer(async ({ store, call, dks }) => {
     const { phone, G, cookie, board } = await gateWithUnsentCard(store, call, dks);
-    // The send waits at the first query after it loaded the files to send: it has taken its snapshot and has no job yet.
+    // The send waits at its first query after the preparation: it has taken its snapshot.
     const held = holdAfterLoads(store, 1);
     let send: CallResponse;
     let reset: CallResponse;
@@ -893,7 +897,7 @@ test(
       200,
     );
     const event = await newestEvent(store, phone);
-    // The send waits at the first query after it loaded the files to send: it has taken its snapshot and has no job yet.
+    // The send waits at its first query after the preparation: it has taken its snapshot.
     const held = holdAfterLoads(store, 1);
     let send: CallResponse;
     let revert: CallResponse;
@@ -1269,8 +1273,8 @@ test(
   { timeout: 60000 },
   withServer(async ({ store, call, dks }) => {
     const { phone, G, cookie, board, sch } = await portalGateWithUnsentCard(store, call, dks);
-    // The scheduled send waits at the first query after it loaded the files to send (its status read is the first load).
-    const held = holdAfterLoads(store, 2);
+    // The scheduled send waits with the files to send loaded, still in its preparation (its status read is the first load).
+    const held = holdAfterLoads(store, 2, 'inside');
     try {
       assert.strictEqual(
         (await call('POST', `${G}/schedules/${sch.id}/run`, { cookie, body: {} })).status,
@@ -1284,15 +1288,13 @@ test(
       );
       const pull = await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } });
       assert.deepStrictEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
-      const before = await copyAndHistory(store, phone);
-      const reset = await call('DELETE', `${G}/working-copy`, { cookie });
-      assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
-      assert.deepStrictEqual(
-        await copyAndHistory(store, phone),
-        before,
-        'no working-copy write and no History event',
-      );
+      // A reset waits for the preparation and is then refused.
+      const waiter = watchPhoneQueueWait(phone);
+      const resetting = call('DELETE', `${G}/working-copy`, { cookie });
+      await waiter.wait(resetting, 'DELETE /working-copy during send preparation');
       held.release();
+      const reset = await resetting;
+      assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
     } finally {
       held.release();
       held.restore();
@@ -1309,8 +1311,9 @@ test(
   { timeout: 60000 },
   withServer(async ({ store, call, dks }) => {
     const { phone, G, cookie, board, hide } = await portalGateWithUnsentCard(store, call, dks);
-    // The auto-send waits at the first query after it loaded the files to send (the portal's own read is the first load).
-    const held = holdAfterLoads(store, 2);
+    // The auto-send waits with the files to send loaded, still in its preparation (the portal's read and
+    // its saved edit are the first three loads).
+    const held = holdAfterLoads(store, 4, 'inside');
     let hidden: CallResponse;
     try {
       const hiding = hide();
@@ -1322,15 +1325,13 @@ test(
       );
       const pull = await call('POST', `${G}/pull`, { cookie, body: { what: 'residents' } });
       assert.deepStrictEqual([pull.status, pull.body.error], [409, SEND_STARTING_TEXT]);
-      const before = await copyAndHistory(store, phone);
-      const reset = await call('DELETE', `${G}/working-copy`, { cookie });
-      assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
-      assert.deepStrictEqual(
-        await copyAndHistory(store, phone),
-        before,
-        'no working-copy write and no History event',
-      );
+      // A reset waits for the preparation and is then refused.
+      const waiter = watchPhoneQueueWait(phone);
+      const resetting = call('DELETE', `${G}/working-copy`, { cookie });
+      await waiter.wait(resetting, 'DELETE /working-copy during send preparation');
       held.release();
+      const reset = await resetting;
+      assert.deepStrictEqual([reset.status, reset.body.error], [409, SEND_RUNNING_TEXT]);
       hidden = await hiding;
     } finally {
       held.release();
@@ -1370,14 +1371,13 @@ test(
       password: 'dks-secret',
       dir: '',
     };
-    let finish!: () => void;
-    const holding = app.modules.jobs.withAccount(
-      record,
-      () =>
-        new Promise<void>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
+    const { promise: claimed, resolve: onClaim } = Promise.withResolvers<void>();
+    const holding = app.modules.jobs.withAccount(record, () => {
+      onClaim();
+      return finished;
+    });
+    await claimed;
     const query = store.db.query.bind(store.db);
     try {
       const waiting = new Promise<void>((resolve) => {

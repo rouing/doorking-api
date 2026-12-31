@@ -18,7 +18,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..10 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..11 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -41,6 +41,7 @@ test(
           [8, '0008_oauth_alexa'],
           [9, '0009_audit_hardening_foundational'],
           [10, '0010_purge_legacy_mcp_sessions'],
+          [11, '0011_dk_cloud_overlay'],
         ],
       );
 
@@ -622,7 +623,7 @@ test('schema.sql contract: zero SERIAL/BIGSERIAL PKs and 100% _idx/_uniq index s
     const suffix = isUnique ? '_uniq' : '_idx';
     assert.ok(name.endsWith(suffix), `index ${name} must end with ${suffix}`);
   }
-  assert.equal(count, 77, 'expected all 77 declarative indexes in schema.sql');
+  assert.equal(count, 82, 'expected all 82 declarative indexes in schema.sql');
 });
 
 test(
@@ -1021,6 +1022,161 @@ test(
       );
     } finally {
       await dropStore(store);
+    }
+  }),
+);
+
+async function snapshotSchemaShape(store: dk.Store, schema: string) {
+  const columns = await dk.all<{
+    table_name: string;
+    column_name: string;
+    data_type: string;
+    is_nullable: string;
+    column_default: string | null;
+    identity_generation: string | null;
+  }>(
+    store,
+    `SELECT table_name, column_name, data_type, is_nullable, column_default, identity_generation
+     FROM information_schema.columns
+     WHERE table_schema = $1
+     ORDER BY table_name, column_name`,
+    [schema],
+  );
+  const constraints = await dk.all<{
+    table_name: string;
+    conname: string;
+    contype: string;
+    def: string;
+  }>(
+    store,
+    `SELECT c.relname AS table_name, con.conname, con.contype::text AS contype,
+            pg_get_constraintdef(con.oid) AS def
+     FROM pg_constraint con
+     JOIN pg_class c ON c.oid = con.conrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1
+     ORDER BY c.relname, con.conname`,
+    [schema],
+  );
+  const indexes = await dk.all<{ tablename: string; indexname: string; indexdef: string }>(
+    store,
+    `SELECT tablename, indexname, indexdef
+     FROM pg_indexes
+     WHERE schemaname = $1
+     ORDER BY tablename, indexname`,
+    [schema],
+  );
+  return {
+    columns,
+    constraints: constraints.map((r) => ({ ...r, def: r.def.replaceAll(`${schema}.`, '') })),
+    indexes: indexes.map((r) => ({ ...r, indexdef: r.indexdef.replaceAll(`${schema}.`, '') })),
+  };
+}
+
+test(
+  'migration 0011 matches fresh schema.sql identically, enforces DK Cloud constraints, and replays idempotently',
+  withDir(async (dir: string) => {
+    const { keyFile } = makeKeyFile(dir);
+    const freshSchema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    const migratedSchema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    const fresh = await dk.openStore({ connection: TEST_DB, keyFile, schema: freshSchema });
+    let migrated: dk.Store | null = null;
+    try {
+      // Seed a pre-0011 database, roll back 0011 artifacts, then re-open so inline migration 11 runs.
+      migrated = await dk.openStore({ connection: TEST_DB, keyFile, schema: migratedSchema });
+      await migrated.pool.query(`
+        DROP TABLE IF EXISTS gate_cloud_snapshots;
+        DROP TABLE IF EXISTS gate_cloud_operation_files;
+        DROP TABLE IF EXISTS gate_cloud_operations;
+        DROP INDEX IF EXISTS managed_gates_dk_cloud_entry_system_id_uniq;
+        ALTER TABLE managed_gates
+          DROP CONSTRAINT IF EXISTS managed_gates_dk_cloud_overlay_check,
+          DROP CONSTRAINT IF EXISTS managed_gates_dk_cloud_entry_system_id_check,
+          DROP COLUMN IF EXISTS dk_cloud_entry_system_id,
+          DROP COLUMN IF EXISTS dk_cloud_enabled;
+        DELETE FROM schema_migrations WHERE version = 11;
+      `);
+      await dk.closeStore(migrated);
+      migrated = await dk.openStore({ connection: TEST_DB, keyFile, schema: migratedSchema });
+
+      const freshShape = await snapshotSchemaShape(fresh, freshSchema);
+      const migratedShape = await snapshotSchemaShape(migrated, migratedSchema);
+      assert.deepEqual(migratedShape.columns, freshShape.columns);
+      assert.deepEqual(migratedShape.constraints, freshShape.constraints);
+      assert.deepEqual(migratedShape.indexes, freshShape.indexes);
+
+      // Verify biconditional CHECK, numeric ID CHECK, family/conn_type CHECK, and unique partial index.
+      const insertGate = (
+        phone: string,
+        systemFamily: string,
+        connType: string,
+        enabled: boolean,
+        entrySystemId: string | null,
+      ) =>
+        dk.run(
+          migrated as dk.Store,
+          `INSERT INTO managed_gates
+             (phone, master_code, dks_user, dks_password, added_by, added_at, system_family, conn_type, dk_cloud_enabled, dk_cloud_entry_system_id)
+           VALUES ($1, '1234', 'u', 'p', 'admin', now(), $2, $3, $4, $5)`,
+          [phone, systemFamily, connType, enabled, entrySystemId],
+        );
+
+      await insertGate('5550101', 'series30', 'dks_cellular', true, '10001');
+      await assert.rejects(
+        insertGate('5550102', 'series30', 'dks_cellular', true, null),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_dk_cloud_overlay_check',
+      );
+      await assert.rejects(
+        insertGate('5550103', 'series30', 'dks_cellular', false, '10002'),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_dk_cloud_overlay_check',
+      );
+      await assert.rejects(
+        insertGate('5550104', 'series30', 'dks_cellular', true, 'abc'),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_dk_cloud_entry_system_id_check',
+      );
+      await assert.rejects(
+        insertGate('5550105', 'series4e', 'dks_cellular', true, '10003'),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_dk_cloud_overlay_check',
+      );
+      await assert.rejects(
+        insertGate('5550106', 'series30', 'network_tcp', true, '10004'),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'managed_gates_dk_cloud_overlay_check',
+      );
+      await assert.rejects(
+        insertGate('5550107', 'series30', 'dks_data_ip', true, '10001'),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23505' && err.constraint === 'managed_gates_dk_cloud_entry_system_id_uniq',
+      );
+
+      // Verify active-account and active-phone partial unique indexes on gate_cloud_operations.
+      const op1 = crypto.randomUUID();
+      const op2 = crypto.randomUUID();
+      const insertOp = (id: string, phone: string, lockKey: string, status: string) =>
+        dk.run(
+          migrated as dk.Store,
+          `INSERT INTO gate_cloud_operations
+             (operation_id, phone, account_lock_key, entry_system_id, status, account_fence_until, prepared_at, actor, job_origin)
+           VALUES ($1, $2, $3, '10001', $4, now() + INTERVAL '3 minutes', now(), 'admin', 'manual')`,
+          [id, phone, lockKey, status],
+        );
+      await insertOp(op1, '5550101', 'acct-1', 'preflight');
+      await assert.rejects(
+        insertOp(op2, '5550101', 'acct-1', 'preflight'),
+        (err: Error & { code?: string }) => err.code === '23505',
+      );
+
+      // Replay migration 0011 idempotently.
+      await dk.run(migrated, 'DELETE FROM schema_migrations WHERE version = 11');
+      await dk.closeStore(migrated);
+      migrated = await dk.openStore({ connection: TEST_DB, keyFile, schema: migratedSchema });
+    } finally {
+      if (migrated) await dropStore(migrated);
+      await dropStore(fresh);
     }
   }),
 );

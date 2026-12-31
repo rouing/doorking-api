@@ -794,13 +794,14 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       }
       raw.write(': keepalive\n\n');
       if (++ticks % 4 === 0) {
-        void verifySseAuth(opts.req, opts.gate, opts.verifyAccess, opts.requireStaff)
+        const check = verifySseAuth(opts.req, opts.gate, opts.verifyAccess, opts.requireStaff)
           .then((ok) => {
             if (!ok) cleanup();
           })
           .catch((err) => {
             logger('api').warn`SSE access re-check failed transiently: ${(err as Error).message}`;
           });
+        gateEvents.trackAuthCheck(check);
       }
     }, 25_000);
     keepalive.unref();

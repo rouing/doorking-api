@@ -18,6 +18,7 @@ import test from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
+import { holdAfterLoads } from './helpers/hold-query.ts';
 import type { TestApplication } from './helpers/gate-cache-harness.ts';
 import {
   ANSWER_ON_RINGS_OFFSET,
@@ -362,6 +363,8 @@ test(
         profileCheck: { state: 'unknown', chip: 0xff },
         relayHolds: [],
         firmwareRange: [0x1f, 0x32],
+        dkCloudEnabled: false,
+        dkCloudEntrySystemId: null,
       });
 
       // Server-initiated endpoints refuse local_serial with 409 and actionable messages.
@@ -1376,15 +1379,12 @@ test(
         503,
       );
 
-      // Non-critical lease1 was cancelled by cancelNonCriticalLocalSyncs(), so its heartbeat returns 404 (NOT 503 — route is allowlisted!).
-      assert.equal(
-        (
-          await call('POST', `/api/gates/${phone1}/local-sync/${lease1}/heartbeat`, {
-            phase: 'reading',
-          })
-        ).status,
-        404,
-      );
+      // HH-2: usbDrain admits only already-critical leases, so non-critical lease1 heartbeat returns 503 SERVER_RESTARTING.
+      const hb1 = await call('POST', `/api/gates/${phone1}/local-sync/${lease1}/heartbeat`, {
+        phase: 'reading',
+      });
+      assert.equal(hb1.status, 503);
+      assert.equal(hb1.body.code, 'SERVER_RESTARTING');
 
       // Critical lease2 heartbeat and completion ARE allowed through while stopping!
       const hb2 = await call('POST', `/api/gates/${phone2}/local-sync/${lease2}/heartbeat`, {
@@ -1736,7 +1736,7 @@ test(
         (await call('DELETE', `${G}/local-sync/${String(lease.body.leaseId)}`, {})).status,
         200,
       );
-      // DELETE /local-sync releases DB job rows asynchronously via trackRelease().
+      // DELETE /local-sync releases DB job rows asynchronously via trackWork().
       const releaseDeadline = Date.now() + 5000;
       while (!modsOf(app).jobs.jobsIdle() && Date.now() < releaseDeadline) {
         await new Promise((r) => setTimeout(r, 10));
@@ -1842,7 +1842,7 @@ test(
 );
 
 test(
-  'POST /login/local-serial from DKS Cloud: a request that reads the gate after its new connection is saved is refused until the image is applied',
+  'POST /login/local-serial from DKS Cloud: concurrent requests while the switch transaction runs do not see the new connection and are refused',
   { timeout: 60000 },
   () =>
     withServer(async ({ app, store, call }) => {
@@ -1866,10 +1866,10 @@ test(
         'admin',
       );
       const busyText =
-        "A live relay check is running on this gate's connection. Try again in a moment.";
+        "A live relay check is running on this gate's DKS login. Try again in a moment.";
 
-      // The requests are sent once the new connection is saved, while the image is applied (the round-trip check's write).
-      // updateGateLogin runs inside transaction() (H-11), so observe queries on pool.connect() clients.
+      // D5 saves login, board info, and image in one transaction, so concurrent readers still see im_server_modem
+      // until commit while the account lock refuses them.
       const origConnect = store.pool.connect.bind(store.pool);
       let saved = false;
       let during: { lease?: [number, unknown]; put?: [number, unknown]; connType?: string } = {};
@@ -1912,7 +1912,7 @@ test(
       assert.deepEqual(during, {
         lease: [409, busyText],
         put: [409, busyText],
-        connType: 'local_serial',
+        connType: 'im_server_modem',
       });
 
       // Nothing either request would save is saved, and the lock is free afterwards.
@@ -2087,39 +2087,6 @@ test(
       );
     }),
 );
-
-// Holds the first store query after the `loads`-th load of a gate's copies (a load ends by reading gate_settings)
-// until release() is called; atQuery resolves once that query is waiting.
-function holdAfterLoads(store: dk.Store, loads: number) {
-  type QueryFn = (sql: string, params?: unknown[]) => Promise<unknown>;
-  const db = (store as unknown as { db: { query: QueryFn } }).db;
-  const query = db.query;
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const atQuery = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  let seen = 0;
-  let held = false;
-  db.query = async (sql, params) => {
-    if (!held && seen === loads) {
-      held = true;
-      reached();
-      await gate;
-    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
-    return query.call(db, sql, params);
-  };
-  return {
-    atQuery,
-    release,
-    restore: () => {
-      db.query = query;
-    },
-  };
-}
 
 // A digest of the gate's working-copy files, to compare before and after a refused change.
 async function workingDigest(store: dk.Store, phone: string) {

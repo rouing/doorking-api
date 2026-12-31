@@ -625,7 +625,86 @@ test(
         [store.schema],
       ),
     ).n;
-    assert.strictEqual(fkCount, 68, 'expected 68 total foreign keys in schema');
+    assert.strictEqual(fkCount, 72, 'expected 72 total foreign keys in schema');
+
+    // Verify each of the four DK Cloud foreign keys (plan §3.1) individually, including ON DELETE CASCADE.
+    const cloudFks = await dk.all<{
+      tbl: string;
+      conname: string;
+      col: string;
+      ref_tbl: string;
+      ref_col: string;
+      confdeltype: string;
+    }>(
+      store,
+      `SELECT cl.relname AS tbl,
+              c.conname,
+              a.attname AS col,
+              rcl.relname AS ref_tbl,
+              ra.attname AS ref_col,
+              c.confdeltype::text AS confdeltype
+       FROM pg_constraint c
+       JOIN pg_namespace n ON n.oid = c.connamespace
+       JOIN pg_class cl ON cl.oid = c.conrelid
+       JOIN pg_class rcl ON rcl.oid = c.confrelid
+       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+       JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = c.confkey[1]
+       WHERE n.nspname = $1 AND c.contype = 'f' AND cl.relname LIKE 'gate_cloud_%'
+       ORDER BY cl.relname, c.conname`,
+      [store.schema],
+    );
+    assert.deepStrictEqual(cloudFks, [
+      {
+        tbl: 'gate_cloud_operation_files',
+        conname: 'gate_cloud_operation_files_operation_id_fkey',
+        col: 'operation_id',
+        ref_tbl: 'gate_cloud_operations',
+        ref_col: 'operation_id',
+        confdeltype: 'c',
+      },
+      {
+        tbl: 'gate_cloud_operations',
+        conname: 'gate_cloud_operations_phone_fkey',
+        col: 'phone',
+        ref_tbl: 'managed_gates',
+        ref_col: 'phone',
+        confdeltype: 'c',
+      },
+      {
+        tbl: 'gate_cloud_snapshots',
+        conname: 'gate_cloud_snapshots_operation_id_fkey',
+        col: 'operation_id',
+        ref_tbl: 'gate_cloud_operations',
+        ref_col: 'operation_id',
+        confdeltype: 'c',
+      },
+      {
+        tbl: 'gate_cloud_snapshots',
+        conname: 'gate_cloud_snapshots_phone_fkey',
+        col: 'phone',
+        ref_tbl: 'managed_gates',
+        ref_col: 'phone',
+        confdeltype: 'c',
+      },
+    ]);
+
+    // Verify the DK Cloud overlay CHECK constraint definition matches plan §3.1.
+    const overlayCheck = must(
+      await dk.one<{ def: string }>(
+        store,
+        `SELECT pg_get_constraintdef(c.oid) AS def
+         FROM pg_constraint c
+         JOIN pg_namespace n ON n.oid = c.connamespace
+         WHERE n.nspname = $1 AND c.conrelid = to_regclass('managed_gates')
+           AND c.conname = 'managed_gates_dk_cloud_overlay_check'`,
+        [store.schema],
+      ),
+    ).def;
+    assert.match(overlayCheck, /dk_cloud_enabled = \(dk_cloud_entry_system_id IS NOT NULL\)/);
+    assert.match(overlayCheck, /system_family = 'series30'/);
+    for (const ct of ['dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem']) {
+      assert.match(overlayCheck, new RegExp(`'${ct}'`));
+    }
 
     // adoptAdminlessGates grants admin on every managed gate that has no admin yet.
     const enc = (v: string) => dk.encrypt(store, v);
@@ -1516,6 +1595,11 @@ test(
           conname: 'gate_pull_archive_system_family_check',
           series4e: true,
         },
+        {
+          tbl: 'managed_gates',
+          conname: 'managed_gates_dk_cloud_overlay_check',
+          series4e: false,
+        },
         { tbl: 'managed_gates', conname: 'managed_gates_system_family_check', series4e: true },
       ];
       const shape = ({
@@ -1530,9 +1614,10 @@ test(
         releaseAtNullable: true,
       });
 
-      // Put this store's schema back to how a database made before Series 4E looks.
+      // Put this store's schema back to how a database made before Series 4E (and before migration 11) looks.
       await store.pool
         .query(`ALTER TABLE managed_gates DROP CONSTRAINT managed_gates_system_family_check;
+      ALTER TABLE managed_gates DROP CONSTRAINT managed_gates_dk_cloud_overlay_check;
       ALTER TABLE managed_gates ADD CONSTRAINT managed_gates_family_old CHECK (system_family IN ('series30', 'series1812'));
       ALTER TABLE gate_pull_archive DROP CONSTRAINT gate_pull_archive_system_family_check;
       ALTER TABLE gate_pull_archive ADD CHECK (system_family IN ('series30', 'series1812'));
@@ -1562,8 +1647,8 @@ test(
       assert.deepStrictEqual(await familyChecksAndReleaseAt(other), otherBefore);
       assert.deepStrictEqual(await familyChecksAndReleaseAt(store), old);
 
-      // Re-running migration 3 on the old schema: the old CHECKs go (by the names found), the named ones come, release_at is nullable.
-      await store.pool.query('DELETE FROM schema_migrations WHERE version = 3');
+      // Re-running migrations 3 and 11 in order on the old schema: the old CHECKs go, the named ones and the DK Cloud overlay CHECK return, release_at is nullable.
+      await store.pool.query('DELETE FROM schema_migrations WHERE version IN (3, 11)');
       await dk.runMigrations(store, fs.readFileSync(dk.SCHEMA_FILE, 'utf8'));
       const upgraded = await familyChecksAndReleaseAt(store);
       assert.deepStrictEqual(shape(upgraded), { checks: named, releaseAtNullable: true });

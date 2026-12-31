@@ -5,6 +5,11 @@
  */
 import * as dk from '../../index.ts';
 import {
+  getActiveGateOperation,
+  markTransmitUnknown,
+  type CloudOperationRecord,
+} from '../../src/cloud-operations.ts';
+import {
   BRIDGE_PULL_UNSAFE,
   BRIDGE_TRIGGER_MODE,
   scanBridgeImageForTrigger,
@@ -16,6 +21,7 @@ import {
   type JobInfo,
   type JobState,
   type LocalSyncPhase,
+  type PhoneQueueHold,
   type PullSteps,
 } from '../context.ts';
 import { antiPassBackOn } from '../editing.ts';
@@ -25,9 +31,8 @@ import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
   MEMORY_CHIPS_FIELD,
   OUT_OF_BAND_NOTICE,
-  namesForNonIpSend,
   namesInWireShape,
-  profileBlockersText,
+  sendBlockersText,
   stampsDiffer,
   type PreparedSend,
 } from './helpers.ts';
@@ -129,14 +134,16 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     mode: dk.AreaCodeMode | null,
     masterCode?: string,
     systemFamily?: dk.SystemFamily,
+    tx?: dk.Store,
   ): Promise<string> {
-    const family: dk.SystemFamily = systemFamily ?? (await dk.getGateFamily(store, phone));
+    const db = tx ?? store;
+    const family: dk.SystemFamily = systemFamily ?? (await dk.getGateFamily(db, phone));
     const adapter = dk.getFamilyAdapter(family);
     const normalized =
-      files === undefined ? await dk.readBaseFiles(store, phone) : files && { files, mode };
+      files === undefined ? await dk.readBaseFiles(db, phone) : files && { files, mode };
     if (!normalized) return 'Round-trip check skipped: the pull is missing a file';
-    const prefs = await prefsOf(phone);
-    const code = masterCode ?? (await dk.getGate(store, phone))?.masterCode;
+    const prefs = tx ? await dk.getPrefs(tx, phone) : await prefsOf(phone);
+    const code = masterCode ?? (await dk.getGate(db, phone))?.masterCode;
     const opts = {
       areaCodeSlots: dk.areaCodeLimit(
         (prefs.gateConfig || {}).areaCodes || areaCodesFallback({ systemFamily: family }),
@@ -145,7 +152,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     };
     const check = adapter.directory.checkRoundTrip(normalized.files, normalized.mode, opts);
     const rebuild = adapter.directory.checkRebuild(normalized.files, normalized.mode, opts);
-    await dk.recordPullCheck(store, phone, new Date(), check, rebuild);
+    await dk.recordPullCheck(db, phone, new Date(), check, rebuild);
     const line =
       (check.ok
         ? 'Round-trip check passed: the files rebuild byte for byte from their values'
@@ -170,12 +177,15 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     phone: string,
     files: dk.BoardFiles,
     sent?: { mode: dk.AreaCodeMode | null; verified: boolean; phone?: Buffer },
+    tx?: dk.Store,
   ): Promise<dk.AreaCodeMode | null> {
+    const db = tx ?? store;
+    const prefs = tx ? await dk.getPrefs(tx, phone) : await prefsOf(phone);
     const configured = dk.areaCodeLimit(
-      ((await prefsOf(phone)).gateConfig || {}).areaCodes ||
-        areaCodesFallback({ systemFamily: await dk.getGateFamily(store, phone) }),
+      (prefs.gateConfig || {}).areaCodes ||
+        areaCodesFallback({ systemFamily: await dk.getGateFamily(db, phone) }),
     );
-    return dk.pulledAreaCodeMode(store, phone, files, { sent, configured });
+    return dk.pulledAreaCodeMode(db, phone, files, { sent, configured });
   }
   /**
    * History entry for a send started with forceOverwrite. The override acts only where this server or the browser
@@ -219,6 +229,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     if (result.outcome === 'unchanged') return ['The gate holds the same data as before'];
     if (result.outcome === 'refreshed')
       return ['Working copy updated from this pull (it had no unsent changes)'];
+    if (result.outcome === 'held')
+      return ['Check pull held: base, working copy, and concurrent edits were left unchanged'];
     if (result.outcome === 'dropped' && result.dropped) return [droppedLine(result.dropped)];
     return [
       `Working copy updated from this pull: ${result.fromGate} change${plural(result.fromGate)} from the gate taken, ${result.kept} unsent change${plural(result.kept)} kept on top`,
@@ -246,29 +258,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
    * @param [options] - outOfBandNotice: false for the check pull of a send, whose stamps that send wrote; sent: what
    * that send uploaded (see `dk.applyPull`).
    */
-  async function applyResidentsPull(
+  async function writePullSideEffects(
     gate: Gate,
     files: dk.BoardFiles,
     mode: dk.AreaCodeMode | null,
+    programmedElsewhere: boolean,
     log: (line: string) => void,
-    { outOfBandNotice = true, sent }: { outOfBandNotice?: boolean; sent?: dk.SentCopy } = {},
-  ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
-    const checkStamps = outOfBandNotice && capsOf(gate).supportsDownloadStamps;
-    const { result, programmedElsewhere } = await serial(gate.phoneNumber, async () => {
-      const before = checkStamps
-        ? await dk.readBaseFile(
-            store,
-            gate.phoneNumber,
-            'names.bin',
-            dk.getFamilyAdapter(gate.systemFamily),
-          )
-        : null;
-      return {
-        result: await dk.applyPull(store, gate.phoneNumber, files, mode, undefined, sent),
-        programmedElsewhere: before !== null && stampsDiffer(before, files['names.bin']),
-      };
-    });
-    for (const line of pullLines(result)) log(line);
+  ): Promise<void> {
     if (programmedElsewhere) {
       log(OUT_OF_BAND_NOTICE);
       await dk
@@ -307,7 +303,56 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         })
         .catch(logged('gate', 'Pull archive failed'));
     }
+  }
+  async function applyResidentsPullLocked(
+    hold: PhoneQueueHold,
+    gate: Gate,
+    files: dk.BoardFiles,
+    mode: dk.AreaCodeMode | null,
+    log: (line: string) => void,
+    {
+      outOfBandNotice = true,
+      sent,
+      tx,
+      afterCommit,
+    }: {
+      outOfBandNotice?: boolean;
+      sent?: dk.SentCopy;
+      tx?: dk.Store;
+      afterCommit?: (() => Promise<void>)[];
+    } = {},
+  ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
+    if (hold.phone !== gate.phoneNumber) {
+      throw new Error('Phone queue hold does not match gate phone number');
+    }
+    const db = tx ?? store;
+    const checkStamps = outOfBandNotice && capsOf(gate).supportsDownloadStamps;
+    const before = checkStamps
+      ? await dk.readBaseFile(
+          db,
+          gate.phoneNumber,
+          'names.bin',
+          dk.getFamilyAdapter(gate.systemFamily),
+        )
+      : null;
+    const result = await dk.applyPull(db, gate.phoneNumber, files, mode, undefined, sent);
+    const programmedElsewhere = before !== null && stampsDiffer(before, files['names.bin']);
+    for (const line of pullLines(result)) log(line);
+    const runSideEffects = () => writePullSideEffects(gate, files, mode, programmedElsewhere, log);
+    if (afterCommit) afterCommit.push(runSideEffects);
+    else await runSideEffects();
     return result;
+  }
+  function applyResidentsPull(
+    gate: Gate,
+    files: dk.BoardFiles,
+    mode: dk.AreaCodeMode | null,
+    log: (line: string) => void,
+    options: { outOfBandNotice?: boolean; sent?: dk.SentCopy } = {},
+  ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
+    return serial(gate.phoneNumber, (hold) =>
+      applyResidentsPullLocked(hold, gate, files, mode, log, options),
+    );
   }
   /**
    * Applies the check pull of a send that did not verify (see `applyResidentsPull` with `sent`) and returns the send's
@@ -454,25 +499,18 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     return merged;
   }
 
-  /**
-   * Commits a verified send check-pull: updates base/working copy, archives pull, marks rerolls synced, and notifies code
-   * changes. mode: the check pull's area-code mode; storedFiles and sentMode: the working copy that was sent. A pull
-   * that drops edits saved during the send (it failed its round-trip check) is recorded in History when one was lost.
-   */
-  async function handleSendVerified(
+  /** Best-effort post-verify archive and resident entry-code change notifications. */
+  async function finalizeVerifiedEffects(
     gate: Gate,
     files: dk.BoardFiles,
     mode: dk.AreaCodeMode | null,
     storedFiles: dk.BoardFiles,
     sentMode: dk.AreaCodeMode | null,
-    cutoff: Date,
+    beforeCache: Awaited<ReturnType<typeof dk.readCacheFiles>> | null,
+    later: (dk.PullResult & { status: dk.CacheStatus }) | null,
     log: (line: string) => void,
-  ): Promise<(dk.PullResult & { status: dk.CacheStatus }) | null> {
+  ): Promise<void> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    const beforeCache = await dk.readCacheFiles(store, gate.phoneNumber).catch(() => null);
-    const later = await serial(gate.phoneNumber, () =>
-      dk.acceptSentPull(store, gate.phoneNumber, files, mode, storedFiles, sentMode),
-    );
     const familyFiles = pickFamilyFiles(gate.systemFamily, files);
     if (familyFiles) {
       await dk
@@ -483,9 +521,6 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         })
         .catch(logged('gate', 'Pull archive failed'));
     }
-    await dk
-      .markRerollsSynced(store, gate.phoneNumber, cutoff)
-      .catch(logged('gate', 'Could not mark rerolls synced'));
     // Notify any portal-enabled resident whose entryCode changed in this send (Push hides the digits).
     const afterFiles = beforeCache ? pickFamilyFiles(gate.systemFamily, storedFiles) : null;
     if (beforeCache && afterFiles) {
@@ -525,7 +560,174 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         })
         .catch(logged('server', 'History not saved'));
     }
+  }
+
+  /**
+   * Commits a verified send check-pull: updates base/working copy, archives pull, marks rerolls synced, and notifies code
+   * changes. mode: the check pull's area-code mode; storedFiles and sentMode: the working copy that was sent. A pull
+   * that drops edits saved during the send (it failed its round-trip check) is recorded in History when one was lost.
+   */
+  async function handleSendVerified(
+    gate: Gate,
+    files: dk.BoardFiles,
+    mode: dk.AreaCodeMode | null,
+    storedFiles: dk.BoardFiles,
+    sentMode: dk.AreaCodeMode | null,
+    cutoff: Date,
+    log: (line: string) => void,
+  ): Promise<(dk.PullResult & { status: dk.CacheStatus }) | null> {
+    const beforeCache = await dk.readCacheFiles(store, gate.phoneNumber).catch(() => null);
+    const later = await serial(gate.phoneNumber, () =>
+      dk.acceptSentPull(store, gate.phoneNumber, files, mode, storedFiles, sentMode),
+    );
+    await dk
+      .markRerollsSynced(store, gate.phoneNumber, cutoff)
+      .catch(logged('gate', 'Could not mark rerolls synced'));
+    await finalizeVerifiedEffects(
+      gate,
+      files,
+      mode,
+      storedFiles,
+      sentMode,
+      beforeCache,
+      later,
+      log,
+    );
     return later;
+  }
+
+  /**
+   * Unified residents-pull settlement path for SOAP pulls, Web Serial pulls, and `verifying` recovery.
+   * Always checks `getActiveGateOperation` regardless of `gate.dkCloudEnabled` when no explicit
+   * operation is supplied: refuses active operations with `409 CLOUD_OPERATION_ACTIVE`, settles
+   * `transmit_unknown` (or explicit `verifying`), and fails with `CLOUD_PARTIAL_APPLY` (`retry`) on mismatch.
+   */
+  async function settleResidentsPull(
+    gate: Gate,
+    files: dk.BoardFiles,
+    log: (line: string) => void,
+    options: {
+      operation?: CloudOperationRecord;
+      expectedStatus?: 'verifying' | 'transmit_unknown';
+    } = {},
+  ): Promise<
+    | { kind: 'settled'; ok: true; resolvedMode: dk.AreaCodeMode }
+    | {
+        kind: 'normal';
+        mode: dk.AreaCodeMode | null;
+        result: dk.PullResult & { status: dk.CacheStatus };
+      }
+  > {
+    let operation = options.operation ?? null;
+    let expectedStatus = options.expectedStatus;
+    if (!operation) {
+      const activeOp = await getActiveGateOperation(store, gate.phoneNumber);
+      if (activeOp && activeOp.status !== 'transmit_unknown') {
+        throw dk.httpError(
+          'A DK Cloud send is currently active on this gate. Wait for it to finish before pulling residents.',
+          409,
+          'CLOUD_OPERATION_ACTIVE',
+        );
+      }
+      if (activeOp?.status === 'transmit_unknown') {
+        operation = activeOp;
+        expectedStatus = 'transmit_unknown';
+      }
+    }
+    if (!operation) {
+      const mode = await pulledMode(gate.phoneNumber, files);
+      log(
+        await recordGateState(
+          gate.phoneNumber,
+          pickFamilyFiles(gate.systemFamily, files),
+          mode,
+          gate.masterCode,
+          gate.systemFamily,
+        ),
+      );
+      const result = await applyResidentsPull(gate, files, mode, log);
+      return { kind: 'normal', mode, result };
+    }
+    const targetOp = operation;
+    const targetStatus =
+      expectedStatus ?? (targetOp.status === 'verifying' ? 'verifying' : 'transmit_unknown');
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    const prefs = await prefsOf(gate.phoneNumber);
+    const beforeCache = await dk.readCacheFiles(store, gate.phoneNumber).catch(() => null);
+    const settled = await serial(gate.phoneNumber, () =>
+      dk.settleCloudVerification({
+        store,
+        operation: targetOp,
+        expectedStatus: targetStatus,
+        pulledFiles: files,
+        decodeWorking: (pulled, mode) => adapter.directory.decodeWorking(pulled, mode),
+        modeEvidence: (pulled) => adapter.directory.modeEvidence?.(pulled) ?? null,
+        checkRoundTrip: (pulled, mode) =>
+          adapter.directory.checkRoundTrip(pulled, mode, {
+            areaCodeSlots: dk.areaCodeLimit(
+              (prefs.gateConfig || {}).areaCodes || areaCodesFallback(gate),
+            ),
+            masterCode: gate.masterCode,
+          }),
+        onVerified: async (tx, resolvedMode, frozenWorkingFiles, frozenWorkingMode) => {
+          const accepted = await dk.acceptSentPull(
+            tx,
+            targetOp.phone,
+            files,
+            resolvedMode,
+            frozenWorkingFiles,
+            frozenWorkingMode,
+          );
+          await dk.markRerollsSynced(tx, targetOp.phone, targetOp.preparedAt);
+          return accepted;
+        },
+        onHold: async (tx, resolvedMode) => {
+          await dk.applyPull(tx, targetOp.phone, files, resolvedMode, undefined, undefined, {
+            hold: true,
+          });
+        },
+      }),
+    );
+    log(
+      await recordGateState(
+        gate.phoneNumber,
+        pickFamilyFiles(gate.systemFamily, files),
+        settled.resolvedMode,
+        gate.masterCode,
+        gate.systemFamily,
+      ),
+    );
+    if (settled.ok) {
+      await finalizeVerifiedEffects(
+        gate,
+        files,
+        settled.resolvedMode,
+        settled.frozenWorkingFiles,
+        settled.frozenWorkingMode,
+        beforeCache,
+        settled.later,
+        log,
+      );
+      if (settled.trackerUnproven) {
+        log('Board data matched, but Tracker settings were not confirmed sent');
+        throw new dk.DkCloudOperationError(
+          'CLOUD_PARTIAL_APPLY',
+          'Board data matched, but DK Cloud did not finish sending the Tracker settings. Send again to apply them.',
+          { recovery: 'retry', operationId: targetOp.operationId },
+        );
+      }
+      return { kind: 'settled', ok: true, resolvedMode: settled.resolvedMode };
+    }
+    log('Check pull held: base, working copy, and concurrent edits were left unchanged');
+    throw new dk.DkCloudOperationError(
+      'CLOUD_PARTIAL_APPLY',
+      'Check pull did not match the prepared DK Cloud send. Base, working copy, and concurrent edits were left unchanged.',
+      {
+        recovery: 'retry',
+        conflicts: settled.conflicts,
+        operationId: targetOp.operationId,
+      },
+    );
   }
 
   /**
@@ -598,17 +800,21 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           });
         }
         if (what === 'residents') {
-          const mode = await pulledMode(gate.phoneNumber, files);
-          log(
-            await recordGateState(
-              gate.phoneNumber,
-              pickFamilyFiles(gate.systemFamily, files),
-              mode,
-              gate.masterCode,
-              gate.systemFamily,
-            ),
-          );
-          await applyResidentsPull(gate, files, mode, log);
+          if (!info.adding) {
+            await settleResidentsPull(gate, files, log);
+          } else {
+            const mode = await pulledMode(gate.phoneNumber, files);
+            log(
+              await recordGateState(
+                gate.phoneNumber,
+                pickFamilyFiles(gate.systemFamily, files),
+                mode,
+                gate.masterCode,
+                gate.systemFamily,
+              ),
+            );
+            await applyResidentsPull(gate, files, mode, log);
+          }
         }
       },
       info,
@@ -616,100 +822,154 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
   }
   /**
    * Everything a send needs from the working copy; throws (409) when it can't be sent, also while an unsent change
-   * or the gate configuration needs what the gate's board profile removes (profileBlockers: the record rows, then
+   * or the gate configuration needs what the gate's board profile removes (sendBlockers: the record rows, then
    * Anti-Pass Back, Tracker and the working copy's area-code mode), unless only a preview is asked for.
    *
    * @param gate - Resolved managed gate record with role and DKS credentials.
-   * @param [opts] - preview: report profileBlockers instead of refusing.
+   * @param [opts] - preview: report sendBlockers instead of refusing.
    * @returns Promise resolving to `PreparedSend`.
    */
   async function prepareGateSend(
     gate: Gate,
     { preview = false }: { preview?: boolean } = {},
   ): Promise<PreparedSend> {
-    const preparedAt = new Date();
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const triad = adapter.layout === 'series30-triad';
-    const toSend = dk.NON_IP_DKS_CONN_TYPES.includes(gate.connType) ? namesForNonIpSend : undefined;
-    const prepared = await dk.prepareSend(store, gate.phoneNumber, toSend);
-    // Every check computed from the gate's files comes from the read whose bytes are sent: edits are not saved under the
-    // gate's lock, so an edit saved meanwhile must not change what is checked without changing what is sent.
-    const { storedFiles, storedBaseFiles, mode, baseMode } = prepared;
-    const workingBufs = triad ? dk.toBoardBuffers(storedFiles, mode) : null;
-    dk.refuseDuplicates(adapter, storedFiles, mode);
-    const namesBuf = storedFiles['names.bin'];
-    const baseNamesBuf = storedBaseFiles['names.bin'];
-    const blankLevel = triad && namesBuf ? dk.blankSecurityLevel(namesBuf) : '';
-    const blankCodes = workingBufs ? dk.blankEntryCodes(workingBufs) : new Set<string>();
     const caps = capsOf(gate);
-    const recordBlockers = triad
-      ? dk.profileBlockers(
-          adapter.directory.changeDetails(storedBaseFiles, baseMode, storedFiles, mode, {
-            allRows: true,
-          }),
-          caps,
-          blankLevel,
-          blankCodes,
-        )
-      : [];
-    // A History revert, an archive restore or a conflict decision is not refused, so the gate configuration it brings
-    // back is tested here: the stored values (not the defaults), and an area-code mode only when it is not the base's.
-    const configBlockers: { row: RecordChange; capability: keyof dk.GateCapabilities }[] = [];
-    if (triad) {
-      const baseCaps = baseCapsOf(gate);
-      const prefs = await prefsOf(gate.phoneNumber);
-      if (baseCaps.supportsApb && !caps.supportsApb && antiPassBackOn(prefs.gateConfig)) {
-        configBlockers.push({
-          capability: 'supportsApb',
-          row: {
-            key: 'antiPassBack',
-            label: 'Gate configuration',
-            change: 'changed',
-            fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
-          },
-        });
-      }
-      if (baseCaps.supportsTracker && !caps.supportsTracker && prefs.tracker?.enabled) {
-        configBlockers.push({
-          capability: 'supportsTracker',
-          row: {
-            key: 'tracker',
-            label: 'Tracker',
-            change: 'changed',
-            fields: [{ field: 'Tracker', from: '', to: 'On' }],
-          },
-        });
-      }
-      const workingAreaCodes = namesBuf ? dk.namesLayout(namesBuf, mode).areaCodeMode : null;
-      const baseAreaCodes = baseNamesBuf
-        ? dk.namesLayout(baseNamesBuf, baseMode).areaCodeMode
-        : null;
-      if (workingAreaCodes === null || baseAreaCodes === null)
-        throw dk.httpError('Missing names.bin in gate cache', 409);
-      if (workingAreaCodes !== baseAreaCodes && !caps.areaCodeModes.includes(workingAreaCodes)) {
-        configBlockers.push({
-          capability: 'areaCodeModes',
-          row: {
-            key: 'areaCodeMode',
-            label: 'Area-code mode of the working copy',
-            change: 'changed',
-            fields: [
-              { field: 'Area codes', from: String(baseAreaCodes), to: String(workingAreaCodes) },
-            ],
-          },
-        });
-      }
-    }
-    const profileBlockers = [...recordBlockers, ...configBlockers.map(({ row }) => row)];
-    if (profileBlockers.length && !preview) {
-      throw dk.httpError(
-        profileBlockersText(gate, recordBlockers, configBlockers, caps, blankLevel, blankCodes),
-        409,
-        'SEND_BLOCKED_PROFILE',
-      );
-    }
-    const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
-    return { ...prepared, counts, preparedAt, profileBlockers };
+    const transport = dk.isClientConnType(gate.connType) ? null : transportFor(gate);
+    // Order: account claim (when held) -> serial(phone) -> REPEATABLE READ READ ONLY snapshot (no row locks, no network calls).
+    // All reads (prefs, pending cloud state, board files, change list) share one committed revision.
+    return serial(gate.phoneNumber, () =>
+      dk.transaction(
+        store,
+        async (tx) => {
+          const preparedAt = new Date();
+          const prefs = triad || gate.dkCloudEnabled ? await dk.getPrefs(tx, gate.phoneNumber) : {};
+          const prepared: dk.TransportSendPlan = transport?.planSend
+            ? await transport.planSend({
+                store: tx,
+                phone: gate.phoneNumber,
+                caps,
+                prefs,
+                preview,
+                prepareSend: dk.prepareSend,
+                decodeWorking: (files, mode) => adapter.directory.decodeWorking(files, mode),
+                preparedAt,
+              })
+            : {
+                ...(await dk.prepareSend(tx, gate.phoneNumber)),
+                sendBlockers: [],
+                preparedAt,
+              };
+          const { storedFiles, storedBaseFiles, mode, baseMode } = prepared;
+          const workingBufs = triad ? dk.toBoardBuffers(storedFiles, mode) : null;
+          dk.refuseDuplicates(adapter, storedFiles, mode);
+          const namesBuf = storedFiles['names.bin'];
+          const baseNamesBuf = storedBaseFiles['names.bin'];
+          const blankLevel = triad && namesBuf ? dk.blankSecurityLevel(namesBuf) : '';
+          const blankCodes = workingBufs ? dk.blankEntryCodes(workingBufs) : new Set<string>();
+          const changes = adapter.directory.changeDetails(
+            storedBaseFiles,
+            baseMode,
+            storedFiles,
+            mode,
+          );
+          const recordBlockers = triad
+            ? dk.sendBlockers(
+                gate,
+                adapter.directory.changeDetails(storedBaseFiles, baseMode, storedFiles, mode, {
+                  allRows: true,
+                }),
+                caps,
+                blankLevel,
+                blankCodes,
+              )
+            : [];
+          // A History revert, an archive restore or a conflict decision is not refused, so the gate configuration it brings
+          // back is tested here: the stored values (not the defaults), and an area-code mode only when it is not the base's.
+          const configBlockers: dk.SendBlocker[] = [];
+          const pushConfigBlocker = (
+            capability: keyof dk.GateCapabilities,
+            change: RecordChange,
+          ) => {
+            configBlockers.push({
+              source: 'board_profile',
+              code: 'SEND_BLOCKED_PROFILE',
+              change,
+              message: dk.profileUnsupportedMessage(gate, capability),
+            });
+          };
+          if (triad) {
+            const baseCaps = baseCapsOf(gate);
+            if (baseCaps.supportsApb && !caps.supportsApb && antiPassBackOn(prefs.gateConfig)) {
+              pushConfigBlocker('supportsApb', {
+                key: 'antiPassBack',
+                label: 'Gate configuration',
+                change: 'changed',
+                fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
+              });
+            }
+            if (baseCaps.supportsTracker && !caps.supportsTracker && prefs.tracker?.enabled) {
+              pushConfigBlocker('supportsTracker', {
+                key: 'tracker',
+                label: 'Tracker',
+                change: 'changed',
+                fields: [{ field: 'Tracker', from: '', to: 'On' }],
+              });
+            }
+            const workingAreaCodes = namesBuf ? dk.namesLayout(namesBuf, mode).areaCodeMode : null;
+            const baseAreaCodes = baseNamesBuf
+              ? dk.namesLayout(baseNamesBuf, baseMode).areaCodeMode
+              : null;
+            if (workingAreaCodes === null || baseAreaCodes === null)
+              throw dk.httpError('Missing names.bin in gate cache', 409);
+            if (
+              workingAreaCodes !== baseAreaCodes &&
+              !caps.areaCodeModes.includes(workingAreaCodes)
+            ) {
+              pushConfigBlocker('areaCodeModes', {
+                key: 'areaCodeMode',
+                label: 'Area-code mode of the working copy',
+                change: 'changed',
+                fields: [
+                  {
+                    field: 'Area codes',
+                    from: String(baseAreaCodes),
+                    to: String(workingAreaCodes),
+                  },
+                ],
+              });
+            }
+          }
+          const cloudBlockers = prepared.sendBlockers;
+          // Single assembly point for all send blockers before refusal or preview.
+          const sendBlockers: dk.SendBlocker[] = [
+            ...recordBlockers,
+            ...configBlockers,
+            ...cloudBlockers,
+          ];
+          if (sendBlockers.length && !preview) {
+            throw dk.httpError(
+              sendBlockersText(recordBlockers, configBlockers, cloudBlockers),
+              409,
+              recordBlockers.length || configBlockers.length
+                ? 'SEND_BLOCKED_PROFILE'
+                : 'SEND_UNSUPPORTED_DK_CLOUD',
+            );
+          }
+          const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
+          return {
+            ...prepared,
+            counts,
+            preparedAt,
+            sendBlockers,
+            changes,
+            ...(prepared.cloud && { cloud: prepared.cloud }),
+          };
+        },
+        { isolation: 'REPEATABLE READ', readOnly: true },
+      ),
+    );
   }
   /**
    * Sends the working copy, then pulls residents again to check the gate now holds what was sent.
@@ -745,7 +1005,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     if (adapter.cacheFiles.every((name) => Buffer.isBuffer(checkFiles[name]))) {
       dk.refuseDuplicates(adapter, checkFiles, prepared.mode);
     }
-    const cutoff = prepared.preparedAt ?? new Date();
+    const cutoff = prepared.preparedAt;
     // The upload session states the mode of the files it uploads; the check pull keeps the gate's setting.
     return startJob(
       gate,
@@ -765,29 +1025,85 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         );
         if (caps.fullImageSync)
           log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes)`);
-        if (forceOverwrite) await recordForceOverwrite(gate);
-        // Check lease before starting the board write, and never pass signal into push() so an in-progress write cannot be aborted.
+        const isCloudSend = Boolean(prepared.cloud);
+        if (forceOverwrite && !isCloudSend) await recordForceOverwrite(gate);
+        // Check lease before starting the board write. Ordinary sends never receive signal so an
+        // in-progress write cannot be aborted; DK Cloud uses signal for read-only card-notes polls
+        // and to stop lease renewals / polling on a lost job claim.
         await owner.confirm();
+        const transport = transportFor(gate);
         // The stamps of the base the files were built from: a pull that replaced the base since then must not let them pass.
         const baseNames = caps.supportsDownloadStamps
           ? (prepared.storedBaseFiles['names.bin'] ?? null)
           : null;
-        const pushed = await transportFor(gate).push(request, {
+        const pushed = await transport.push(request, {
           files: prepared.files,
           maps: prepared.maps,
           onStatus: log,
           oldSendStamp: baseNames ? dk.oldSendStamp(baseNames) : '',
           expectedStamps: baseNames && !forceOverwrite ? dk.readDownloadStamps(baseNames) : null,
+          ...(isCloudSend && {
+            forceOverwrite,
+            actor: gate.actor,
+            jobOrigin: info.jobOrigin ?? (info.scheduled ? 'schedule' : 'web'),
+            confirmOwner: owner.confirm,
+            signal: owner.signal,
+            plan: prepared,
+          }),
         });
         log('Send finished; pulling residents to check');
         await owner.confirm();
-        const { files, boardInfo } = await transportFor(gate).pull('residents', pullRequest, {
-          onStatus: log,
-          signal: owner.signal,
-        });
+        let files: dk.BoardFiles;
+        let boardInfo: dk.BoardInfo | undefined;
+        try {
+          const pulled = await transport.pull('residents', pullRequest, {
+            onStatus: log,
+            signal: owner.signal,
+          });
+          files = pulled.files;
+          boardInfo = pulled.boardInfo;
+        } catch (err) {
+          if (pushed.cloudOperation) {
+            let recorded = true;
+            try {
+              await markTransmitUnknown(
+                store,
+                pushed.cloudOperation.operationId,
+                'verifying',
+                'CLOUD_TRANSMIT_UNKNOWN',
+                { recovery: 'check_pull' },
+                { evidenceComplete: true, applyCompleted: true },
+              );
+            } catch (dbErr) {
+              recorded = false;
+              const reason = dbErr instanceof Error ? dbErr.message : String(dbErr);
+              logger('gate')
+                .warn`Gate ${gate.phoneNumber}: failed to record transmit_unknown for ${pushed.cloudOperation.operationId}: ${reason}`;
+            }
+            throw new dk.DkCloudOperationError(
+              'CLOUD_TRANSMIT_UNKNOWN',
+              recorded
+                ? 'Send finished, but the verification pull failed. Pull residents to check the gate.'
+                : 'Send finished, but the verification pull failed and the unknown result could not be saved. Pull residents to check the gate.',
+              {
+                recovery: 'check_pull',
+                operationId: pushed.cloudOperation.operationId,
+                cause: err,
+              },
+            );
+          }
+          throw err;
+        }
         await owner.confirm();
         const nextBoardInfo = boardInfo ?? pushed.boardInfo;
         if (nextBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, nextBoardInfo);
+        if (pushed.cloudOperation) {
+          await settleResidentsPull(gate, files, log, {
+            operation: pushed.cloudOperation,
+            expectedStatus: 'verifying',
+          });
+          return;
+        }
         const check = await dk.verifySend(
           store,
           gate.phoneNumber,
@@ -933,9 +1249,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     applyFailedCheckPull,
     handleTransactionsPulled,
     handleSendVerified,
+    settleResidentsPull,
     recordGateState,
     pulledMode,
     applyResidentsPull,
+    applyResidentsPullLocked,
     startPull,
     prepareGateSend,
     startSend,

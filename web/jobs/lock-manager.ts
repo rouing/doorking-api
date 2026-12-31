@@ -7,6 +7,7 @@
  */
 import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
+import { markDbError } from '../../src/db.ts';
 import type { Schedule } from '../../src/types.ts';
 import type { ContextModule, Gate, JobState, LocalSyncLease, Reply } from '../context.ts';
 import {
@@ -19,13 +20,31 @@ import {
 export type { AccountHold } from './helpers.ts';
 
 export const DELETING_GATE_TEXT = "This gate's data is being deleted. Try again in a moment.";
+export const RESTARTING_TEXT = 'The server is restarting. Try again in a moment.';
+export const SERVER_RESTARTING_CODE = 'SERVER_RESTARTING';
+
+export type AdmissionPhase = 'open' | 'usbDrain' | 'closed';
+export type AdmissionRequest =
+  | { kind: 'http' }
+  | { kind: 'key' }
+  | { kind: 'lease' }
+  | { kind: 'usb_inflight'; phone: string; leaseId?: string; isRelayEvent?: boolean };
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60_000;
 
 class JobConflictError extends Error {}
+class CloudFenceConflictError extends Error {
+  readonly scope: 'account' | 'gate';
+  readonly code = 'CLOUD_OPERATION_FENCED';
+  constructor(scope: 'account' | 'gate', message: string) {
+    super(message);
+    this.scope = scope;
+  }
+}
 
 const isBusyLockError = (err: unknown): boolean =>
   err instanceof JobConflictError ||
+  err instanceof CloudFenceConflictError ||
   (typeof err === 'object' && err !== null && 'code' in err && err.code === '55P03');
 
 interface HoldMeta {
@@ -59,7 +78,7 @@ export function createLockManager(
   );
   const holdMetas = new WeakMap<AccountHold, HoldMeta>();
   const localSyncJobIds = new Map<string, string>(); // leaseId -> gate_jobs.id
-  const pendingReleases = new Set<Promise<void>>();
+  const pendingWork = new Set<symbol>();
   /** The gate values updateGateLogin stores. */
   const CONNECTION_FIELDS = [
     'connType',
@@ -67,6 +86,8 @@ export function createLockManager(
     'dksUser',
     'dksPassword',
     'dksPhone',
+    'dkCloudEnabled',
+    'dkCloudEntrySystemId',
     'netHost',
     'netPort',
     'serialDevice',
@@ -102,12 +123,64 @@ export function createLockManager(
   const sendKeyOf = (gate: Gate): string => `send:${gate.phoneNumber}`;
 
   const isDeleting = (phone: string): boolean => deletingGates.has(deleteKeyOf(phone));
+  let admissionPhase: AdmissionPhase = 'open';
+  const isCriticalLeaseTarget = (
+    phone: string,
+    leaseId?: string,
+    isRelayEvent?: boolean,
+  ): boolean => {
+    const digits = dk.phoneDigits(phone);
+    let job = jobs.get(phone);
+    if (!job && digits) {
+      for (const [k, candidate] of jobs.entries()) {
+        if (dk.phoneDigits(k) === digits) {
+          job = candidate;
+          break;
+        }
+      }
+    }
+    if (!job || !isCriticalLocalLease(job)) return false;
+    if (isRelayEvent) return true;
+    return Boolean(leaseId && job.lease?.leaseId === leaseId);
+  };
+  /** Single synchronous admission decision shared by HTTP, key reservation, and lease registration. */
+  const canAdmit = (req: AdmissionRequest): boolean => {
+    if (admissionPhase === 'open') return true;
+    if (admissionPhase === 'closed') return false;
+    return (
+      req.kind === 'usb_inflight' && isCriticalLeaseTarget(req.phone, req.leaseId, req.isRelayEvent)
+    );
+  };
+  const assertAdmissionOpen = (kind: 'key' | 'lease' = 'key'): void => {
+    if (!canAdmit({ kind })) {
+      throw dk.httpError(RESTARTING_TEXT, 503, SERVER_RESTARTING_CODE);
+    }
+  };
+  /** Single synchronous admission-check + key-reservation boundary used by every claim path. */
+  const reserveKeys = (keys: readonly string[]): void => {
+    assertAdmissionOpen('key');
+    for (const key of keys) relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+  };
+  /** Registers a local-sync lease in `jobs` only if admission is open in the same turn. */
+  const registerLocalSyncLease = (phone: string, job: JobState): boolean => {
+    if (!canAdmit({ kind: 'lease' })) return false;
+    jobs.delete(phone);
+    jobs.set(phone, job);
+    return true;
+  };
 
-  function trackRelease(work: Promise<void>): void {
-    pendingReleases.add(work);
-    void work.finally(() => {
-      pendingReleases.delete(work);
-    });
+  /** Marks synchronous start of trailing DB/cleanup work; call the returned function in `finally` with zero microtask lag. */
+  function beginWork(): () => void {
+    const token = Symbol();
+    pendingWork.add(token);
+    return () => {
+      pendingWork.delete(token);
+    };
+  }
+
+  function trackWork(work: Promise<unknown>): void {
+    const done = beginWork();
+    void work.then(done, done);
   }
 
   async function claimGateJobKeys(
@@ -117,13 +190,51 @@ export function createLockManager(
       kind: string;
       state: 'running' | 'leased';
       leaseMs: number;
+      recoveryOperationId?: string;
     },
   ): Promise<string[]> {
     if (!hasDb) return [];
     const sorted = [...new Set(lockKeys.filter(Boolean))].sort();
     if (!sorted.length) return [];
     const phoneDigitsOrNull = opts.phone ? dk.phoneDigits(opts.phone) || null : null;
+    const isSendOrBinding =
+      opts.kind === 'send' || opts.kind === 'local_sync:send' || opts.kind === 'binding';
+    const recoveryOpId = opts.recoveryOperationId ?? null;
     return dk.transaction(store, async (tx) => {
+      // Two-level DK Cloud operation fence inside the claim transaction (§2.5.2).
+      const accountFenced = await dk.one<{ operation_id: string }>(
+        tx,
+        `SELECT operation_id FROM gate_cloud_operations
+         WHERE account_lock_key = ANY($1::text[])
+           AND status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown')
+           AND account_fence_until > now()
+           AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
+         LIMIT 1`,
+        [sorted, recoveryOpId],
+      );
+      if (accountFenced) {
+        throw new CloudFenceConflictError(
+          'account',
+          'A DK Cloud operation is currently active on this DKS account.',
+        );
+      }
+      if (isSendOrBinding && phoneDigitsOrNull) {
+        const gateFenced = await dk.one<{ operation_id: string }>(
+          tx,
+          `SELECT operation_id FROM gate_cloud_operations
+           WHERE phone = $1
+             AND status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown')
+             AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
+           LIMIT 1`,
+          [phoneDigitsOrNull, recoveryOpId],
+        );
+        if (gateFenced) {
+          throw new CloudFenceConflictError(
+            'gate',
+            'A DK Cloud operation is active or awaiting verification on this gate.',
+          );
+        }
+      }
       await dk.run(
         tx,
         `UPDATE gate_jobs
@@ -194,6 +305,13 @@ export function createLockManager(
     return Boolean(row);
   }
 
+  function buildRenewalError(prefix: string, err: unknown): Error {
+    const detail = err instanceof Error ? `: ${err.message}` : '';
+    return markDbError(
+      new Error(`${prefix}${detail}`, err instanceof Error ? { cause: err } : undefined),
+    );
+  }
+
   function abortClaim(meta: HoldMeta, reason: Error): void {
     meta.lostReason = reason;
     if (meta.controller && !meta.controller.signal.aborted) {
@@ -208,7 +326,9 @@ export function createLockManager(
     const interval = setInterval(() => {
       if (meta.released || !meta.jobIds.length) return;
       const attemptAt = Date.now();
-      void renewGateJobIds(meta.jobIds, leaseMs).then(
+      const renewal = renewGateJobIds(meta.jobIds, leaseMs);
+      trackWork(renewal);
+      void renewal.then(
         (ok) => {
           if (meta.released) return;
           if (!ok) {
@@ -220,14 +340,7 @@ export function createLockManager(
         (err: unknown) => {
           if (meta.released) return;
           if (Date.now() + intervalMs >= meta.leaseExpiresAt) {
-            const detail = err instanceof Error ? `: ${err.message}` : '';
-            abortClaim(
-              meta,
-              new Error(
-                `Gate job lease renewal failed before expiry${detail}`,
-                err instanceof Error ? { cause: err } : undefined,
-              ),
-            );
+            abortClaim(meta, buildRenewalError('Gate job lease renewal failed before expiry', err));
           }
         },
       );
@@ -244,7 +357,7 @@ export function createLockManager(
     if (!jobId) return Promise.resolve();
     localSyncJobIds.delete(leaseId);
     const work = finishGateJobIds([jobId], state);
-    trackRelease(work);
+    trackWork(work);
     return work;
   }
 
@@ -254,6 +367,7 @@ export function createLockManager(
     what: string,
     expiresAt: number,
   ): Promise<void> {
+    assertAdmissionOpen();
     if (!hasDb) return;
     const leaseMs = Math.max(1000, expiresAt - Date.now());
     // Local RS-232 Web Serial talks to the gate's own serial port; lock only the gate key, never a shared DKS account.
@@ -298,8 +412,11 @@ export function createLockManager(
     }
   }
 
-  /** Clears any armed lease expiry timer for `phone`. */
-  function clearLeaseTimer(phone: string, finishState?: 'done' | 'failed' | 'cancelled'): void {
+  /** Clears any armed lease expiry timer for `phone` and, when `finishState` is given, returns the DB release promise. */
+  function clearLeaseTimer(
+    phone: string,
+    finishState?: 'done' | 'failed' | 'cancelled',
+  ): Promise<void> {
     const timer = leaseTimers.get(phone);
     if (timer) {
       clearTimeout(timer);
@@ -307,19 +424,20 @@ export function createLockManager(
     }
     if (finishState) {
       const leaseId = jobs.get(phone)?.lease?.leaseId;
-      if (leaseId) void finishLocalSyncJob(leaseId, finishState);
+      if (leaseId) return finishLocalSyncJob(leaseId, finishState);
     }
+    return Promise.resolve();
   }
 
   /** Arms an unref'd expiry timer for `phone`'s local-sync lease (re-arming on timer jitter). */
   function armLeaseTimer(phone: string, expiresAt: number): void {
-    clearLeaseTimer(phone);
+    void clearLeaseTimer(phone);
     const leaseId = jobs.get(phone)?.lease?.leaseId;
     if (leaseId) {
       const jobId = localSyncJobIds.get(leaseId);
       if (jobId) {
         const leaseMs = Math.max(1000, expiresAt - Date.now());
-        void renewGateJobIds([jobId], leaseMs).catch(() => {});
+        trackWork(renewGateJobIds([jobId], leaseMs));
       }
     }
     const delay = Math.max(0, expiresAt - Date.now());
@@ -376,7 +494,7 @@ export function createLockManager(
     const job = jobs.get(phone);
     if (!job || !isLeaseExpired(job, now)) return;
     if (!job.lease) return;
-    clearLeaseTimer(phone);
+    void clearLeaseTimer(phone);
     const expiredLease = job.lease;
     void finishLocalSyncJob(expiredLease.leaseId, 'cancelled');
     const error = 'Local RS-232 browser sync timed out (disconnected before completing).';
@@ -435,12 +553,27 @@ export function createLockManager(
     return Boolean(runningOn(key)) || Boolean(relayCalls.get(key));
   };
 
-  const accountBusy = async (gate: Gate): Promise<boolean> => {
+  const accountBusy = async (gate: Gate, opts?: { send?: boolean }): Promise<boolean> => {
     if (accountBusyLocal(gate)) return true;
     const gateKey = gateKeyOf(gate);
     if (await hasActiveDbJob([gateKey])) return true;
+    if (!hasDb) return false;
+    const phoneKey = dk.phoneDigits(gate.phoneNumber) || null;
     const key = lockKeyOf(gate);
-    if (!hasDb || !key) return false;
+    const fenceKeys = [gateKey, ...(key ? [key] : [])];
+    const fenced = await dk.one<{ x: number }>(
+      store,
+      `SELECT 1 AS x FROM gate_cloud_operations
+       WHERE status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown')
+         AND (
+           (account_lock_key = ANY($1::text[]) AND account_fence_until > now())
+           OR ($2::boolean AND phone = $3)
+         )
+       LIMIT 1`,
+      [fenceKeys, Boolean(opts?.send), phoneKey],
+    );
+    if (fenced) return true;
+    if (!key) return false;
     const row = await dk.one<{ x: number }>(
       store,
       `SELECT 1 AS x FROM gate_jobs
@@ -449,7 +582,7 @@ export function createLockManager(
          AND (locked_until IS NULL OR locked_until >= now())
          AND NOT (kind LIKE 'local_sync:%' AND phone IS DISTINCT FROM $2)
        LIMIT 1`,
-      [key, dk.phoneDigits(gate.phoneNumber) || null],
+      [key, phoneKey],
     );
     return Boolean(row);
   };
@@ -469,7 +602,7 @@ export function createLockManager(
    * @param phone - Gate system phone number (digits or formatted).
    */
   function forgetJob(phone: string): void {
-    clearLeaseTimer(phone, 'cancelled');
+    void clearLeaseTimer(phone, 'cancelled');
     jobs.delete(phone);
   }
 
@@ -508,7 +641,7 @@ export function createLockManager(
       if (meta.pgLease) await meta.pgLease.release().catch(() => {});
     })();
     meta.releasePromise = work;
-    trackRelease(work);
+    trackWork(work);
     return work;
   }
 
@@ -543,7 +676,7 @@ export function createLockManager(
       if (meta.pgLease) {
         const pgLease = meta.pgLease;
         meta.pgLease = undefined;
-        trackRelease(pgLease.release().catch(() => {}));
+        trackWork(pgLease.release().catch(() => {}));
       }
     }
     const confirm = async (): Promise<void> => {
@@ -563,11 +696,7 @@ export function createLockManager(
       try {
         ok = await renewGateJobIds(meta.jobIds, meta.leaseMs);
       } catch (err) {
-        const detail = err instanceof Error ? `: ${err.message}` : '';
-        const reason = new Error(
-          `Gate job lease confirmation failed${detail}`,
-          err instanceof Error ? { cause: err } : undefined,
-        );
+        const reason = buildRenewalError('Gate job lease confirmation failed', err);
         abortClaim(meta, reason);
         throw reason;
       }
@@ -591,8 +720,19 @@ export function createLockManager(
    */
   async function acquireAccount(
     gate: Gate,
-    { send = false, also }: { send?: boolean; also?: Gate } = {},
+    {
+      send = false,
+      also,
+      kind,
+      recoveryOperationId,
+    }: {
+      send?: boolean;
+      also?: Gate;
+      kind?: string;
+      recoveryOperationId?: string;
+    } = {},
   ): Promise<AccountHold> {
+    assertAdmissionOpen();
     const account = lockKeyOf(gate);
     const alsoAccount = also ? lockKeyOf(also) : '';
     pruneExpiredFor(gate.phoneNumber, account);
@@ -612,15 +752,16 @@ export function createLockManager(
       ...(alsoAccount && alsoAccount !== account ? [alsoAccount] : []),
       ...(send ? [sendKeyOf(gate)] : []),
     ];
-    for (const key of hold) relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+    reserveKeys(hold);
     let jobIds: string[] = [];
     let pgLease: dk.PgLockLease | undefined;
     try {
       jobIds = await claimGateJobKeys(hold, {
         phone: gate.phoneNumber,
-        kind: send ? 'send' : 'account',
+        kind: kind ?? (send ? 'send' : 'account'),
         state: 'running',
         leaseMs: DEFAULT_JOB_LEASE_MS,
+        recoveryOperationId,
       });
       if (pgLocks) {
         pgLease = await pgLocks.acquire(hold);
@@ -628,6 +769,9 @@ export function createLockManager(
     } catch (err) {
       decRelayKeys(hold);
       await finishGateJobIds(jobIds, 'failed');
+      if (err instanceof CloudFenceConflictError) {
+        throw dk.httpError(err.message, 409, err.code);
+      }
       if (isBusyLockError(err)) throw dk.httpError(await busyMessage(gate), 409);
       throw err;
     }
@@ -640,6 +784,14 @@ export function createLockManager(
     meta.heartbeat = startJobHeartbeat(meta);
     holdMetas.set(hold, meta);
     return hold;
+  }
+
+  /** Acquires a recovery claim bound to one cloud `operationId`, bypassing only that operation's own fence. */
+  function acquireRecoveryClaim(gate: Gate, operationId: string): Promise<AccountHold> {
+    return acquireAccount(gate, {
+      kind: 'cloud_recovery',
+      recoveryOperationId: operationId,
+    });
   }
 
   /** Takes one holder off each key of a hold acquireAccount returned, and releases DB job/advisory locks asynchronously. */
@@ -656,6 +808,7 @@ export function createLockManager(
     fn: () => Promise<T>,
     bridgeIds: readonly string[] = [],
   ): Promise<T> {
+    assertAdmissionOpen();
     const dkey = deleteKeyOf(gate.phoneNumber);
     if (deletingGates.has(dkey)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     pruneExpiredFor(gate.phoneNumber, lockKeyOf(gate));
@@ -664,10 +817,10 @@ export function createLockManager(
     for (const bkey of bridgeKeys) {
       if (runningOn(bkey) || relayCalls.get(bkey)) throw dk.bridgeAdminFailure('session_open');
     }
-    deletingGates.add(dkey);
     const account = lockKeyOf(gate);
     const hold: AccountHold = [gateKeyOf(gate), ...(account ? [account] : []), ...bridgeKeys];
-    for (const key of hold) relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+    reserveKeys(hold);
+    deletingGates.add(dkey);
     let jobIds: string[] = [];
     let pgLease: dk.PgLockLease | undefined;
     try {
@@ -692,6 +845,9 @@ export function createLockManager(
       decRelayKeys(hold);
       deletingGates.delete(dkey);
       await finishGateJobIds(jobIds, 'failed');
+      if (err instanceof CloudFenceConflictError) {
+        throw dk.httpError(err.message, 409, err.code);
+      }
       if (isBusyLockError(err)) throw dk.httpError(await busyMessage(gate), 409);
       throw err;
     }
@@ -744,7 +900,7 @@ export function createLockManager(
       throw dk.bridgeAdminFailure('session_open');
     }
     const hold: AccountHold = [key];
-    relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+    reserveKeys(hold);
     let jobIds: string[] = [];
     let pgLease: dk.PgLockLease | undefined;
     try {
@@ -788,13 +944,16 @@ export function createLockManager(
    * Otherwise holds the gate's own key until release is called.
    */
   function holdUnlessSending(gate: Gate, text = SEND_RUNNING_TEXT): Reply | (() => void) {
+    if (!canAdmit({ kind: 'key' })) {
+      return [503, { error: RESTARTING_TEXT, code: SERVER_RESTARTING_CODE }];
+    }
     if (isDeleting(gate.phoneNumber)) return [409, { error: DELETING_GATE_TEXT }];
     if (relayCalls.get(sendKeyOf(gate))) return [409, { error: text }];
     pruneExpiredLease(gate.phoneNumber);
     const job = currentJob(gate.phoneNumber);
     if (isActivelyRunning(job) && job.what === 'send') return [409, { error: text }];
     const key = gateKeyOf(gate);
-    relayCalls.set(key, (relayCalls.get(key) || 0) + 1);
+    reserveKeys([key]);
     return () => releaseAccount([key]);
   }
 
@@ -850,12 +1009,16 @@ export function createLockManager(
     return `A gate connection is already running for ${other}, which uses the same ${direct || local ? 'gate connection' : 'DKS login'}`;
   }
 
-  /** Server shutdown: no new connection, schedule, or buzz starts. */
-  let stopping = false;
+  /** Server shutdown phase 1: stop new work, allow only already-critical browser USB sends. */
   const stopNewJobs = (): void => {
-    stopping = true;
+    if (admissionPhase === 'open') admissionPhase = 'usbDrain';
   };
-  const isStopping = (): boolean => stopping;
+  /** Server shutdown phase 2: close admission completely before the final producer-idle check. */
+  const closeAdmission = (): void => {
+    admissionPhase = 'closed';
+  };
+  const getAdmissionPhase = (): AdmissionPhase => admissionPhase;
+  const isStopping = (): boolean => admissionPhase !== 'open';
   const isCriticalLocalLease = (job: JobState): boolean =>
     Boolean(
       isActivelyRunning(job) &&
@@ -875,7 +1038,7 @@ export function createLockManager(
     for (const [phone, job] of jobs.entries()) {
       if (job.state !== 'running' || !job.localSync || !job.lease) continue;
       if (isCriticalLocalLease(job)) continue;
-      clearLeaseTimer(phone, 'cancelled');
+      void clearLeaseTimer(phone, 'cancelled');
       job.state = 'failed';
       job.error = 'Server restarting';
       job.finishedAt = new Date(now);
@@ -899,7 +1062,7 @@ export function createLockManager(
     !runningJobs().length &&
     !hasCriticalLocalSync() &&
     !relayCalls.size &&
-    !pendingReleases.size &&
+    !pendingWork.size &&
     !activeBuzzTimers() &&
     !runningSchedules.size;
 
@@ -916,6 +1079,7 @@ export function createLockManager(
     busy,
     busyMessage,
     acquireAccount,
+    acquireRecoveryClaim,
     releaseAccount,
     releaseAccountAsync,
     adoptClaim,
@@ -930,7 +1094,11 @@ export function createLockManager(
     holdUnlessSending,
     sameConnection,
     requireSameConnection,
+    canAdmit,
+    registerLocalSyncLease,
+    admissionPhase: getAdmissionPhase,
     stopNewJobs,
+    closeAdmission,
     isStopping,
     runningJobs,
     connectionsIdle,
@@ -938,6 +1106,8 @@ export function createLockManager(
     cancelNonCriticalLocalSyncs,
     armLeaseTimer,
     clearLeaseTimer,
+    beginWork,
+    trackWork,
     trackBuzzTimer,
     clearBuzzTimer,
     activeBuzzTimers,

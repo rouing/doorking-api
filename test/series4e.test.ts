@@ -315,6 +315,8 @@ test('Series 4E capabilities per connection type, with the 1818 and MemPLUS Off 
     supportsRelay0: true,
     supportsCards: true,
     supportsSecurityLevels: true,
+    supportsDkCloud: false,
+    supportsLocalSerialSend: true,
     serialBauds: [9600, 19200],
     localRelays: false,
     manualRelayRefreshOnly: false,
@@ -643,7 +645,7 @@ for (const [chip, image] of [
         assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
         const preview = await call('GET', `${G}/send`);
         assert.equal(preview.status, 200, JSON.stringify(preview.body));
-        assert.deepEqual(preview.body.profileBlockers, []);
+        assert.deepEqual(preview.body.sendBlockers, []);
         const send = await call('POST', `${G}/send`, { confirm: true });
         assert.equal(send.status, 202, JSON.stringify(send.body));
         await waitFor(async () => (await call('GET', `${G}/job`)).body.state !== 'running', 30000);
@@ -672,7 +674,7 @@ test(
         name: 'New, One',
       });
       assert.equal(added.status, 201, JSON.stringify(added.body));
-      assert.deepEqual((await call('GET', `${G}/send`)).body.profileBlockers, []);
+      assert.deepEqual((await call('GET', `${G}/send`)).body.sendBlockers, []);
     }, boardFiles(0x00)),
 );
 

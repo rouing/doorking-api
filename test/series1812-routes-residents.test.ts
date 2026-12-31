@@ -372,7 +372,7 @@ async function setupHarness(
     alexaNotifier: {
       notifyRelayState: () => {},
       sendDeferredResult: () => {},
-      alexaEventsIdle: async () => {},
+      alexaEventsIdle: async () => true,
     },
     snapshots: {
       forgetSnapRun: () => {},

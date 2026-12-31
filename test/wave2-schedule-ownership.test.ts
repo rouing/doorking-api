@@ -36,6 +36,7 @@ function makeGate(phone = PHONE): Gate {
     boardModel: null,
     boardRevision: null,
     memPlus: null,
+    dkCloudEnabled: false,
     boardInfo: null,
     addedBy: 'sched-admin',
     addedAt: '2026-01-01T00:00:00.000Z',
@@ -123,7 +124,7 @@ function makeSchedulerHarness(opts: HarnessOptions) {
               storedFiles: {},
               counts: {},
               mode: 255,
-              profileBlockers: [],
+              sendBlockers: [],
             } as unknown as PreparedSend),
       publicJobFor: () => ({ state: 'idle', log: [] }),
       startPull: async (g: Gate, _what: dk.PullKind, claim: AccountHold) => {

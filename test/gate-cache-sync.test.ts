@@ -29,7 +29,6 @@ import {
   workingMode,
   phoneOf101,
   endedJob,
-  holdAfterLoads,
   boardBuffers,
   residentOn,
   pullLine,
@@ -37,6 +36,7 @@ import {
   type TestCall,
   type FakeDks,
 } from './helpers/gate-cache-harness.ts';
+import { holdAfterLoads, watchPhoneQueueWait } from './helpers/hold-query.ts';
 import { must, assertDefined } from './helpers/assert.ts';
 
 interface AreaCodeGate {
@@ -82,8 +82,8 @@ const fieldList = (body: Record<string, unknown>): SettingField[] =>
   Array.isArray(body.fields) ? (body.fields as SettingField[]) : [];
 const changeList = (body: Record<string, unknown>): ChangeRow[] =>
   Array.isArray(body.changes) ? (body.changes as ChangeRow[]) : [];
-const blockerList = (body: Record<string, unknown>): ChangeRow[] =>
-  Array.isArray(body.profileBlockers) ? (body.profileBlockers as ChangeRow[]) : [];
+const blockerList = (body: Record<string, unknown>): dk.SendBlocker[] =>
+  Array.isArray(body.sendBlockers) ? (body.sendBlockers as dk.SendBlocker[]) : [];
 const isCode =
   (code: string) =>
   (err: unknown): boolean =>
@@ -1206,7 +1206,7 @@ test(
 
     // None of the saved changes blocks a send: clears, values sent back, and the record bytes of new entries.
     const preview = await expect('GET', `${G}/send`, undefined, 200);
-    assert.deepStrictEqual(preview.body.profileBlockers, []);
+    assert.deepStrictEqual(preview.body.sendBlockers, []);
     assert.ok(
       changeList(preview.body).some((change) => change.key === '104' && change.change === 'added'),
     );
@@ -1242,7 +1242,7 @@ test(
     );
     await profile('1834');
     const clean = await call('GET', `${G}/send`, { cookie });
-    assert.deepStrictEqual([clean.status, clean.body.profileBlockers], [200, []]);
+    assert.deepStrictEqual([clean.status, clean.body.sendBlockers], [200, []]);
 
     // Changes made while the gate had no profile, then 210 new entries, more than the 200 rows the diff view lists.
     await profile(null);
@@ -1271,13 +1271,16 @@ test(
       'and its settings come last',
     );
     assert.deepStrictEqual(
-      previewBlockers.map((change) => [change.key, change.fields.map((field) => field.field)]),
+      previewBlockers.map((blocker) => [
+        blocker.change?.key,
+        blocker.change?.fields.map((field) => field.field),
+      ]),
       [
         ['101', ['Cards']],
         ['apbCounterReset', ['Reset Facility Counter to']],
       ],
     );
-    assert.strictEqual(must(previewBlockers[1]).label, 'Gate setting: Anti-Pass Back');
+    assert.strictEqual(must(previewBlockers[1]).change?.label, 'Gate setting: Anti-Pass Back');
 
     const text =
       "These unsent changes need what this gate's board does not have: Resident 101 (Smith, J); Gate setting: Anti-Pass Back. " +
@@ -1312,7 +1315,10 @@ test(
     assert.ok(finished, 'the scheduled run did not finish');
     assert.deepStrictEqual(
       [finished.lastResult, finished.lastError],
-      ['done', "Send skipped: 2 unsent change(s) need what this gate's board does not have"],
+      [
+        'done',
+        'Send skipped: The 1834 does not have cards. If the model is wrong, change it in Gate login. The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.',
+      ],
     );
 
     // The resident portal's auto-send is skipped too.
@@ -1342,7 +1348,7 @@ test(
 
     // Correcting the profile clears the blockers, and the same portal change is auto-sent.
     await profile(null);
-    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.sendBlockers, []);
     const shown = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
       cookie: resCookie,
       body: { hidden: false },
@@ -1416,7 +1422,10 @@ test(
     assert.ok(finished, 'the scheduled run did not finish');
     assert.deepStrictEqual(
       [finished.lastResult, finished.lastError],
-      ['done', "Send skipped: 1 unsent change(s) need what this gate's board does not have"],
+      [
+        'done',
+        'Send skipped: The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.',
+      ],
     );
     assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
     assert.strictEqual(board['names.bin'], pulled.names, 'nothing reached the board');
@@ -1465,7 +1474,7 @@ test(
       change.fields.find((field) => field.fieldKey === 'securityLevel'),
       { field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' },
     );
-    assert.deepStrictEqual(preview.body.profileBlockers, []);
+    assert.deepStrictEqual(preview.body.sendBlockers, []);
 
     assert.strictEqual(
       (await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status,
@@ -1516,12 +1525,18 @@ test(
     );
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.strictEqual(preview.status, 200);
-    assert.deepStrictEqual(preview.body.profileBlockers, [
+    assert.deepStrictEqual(preview.body.sendBlockers, [
       {
-        key: 'antiPassBack',
-        label: 'Gate configuration',
-        change: 'changed',
-        fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
+        source: 'board_profile',
+        code: 'SEND_BLOCKED_PROFILE',
+        change: {
+          key: 'antiPassBack',
+          label: 'Gate configuration',
+          change: 'changed',
+          fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
+        },
+        message:
+          'The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.',
       },
     ]);
     const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
@@ -1544,7 +1559,7 @@ test(
       (await prefs({ areaCodes: '255 Area Codes', antiPassBack: 'N' })).status,
       200,
     );
-    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.sendBlockers, []);
     const bufs = await working(store);
     dks.setResidentFiles({
       'names.bin': bufs.names,
@@ -1575,12 +1590,18 @@ test(
 
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.strictEqual(preview.status, 200);
-    assert.deepStrictEqual(preview.body.profileBlockers, [
+    assert.deepStrictEqual(preview.body.sendBlockers, [
       {
-        key: 'tracker',
-        label: 'Tracker',
-        change: 'changed',
-        fields: [{ field: 'Tracker', from: '', to: 'On' }],
+        source: 'board_profile',
+        code: 'SEND_BLOCKED_PROFILE',
+        change: {
+          key: 'tracker',
+          label: 'Tracker',
+          change: 'changed',
+          fields: [{ field: 'Tracker', from: '', to: 'On' }],
+        },
+        message:
+          'The 1834 does not have Tracker expansion. If the model is wrong, change it in Gate login.',
       },
     ]);
     assert.strictEqual(
@@ -1598,7 +1619,7 @@ test(
     );
 
     assert.strictEqual((await put({ enabled: false })).status, 200);
-    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.sendBlockers, []);
   }),
 );
 
@@ -1623,7 +1644,7 @@ test(
     assert.strictEqual(bufs.areaCodeMode, 255);
 
     const preview = await call('GET', `${G}/send`, { cookie });
-    assert.deepStrictEqual([preview.status, preview.body.profileBlockers], [200, []]);
+    assert.deepStrictEqual([preview.status, preview.body.sendBlockers], [200, []]);
     dks.setResidentFiles({
       'names.bin': bufs.names,
       'phone.bin': bufs.phone,
@@ -1667,7 +1688,7 @@ test(
       200,
     );
     const preview = await call('GET', `${G}/send`, { cookie });
-    assert.deepStrictEqual([preview.status, preview.body.profileBlockers], [200, []]);
+    assert.deepStrictEqual([preview.status, preview.body.sendBlockers], [200, []]);
     assert.strictEqual(
       (await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status,
       200,
@@ -1747,9 +1768,6 @@ test(
   }),
 );
 
-// Holds the first store query after the `loads`-th load of the gate's copies (a load ends by reading gate_settings)
-// until release() is called; atQuery resolves once that query is waiting.
-
 test(
   'server: an undo saved while a blocked send is being prepared does not let the change it undid reach the board',
   { timeout: 60000 },
@@ -1781,19 +1799,23 @@ test(
       409,
     );
 
-    // The send waits at the first query after it loaded the files to send (its only load before the job).
-    const held = holdAfterLoads(store, 1);
+    // The send waits with the files to send loaded, still in its preparation (its only load before the job).
+    const held = holdAfterLoads(store, 1, 'inside');
     let send;
     try {
       const sending = call('POST', `${G}/send`, { cookie, body: { confirm: true } });
       await held.atQuery;
-      const undone = await call('PUT', `${G}/residents/101`, {
+      // The preparation holds the gate's queue, so the undo waits for it.
+      const waiter = watchPhoneQueueWait(phone);
+      const undoning = call('PUT', `${G}/residents/101`, {
         cookie,
         body: { cards: ['00504'], name: 'Smith, Jo' },
       });
-      assert.strictEqual(undone.status, 200, JSON.stringify(undone.body));
+      await waiter.wait(undoning, 'PUT /residents/101 during blocked send preparation');
       held.release();
-      send = await sending;
+      const [sentRes, undone] = await Promise.all([sending, undoning]);
+      assert.strictEqual(undone.status, 200, JSON.stringify(undone.body));
+      send = sentRes;
     } finally {
       held.release();
       held.restore();
@@ -1810,6 +1832,15 @@ test(
       ['00504'],
       'the card did not reach the board',
     );
+    const saved = await call('GET', `${G}/residents`, { cookie });
+    assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
+    const savedRow = must(
+      (saved.body.rows as Array<{ directoryCode: string; name: string; cards: string[] }>).find(
+        (row) => row.directoryCode === '101',
+      ),
+    );
+    assert.strictEqual(savedRow.name, 'Smith, Jo');
+    assert.deepStrictEqual(savedRow.cards, ['00504']);
     // The send refused the copy it had loaded, which held the card.
     assert.strictEqual(send.status, 409, JSON.stringify(send.body));
   }),
@@ -2525,7 +2556,7 @@ test(
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.strictEqual(preview.status, 200);
     assert.deepStrictEqual(
-      blockerList(preview.body).map((change) => [change.key, change.fields]),
+      blockerList(preview.body).map((blocker) => [blocker.change?.key, blocker.change?.fields]),
       [['101', [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }]]],
     );
     const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
@@ -2535,7 +2566,7 @@ test(
 
     // Level 0 again clears the blocker.
     assert.strictEqual((await edit({ securityLevel: 0 })).status, 200);
-    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.profileBlockers, []);
+    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.sendBlockers, []);
     const accepted = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
     assert.strictEqual(accepted.status, 202, JSON.stringify(accepted.body));
     const job = await endedJob(call, cookie, G);

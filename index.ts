@@ -99,6 +99,7 @@ export type {
   GateLoginInfo,
   GateSettingKind,
   GateSettingOption,
+  SendBlocker,
   TransportsInfo,
 } from './src/types.ts';
 export * from './src/families/index.ts';

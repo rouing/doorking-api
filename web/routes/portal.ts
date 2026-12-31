@@ -17,6 +17,27 @@ import { G, type Route, route, webOnly } from '../routing.ts';
 import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
+import {
+  CLOUD_SETTING_CODECS,
+  compareSettingWithPortal,
+  projectPortalState,
+} from '../../src/cloud-codec.ts';
+import {
+  getActiveGateOperation,
+  getCloudSnapshot,
+  listCloudSnapshots,
+} from '../../src/cloud-operations.ts';
+import {
+  PORTAL_LABELS,
+  defaultBlankAccess,
+  isAccessTupleRepresentable,
+  isBlankDirectoryEntry,
+  normalizeCardNumber,
+  normalizeDirectoryCode,
+  normalizePhoneDigits,
+  trackerIntentFromPrefs,
+} from '../../src/cloud-state.ts';
+import { tidyBoard } from '../../src/residents-edit.ts';
 
 const P = '/api/portal/gates/:phone';
 
@@ -54,6 +75,7 @@ export function portalRoutes(modules: Modules): Route[] {
     accountBusy,
     lockKeyOf,
     jobStatusFor,
+    holdUnlessSending,
     prepareGateSend,
     sameConnection,
     startSend,
@@ -1037,6 +1059,614 @@ export function portalRoutes(modules: Modules): Route[] {
           );
           return [200, { request }];
         },
+      ),
+    ),
+
+    // Admin-only, web-only DK Cloud portal snapshots (restore registered in STEP_UP).
+    webOnly(
+      route('GET', `${G}/cloud-snapshots`, 'gate-admin', async ({ gate }) => [
+        200,
+        { snapshots: await listCloudSnapshots(store, gate.phoneNumber) },
+      ]),
+    ),
+    webOnly(
+      route('GET', `${G}/cloud-snapshots/:id`, 'gate-admin', async ({ gate, params }) => {
+        const snapshot = await getCloudSnapshot(store, gate.phoneNumber, params.id);
+        if (!snapshot) return [404, { error: 'Portal snapshot not found' }];
+        return [200, { snapshot }];
+      }),
+    ),
+    webOnly(
+      route('POST', `${G}/cloud-snapshots/:id/restore`, 'gate-admin', ({ session, gate, params }) =>
+        withHistory(
+          session,
+          gate,
+          { summary: `Restored portal snapshot #${params.id}`, what: 'restore' },
+          async (ctx) => {
+            const activeOp = await getActiveGateOperation(ctx.tx, gate.phoneNumber);
+            if (activeOp) {
+              return [
+                409,
+                {
+                  error:
+                    'A DK Cloud send is currently running or settling. Try again when it finishes.',
+                  code: 'CLOUD_OPERATION_ACTIVE',
+                },
+              ];
+            }
+            const snapshot = await getCloudSnapshot(ctx.tx, gate.phoneNumber, params.id);
+            if (!snapshot) return [404, { error: 'Portal snapshot not found' }];
+            if (!ctx.beforeFiles) {
+              return [
+                409,
+                { error: 'There is no editable base copy. Pull residents from the gate.' },
+              ];
+            }
+            const adapter = dk.getFamilyAdapter(gate.systemFamily);
+            let work: Awaited<ReturnType<typeof dk.readCacheFiles>>;
+            try {
+              work = await dk.readCacheFiles(ctx.tx, gate.phoneNumber);
+            } catch (err) {
+              if (err && typeof err === 'object' && 'status' in err && err.status === 404) {
+                return [
+                  409,
+                  { error: 'There is no editable base copy. Pull residents from the gate.' },
+                ];
+              }
+              throw err;
+            }
+            const base = dk.extractFiles(adapter, work, 'base');
+            const baseMode = dk.extractMode(adapter, work, 'base');
+            const baseNames = base['names.bin'];
+            const basePhone = base['phone.bin'];
+            const baseCards = base['cards.bin'];
+            if (
+              !Buffer.isBuffer(baseNames) ||
+              !Buffer.isBuffer(basePhone) ||
+              !Buffer.isBuffer(baseCards)
+            ) {
+              return [
+                409,
+                { error: 'There is no editable base copy. Pull residents from the gate.' },
+              ];
+            }
+            const baseState = adapter.directory.decodeWorking(base, baseMode);
+            const baseByCode = new Map(baseState.residents.map((row) => [row.directoryCode, row]));
+            const baseCardsByCode = new Map<string, string[]>();
+            for (const card of baseState.cards) {
+              if (!card.directoryCode) continue;
+              const list = baseCardsByCode.get(card.directoryCode) ?? [];
+              list.push(card.cardNumber);
+              baseCardsByCode.set(card.directoryCode, list);
+            }
+            // Match DK Cloud's blank-row rule (area code counts as content); ordinary gates keep blankEntryCodes.
+            const baseBlankCodes = new Set(
+              baseState.residents
+                .filter((row) =>
+                  isBlankDirectoryEntry({
+                    directoryCode: row.directoryCode,
+                    tab: row.type === 'Vendor' ? 'vendor' : 'resident',
+                    name: row.name.trimEnd(),
+                    hidden: row.type === 'Vendor' ? false : row.hidden,
+                    areaCode: row.areaCode.trim(),
+                    phone: normalizePhoneDigits(row.phone),
+                    entryCode: row.entryCode.trim(),
+                    securityLevel: '',
+                    elevatorRef: '',
+                    floor: row.floor === '' ? '' : String(row.floor),
+                    cards: baseCardsByCode.get(row.directoryCode) ?? [],
+                  }),
+                )
+                .map((row) => row.directoryCode),
+            );
+            const blankLevel = dk.blankSecurityLevel(baseNames);
+            const defaultAccess = defaultBlankAccess(baseNames);
+            const portalState = projectPortalState(snapshot.projection, {
+              dirDigits: baseState.dirDigits,
+              blankLevel,
+            });
+            const restored: string[] = [];
+            const notRestored: string[] = [];
+            const duplicateCodes = new Set<string>();
+            for (const issue of portalState.directoryIssues) {
+              if (issue.kind === 'duplicate_code') {
+                duplicateCodes.add(issue.directoryCode);
+                notRestored.push(
+                  `Duplicate directory code ${issue.directoryCode} on ${issue.tabs.join('/')} tab could not be restored.`,
+                );
+              } else {
+                notRestored.push(
+                  `Blank directory code on ${issue.tabs.join('/')} tab could not be restored.`,
+                );
+              }
+            }
+            const areaCodeMode = portalState.areaCodeMode ?? baseState.areaCodeMode;
+            if (portalState.areaCodeMode === null) notRestored.push('areaCodeMode');
+            const areaCodeLimit = areaCodeMode === 255 ? 255 : 10;
+            const shrinkingAreaCodes = baseState.areaCodeMode === 255 && areaCodeMode === 10;
+            type ResidentEntry = (typeof baseState.residents)[number];
+            // Place snapshot residents before vendors (portal vendor rows lack area codes, and JS orders '900' before '001').
+            const orderedPortalEntries = Object.values(portalState.entries).sort((a, b) =>
+              a.tab === b.tab
+                ? a.directoryCode.localeCompare(b.directoryCode)
+                : a.tab === 'resident'
+                  ? -1
+                  : 1,
+            );
+            // One reservation pass: kept rows (including fallbacks and kept vendor phones) claim slots first,
+            // restored rows second; unused slots are reused only when a new slot is needed.
+            interface PlannedKept {
+              directoryCode: string;
+              label: string;
+              row: ResidentEntry;
+            }
+            interface PlannedRestored {
+              directoryCode: string;
+              label: string;
+              tab: 'resident' | 'vendor';
+              row: ResidentEntry;
+              cards: string[];
+              prior: ResidentEntry | undefined;
+              keepAreaCode: boolean;
+              floorNote: string | null;
+            }
+            let areaCodes: (string | null)[] = [];
+            let nextResidentByCode: Map<string, ResidentEntry>;
+            let desiredCardsByCode: Map<string, string[]>;
+            let keptOwnerCodes: Set<string>;
+            let finalNotRestored: string[] = [];
+            let restoredResidents: number;
+            let restoredVendors: number;
+            const forcedKept = new Map<string, string>();
+            for (;;) {
+              areaCodes = Array.from({ length: areaCodeLimit }, (_, i) =>
+                shrinkingAreaCodes ? null : (baseState.areaCodes[i] ?? null),
+              );
+              nextResidentByCode = new Map<string, ResidentEntry>();
+              desiredCardsByCode = new Map<string, string[]>();
+              keptOwnerCodes = new Set<string>();
+              finalNotRestored = [];
+              restoredResidents = 0;
+              restoredVendors = 0;
+              const keptRows: PlannedKept[] = [];
+              const restoredRows: PlannedRestored[] = [];
+              const handledCodes = new Set<string>();
+
+              const queuePrior = (code: string, label: string, reason: string | null) => {
+                if (reason) finalNotRestored.push(`${label} ${code}: ${reason}`);
+                const prior = baseByCode.get(code);
+                if (!prior) return;
+                keptRows.push({ directoryCode: code, label, row: prior });
+                handledCodes.add(code);
+              };
+
+              for (const entry of orderedPortalEntries) {
+                const label = entry.tab === 'vendor' ? 'Vendor' : 'Resident';
+                const prior = baseByCode.get(entry.directoryCode);
+                const forcedReason = forcedKept.get(entry.directoryCode);
+                if (forcedReason !== undefined) {
+                  queuePrior(entry.directoryCode, label, forcedReason);
+                  continue;
+                }
+                if (duplicateCodes.has(entry.directoryCode)) {
+                  queuePrior(entry.directoryCode, label, null);
+                  continue;
+                }
+                // Absent equals default/unset blank on both surfaces; never create a blank code the board lacks.
+                if (
+                  isBlankDirectoryEntry(entry) &&
+                  !(entry.directoryCode in portalState.blankAccess)
+                ) {
+                  if (prior && baseBlankCodes.has(entry.directoryCode)) {
+                    queuePrior(entry.directoryCode, label, null);
+                  }
+                  continue;
+                }
+                if (
+                  !isAccessTupleRepresentable(defaultAccess, entry.securityLevel, entry.elevatorRef)
+                ) {
+                  if (entry.securityLevel === '' && entry.elevatorRef === '') {
+                    queuePrior(
+                      entry.directoryCode,
+                      label,
+                      'blank security level and elevator reference cannot be stored on this board.',
+                    );
+                  } else if (entry.elevatorRef === '') {
+                    queuePrior(
+                      entry.directoryCode,
+                      label,
+                      `blank elevator reference cannot be stored with security level ${entry.securityLevel || 'blank'}.`,
+                    );
+                  } else {
+                    queuePrior(
+                      entry.directoryCode,
+                      label,
+                      `security level "${entry.securityLevel}" / elevator reference "${entry.elevatorRef}" cannot be stored on the board.`,
+                    );
+                  }
+                  continue;
+                }
+                // Portal vendor rows have no phone or areaCode; preserve existing board-only values.
+                const keepVendorPhone = entry.tab === 'vendor' && prior?.type === 'Vendor';
+                restoredRows.push({
+                  directoryCode: entry.directoryCode,
+                  label,
+                  tab: entry.tab,
+                  row: {
+                    directoryCode: entry.directoryCode,
+                    name: entry.name,
+                    type: entry.tab === 'vendor' ? 'Vendor' : 'Resident',
+                    hidden: entry.hidden,
+                    areaCode: keepVendorPhone ? prior.areaCode : entry.areaCode,
+                    phone: keepVendorPhone ? normalizePhoneDigits(prior.phone) : entry.phone,
+                    entryCode: entry.entryCode,
+                    securityLevel: entry.securityLevel === '' ? 0 : Number(entry.securityLevel),
+                    floor: prior ? prior.floor : '',
+                    elevatorRef: entry.elevatorRef === '' ? 0 : Number(entry.elevatorRef),
+                  },
+                  cards: [...entry.cards],
+                  prior,
+                  keepAreaCode: keepVendorPhone,
+                  floorNote:
+                    entry.floor !== ''
+                      ? `${label} ${entry.directoryCode}: floor "${entry.floor}" was not restored (format unverified).`
+                      : null,
+                });
+                handledCodes.add(entry.directoryCode);
+              }
+              // Preserve blank board directory codes omitted by the portal so identical restores leave names/phone untouched.
+              for (const row of baseState.residents) {
+                if (!handledCodes.has(row.directoryCode) && baseBlankCodes.has(row.directoryCode)) {
+                  keptRows.push({
+                    directoryCode: row.directoryCode,
+                    label: row.type === 'Vendor' ? 'Vendor' : 'Resident',
+                    row,
+                  });
+                }
+              }
+
+              const keptCodes = new Set<string>();
+              for (const item of keptRows) {
+                if (item.row.areaCode) keptCodes.add(item.row.areaCode);
+              }
+              for (const item of restoredRows) {
+                if (item.keepAreaCode && item.row.areaCode) keptCodes.add(item.row.areaCode);
+              }
+              const wantedCodes = new Set<string>(keptCodes);
+              for (const item of restoredRows) {
+                if (item.row.areaCode) wantedCodes.add(item.row.areaCode);
+              }
+              const reserveAreaCode = (code: string, isKept: boolean): boolean => {
+                if (!code || areaCodes.includes(code)) return true;
+                const empty = areaCodes.indexOf(null);
+                if (empty >= 0) {
+                  areaCodes[empty] = code;
+                  return true;
+                }
+                const unused = areaCodes.findIndex((c) => c !== null && !wantedCodes.has(c));
+                if (unused >= 0) {
+                  areaCodes[unused] = code;
+                  return true;
+                }
+                if (isKept) {
+                  const evict = areaCodes.findIndex((c) => c !== null && !keptCodes.has(c));
+                  if (evict >= 0) {
+                    areaCodes[evict] = code;
+                    return true;
+                  }
+                }
+                return false;
+              };
+              const refuseKept = (label: string, directoryCode: string, areaCode: string) =>
+                [
+                  409,
+                  {
+                    error: `${label} ${directoryCode}: area code "${areaCode}" does not fit in the restored area-code table. Restore stopped so its number is not dropped.`,
+                  },
+                ] as const;
+
+              for (const item of keptRows) {
+                if (!reserveAreaCode(item.row.areaCode, true)) {
+                  return refuseKept(item.label, item.directoryCode, item.row.areaCode);
+                }
+                keptOwnerCodes.add(item.directoryCode);
+                nextResidentByCode.set(item.directoryCode, item.row);
+                desiredCardsByCode.set(item.directoryCode, [
+                  ...(baseCardsByCode.get(item.directoryCode) ?? []),
+                ]);
+              }
+              for (const item of restoredRows) {
+                if (item.keepAreaCode && !reserveAreaCode(item.row.areaCode, true)) {
+                  return refuseKept(item.label, item.directoryCode, item.row.areaCode);
+                }
+              }
+              let restart = false;
+              for (const item of restoredRows) {
+                if (!item.keepAreaCode && !reserveAreaCode(item.row.areaCode, false)) {
+                  const reason = `area code "${item.row.areaCode}" does not fit in the board's area-code table.`;
+                  if (item.prior?.areaCode) {
+                    forcedKept.set(item.directoryCode, reason);
+                    restart = true;
+                    break;
+                  }
+                  finalNotRestored.push(`${item.label} ${item.directoryCode}: ${reason}`);
+                  if (item.prior) {
+                    keptOwnerCodes.add(item.directoryCode);
+                    nextResidentByCode.set(item.directoryCode, item.prior);
+                    desiredCardsByCode.set(item.directoryCode, [
+                      ...(baseCardsByCode.get(item.directoryCode) ?? []),
+                    ]);
+                  }
+                  continue;
+                }
+                if (item.floorNote) finalNotRestored.push(item.floorNote);
+                nextResidentByCode.set(item.directoryCode, item.row);
+                desiredCardsByCode.set(item.directoryCode, item.cards);
+                if (item.tab === 'vendor') restoredVendors += 1;
+                else restoredResidents += 1;
+              }
+              if (!restart) break;
+            }
+            notRestored.push(...finalNotRestored);
+            for (const [label, rows] of [
+              ['Resident', snapshot.projection.residents],
+              ['Vendor', snapshot.projection.vendors],
+            ] as const) {
+              for (const row of rows) {
+                const code = normalizeDirectoryCode(row.directoryCode, baseState.dirDigits);
+                if (code === '') continue;
+                const onBoard = baseByCode.has(code) && !baseBlankCodes.has(code);
+                if (!onBoard && row.notes.trim() !== '') {
+                  notRestored.push(`${label} ${code}: note was not restored.`);
+                }
+                const boardCards = new Set(
+                  (baseCardsByCode.get(code) ?? []).map(normalizeCardNumber),
+                );
+                for (const card of row.cards) {
+                  if (card.notes === null || card.notes.trim() === '') continue;
+                  const cardNumber = normalizeCardNumber(card.device);
+                  if (!onBoard || !boardCards.has(cardNumber)) {
+                    notRestored.push(`${label} ${code}: card ${cardNumber} note was not restored.`);
+                  }
+                }
+              }
+            }
+            // Keep existing resident order so unchanged board files stay byte-identical.
+            const residents: typeof baseState.residents = [];
+            const placedCodes = new Set<string>();
+            for (const row of baseState.residents) {
+              const next = nextResidentByCode.get(row.directoryCode);
+              if (next) {
+                residents.push(next);
+                placedCodes.add(row.directoryCode);
+              }
+            }
+            for (const code of [...nextResidentByCode.keys()].sort()) {
+              if (placedCodes.has(code)) continue;
+              const next = nextResidentByCode.get(code);
+              if (next) residents.push(next);
+            }
+            const directoryChanged =
+              residents.length !== baseState.residents.length ||
+              residents.some((row, i) => {
+                const prior = baseState.residents[i];
+                return (
+                  !prior ||
+                  prior.directoryCode !== row.directoryCode ||
+                  prior.name !== row.name ||
+                  prior.type !== row.type ||
+                  (row.type !== 'Vendor' && prior.hidden !== row.hidden) ||
+                  prior.areaCode !== row.areaCode ||
+                  normalizePhoneDigits(prior.phone) !== normalizePhoneDigits(row.phone) ||
+                  prior.entryCode !== row.entryCode ||
+                  String(prior.securityLevel) !== String(row.securityLevel) ||
+                  String(prior.floor) !== String(row.floor) ||
+                  String(prior.elevatorRef) !== String(row.elevatorRef)
+                );
+              });
+            if (restoredResidents > 0) restored.push('residents');
+            if (restoredVendors > 0) restored.push('vendors');
+
+            // Single-owner card merge: raw/unassigned first, kept owners second, existing restored cards third,
+            // then remaining desired cards. A card claimed earlier is skipped for later owners and listed in notRestored.
+            const keptCards: typeof baseState.cards = [];
+            const usedSlots = new Set<number>();
+            const claimedCards = new Map<string, string>();
+            let hasUnassignedOrRaw = false;
+            let cardsChanged = false;
+            let restoredCards = 0;
+            for (const card of baseState.cards) {
+              if (card.directoryCode !== null && card.directoryCode !== '') continue;
+              keptCards.push(card);
+              usedSlots.add(card.slot);
+              claimedCards.set(card.cardNumber, 'raw');
+              hasUnassignedOrRaw = true;
+            }
+            for (const card of baseState.cards) {
+              if (
+                card.directoryCode === null ||
+                card.directoryCode === '' ||
+                !keptOwnerCodes.has(card.directoryCode)
+              ) {
+                continue;
+              }
+              if (claimedCards.has(card.cardNumber)) {
+                cardsChanged = true;
+                continue;
+              }
+              const desired = desiredCardsByCode.get(card.directoryCode);
+              const matchIdx = desired ? desired.indexOf(card.cardNumber) : -1;
+              if (desired && matchIdx >= 0) desired.splice(matchIdx, 1);
+              keptCards.push(card);
+              usedSlots.add(card.slot);
+              claimedCards.set(card.cardNumber, card.directoryCode);
+            }
+            for (const card of baseState.cards) {
+              if (
+                card.directoryCode === null ||
+                card.directoryCode === '' ||
+                keptOwnerCodes.has(card.directoryCode)
+              ) {
+                continue;
+              }
+              const desired = desiredCardsByCode.get(card.directoryCode);
+              const matchIdx = desired ? desired.indexOf(card.cardNumber) : -1;
+              if (desired && matchIdx >= 0 && !claimedCards.has(card.cardNumber)) {
+                desired.splice(matchIdx, 1);
+                keptCards.push(card);
+                usedSlots.add(card.slot);
+                claimedCards.set(card.cardNumber, card.directoryCode);
+                restoredCards += 1;
+              } else {
+                cardsChanged = true;
+              }
+            }
+            let nextFreeSlot = 0;
+            for (const code of [...desiredCardsByCode.keys()].sort()) {
+              for (const cardNumber of desiredCardsByCode.get(code) ?? []) {
+                const owner = claimedCards.get(cardNumber);
+                if (owner !== undefined) {
+                  notRestored.push(
+                    owner === 'raw'
+                      ? `Card ${cardNumber} for directory code ${code} collides with an unassigned or raw card slot and was not restored.`
+                      : `Card ${cardNumber} for directory code ${code} is already held by directory code ${owner} and was not restored.`,
+                  );
+                  continue;
+                }
+                while (usedSlots.has(nextFreeSlot)) nextFreeSlot += 1;
+                keptCards.push({ slot: nextFreeSlot, cardNumber, directoryCode: code });
+                usedSlots.add(nextFreeSlot);
+                claimedCards.set(cardNumber, code);
+                if (!keptOwnerCodes.has(code)) restoredCards += 1;
+                cardsChanged = true;
+              }
+            }
+            keptCards.sort((a, b) => a.slot - b.slot);
+            if (restoredCards > 0) restored.push('cards');
+            if (hasUnassignedOrRaw) {
+              notRestored.push('unassignedOrRawCards');
+            }
+
+            const settings: Record<string, string> = { ...baseState.settings };
+            let restoredSettings = 0;
+            for (const codec of CLOUD_SETTING_CODECS) {
+              const read = codec.readPortal(snapshot.projection, PORTAL_LABELS);
+              const baseVal = baseState.settings[codec.key] ?? '';
+              if (read.status === 'absent') {
+                if (
+                  codec.key.startsWith('displayLine') &&
+                  compareSettingWithPortal(
+                    codec,
+                    baseVal,
+                    snapshot.projection,
+                    PORTAL_LABELS,
+                    baseState.settings,
+                  ) === 'same'
+                ) {
+                  continue;
+                }
+                if (!codec.isEmpty(baseVal)) notRestored.push(codec.key);
+                continue;
+              }
+              if (read.status === 'unknown') {
+                notRestored.push(codec.key);
+                continue;
+              }
+              const cmp = compareSettingWithPortal(
+                codec,
+                baseVal,
+                snapshot.projection,
+                PORTAL_LABELS,
+                baseState.settings,
+              );
+              if (cmp === 'same') continue;
+              if (cmp === 'unknown') {
+                notRestored.push(codec.key);
+                continue;
+              }
+              settings[codec.key] =
+                (codec.key === 'relayPostalSwitch' || codec.key === 'relayRotaryDial9') &&
+                baseVal.length >= 8
+                  ? read.value.slice(0, 3) + baseVal.slice(3)
+                  : read.value;
+              restoredSettings += 1;
+            }
+            if (restoredSettings > 0) restored.push('settings');
+            if (portalState.displayMode === '8 Line') notRestored.push('displayLine1..8');
+            if (Object.keys(baseState.extra ?? {}).length > 0) {
+              notRestored.push('extraHeaderBytes');
+            }
+            const prefs = await dk.getPrefs(ctx.tx, gate.phoneNumber);
+            const savedTracker = trackerIntentFromPrefs(prefs);
+            if (
+              portalState.tracker &&
+              (!savedTracker ||
+                savedTracker.enabled !== portalState.tracker.enabled ||
+                savedTracker.tracker1 !== portalState.tracker.tracker1 ||
+                savedTracker.tracker2 !== portalState.tracker.tracker2)
+            ) {
+              notRestored.push('tracker');
+            }
+            const areaCodesChanged =
+              baseState.areaCodeMode !== areaCodeMode ||
+              Array.from(
+                { length: Math.max(areaCodes.length, baseState.areaCodes.length) },
+                (_, i) => i,
+              ).some((i) => (areaCodes[i] ?? null) !== (baseState.areaCodes[i] ?? null));
+            const rawBuilt = adapter.directory.buildFiles(
+              base,
+              baseMode,
+              {
+                ...baseState,
+                areaCodeMode,
+                areaCodes,
+                residents,
+                cards: keptCards,
+                settings,
+              },
+              { masterCode: gate.masterCode },
+            );
+            const changed =
+              directoryChanged || cardsChanged || restoredSettings > 0 || areaCodesChanged;
+            let built = rawBuilt;
+            if (changed) {
+              const bNames = rawBuilt['names.bin'];
+              const bPhone = rawBuilt['phone.bin'];
+              const bCards = rawBuilt['cards.bin'];
+              if (Buffer.isBuffer(bNames) && Buffer.isBuffer(bPhone) && Buffer.isBuffer(bCards)) {
+                const tidied = tidyBoard(
+                  {
+                    names: bNames,
+                    phone: bPhone,
+                    cards: bCards,
+                    areaCodeMode,
+                  },
+                  { clearUnusedAreaCodes: false },
+                );
+                built = {
+                  'names.bin': tidied.names,
+                  'phone.bin': tidied.phone,
+                  'cards.bin': tidied.cards,
+                };
+              }
+            }
+            const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built, areaCodeMode);
+            ctx.afterFiles = built;
+            ctx.afterMode = areaCodeMode;
+            const { projection: _projection, ...summary } = snapshot;
+            return [
+              200,
+              {
+                snapshot: summary,
+                restored: [...new Set(restored)],
+                notRestored: [...new Set(notRestored)],
+                status: await dk.cacheStatus(ctx.tx, gate.phoneNumber),
+                ...saved,
+              },
+            ];
+          },
+          () => holdUnlessSending(gate),
+        ),
       ),
     ),
   ];

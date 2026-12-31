@@ -203,6 +203,7 @@ test('pulseRelay: returns right after SetRelays OPEN, holds safety timer & busy 
     boardModel: null,
     boardRevision: null,
     memPlus: null,
+    dkCloudEnabled: false,
     masterCode: '1234',
     dksUser: 'dksuser',
     dksPassword: 'pw',

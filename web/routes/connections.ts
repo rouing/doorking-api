@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import * as dk from '../../index.ts';
-import type { TransactionRow } from '../../src/types.ts';
+import type { SendChange, TransactionRow } from '../../src/types.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { AccountHold } from '../jobs.ts';
 import type { Modules } from '../modules.ts';
@@ -30,11 +30,57 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
 }
 
-function computeSendDiffHash(changedBlocks: unknown, changes: unknown): string {
-  return crypto
-    .createHash('sha256')
-    .update(canonicalJson({ changedBlocks, changes }))
-    .digest('hex');
+function computeSendDiffHash(
+  changedBlocks: unknown,
+  changes: unknown,
+  cloud?: {
+    pendingRepairOperationId: string | null;
+    savedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
+  },
+): string {
+  const payload = cloud
+    ? {
+        changedBlocks,
+        changes,
+        pendingRepairOperationId: cloud.pendingRepairOperationId,
+        nonBinaryIntent: cloud.savedTracker,
+      }
+    : { changedBlocks, changes };
+  return crypto.createHash('sha256').update(canonicalJson(payload)).digest('hex');
+}
+
+function appendTrackerPreviewRow(
+  changes: SendChange[],
+  cloud:
+    | {
+        nonBinaryPending: boolean;
+        lastVerifiedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
+        savedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
+      }
+    | undefined,
+): SendChange[] {
+  if (!cloud?.nonBinaryPending || !cloud.savedTracker) return changes;
+  const formatTracker = (
+    t: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null,
+  ): string =>
+    t
+      ? `Enabled: ${t.enabled ? 'On' : 'Off'}, Tracker 1: ${t.tracker1 ? 'On' : 'Off'}, Tracker 2: ${t.tracker2 ? 'On' : 'Off'}`
+      : 'Unverified';
+  return [
+    ...changes,
+    {
+      key: 'tracker',
+      label: 'Tracker expansion switches',
+      change: 'changed',
+      fields: [
+        {
+          field: 'Tracker',
+          from: formatTracker(cloud.lastVerifiedTracker),
+          to: formatTracker(cloud.savedTracker),
+        },
+      ],
+    },
+  ];
 }
 
 /**
@@ -45,7 +91,7 @@ function computeSendDiffHash(changedBlocks: unknown, changes: unknown): string {
  */
 export function connectionsRoutes(modules: Modules): Route[] {
   const { capsOf, store } = modules.context;
-  const { gateData, TX_PAGE, TX_PAGE_MAX, workingCopyDiff } = modules.editing;
+  const { gateData, TX_PAGE, TX_PAGE_MAX } = modules.editing;
   const {
     acquireAccount,
     prepareGateSend,
@@ -102,21 +148,29 @@ export function connectionsRoutes(modules: Modules): Route[] {
     }),
 
     route('GET', `${G}/send`, 'gate', async ({ gate }) => {
-      const [{ changedBlocks, counts, files, profileBlockers }, changes] = await Promise.all([
-        prepareGateSend(gate, { preview: true }),
-        workingCopyDiff(gate.phoneNumber),
-      ]);
+      const {
+        changedBlocks,
+        counts,
+        files,
+        sendBlockers,
+        changes: rawChanges,
+        cloud,
+      } = await prepareGateSend(gate, { preview: true });
+      const changes = appendTrackerPreviewRow(rawChanges, cloud);
       const bridgeUnsafeSection =
         gate.connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
-      const diffHash = computeSendDiffHash(changedBlocks, changes);
+      const diffHash = computeSendDiffHash(changedBlocks, changes, cloud);
       return [
         200,
         {
           changedBlocks,
           residentCounts: counts,
           changes,
-          profileBlockers,
+          sendBlockers,
           diffHash,
+          portalReconcilePending: cloud?.portalReconcilePending ?? false,
+          nonBinaryPending: cloud?.nonBinaryPending ?? false,
+          ...(cloud?.clockWarning && { clockWarning: true }),
           ...(bridgeUnsafeSection && { bridgeUnsafeSection }),
         },
       ];
@@ -127,6 +181,39 @@ export function connectionsRoutes(modules: Modules): Route[] {
       if (!caps.serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];
       if (!caps.writesEnabled) {
         return [409, { error: WRITES_1812_DISABLED }];
+      }
+      // Synchronous admission check for DK Cloud: never fall back to SOAP Send when sidecar is unconfigured or unhealthy.
+      if (gate.dkCloudEnabled && caps.supportsDkCloud) {
+        const sidecar = modules.context.cloudSidecar;
+        if (!sidecar) {
+          return [
+            503,
+            {
+              error: 'DK Cloud web sidecar is not configured or is currently unavailable.',
+              code: 'CLOUD_WEB_UNAVAILABLE',
+            },
+          ];
+        }
+        try {
+          const health = await sidecar.health();
+          if (!health.ok) {
+            return [
+              503,
+              {
+                error: 'DK Cloud web sidecar is currently unavailable.',
+                code: 'CLOUD_WEB_UNAVAILABLE',
+              },
+            ];
+          }
+        } catch {
+          return [
+            503,
+            {
+              error: 'DK Cloud web sidecar is currently unavailable.',
+              code: 'CLOUD_WEB_UNAVAILABLE',
+            },
+          ];
+        }
       }
       // forceOverwrite: send even when the board reports download stamps other than the last pull's (direct links).
       const { forceOverwrite, expectedDiffHash } = parseInput(
@@ -164,8 +251,12 @@ export function connectionsRoutes(modules: Modules): Route[] {
           }
           const prepared = await prepareGateSend(gate);
           if (expectedDiffHash) {
-            const changes = await workingCopyDiff(gate.phoneNumber);
-            const currentDiffHash = computeSendDiffHash(prepared.changedBlocks, changes);
+            const changes = appendTrackerPreviewRow(prepared.changes, prepared.cloud);
+            const currentDiffHash = computeSendDiffHash(
+              prepared.changedBlocks,
+              changes,
+              prepared.cloud,
+            );
             if (currentDiffHash !== expectedDiffHash) {
               return [
                 409,
@@ -180,7 +271,8 @@ export function connectionsRoutes(modules: Modules): Route[] {
             const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
             if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];
           }
-          void startSend(gate, prepared, claim, {}, { forceOverwrite });
+          const jobOrigin = session.apiKey ? 'api_key' : session.mcpGrant ? 'mcp' : 'web';
+          void startSend(gate, prepared, claim, { jobOrigin }, { forceOverwrite });
           return [202, { ok: true }];
         },
         { send: true },

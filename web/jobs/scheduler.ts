@@ -6,6 +6,13 @@
 import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as dk from '../../index.ts';
+import {
+  ACTIVE_CLOUD_OPERATION_STATUSES,
+  getActiveGateOperation,
+  getCloudOperation,
+  listActiveCloudOperations,
+  type CloudOperationRecord,
+} from '../../src/cloud-operations.ts';
 import type { RelayTimer, Schedule, ScheduleAction } from '../../src/types.ts';
 import type { Gate } from '../context.ts';
 import type { ContextModule } from '../context.ts';
@@ -18,7 +25,7 @@ import {
   scanBridgeImageForTrigger,
 } from '../../src/transports/bridge-stream.ts';
 import { logger } from '../../src/logging.ts';
-import type { AccountHold, LockManager } from './lock-manager.ts';
+import { SERVER_RESTARTING_CODE, type AccountHold, type LockManager } from './lock-manager.ts';
 import type { Transfers } from './transfers.ts';
 
 /**
@@ -51,6 +58,7 @@ export function createScheduler(
   const {
     accountBusy,
     acquireAccount,
+    acquireRecoveryClaim,
     lockKeyOf,
     connectionsIdle,
     isDeleting,
@@ -58,6 +66,7 @@ export function createScheduler(
     runningSchedules,
     runWithClaim,
     sameConnection,
+    trackWork,
     withAccount,
   } = connections;
   const {
@@ -65,9 +74,11 @@ export function createScheduler(
     jobStatusFor,
     prepareGateSend,
     publicJobFor,
+    settleResidentsPull,
     startPull,
     startSend,
   } = transfers;
+  const recoveringCloudAccounts = new Set<string>();
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const scheduleText = (schedule: Schedule) =>
     `${schedule.enabled ? '' : 'off, '}${schedule.days.map((day) => DAY_NAMES[day]).join(' ')} ${schedule.time}: ${schedule.actions.join(', ')}`;
@@ -258,9 +269,11 @@ export function createScheduler(
     if (runId !== undefined) {
       const heartbeat = setInterval(
         () => {
-          void verifyRunOwnership(schedule.id).then((status) => {
-            if (status === 'lost') clearInterval(heartbeat);
-          });
+          trackWork(
+            verifyRunOwnership(schedule.id).then((status) => {
+              if (status === 'lost') clearInterval(heartbeat);
+            }),
+          );
         },
         Math.max(1000, Math.floor(SCHEDULE_RUN_LEASE_MS / 3)),
       );
@@ -376,9 +389,9 @@ export function createScheduler(
     const leased = hasDb;
     const heartbeat = leased
       ? setInterval(() => {
-          void dk
-            .renewRelayTimerLease(store, gate.phoneNumber, timer.relay, workerId)
-            .catch(() => {});
+          trackWork(
+            dk.renewRelayTimerLease(store, gate.phoneNumber, timer.relay, workerId).catch(() => {}),
+          );
         }, 20_000)
       : null;
     heartbeat?.unref();
@@ -419,7 +432,9 @@ export function createScheduler(
       // Always broadcast when the relay moved, even if another worker reclaimed the timer lease.
       broadcastRelayChange(gate, 'relay_changed', { relays: [timer.relay], useOpenerCause: true });
     } catch (err) {
-      if ((err as { status?: number }).status === 409) return;
+      const status = (err as { status?: number }).status;
+      const code = (err as { code?: unknown }).code;
+      if (status === 409 || code === SERVER_RESTARTING_CODE) return;
       if (gate.connType === 'serial_bridge' && (err as Error).message === BRIDGE_BUSY) return;
       const message = dk.scrubLinkTargets((err as Error).message);
       const attempts = leased
@@ -530,11 +545,111 @@ export function createScheduler(
     trackTask(task);
   });
 
+  async function recoverOneOperation(op: CloudOperationRecord): Promise<void> {
+    const rec = await dk.getGate(store, op.phone);
+    if (!rec) return;
+    const gate = deps.asGate(rec, 'admin', op.actor);
+    let claim: AccountHold;
+    try {
+      claim = await acquireRecoveryClaim(gate, op.operationId);
+    } catch (err) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err ? err.status : undefined;
+      const code = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+      if (status === 409 || code === SERVER_RESTARTING_CODE) {
+        return;
+      }
+      throw err;
+    }
+    await runWithClaim(claim, async () => {
+      const fresh = await getCloudOperation(store, op.operationId);
+      if (
+        !fresh ||
+        !(ACTIVE_CLOUD_OPERATION_STATUSES as readonly string[]).includes(fresh.status)
+      ) {
+        return;
+      }
+      await dk.recoverCloudOperation({
+        store,
+        operation: fresh,
+        client: deps.cloudSidecar,
+        verifyWithSoapPull: async (verifyingOp) => {
+          const transport = transportFor(gate);
+          const pullReq = await transfers.sessionRequest(gate, 'residents');
+          const { files } = await transport.pull('residents', pullReq);
+          try {
+            await settleResidentsPull(
+              gate,
+              files,
+              (line: string) => logger('gate').info`Gate ${gate.phoneNumber}: ${line}`,
+              { operation: verifyingOp, expectedStatus: 'verifying' },
+            );
+          } catch (err) {
+            if (err instanceof dk.DkCloudOperationError && err.code === 'CLOUD_PARTIAL_APPLY') {
+              return;
+            }
+            throw err;
+          }
+        },
+      });
+    });
+  }
+
+  /** Recovers one account's active DK Cloud operations sequentially without ever re-triggering transmit. */
+  async function recoverAccountOperations(
+    accountKey: string,
+    ops: readonly CloudOperationRecord[],
+  ): Promise<void> {
+    try {
+      for (const op of ops) {
+        if (isStopping()) break;
+        try {
+          await recoverOneOperation(op);
+        } catch (err) {
+          logger('gate')
+            .error`DK Cloud recovery failed for ${op.operationId}: ${(err as Error).message}`;
+        }
+      }
+    } finally {
+      recoveringCloudAccounts.delete(accountKey);
+    }
+  }
+
+  /**
+   * Scans active DK Cloud operations and spawns one tracked recovery task per account so recovery
+   * never blocks relay timers or unrelated accounts, and shutdown drains it via `jobsIdle()`.
+   */
+  async function recoverCloudOperations(): Promise<void> {
+    if (isStopping()) return;
+    let active;
+    try {
+      active = await listActiveCloudOperations(store);
+    } catch (err) {
+      logger('gate').error`DK Cloud recovery scan failed: ${(err as Error).message}`;
+      return;
+    }
+    if (isStopping()) return;
+    const byAccount = new Map<string, CloudOperationRecord[]>();
+    for (const op of active) {
+      const accountKey = op.accountLockKey || `gate:${op.phone}`;
+      if (recoveringCloudAccounts.has(accountKey)) continue;
+      const list = byAccount.get(accountKey);
+      if (list) list.push(op);
+      else byAccount.set(accountKey, [op]);
+    }
+    for (const [accountKey, ops] of byAccount) {
+      if (isStopping()) break;
+      recoveringCloudAccounts.add(accountKey);
+      trackTask(recoverAccountOperations(accountKey, ops));
+    }
+  }
+
   async function checkSchedules() {
     if (checkingSchedules || isStopping()) return;
     checkingSchedules = true;
     const now = new Date();
     try {
+      trackTask(recoverCloudOperations().catch(logged('gate', 'DK Cloud recovery failed')));
       await checkRelayTimers().catch(logged('gate', 'Relay timer check failed'));
       for (const sch of await dk.listSchedules(store)) {
         if (!dk.scheduleIsDue(sch, now)) continue;
@@ -671,7 +786,12 @@ export function createScheduler(
     for (;;) {
       const blocked = await checkBeforeAction(gate, scheduleId);
       if (blocked) return blocked;
-      if (await accountBusy(gate)) {
+      if (await accountBusy(gate, { send })) {
+        if (send && (await getActiveGateOperation(store, gate.phoneNumber))) {
+          return {
+            note: 'Send skipped: a DK Cloud operation is active or awaiting verification on this gate',
+          };
+        }
         await delay(2000);
         continue;
       }
@@ -681,6 +801,18 @@ export function createScheduler(
       try {
         claim = await acquireAccount(gate, { send });
       } catch (err) {
+        if (
+          send &&
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          err.code === 'CLOUD_OPERATION_FENCED' &&
+          (await getActiveGateOperation(store, gate.phoneNumber))
+        ) {
+          return {
+            note: 'Send skipped: a DK Cloud operation is active or awaiting verification on this gate',
+          };
+        }
         if (typeof err === 'object' && err !== null && 'status' in err && err.status === 409) {
           await delay(2000);
           continue;
@@ -775,8 +907,17 @@ export function createScheduler(
       return { note: 'Skipped: Local RS-232 gates require a connected browser' };
     if (what === 'send' && !caps.writesEnabled)
       return { note: 'Send skipped: 1812 writes are disabled' };
-    if (what === 'send' && !(await dk.cacheStatus(store, gate.phoneNumber)).edited)
-      return { note: 'Send skipped: no changes' };
+    if (what === 'send') {
+      const status = await dk.cacheStatus(store, gate.phoneNumber);
+      if (!status.edited && !status.portalReconcilePending && !status.nonBinaryPending) {
+        return { note: 'Send skipped: no changes' };
+      }
+      if (await getActiveGateOperation(store, gate.phoneNumber)) {
+        return {
+          note: 'Send skipped: a DK Cloud operation is active or awaiting verification on this gate',
+        };
+      }
+    }
     if (gate.connType === 'serial_bridge') {
       const live = gate.bridgeDevice ? bridgeLinks?.statusOf(gate.bridgeDevice) : null;
       if (live?.stickUpdate || live?.radio === 'updating' || live?.radio === 'replug_needed') {
@@ -806,9 +947,12 @@ export function createScheduler(
       const prepared = await prepareGateSend(gate, { preview: true });
       const beforeSend = await checkBeforeAction(gate, scheduleId);
       if (beforeSend) return beforeSend;
-      if (prepared.profileBlockers.length) {
+      if (prepared.sendBlockers.length) {
+        const messages = [...new Set(prepared.sendBlockers.map((b) => b.message))];
+        const shown = messages.slice(0, 10).join(' ');
+        const more = messages.length > 10 ? ` (and ${messages.length - 10} more)` : '';
         return {
-          note: `Send skipped: ${prepared.profileBlockers.length} unsent change(s) need what this gate's board does not have`,
+          note: `Send skipped: ${shown}${more}`,
         };
       }
       if (gate.connType === 'serial_bridge' && BRIDGE_TRIGGER_MODE === 'stream') {
@@ -914,6 +1058,7 @@ export function createScheduler(
     jobsIdle,
     queueSchedule,
     checkSchedules,
+    recoverCloudOperations,
     checkRelayTimers,
   };
 }

@@ -208,6 +208,7 @@ function sessionRoutes(modules: Modules, auditLogin: AuditLogin): Route[] {
         ? config.server.publicHost
         : null,
     radioUpdateEnabled: false,
+    cloudWebEnabled: config.cloudWeb.enabled,
   });
 
   const resolveSessionBranding = async (

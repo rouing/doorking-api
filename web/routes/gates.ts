@@ -13,6 +13,9 @@ import type { Gate, Reply } from '../context.ts';
 import { logger } from '../../src/logging.ts';
 import { attachBoardNotices } from '../../src/families/index.ts';
 import { bridgeGatePrecheck, verifyBridgeClaim } from './bridges.ts';
+import { endOperationForBindingChange } from '../../src/cloud-operations.ts';
+import { CloudSidecarError, type CloudSidecarClient } from '../../src/cloud-sidecar-client.ts';
+import type { DiscoverEntrySystem } from '../../src/cloud-wire.ts';
 
 const SELF_EDIT_ERROR =
   'You cannot edit your own account from Gate Users. Use User Settings instead.';
@@ -36,6 +39,20 @@ const LogoUploadBodySchema = z.object({
 const LogoSettingsBodySchema = z.object({
   logoMode: LogoModeSchema.optional(),
   slug: z.string().nullable().optional(),
+});
+
+const CLOUD_WEB_DISABLED_ERROR = 'DK Cloud web integration is not enabled on this server.';
+const ACCEPTED_DK_CLOUD_PERMISSIONS: Record<string, true> = { 'Full Access': true };
+const ACCEPTED_DK_CLOUD_STATUSES: Record<string, true> = { Active: true };
+const AddGateDiscoverBodySchema = z.strictObject({
+  dksUser: z.string({ message: 'DKS user is required' }).trim().min(1, 'DKS user is required'),
+  dksPassword: z.string({ message: 'DKS password is required' }).min(1, 'DKS password is required'),
+  phoneNumber: z.string().optional(),
+  masterCode: z.string().optional(),
+});
+const EditGateDiscoverBodySchema = z.strictObject({
+  dksUser: z.string().trim().min(1, 'DKS user cannot be blank').optional(),
+  dksPassword: z.string().min(1, 'DKS password cannot be blank').optional(),
 });
 
 function formatLogoReply(meta: dk.GateLogoMeta | null) {
@@ -63,6 +80,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     baseCapsOf,
     bridgeLinks,
     capsOf,
+    cloudSidecar,
     client,
     connTypeChangeRefusal,
     config,
@@ -81,6 +99,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     objectField,
     prefsOf,
     PUBLIC_HOSTS,
+    serial,
     siteNameOf,
     store,
     transportHooks,
@@ -231,6 +250,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     accountBusy,
     acquireAccount,
     applyResidentsPull,
+    applyResidentsPullLocked,
     lockKeyOf,
     addingJobOf,
     currentJob,
@@ -239,6 +259,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     pulledMode,
     recordGateState,
     releaseAccount,
+    requireSameConnection,
     roleText,
     startLoginCheck,
     startPull,
@@ -261,6 +282,111 @@ export function gatesRoutes(modules: Modules): Route[] {
     return reply === 'OK'
       ? null
       : [400, { error: `DKS Cloud refused that DKS user and password: ${reply || 'no reply'}` }];
+  }
+
+  const discoverLimiter = dk.createPgRateLimiter(store.pool, {
+    keyPrefix: 'dk_cloud_discover',
+    points: 10,
+    duration: 60,
+    failClosed: true,
+    schemaName: store.schema,
+  });
+
+  function cloudSidecarOrReply():
+    { ok: true; client: CloudSidecarClient } | { ok: false; reply: Reply } {
+    if (!config.cloudWeb.enabled || !cloudSidecar) {
+      return {
+        ok: false,
+        reply: [403, { error: CLOUD_WEB_DISABLED_ERROR, code: 'CLOUD_WEB_DISABLED' }],
+      };
+    }
+    return { ok: true, client: cloudSidecar };
+  }
+
+  function mapDiscoverError(err: unknown): Reply {
+    if (err instanceof CloudSidecarError) {
+      if (err.code === 'AUTH_FAILED' || err.statusCode === 401) {
+        return [401, { error: 'DK Cloud rejected those credentials.', code: 'AUTH_FAILED' }];
+      }
+      if (err.code === 'SIDECAR_BUSY' || err.statusCode === 503) {
+        return [
+          503,
+          {
+            error: 'DK Cloud is busy right now. Try again in a moment.',
+            code: 'SIDECAR_BUSY',
+          },
+        ];
+      }
+      if (err.code === 'TIMEOUT' || err.statusCode === 504) {
+        return [504, { error: 'DK Cloud timed out while listing entry systems.', code: 'TIMEOUT' }];
+      }
+      return [
+        502,
+        {
+          error: 'Could not reach DK Cloud right now. Try again shortly.',
+          code: 'CLOUD_WEB_UNAVAILABLE',
+        },
+      ];
+    }
+    return [
+      502,
+      {
+        error: 'Could not reach DK Cloud right now. Try again shortly.',
+        code: 'CLOUD_WEB_UNAVAILABLE',
+      },
+    ];
+  }
+
+  async function verifyDkCloudBinding(
+    credentials: { username: string; password: string },
+    binding: { entrySystemId: string; wirePhone: string; masterCode: string },
+  ): Promise<Reply | null> {
+    const sidecar = cloudSidecarOrReply();
+    if (!sidecar.ok) return sidecar.reply;
+    let systems: DiscoverEntrySystem[];
+    try {
+      systems = (await sidecar.client.discover(credentials)).systems;
+    } catch (err) {
+      return mapDiscoverError(err);
+    }
+    const target = systems.find((sys) => sys.id === binding.entrySystemId);
+    if (!target) {
+      return [
+        400,
+        {
+          error: `DK Cloud entry system "${binding.entrySystemId}" was not found on that login.`,
+        },
+      ];
+    }
+    const expectedPhone = dk.phoneDigits(binding.wirePhone);
+    const actualPhone = dk.phoneDigits(target.systemPhone);
+    if (!expectedPhone || actualPhone !== expectedPhone) {
+      return [
+        400,
+        { error: 'The selected DK Cloud entry system phone number does not match this gate.' },
+      ];
+    }
+    if (target.masterCode.trim() !== binding.masterCode.trim()) {
+      return [
+        400,
+        { error: 'The selected DK Cloud entry system master code does not match this gate.' },
+      ];
+    }
+    if (!Object.hasOwn(ACCEPTED_DK_CLOUD_STATUSES, target.status.trim())) {
+      return [
+        400,
+        { error: 'The selected DK Cloud entry system is not active and cannot be enabled.' },
+      ];
+    }
+    if (!Object.hasOwn(ACCEPTED_DK_CLOUD_PERMISSIONS, target.permission.trim())) {
+      return [
+        400,
+        {
+          error: 'The selected DK Cloud login does not have writable access to that entry system.',
+        },
+      ];
+    }
+    return null;
   }
 
   /**
@@ -309,6 +435,8 @@ export function gatesRoutes(modules: Modules): Route[] {
       | 'boardModel'
       | 'boardRevision'
       | 'memPlus'
+      | 'dkCloudEnabled'
+      | 'dkCloudEntrySystemId'
     >,
   ): Promise<dk.GateLoginInfo> {
     const systemFamily = gate.systemFamily;
@@ -333,6 +461,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         boardModel: gate.boardModel,
         boardRevision: gate.boardRevision,
         memPlus: gate.memPlus,
+        dkCloudEnabled: gate.dkCloudEnabled,
       }),
       boardModel: gate.boardModel,
       boardRevision: gate.boardRevision,
@@ -340,6 +469,8 @@ export function gatesRoutes(modules: Modules): Route[] {
       profileCheck: dk.profileCheck(gate, baseNames),
       relayHolds: await dk.listRelayHolds(store, gate.phoneNumber),
       firmwareRange: firmwareRangeOf(systemFamily),
+      dkCloudEnabled: gate.dkCloudEnabled,
+      dkCloudEntrySystemId: gate.dkCloudEntrySystemId ?? null,
       ...(gate.dksPhone && { dksPhone: gate.dksPhone }),
       ...(gate.connType === 'network_tcp' && {
         netHost: gate.netHost,
@@ -656,6 +787,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         phoneNumber = given ?? (await dk.allocateSyntheticGateKey(store));
       }
       if (target.dksPhone === phoneNumber) delete target.dksPhone;
+      const overlay = dk.checkDkCloudOverlay(body, capsOf(profiled).supportsDkCloud);
       const record = {
         phoneNumber,
         masterCode,
@@ -664,10 +796,16 @@ export function gatesRoutes(modules: Modules): Route[] {
         boardInfo: null,
         ...profiled,
         ...target,
+        dkCloudEnabled: overlay.dkCloudEnabled,
+        ...(overlay.dkCloudEntrySystemId && { dkCloudEntrySystemId: overlay.dkCloudEntrySystemId }),
       };
       const gateConfig = addGateConfig(objectField(body, 'gateConfig') || {}, record);
       const adding = asGate(
-        { ...record, addedBy: session.user, addedAt: new Date().toISOString() },
+        {
+          ...record,
+          addedBy: session.user,
+          addedAt: new Date().toISOString(),
+        },
         'admin',
         session.user,
       );
@@ -679,9 +817,25 @@ export function gatesRoutes(modules: Modules): Route[] {
         const refused = await dksLoginRefusal(link.user, link.pw);
         if (refused) return refused;
       }
+      if (overlay.dkCloudEnabled && overlay.dkCloudEntrySystemId) {
+        const bindingRefused = await verifyDkCloudBinding(
+          { username: link.user, password: link.pw },
+          {
+            entrySystemId: overlay.dkCloudEntrySystemId,
+            wirePhone: dk.wirePhoneOf({ phoneNumber, dksPhone: target.dksPhone }),
+            masterCode,
+          },
+        );
+        if (bindingRefused) return bindingRefused;
+      }
       await dk.beginAddGate(
         store,
-        { ...record, dksPhone: target.dksPhone ?? '' },
+        {
+          ...record,
+          dksPhone: target.dksPhone ?? '',
+          dkCloudEnabled: overlay.dkCloudEnabled,
+          dkCloudEntrySystemId: overlay.dkCloudEntrySystemId,
+        },
         session.user,
         bridgeClaim,
       );
@@ -788,6 +942,7 @@ export function gatesRoutes(modules: Modules): Route[] {
                 boardInfo,
                 serialBaud,
                 ...profiled,
+                dkCloudEnabled: false,
                 addedBy: session.user,
                 addedAt: new Date().toISOString(),
               },
@@ -846,9 +1001,20 @@ export function gatesRoutes(modules: Modules): Route[] {
       } else {
         connType = dk.checkConnTypeForFamily(dk.checkConnType(query.connType), systemFamily);
       }
+      let dkCloudEnabled = false;
+      if (query.dkCloudEnabled !== undefined && query.dkCloudEnabled !== '') {
+        if (query.dkCloudEnabled === 'true' || query.dkCloudEnabled === '1') {
+          dkCloudEnabled = true;
+        } else if (query.dkCloudEnabled === 'false' || query.dkCloudEnabled === '0') {
+          dkCloudEnabled = false;
+        } else {
+          throw dk.httpError('dkCloudEnabled must be true or false', 400);
+        }
+      }
       const capabilities = capsOf({
         connType,
         systemFamily,
+        dkCloudEnabled,
         ...checkedProfile(systemFamily, query),
       });
       return [
@@ -969,6 +1135,8 @@ export function gatesRoutes(modules: Modules): Route[] {
           code: masterCode,
           type: connType,
           link,
+          dkCloudEnabled: nextDkCloudEnabled,
+          dkCloudEntrySystemId: nextDkCloudEntrySystemId,
         } = dk.mergeGateLogin(
           gate,
           loginChange,
@@ -990,28 +1158,66 @@ export function gatesRoutes(modules: Modules): Route[] {
             config.transports,
             transportHooks,
           );
-        // Then the DKS Cloud login check.
         const loginChanged =
           !direct && !clientLocal && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
-        if (loginChanged) {
-          const refused = await dksLoginRefusal(link.user, link.pw);
-          if (refused) return refused;
-        }
-        const next = { masterCode, connType, dksUser: link.user, dksPassword: link.pw, ...target };
+        const next = {
+          masterCode,
+          connType,
+          dksUser: link.user,
+          dksPassword: link.pw,
+          dkCloudEnabled: nextDkCloudEnabled,
+          ...(nextDkCloudEntrySystemId && { dkCloudEntrySystemId: nextDkCloudEntrySystemId }),
+          ...target,
+        };
         const nextBaud = link.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
         const typeChanged = connType !== gate.connType;
         const baudChanged = (gate.serialBaud ?? null) !== nextBaud;
         const targetChanged = (
           ['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud', 'bridgeDevice'] as const
         ).some((key) => (next[key] ?? null) !== (gate[key] ?? null));
+        const overlayChanged =
+          nextDkCloudEnabled !== gate.dkCloudEnabled ||
+          nextDkCloudEntrySystemId !== (gate.dkCloudEntrySystemId ?? null);
+        const enablingOrChangingId =
+          nextDkCloudEnabled &&
+          (!gate.dkCloudEnabled ||
+            nextDkCloudEntrySystemId !== (gate.dkCloudEntrySystemId ?? null));
+        const disablingOverlay = gate.dkCloudEnabled && !nextDkCloudEnabled;
+        const bindingInputChanged =
+          link.user !== gate.dksUser ||
+          (link.dksPhone ?? null) !== (gate.dksPhone ?? null) ||
+          masterCode !== gate.masterCode;
+        // Password-only changes on an enabled gate skip sidecar verification; every send rechecks binding.
+        const needsBindingCheck =
+          nextDkCloudEnabled && (enablingOrChangingId || bindingInputChanged);
+        if (loginChanged) {
+          const refused = await dksLoginRefusal(link.user, link.pw);
+          if (refused) return refused;
+        }
+        if (needsBindingCheck && nextDkCloudEntrySystemId) {
+          const bindingRefused = await verifyDkCloudBinding(
+            { username: link.user, password: link.pw },
+            {
+              entrySystemId: nextDkCloudEntrySystemId,
+              wirePhone: dk.wirePhoneOf({
+                phoneNumber: gate.phoneNumber,
+                dksPhone: target.dksPhone,
+              }),
+              masterCode,
+            },
+          );
+          if (bindingRefused) return bindingRefused;
+        }
         const branch = clientLocal
-          ? typeChanged || baudChanged
+          ? typeChanged || baudChanged || overlayChanged
             ? 'local'
             : 'unchanged'
           : masterCode === gate.masterCode && !typeChanged && !targetChanged
-            ? loginChanged
-              ? 'dksLogin'
-              : 'unchanged'
+            ? overlayChanged
+              ? 'overlay'
+              : loginChanged
+                ? 'dksLogin'
+                : 'unchanged'
             : 'check';
         if (branch === 'check' && connType === 'serial_bridge') {
           const isSameAssignedBridge =
@@ -1029,33 +1235,79 @@ export function gatesRoutes(modules: Modules): Route[] {
           serialDevice: undefined,
           serialBaud: undefined,
           bridgeDevice: undefined,
+          dkCloudEntrySystemId: undefined,
           ...next,
           user: link.user,
           password: link.pw,
         };
-        // Under the gate's lock (and trial's lock when changing targets): the two guards, the profile save and the saves no job makes; database calls only.
+        // Under the gate's lock (and trial's lock when changing targets): the guards, the profile save and the saves no job makes; database calls only.
         let updated = null as dk.GateRecord | null;
         let startedCheck = false;
+        let abandonedOpId = '';
         const refused = await withAccount(
           gate,
           async (claim): Promise<Reply | null> => {
+            await requireSameConnection(gate, { boardProfile: true });
             const refusal =
               (await profileChangeRefusal(gate, profile, connType, link.serialBaud)) ??
               (await connTypeChangeRefusal(gate, connType));
             if (refusal) return [409, { error: refusal }];
+            const bindingTouched = dk.isCloudBindingChanged(gate, {
+              dkCloudEnabled: nextDkCloudEnabled,
+              dkCloudEntrySystemId: nextDkCloudEntrySystemId,
+              connType,
+              dksPhone: link.dksPhone,
+              masterCode,
+              dksUser: link.user,
+            });
+            if (bindingTouched) {
+              const opGuard = await endOperationForBindingChange(store, {
+                phone: gate.phoneNumber,
+                bindingChanged: true,
+                disablingOverlay,
+                readOnly: true,
+              });
+              abandonedOpId = opGuard.abandonedOperationId ?? '';
+            }
             if (profileChanged) await dk.setGateBoardProfile(store, gate.phoneNumber, profile);
             if (branch === 'local') {
-              updated = await dk.updateGateLogin(store, gate.phoneNumber, {
-                connType,
-                serialBaud: nextBaud,
-              });
+              updated = await dk.updateGateLogin(
+                store,
+                gate.phoneNumber,
+                {
+                  connType,
+                  serialBaud: nextBaud,
+                  dkCloudEnabled: false,
+                  dkCloudEntrySystemId: null,
+                },
+                { actor: session.user },
+              );
+              return null;
+            }
+            if (branch === 'overlay') {
+              updated = await dk.updateGateLogin(
+                store,
+                gate.phoneNumber,
+                {
+                  dksUser: link.user,
+                  dksPassword: link.pw,
+                  dkCloudEnabled: nextDkCloudEnabled,
+                  dkCloudEntrySystemId: nextDkCloudEntrySystemId,
+                },
+                { actor: session.user },
+              );
               return null;
             }
             if (branch === 'dksLogin') {
-              await dk.updateGateLogin(store, gate.phoneNumber, {
-                dksUser: link.user,
-                dksPassword: link.pw,
-              });
+              await dk.updateGateLogin(
+                store,
+                gate.phoneNumber,
+                {
+                  dksUser: link.user,
+                  dksPassword: link.pw,
+                },
+                { actor: session.user },
+              );
               return null;
             }
             if (branch === 'check') {
@@ -1078,6 +1330,37 @@ export function gatesRoutes(modules: Modules): Route[] {
               changed: profileChanged,
             },
           ];
+        }
+        if (branch === 'overlay') {
+          const savedOverlay = updated;
+          if (!savedOverlay) throw dk.httpError('Gate update failed', 500);
+          const actionText = !gate.dkCloudEnabled
+            ? 'Enabled DK Cloud'
+            : !nextDkCloudEnabled
+              ? abandonedOpId
+                ? `Disabled DK Cloud (abandoned pending operation ${abandonedOpId})`
+                : 'Disabled DK Cloud'
+              : 'Updated DK Cloud binding';
+          const summary = loginChanged ? `${actionText} and changed DKS login` : actionText;
+          if (!abandonedOpId || loginChanged) {
+            await dk.addEvent(store, gate.phoneNumber, {
+              user: session.user,
+              action: 'login',
+              summary,
+            });
+          }
+          logger('gates').info`${session.user}: ${summary} on gate ${gate.phoneNumber}`;
+          await gateAlert(
+            gate.phoneNumber,
+            'Gate DK Cloud setting changed',
+            `${session.user}: ${summary}.`,
+            'adminAudit',
+          ).catch(logged('email', 'Admin audit alert not sent'));
+          gateEvents.emit(gate.phoneNumber, {
+            type: 'status',
+            status: jobStatusFor(asGate(savedOverlay, gate.role, session.user)),
+          });
+          return [200, { ...(await loginInfo(savedOverlay)), changed: true }];
         }
         if (branch === 'dksLogin') {
           await dk.addEvent(store, gate.phoneNumber, {
@@ -1131,16 +1414,16 @@ export function gatesRoutes(modules: Modules): Route[] {
         async ({ session, gate, body }) => {
           dk.checkConnTypeForFamily('local_serial', gate.systemFamily);
           const adapter = dk.getFamilyAdapter(gate.systemFamily);
-          const masterCode =
+          const bodyMasterCode =
             body.masterCode !== undefined && body.masterCode !== null && body.masterCode !== ''
               ? dk.checkMasterCode(body.masterCode)
-              : gate.masterCode;
+              : undefined;
           const serialBauds = capsOf({ ...gate, connType: 'local_serial' }).serialBauds;
           const serialBaud = dk.checkSerialBaud(
             body.serialBaud !== undefined ? body.serialBaud : gate.serialBaud,
             dk.highestSerialBaud(serialBauds),
           );
-          const codeChanged = masterCode !== gate.masterCode;
+          const codeChanged = bodyMasterCode !== undefined && bodyMasterCode !== gate.masterCode;
           const hasImage =
             body.verifiedImageB64 !== undefined &&
             body.verifiedImageB64 !== null &&
@@ -1174,55 +1457,59 @@ export function gatesRoutes(modules: Modules): Route[] {
           }
           if (!serialBauds.includes(serialBaud))
             return [409, { error: dk.profileUnsupportedMessage(gate, 'serialBauds') }];
-          const priorLogin: dk.GateLoginChange = {
-            connType: gate.connType,
-            masterCode: gate.masterCode,
-            dksUser: gate.dksUser,
-            dksPassword: gate.dksPassword,
-            dksPhone: gate.dksPhone ?? null,
-            netHost: gate.netHost ?? null,
-            netPort: gate.netPort ?? null,
-            serialDevice: gate.serialDevice ?? null,
-            serialBaud: gate.serialBaud ?? null,
-            bridgeDevice: gate.bridgeDevice ?? null,
-          };
           const typeChanged = gate.connType !== 'local_serial';
           const baudChanged = (gate.serialBaud ?? null) !== serialBaud;
-          // The gate's lock (busy: 409) from the guard to the applied image, or to the roll-back when the apply fails.
+          // One transaction covers login, binding-change operation settlement, board info, and image pull.
           let saved = null as dk.GateRecord | null;
           const refused = await withAccount(gate, async (): Promise<Reply | null> => {
+            await requireSameConnection(gate, { boardProfile: true });
             const refusal = await connTypeChangeRefusal(gate, 'local_serial');
             if (refusal) return [409, { error: refusal }];
-            const record = await dk.updateGateLogin(store, gate.phoneNumber, {
-              connType: 'local_serial',
-              masterCode,
-              serialBaud,
-            });
-            if (boardInfo) {
-              await dk.setGateBoardInfo(store, gate.phoneNumber, boardInfo);
-              record.boardInfo = boardInfo;
-            }
-            if (files) {
-              try {
-                const mode = await pulledMode(gate.phoneNumber, files);
-                await recordGateState(gate.phoneNumber, files, mode, masterCode, gate.systemFamily);
-                await applyResidentsPull(
-                  asGate(record, gate.role, session.user),
-                  files,
-                  mode,
-                  () => {},
+            // Lock order: account claim -> serial(phone) -> transaction -> managed_gates FOR UPDATE.
+            return serial(gate.phoneNumber, async (hold): Promise<Reply | null> => {
+              const afterCommit: (() => Promise<void>)[] = [];
+              await dk.transaction(store, async (tx) => {
+                const record = await dk.updateGateLogin(
+                  tx,
+                  gate.phoneNumber,
+                  {
+                    connType: 'local_serial',
+                    ...(bodyMasterCode !== undefined && { masterCode: bodyMasterCode }),
+                    serialBaud,
+                    dkCloudEnabled: false,
+                    dkCloudEntrySystemId: null,
+                  },
+                  { actor: session.user },
                 );
-              } catch (err) {
-                await dk
-                  .updateGateLogin(store, gate.phoneNumber, priorLogin)
-                  .catch(
-                    logged('gates', 'Failed to roll back gate login after local-serial pull error'),
+                if (boardInfo) {
+                  await dk.setGateBoardInfo(tx, gate.phoneNumber, boardInfo);
+                  record.boardInfo = boardInfo;
+                }
+                if (files) {
+                  const mode = await pulledMode(gate.phoneNumber, files, undefined, tx);
+                  await recordGateState(
+                    gate.phoneNumber,
+                    files,
+                    mode,
+                    record.masterCode,
+                    gate.systemFamily,
+                    tx,
                   );
-                throw err;
-              }
-            }
-            saved = record;
-            return null;
+                  await applyResidentsPullLocked(
+                    hold,
+                    asGate(record, gate.role, session.user),
+                    files,
+                    mode,
+                    () => {},
+                    { tx, afterCommit },
+                  );
+                }
+                saved = record;
+              });
+              // Optional pull History/archive writes run after commit (best-effort, matching d3c4138).
+              for (const fn of afterCommit) await fn();
+              return null;
+            });
           });
           if (refused) return refused;
           if (!saved) throw dk.httpError('Gate update failed', 500);
@@ -1253,6 +1540,102 @@ export function gatesRoutes(modules: Modules): Route[] {
         },
         { bodyLimit: LOCAL_SERIAL_BODY_LIMIT },
       ),
+    ),
+
+    // Split DK Cloud discovery routes (closed schemas; never echo masterCode; rate-limited 10/min).
+    webOnly(
+      route('POST', '/api/gates/dk-cloud/discover', 'user', async ({ session, body }) => {
+        if (await dk.isResidentOnlyUser(store, session.user)) {
+          return [403, { error: 'Staff access is required to discover DK Cloud systems.' }];
+        }
+        const rate = await discoverLimiter.consume(`add:${session.user}`);
+        if (!rate.allowed) {
+          return [429, { error: 'Too many DK Cloud discovery requests. Try again in a minute.' }];
+        }
+        const input = parseInput(AddGateDiscoverBodySchema, body);
+        const sidecar = cloudSidecarOrReply();
+        if (!sidecar.ok) return sidecar.reply;
+        const phoneFilter =
+          input.phoneNumber !== undefined && input.phoneNumber.trim() !== ''
+            ? dk.checkPhone(input.phoneNumber)
+            : null;
+        const codeFilter =
+          input.masterCode !== undefined && input.masterCode.trim() !== ''
+            ? dk.checkMasterCode(input.masterCode)
+            : null;
+        let systems: DiscoverEntrySystem[];
+        try {
+          systems = (
+            await sidecar.client.discover({
+              username: input.dksUser,
+              password: input.dksPassword,
+            })
+          ).systems;
+        } catch (err) {
+          return mapDiscoverError(err);
+        }
+        return [
+          200,
+          {
+            systems: systems.map((sys) => {
+              const phoneOk =
+                phoneFilter === null || dk.phoneDigits(sys.systemPhone) === phoneFilter;
+              const codeOk = codeFilter === null || sys.masterCode.trim() === codeFilter;
+              return {
+                id: sys.id,
+                name: sys.entrySystemName,
+                systemPhone: sys.systemPhone,
+                permission: sys.permission,
+                status: sys.status,
+                matched: phoneOk && codeOk,
+              };
+            }),
+          },
+        ];
+      }),
+    ),
+    webOnly(
+      route('POST', `${G}/dk-cloud/discover`, 'gate-admin', async ({ session, gate, body }) => {
+        const rate = await discoverLimiter.consume(`edit:${gate.phoneNumber}:${session.user}`);
+        if (!rate.allowed) {
+          return [429, { error: 'Too many DK Cloud discovery requests. Try again in a minute.' }];
+        }
+        const input = parseInput(EditGateDiscoverBodySchema, body);
+        const sidecar = cloudSidecarOrReply();
+        if (!sidecar.ok) return sidecar.reply;
+        const username = input.dksUser ?? gate.dksUser;
+        const password = input.dksPassword ?? gate.dksPassword;
+        if (!username || !password) {
+          return [400, { error: "The gate's DKS user and password are required" }];
+        }
+        let systems: DiscoverEntrySystem[];
+        try {
+          systems = (await sidecar.client.discover({ username, password })).systems;
+        } catch (err) {
+          return mapDiscoverError(err);
+        }
+        const wirePhone = dk.phoneDigits(dk.wirePhoneOf(gate));
+        const masterCode = gate.masterCode.trim();
+        return [
+          200,
+          {
+            systems: systems
+              .filter(
+                (sys) =>
+                  dk.phoneDigits(sys.systemPhone) === wirePhone &&
+                  sys.masterCode.trim() === masterCode,
+              )
+              .map((sys) => ({
+                id: sys.id,
+                name: sys.entrySystemName,
+                systemPhone: sys.systemPhone,
+                permission: sys.permission,
+                status: sys.status,
+                matched: true,
+              })),
+          },
+        ];
+      }),
     ),
 
     // Gate users (admins only): GET the list; POST { username, password, role } creates an account with access to this

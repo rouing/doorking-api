@@ -342,7 +342,7 @@
             }
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -497,7 +497,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, board-profile blockers, another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`, or `MCP_GUARDRAIL_VIOLATION` when `expectedDiffHash` does not match the current pending diff.",
+            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, send blockers (`SEND_UNSUPPORTED_DK_CLOUD` for DK Cloud gates), another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`, or `MCP_GUARDRAIL_VIOLATION` when `expectedDiffHash` does not match the current pending diff.",
             "content": {
               "application/json": {
                 "schema": {
@@ -507,7 +507,7 @@
             }
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "description": "Service unavailable: `CLOUD_WEB_UNAVAILABLE` when DK Cloud is enabled on the gate and the sidecar is unconfigured or unhealthy, Serial Bridge unavailable (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3117,7 +3117,7 @@
             "$ref": "#/components/responses/Upstream"
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3260,7 +3260,7 @@
             "$ref": "#/components/responses/Upstream"
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`).",
+            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3805,6 +3805,9 @@
           },
           "502": {
             "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServerRestarting"
           }
         },
         "x-auth": "apikey"
@@ -5905,7 +5908,14 @@
             "$ref": "#/components/responses/Conflict"
           },
           "503": {
-            "$ref": "#/components/responses/Upstream"
+            "description": "DKS Cloud, the gate or the camera recorder didn't answer as expected, or the server is restarting (`SERVER_RESTARTING`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -8416,6 +8426,15 @@
                     "pattern": "^\\d{4,15}$",
                     "description": "DKS Cloud only: the System Phone sent to DKS Cloud when it differs from the gate key (two panels sharing one System ID)."
                   },
+                  "dkCloudEnabled": {
+                    "type": "boolean",
+                    "description": "Optional DK Cloud overlay flag for Series 30 DKS Cloud gates."
+                  },
+                  "dkCloudEntrySystemId": {
+                    "type": ["string", "null"],
+                    "pattern": "^[0-9]{1,12}$",
+                    "description": "DK Cloud Entry System ID (1-12 digits). Required when `dkCloudEnabled` is true."
+                  },
                   "netHost": {
                     "type": "string",
                     "description": "network_tcp only: hostname or IP of the gate's network module."
@@ -8488,7 +8507,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict: the gate is already managed here, a connection is running on the DKS login or target, the chosen Serial Bridge is already assigned to another gate, or a radio stick update is running on the bridge (`SB-5`).",
+            "description": "Conflict: the gate is already managed here, a connection is running on the DKS login or target, the requested DK Cloud Entry System ID is already assigned to another gate (`DK_CLOUD_ID_CONFLICT`), the chosen Serial Bridge is already assigned to another gate, or a radio stick update is running on the bridge (`SB-5`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8498,7 +8517,7 @@
             }
           },
           "503": {
-            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`).",
+            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8688,6 +8707,403 @@
         }
       }
     },
+    "/api/gates/dk-cloud/discover": {
+      "post": {
+        "tags": ["Gate"],
+        "summary": "Discover DK Cloud entry systems for Add Gate",
+        "description": "Lists entry systems visible to the supplied DK Cloud credentials for staff adding a new gate. Rate-limited to 10 requests per minute. Never echoes master codes.",
+        "operationId": "postGatesDkCloudDiscover",
+        "x-auth": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dksUser", "dksPassword"],
+                "properties": {
+                  "dksUser": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "dksPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "minLength": 1
+                  },
+                  "phoneNumber": {
+                    "type": "string"
+                  },
+                  "masterCode": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Discovered DK Cloud entry systems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["systems"],
+                  "properties": {
+                    "systems": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DkCloudDiscoverSystem"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "description": "DK Cloud sidecar unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DK Cloud sidecar busy, or the server is restarting (`SERVER_RESTARTING`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "DK Cloud sidecar timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/dk-cloud/discover": {
+      "post": {
+        "tags": ["Gate Admin"],
+        "summary": "Discover matching DK Cloud entry systems for an existing gate",
+        "description": "Lists entry systems matching the stored gate's wire phone number and master code. Accepts optional credential overrides only; never exposes sibling gates or master codes. Requires recent passkey step-up and is rate-limited to 10 requests per minute.",
+        "operationId": "postGatesByPhoneDkCloudDiscover",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "dksUser": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "dksPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching DK Cloud entry systems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["systems"],
+                  "properties": {
+                    "systems": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DkCloudDiscoverSystem"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "description": "DK Cloud sidecar unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DK Cloud sidecar busy, or the server is restarting (`SERVER_RESTARTING`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "DK Cloud sidecar timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/cloud-snapshots": {
+      "get": {
+        "tags": ["Gate Admin"],
+        "summary": "List retained DK Cloud portal snapshots",
+        "description": "Lists metadata for retained pre-apply and pre-overwrite DK Cloud portal snapshots for a gate, newest first.",
+        "operationId": "getGatesByPhoneCloudSnapshots",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retained portal snapshot summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["snapshots"],
+                  "properties": {
+                    "snapshots": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CloudSnapshotSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/cloud-snapshots/{id}": {
+      "get": {
+        "tags": ["Gate Admin"],
+        "summary": "Get a retained DK Cloud portal snapshot",
+        "description": "Returns one retained DK Cloud portal snapshot including its stored projection payload.",
+        "operationId": "getGatesByPhoneCloudSnapshotsById",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Portal snapshot detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["snapshot"],
+                  "properties": {
+                    "snapshot": {
+                      "$ref": "#/components/schemas/CloudSnapshotRecord"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/gates/{phone}/cloud-snapshots/{id}/restore": {
+      "post": {
+        "tags": ["Gate Admin"],
+        "summary": "Restore a DK Cloud portal snapshot into the working copy",
+        "description": "Rebuilds the working copy from a retained DK Cloud portal snapshot on top of the current base copy, respecting running sends and returning `restored` and `notRestored` lists. Requires recent passkey step-up.",
+        "operationId": "postGatesByPhoneCloudSnapshotsByIdRestore",
+        "x-auth": "session",
+        "x-role": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "nativeSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/phone"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshot restored into the working copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["snapshot", "restored", "notRestored", "status"],
+                  "properties": {
+                    "snapshot": {
+                      "$ref": "#/components/schemas/CloudSnapshotSummary"
+                    },
+                    "restored": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "notRestored": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/Cache"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict: a DK Cloud send is currently running or settling (`CLOUD_OPERATION_ACTIVE`), or there is no editable base copy to restore onto.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/gate-capabilities": {
       "get": {
         "tags": ["Gate"],
@@ -8721,6 +9137,9 @@
           },
           {
             "$ref": "#/components/parameters/fallbackConnType"
+          },
+          {
+            "$ref": "#/components/parameters/dkCloudEnabled"
           }
         ],
         "responses": {
@@ -8890,6 +9309,15 @@
                     "pattern": "^\\d{4,15}$",
                     "description": "DKS Cloud only: the System Phone sent to DKS Cloud when it differs from the gate key (two panels sharing one System ID)."
                   },
+                  "dkCloudEnabled": {
+                    "type": "boolean",
+                    "description": "Optional DK Cloud overlay flag. Enabling verifies binding via the sidecar; disabling works offline and clears `dkCloudEntrySystemId`."
+                  },
+                  "dkCloudEntrySystemId": {
+                    "type": ["string", "null"],
+                    "pattern": "^[0-9]{1,12}$",
+                    "description": "Bound DK Cloud Entry System ID (1-12 digits). Omit to keep the stored value."
+                  },
                   "netHost": {
                     "type": "string",
                     "description": "network_tcp only: hostname or IP of the gate's network module."
@@ -8958,7 +9386,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict: another operation holds the gate's lock (or a stick update is running), the chosen Serial Bridge is already assigned to another gate (`SB-5`), a board profile change would remove a feature in use (Anti-Pass Back, Tracker, 255 area codes, the remaining `serialBaud`, or a relay with a recorded hold), or the request would change to a connection type without live relay control while a relay hold is recorded (naming each relay). A `409` can follow a saved board profile when the request ends in a check pull and the gate became busy; clients should re-read `GET /api/gates/{phone}/login` after any `409` of this operation.",
+            "description": "Conflict: another operation holds the gate's lock (or a stick update is running), a DK Cloud send is active or waiting to settle (`CLOUD_OPERATION_ACTIVE`), the requested DK Cloud Entry System ID is already assigned to another gate (`DK_CLOUD_ID_CONFLICT`), the chosen Serial Bridge is already assigned to another gate (`SB-5`), a board profile change would remove a feature in use (Anti-Pass Back, Tracker, 255 area codes, the remaining `serialBaud`, or a relay with a recorded hold), or the request would change to a connection type without live relay control while a relay hold is recorded (naming each relay). A `409` can follow a saved board profile when the request ends in a check pull and the gate became busy; clients should re-read `GET /api/gates/{phone}/login` after any `409` of this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8968,7 +9396,7 @@
             }
           },
           "503": {
-            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`).",
+            "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9070,7 +9498,7 @@
         "tags": ["Gate Admin"],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
         "operationId": "postGatesByPhoneLocalSyncBegin",
-        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Passing `forceOverwrite` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested while `capabilities.writesEnabled` is `false` or board-profile blockers exist, or when another operation holds the gate's lock or lease.",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Passing `forceOverwrite` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested on a DK Cloud gate (`SEND_UNSUPPORTED_DK_CLOUD`), while `capabilities.writesEnabled` is `false`, or while send blockers exist, or when another operation holds the gate's lock or lease.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9217,13 +9645,20 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: `SEND_UNSUPPORTED_DK_CLOUD` when `what` is `send` on a DK Cloud gate or while DK Cloud blocks sending, `SEND_BLOCKED_PROFILE`, `localRelays` disabled, `writesEnabled` disabled, duplicates/conflicts, stale connection, or another operation holding the gate's lock or lease.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
           },
           "503": {
-            "description": "Server is restarting"
+            "$ref": "#/components/responses/ServerRestarting"
           }
         }
       }
@@ -9867,7 +10302,7 @@
             "$ref": "#/components/responses/Conflict"
           },
           "503": {
-            "description": "Email is not configured for this gate.",
+            "description": "Email is not configured for this gate, or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11137,7 +11572,7 @@
             }
           },
           "503": {
-            "description": "The gate is offline right now (`BRIDGE_OFFLINE_RESIDENT` when a Serial Bridge is offline, not ready, busy, missing, or revoked).",
+            "description": "The gate is offline right now (`BRIDGE_OFFLINE_RESIDENT` when a Serial Bridge is offline, not ready, busy, missing, or revoked), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15923,7 +16358,7 @@
             }
           },
           "503": {
-            "description": "Gate bridge is offline (`BRIDGE_OFFLINE`).",
+            "description": "Gate bridge is offline (`BRIDGE_OFFLINE`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15935,7 +16370,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "enum": ["BRIDGE_OFFLINE"]
+                      "enum": ["BRIDGE_OFFLINE", "SERVER_RESTARTING"]
                     }
                   }
                 }
@@ -16229,7 +16664,7 @@
             }
           },
           "503": {
-            "description": "Alexa event gateway credentials are not configured (`ALEXA_EVENTS_NOT_CONFIGURED`).",
+            "description": "Alexa event gateway credentials are not configured (`ALEXA_EVENTS_NOT_CONFIGURED`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16241,7 +16676,7 @@
                     },
                     "code": {
                       "type": "string",
-                      "enum": ["ALEXA_EVENTS_NOT_CONFIGURED"]
+                      "enum": ["ALEXA_EVENTS_NOT_CONFIGURED", "SERVER_RESTARTING"]
                     }
                   }
                 }
@@ -18198,6 +18633,16 @@
           "$ref": "#/components/schemas/MemPlus"
         }
       },
+      "dkCloudEnabled": {
+        "name": "dkCloudEnabled",
+        "in": "query",
+        "required": false,
+        "description": "Whether the hypothetical gate has DK Cloud enabled (`true`, `false`, `1`, or `0`).",
+        "schema": {
+          "type": "string",
+          "enum": ["true", "false", "1", "0"]
+        }
+      },
       "bridgeLogsSince": {
         "name": "since",
         "in": "query",
@@ -18421,7 +18866,7 @@
         }
       },
       "BridgeOffline": {
-        "description": "Service Unavailable (`AC-30`: `BRIDGE_OFFLINE` when the bridge is not connected, or `BRIDGE_NOT_READY` / `BRIDGE_BUSY` / `BRIDGE_RADIO_LINE_BUSY` / `BRIDGE_USB_UNPLUGGED`).",
+        "description": "Service Unavailable (`AC-30`: `BRIDGE_OFFLINE` when the bridge is not connected, or `BRIDGE_NOT_READY` / `BRIDGE_BUSY` / `BRIDGE_RADIO_LINE_BUSY` / `BRIDGE_USB_UNPLUGGED`, or `SERVER_RESTARTING` when the server is restarting).",
         "content": {
           "application/json": {
             "schema": {
@@ -18439,6 +18884,16 @@
             }
           }
         }
+      },
+      "ServerRestarting": {
+        "description": "Service Unavailable (`SERVER_RESTARTING`): the server is restarting and not accepting new work or non-critical browser USB lease updates.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -18450,7 +18905,7 @@
           },
           "code": {
             "type": "string",
-            "description": "Machine-readable UPPER_SNAKE_CASE error code (e.g., USER_SHARED_ACROSS_GATES, SERVER_ADMIN_REQUIRED, STRONG_AUTH_REQUIRED, REAUTH_REQUIRED, LAST_GATE_ADMIN, LAST_SERVER_ADMIN, ACCOUNT_ACCESS_CHANGED, COREDUMP_TIMEOUT, MCP_GUARDRAIL_VIOLATION)."
+            "description": "Machine-readable UPPER_SNAKE_CASE error code (e.g., USER_SHARED_ACROSS_GATES, SERVER_ADMIN_REQUIRED, STRONG_AUTH_REQUIRED, REAUTH_REQUIRED, LAST_GATE_ADMIN, LAST_SERVER_ADMIN, ACCOUNT_ACCESS_CHANGED, COREDUMP_TIMEOUT, MCP_GUARDRAIL_VIOLATION, SERVER_RESTARTING)."
           },
           "reason": {
             "type": "string"
@@ -19503,6 +19958,10 @@
               }
             ],
             "description": "Stored MemPLUS flag (`null` = Not set)."
+          },
+          "dkCloudEnabled": {
+            "type": "boolean",
+            "description": "Whether the DK Cloud overlay is enabled on this gate."
           }
         }
       },
@@ -19541,8 +20000,24 @@
           },
           "errorCode": {
             "type": "string",
-            "enum": ["BOARD_CHANGED_OUT_OF_BAND", "LOCAL_RELAY_UNCONFIRMED"],
-            "description": "Optional machine-readable failure code when the client offers its own recovery action (`BOARD_CHANGED_OUT_OF_BAND`: Pull, or send again with `forceOverwrite`; `LOCAL_RELAY_UNCONFIRMED`: local RS-232 relay outcome could not be confirmed after dispatch)."
+            "enum": [
+              "BOARD_CHANGED_OUT_OF_BAND",
+              "LOCAL_RELAY_UNCONFIRMED",
+              "CLOUD_STATE_CONFLICT",
+              "CLOUD_PARTIAL_APPLY",
+              "CLOUD_TRANSMIT_UNKNOWN"
+            ],
+            "description": "Optional machine-readable failure code when the client offers its own recovery action (`BOARD_CHANGED_OUT_OF_BAND`: Pull, or send again with `forceOverwrite`; `LOCAL_RELAY_UNCONFIRMED`: local RS-232 relay outcome could not be confirmed after dispatch; `CLOUD_STATE_CONFLICT`, `CLOUD_PARTIAL_APPLY`, `CLOUD_TRANSMIT_UNKNOWN`: DK Cloud send failures paired with `recovery` and optional sanitized `conflicts`)."
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/CloudRecoveryAction"
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudConflictItem"
+            },
+            "description": "Optional sanitized DK Cloud conflict entries (never includes portal IDs, values, or notes)."
           },
           "busyElsewhere": {
             "type": "boolean",
@@ -19566,6 +20041,91 @@
           }
         },
         "required": ["state", "log", "percent", "phase"]
+      },
+      "CloudRecoveryAction": {
+        "type": "string",
+        "enum": ["overwrite", "retry", "repair_in_portal", "check_pull"],
+        "description": "Recovery action offered by clients for a failed or conflicted DK Cloud send."
+      },
+      "CloudConflictItem": {
+        "type": "object",
+        "description": "Sanitized DK Cloud conflict entry (never includes portal IDs, values, or notes).",
+        "required": ["kind", "fields"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["resident", "vendor", "card", "setting", "schedule"]
+          },
+          "directoryCode": {
+            "type": "string",
+            "description": "Directory code for the conflicted record (`\"\"` when blank on the portal)."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SendBlocker": {
+        "type": "object",
+        "description": "One reason a send is blocked (board profile or DK Cloud).",
+        "required": ["source", "code", "message"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["board_profile", "dk_cloud"],
+            "description": "Subsystem that refused the send."
+          },
+          "code": {
+            "type": "string",
+            "description": "UPPER_SNAKE_CASE refusal code."
+          },
+          "change": {
+            "type": "object",
+            "description": "Optional pending change that triggered the blocker.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "change": {
+                "type": "string",
+                "enum": ["added", "removed", "changed"]
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "fieldKey": {
+                      "type": "string"
+                    },
+                    "secret": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "message": {
+            "type": "string",
+            "description": "Plain-English explanation of why the send is blocked."
+          }
+        }
       },
       "SendPreview": {
         "type": "object",
@@ -19628,40 +20188,11 @@
               }
             }
           },
-          "profileBlockers": {
+          "sendBlockers": {
             "type": "array",
-            "description": "Changes in the working copy that are blocked by the gate's board profile (empty array when nothing blocks).",
+            "description": "Reasons the working copy cannot currently be sent (empty array when nothing blocks).",
             "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "label": {
-                  "type": "string"
-                },
-                "change": {
-                  "type": "string",
-                  "enum": ["added", "removed", "changed"]
-                },
-                "fields": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "field": {
-                        "type": "string"
-                      },
-                      "from": {
-                        "type": "string"
-                      },
-                      "to": {
-                        "type": "string"
-                      }
-                    }
-                  }
-                }
-              }
+              "$ref": "#/components/schemas/SendBlocker"
             }
           },
           "bridgeUnsafeSection": {
@@ -19673,6 +20204,18 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "Server-computed canonical SHA-256 hash of the pending send diff."
+          },
+          "portalReconcilePending": {
+            "type": "boolean",
+            "description": "True when the latest writer on the current DK Cloud binding has not verified and the next send will reconcile the portal."
+          },
+          "nonBinaryPending": {
+            "type": "boolean",
+            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding."
+          },
+          "clockWarning": {
+            "type": "boolean",
+            "description": "True when the next DK Cloud send will run a full transfer that sets the board clock."
           }
         }
       },
@@ -19914,6 +20457,14 @@
           "edited": {
             "type": "boolean",
             "description": "the working copy has changes not sent to the gate"
+          },
+          "portalReconcilePending": {
+            "type": "boolean",
+            "description": "True when the latest writer on the current DK Cloud binding has not verified and the next send will reconcile the portal."
+          },
+          "nonBinaryPending": {
+            "type": "boolean",
+            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding."
           },
           "conflicts": {
             "type": "array",
@@ -22107,6 +22658,8 @@
           "supportsRelay0",
           "supportsCards",
           "supportsSecurityLevels",
+          "supportsDkCloud",
+          "supportsLocalSerialSend",
           "serialBauds",
           "localRelays",
           "manualRelayRefreshOnly"
@@ -22243,6 +22796,14 @@
             "type": "boolean",
             "description": "Whether the gate supports per-resident security levels (0-30). `false` on `series1812` (it uses time zones instead) and on the board profiles that remove security levels."
           },
+          "supportsDkCloud": {
+            "type": "boolean",
+            "description": "True only when the gate can use the DK Cloud overlay (Series 30 SOAP)."
+          },
+          "supportsLocalSerialSend": {
+            "type": "boolean",
+            "description": "True when Web Serial Send is allowed (`false` when DK Cloud is enabled)."
+          },
           "serialBauds": {
             "type": "array",
             "items": {
@@ -22283,7 +22844,9 @@
           "memPlus",
           "profileCheck",
           "relayHolds",
-          "firmwareRange"
+          "firmwareRange",
+          "dkCloudEnabled",
+          "dkCloudEntrySystemId"
         ],
         "properties": {
           "dksUser": {
@@ -22301,6 +22864,15 @@
           "changed": {
             "type": "boolean",
             "description": "PUT only: whether the request saved anything, including the board profile (200 replies)."
+          },
+          "dkCloudEnabled": {
+            "type": "boolean",
+            "description": "Whether the DK Cloud overlay is enabled on this gate."
+          },
+          "dkCloudEntrySystemId": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9]{1,12}$",
+            "description": "Bound DK Cloud Entry System ID (admin-only; null when disabled)."
           },
           "dksPhone": {
             "type": "string",
@@ -22413,7 +22985,8 @@
           "serialEnabled",
           "bridgeEnabled",
           "bridgeHost",
-          "radioUpdateEnabled"
+          "radioUpdateEnabled",
+          "cloudWebEnabled"
         ],
         "description": "Which direct gate links this server allows (the allow lists themselves are never shown).",
         "properties": {
@@ -22440,6 +23013,10 @@
           "radioUpdateEnabled": {
             "type": "boolean",
             "description": "Whether USB LoRa stick firmware updates through the bridge are enabled on this server."
+          },
+          "cloudWebEnabled": {
+            "type": "boolean",
+            "description": "Whether the DK Cloud web sidecar transport is configured and enabled on this server (`CLOUD_SIDECAR_URL`, `CLOUD_SIDECAR_TOKEN`, and valid phase timeouts)."
           }
         }
       },
@@ -22735,7 +23312,8 @@
           "BRIDGE_SAVE_FAILED",
           "BRIDGE_ADMIN_REFUSED",
           "BRIDGE_ADMIN_LOST",
-          "BRIDGE_ADMIN_TIMEOUT"
+          "BRIDGE_ADMIN_TIMEOUT",
+          "SERVER_RESTARTING"
         ],
         "description": "Machine-readable `AC-30` remote administration error code."
       },
@@ -25429,6 +26007,73 @@
             "type": "string"
           }
         }
+      },
+      "DkCloudDiscoverSystem": {
+        "type": "object",
+        "required": ["id", "name", "systemPhone", "permission", "status", "matched"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "systemPhone": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CloudSnapshotSummary": {
+        "type": "object",
+        "required": ["id", "phone", "operationId", "entrySystemId", "reason", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "entrySystemId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["pre_apply", "pre_overwrite"]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CloudSnapshotRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CloudSnapshotSummary"
+          },
+          {
+            "type": "object",
+            "required": ["projection"],
+            "properties": {
+              "projection": {
+                "type": "object"
+              }
+            }
+          }
+        ]
       }
     }
   }

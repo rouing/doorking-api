@@ -1,0 +1,1867 @@
+{
+  "routeErrors": {
+    "GET /health": [
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      }
+    ],
+    "POST /internal/v1/discover": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 401,
+        "code": "AUTH_FAILED"
+      },
+      {
+        "status": 401,
+        "code": "SESSION_EXPIRED"
+      },
+      {
+        "status": 409,
+        "code": "CLOUD_STATE_CONFLICT"
+      },
+      {
+        "status": 422,
+        "code": "CLOUD_VALIDATION_ERROR"
+      },
+      {
+        "status": 502,
+        "code": "CLOUD_INCOMPLETE_READ"
+      },
+      {
+        "status": 502,
+        "code": "CLOUD_TRANSPORT_ERROR"
+      },
+      {
+        "status": 503,
+        "code": "SIDECAR_BUSY"
+      },
+      {
+        "status": 504,
+        "code": "TIMEOUT"
+      }
+    ],
+    "POST /internal/v1/operations": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      },
+      {
+        "status": 409,
+        "code": "OPERATION_PAYLOAD_MISMATCH"
+      },
+      {
+        "status": 503,
+        "code": "SIDECAR_BUSY"
+      }
+    ],
+    "POST /internal/v1/operations/:id/lease": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      }
+    ],
+    "POST /internal/v1/operations/:id/apply": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "BINDING_MISMATCH"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      },
+      {
+        "status": 409,
+        "code": "OPERATION_PAYLOAD_MISMATCH"
+      },
+      {
+        "status": 503,
+        "code": "SIDECAR_BUSY"
+      }
+    ],
+    "POST /internal/v1/operations/:id/transmit": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "BINDING_MISMATCH"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      },
+      {
+        "status": 409,
+        "code": "OPERATION_PAYLOAD_MISMATCH"
+      },
+      {
+        "status": 503,
+        "code": "SIDECAR_BUSY"
+      }
+    ],
+    "GET /internal/v1/operations/:id": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      }
+    ],
+    "GET /internal/v1/operations/:id/projection": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "PROJECTION_NOT_READY"
+      }
+    ],
+    "POST /internal/v1/operations/:id/card-notes": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 413,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 401,
+        "code": "SESSION_EXPIRED"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      },
+      {
+        "status": 503,
+        "code": "SIDECAR_BUSY"
+      }
+    ],
+    "GET /internal/v1/operations/:id/card-notes": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "PROJECTION_NOT_READY"
+      }
+    ],
+    "POST /internal/v1/operations/:id/cancel": [
+      {
+        "status": 400,
+        "code": "BAD_REQUEST"
+      },
+      {
+        "status": 400,
+        "code": "VALIDATION_ERROR"
+      },
+      {
+        "status": 401,
+        "code": "UNAUTHORIZED"
+      },
+      {
+        "status": 500,
+        "code": "INTERNAL_ERROR"
+      },
+      {
+        "status": 404,
+        "code": "OPERATION_NOT_FOUND"
+      },
+      {
+        "status": 409,
+        "code": "CANNOT_CANCEL_AFTER_TRANSMIT"
+      },
+      {
+        "status": 409,
+        "code": "INVALID_PHASE"
+      }
+    ]
+  },
+  "entries": [
+    {
+      "name": "health-ok-200",
+      "method": "GET",
+      "path": "/health",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "ok": true,
+        "uptimeMs": 0,
+        "activeSessions": 0,
+        "maxSessions": 1,
+        "browserConnected": false
+      }
+    },
+    {
+      "name": "discover-unauthorized-401",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 401,
+      "responseBody": {
+        "code": "UNAUTHORIZED",
+        "message": "Missing or invalid internal token."
+      }
+    },
+    {
+      "name": "bad-request-400",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": null,
+      "status": 400,
+      "responseBody": {
+        "code": "BAD_REQUEST",
+        "message": "Invalid request."
+      }
+    },
+    {
+      "name": "route-not-found-404",
+      "method": "GET",
+      "path": "/internal/v1/does-not-exist",
+      "requestBody": null,
+      "status": 404,
+      "responseBody": {
+        "code": "NOT_FOUND",
+        "message": "Route not found."
+      }
+    },
+    {
+      "name": "discover-validation-400",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {
+        "extra": true
+      },
+      "status": 400,
+      "responseBody": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid request payload.",
+        "details": {
+          "issues": [
+            {
+              "path": "",
+              "code": "unrecognized_keys"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "discover-ok-200",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 200,
+      "responseBody": {
+        "systems": [
+          {
+            "id": "10001",
+            "entrySystemName": "Synthetic Contract Gate",
+            "systemPhone": "5550100",
+            "masterCode": "1234",
+            "permission": "Admin",
+            "status": "Active"
+          }
+        ]
+      }
+    },
+    {
+      "name": "operation-not-found-404",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-missing",
+      "requestBody": null,
+      "status": 404,
+      "responseBody": {
+        "code": "OPERATION_NOT_FOUND",
+        "message": "Operation not found."
+      }
+    },
+    {
+      "name": "lease-not-found-404",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-missing/lease",
+      "requestBody": {
+        "grantUntil": 1798589170000
+      },
+      "status": 404,
+      "responseBody": {
+        "code": "OPERATION_NOT_FOUND",
+        "message": "Operation not found."
+      }
+    },
+    {
+      "name": "preflight-grant-too-small-400",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-short",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798588979999
+      },
+      "status": 400,
+      "responseBody": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid request payload.",
+        "details": {
+          "command": "preflight",
+          "min": 180000
+        }
+      }
+    },
+    {
+      "name": "preflight-accepted-202",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-main",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "preflight-busy-503",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-busy",
+        "binding": {
+          "entrySystemId": "10002",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 503,
+      "responseBody": {
+        "code": "SIDECAR_BUSY",
+        "message": "Sidecar session pool is busy."
+      }
+    },
+    {
+      "name": "preflight-repeat-202",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-main",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "preflight-mismatch-409",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-main",
+        "binding": {
+          "entrySystemId": "10002",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 409,
+      "responseBody": {
+        "code": "OPERATION_PAYLOAD_MISMATCH",
+        "message": "Operation payload does not match the initial request."
+      }
+    },
+    {
+      "name": "status-preflight-ready-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "progress": {
+          "completed": 1,
+          "total": 1
+        },
+        "appliedSteps": [],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": null,
+        "grantUntil": 1798589170000,
+        "error": null
+      }
+    },
+    {
+      "name": "projection-preflight-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/projection?phase=preflight",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight",
+        "fetchedAt": "2026-12-30T00:00:00.000Z",
+        "projection": {
+          "residents": [],
+          "vendors": [],
+          "residentSettings": {
+            "residentHeader": "preflight",
+            "vendorHeader": "Vendors"
+          },
+          "systemInfo": {
+            "memory": "100",
+            "talkTime": "1:00",
+            "digitsInDirCode": "3",
+            "antiPassBackEnabled": false,
+            "serviceType": "IP",
+            "modelNumber": "1835",
+            "areaCodes": "10 Area Codes",
+            "areaCodesOptions": ["10 Area Codes", "20 Area Codes"],
+            "dialFirst": "1",
+            "relays": [],
+            "transactionsEnabled": true,
+            "interfaceWith": false,
+            "trackerEnabled": false,
+            "multipleSystems": false,
+            "baudRate": "9600",
+            "timeZone": "CST"
+          },
+          "holdOpen": [],
+          "securityLevels": {},
+          "antiPassBack": {
+            "mode": "Off",
+            "modeOptions": ["Off", "Standard"],
+            "recordFacilityCounterEvery": "Never",
+            "recordFacilityCounterEveryOptions": ["Never", "Hourly"],
+            "relaysIn": {},
+            "relaysOut": {},
+            "resyncAllDevices": false,
+            "enableResyncList": false,
+            "resyncList": ["", "", "", "", ""],
+            "resetFacilityCounter": false,
+            "facilityCounter": "",
+            "enableScheduledResyncAll": false,
+            "scheduledResyncDays": {
+              "sun": false,
+              "mon": false,
+              "tue": false,
+              "wed": false,
+              "thu": false,
+              "fri": false,
+              "sat": false
+            },
+            "scheduledResyncTime": "00:00"
+          },
+          "relaysConfig": {
+            "relays": [],
+            "tracker1Available": false,
+            "tracker1Enabled": false,
+            "tracker2Available": false,
+            "tracker2Enabled": false
+          },
+          "deviceAssociations": [],
+          "facilityCodes": {
+            "enabled": false,
+            "codes": []
+          },
+          "holidays": {
+            "holidaysForSecurityLevels": false,
+            "holidays": []
+          },
+          "systemMessage": {
+            "mode": "Single Line",
+            "singleLineMessage": "preflight",
+            "singleLineInstructions": "",
+            "eightLineMessages": ["", "", "", ""],
+            "eightLineInstructions": ["", "", "", ""]
+          },
+          "relayElevator": {
+            "matrix": {}
+          },
+          "elevatorReferences": [],
+          "fetchedAt": "2026-12-30T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "projection-applied-not-ready-409",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/projection?phase=applied",
+      "requestBody": null,
+      "status": 409,
+      "responseBody": {
+        "code": "PROJECTION_NOT_READY",
+        "message": "Requested projection is not ready yet."
+      }
+    },
+    {
+      "name": "lease-renewed-200",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/lease",
+      "requestBody": {
+        "grantUntil": 1798589230000
+      },
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": [],
+        "grantUntil": 1798589230000
+      }
+    },
+    {
+      "name": "lease-unchanged-200",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/lease",
+      "requestBody": {
+        "grantUntil": 1798589170000
+      },
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": [],
+        "grantUntil": 1798589230000
+      }
+    },
+    {
+      "name": "card-notes-not-ready-409",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": null,
+      "status": 409,
+      "responseBody": {
+        "code": "PROJECTION_NOT_READY",
+        "message": "Requested projection is not ready yet."
+      }
+    },
+    {
+      "name": "card-notes-grant-too-small-400",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798588979999
+      },
+      "status": 400,
+      "responseBody": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid request payload.",
+        "details": {
+          "command": "card-notes",
+          "min": 180000
+        }
+      }
+    },
+    {
+      "name": "card-notes-start-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798589230000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "card-notes-running-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": [],
+        "status": "running",
+        "completed": 0,
+        "total": 1,
+        "grantUntil": 1798589230000
+      }
+    },
+    {
+      "name": "card-notes-repeat-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798589230000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "card-notes-busy-503",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "vendor",
+            "directoryCode": "900"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798589230000
+      },
+      "status": 503,
+      "responseBody": {
+        "code": "SIDECAR_BUSY",
+        "message": "Sidecar session pool is busy."
+      }
+    },
+    {
+      "name": "card-notes-done-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": [],
+        "status": "done",
+        "completed": 1,
+        "total": 1,
+        "grantUntil": 1798589230000,
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101",
+            "cards": [
+              {
+                "device": "12345",
+                "notes": "Gate card"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "card-notes-fail-start-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "vendor",
+            "directoryCode": "900"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798589230000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "card-notes-failed-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/card-notes",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "preflight_ready",
+        "applyCompleted": false,
+        "appliedSteps": [],
+        "status": "failed",
+        "completed": 0,
+        "total": 1,
+        "grantUntil": 1798589230000,
+        "error": {
+          "code": "CLOUD_INCOMPLETE_READ",
+          "message": "DK Cloud returned an incomplete response."
+        }
+      }
+    },
+    {
+      "name": "apply-binding-mismatch-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/apply",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10002",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101",
+            "before": {
+              "fields": {
+                "name": "Alice",
+                "hide": false,
+                "areaCode": "555",
+                "phone": "555-0101",
+                "directoryCode": "101",
+                "entryCode": "1111",
+                "securityLevel": "02",
+                "floor": "",
+                "elevatorRefno": "",
+                "notes": "Front gate"
+              },
+              "cards": [
+                {
+                  "device": "12345",
+                  "notes": "Gate card"
+                }
+              ]
+            }
+          }
+        ],
+        "steps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "tab": "resident",
+            "directoryCode": "101",
+            "device": "12345"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "data": {
+              "name": "Bob",
+              "directoryCode": "102",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "directoryCode": "101",
+            "data": {
+              "name": "Alice Updated",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "tab": "resident",
+            "directoryCode": "102",
+            "data": {
+              "device": "67890",
+              "notes": "New card"
+            }
+          }
+        ],
+        "stepTimeoutMs": 60000,
+        "grantUntil": 1798589230000
+      },
+      "status": 409,
+      "responseBody": {
+        "code": "BINDING_MISMATCH",
+        "message": "Entry system binding does not match the target gate."
+      }
+    },
+    {
+      "name": "apply-grant-too-small-400",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/apply",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101",
+            "before": {
+              "fields": {
+                "name": "Alice",
+                "hide": false,
+                "areaCode": "555",
+                "phone": "555-0101",
+                "directoryCode": "101",
+                "entryCode": "1111",
+                "securityLevel": "02",
+                "floor": "",
+                "elevatorRefno": "",
+                "notes": "Front gate"
+              },
+              "cards": [
+                {
+                  "device": "12345",
+                  "notes": "Gate card"
+                }
+              ]
+            }
+          }
+        ],
+        "steps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "tab": "resident",
+            "directoryCode": "101",
+            "device": "12345"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "data": {
+              "name": "Bob",
+              "directoryCode": "102",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "directoryCode": "101",
+            "data": {
+              "name": "Alice Updated",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "tab": "resident",
+            "directoryCode": "102",
+            "data": {
+              "device": "67890",
+              "notes": "New card"
+            }
+          }
+        ],
+        "stepTimeoutMs": 60000,
+        "grantUntil": 1798588979999
+      },
+      "status": 400,
+      "responseBody": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid request payload.",
+        "details": {
+          "command": "apply",
+          "min": 180000
+        }
+      }
+    },
+    {
+      "name": "apply-accepted-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/apply",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101",
+            "before": {
+              "fields": {
+                "name": "Alice",
+                "hide": false,
+                "areaCode": "555",
+                "phone": "555-0101",
+                "directoryCode": "101",
+                "entryCode": "1111",
+                "securityLevel": "02",
+                "floor": "",
+                "elevatorRefno": "",
+                "notes": "Front gate"
+              },
+              "cards": [
+                {
+                  "device": "12345",
+                  "notes": "Gate card"
+                }
+              ]
+            }
+          }
+        ],
+        "steps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "tab": "resident",
+            "directoryCode": "101",
+            "device": "12345"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "data": {
+              "name": "Bob",
+              "directoryCode": "102",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "directoryCode": "101",
+            "data": {
+              "name": "Alice Updated",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "tab": "resident",
+            "directoryCode": "102",
+            "data": {
+              "device": "67890",
+              "notes": "New card"
+            }
+          }
+        ],
+        "stepTimeoutMs": 60000,
+        "grantUntil": 1798589230000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "applying",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "status-applying-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "applying",
+        "applyCompleted": false,
+        "progress": {
+          "completed": 0,
+          "total": 4,
+          "currentStep": "s1-del-dev"
+        },
+        "appliedSteps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "status": "indeterminate",
+            "at": "2026-12-30T00:00:00.000Z"
+          }
+        ],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": null,
+        "grantUntil": 1798589230000,
+        "error": null
+      }
+    },
+    {
+      "name": "status-applied-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "applied",
+        "applyCompleted": true,
+        "progress": {
+          "completed": 4,
+          "total": 4
+        },
+        "appliedSteps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          }
+        ],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": null,
+        "grantUntil": 1798589230000,
+        "error": null
+      }
+    },
+    {
+      "name": "projection-applied-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main/projection?phase=applied",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "applied",
+        "fetchedAt": "2026-12-30T00:00:00.000Z",
+        "projection": {
+          "residents": [],
+          "vendors": [],
+          "residentSettings": {
+            "residentHeader": "applied",
+            "vendorHeader": "Vendors"
+          },
+          "systemInfo": {
+            "memory": "100",
+            "talkTime": "1:00",
+            "digitsInDirCode": "3",
+            "antiPassBackEnabled": false,
+            "serviceType": "IP",
+            "modelNumber": "1835",
+            "areaCodes": "10 Area Codes",
+            "areaCodesOptions": ["10 Area Codes", "20 Area Codes"],
+            "dialFirst": "1",
+            "relays": [],
+            "transactionsEnabled": true,
+            "interfaceWith": false,
+            "trackerEnabled": false,
+            "multipleSystems": false,
+            "baudRate": "9600",
+            "timeZone": "CST"
+          },
+          "holdOpen": [],
+          "securityLevels": {},
+          "antiPassBack": {
+            "mode": "Off",
+            "modeOptions": ["Off", "Standard"],
+            "recordFacilityCounterEvery": "Never",
+            "recordFacilityCounterEveryOptions": ["Never", "Hourly"],
+            "relaysIn": {},
+            "relaysOut": {},
+            "resyncAllDevices": false,
+            "enableResyncList": false,
+            "resyncList": ["", "", "", "", ""],
+            "resetFacilityCounter": false,
+            "facilityCounter": "",
+            "enableScheduledResyncAll": false,
+            "scheduledResyncDays": {
+              "sun": false,
+              "mon": false,
+              "tue": false,
+              "wed": false,
+              "thu": false,
+              "fri": false,
+              "sat": false
+            },
+            "scheduledResyncTime": "00:00"
+          },
+          "relaysConfig": {
+            "relays": [],
+            "tracker1Available": false,
+            "tracker1Enabled": false,
+            "tracker2Available": false,
+            "tracker2Enabled": false
+          },
+          "deviceAssociations": [],
+          "facilityCodes": {
+            "enabled": false,
+            "codes": []
+          },
+          "holidays": {
+            "holidaysForSecurityLevels": false,
+            "holidays": []
+          },
+          "systemMessage": {
+            "mode": "Single Line",
+            "singleLineMessage": "applied",
+            "singleLineInstructions": "",
+            "eightLineMessages": ["", "", "", ""],
+            "eightLineInstructions": ["", "", "", ""]
+          },
+          "relayElevator": {
+            "matrix": {}
+          },
+          "elevatorReferences": [],
+          "fetchedAt": "2026-12-30T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "transmit-grant-too-small-400",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/transmit",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "transferMode": "delta",
+        "deadlineAt": 1798588860000,
+        "settleDeadlineAt": 1798589100000,
+        "grantUntil": 1798588860000
+      },
+      "status": 400,
+      "responseBody": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid request payload.",
+        "details": {
+          "issues": [
+            {
+              "path": "grantUntil",
+              "code": "custom"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "transmit-binding-mismatch-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/transmit",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10002",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "transferMode": "delta",
+        "deadlineAt": 1798588860000,
+        "settleDeadlineAt": 1798589100000,
+        "grantUntil": 1798589170000
+      },
+      "status": 409,
+      "responseBody": {
+        "code": "BINDING_MISMATCH",
+        "message": "Entry system binding does not match the target gate."
+      }
+    },
+    {
+      "name": "transmit-accepted-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/transmit",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "transferMode": "delta",
+        "deadlineAt": 1798588860000,
+        "settleDeadlineAt": 1798589100000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "transmitting",
+        "applyCompleted": true,
+        "appliedSteps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "status-transmit-complete-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-main",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-main",
+        "phase": "transmit_complete",
+        "applyCompleted": true,
+        "progress": {
+          "completed": 1,
+          "total": 1
+        },
+        "appliedSteps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "status": "applied",
+            "at": "2026-12-30T00:00:00.000Z"
+          }
+        ],
+        "dataCommSessionId": "DC-100",
+        "sendTriggered": true,
+        "activeSendSlots": [],
+        "terminalStatus": "completed",
+        "grantUntil": null,
+        "error": null
+      }
+    },
+    {
+      "name": "lease-terminal-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/lease",
+      "requestBody": {
+        "grantUntil": 1798589230000
+      },
+      "status": 409,
+      "responseBody": {
+        "code": "INVALID_PHASE",
+        "message": "Operation is not in a valid phase for this command."
+      }
+    },
+    {
+      "name": "cancel-after-transmit-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-main/cancel",
+      "requestBody": null,
+      "status": 409,
+      "responseBody": {
+        "code": "CANNOT_CANCEL_AFTER_TRANSMIT",
+        "message": "Operation cannot be cancelled after transmit has started."
+      }
+    },
+    {
+      "name": "preflight-for-cancel-202",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-cancel",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-cancel",
+        "phase": "preflight",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "cancel-ok-200",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-cancel/cancel",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-cancel",
+        "phase": "cancelled",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "status-cancelled-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-cancel",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-cancel",
+        "phase": "cancelled",
+        "applyCompleted": false,
+        "progress": {
+          "completed": 1,
+          "total": 1
+        },
+        "appliedSteps": [],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": "cancelled",
+        "grantUntil": null,
+        "error": null
+      }
+    },
+    {
+      "name": "card-notes-invalid-phase-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-cancel/card-notes",
+      "requestBody": {
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101"
+          }
+        ],
+        "ownerTimeoutMs": 30000,
+        "grantUntil": 1798589170000
+      },
+      "status": 409,
+      "responseBody": {
+        "code": "INVALID_PHASE",
+        "message": "Operation is not in a valid phase for this command."
+      }
+    },
+    {
+      "name": "preflight-for-fail-202",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-fail",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-fail",
+        "phase": "preflight",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "status-failed-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-fail",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-fail",
+        "phase": "failed",
+        "applyCompleted": false,
+        "progress": {
+          "completed": 0,
+          "total": 1
+        },
+        "appliedSteps": [],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": "failed",
+        "grantUntil": null,
+        "error": {
+          "code": "AUTH_FAILED",
+          "message": "DK Cloud authentication failed.",
+          "details": {
+            "entrySystemId": "10001"
+          }
+        }
+      }
+    },
+    {
+      "name": "cancel-failed-invalid-phase-409",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-fail/cancel",
+      "requestBody": null,
+      "status": 409,
+      "responseBody": {
+        "code": "INVALID_PHASE",
+        "message": "Operation is not in a valid phase for this command."
+      }
+    },
+    {
+      "name": "discover-conflict-409",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 409,
+      "responseBody": {
+        "code": "CLOUD_STATE_CONFLICT",
+        "message": "Portal state conflicted with the requested change.",
+        "details": {
+          "activeSendSlots": ["A"]
+        }
+      }
+    },
+    {
+      "name": "discover-validation-422",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 422,
+      "responseBody": {
+        "code": "CLOUD_VALIDATION_ERROR",
+        "message": "DK Cloud input validation failed."
+      }
+    },
+    {
+      "name": "discover-session-expired-401",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 401,
+      "responseBody": {
+        "code": "SESSION_EXPIRED",
+        "message": "DK Cloud session expired."
+      }
+    },
+    {
+      "name": "discover-transport-error-502",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 502,
+      "responseBody": {
+        "code": "CLOUD_TRANSPORT_ERROR",
+        "message": "Failed to communicate with DK Cloud."
+      }
+    },
+    {
+      "name": "discover-timeout-504",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 504,
+      "responseBody": {
+        "code": "TIMEOUT",
+        "message": "DK Cloud operation timed out."
+      }
+    },
+    {
+      "name": "discover-internal-error-500",
+      "method": "POST",
+      "path": "/internal/v1/discover",
+      "requestBody": {},
+      "status": 500,
+      "responseBody": {
+        "code": "INTERNAL_ERROR",
+        "message": "Internal sidecar error."
+      }
+    },
+    {
+      "name": "preflight-for-partial-202",
+      "method": "POST",
+      "path": "/internal/v1/operations",
+      "requestBody": {
+        "operationId": "op-partial",
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "gridReadTimeoutMs": 180000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-partial",
+        "phase": "preflight",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "apply-for-partial-202",
+      "method": "POST",
+      "path": "/internal/v1/operations/op-partial/apply",
+      "requestBody": {
+        "binding": {
+          "entrySystemId": "10001",
+          "wirePhone": "5550100",
+          "masterCode": "1234"
+        },
+        "owners": [
+          {
+            "tab": "resident",
+            "directoryCode": "101",
+            "before": {
+              "fields": {
+                "name": "Alice",
+                "hide": false,
+                "areaCode": "555",
+                "phone": "555-0101",
+                "directoryCode": "101",
+                "entryCode": "1111",
+                "securityLevel": "02",
+                "floor": "",
+                "elevatorRefno": "",
+                "notes": "Front gate"
+              },
+              "cards": [
+                {
+                  "device": "12345",
+                  "notes": "Gate card"
+                }
+              ]
+            }
+          }
+        ],
+        "steps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "tab": "resident",
+            "directoryCode": "101",
+            "device": "12345"
+          },
+          {
+            "stepId": "s2-add-res",
+            "kind": "add_resident",
+            "data": {
+              "name": "Bob",
+              "directoryCode": "102",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s3-upd-res",
+            "kind": "update_resident",
+            "directoryCode": "101",
+            "data": {
+              "name": "Alice Updated",
+              "securityLevel": "02"
+            }
+          },
+          {
+            "stepId": "s4-add-dev",
+            "kind": "add_device",
+            "tab": "resident",
+            "directoryCode": "102",
+            "data": {
+              "device": "67890",
+              "notes": "New card"
+            }
+          }
+        ],
+        "stepTimeoutMs": 60000,
+        "grantUntil": 1798589170000
+      },
+      "status": 202,
+      "responseBody": {
+        "operationId": "op-partial",
+        "phase": "applying",
+        "applyCompleted": false,
+        "appliedSteps": []
+      }
+    },
+    {
+      "name": "status-partial-apply-200",
+      "method": "GET",
+      "path": "/internal/v1/operations/op-partial",
+      "requestBody": null,
+      "status": 200,
+      "responseBody": {
+        "operationId": "op-partial",
+        "phase": "failed",
+        "applyCompleted": false,
+        "progress": {
+          "completed": 0,
+          "total": 4
+        },
+        "appliedSteps": [
+          {
+            "stepId": "s1-del-dev",
+            "kind": "delete_device",
+            "status": "indeterminate",
+            "at": "2026-12-30T00:00:00.000Z"
+          }
+        ],
+        "dataCommSessionId": null,
+        "sendTriggered": false,
+        "activeSendSlots": [],
+        "terminalStatus": "failed",
+        "grantUntil": null,
+        "error": {
+          "code": "CLOUD_PARTIAL_APPLY",
+          "message": "Operation partially applied changes before failing.",
+          "details": {
+            "appliedStepCount": 1,
+            "failedStepId": "s1-del-dev",
+            "reason": "CLOUD_TRANSPORT_ERROR"
+          }
+        }
+      }
+    }
+  ]
+}

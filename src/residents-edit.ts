@@ -337,7 +337,10 @@ export function areaCodeUsage(
  * @param buffers - Board file buffers (`names`, `phone`, `cards`).
  * @returns `BoardBuffers` result.
  */
-export function tidyBoard(buffers: BoardBuffers): BoardBuffers {
+export function tidyBoard(
+  buffers: BoardBuffers,
+  { clearUnusedAreaCodes = true }: { clearUnusedAreaCodes?: boolean } = {},
+): BoardBuffers {
   const names = Buffer.from(buffers.names);
   const mode = buffers.areaCodeMode;
   const start = dirStart(names, mode);
@@ -362,10 +365,12 @@ export function tidyBoard(buffers: BoardBuffers): BoardBuffers {
   const cards = Buffer.alloc(buffers.cards.length, 0xff);
   recs.forEach((record, i) => record.copy(cards, i * CARD_RECORD_SIZE));
 
-  const used = new Set(phoneAreaIndexes(buffers.phone, phoneMode(names, mode)).map(([, i]) => i));
-  const { areaCodeOffset, areaCodeSlots } = namesLayout(names, mode);
-  for (let i = 0; i < areaCodeSlots && areaCodeOffset + i * 2 + 2 <= names.length; i++) {
-    if (!used.has(i)) names.fill(0xff, areaCodeOffset + i * 2, areaCodeOffset + i * 2 + 2);
+  if (clearUnusedAreaCodes) {
+    const used = new Set(phoneAreaIndexes(buffers.phone, phoneMode(names, mode)).map(([, i]) => i));
+    const { areaCodeOffset, areaCodeSlots } = namesLayout(names, mode);
+    for (let i = 0; i < areaCodeSlots && areaCodeOffset + i * 2 + 2 <= names.length; i++) {
+      if (!used.has(i)) names.fill(0xff, areaCodeOffset + i * 2, areaCodeOffset + i * 2 + 2);
+    }
   }
   return { names, phone: buffers.phone, cards, areaCodeMode: mode };
 }
@@ -718,7 +723,7 @@ function memoryEntries(names: Buffer): number | null {
 const SYSTEM_MEMORY = GATE_SETTING_FIELDS.find((field) => field.key === 'systemMemory');
 
 /** Byte 8 of a blank phone record on this image: 0xFF on a board without MemPLUS (names.bin 0xFB = 0x00), otherwise 0x01. */
-function blankAccessByte(names: Buffer): number {
+export function blankAccessByte(names: Buffer): number {
   return names[MEMORY_CHIPS_OFFSET] === 0x00 ? 0xff : 0x01;
 }
 

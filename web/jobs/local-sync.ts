@@ -16,7 +16,12 @@ import {
   type Reply,
 } from '../context.ts';
 import { logger } from '../../src/logging.ts';
-import { DELETING_GATE_TEXT, type LockManager } from './lock-manager.ts';
+import {
+  DELETING_GATE_TEXT,
+  RESTARTING_TEXT,
+  SERVER_RESTARTING_CODE,
+  type LockManager,
+} from './lock-manager.ts';
 import type { PullSend } from './pull-send.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
@@ -58,11 +63,14 @@ export function createLocalSync(
     accountBusy,
     acquireAccount,
     armLeaseTimer,
+    beginWork,
     busyMessage,
+    canAdmit,
     claimLocalSyncJob,
     clearLeaseTimer,
     finishLocalSyncJob,
     promoteHoldToLocalSync,
+    registerLocalSyncLease,
     isDeleting,
     isStopping,
     pruneExpiredLease,
@@ -72,7 +80,7 @@ export function createLocalSync(
   const { broadcastRelayChange, emitJobAndStatus, localSyncTag } = core;
   const {
     applyFailedCheckPull,
-    applyResidentsPull,
+    settleResidentsPull,
     handleSendVerified,
     handleTransactionsPulled,
     pickFamilyFiles,
@@ -179,7 +187,9 @@ export function createLocalSync(
     expectedStamps?: dk.ExpectedStamps;
     firmwareRange?: [number, number];
   }> {
-    if (isStopping()) throw dk.httpError('The server is restarting. Try again in a moment.', 503);
+    if (!canAdmit({ kind: 'lease' })) {
+      throw dk.httpError(RESTARTING_TEXT, 503, SERVER_RESTARTING_CODE);
+    }
     if (isDeleting(gate.phoneNumber)) throw dk.httpError(DELETING_GATE_TEXT, 409);
     const caps = capsOf(gate);
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
@@ -188,6 +198,13 @@ export function createLocalSync(
     }
     if (what === 'send' && !caps.writesEnabled) {
       throw dk.httpError(WRITES_1812_DISABLED, 409);
+    }
+    if (what === 'send' && !caps.supportsLocalSerialSend) {
+      throw dk.httpError(
+        dk.profileUnsupportedMessage(gate, 'supportsLocalSerialSend'),
+        409,
+        'SEND_UNSUPPORTED_DK_CLOUD',
+      );
     }
     if (what !== 'relays' && !/^\d{4}$/.test(String(gate.masterCode ?? ''))) {
       throw dk.httpError(
@@ -251,7 +268,7 @@ export function createLocalSync(
         createdAt: now,
         expiresAt: Math.min(now + ttlMs, hardDeadline),
         hardDeadline,
-        ...(preparedSend && { preparedSend, cutoff: preparedSend.preparedAt ?? new Date(now) }),
+        ...(preparedSend && { preparedSend, cutoff: preparedSend.preparedAt }),
       };
       const job: JobState = {
         state: 'running',
@@ -276,7 +293,10 @@ export function createLocalSync(
       if (what === 'relays') {
         // The lease claims the gate while its record is read again; a refusal puts back the entry it replaced, in its place.
         const previous = jobs.get(gate.phoneNumber);
-        jobs.set(gate.phoneNumber, job);
+        if (!registerLocalSyncLease(gate.phoneNumber, job)) {
+          await finishLocalSyncJob(leaseId, 'cancelled');
+          throw dk.httpError(RESTARTING_TEXT, 503, SERVER_RESTARTING_CODE);
+        }
         try {
           await requireSameConnection(gate);
         } catch (err) {
@@ -285,9 +305,10 @@ export function createLocalSync(
           else jobs.delete(gate.phoneNumber);
           throw err;
         }
+      } else if (!registerLocalSyncLease(gate.phoneNumber, job)) {
+        await finishLocalSyncJob(leaseId, 'cancelled');
+        throw dk.httpError(RESTARTING_TEXT, 503, SERVER_RESTARTING_CODE);
       }
-      jobs.delete(gate.phoneNumber);
-      jobs.set(gate.phoneNumber, job);
       armLeaseTimer(gate.phoneNumber, lease.expiresAt);
       logger('gate')
         .info`Gate ${gate.phoneNumber}: started local RS-232 ${what} lease by ${session.user}`;
@@ -437,6 +458,7 @@ export function createLocalSync(
     };
     for (const line of clientLog) appendJobLog(job, line);
 
+    const donePostJob = beginWork();
     try {
       if (parsedBoardInfo) await dk.setGateBoardInfo(store, gate.phoneNumber, parsedBoardInfo);
       if (lease.what === 'residents') {
@@ -444,18 +466,8 @@ export function createLocalSync(
         const files = residentsFiles;
         for (const [name, data] of Object.entries(files))
           log(`Read ${name} (${data.length} bytes)`);
-        const mode = await pulledMode(gate.phoneNumber, files);
-        log(
-          await recordGateState(
-            gate.phoneNumber,
-            pickFamilyFiles(gate.systemFamily, files),
-            mode,
-            gate.masterCode,
-            gate.systemFamily,
-          ),
-        );
-        const result = await applyResidentsPull(gate, files, mode, log);
-        clearLeaseTimer(gate.phoneNumber, 'done');
+        const settled = await settleResidentsPull(gate, files, log);
+        await clearLeaseTimer(gate.phoneNumber, 'done');
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -479,7 +491,12 @@ export function createLocalSync(
           .catch(logged('server', 'History not saved'));
         return [
           200,
-          { ok: true, summary, log: job.log, stats: { conflicts: result.conflicts.length } },
+          {
+            ok: true,
+            summary,
+            log: job.log,
+            stats: { conflicts: settled.kind === 'normal' ? settled.result.conflicts.length : 0 },
+          },
         ];
       }
 
@@ -491,7 +508,7 @@ export function createLocalSync(
           incremental: false,
           prevMarker: null,
         });
-        clearLeaseTimer(gate.phoneNumber, 'done');
+        await clearLeaseTimer(gate.phoneNumber, 'done');
         job.state = 'done';
         job.finishedAt = new Date();
         delete job.lease;
@@ -522,7 +539,7 @@ export function createLocalSync(
         throw dk.httpError('Missing send verification data.', 409);
       const files = residentsFiles;
       const prepared = lease.preparedSend;
-      const cutoff = lease.cutoff ?? new Date();
+      const cutoff = lease.cutoff ?? prepared.preparedAt;
       log(
         `Changed blocks: ${Object.entries(prepared.changedBlocks)
           .map(([name, b]) => `${name} [${b.join(', ')}]`)
@@ -565,7 +582,7 @@ export function createLocalSync(
           log,
         );
         log(`Error: ${mismatchError}`);
-        clearLeaseTimer(gate.phoneNumber, 'failed');
+        await clearLeaseTimer(gate.phoneNumber, 'failed');
         job.state = 'failed';
         job.error = mismatchError;
         job.finishedAt = new Date();
@@ -614,7 +631,7 @@ export function createLocalSync(
         cutoff,
         log,
       );
-      clearLeaseTimer(gate.phoneNumber, 'done');
+      await clearLeaseTimer(gate.phoneNumber, 'done');
       job.state = 'done';
       job.finishedAt = new Date();
       delete job.lease;
@@ -661,11 +678,20 @@ export function createLocalSync(
         },
       ];
     } catch (err) {
-      clearLeaseTimer(gate.phoneNumber, 'failed');
+      await clearLeaseTimer(gate.phoneNumber, 'failed');
       const safeMsg = dk.scrubLinkTargets((err as Error).message);
+      const { code, recovery, conflicts } = err as {
+        code?: string;
+        recovery?: JobState['recovery'];
+        conflicts?: unknown;
+      };
+      const safeConflicts = dk.sanitizeConflicts(conflicts);
       log(`Error: ${safeMsg}`);
       job.state = 'failed';
       job.error = safeMsg;
+      if (dk.isAllowedJobErrorCode(code)) job.errorCode = code;
+      if (recovery) job.recovery = recovery;
+      if (safeConflicts.length > 0) job.conflicts = safeConflicts;
       job.finishedAt = new Date();
       delete job.lease;
       emitJobAndStatus(gate);
@@ -698,6 +724,8 @@ export function createLocalSync(
         })
         .catch(logged('server', 'History not saved'));
       throw err;
+    } finally {
+      donePostJob();
     }
   }
 
@@ -728,37 +756,43 @@ export function createLocalSync(
       const label = labels[String(relay)] || `Relay ${relay}`;
       const tag = localSyncTag(gate);
       const summary = `${label} turned ${on ? 'on' : 'off'}${tag}`;
-      clearLeaseTimer(gate.phoneNumber, 'done');
-      appendJobLog(job, summary);
-      job.state = 'done';
-      job.finishedAt = new Date();
-      delete job.lease;
-      emitJobAndStatus(gate);
-      logger('gate').info`Gate ${gate.phoneNumber}: ${summary} by ${session.user} (cmd=${command})`;
-      await dk
-        .addEvent(store, gate.phoneNumber, {
-          user: session.user,
-          action: 'relay',
-          summary,
-          result: 'done',
-        })
-        .catch(logged('server', 'History not saved'));
-      emitWebhook(gate.phoneNumber, 'relay.changed', {
-        actor: session.user,
-        desired: { [relay]: on },
-        releaseAt: null,
-        source: 'local_serial',
-        command,
-        codes,
-      });
-      // Notify other board-reconciled relays first so the commanded relay broadcast never tags them APP_INTERACTION.
-      notifyOtherReconciledRelays(gate, relay, reconciled);
-      broadcastRelayChange(gate, 'relay_changed', {
-        relays: [relay],
-        cause: 'APP_INTERACTION',
-        ...(on ? { recordCause: 'APP_INTERACTION' } : {}),
-      });
-      return { ok: true };
+      const donePostJob = beginWork();
+      try {
+        await clearLeaseTimer(gate.phoneNumber, 'done');
+        appendJobLog(job, summary);
+        job.state = 'done';
+        job.finishedAt = new Date();
+        delete job.lease;
+        emitJobAndStatus(gate);
+        logger('gate')
+          .info`Gate ${gate.phoneNumber}: ${summary} by ${session.user} (cmd=${command})`;
+        await dk
+          .addEvent(store, gate.phoneNumber, {
+            user: session.user,
+            action: 'relay',
+            summary,
+            result: 'done',
+          })
+          .catch(logged('server', 'History not saved'));
+        emitWebhook(gate.phoneNumber, 'relay.changed', {
+          actor: session.user,
+          desired: { [relay]: on },
+          releaseAt: null,
+          source: 'local_serial',
+          command,
+          codes,
+        });
+        // Notify other board-reconciled relays first so the commanded relay broadcast never tags them APP_INTERACTION.
+        notifyOtherReconciledRelays(gate, relay, reconciled);
+        broadcastRelayChange(gate, 'relay_changed', {
+          relays: [relay],
+          cause: 'APP_INTERACTION',
+          ...(on ? { recordCause: 'APP_INTERACTION' } : {}),
+        });
+        return { ok: true };
+      } finally {
+        donePostJob();
+      }
     } catch (err) {
       rollbackLeaseCompletion(gate.phoneNumber, lease);
       throw err;
@@ -819,76 +853,81 @@ export function createLocalSync(
         : lease.what === 'relays'
           ? `Local RS-232 relay command${tag}`
           : `Pulled ${lease.what}${tag}`;
-    clearLeaseTimer(gate.phoneNumber, failed ? 'failed' : 'cancelled');
-    if (failed) {
-      const errorText =
-        reason ||
-        (isUnconfirmedRelay
-          ? 'Local RS-232 relay outcome could not be confirmed.'
-          : 'Local RS-232 sync aborted during transfer.');
-      appendJobLog(job, `Error: ${errorText}`);
-      job.state = 'failed';
-      job.error = errorText;
-      if (opts.errorCode === BOARD_CHANGED_OUT_OF_BAND) {
-        job.errorCode = BOARD_CHANGED_OUT_OF_BAND;
-      } else if (isUnconfirmedRelay) {
-        job.errorCode = LOCAL_RELAY_UNCONFIRMED;
+    const donePostJob = beginWork();
+    try {
+      await clearLeaseTimer(gate.phoneNumber, failed ? 'failed' : 'cancelled');
+      if (failed) {
+        const errorText =
+          reason ||
+          (isUnconfirmedRelay
+            ? 'Local RS-232 relay outcome could not be confirmed.'
+            : 'Local RS-232 sync aborted during transfer.');
+        appendJobLog(job, `Error: ${errorText}`);
+        job.state = 'failed';
+        job.error = errorText;
+        if (opts.errorCode === BOARD_CHANGED_OUT_OF_BAND) {
+          job.errorCode = BOARD_CHANGED_OUT_OF_BAND;
+        } else if (isUnconfirmedRelay) {
+          job.errorCode = LOCAL_RELAY_UNCONFIRMED;
+        }
+        job.finishedAt = new Date();
+        delete job.lease;
+        emitJobAndStatus(gate);
+        await dk
+          .addEvent(store, gate.phoneNumber, {
+            user: gate.actor,
+            action,
+            what: lease.what,
+            summary: baseSummary,
+            result: 'failed',
+            error: errorText,
+          })
+          .catch(logged('server', 'History not saved'));
+        if (sendInDanger) {
+          emitWebhook(gate.phoneNumber, 'send.failed', {
+            actor: gate.actor,
+            scheduled: false,
+            localSync: true,
+            error: errorText,
+          });
+          await gateAlert(
+            gate.phoneNumber,
+            'Send to gate failed',
+            `Started by ${gate.actor}${tag}. Error: ${errorText}`,
+            'gateFailures',
+          ).catch(logged('email', 'Gate alert not sent'));
+        }
+      } else {
+        jobs.delete(gate.phoneNumber);
+        emitJobAndStatus(gate);
+        const whatLabel =
+          lease.what === 'send'
+            ? 'send'
+            : lease.what === 'relays'
+              ? 'relay command'
+              : `${lease.what} pull`;
+        await dk
+          .addEvent(store, gate.phoneNumber, {
+            user: gate.actor,
+            action,
+            what: lease.what,
+            summary: `Cancelled local RS-232 ${whatLabel}${tag}`,
+            result: 'cancelled',
+          })
+          .catch(logged('server', 'History not saved'));
       }
-      job.finishedAt = new Date();
-      delete job.lease;
-      emitJobAndStatus(gate);
-      await dk
-        .addEvent(store, gate.phoneNumber, {
-          user: gate.actor,
-          action,
-          what: lease.what,
-          summary: baseSummary,
-          result: 'failed',
-          error: errorText,
-        })
-        .catch(logged('server', 'History not saved'));
-      if (sendInDanger) {
-        emitWebhook(gate.phoneNumber, 'send.failed', {
-          actor: gate.actor,
-          scheduled: false,
-          localSync: true,
-          error: errorText,
+      if (isUnconfirmedRelay && unconfirmedRelay) {
+        notifyOtherReconciledRelays(gate, unconfirmedRelay.relay, reconciled);
+        broadcastRelayChange(gate, 'relay_changed', {
+          relays: [unconfirmedRelay.relay],
+          cause: 'APP_INTERACTION',
+          ...(unconfirmedRelay.on ? { recordCause: 'APP_INTERACTION' } : {}),
         });
-        await gateAlert(
-          gate.phoneNumber,
-          'Send to gate failed',
-          `Started by ${gate.actor}${tag}. Error: ${errorText}`,
-          'gateFailures',
-        ).catch(logged('email', 'Gate alert not sent'));
       }
-    } else {
-      jobs.delete(gate.phoneNumber);
-      emitJobAndStatus(gate);
-      const whatLabel =
-        lease.what === 'send'
-          ? 'send'
-          : lease.what === 'relays'
-            ? 'relay command'
-            : `${lease.what} pull`;
-      await dk
-        .addEvent(store, gate.phoneNumber, {
-          user: gate.actor,
-          action,
-          what: lease.what,
-          summary: `Cancelled local RS-232 ${whatLabel}${tag}`,
-          result: 'cancelled',
-        })
-        .catch(logged('server', 'History not saved'));
+      return { ok: true };
+    } finally {
+      donePostJob();
     }
-    if (isUnconfirmedRelay && unconfirmedRelay) {
-      notifyOtherReconciledRelays(gate, unconfirmedRelay.relay, reconciled);
-      broadcastRelayChange(gate, 'relay_changed', {
-        relays: [unconfirmedRelay.relay],
-        cause: 'APP_INTERACTION',
-        ...(unconfirmedRelay.on ? { recordCause: 'APP_INTERACTION' } : {}),
-      });
-    }
-    return { ok: true };
   }
 
   return {

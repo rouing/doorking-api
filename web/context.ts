@@ -3,11 +3,20 @@
  *
  * Shared server state: settings, database, log, and gate access for a signed-in user.
  */
+import diagnosticsChannel from 'node:diagnostics_channel';
 import path from 'node:path';
 import * as dk from '../index.ts';
 import type { RecordChange } from '../src/audit.ts';
 import type { SnapshotProgress, SnapshotResult } from '../src/cameras.ts';
-import type { ApiKeyScope, GatePrefs, GateRole, JobErrorCode } from '../src/types.ts';
+import { createCloudSidecarClient, type CloudSidecarClient } from '../src/cloud-sidecar-client.ts';
+import type {
+  ApiKeyScope,
+  CloudConflictItem,
+  CloudRecoveryAction,
+  GatePrefs,
+  GateRole,
+  JobErrorCode,
+} from '../src/types.ts';
 import { logger, logMessages } from '../src/logging.ts';
 import { assert1812WritesEnabled, WRITES_1812_DISABLED_MESSAGE } from '../src/gate-pull.ts';
 import { attachBoardNotices } from '../src/families/index.ts';
@@ -15,6 +24,37 @@ import { buildAlexaFriendlyName } from '../src/alexa-endpoints.ts';
 
 export type Body = Record<string, unknown>; // request JSON, checked by each handler
 export type Reply = readonly [number, unknown];
+const PHONE_QUEUE_HOLD: unique symbol = Symbol('PhoneQueueHold');
+/** Unforgeable proof that the caller currently holds `serial(phone)` for `phone`. */
+export interface PhoneQueueHold {
+  readonly phone: string;
+  readonly [PHONE_QUEUE_HOLD]: true;
+}
+/** Published with the phone when work has to wait behind earlier work in that phone's queue. */
+const phoneQueueWait = diagnosticsChannel.channel('doorking:phone-queue-wait');
+
+/**
+ * Creates the per-phone queue: changes to a gate's working copy and prefs run one at a time, so each History entry
+ * holds exactly its own change. The returned function runs `fn` after the phone's earlier queued work, even when that
+ * work failed, and hands it the hold that already-serialized functions require.
+ */
+export function createPhoneQueue() {
+  const gateQueues = new Map<string, Promise<unknown>>();
+  return function serial<T>(phone: string, fn: (hold: PhoneQueueHold) => Promise<T>): Promise<T> {
+    const prior = gateQueues.get(phone);
+    if (prior) phoneQueueWait.publish(phone);
+    const hold: PhoneQueueHold = { phone, [PHONE_QUEUE_HOLD]: true };
+    const queued = (prior || Promise.resolve()).catch(() => {}).then(() => fn(hold));
+    gateQueues.set(phone, queued);
+    queued
+      .catch(() => {})
+      .finally(() => {
+        if (gateQueues.get(phone) === queued) gateQueues.delete(phone);
+      });
+    return queued;
+  };
+}
+
 /** Shared HTTP 409 message when Series 1812 flash writes are disabled (`dks.enable1812Writes = false`). */
 export const WRITES_1812_DISABLED = WRITES_1812_DISABLED_MESSAGE;
 export { assert1812WritesEnabled };
@@ -126,7 +166,7 @@ export interface LocalSyncLease {
   completing?: boolean;
   preparedSend?: Awaited<ReturnType<typeof dk.prepareSend>> & {
     counts: number[];
-    preparedAt?: Date;
+    preparedAt: Date;
   };
   cutoff?: Date;
 }
@@ -141,6 +181,8 @@ export interface JobState {
   log: string[];
   error?: string;
   errorCode?: JobErrorCode;
+  recovery?: CloudRecoveryAction;
+  conflicts?: CloudConflictItem[];
   adding?: boolean;
   localSync?: boolean;
   lease?: LocalSyncLease;
@@ -151,6 +193,7 @@ export interface JobInfo {
   details?: RecordChange[];
   adding?: boolean;
   residentSelfService?: boolean;
+  jobOrigin?: 'web' | 'api_key' | 'mcp' | 'schedule';
 }
 export interface PullSteps {
   prepare?: () => Promise<unknown>;
@@ -196,6 +239,8 @@ export interface Services {
   webhookFetch?: typeof fetch;
   /** Test seam overriding outbound Alexa Event Gateway fetch transport; omitted in production. */
   alexaEventFetch?: typeof fetch;
+  /** Test seam overriding outbound DK Cloud sidecar fetch transport; omitted in production. */
+  cloudSidecarFetch?: typeof fetch;
   /** Test seam overriding Alexa unlock and event deadlines/retry delays; omitted in production. */
   alexaTiming?: AlexaTimingOptions;
 }
@@ -222,6 +267,8 @@ export interface JobEventPayload {
   log: string[];
   error?: string;
   errorCode?: JobErrorCode;
+  recovery?: CloudRecoveryAction;
+  conflicts?: CloudConflictItem[];
   adding?: boolean;
   busyElsewhere?: boolean;
   localSync?: boolean;
@@ -261,6 +308,18 @@ interface GateSubscriber {
 /** Lightweight per-server in-memory pub/sub for gate SSE streams (job, status, relay, snapshot). */
 export function createGateEventBus() {
   const subscribers = new Map<string, Set<GateSubscriber>>();
+  const activeAuthChecks = new Set<Promise<unknown>>();
+
+  function trackAuthCheck(work: Promise<unknown>): void {
+    activeAuthChecks.add(work);
+    void work.finally(() => {
+      activeAuthChecks.delete(work);
+    });
+  }
+
+  function authChecksIdle(): boolean {
+    return activeAuthChecks.size === 0;
+  }
 
   function subscribe(
     gatePhone: string,
@@ -355,7 +414,15 @@ export function createGateEventBus() {
     }
   }
 
-  return { subscribe, emit, emitForAccount, closeForUser, closeAll };
+  return {
+    subscribe,
+    emit,
+    emitForAccount,
+    closeForUser,
+    closeAll,
+    trackAuthCheck,
+    authChecksIdle,
+  };
 }
 
 /**
@@ -405,11 +472,19 @@ export function createContext(deps: Services) {
   const defaults = config.gateDefaults;
   const client = () =>
     new dk.DksCloudClient({ url: config.dks.url, log: logMessages('dks', 'debug') });
+  const cloudSidecar: CloudSidecarClient | null = config.cloudWeb.enabled
+    ? createCloudSidecarClient({
+        sidecarUrl: config.cloudWeb.sidecarUrl,
+        sidecarToken: config.cloudWeb.sidecarToken,
+        fetchImpl: deps.cloudSidecarFetch,
+      })
+    : null;
   /** The link to a gate: DKS Cloud, or a direct TCP / RS-232 Series-30 stream (src/transports), built by its family's adapter. */
   const transportHooks: dk.TransportHooks = deps.transportHooks ?? {};
   const localSyncLeaseMs = deps.localSyncLeaseMs;
-  const transportFor = (gate: dk.TransportGate & { connType: dk.ConnType }): dk.GateTransport =>
-    dk.getFamilyAdapter(gate.systemFamily).transports.createTransport(gate, {
+  const transportFor = (gate: dk.TransportGate & { connType: dk.ConnType }): dk.GateTransport => {
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    return adapter.transports.createTransport(gate, {
       transports: config.transports,
       client,
       hooks: transportHooks,
@@ -418,7 +493,14 @@ export function createContext(deps: Services) {
       readBaseFile: (phone, name) => dk.readBaseFile(store, phone, name),
       bridges: bridgeLinks,
       bridgeTiming: config.transports.bridge.timing,
+      dkCloud: {
+        config: config.cloudWeb,
+        store,
+        client: cloudSidecar,
+        decodeWorking: (files, mode) => adapter.directory.decodeWorking(files, mode),
+      },
     });
+  };
   const cameras = deps.cameras;
   /**
    * Email (src/email.ts): off when config.json has no email.host. Emails go through the outbox; sendEmails() runs every
@@ -527,6 +609,7 @@ export function createContext(deps: Services) {
     boardModel?: dk.BoardModel | null;
     boardRevision?: dk.BoardRevision | null;
     memPlus?: dk.MemPlus | null;
+    dkCloudEnabled?: boolean;
   }): dk.GateCapabilities =>
     dk.capabilitiesFor(
       {
@@ -535,6 +618,7 @@ export function createContext(deps: Services) {
         boardModel: gate.boardModel,
         boardRevision: gate.boardRevision,
         memPlus: gate.memPlus,
+        dkCloudEnabled: gate.dkCloudEnabled,
       },
       { enable1812Writes: config.dks.enable1812Writes },
     );
@@ -916,6 +1000,7 @@ export function createContext(deps: Services) {
       boardModel: dk.BoardModel | null;
       boardRevision: dk.BoardRevision | null;
       memPlus: dk.MemPlus | null;
+      dkCloudEnabled?: boolean;
     },
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
@@ -943,6 +1028,7 @@ export function createContext(deps: Services) {
       boardModel: gate.boardModel,
       boardRevision: gate.boardRevision,
       memPlus: gate.memPlus,
+      dkCloudEnabled: gate.dkCloudEnabled,
     });
     const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
     const openableRelays = adapter.relays.openableRelays(base, prefs, capabilities);
@@ -966,23 +1052,10 @@ export function createContext(deps: Services) {
       boardModel: gate.boardModel,
       boardRevision: gate.boardRevision,
       memPlus: gate.memPlus,
+      dkCloudEnabled: gate.dkCloudEnabled === true,
     };
   };
-  /**
-   * Runs fn after the gate's earlier queued work: changes to a gate's working copy and prefs run one at a time, so
-   * each History entry holds exactly its own change.
-   */
-  const gateQueues = new Map<string, Promise<unknown>>();
-  function serial<T>(phone: string, fn: () => Promise<T>): Promise<T> {
-    const queued = (gateQueues.get(phone) || Promise.resolve()).catch(() => {}).then(fn);
-    gateQueues.set(phone, queued);
-    queued
-      .catch(() => {})
-      .finally(() => {
-        if (gateQueues.get(phone) === queued) gateQueues.delete(phone);
-      });
-    return queued;
-  }
+  const serial = createPhoneQueue();
   const gateEvents = createGateEventBus();
   const bridgeLinks = dk.createBridgeLinks();
   const { GATE_CONFIG_KEYS } = dk;
@@ -1014,6 +1087,7 @@ export function createContext(deps: Services) {
     SIGN_IN_WINDOW_MS,
     defaults,
     client,
+    cloudSidecar,
     transportFor,
     transportHooks,
     localSyncLeaseMs,

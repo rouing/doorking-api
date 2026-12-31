@@ -90,6 +90,42 @@ export default defineConfig(
       ],
     },
   },
+  // Keep transports below gate-cache and the family registry (static and dynamic imports).
+  {
+    files: ['src/transports/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['../web/**', '**/web/**'],
+              message: 'api/src/** must not import from api/web/**.',
+            },
+            {
+              group: [
+                '../gate-cache.ts',
+                '**/gate-cache.ts',
+                '../families/index.ts',
+                '**/families/index.ts',
+              ],
+              message:
+                'api/src/transports/** must not import gate-cache.ts or families/index.ts; inject callbacks instead.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportExpression[source.value=/(?:^|\\/)(?:gate-cache|families\\/index)\\.ts$/]',
+          message:
+            'api/src/transports/** must not dynamically import gate-cache.ts or families/index.ts; inject callbacks instead.',
+        },
+      ],
+    },
+  },
   // Use LogTape in runtime code so secrets and tokens stay redacted.
   {
     files: ['src/**/*.ts', 'web/**/*.ts'],

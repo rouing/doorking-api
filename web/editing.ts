@@ -305,6 +305,8 @@ function createWorkingCopy(deps: ContextModule) {
   };
   const TX_PAGE = 2000;
   const TX_PAGE_MAX = 10000;
+  const isLockedCloudDisplay = (gate: Gate, caps: dk.GateCapabilities, key: string): boolean =>
+    gate.dkCloudEnabled === true && caps.supportsDkCloud && /^displayLine[1-8]$/.test(key);
   /**
    * Gate settings are read from and saved to the working copy (see gate-cache.ts); the base copy stays as the
    * gate's values. Nothing is sent to the gate.
@@ -332,16 +334,18 @@ function createWorkingCopy(deps: ContextModule) {
     };
     const fields = adapter.settings
       .decodeSettings({ [settingsFile]: file.data }, boardInfo)
-      .map((setting, i) =>
-        setting.secret
+      .map((setting, i) => {
+        const locked = isLockedCloudDisplay(gate, caps, setting.key) ? { editable: false } : {};
+        return setting.secret
           ? {
               ...setting,
               ...requires(setting),
+              ...locked,
               value: hide(setting.value),
               gate: hide(baseSettings[i]?.value ?? ''),
             }
-          : { ...setting, ...requires(setting), gate: baseSettings[i]?.value ?? '' },
-      );
+          : { ...setting, ...requires(setting), ...locked, gate: baseSettings[i]?.value ?? '' };
+      });
     return [
       200,
       {
@@ -386,6 +390,15 @@ function createWorkingCopy(deps: ContextModule) {
     if (!buffer) throw dk.httpError('Updated settings buffer missing', 500);
     const caps = capsOf(gate);
     for (const { key } of changed) {
+      if (isLockedCloudDisplay(gate, caps, key)) {
+        return [
+          409,
+          {
+            error:
+              '8-line display settings cannot be edited while DK Cloud is enabled for this gate.',
+          },
+        ];
+      }
       const meta = adapter.settings.settingMetadataByKey(key);
       const lacking =
         meta && dk.settingRequires(key, meta.grp).find((capability) => caps[capability] === false);
@@ -396,6 +409,10 @@ function createWorkingCopy(deps: ContextModule) {
       changed.map((item) => item.key),
       { commandRelays: cmd, boardInfo: gate.boardInfo ?? null },
     );
+    if (changed.some((item) => item.key === dk.RELAY1_RANGE_TO)) {
+      const baseNames = (await dk.readBaseFiles(db, gate.phoneNumber))?.files[settingsFile];
+      if (Buffer.isBuffer(baseNames)) dk.syncRelay1RangeToMirror(buffer, baseNames);
+    }
     const { changedBlocks } = await dk.writeCacheFile(
       db,
       gate.phoneNumber,

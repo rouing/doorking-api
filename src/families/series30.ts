@@ -70,10 +70,17 @@ import {
   type ResidentEdit,
 } from '../residents-edit.ts';
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
-import { createGateTransport } from '../transports/index.ts';
+import { createDkCloudOverlayTransport, createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '@rouing/doorking-protocol/series30';
 import { bodyText, checkEmail } from '../text.ts';
-import type { AreaCodeMode, BoardFiles, GatePrefs, ResidentRow, SendChange } from '../types.ts';
+import {
+  isSoapConnType,
+  type AreaCodeMode,
+  type BoardFiles,
+  type GatePrefs,
+  type ResidentRow,
+  type SendChange,
+} from '../types.ts';
 import type { DirectoryBulkAction, FamilyBuildOptions, GateFamilyAdapter } from './types.ts';
 
 const SERIES30_CACHE_FILES = ['names.bin', 'phone.bin', 'cards.bin'] as const;
@@ -682,10 +689,14 @@ export const series30Adapter: GateFamilyAdapter = {
 
   transports: {
     createTransport(gate, deps) {
-      return createGateTransport(
+      const inner = createGateTransport(
         { ...gate, systemFamily: 'series30' },
         { ...deps, firmwareRange: series30Adapter.firmwareRange ?? undefined },
       );
+      if (gate.dkCloudEnabled && isSoapConnType(gate.connType)) {
+        return createDkCloudOverlayTransport(gate, inner, deps.dkCloud);
+      }
+      return inner;
     },
     localSyncVerifyIgnore(firmware) {
       return series30VerifyIgnore(firmware);

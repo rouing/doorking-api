@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { openTunnel } from 'dahua-p2p';
+import { openTunnel as defaultOpenTunnel } from 'dahua-p2p';
 import type { AddressInfo } from 'node:net';
 import type { Writable } from 'node:stream';
 import { toText } from './text.ts';
@@ -145,6 +145,7 @@ interface CameraRunnerOptions {
   connectWaitMs?: number;
   retryWaitMs?: number;
   log?: Log;
+  openTunnel?: typeof defaultOpenTunnel;
 }
 interface GrabOptions {
   signal?: AbortSignal;
@@ -170,7 +171,17 @@ interface LiveOptions {
  * @param options.log - Callback receiving progress or diagnostic messages.
  * @returns Operation result.
  */
-function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: number; log: Log }) {
+function createBridgePool({
+  readyMs,
+  idleMs,
+  log,
+  openTunnel = defaultOpenTunnel,
+}: {
+  readyMs: number;
+  idleMs: number;
+  log: Log;
+  openTunnel?: typeof defaultOpenTunnel;
+}) {
   const bridges = new Map<string, Bridge>();
 
   function stop(key: string): void {
@@ -224,11 +235,25 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
     };
     bridge.port = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const opening = openTunnel({ serial: cfg.serial, log: note });
+      let rejectStop: ((err: Error) => void) | undefined;
+      const abortListener = () => rejectStop?.(new Error(STOPPED_MSG));
+      const stopPromise = new Promise<never>((_, reject) => {
+        rejectStop = reject;
+        if (stopController.signal.aborted) {
+          reject(new Error(STOPPED_MSG));
+          return;
+        }
+        stopController.signal.addEventListener('abort', abortListener, { once: true });
+      });
+      let opening: ReturnType<typeof openTunnel> | undefined;
+      let listening: ReturnType<Awaited<ReturnType<typeof openTunnel>>['listen']> | undefined;
       let opened = false;
+      let listened = false;
       try {
+        opening = openTunnel({ serial: cfg.serial, log: note });
         const tunnel = await Promise.race([
           opening,
+          stopPromise,
           new Promise<never>((_, reject) => {
             timer = setTimeout(
               () =>
@@ -241,34 +266,48 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
         ]);
         opened = true;
         closeTunnel = () => tunnel.close('stopped');
-        if (killed) {
+        if (killed || stopController.signal.aborted) {
           tunnel.close('stopped');
-          throw new Error('Camera bridge stopped');
+          throw new Error(STOPPED_MSG);
         }
         tunnel.on('closed', (reason) => {
           server?.close();
           ended(String(reason || 'closed'));
         });
-        const srv = await tunnel.listen(0, 554, '127.0.0.1');
+        listening = tunnel.listen(0, 554, '127.0.0.1');
+        const srv = await Promise.race([listening, stopPromise]);
+        listened = true;
+        if (killed || stopController.signal.aborted) {
+          srv.close();
+          tunnel.close('stopped');
+          throw new Error(STOPPED_MSG);
+        }
         server = srv;
         bridge.connected = true;
         log(`Recorder ${cfg.serial}: bridge connected (${tunnel.stats.handshakeMs} ms)`);
         return (srv.address() as AddressInfo).port;
       } catch (err) {
-        // Close what is open: a tunnel whose local port failed (closeTunnel and server are no-ops before it opened), or
-        // one that connects after the timeout.
+        // Close what is open, plus any tunnel or listener that finishes opening after stop/timeout.
         server?.close();
         closeTunnel();
-        if (!opened)
+        if (opening && !opened) {
           opening.then(
-            (late) => late.close('timed out'),
+            (late) => late.close('stopped'),
             () => {},
           );
+        }
+        if (listening && !listened) {
+          listening.then(
+            (lateSrv) => lateSrv.close(),
+            () => {},
+          );
+        }
         ended((err as Error).message);
         // eslint-disable-next-line preserve-caught-error -- omits raw cause to avoid leaking credentials/host details
         throw new Error(`Camera bridge: ${maskSecrets((err as Error).message, [cfg.password])}`);
       } finally {
         clearTimeout(timer);
+        stopController.signal.removeEventListener('abort', abortListener);
       }
     })();
     bridge.port.catch(() => {});
@@ -281,7 +320,11 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
    * @param cfg - Configuration or settings object.
    * @returns `{ key: string; port: Promise<number>; b: Bridge }` result.
    */
+  let stopped = false;
+  const stopController = new AbortController();
+
   function acquireBridge(cfg: Recorder): { key: string; port: Promise<number>; b: Bridge } {
+    if (stopped) throw new Error(STOPPED_MSG);
     const key = `${cfg.serial}|${cfg.username}`;
     let running = bridges.get(key);
     if (running && (running.password !== cfg.password || running.dead)) {
@@ -343,6 +386,8 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
   }
 
   const stopAll = () => {
+    stopped = true;
+    if (!stopController.signal.aborted) stopController.abort(new Error(STOPPED_MSG));
     for (const key of [...bridges.keys()]) stop(key);
   };
   /**
@@ -354,7 +399,15 @@ function createBridgePool({ readyMs, idleMs, log }: { readyMs: number; idleMs: n
   const drop = (key: string, b: Bridge): void => {
     if (bridges.get(key) === b && (!b.busy || b.dead)) stop(key);
   };
-  return { acquireBridge, onBridge, streamUrl, drop, stopAll, running: () => bridges.size };
+  return {
+    acquireBridge,
+    onBridge,
+    streamUrl,
+    drop,
+    stopAll,
+    stopSignal: stopController.signal,
+    running: () => bridges.size,
+  };
 }
 
 /**
@@ -744,9 +797,12 @@ export function createCameraRunner({
   connectWaitMs = 10000,
   retryWaitMs = 2000,
   log = () => {},
+  openTunnel,
 }: CameraRunnerOptions = {}) {
-  const pool = createBridgePool({ readyMs, idleMs, log });
-  const { acquireBridge, onBridge, streamUrl, drop, stopAll } = pool;
+  const pool = createBridgePool({ readyMs, idleMs, log, openTunnel });
+  const { acquireBridge, onBridge, streamUrl, drop, stopAll, stopSignal } = pool;
+  const withStopSignal = (signal?: AbortSignal): AbortSignal =>
+    signal ? AbortSignal.any([signal, stopSignal]) : stopSignal;
   const { ffmpeg, clipSeconds, finishClip, mjpeg } = createFfmpeg({
     binDir,
     ffmpegPath,
@@ -776,16 +832,17 @@ export function createCameraRunner({
     outFile: string,
     { signal, onRetry = () => {}, once = false, video = 0 }: GrabOptions = {},
   ): Promise<void> {
+    const activeSignal = withStopSignal(signal);
     let retried = once;
     for (let fails = 0; ;) {
-      if (signal && signal.aborted) throw new Error(STOPPED_MSG);
+      if (activeSignal.aborted) throw new Error(STOPPED_MSG);
       const { key, port, b } = acquireBridge(cfg);
       let localPort: number;
       try {
         localPort = await port;
       } catch (err) {
         const { message } = err as Error;
-        if (signal && signal.aborted) throw new Error(STOPPED_MSG, { cause: err });
+        if (activeSignal.aborted) throw new Error(STOPPED_MSG, { cause: err });
         drop(key, b);
         log(
           `Recorder ${cfg.serial}: bridge did not connect (try ${fails + 1} of ${connectTries}): ${message}`,
@@ -795,24 +852,24 @@ export function createCameraRunner({
             new Error(`Could not reach the recorder after ${fails} tries (${message})`),
             { code: NO_CONNECTION },
           );
-        await pause(connectWaitMs * fails, signal);
+        await pause(connectWaitMs * fails, activeSignal);
         continue;
       }
       try {
         return await onBridge(
           key,
           b,
-          (url) => ffmpeg(url, outFile, [cfg.password], signal, video),
+          (url) => ffmpeg(url, outFile, [cfg.password], activeSignal, video),
           streamUrl(cfg, localPort, pathQuery),
         );
       } catch (caught) {
         const err = caught as Error;
-        if (retried || err.message === STOPPED_MSG || (signal && signal.aborted)) throw err;
+        if (retried || err.message === STOPPED_MSG || activeSignal.aborted) throw err;
         retried = true;
         onRetry(err);
         if (err.message === DAMAGED_MSG) continue;
         if (b.dead || STREAM_NOT_OPENED.test(err.message)) drop(key, b);
-        await pause(retryWaitMs, signal);
+        await pause(retryWaitMs, activeSignal);
       }
     }
   }
@@ -839,20 +896,22 @@ export function createCameraRunner({
     out: Writable,
     { sub = true, signal, onStart = () => {}, maxMs = LIVE_MAX_MS }: LiveOptions = {},
   ): Promise<void> {
+    const activeSignal = withStopSignal(signal);
     const pathQuery = `/cam/realmonitor?channel=${channel}&subtype=${sub ? 1 : 0}`;
     for (let attempt = 0; ; attempt++) {
-      if (signal && signal.aborted) return;
+      if (activeSignal.aborted) return;
       const { key, port, b } = acquireBridge(cfg);
       try {
         const localPort = await port;
         return await onBridge(
           key,
           b,
-          (url) => mjpeg(url, out, [cfg.password], { signal, onStart, maxMs }),
+          (url) => mjpeg(url, out, [cfg.password], { signal: activeSignal, onStart, maxMs }),
           streamUrl(cfg, localPort, pathQuery),
         );
       } catch (err) {
-        if (attempt || (signal && signal.aborted)) throw err;
+        if (stopSignal.aborted) return;
+        if (attempt || activeSignal.aborted) throw err;
         log(
           `Recorder ${cfg.serial}: live view of channel ${channel} failed, trying a new bridge: ${(err as Error).message}`,
         );

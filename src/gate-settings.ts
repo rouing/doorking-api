@@ -15,9 +15,9 @@ import type { GateCapabilities, GateSettingKind, GateSettingOption } from './typ
  */
 
 /**
- * maxLength: text types only, the most characters encode accepts. checkEdit: a further rule for a value a user sets
- * (throws when invalid), applied only when the value changes the stored bytes; encode itself takes every value decode
- * gives, so pulled files rebuild exactly.
+ * maxLength: text types only, the most characters a user may enter (client input limit). checkEdit: a further rule for
+ * a value a user sets (throws when invalid), applied only when the value changes the stored bytes; encode itself takes
+ * every value decode gives, so pulled files rebuild exactly.
  */
 interface FieldType {
   size: number;
@@ -89,10 +89,16 @@ const TYPES = {
     maxLength: max,
     decode: (buffer) => buffer.toString('latin1').trimEnd(),
     encode: (value) => {
-      if (value.length > max || !/^[\x20-\x7e]*$/.test(value))
-        throw new Error(`up to ${max} printable characters`);
+      if (value.length > size || !/^[\x20-\x7e]*$/.test(value))
+        throw new Error(`up to ${size} printable characters`);
       return Buffer.from(value.padEnd(size), 'latin1');
     },
+    ...(max < size && {
+      checkEdit: (value) => {
+        if (value.length > max || !/^[\x20-\x7e]*$/.test(value))
+          throw new Error(`up to ${max} printable characters`);
+      },
+    }),
   }),
   tone: fieldType({
     size: 1,
@@ -1038,6 +1044,31 @@ export const RELAY1_RANGE_TO = 'relay1EntryCodeRangeTo';
 export { RELAY1_RANGE_TO_MIRROR };
 
 /**
+ * Sets Relay 1's entry-code range "to" mirror (`0x013`-`0x014`) relative to `base`: when the range
+ * bytes in `names` match `base`, keep `base`'s mirror bytes verbatim; otherwise derive them from
+ * `names`'s range bytes.
+ */
+export function syncRelay1RangeToMirror(names: Buffer, base: Buffer): void {
+  const field = BY_KEY.get(RELAY1_RANGE_TO);
+  if (!field) return;
+  const end = field.offset + field.type.size;
+  if (
+    names.length < end ||
+    base.length < end ||
+    names.length < RELAY1_RANGE_TO_MIRROR + 2 ||
+    base.length < RELAY1_RANGE_TO_MIRROR + 2
+  ) {
+    return;
+  }
+  const stored = names.subarray(field.offset, end);
+  if (stored.equals(base.subarray(field.offset, end))) {
+    base.copy(names, RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR, RELAY1_RANGE_TO_MIRROR + 2);
+  } else {
+    stored.copy(names, RELAY1_RANGE_TO_MIRROR);
+  }
+}
+
+/**
  * Entry code ranges after an edit. A relay whose range the edit changed must have both ends blank, or from <= to and
  * no overlap (ends included) with another relay's valid range. Ranges the edit left alone are not checked, so a
  * half-set or overlapping range already on the board does not block other edits.
@@ -1099,7 +1130,7 @@ function checkEntryCodeRanges(buf: Buffer, changedKeys: Set<string>): void {
 export function applyGateSettings(
   buf: Buffer,
   changes: Record<string, unknown> | null | undefined,
-  { restore = false } = {},
+  { restore = false }: { restore?: boolean } = {},
 ) {
   checkSize(buf);
   const out = Buffer.from(buf);
@@ -1133,7 +1164,9 @@ export function applyGateSettings(
     bytes.copy(out, field.offset);
     if (bytes.equals(stored)) continue;
     changed.push({ key, name: field.name, from, to: value });
-    if (key === RELAY1_RANGE_TO) bytes.copy(out, RELAY1_RANGE_TO_MIRROR);
+  }
+  if (changed.some((change) => change.key === RELAY1_RANGE_TO)) {
+    syncRelay1RangeToMirror(out, buf);
   }
   if (!restore) checkEntryCodeRanges(out, new Set(changed.map((change) => change.key)));
   const bytes: { offset: number; from: number; to: number }[] = [];

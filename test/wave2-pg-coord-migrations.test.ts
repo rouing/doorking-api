@@ -6,14 +6,21 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 import pg from 'pg';
+import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
+import { generateDeviceKeyPair, signAuthPayload } from './fixtures/bridge/protocol.mjs';
 import { pruneCoordinationTables } from '../web/app.ts';
+import { createAlexaNotifier } from '../web/jobs/alexa-notifier.ts';
 import { createJobs } from '../web/jobs.ts';
 import { createLockManager } from '../web/jobs/lock-manager.ts';
 import { must } from './helpers/assert.ts';
+import { buffersToFiles, makeOrdinaryGateFixture } from './helpers/cloud-fixtures.ts';
+import { holdQueryMatching } from './helpers/hold-query.ts';
 import {
   GATE_A,
   PHONE,
@@ -23,6 +30,7 @@ import {
   seedGate,
   signIn,
   syntheticGate,
+  waitForAppIdle,
   withDir,
   withServer,
   withStore,
@@ -738,7 +746,7 @@ test(
 // 4. Migration 0009 Full Matrix (A3-05, A3-06, A4-06)
 
 test(
-  'greenfield openStore seeds schema_migrations versions 1..10',
+  'greenfield openStore seeds schema_migrations versions 1..11',
   withDir(async (dir) => {
     const keyFile = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -750,10 +758,11 @@ test(
       );
       assert.deepEqual(
         rows.map((r) => r.version),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
       );
       assert.equal(rows[8]?.name, '0009_audit_hardening_foundational');
       assert.equal(rows[9]?.name, '0010_purge_legacy_mcp_sessions');
+      assert.equal(rows[10]?.name, '0011_dk_cloud_overlay');
     } finally {
       await dropStore(store);
     }
@@ -1020,6 +1029,7 @@ const syntheticTestGate = (phoneNumber: string, user: string) => ({
   boardModel: null,
   boardRevision: null,
   memPlus: null,
+  dkCloudEnabled: false,
   boardInfo: null,
   role: 'admin' as const,
   user,
@@ -1148,9 +1158,12 @@ test('W2A2-01: lost gate_jobs lease aborts a pull, while an in-progress write fi
         store: observedStore,
         transportFor,
       };
-      return createJobs(deps, createLockManager({ ...deps, pgLocks: lockPool }));
+      const created = createJobs(deps, createLockManager({ ...deps, pgLocks: lockPool }));
+      createdJobs.push(created);
+      return created;
     };
 
+    const createdJobs: ReturnType<typeof createJobs>[] = [];
     try {
       // 1. Pull MUST abort when gate_jobs lease is taken over mid-pull.
       let pullSawAbort = false;
@@ -1290,6 +1303,7 @@ test('W2A2-01: lost gate_jobs lease aborts a pull, while an in-progress write fi
       );
       assert.equal(timerRows.length, 0);
     } finally {
+      await Promise.all(createdJobs.map((jobs) => waitForAppIdle({ ...app.modules, jobs })));
       await lockPool.close(200);
     }
   })());
@@ -1431,27 +1445,31 @@ test(
         },
       }),
     });
-    await timerJobs.checkRelayTimers();
-    assert.equal(released21, true, '21st due timer must be released in the very first tick');
-    assert.equal(backoffCalls, 1);
-    // Second tick must preserve backoff on the 20th timer rather than retrying immediately.
-    await timerJobs.checkRelayTimers();
-    assert.equal(
-      backoffCalls,
-      1,
-      'backoff must survive across ticks when all due timers are claimed',
-    );
-    assert.equal(
-      await dk.one(store, 'SELECT 1 FROM relay_timers WHERE phone = $1 AND relay = 1', [PHONE]),
-      undefined,
-    );
-    const remainingOffline = must(
-      await dk.one<{ c: number }>(
-        store,
-        `SELECT COUNT(*)::int AS c FROM relay_timers WHERE phone LIKE '55510%'`,
-      ),
-    ).c;
-    assert.equal(remainingOffline, 20);
+    try {
+      await timerJobs.checkRelayTimers();
+      assert.equal(released21, true, '21st due timer must be released in the very first tick');
+      assert.equal(backoffCalls, 1);
+      // Second tick must preserve backoff on the 20th timer rather than retrying immediately.
+      await timerJobs.checkRelayTimers();
+      assert.equal(
+        backoffCalls,
+        1,
+        'backoff must survive across ticks when all due timers are claimed',
+      );
+      assert.equal(
+        await dk.one(store, 'SELECT 1 FROM relay_timers WHERE phone = $1 AND relay = 1', [PHONE]),
+        undefined,
+      );
+      const remainingOffline = must(
+        await dk.one<{ c: number }>(
+          store,
+          `SELECT COUNT(*)::int AS c FROM relay_timers WHERE phone LIKE '55510%'`,
+        ),
+      ).c;
+      assert.equal(remainingOffline, 20);
+    } finally {
+      await waitForAppIdle({ ...app.modules, jobs: timerJobs });
+    }
   }),
 );
 
@@ -1635,48 +1653,159 @@ test(
 );
 
 test(
-  'W2A1-10: stop() timeout force-closes pgLocks immediately while deferring query pool close until jobsIdle()',
+  'EE-5: stop() awaits producers then consumers inside the stop limit with zero detached work, and drops a never-ending job cleanly',
   withServer(async ({ app, store }) => {
     await dk.createUser(store, {
-      username: 'timeout-admin',
+      username: 'ee5-admin',
       password: 'TestPassword!234',
       createdBy: 'test',
       mustChangePassword: false,
     });
-    await dk.registerGate(store, GATE_A, 'timeout-admin');
+    await dk.registerGate(store, GATE_A, 'ee5-admin');
     const rec = must(await dk.getGate(store, PHONE));
-    const gate = app.modules.context.asGate(rec, 'admin', 'timeout-admin');
+    const gate = app.modules.context.asGate(rec, 'admin', 'ee5-admin');
 
-    let jobSettled = false;
-    let poolClosedBeforeJob = false;
-    const poolClosed = Promise.withResolvers<void>();
+    let poolEndCalled = false;
     const origEnd = store.pool.end.bind(store.pool);
     store.pool.end = async () => {
-      if (!jobSettled) poolClosedBeforeJob = true;
+      poolEndCalled = true;
       await origEnd();
-      poolClosed.resolve();
     };
 
+    // Hold a claim that never finishes; stop() must return promptly and close locks + DB before resolving
+    // (matching server.ts, which calls process.exit(0) right after await app.stop()).
     const claim = await app.modules.jobs.acquireAccount(gate);
-    // Stop with a short deadline while a gate claim/advisory lock is still held.
+    const startMs = Date.now();
     await (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
-      'w2a1-10-timeout',
-      25,
+      'ee5-never-ending',
+      120,
     );
+    const elapsedMs = Date.now() - startMs;
     assert.equal(
-      poolClosedBeforeJob,
-      false,
-      'query pool must not close before held job settles after timeout',
+      poolEndCalled,
+      true,
+      'DB pool must be closed before stop() resolves (no detached task)',
     );
-    assert.equal(
-      await dk.one<{ ok: number }>(store, 'SELECT 1 AS ok').then((r) => r?.ok),
-      1,
-      'query pool must stay open while held job is still active',
-    );
-    jobSettled = true;
+    assert.ok(elapsedMs < 5_000, `expected bounded stop, got ${elapsedMs}ms`);
+    assert.equal(await app.modules.alexaNotifier.alexaEventsIdle(10), true);
     app.modules.jobs.releaseAccount(claim);
-    await poolClosed.promise;
-    assert.equal(poolClosedBeforeJob, false);
+
+    // Confirm alexaEventsIdle returns false on timeout instead of pretending to be idle.
+    const releaseEvent = Promise.withResolvers<void>();
+    const blockedStore: dk.Store = {
+      ...store,
+      db: {
+        ...store.db,
+        query: async () => {
+          await releaseEvent.promise;
+          return { rows: [], rowCount: 0 };
+        },
+      } as unknown as dk.Store['db'],
+    };
+    const blockedNotifier = createAlexaNotifier({
+      ...app.modules.context,
+      config: {
+        ...app.modules.context.config,
+        alexa: {
+          clientId: 'synth-alexa-client',
+          clientSecret: 'synth-alexa-secret',
+          redirectUris: ['https://example.test/alexa/callback'],
+          lwaClientId: 'synth-lwa-client',
+          lwaClientSecret: 'synth-lwa-secret',
+        },
+      },
+      store: blockedStore,
+      isAlexaEnabled: () => true,
+      isAlexaEventsConfigured: () => true,
+    });
+    blockedNotifier.sendDeferredResult({
+      grantId: 'ee5-grant',
+      correlationToken: 'ee5-corr',
+      endpointId: 'ee5-ep',
+      outcome: { ok: true, sampledAt: new Date().toISOString() },
+    });
+    assert.equal(await blockedNotifier.alexaEventsIdle(15), false);
+    releaseEvent.resolve();
+    assert.equal(await blockedNotifier.alexaEventsIdle(2_000), true);
+  }),
+);
+
+test(
+  'EE-5: stop() waits for a finishing job then drains its queued webhook before closing the DB pool, and alexaEventsIdle reports timeout as false',
+  withServer(async ({ app, store }) => {
+    await dk.createUser(store, {
+      username: 'dd9-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'dd9-admin');
+    await dk.run(
+      store,
+      `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, true, 'dd9-admin', now())`,
+      [
+        'wh-dd9',
+        PHONE,
+        'DD-9 Late Hook',
+        'https://hooks.example.test/dd9',
+        dk.encrypt(store, 'synth-secret'),
+        JSON.stringify(['pull.completed']),
+      ],
+    );
+    const rec = must(await dk.getGate(store, PHONE));
+    const gate = app.modules.context.asGate(rec, 'admin', 'dd9-admin');
+
+    const webhookHold = holdQueryMatching(store, /INSERT INTO webhook_deliveries\b/);
+    const origEnd = store.pool.end.bind(store.pool);
+    const order: string[] = [];
+    let webhookQueuedCountAtPoolClose = 0;
+
+    store.pool.end = async () => {
+      order.push('pool.end');
+      const row = await dk.one<{ c: number }>(
+        store,
+        'SELECT COUNT(*)::int AS c FROM webhook_deliveries WHERE webhook_id = $1',
+        ['wh-dd9'],
+      );
+      webhookQueuedCountAtPoolClose = row?.c ?? 0;
+      await origEnd();
+    };
+
+    try {
+      const claim = await app.modules.jobs.acquireAccount(gate, { kind: 'pull' });
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'ee5-ordered',
+        2_000,
+      );
+
+      // Give stop() a moment while the job is active; pool must stay open.
+      await new Promise((r) => setTimeout(r, 40));
+      assert.deepEqual(order, [], 'stop() must wait for the running job before closing the pool');
+
+      // Job finishes inside the stop limit and queues its webhook right as it releases.
+      app.modules.webhooks.emitWebhook(PHONE, 'pull.completed', {
+        what: 'residents',
+        actor: 'dd9-admin',
+        scheduled: false,
+      });
+      app.modules.jobs.releaseAccount(claim);
+      await webhookHold.atQuery;
+
+      await new Promise((r) => setTimeout(r, 80));
+      assert.deepEqual(order, [], 'stop() must wait for webhooksIdle() before closing the pool');
+
+      webhookHold.release();
+      await stopPromise;
+      assert.deepEqual(order, ['pool.end']);
+      assert.equal(
+        webhookQueuedCountAtPoolClose,
+        1,
+        'late job webhook queued before stop limit must be written before DB pool closes',
+      );
+    } finally {
+      webhookHold.restore();
+    }
   }),
 );
 
@@ -1780,6 +1909,1051 @@ test(
     } finally {
       await fastPool.close(100);
       await defaultPool.close(100);
+    }
+  }),
+);
+
+test(
+  'FF-2: stop() blocks new claims synchronously with 503 restarting text, lets in-flight HTTP request finish before DB close, and stops quickly when idle',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'ff2-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'ff2-admin');
+    const rec = must(await dk.getGate(store, PHONE));
+    const gate = app.modules.context.asGate(rec, 'admin', 'ff2-admin');
+
+    const origConnect = store.pool.connect.bind(store.pool);
+    const { promise: atTxWrite, resolve: reachTxWrite } = Promise.withResolvers<void>();
+    const { promise: releaseTxWrite, resolve: releaseWrite } = Promise.withResolvers<void>();
+    let held = false;
+    store.pool.connect = ((cb?: unknown) => {
+      if (typeof cb === 'function') {
+        return (origConnect as (fn: unknown) => unknown)(cb);
+      }
+      return origConnect().then((client) => {
+        const origQuery = client.query.bind(client) as (
+          sql: string,
+          params?: unknown[],
+        ) => Promise<unknown>;
+        client.query = (async (sql: string, params?: unknown[]) => {
+          if (!held && typeof sql === 'string' && /INSERT INTO prefs\b/.test(sql)) {
+            held = true;
+            reachTxWrite();
+            await releaseTxWrite;
+          }
+          return origQuery(sql, params);
+        }) as typeof client.query;
+        return client;
+      });
+    }) as typeof store.pool.connect;
+    let poolClosed = false;
+    const origEnd = store.pool.end.bind(store.pool);
+    store.pool.end = async () => {
+      poolClosed = true;
+      await origEnd();
+    };
+
+    try {
+      const cookie = await signIn(call, 'ff2-admin', 'TestPassword!234');
+      const putPromise = call('PUT', `/api/gates/${PHONE}/prefs`, {
+        cookie,
+        body: { relayLabels: { '0': 'North' } },
+      });
+      await Promise.race([
+        atTxWrite,
+        putPromise.then((res) => {
+          throw new Error(
+            `PUT /prefs ended before INSERT INTO prefs (status ${res.status}): ${JSON.stringify(res.body)}`,
+          );
+        }),
+      ]);
+
+      const startMs = Date.now();
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'ff2-shutdown',
+        2_000,
+      );
+
+      // Give stop() a moment while the HTTP PUT is still in flight; pool must stay open.
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(poolClosed, false, 'DB pool must stay open while in-flight HTTP PUT runs');
+
+      // New claim acquisition after stop() begins is rejected synchronously with 503 restarting text.
+      await assert.rejects(
+        () => app.modules.jobs.acquireAccount(gate),
+        (err: unknown) =>
+          err instanceof Error &&
+          'status' in err &&
+          err.status === 503 &&
+          err.message === 'The server is restarting. Try again in a moment.',
+      );
+
+      // Release the held PUT; HTTP request completes cleanly and then stop() closes the pool.
+      releaseWrite();
+      const putRes = await putPromise;
+      assert.equal(putRes.status, 200);
+      await stopPromise;
+      assert.equal(poolClosed, true, 'DB pool must close after in-flight HTTP PUT finishes');
+      assert.ok(Date.now() - startMs < 2_000, 'stop() should finish promptly after PUT settles');
+    } finally {
+      releaseWrite();
+      store.pool.connect = origConnect;
+    }
+  }),
+);
+
+test(
+  'FF-2(a): POST /send held in authentication when stop() begins returns 503 restarting text with no claim and no job',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'ff2a-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'ff2a-admin');
+    const cookie = await signIn(call, 'ff2a-admin', 'TestPassword!234');
+    const su = await call('POST', '/api/me/step-up', {
+      cookie,
+      body: { password: 'TestPassword!234' },
+    });
+    assert.equal(su.status, 200);
+    const authHold = holdQueryMatching(store, /FROM sessions\b/);
+    try {
+      const sendPromise = call('POST', `/api/gates/${PHONE}/send`, {
+        cookie,
+        body: { confirm: true },
+      });
+      await authHold.atQuery;
+
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'ff2a-stop',
+        2_000,
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      authHold.release();
+
+      const res = await sendPromise;
+      assert.equal(res.status, 503, `got ${res.status}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.error, 'The server is restarting. Try again in a moment.');
+      assert.equal(app.modules.jobs.jobsIdle(), true);
+      assert.equal(app.modules.jobs.runningJobs().length, 0);
+      await stopPromise;
+    } finally {
+      authHold.restore();
+    }
+  }),
+);
+
+test('FF-2(b): POST /send held in DK Cloud sidecar health check when stop() begins returns 503 restarting text with no claim and no job', async () => {
+  const { promise: atHealth, resolve: reachHealth } = Promise.withResolvers<void>();
+  const { promise: releaseHealth, resolve: letHealthGo } = Promise.withResolvers<void>();
+  const sidecar = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      reachHealth();
+      void releaseHealth.then(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            uptimeMs: 10,
+            activeSessions: 0,
+            maxSessions: 4,
+            browserConnected: true,
+          }),
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => sidecar.listen(0, '127.0.0.1', () => r()));
+  const addr = sidecar.address();
+  if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+  const runner = withServer(
+    async ({ app, store, call }) => {
+      await dk.createUser(store, {
+        username: 'ff2b-admin',
+        password: 'TestPassword!234',
+        createdBy: 'test',
+        mustChangePassword: false,
+      });
+      await dk.registerGate(
+        store,
+        { ...GATE_A, dkCloudEnabled: true, dkCloudEntrySystemId: '10001' },
+        'ff2b-admin',
+      );
+      const cookie = await signIn(call, 'ff2b-admin', 'TestPassword!234');
+      const su = await call('POST', '/api/me/step-up', {
+        cookie,
+        body: { password: 'TestPassword!234' },
+      });
+      assert.equal(su.status, 200);
+      const sendPromise = call('POST', `/api/gates/${PHONE}/send`, {
+        cookie,
+        body: { confirm: true },
+      });
+      await atHealth;
+
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'ff2b-stop',
+        2_000,
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      letHealthGo();
+
+      const res = await sendPromise;
+      assert.equal(res.status, 503, `got ${res.status}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.error, 'The server is restarting. Try again in a moment.');
+      assert.equal(app.modules.jobs.jobsIdle(), true);
+      assert.equal(app.modules.jobs.runningJobs().length, 0);
+      await stopPromise;
+    },
+    {
+      cloudWeb: {
+        sidecarUrl: `http://127.0.0.1:${addr.port}`,
+        sidecarToken: 'b'.repeat(64),
+      },
+    },
+  );
+  try {
+    await runner();
+  } finally {
+    letHealthGo();
+    sidecar.close();
+  }
+});
+
+test(
+  'FF-2(c): running send finishes verification pull, history, and webhook before DB pool closes',
+  withServer(async ({ app, store, call, dks }) => {
+    await dk.createUser(store, {
+      username: 'ff2c-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'ff2c-admin');
+    const cookie = await signIn(call, 'ff2c-admin', 'TestPassword!234');
+    const su = await call('POST', '/api/me/step-up', {
+      cookie,
+      body: { password: 'TestPassword!234' },
+    });
+    assert.equal(su.status, 200);
+    await dk.run(
+      store,
+      `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, true, 'ff2c-admin', now())`,
+      [
+        'wh-ff2c',
+        PHONE,
+        'FF2C Hook',
+        'https://hooks.example.test/ff2c',
+        dk.encrypt(store, 'synth-secret'),
+        JSON.stringify(['send.completed']),
+      ],
+    );
+    const fx = makeOrdinaryGateFixture();
+    const baseFiles = buffersToFiles(fx.baseBufs);
+    const workFiles = buffersToFiles(fx.workingBufs);
+    await dk.applyPull(store, PHONE, baseFiles, 255, new Date(T1));
+    await dk.saveCacheFiles(store, PHONE, workFiles, 255);
+    dks.setResidentFiles(workFiles);
+
+    const { promise: atUpload, resolve: reachUpload } = Promise.withResolvers<void>();
+    const { promise: releaseUpload, resolve: letUploadGo } = Promise.withResolvers<void>();
+    dks.onUpload(() => {
+      reachUpload();
+      return releaseUpload;
+    });
+
+    let historyAtClose = 0;
+    let webhooksAtClose = 0;
+    const origEnd = store.pool.end.bind(store.pool);
+    store.pool.end = async () => {
+      const h = await dk.listHistory(store, PHONE);
+      historyAtClose = h.filter((e) => e.action === 'send').length;
+      const w = await dk.one<{ c: number }>(
+        store,
+        `SELECT COUNT(*)::int AS c FROM webhook_deliveries WHERE webhook_id = 'wh-ff2c'`,
+      );
+      webhooksAtClose = w?.c ?? 0;
+      await origEnd();
+    };
+
+    const sendRes = await call('POST', `/api/gates/${PHONE}/send`, {
+      cookie,
+      body: { confirm: true },
+    });
+    assert.equal(
+      sendRes.status,
+      202,
+      `expected 202 from POST /send, got ${sendRes.status}: ${JSON.stringify(sendRes.body)}`,
+    );
+    await atUpload;
+
+    const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+      'ff2c-stop',
+      5_000,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    letUploadGo();
+    await stopPromise;
+
+    assert.ok(
+      historyAtClose >= 1,
+      `expected send history before pool close, got ${historyAtClose}`,
+    );
+    assert.ok(
+      webhooksAtClose >= 1,
+      `expected send webhook before pool close, got ${webhooksAtClose}`,
+    );
+  }),
+);
+
+test(
+  'FF-2(d): open SSE stream and open bridge WebSocket do not delay stop()',
+  withServer(
+    async ({ app, store, call }) => {
+      await dk.createUser(store, {
+        username: 'ff2d-admin',
+        password: 'TestPassword!234',
+        createdBy: 'test',
+        mustChangePassword: false,
+      });
+      await dk.registerGate(store, GATE_A, 'ff2d-admin');
+      const cookie = await signIn(call, 'ff2d-admin', 'TestPassword!234');
+      const port = app.port();
+
+      // Open a hijacked SSE stream on /api/gates/:phone/events.
+      const sseReq = http.request({
+        host: '127.0.0.1',
+        port,
+        path: `/api/gates/${PHONE}/events`,
+        method: 'GET',
+        headers: { Cookie: cookie },
+      });
+      const sseOpen = new Promise<void>((resolve, reject) => {
+        sseReq.on('response', (res) => {
+          assert.equal(res.statusCode, 200);
+          resolve();
+        });
+        sseReq.on('error', reject);
+      });
+      sseReq.end();
+      await sseOpen;
+
+      // Open an authenticated bridge WebSocket.
+      const keys = generateDeviceKeyPair();
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${dk.BRIDGE_WS_PATH}`, {
+        followRedirects: false,
+        headers: {
+          Host: 'bridge.example.test',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+        },
+      });
+      const wsText = (raw: unknown): string =>
+        Buffer.isBuffer(raw)
+          ? raw.toString('utf8')
+          : Array.isArray(raw)
+            ? Buffer.concat(raw as Buffer[]).toString('utf8')
+            : Buffer.from(raw as ArrayBuffer).toString('utf8');
+      await new Promise<void>((resolve, reject) => {
+        ws.once('message', (data) => {
+          const msg = JSON.parse(wsText(data)) as { type: string; nonce: string };
+          assert.equal(msg.type, 'challenge');
+          ws.send(
+            JSON.stringify({
+              type: 'auth',
+              v: 1,
+              deviceId: keys.deviceId,
+              publicKey: keys.publicKeySpkiBase64,
+              signature: signAuthPayload({
+                privateKey: keys.privateKey,
+                host: 'bridge.example.test',
+                deviceId: keys.deviceId,
+                nonce: msg.nonce,
+              }),
+            }),
+          );
+          ws.once('message', (wData) => {
+            const w = JSON.parse(wsText(wData)) as { type: string };
+            assert.equal(w.type, 'welcome');
+            resolve();
+          });
+        });
+        ws.once('error', reject);
+      });
+
+      const startMs = Date.now();
+      await (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'ff2d-stop',
+        3_000,
+      );
+      const elapsedMs = Date.now() - startMs;
+      sseReq.destroy();
+      ws.terminate();
+      assert.ok(elapsedMs < 1_500, `open SSE + bridge WS delayed stop(): ${elapsedMs}ms`);
+    },
+    {
+      server: { publicHost: 'bridge.example.test' },
+      transports: {
+        bridge: {
+          enabled: true,
+        },
+      },
+    },
+  ),
+);
+
+test(
+  'FF-2(e): idle server stops within a second',
+  withServer(async ({ app }) => {
+    const startMs = Date.now();
+    await (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)('ff2e-idle', 5_000);
+    const elapsedMs = Date.now() - startMs;
+    assert.ok(elapsedMs < 1_000, `expected idle stop < 1000ms, got ${elapsedMs}ms`);
+  }),
+);
+
+test(
+  'FF-2(f): PUT whose handler finished but whose client reads slowly does not delay stop()',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'ff2f-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'ff2f-admin');
+    const cookie = await signIn(call, 'ff2f-admin', 'TestPassword!234');
+    const body = JSON.stringify({ relayLabels: { '0': 'Slow Read' } });
+    const sock = net.connect(app.port(), '127.0.0.1');
+    sock.write(
+      `PUT /api/gates/${PHONE}/prefs HTTP/1.1\r\nHost: 127.0.0.1:${app.port()}\r\nCookie: ${cookie}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
+    await new Promise((resolve) => sock.once('data', resolve));
+    sock.pause();
+    const startMs = Date.now();
+    await (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+      'ff2f-slow-read',
+      5_000,
+    );
+    const elapsedMs = Date.now() - startMs;
+    sock.destroy();
+    assert.ok(elapsedMs < 1_500, `slow-reading PUT client delayed stop(): ${elapsedMs}ms`);
+  }),
+);
+
+test(
+  'GG-4: headers sent before stop with last body bytes during consumer drain returns 503 with zero DB work; stalled upload does not delay stop; holdUnlessSending returns 503',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'gg4-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'gg4-admin');
+    const cookie = await signIn(call, 'gg4-admin', 'TestPassword!234');
+    const rec = must(await dk.getGate(store, PHONE));
+    const gate = app.modules.context.asGate(rec, 'admin', 'gg4-admin');
+
+    const body = JSON.stringify({ relayLabels: { '0': 'Late Body' } });
+    const sock = net.connect(app.port(), '127.0.0.1');
+    const stalledSock = net.connect(app.port(), '127.0.0.1');
+    const responsePromise = new Promise<string>((resolve) => {
+      let data = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (chunk: string | Buffer) => {
+        data += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      });
+      sock.on('end', () => resolve(data));
+      sock.on('close', () => resolve(data));
+    });
+
+    // Hold a webhook delivery insert so stop() sits inside consumer drain when body completes.
+    await dk.run(
+      store,
+      `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, true, 'gg4-admin', now())`,
+      [
+        'wh-gg4',
+        PHONE,
+        'GG4 Hook',
+        'https://hooks.example.test/gg4',
+        dk.encrypt(store, 'synth-secret'),
+        JSON.stringify(['pull.completed']),
+      ],
+    );
+    const webhookHold = holdQueryMatching(store, /INSERT INTO webhook_deliveries\b/);
+    let sessionQueriesAfterStop = 0;
+    let stopStarted = false;
+    const origQuery = store.pool.query.bind(store.pool) as (
+      sql: string,
+      params?: unknown[],
+    ) => Promise<unknown>;
+    const patchedQuery = (sql: string, params?: unknown[]) => {
+      if (stopStarted && typeof sql === 'string' && /FROM sessions\b/.test(sql)) {
+        sessionQueriesAfterStop += 1;
+      }
+      return origQuery(sql, params);
+    };
+    try {
+      // Send headers for both requests BEFORE stop() begins (body incomplete).
+      sock.write(
+        `PUT /api/gates/${PHONE}/prefs HTTP/1.1\r\nHost: 127.0.0.1:${app.port()}\r\nCookie: ${cookie}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`,
+      );
+      stalledSock.write(
+        `PUT /api/gates/${PHONE}/prefs HTTP/1.1\r\nHost: 127.0.0.1:${app.port()}\r\nCookie: ${cookie}\r\nContent-Type: application/json\r\nContent-Length: 1024\r\n\r\n{`,
+      );
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Queue a webhook so stop() stays in drainIdleConsumers briefly.
+      app.modules.webhooks.emitWebhook(PHONE, 'pull.completed', {
+        what: 'residents',
+        actor: 'gg4-admin',
+        scheduled: false,
+      });
+      await webhookHold.atQuery;
+
+      stopStarted = true;
+      store.pool.query = patchedQuery as typeof store.pool.query;
+      const startMs = Date.now();
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'gg4-stop',
+        3_000,
+      );
+      await new Promise((r) => setTimeout(r, 40));
+
+      // holdUnlessSending after stop() returns 503 restarting text.
+      const holdResult = app.modules.jobs.holdUnlessSending(gate);
+      assert.deepEqual(holdResult, [
+        503,
+        { error: 'The server is restarting. Try again in a moment.', code: 'SERVER_RESTARTING' },
+      ]);
+
+      // Deliver the final body bytes during consumer drain.
+      sock.write(body);
+      const rawResp = await responsePromise;
+      webhookHold.release();
+      await stopPromise;
+      const elapsedMs = Date.now() - startMs;
+
+      assert.match(rawResp, /^HTTP\/1\.1 503 /);
+      assert.ok(rawResp.includes('The server is restarting. Try again in a moment.'));
+      assert.equal(sessionQueriesAfterStop, 0, 'late body must execute zero auth/DB queries');
+      assert.ok(elapsedMs < 2_000, `stalled upload delayed stop(): ${elapsedMs}ms`);
+    } finally {
+      webhookHold.restore();
+      store.pool.query = origQuery as typeof store.pool.query;
+      sock.destroy();
+      stalledSock.destroy();
+    }
+  }),
+);
+
+test('GG-5: critical Web Serial local sync keeps listener open past 60 s via injectable clock until complete', async () => {
+  let fakeNow = 1_800_000_000_000;
+  const { Application } = await import('../web/app.ts');
+  const dir = fs.mkdtempSync(path.join('/tmp', 'dk-gg5-'));
+  const cfgFile = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    cfgFile,
+    JSON.stringify({
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+    }),
+    { mode: 0o600 },
+  );
+  const config = dk.loadConfig({ file: cfgFile, env: {}, args: ['--port', '0'] });
+  const app = new Application({
+    config,
+    cameras: dk.createCameraRunner({}),
+    mailer: null,
+    storeOptions: {
+      connection: TEST_DB,
+      keyFile: makeKeyFile(dir),
+      schema: `t_${crypto.randomBytes(6).toString('hex')}`,
+    },
+    now: () => fakeNow,
+  });
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    await app.start();
+  } finally {
+    console.log = origLog;
+  }
+  const store = app.db();
+  const port = app.port();
+  try {
+    await dk.createUser(store, {
+      username: 'gg5-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      { ...GATE_A, connType: 'local_serial', serialDevice: '', serialBaud: 9600 },
+      'gg5-admin',
+    );
+    const login = await new Promise<{ cookie: string }>((resolve, reject) => {
+      const payload = JSON.stringify({ user: 'gg5-admin', password: 'TestPassword!234' });
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/session',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () =>
+            resolve({ cookie: String((res.headers['set-cookie'] ?? [''])[0]).split(';')[0] ?? '' }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
+    const postJson = (
+      routePath: string,
+      body: Record<string, unknown>,
+      extraHeaders: Record<string, string> = {},
+    ) =>
+      new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+        const payload = JSON.stringify(body);
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: routePath,
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+              Cookie: login.cookie,
+              ...extraHeaders,
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.setEncoding('utf8');
+            res.on('data', (c: string) => {
+              raw += c;
+            });
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: raw ? (JSON.parse(raw) as Record<string, unknown>) : {},
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end(payload);
+      });
+    assert.equal((await postJson('/api/me/step-up', { password: 'TestPassword!234' })).status, 200);
+    const fx = makeOrdinaryGateFixture();
+    await dk.applyPull(store, PHONE, buffersToFiles(fx.baseBufs), 255, new Date(T1));
+    await dk.saveCacheFiles(store, PHONE, buffersToFiles(fx.workingBufs), 255);
+
+    const begin = await postJson(`/api/gates/${PHONE}/local-sync/begin`, {
+      what: 'send',
+      confirm: true,
+    });
+    assert.equal(begin.status, 200, JSON.stringify(begin.body));
+    const leaseId = String(begin.body.leaseId);
+    const leaseToken = typeof begin.body.leaseToken === 'string' ? begin.body.leaseToken : '';
+    const tokenHeader: Record<string, string> = leaseToken
+      ? { 'X-Local-Sync-Token': leaseToken }
+      : {};
+
+    const hb1 = await postJson(
+      `/api/gates/${PHONE}/local-sync/${leaseId}/heartbeat`,
+      { phase: 'writing', logLine: 'start write' },
+      tokenHeader,
+    );
+    assert.equal(hb1.status, 200);
+
+    // Advance clock past the old 60 s cap while stopWaitMs is 180 s.
+    const stopPromise = app.stop('gg5-stop', 180_000);
+    await new Promise((r) => setTimeout(r, 25));
+    fakeNow += 90_000;
+    await new Promise((r) => setTimeout(r, 25));
+
+    const hb2 = await postJson(
+      `/api/gates/${PHONE}/local-sync/${leaseId}/heartbeat`,
+      { phase: 'writing', logLine: 'still writing past 60s' },
+      tokenHeader,
+    );
+    assert.equal(hb2.status, 200, 'heartbeat must still reach listener past old 60 s cap');
+
+    const abortStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `/api/gates/${PHONE}/local-sync/${leaseId}`,
+          method: 'DELETE',
+          headers: {
+            Cookie: login.cookie,
+            ...tokenHeader,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(abortStatus, 200, 'DELETE abort must still reach listener past old 60 s cap');
+    await stopPromise;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  'HH-2: in-flight USB upload finishing body after usbDrain closes gets 503 with zero DB work; pending beginLocalSync(send) gets 503 with no lease, no image, and row cancelled',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'hh2-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      { ...GATE_A, connType: 'local_serial', serialDevice: '', serialBaud: 9600 },
+      'hh2-admin',
+    );
+    const cookie = await signIn(call, 'hh2-admin', 'TestPassword!234');
+    assert.equal(
+      (await call('POST', '/api/me/step-up', { cookie, body: { password: 'TestPassword!234' } }))
+        .status,
+      200,
+    );
+
+    // Part A: beginLocalSync(send) preparing when stopNewJobs() runs must get 503, no lease, no image, row cancelled.
+    const fx = makeOrdinaryGateFixture();
+    await dk.applyPull(store, PHONE, buffersToFiles(fx.baseBufs), 255, new Date(T1));
+    await dk.saveCacheFiles(store, PHONE, buffersToFiles(fx.workingBufs), 255);
+    const promoteHold = holdQueryMatching(
+      store,
+      /UPDATE gate_jobs\s+SET kind = \$2, state = 'leased'/,
+    );
+    const beginPromise = call('POST', `/api/gates/${PHONE}/local-sync/begin`, {
+      cookie,
+      body: { what: 'send', confirm: true },
+    });
+    await promoteHold.atQuery;
+    app.modules.jobs.stopNewJobs();
+    app.modules.jobs.cancelNonCriticalLocalSyncs();
+    promoteHold.release();
+    const beginRes = await beginPromise;
+    assert.equal(beginRes.status, 503, JSON.stringify(beginRes.body));
+    assert.equal(beginRes.body.code, 'SERVER_RESTARTING');
+    assert.equal('leaseId' in beginRes.body, false);
+    assert.equal('sendImageB64' in beginRes.body, false);
+    assert.equal(app.modules.jobs.currentJob(PHONE)?.localSync, undefined);
+    const leftRows = (
+      await store.db.query(
+        `SELECT state FROM gate_jobs WHERE phone = $1 AND kind = 'local_sync:send'`,
+        [PHONE],
+      )
+    ).rows as Array<{ state: string }>;
+    assert.ok(
+      leftRows.every((r) => r.state !== 'leased' && r.state !== 'running'),
+      `expected promoted row cancelled, got: ${JSON.stringify(leftRows)}`,
+    );
+    assert.equal(app.modules.jobs.admissionPhase(), 'usbDrain');
+  }),
+);
+
+test(
+  'HH-2 Part B: USB heartbeat whose headers arrive while open, finishing its body after closed during consumer drain, is rejected 503 SERVER_RESTARTING in dispatchRoute with zero DB session work',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'hh2b-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      { ...GATE_A, connType: 'local_serial', serialDevice: '', serialBaud: 9600 },
+      'hh2b-admin',
+    );
+    const cookie = await signIn(call, 'hh2b-admin', 'TestPassword!234');
+    await dk.run(
+      store,
+      `INSERT INTO webhooks (id, phone, name, url, secret, events, enabled, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, true, 'hh2b-admin', now())`,
+      [
+        'wh-hh2b',
+        PHONE,
+        'HH2B Hook',
+        'https://hooks.example.test/hh2b',
+        dk.encrypt(store, 'synth-secret'),
+        JSON.stringify(['pull.completed']),
+      ],
+    );
+    const webhookHold = holdQueryMatching(store, /INSERT INTO webhook_deliveries\b/);
+    let sessionQueriesAfterStop = 0;
+    let stopStarted = false;
+    const origQuery = store.db.query.bind(store.db) as (
+      sql: string,
+      params?: unknown[],
+    ) => Promise<unknown>;
+    store.db.query = ((sql: string, params?: unknown[]) => {
+      if (stopStarted && typeof sql === 'string' && /FROM sessions\b/.test(sql)) {
+        sessionQueriesAfterStop += 1;
+      }
+      return origQuery(sql, params);
+    }) as typeof store.db.query;
+    const sock = net.connect(app.port(), '127.0.0.1');
+    const usbBody = JSON.stringify({ phase: 'writing', logLine: 'late' });
+    let earlyData = '';
+    const respPromise = new Promise<string>((resolve) => {
+      sock.setEncoding('utf8');
+      sock.on('data', (chunk: string | Buffer) => {
+        earlyData += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      });
+      sock.on('end', () => resolve(earlyData));
+      sock.on('close', () => resolve(earlyData));
+    });
+    try {
+      assert.equal(app.modules.jobs.admissionPhase(), 'open');
+      sock.write(
+        `POST /api/gates/${PHONE}/local-sync/fakelease123456789/heartbeat HTTP/1.1\r\nHost: 127.0.0.1:${app.port()}\r\nCookie: ${cookie}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(usbBody)}\r\n\r\n`,
+      );
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(earlyData, '', 'onRequest must accept headers while admission is open');
+      app.modules.webhooks.emitWebhook(PHONE, 'pull.completed', { what: 'residents' });
+      await webhookHold.atQuery;
+      stopStarted = true;
+      const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+        'hh2b-stop',
+        5_000,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(app.modules.jobs.admissionPhase(), 'closed');
+      sock.write(usbBody);
+      const rawResp = await respPromise;
+      assert.match(rawResp, /^HTTP\/1\.1 503 /);
+      assert.match(rawResp, /"SERVER_RESTARTING"/);
+      assert.equal(sessionQueriesAfterStop, 0, 'late USB heartbeat must do zero session DB work');
+      webhookHold.release();
+      await stopPromise;
+    } finally {
+      store.db.query = origQuery as typeof store.db.query;
+      sock.destroy();
+    }
+  }),
+);
+
+test(
+  'II-7: malformed percent-encoding in local-sync URL does not throw 500 in classifyHttpAdmission',
+  withServer(async ({ call }) => {
+    const res = await call('POST', '/api/gates/%E0%A4%A/local-sync/lease123/heartbeat', {
+      body: { phase: 'writing' },
+    });
+    assert.ok(
+      res.status !== 500,
+      `expected non-500 for malformed percent-encoding, got ${res.status}`,
+    );
+  }),
+);
+
+test(
+  'II-6: cameras.stopAll() runs before critical USB drain completes and live view before first picture answers 503 SERVER_RESTARTING',
+  withServer(async ({ app, store, call }) => {
+    await dk.createUser(store, {
+      username: 'ii6-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      { ...GATE_A, connType: 'local_serial', serialDevice: '', serialBaud: 9600 },
+      'ii6-admin',
+    );
+    const cookie = await signIn(call, 'ii6-admin', 'TestPassword!234');
+    assert.equal(
+      (await call('POST', '/api/me/step-up', { cookie, body: { password: 'TestPassword!234' } }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (
+        await call('PUT', `/api/gates/${PHONE}/cameras`, {
+          cookie,
+          body: {
+            enabled: true,
+            serial: 'SYNTHCAM01',
+            username: 'admin',
+            password: 'pw',
+            channels: [{ channel: 1, name: 'Gate' }],
+          },
+        })
+      ).status,
+      200,
+    );
+    let stopCalledDuringUsbDrain = false;
+    const origStopAll = app.modules.context.cameras.stopAll.bind(app.modules.context.cameras);
+    app.modules.context.cameras.stopAll = () => {
+      if (app.modules.jobs.admissionPhase() === 'usbDrain') stopCalledDuringUsbDrain = true;
+      origStopAll();
+    };
+    let resolveCam!: () => void;
+    let camEntered!: () => void;
+    const camReady = new Promise<void>((r) => {
+      camEntered = r;
+    });
+    app.modules.context.cameras.liveStream = async (_cfg, _ch, _out, opts) => {
+      camEntered();
+      await new Promise<void>((r) => {
+        resolveCam = r;
+        opts?.signal?.addEventListener('abort', () => r(), { once: true });
+      });
+    };
+
+    const begin = await call('POST', `/api/gates/${PHONE}/local-sync/begin`, {
+      cookie,
+      body: { what: 'residents' },
+    });
+    assert.equal(begin.status, 200);
+    const leaseId = String(begin.body.leaseId);
+    assert.equal(
+      (
+        await call('POST', `/api/gates/${PHONE}/local-sync/${leaseId}/heartbeat`, {
+          cookie,
+          body: { phase: 'writing' },
+        })
+      ).status,
+      200,
+    );
+
+    const livePromise = call('GET', `/api/gates/${PHONE}/cameras/live/1`, { cookie });
+    await camReady;
+    const stopPromise = (app.stop as (reason?: string, stopWaitMs?: number) => Promise<void>)(
+      'ii6-stop',
+      5_000,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+      stopCalledDuringUsbDrain,
+      true,
+      'cameras.stopAll() must run before USB wait finishes',
+    );
+    resolveCam();
+    const liveRes = await livePromise;
+    assert.equal(liveRes.status, 503, JSON.stringify(liveRes.body));
+    assert.equal(liveRes.body.code, 'SERVER_RESTARTING');
+
+    assert.equal(
+      (await call('DELETE', `/api/gates/${PHONE}/local-sync/${leaseId}`, { cookie })).status,
+      200,
+    );
+    await stopPromise;
+  }),
+);
+
+test(
+  'HH-3: real transport 503 during relay release counts as failure and alerts after 3 attempts; shutdown admission refusal during reads before withAccount does not',
+  withServer(async ({ app, store }) => {
+    await dk.createUser(store, {
+      username: 'hh3-admin',
+      password: 'TestPassword!234',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      { ...GATE_A, connType: 'rs232', serialDevice: '/dev/ttyUSB99', serialBaud: 9600 },
+      'hh3-admin',
+    );
+    await dk.recordRelayHold(store, PHONE, 0, new Date(Date.now() - 1_000), 'hh3-admin');
+
+    const alerts: string[] = [];
+    const spyLocks = createLockManager(app.modules.context);
+    const spyJobs = createJobs(
+      {
+        ...app.modules.context,
+        ...app.modules.editing,
+        ...app.modules.mail,
+        ...app.modules.push,
+        ...app.modules.snapshots,
+        ...app.modules.webhooks,
+        alexaNotifier: app.modules.alexaNotifier,
+        gateAlert: async (phone: string, subject: string) => {
+          alerts.push(`${phone}:${subject}`);
+          return { emailed: 1, pushed: 0 };
+        },
+      },
+      spyLocks,
+    );
+    const origNow = Date.now;
+    let clockOffsetMs = 0;
+    Date.now = () => origNow() + clockOffsetMs;
+    try {
+      // Part A: real transport 503 while running (not stopping) increments attempts 1..3 and alerts on 3.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        clockOffsetMs += 60 * 60_000;
+        await dk.run(
+          store,
+          `UPDATE relay_timers SET locked_until = NULL, locked_by = NULL WHERE phone = $1 AND relay = 0`,
+          [PHONE],
+        );
+        await spyJobs.checkRelayTimers();
+        const timers = await dk.listRelayTimers(store, PHONE);
+        assert.equal(timers.length, 1);
+        assert.equal(
+          timers[0]?.attempts ?? 0,
+          attempt,
+          `transport 503 while running must count as failure attempt ${attempt}`,
+        );
+      }
+      assert.equal(alerts.length, 1, '3rd transport 503 failure must trigger gateAlert');
+
+      // Part B: shutdown beginning during the read right before withAccount enters the catch with
+      // SERVER_RESTARTING and must NOT increment attempts or alert.
+      clockOffsetMs += 60 * 60_000;
+      await dk.run(
+        store,
+        `UPDATE relay_timers SET attempts = 0, last_error = NULL, locked_until = NULL, locked_by = NULL WHERE phone = $1 AND relay = 0`,
+        [PHONE],
+      );
+      const readHold = holdQueryMatching(store, /FROM managed_gates\b/);
+      const tickPromise = spyJobs.checkRelayTimers();
+      await readHold.atQuery;
+      spyLocks.stopNewJobs();
+      readHold.release();
+      await tickPromise;
+      const afterStop = await dk.listRelayTimers(store, PHONE);
+      assert.equal(afterStop.length, 1);
+      assert.equal(
+        afterStop[0]?.attempts ?? 0,
+        0,
+        'SERVER_RESTARTING admission refusal must not increment timer attempts',
+      );
+      assert.equal(alerts.length, 1, 'SERVER_RESTARTING refusal must not send an extra alert');
+    } finally {
+      Date.now = origNow;
     }
   }),
 );

@@ -477,7 +477,133 @@ const MIGRATIONS: readonly Migration[] = [
       await run(tx, 'DELETE FROM sessions WHERE mcp_grant IS NOT NULL AND oauth_grant_id IS NULL');
     },
   },
+  {
+    version: 11,
+    name: '0011_dk_cloud_overlay',
+    apply: async (tx) => {
+      await tx.db.query(MIGRATION_0011_SQL);
+    },
+  },
 ];
+
+const MIGRATION_0011_SQL = `
+DO $$
+DECLARE
+  v_schema TEXT := current_schema();
+  v_reg REGCLASS := to_regclass(format('%I.managed_gates', v_schema));
+BEGIN
+  IF v_reg IS NOT NULL THEN
+    ALTER TABLE managed_gates
+      ADD COLUMN IF NOT EXISTS dk_cloud_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS dk_cloud_entry_system_id TEXT;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = v_reg AND conname = 'managed_gates_dk_cloud_entry_system_id_check'
+    ) THEN
+      ALTER TABLE managed_gates
+        ADD CONSTRAINT managed_gates_dk_cloud_entry_system_id_check
+        CHECK (dk_cloud_entry_system_id IS NULL OR dk_cloud_entry_system_id ~ '^[0-9]{1,12}$');
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = v_reg AND conname = 'managed_gates_dk_cloud_overlay_check'
+    ) THEN
+      ALTER TABLE managed_gates
+        ADD CONSTRAINT managed_gates_dk_cloud_overlay_check
+        CHECK (
+          dk_cloud_enabled = (dk_cloud_entry_system_id IS NOT NULL)
+          AND (
+            NOT dk_cloud_enabled OR (
+              system_family = 'series30'
+              AND conn_type IN ('dks_cellular', 'dks_data_ip', 'dks_voip', 'im_server_modem')
+            )
+          )
+        );
+    END IF;
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS managed_gates_dk_cloud_entry_system_id_uniq
+  ON managed_gates (dk_cloud_entry_system_id)
+  WHERE dk_cloud_entry_system_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS gate_cloud_operations (
+  operation_id UUID PRIMARY KEY,
+  phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  account_lock_key TEXT NOT NULL,
+  entry_system_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN (
+    'preflight',
+    'applying',
+    'transmit_pending',
+    'transmitting',
+    'verifying',
+    'transmit_unknown',
+    'partial_apply',
+    'verify_mismatch',
+    'verified',
+    'conflict',
+    'failed',
+    'cancelled',
+    'abandoned'
+  )),
+  transfer_mode TEXT CHECK (transfer_mode IN ('delta', 'full')),
+  force_overwrite BOOLEAN NOT NULL DEFAULT FALSE,
+  account_fence_until TIMESTAMPTZ NOT NULL,
+  prepared_at TIMESTAMPTZ NOT NULL,
+  actor TEXT NOT NULL,
+  job_origin TEXT NOT NULL,
+  base_mode INTEGER CHECK (base_mode IS NULL OR base_mode IN (10, 255)),
+  working_mode INTEGER CHECK (working_mode IS NULL OR working_mode IN (10, 255)),
+  non_binary_intent JSONB NOT NULL DEFAULT '{}'::jsonb,
+  step_plan JSONB NOT NULL DEFAULT '[]'::jsonb,
+  applied_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+  carried_notes JSONB NOT NULL DEFAULT '{"owners":{},"devices":{}}'::jsonb,
+  before_chain_tracker JSONB NOT NULL DEFAULT '{}'::jsonb,
+  evidence_complete BOOLEAN NOT NULL DEFAULT FALSE,
+  apply_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  transmit_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  data_comm_session_id TEXT,
+  error_code TEXT,
+  error_detail JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS gate_cloud_operations_active_account_uniq
+  ON gate_cloud_operations (account_lock_key)
+  WHERE status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying');
+
+CREATE UNIQUE INDEX IF NOT EXISTS gate_cloud_operations_active_phone_uniq
+  ON gate_cloud_operations (phone)
+  WHERE status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown');
+
+CREATE INDEX IF NOT EXISTS gate_cloud_operations_phone_created_idx
+  ON gate_cloud_operations (phone, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS gate_cloud_operation_files (
+  operation_id UUID NOT NULL REFERENCES gate_cloud_operations(operation_id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('base', 'working', 'pulled')),
+  name TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  PRIMARY KEY (operation_id, role, name)
+);
+
+CREATE TABLE IF NOT EXISTS gate_cloud_snapshots (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  phone TEXT NOT NULL REFERENCES managed_gates(phone) ON DELETE CASCADE,
+  operation_id UUID NOT NULL REFERENCES gate_cloud_operations(operation_id) ON DELETE CASCADE,
+  entry_system_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (reason IN ('pre_apply', 'pre_overwrite')),
+  projection JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS gate_cloud_snapshots_phone_created_idx
+  ON gate_cloud_snapshots (phone, created_at DESC);
+`;
 
 // Backfills `fieldKey` (and `secret` on gate-setting diffs) on historical `history.data->'details'` entries.
 async function migrateBackfillHistoryFieldKeys(tx: Store): Promise<void> {

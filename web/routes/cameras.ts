@@ -6,6 +6,7 @@
 import * as dk from '../../index.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route } from '../routing.ts';
+import { RESTARTING_TEXT, SERVER_RESTARTING_CODE } from '../jobs/lock-manager.ts';
 import { logger } from '../../src/logging.ts';
 
 /**
@@ -122,7 +123,12 @@ export function camerasRoutes(modules: Modules): Route[] {
             },
           });
         } catch (err) {
-          if (!hijacked && !abort.signal.aborted) return [502, { error: (err as Error).message }];
+          if (!hijacked && !abort.signal.aborted) {
+            if (modules.jobs.isStopping()) {
+              return [503, { error: RESTARTING_TEXT, code: SERVER_RESTARTING_CODE }];
+            }
+            return [502, { error: (err as Error).message }];
+          }
           logger('camera').error`${name} failed: ${(err as Error).message}`;
         } finally {
           req.raw.off('aborted', onDisconnect);
@@ -130,6 +136,9 @@ export function camerasRoutes(modules: Modules): Route[] {
           raw.off('close', onDisconnect);
           if (activeLive.get(streamKey) === entry) activeLive.delete(streamKey);
           markDone();
+        }
+        if (!hijacked && !abort.signal.aborted && modules.jobs.isStopping()) {
+          return [503, { error: RESTARTING_TEXT, code: SERVER_RESTARTING_CODE }];
         }
         logger('camera')
           .info`${name} ended after ${Math.round((Date.now() - started) / 1000)} s${abort.signal.aborted ? ' (closed in the browser)' : ''}`;

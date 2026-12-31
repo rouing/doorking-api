@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import * as dk from '../index.ts';
+import { verifyCloudSend } from '../src/cloud-codec.ts';
 import { must } from './helpers/assert.ts';
 
 // names.bin -> { key: value }.
@@ -918,6 +919,42 @@ test('System message: 27 characters padded to the 48-byte slot at 0x114; 28 are 
   );
 });
 
+test('System message: stored 48-char message passes round-trip and survives unrelated save; edits allow clear or <=27', () => {
+  const message48 = 'M'.repeat(48);
+  const base = Buffer.alloc(64000, 0xff);
+  for (const field of dk.GATE_SETTING_FIELDS) {
+    if (/^sec\d+tz\d(Relays|Floors)$/.test(field.key)) {
+      base.fill(0, field.offset, field.offset + field.type.size);
+    }
+  }
+  base[0x40] = 3;
+  for (const field of dk.GATE_SETTING_FIELDS) {
+    if (field.type.maxLength) base.fill(0x20, field.offset, field.offset + field.type.size);
+  }
+  base.write(message48, 0x114, 'latin1');
+  const phone = Buffer.alloc(30080, 0xff);
+  const cards = Buffer.alloc(32000, 0xff);
+  const rt = dk.checkRebuild({ names: base, phone, cards, areaCodeMode: 255 });
+  assert.strictEqual(rt.ok, true, JSON.stringify(rt.problems));
+
+  // Saving another field (even echoing the stored 48-char message) leaves bytes 0x114..0x143 unchanged.
+  const otherSaved = dk.applyGateSettings(base, { talkTime: '60', systemMessage: message48 });
+  assert.strictEqual(otherSaved.buffer.toString('latin1', 0x114, 0x114 + 48), message48);
+
+  // Typing a new 28-char message over the stored 48-char message is still refused.
+  refused(
+    base,
+    { systemMessage: 'B'.repeat(28) },
+    /^System message: up to 27 printable characters$/,
+  );
+
+  // Shortening to 27 or clearing works.
+  const shortened = dk.applyGateSettings(base, { systemMessage: 'S'.repeat(27) }).buffer;
+  assert.strictEqual(shortened.toString('latin1', 0x114, 0x114 + 48), 'S'.repeat(27).padEnd(48));
+  const cleared = dk.applyGateSettings(base, { systemMessage: '' }).buffer;
+  assert.strictEqual(cleared.toString('latin1', 0x114, 0x114 + 48), ' '.repeat(48));
+});
+
 test('Relay / Elevator table: relay 0 at 0xF7, relays 1-18 at 0x230 + relay (matches DoorKing32)', () => {
   const r = dk.applyGateSettings(Buffer.alloc(64000, 0), {
     relay0Elevators: '10000000',
@@ -1290,6 +1327,225 @@ test('relay 1 entry code range "to" is mirrored to names.bin 0x013-0x014; pull c
   );
 });
 
+test('Y-4: relay 1 entry-code range mirror at 0x013-0x014 is derived, excluded from extra, and preserved unless setting changes', () => {
+  const mirrorHex = (buf: Buffer) => buf.subarray(0x13, 0x15).toString('hex');
+  const rangeToHex = (buf: Buffer) => buf.subarray(0xb2, 0xb4).toString('hex');
+  const withRange = (mirror: [number, number]) => {
+    const gate = phase0Gate();
+    gate.names.set([0x10, 0x00], 0xb0);
+    gate.names.set([0x50, 0x00], 0xb2);
+    gate.names.set(mirror, 0x13);
+    return gate;
+  };
+  const matching = withRange([0x50, 0x00]);
+  const stale = withRange([0x12, 0x34]);
+  const blank = withRange([0xff, 0xff]);
+
+  // Decoder never puts 0x013-0x014 into extra for matching, stale, or FF FF mirrors.
+  for (const [label, gate] of [
+    ['matching', matching],
+    ['stale', stale],
+    ['FF FF', blank],
+  ] as const) {
+    const w = dk.decodeWorking(gate);
+    assert.strictEqual(w.extra?.['013'], undefined, `${label} mirror must not appear in extra`);
+    assert.strictEqual(dk.checkRoundTrip(gate).ok, true, `${label} passes checkRoundTrip`);
+    assert.strictEqual(dk.checkRebuild(gate, MASTER).ok, true, `${label} passes checkRebuild`);
+    assert.strictEqual(
+      mirrorHex(dk.buildFromValues(w, MASTER).names),
+      '5000',
+      `${label} buildFromValues derives mirror from relay1EntryCodeRangeTo`,
+    );
+  }
+
+  // Stale and FF FF mirrors survive unrelated edits unchanged via both applyGateSettings and buildFiles.
+  for (const [label, gate, expectedMirror] of [
+    ['stale', stale, '1234'],
+    ['FF FF', blank, 'ffff'],
+  ] as const) {
+    const editedSettings = dk.applyGateSettings(gate.names, { talkTime: '90' }).buffer;
+    assert.strictEqual(
+      mirrorHex(editedSettings),
+      expectedMirror,
+      `${label} applyGateSettings unrelated edit`,
+    );
+    const working = dk.decodeWorking(gate);
+    const built = dk.buildFiles(
+      gate,
+      { ...working, settings: { ...working.settings, talkTime: '90' } },
+      MASTER,
+    );
+    assert.strictEqual(
+      mirrorHex(built.names),
+      expectedMirror,
+      `${label} buildFiles unrelated edit`,
+    );
+    assert.strictEqual(
+      dk.checkRoundTrip({ ...gate, names: editedSettings }).ok,
+      true,
+      `${label} unrelated edit passes checkRoundTrip`,
+    );
+  }
+
+  // Changing and clearing relay 1's range via buildFiles alone (without changing extra) updates both 0x0B2 and 0x013.
+  const staleWorking = dk.decodeWorking(stale);
+  const changed = dk.buildFiles(
+    stale,
+    {
+      ...staleWorking,
+      settings: {
+        ...staleWorking.settings,
+        relay1EntryCodeRangeFrom: '2000',
+        relay1EntryCodeRangeTo: '6000',
+      },
+    },
+    MASTER,
+  );
+  assert.deepStrictEqual([rangeToHex(changed.names), mirrorHex(changed.names)], ['6000', '6000']);
+  const cleared = dk.buildFiles(
+    changed,
+    {
+      ...dk.decodeWorking(changed),
+      settings: {
+        ...dk.decodeWorking(changed).settings,
+        relay1EntryCodeRangeFrom: '',
+        relay1EntryCodeRangeTo: '',
+      },
+    },
+    MASTER,
+  );
+  assert.deepStrictEqual([rangeToHex(cleared.names), mirrorHex(cleared.names)], ['ffff', 'ffff']);
+
+  // Check-pull (verifyCloudSend) accepts a gate whose mirror differs while 0x0B2 matches.
+  const adapter = dk.getFamilyAdapter('series30');
+  const toFiles = (b: dk.BoardBuffers) => ({
+    'names.bin': b.names,
+    'phone.bin': b.phone,
+    'cards.bin': b.cards,
+  });
+  for (const [label, pulled] of [
+    ['stale', stale],
+    ['FF FF', blank],
+  ] as const) {
+    const res = verifyCloudSend({
+      pulledFiles: toFiles(pulled),
+      frozenWorkingFiles: toFiles(matching),
+      frozenWorkingMode: matching.areaCodeMode,
+      decodeWorking: (files, mode) => adapter.directory.decodeWorking(files, mode),
+      modeEvidence: (files) => adapter.directory.modeEvidence?.(files) ?? null,
+      checkRoundTrip: (files, mode) => adapter.directory.checkRoundTrip(files, mode),
+    });
+    assert.strictEqual(res.ok, true, `${label} check-pull must accept differing mirror`);
+  }
+});
+
+test('Z-7: property — sequences of up to 4 edits across the 3 relay ranges succeed from matching, stale, and FF FF mirrors and restore original bytes', () => {
+  const applyAndCheckSave = (
+    base: dk.BoardBuffers,
+    current: dk.BoardBuffers,
+    changes: Record<string, string>,
+  ): dk.BoardBuffers => {
+    const edited = dk.applyGateSettings(current.names, changes).buffer;
+    if ('relay1EntryCodeRangeTo' in changes) {
+      dk.syncRelay1RangeToMirror(edited, base.names);
+    }
+    const want: dk.BoardBuffers = { ...current, names: edited };
+    const rebuilt = dk.buildFiles(base, dk.decodeWorking(want), MASTER);
+    assert.strictEqual(
+      rebuilt.names.equals(want.names),
+      true,
+      `names.bin mismatch for ${JSON.stringify(changes)}`,
+    );
+    assert.strictEqual(dk.checkRoundTrip(want).ok, true, 'round-trip must pass after edit');
+    return want;
+  };
+
+  // Exhaustive length <= 4 over relay 1 actions (change A, change B, clear, back to original).
+  const r1Actions: Array<[string, Record<string, string>]> = [
+    ['orig', { relay1EntryCodeRangeFrom: '1000', relay1EntryCodeRangeTo: '5000' }],
+    ['chgA', { relay1EntryCodeRangeFrom: '1000', relay1EntryCodeRangeTo: '4500' }],
+    ['chgB', { relay1EntryCodeRangeFrom: '2000', relay1EntryCodeRangeTo: '6000' }],
+    ['clear', { relay1EntryCodeRangeFrom: '', relay1EntryCodeRangeTo: '' }],
+  ];
+  // Additional mixed actions across relays 0, 1, and 2 (deterministic length-4 walks).
+  const mixedActions: Array<[string, Record<string, string>]> = [
+    ['r0Set', { relay0EntryCodeRangeFrom: '0100', relay0EntryCodeRangeTo: '0200' }],
+    ['r0Clear', { relay0EntryCodeRangeFrom: '', relay0EntryCodeRangeTo: '' }],
+    ['r1Chg', { relay1EntryCodeRangeFrom: '1000', relay1EntryCodeRangeTo: '4500' }],
+    ['r1Orig', { relay1EntryCodeRangeFrom: '1000', relay1EntryCodeRangeTo: '5000' }],
+    ['r1Clear', { relay1EntryCodeRangeFrom: '', relay1EntryCodeRangeTo: '' }],
+    ['r2Set', { relay2EntryCodeRangeFrom: '7000', relay2EntryCodeRangeTo: '7999' }],
+    ['r2Clear', { relay2EntryCodeRangeFrom: '', relay2EntryCodeRangeTo: '' }],
+  ];
+  let seed = 0x5eed1234;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+
+  for (const [label, mirror] of [
+    ['matching', [0x50, 0x00]],
+    ['stale', [0x12, 0x34]],
+    ['FF FF', [0xff, 0xff]],
+  ] as const) {
+    const base = phase0Gate();
+    base.names.set([0x10, 0x00], 0xb0);
+    base.names.set([0x50, 0x00], 0xb2);
+    base.names.set(mirror, 0x13);
+
+    const walk = (cur: dk.BoardBuffers, depth: number, trace: string[]): void => {
+      if (depth === 4) return;
+      for (const [name, changes] of r1Actions) {
+        const next = applyAndCheckSave(base, cur, changes);
+        const path = [...trace, name];
+        if (name === 'orig') {
+          assert.strictEqual(
+            next.names.equals(base.names),
+            true,
+            `${label} ${path.join('->')} must restore original bytes`,
+          );
+        } else if (name === 'clear') {
+          assert.strictEqual(
+            next.names.subarray(0x13, 0x15).toString('hex'),
+            'ffff',
+            `${label} ${path.join('->')} must clear mirror`,
+          );
+        } else {
+          assert.strictEqual(
+            next.names.subarray(0x13, 0x15).toString('hex'),
+            changes.relay1EntryCodeRangeTo,
+            `${label} ${path.join('->')} must derive mirror`,
+          );
+        }
+        walk(next, depth + 1, path);
+      }
+    };
+    walk(base, 0, []);
+
+    // Mixed 3-relay walks of length 4 returning all 3 ranges to their original values.
+    for (let i = 0; i < 40; i++) {
+      let cur: dk.BoardBuffers = base;
+      for (let step = 0; step < 3; step++) {
+        const pick = must(mixedActions[nextRand() % mixedActions.length]);
+        cur = applyAndCheckSave(base, cur, pick[1]);
+      }
+      cur = applyAndCheckSave(base, cur, {
+        relay0EntryCodeRangeFrom: '',
+        relay0EntryCodeRangeTo: '',
+        relay1EntryCodeRangeFrom: '1000',
+        relay1EntryCodeRangeTo: '5000',
+        relay2EntryCodeRangeFrom: '',
+        relay2EntryCodeRangeTo: '',
+      });
+      assert.strictEqual(
+        cur.names.equals(base.names),
+        true,
+        `${label} mixed walk #${i} must restore original bytes`,
+      );
+    }
+  }
+});
+
 test('non-MemPLUS boards: phone byte 8 = 0xFF reads as security level 0 / elevator 0 and is kept on rebuilds', () => {
   const base = phase0Gate({ memPlus: false });
   assert.deepStrictEqual(
@@ -1380,6 +1636,16 @@ test('cards.bin: Mass-Enable records are kept through edits, refused as duplicat
       err.status === 409 &&
       /Card 10000 is already enabled via Mass-Enable \(security level 5\)/.test(err.message),
   );
+});
+
+test('tidyBoard: clearUnusedAreaCodes false preserves untouched unused area-code slots', () => {
+  const base = phase0Gate();
+  const areaOff = dk.namesLayout(base.names, base.areaCodeMode).areaCodeOffset;
+  Buffer.from('f207', 'hex').copy(base.names, areaOff);
+  const kept = dk.tidyBoard(base, { clearUnusedAreaCodes: false });
+  assert.strictEqual(kept.names.subarray(areaOff, areaOff + 2).toString('hex'), 'f207');
+  const cleared = dk.tidyBoard(base);
+  assert.strictEqual(cleared.names.subarray(areaOff, areaOff + 2).toString('hex'), 'ffff');
 });
 
 test('cards.bin: user card numbers are 00000-65405 (higher numbers are board status events)', () => {

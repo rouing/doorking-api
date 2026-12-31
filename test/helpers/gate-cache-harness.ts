@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../../index.ts';
-import { Application } from '../../web/app.ts';
+import { Application, drainIdleConsumers, type IdleConsumerTargets } from '../../web/app.ts';
 import type { Modules } from '../../web/modules.ts';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { must } from './assert.ts';
@@ -181,6 +181,46 @@ export const testStore = (dir: string): Promise<dk.Store> =>
     keyFile: path.join(dir, 'key'),
     schema: `t_${crypto.randomBytes(6).toString('hex')}`,
   });
+export interface IdleTargets extends IdleConsumerTargets {
+  jobs?: { jobsIdle: () => boolean };
+}
+
+/**
+ * Waits for producers first (`jobsIdle()`), then drains consumers with the same shared helper
+ * `web/app.ts` uses before closing the store. Call before dropping a test schema whenever a test
+ * creates jobs or modules directly.
+ */
+export async function waitForAppIdle(
+  targets: IdleTargets,
+  { timeoutMs = 10_000 }: { timeoutMs?: number } = {},
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  while (true) {
+    while (targets.jobs && !targets.jobs.jobsIdle()) {
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for jobsIdle()');
+      }
+      const tick = Promise.withResolvers<void>();
+      setTimeout(tick.resolve, 10);
+      await tick.promise;
+    }
+    const result = await drainIdleConsumers(targets, remaining());
+    if (result.errors.length > 0) {
+      const first = result.errors[0];
+      throw first?.error instanceof Error
+        ? first.error
+        : new Error('Background module drain failed', { cause: first?.error });
+    }
+    if (!result.drained) {
+      throw new Error(
+        `Timed out waiting for background modules to become idle: ${result.pending.join(', ')}`,
+      );
+    }
+    if (!targets.jobs || targets.jobs.jobsIdle()) return;
+  }
+}
+
 export async function dropStore(store: dk.Store): Promise<void> {
   await store.pool.query(`DROP SCHEMA ${store.schema} CASCADE`);
   await dk.closeStore(store);
@@ -1028,35 +1068,6 @@ export async function endedJob(
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   return job;
-}
-
-export function holdAfterLoads(store: dk.Store, loads: number) {
-  const query = store.db.query.bind(store.db);
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const atQuery = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  let seen = 0;
-  let held = false;
-  store.db.query = (async (sql: string, params?: unknown[]) => {
-    if (!held && seen === loads) {
-      held = true;
-      reached();
-      await gate;
-    } else if (/^SELECT key, value FROM gate_settings WHERE phone = \$1$/.test(sql)) seen += 1;
-    return query(sql, params);
-  }) as typeof store.db.query;
-  return {
-    atQuery,
-    release,
-    restore: () => {
-      store.db.query = query;
-    },
-  };
 }
 
 export const boardBuffers = (

@@ -10,8 +10,12 @@ import {
   type Store,
   phoneDigits,
 } from './db.ts';
+import { getCloudPendingSendState } from './cloud-operations.ts';
+import { trackerIntentFromPrefs } from './cloud-state.ts';
 import { getFamilyAdapter, type GateFamilyAdapter } from './families/index.ts';
 import { getGateAuthMeta } from './gate-list.ts';
+import { capabilitiesFor } from './gate-pull.ts';
+import { getPrefs } from './prefs.ts';
 import {
   deleteWorkingState,
   describeConflict,
@@ -30,7 +34,15 @@ import {
   type WorkingState,
 } from './gate-state.ts';
 import { logger } from './logging.ts';
-import type { AreaCodeMode, BoardFiles, SystemFamily } from './types.ts';
+import type {
+  AreaCodeMode,
+  BoardFiles,
+  BoardModel,
+  BoardRevision,
+  ConnType,
+  MemPlus,
+  SystemFamily,
+} from './types.ts';
 import { httpError } from './errors.ts';
 
 /**
@@ -59,6 +71,8 @@ export interface ConflictView extends Conflict {
 export interface CacheStatus {
   exists: boolean;
   edited: boolean;
+  portalReconcilePending: boolean;
+  nonBinaryPending: boolean;
   conflicts: ConflictView[];
   files: CacheFileStatus[];
 }
@@ -166,7 +180,14 @@ const hasAll = (adapter: GateFamilyAdapter, files: Map<string, StoredFile>): boo
 
 interface GateAdapterMeta {
   adapter: GateFamilyAdapter;
+  systemFamily: SystemFamily;
   masterCode?: string;
+  connType: ConnType;
+  boardModel: BoardModel | null;
+  boardRevision: BoardRevision | null;
+  memPlus: MemPlus | null;
+  dkCloudEnabled: boolean;
+  dkCloudEntrySystemId: string | null;
 }
 
 async function adapterForGate(store: Store, phone: string): Promise<GateAdapterMeta | null> {
@@ -174,7 +195,14 @@ async function adapterForGate(store: Store, phone: string): Promise<GateAdapterM
   if (!meta) return null;
   return {
     adapter: getFamilyAdapter(meta.systemFamily),
+    systemFamily: meta.systemFamily,
     masterCode: meta.masterCode,
+    connType: meta.connType,
+    boardModel: meta.boardModel,
+    boardRevision: meta.boardRevision,
+    memPlus: meta.memPlus,
+    dkCloudEnabled: meta.dkCloudEnabled,
+    dkCloudEntrySystemId: meta.dkCloudEntrySystemId,
   };
 }
 
@@ -255,6 +283,7 @@ export async function saveWorkingSecrets(
 type Loaded = Copies & {
   workingMode: AreaCodeMode | null;
   adapter: GateFamilyAdapter;
+  gateMeta: GateAdapterMeta;
   baseOk: boolean;
   masterCode?: string;
   workingSecrets: Record<string, string> | null;
@@ -268,7 +297,8 @@ async function loadCopies(
   names?: readonly string[],
   { build = true, gateMeta }: { build?: boolean; gateMeta?: GateAdapterMeta } = {},
 ): Promise<Loaded> {
-  const { adapter, masterCode } = gateMeta ?? (await requireAdapterForGate(store, phone));
+  const resolvedMeta = gateMeta ?? (await requireAdapterForGate(store, phone));
+  const { adapter, masterCode } = resolvedMeta;
   const queryNames = names
     ? [...new Set([...names, ...adapter.cacheFiles])]
     : [...adapter.cacheFiles];
@@ -300,6 +330,7 @@ async function loadCopies(
     ...files,
     workingMode: working ? working.state.areaCodeMode : null,
     adapter,
+    gateMeta: resolvedMeta,
     baseOk: Boolean(working && working.baseOk),
     masterCode,
     workingSecrets,
@@ -325,7 +356,43 @@ async function putFile(
   );
 }
 
-function statusOf(copies: Loaded): CacheStatus {
+const NO_CLOUD_PENDING = { portalReconcilePending: false, nonBinaryPending: false };
+
+async function cloudPendingFlags(
+  store: Store,
+  phone: string,
+  meta: GateAdapterMeta,
+): Promise<{ portalReconcilePending: boolean; nonBinaryPending: boolean }> {
+  if (!meta.dkCloudEnabled || !meta.dkCloudEntrySystemId) {
+    return NO_CLOUD_PENDING;
+  }
+  const caps = capabilitiesFor(
+    {
+      connType: meta.connType,
+      systemFamily: meta.systemFamily,
+      boardModel: meta.boardModel,
+      boardRevision: meta.boardRevision,
+      memPlus: meta.memPlus,
+      dkCloudEnabled: true,
+    },
+    { enable1812Writes: false },
+  );
+  const prefs = caps.supportsTracker ? await getPrefs(store, phone) : null;
+  const pending = await getCloudPendingSendState(store, phone, meta.dkCloudEntrySystemId, {
+    overlayEnabled: true,
+    supportsTracker: caps.supportsTracker,
+    savedTracker: trackerIntentFromPrefs(prefs),
+  });
+  return {
+    portalReconcilePending: pending.portalReconcilePending,
+    nonBinaryPending: pending.nonBinaryPending,
+  };
+}
+
+function statusOf(
+  copies: Loaded,
+  pending: { portalReconcilePending: boolean; nonBinaryPending: boolean } = NO_CLOUD_PENDING,
+): CacheStatus {
   const files = copies.adapter.cacheFiles.map((name): CacheFileStatus => {
     const work = copies.working.get(name);
     const base = copies.base.get(name);
@@ -344,9 +411,15 @@ function statusOf(copies: Loaded): CacheStatus {
   return {
     exists: cached.length > 0,
     edited: cached.some((file) => file.changedBlocks.length),
+    portalReconcilePending: pending.portalReconcilePending,
+    nonBinaryPending: pending.nonBinaryPending,
     conflicts: liveConflicts(copies),
     files,
   };
+}
+
+async function cacheStatusOf(store: Store, phone: string, copies: Loaded): Promise<CacheStatus> {
+  return statusOf(copies, await cloudPendingFlags(store, phone, copies.gateMeta));
 }
 
 /**
@@ -397,7 +470,7 @@ function liveConflicts(copies: Loaded): ConflictView[] {
  * @returns Promise resolving to `CacheStatus`.
  */
 export async function cacheStatus(store: Store, phone: string): Promise<CacheStatus> {
-  return statusOf(await loadCopies(store, phone));
+  return cacheStatusOf(store, phone, await loadCopies(store, phone));
 }
 
 /**
@@ -556,7 +629,7 @@ export async function resetCache(store: Store, phone: string): Promise<CacheStat
  * `notKept`: changes that couldn't be put back (the gate's value kept), with why.
  */
 export interface PullResult {
-  outcome: 'new' | 'unchanged' | 'refreshed' | 'rebased' | 'dropped';
+  outcome: 'new' | 'unchanged' | 'refreshed' | 'rebased' | 'dropped' | 'held';
   kept: number;
   fromGate: number;
   conflicts: Conflict[];
@@ -788,8 +861,12 @@ export async function applyPull(
   mode: AreaCodeMode | null,
   at: Date = new Date(),
   sent?: SentCopy,
+  options?: { hold?: boolean },
 ): Promise<PullResult & { status: CacheStatus }> {
   const none = { kept: 0, fromGate: 0, conflicts: [], notKept: [] };
+  if (options?.hold) {
+    return { outcome: 'held', ...none, status: await cacheStatus(store, phone) };
+  }
   const result = await transaction(store, async (tx): Promise<PullResult> => {
     await one(tx, 'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE', [
       phoneDigits(phone),
@@ -1058,7 +1135,7 @@ export async function readCache(
     await resetCache(store, phone);
     copies = await loadCopies(store, phone);
   }
-  return { files: filesOf(copies), status: statusOf(copies) };
+  return { files: filesOf(copies), status: await cacheStatusOf(store, phone, copies) };
 }
 
 /**
@@ -1185,7 +1262,7 @@ export async function saveCacheFiles(
           return b && m ? [[file, changed(blockMap(b.data, m.data, adapter.blockSize))]] : [];
         }),
       ),
-      status: statusOf({
+      status: await cacheStatusOf(tx, phone, {
         ...copies,
         working: merged,
         workingMode: state.areaCodeMode,
@@ -1264,6 +1341,7 @@ export async function prepareSend(
     copy: 'base' | 'working',
     mode: AreaCodeMode | null,
   ) => Buffer,
+  options?: { allowUnedited?: boolean },
 ) {
   const copies = await loadCopies(store, phone);
   const { adapter } = copies;
@@ -1282,7 +1360,8 @@ export async function prepareSend(
       'SEND_BLOCKED_CONFLICTS',
     );
   }
-  if (!status.edited) fail('The working copy has no changes to send.', 'NO_PENDING_CHANGES');
+  if (!status.edited && !options?.allowUnedited)
+    fail('The working copy has no changes to send.', 'NO_PENDING_CHANGES');
   const files: BoardFiles = {};
   const storedFiles: BoardFiles = {};
   const storedBaseFiles: BoardFiles = {};

@@ -36,6 +36,8 @@ export {
   type BoardNotice,
   type BoardRevision,
   type ClientConnType,
+  type CloudConflictItem,
+  type CloudRecoveryAction,
   type ConnType,
   type DirectConnType,
   type GateCapabilities,
@@ -49,6 +51,7 @@ export {
   type LogoMode,
   type LogoSlot,
   type MemPlus,
+  type SendBlocker,
   type SendChange,
   type SendDiffItem,
   type SoapConnType,
@@ -73,6 +76,10 @@ export interface GateLoginInfo {
   capabilities: GateCapabilities;
   /** The System Phone sent to DKS Cloud when it differs from the gate's key (two panels sharing one System ID). */
   dksPhone?: string;
+  /** Whether the DK Cloud overlay is enabled on this Series 30 DKS Cloud gate. */
+  dkCloudEnabled: boolean;
+  /** Bound DK Cloud Entry System ID (admin-only; null when disabled). */
+  dkCloudEntrySystemId: string | null;
   netHost?: string;
   netPort?: number;
   serialDevice?: string;
@@ -98,6 +105,7 @@ export interface TransportsInfo {
   bridgeEnabled: boolean;
   bridgeHost: string | null;
   radioUpdateEnabled: boolean;
+  cloudWebEnabled: boolean;
 }
 
 export interface GateConfig {

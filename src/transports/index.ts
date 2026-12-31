@@ -14,12 +14,17 @@ import {
 } from '../board-1812.ts';
 import {
   BLOCK_SIZE,
+  FULLHTTP_NAMES_LEN,
+  NAMES_10_LENGTH,
+  namesFromWire,
+  namesLayout,
   packFullHttpBin,
   STAMP1_OFFSET,
   STAMP2_OFFSET,
   STAMPS_END,
   unpackFullHttpBin,
 } from '../board-files.ts';
+import type { CloudOperationRecord } from '../cloud-operations.ts';
 import type { DksCloudClient } from '../dks-cloud.ts';
 import { httpError, liveRelaysError } from '../errors.ts';
 import {
@@ -47,11 +52,17 @@ import type { TransportsConfig } from '../config.ts';
 import {
   isClientConnType,
   isDirectConnType,
+  type AreaCodeMode,
   type BoardFiles,
   type BoardInfo,
   type ConnType,
   type SystemFamily,
 } from '../types.ts';
+import type {
+  DkCloudTransportDeps,
+  TransportPlanSendContext,
+  TransportSendPlan,
+} from './dk-cloud.ts';
 import { openTcpStream, validateNetworkTarget, type LookupFn } from './tcp-stream.ts';
 import {
   canonicalSerialDevice,
@@ -125,6 +136,25 @@ export {
   type LinkErrorCode,
 } from './node-stream.ts';
 export * from './bridge-stream.ts';
+export {
+  DkCloudOperationError,
+  DkCloudOverlayTransport,
+  createDkCloudOverlayTransport,
+  isAllowedJobErrorCode,
+  recoverCloudOperation,
+  sanitizeConflicts,
+  settleCloudVerification,
+  type CloudSendMeta,
+  type DecodeWorkingFn,
+  type DkCloudTransportDeps,
+  type PrepareSendFn,
+  type PreparedSendFiles,
+  type RecoverCloudOperationInput,
+  type SettleCloudVerificationInput,
+  type SettleCloudVerificationResult,
+  type TransportPlanSendContext,
+  type TransportSendPlan,
+} from './dk-cloud.ts';
 
 type RelayStatus = ReturnType<typeof parseRelayStatus>[number];
 type OnStatus = (line: string) => void;
@@ -140,6 +170,8 @@ export interface TransportGate {
   user?: string;
   password?: string;
   dksPhone?: string;
+  dkCloudEnabled?: boolean;
+  dkCloudEntrySystemId?: string;
   netHost?: string;
   netPort?: number;
   serialDevice?: string;
@@ -152,6 +184,8 @@ export interface PushResult {
   status: string;
   verifyIgnore?: Record<string, Array<[number, number]>>;
   boardInfo?: BoardInfo;
+  operationId?: string;
+  cloudOperation?: CloudOperationRecord;
 }
 
 /** The download stamps a direct send expects the board to report (read from the base `names.bin`); null skips the check. */
@@ -167,6 +201,12 @@ export interface PushOptions {
   /** Direct links: the stamps the board must still report before anything is written. */
   expectedStamps?: ExpectedStamps;
   signal?: AbortSignal;
+  /** DK Cloud overlay send options. */
+  forceOverwrite?: boolean;
+  actor?: string;
+  jobOrigin?: string;
+  confirmOwner?: () => Promise<void>;
+  plan?: TransportSendPlan;
 }
 
 /** A link to one gate. */
@@ -178,6 +218,8 @@ export interface GateTransport {
     request: SessionParams,
     options?: { onStatus?: OnStatus; transactionBytes?: string; signal?: AbortSignal },
   ): Promise<{ files: BoardFiles; boardInfo?: BoardInfo }>;
+  /** Optional transport-specific send planner (used by SOAP non-IP shaping and DK Cloud overlay). */
+  planSend?(ctx: TransportPlanSendContext): Promise<TransportSendPlan>;
   /** Sends resident files (and, for DKS Cloud incremental sends, their change maps). */
   push(request: SessionParams, options: PushOptions): Promise<PushResult>;
   checkRelays(options?: { signal?: AbortSignal }): Promise<RelayStatus[]>;
@@ -224,6 +266,8 @@ export interface TransportDeps {
   bridges?: BridgeLinks;
   /** Configured Serial Bridge timing overrides (`config.transports.bridge.timing`). */
   bridgeTiming?: Partial<Series30Timing>;
+  /** DK Cloud web sidecar dependencies for composed Series 30 SOAP-overlay sends. */
+  dkCloud?: DkCloudTransportDeps;
 }
 
 const DISABLED: TransportsConfig = {
@@ -326,6 +370,34 @@ export async function validateGateTarget(
     throw httpError(BRIDGES_OFF, 403);
 }
 
+/**
+ * The send shape of a names.bin on a non-IP DKS Cloud link: a 64,000-byte working copy in 10-area-code mode loses
+ * [0xC00, 0xF80), and is refused (409) when that range holds data; a 64,000-byte base is cut the same way, for the
+ * change map only, when it reads as 10-area-code mode, and never refused. Other files, 63,104-byte files and
+ * 255-mode copies are left as they are.
+ */
+export function namesForNonIpSend(
+  name: string,
+  bytes: Buffer,
+  copy: 'base' | 'working',
+  mode: AreaCodeMode | null,
+): Buffer {
+  if (name !== 'names.bin' || bytes.length !== FULLHTTP_NAMES_LEN) return bytes;
+  if (copy === 'base')
+    return namesLayout(bytes, mode).areaCodeMode === 10
+      ? namesFromWire(bytes, NAMES_10_LENGTH)
+      : bytes;
+  if (mode !== 10) return bytes;
+  const cut = namesFromWire(bytes, NAMES_10_LENGTH);
+  if (cut.length !== NAMES_10_LENGTH) {
+    throw httpError(
+      'The working copy holds names.bin data that a 10-area-code send over DKS Cloud cannot carry. Pull residents first.',
+      409,
+    );
+  }
+  return cut;
+}
+
 /** DKS Cloud: the existing SOAP session calls, sent with the gate's System Phone. */
 class SoapGateTransport implements GateTransport {
   readonly kind = 'soap' as const;
@@ -343,6 +415,16 @@ class SoapGateTransport implements GateTransport {
     this.client = client;
     this.startSession = startSession;
     this.sendOldStamp = sendOldStamp;
+  }
+  async planSend(ctx: TransportPlanSendContext): Promise<TransportSendPlan> {
+    const preparedAt = ctx.preparedAt ?? new Date();
+    const connType = this.gate.connType;
+    const toSend =
+      connType && connType !== 'serial_bridge' && NON_IP_DKS_CONN_TYPES.includes(connType)
+        ? namesForNonIpSend
+        : undefined;
+    const prepared = await ctx.prepareSend(ctx.store, ctx.phone, toSend);
+    return { ...prepared, preparedAt, sendBlockers: [] };
   }
   async pull(
     what: PullKind,

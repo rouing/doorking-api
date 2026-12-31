@@ -12,10 +12,124 @@ import path from 'node:path';
 import ipaddr from 'ipaddr.js';
 import { z } from 'zod';
 import { DEFAULT_URL } from './dks-cloud.ts';
-import { GATE_DEFAULTS } from './gate-pull.ts';
+import { CONN_TYPE_META, GATE_DEFAULTS } from './gate-pull.ts';
+import { isLoopbackHost } from './net-safety.ts';
 import { DEFAULT_ALLOWED_PORTS } from './transports/link-target.ts';
-import type { SocialProviderKind } from './types.ts';
+import type { ConnType, SocialProviderKind } from './types.ts';
 import type { Series30Timing } from '@rouing/doorking-protocol/series30';
+
+/** Per-grid-read inactivity timeout sent to `POST /operations`. */
+export const DEFAULT_CLOUD_GRID_READ_TIMEOUT_MS = 180_000;
+/** Per-step inactivity timeout sent to `POST /operations/:id/apply`. */
+export const DEFAULT_CLOUD_APPLY_STEP_TIMEOUT_MS = 60_000;
+/** Per-owner inactivity timeout sent to `POST /operations/:id/card-notes`. */
+export const DEFAULT_CLOUD_CARD_NOTES_OWNER_TIMEOUT_MS = 30_000;
+export const DEFAULT_CLOUD_TRIGGER_TIMEOUT_MS = 60_000;
+/** Safety margin added for a slow poll in API-granted lease windows. */
+export const DEFAULT_CLOUD_LEASE_FENCE_MARGIN_MS = 10_000;
+const MIN_CLOUD_TIMEOUT_MS = 1_000;
+const MAX_CLOUD_TIMEOUT_MS = 1_800_000;
+const CLOUD_SIDECAR_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
+const SINGLE_LABEL_CHARS_RE = /^[a-z0-9-]+$/i;
+const NUMERIC_OR_HEX_HOST_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
+const RAW_HTTP_HOST_RE = /^http:\/\/([^/?#:]+)/i;
+const URL_AUTHORITY_AT_RE = /^https?:\/\/[^/?#]*@/;
+const POSITIVE_INT_RE = /^\d+$/;
+
+/**
+ * Opt-in DK Cloud web sidecar settings. Fails closed (`enabled: false`, empty URL and token)
+ * unless `sidecarUrl`, 64-hex `sidecarToken`, and all timeout settings are valid.
+ */
+export interface CloudWebConfig {
+  enabled: boolean;
+  sidecarUrl: string;
+  sidecarToken: string;
+  gridReadTimeoutMs: number;
+  applyStepTimeoutMs: number;
+  cardNotesOwnerTimeoutMs: number;
+  triggerTimeoutMs: number;
+}
+
+/** Staged cloud operation phases that carry a sidecar `deadlineAt` and DB `account_fence_until`. */
+export type CloudDeadlinePhase = 'preflight' | 'applying' | 'transmit_pending' | 'transmitting';
+
+/** Account-level fence deadline returned for `preflight` and `applying` phases. */
+export interface CloudFenceDeadline {
+  accountFenceUntil: Date;
+}
+
+/** Phase deadline pair returned for `transmit_pending` and `transmitting` phases. */
+export interface CloudPhaseDeadlines extends CloudFenceDeadline {
+  deadlineAt: Date;
+}
+
+/**
+ * Single grant window used by every DK Cloud phase (`preflight`, `card-notes`, `apply`):
+ * `largest = max(gridReadTimeoutMs, applyStepTimeoutMs, cardNotesOwnerTimeoutMs)`,
+ * grants `2 * largest + margin`, and renews when less than `largest + margin` remains.
+ */
+export function computeLeaseGrantWindow(
+  cloudWeb: Pick<
+    CloudWebConfig,
+    'gridReadTimeoutMs' | 'applyStepTimeoutMs' | 'cardNotesOwnerTimeoutMs'
+  >,
+): { largestItemMs: number; renewThresholdMs: number; grantDurationMs: number } {
+  const largestItemMs = Math.max(
+    cloudWeb.gridReadTimeoutMs,
+    cloudWeb.applyStepTimeoutMs,
+    cloudWeb.cardNotesOwnerTimeoutMs,
+  );
+  return {
+    largestItemMs,
+    renewThresholdMs: largestItemMs + DEFAULT_CLOUD_LEASE_FENCE_MARGIN_MS,
+    grantDurationMs: largestItemMs * 2 + DEFAULT_CLOUD_LEASE_FENCE_MARGIN_MS,
+  };
+}
+
+/**
+ * Computes `account_fence_until` for a cloud operation phase per §2.5.3, plus `deadlineAt`
+ * only for `transmit_pending` / `transmitting`.
+ * `preflight` and `applying` share {@link computeLeaseGrantWindow}; transmit phases fence
+ * until at least `deadlineAt + CONN_TYPE_META[connType].sessionTimeoutMinutes`.
+ */
+export function computeCloudPhaseDeadlines(
+  cloudWeb: Pick<
+    CloudWebConfig,
+    'gridReadTimeoutMs' | 'applyStepTimeoutMs' | 'cardNotesOwnerTimeoutMs' | 'triggerTimeoutMs'
+  >,
+  phase: 'preflight' | 'applying',
+  connType: ConnType,
+  nowMs?: number,
+): CloudFenceDeadline;
+export function computeCloudPhaseDeadlines(
+  cloudWeb: Pick<
+    CloudWebConfig,
+    'gridReadTimeoutMs' | 'applyStepTimeoutMs' | 'cardNotesOwnerTimeoutMs' | 'triggerTimeoutMs'
+  >,
+  phase: 'transmit_pending' | 'transmitting',
+  connType: ConnType,
+  nowMs?: number,
+): CloudPhaseDeadlines;
+export function computeCloudPhaseDeadlines(
+  cloudWeb: Pick<
+    CloudWebConfig,
+    'gridReadTimeoutMs' | 'applyStepTimeoutMs' | 'cardNotesOwnerTimeoutMs' | 'triggerTimeoutMs'
+  >,
+  phase: CloudDeadlinePhase,
+  connType: ConnType,
+  nowMs = Date.now(),
+): CloudFenceDeadline | CloudPhaseDeadlines {
+  const { grantDurationMs } = computeLeaseGrantWindow(cloudWeb);
+  if (phase === 'preflight' || phase === 'applying') {
+    return { accountFenceUntil: new Date(nowMs + grantDurationMs) };
+  }
+  const deadlineMs = nowMs + cloudWeb.triggerTimeoutMs;
+  const sessionMs = CONN_TYPE_META[connType].sessionTimeoutMinutes * 60_000;
+  return {
+    deadlineAt: new Date(deadlineMs),
+    accountFenceUntil: new Date(Math.max(deadlineMs + sessionMs, nowMs + grantDurationMs)),
+  };
+}
 
 interface DatabaseConfig {
   url: string; // a full postgres:// URL; when set, host/port/name/user/password are not used
@@ -166,6 +280,8 @@ export interface ServerConfig {
   socialLogin: SocialLoginConfig;
   /** Optional Alexa Smart Home v3 OAuth 2.0 Account Linking and LWA Event Gateway settings. */
   alexa?: AlexaConfig;
+  /** Opt-in DK Cloud web sidecar settings (fails closed when missing or invalid). */
+  cloudWeb: CloudWebConfig;
   transports: TransportsConfig;
   gateDefaults: typeof GATE_DEFAULTS;
 }
@@ -258,6 +374,23 @@ const AlexaConfigSchema = z
     objError,
   )
   .prefault({});
+
+// Permissive field types with a transform so invalid DK Cloud settings fail closed (`enabled: false`)
+// inside the single Zod parse instead of aborting boot or requiring post-parse casts.
+const CloudWebSchema = z
+  .strictObject(
+    {
+      sidecarUrl: z.unknown().optional(),
+      sidecarToken: z.unknown().optional(),
+      gridReadTimeoutMs: z.unknown().optional(),
+      applyStepTimeoutMs: z.unknown().optional(),
+      cardNotesOwnerTimeoutMs: z.unknown().optional(),
+      triggerTimeoutMs: z.unknown().optional(),
+    },
+    objError,
+  )
+  .prefault({})
+  .transform(finalizeCloudWeb);
 
 const CustomDomainsSchema = z
   .strictObject(
@@ -418,6 +551,7 @@ const ConfigSchema = z.strictObject({
     .prefault({}),
   socialLogin: SocialLoginSchema,
   alexa: AlexaConfigSchema,
+  cloudWeb: CloudWebSchema,
   transports: z
     .strictObject(
       {
@@ -1035,6 +1169,142 @@ function finalizeConfigSections(sections: ParsedSections, configFile: string): v
   sections.alexa.redirectUris = redirectUris;
 }
 
+function parseCloudSidecarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || URL_AUTHORITY_AT_RE.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.search !== '' || parsed.hash !== '') return null;
+  const host = parsed.hostname;
+  if (!host) return null;
+  if (parsed.protocol === 'http:') {
+    const rawHost = RAW_HTTP_HOST_RE.exec(trimmed)?.[1] ?? '';
+    if (NUMERIC_OR_HEX_HOST_RE.test(rawHost)) return null;
+    const allowedSingleLabel =
+      host.length <= 63 &&
+      SINGLE_LABEL_CHARS_RE.test(host) &&
+      !host.startsWith('-') &&
+      !host.endsWith('-') &&
+      !NUMERIC_OR_HEX_HOST_RE.test(host);
+    if (!isLoopbackHost(host) && !allowedSingleLabel) return null;
+  } else if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${pathname}`;
+}
+
+function parseCloudTimeoutMs(raw: unknown, fallback: number): number | null {
+  if (raw === undefined) return fallback;
+  let value: number;
+  if (typeof raw === 'number') {
+    value = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!POSITIVE_INT_RE.test(trimmed)) return null;
+    value = Number(trimmed);
+  } else {
+    return null;
+  }
+  if (!Number.isSafeInteger(value) || value < MIN_CLOUD_TIMEOUT_MS || value > MAX_CLOUD_TIMEOUT_MS)
+    return null;
+  return value;
+}
+
+interface RawCloudWebSection {
+  sidecarUrl?: unknown;
+  sidecarToken?: unknown;
+  gridReadTimeoutMs?: unknown;
+  applyStepTimeoutMs?: unknown;
+  cardNotesOwnerTimeoutMs?: unknown;
+  triggerTimeoutMs?: unknown;
+}
+
+function withCloudWebEnv(raw: unknown, env: NodeJS.ProcessEnv): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const envEntries: Array<[keyof RawCloudWebSection, string | undefined, boolean]> = [
+    ['sidecarUrl', env.CLOUD_SIDECAR_URL, true],
+    ['sidecarToken', env.CLOUD_SIDECAR_TOKEN, true],
+    ['gridReadTimeoutMs', env.CLOUD_GRID_READ_TIMEOUT_MS, false],
+    ['applyStepTimeoutMs', env.CLOUD_APPLY_STEP_TIMEOUT_MS, false],
+    ['cardNotesOwnerTimeoutMs', env.CLOUD_CARD_NOTES_OWNER_TIMEOUT_MS, false],
+    ['triggerTimeoutMs', env.CLOUD_TRIGGER_TIMEOUT_MS, false],
+  ];
+  const active = envEntries.filter(
+    ([, val, allowEmpty]) => val !== undefined && (allowEmpty || val),
+  );
+  if (active.length === 0) return raw;
+  const record = raw as Record<string, unknown>;
+  const existing = record.cloudWeb;
+  if (
+    existing !== undefined &&
+    (!existing || typeof existing !== 'object' || Array.isArray(existing))
+  ) {
+    return raw;
+  }
+  const cloudWeb: Record<string, unknown> = existing
+    ? { ...(existing as Record<string, unknown>) }
+    : {};
+  for (const [key, val] of active) cloudWeb[key] = val;
+  return { ...record, cloudWeb };
+}
+
+function finalizeCloudWeb(raw: RawCloudWebSection): CloudWebConfig {
+  const disabled: CloudWebConfig = {
+    enabled: false,
+    sidecarUrl: '',
+    sidecarToken: '',
+    gridReadTimeoutMs: DEFAULT_CLOUD_GRID_READ_TIMEOUT_MS,
+    applyStepTimeoutMs: DEFAULT_CLOUD_APPLY_STEP_TIMEOUT_MS,
+    cardNotesOwnerTimeoutMs: DEFAULT_CLOUD_CARD_NOTES_OWNER_TIMEOUT_MS,
+    triggerTimeoutMs: DEFAULT_CLOUD_TRIGGER_TIMEOUT_MS,
+  };
+  const sidecarUrl = parseCloudSidecarUrl(raw.sidecarUrl);
+  const rawToken = typeof raw.sidecarToken === 'string' ? raw.sidecarToken : '';
+  const sidecarToken = CLOUD_SIDECAR_TOKEN_RE.test(rawToken) ? rawToken : '';
+  const gridReadTimeoutMs = parseCloudTimeoutMs(
+    raw.gridReadTimeoutMs,
+    DEFAULT_CLOUD_GRID_READ_TIMEOUT_MS,
+  );
+  const applyStepTimeoutMs = parseCloudTimeoutMs(
+    raw.applyStepTimeoutMs,
+    DEFAULT_CLOUD_APPLY_STEP_TIMEOUT_MS,
+  );
+  const cardNotesOwnerTimeoutMs = parseCloudTimeoutMs(
+    raw.cardNotesOwnerTimeoutMs,
+    DEFAULT_CLOUD_CARD_NOTES_OWNER_TIMEOUT_MS,
+  );
+  const triggerTimeoutMs = parseCloudTimeoutMs(
+    raw.triggerTimeoutMs,
+    DEFAULT_CLOUD_TRIGGER_TIMEOUT_MS,
+  );
+  if (
+    !sidecarUrl ||
+    !sidecarToken ||
+    gridReadTimeoutMs === null ||
+    applyStepTimeoutMs === null ||
+    cardNotesOwnerTimeoutMs === null ||
+    triggerTimeoutMs === null
+  ) {
+    return disabled;
+  }
+  return {
+    enabled: true,
+    sidecarUrl,
+    sidecarToken,
+    gridReadTimeoutMs,
+    applyStepTimeoutMs,
+    cardNotesOwnerTimeoutMs,
+    triggerTimeoutMs,
+  };
+}
+
 function finalizeSocialLogin(
   socialLogin: ParsedSections['socialLogin'],
   dir: string,
@@ -1203,7 +1473,7 @@ export function loadConfig({
   const chosen = given || (flagIdx >= 0 ? args[flagIdx + 1] : undefined) || env.DOORKING_CONFIG;
   const configFile = path.resolve(chosen || CONFIG_FILE);
   const { raw, exists } = readRawConfigFile(configFile, Boolean(chosen));
-  const parsed = ConfigSchema.safeParse(raw);
+  const parsed = ConfigSchema.safeParse(withCloudWebEnv(raw, env));
   if (!parsed.success) fail(formatConfigError(parsed.error, configFile));
   const sections = parsed.data;
   applyOverrides(sections, env, args);
@@ -1287,5 +1557,9 @@ export function maskedConfig(config: ServerConfig): ServerConfig {
           },
         }
       : {}),
+    cloudWeb: {
+      ...config.cloudWeb,
+      sidecarToken: config.cloudWeb.sidecarToken ? '***' : '',
+    },
   };
 }

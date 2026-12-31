@@ -1052,6 +1052,7 @@ test(
         boardModel: null,
         boardRevision: null,
         memPlus: null,
+        dkCloudEnabled: false,
         addedBy: 'alice',
         addedAt: '',
         role: 'admin' as const,

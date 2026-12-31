@@ -4,6 +4,7 @@
  * Core gate transfer lifecycle: status/SSE emitters, session request builder, job runner, login checks, and relay pulses.
  */
 import * as dk from '../../index.ts';
+import { endOperationForBindingChange } from '../../src/cloud-operations.ts';
 import { BRIDGE_IN_USE } from '../../src/transports/bridge-stream.ts';
 import type { GateConfig, GateRole } from '../../src/types.ts';
 import type {
@@ -15,7 +16,7 @@ import type {
   PullSteps,
   SessionRequest,
 } from '../context.ts';
-import { BOARD_CHANGED_OUT_OF_BAND, MAX_JOB_LOG } from './helpers.ts';
+import { MAX_JOB_LOG } from './helpers.ts';
 import type { ContextModule } from '../context.ts';
 import type { EditingModule } from '../editing.ts';
 import type { MailModule } from '../mail.ts';
@@ -113,6 +114,7 @@ export function createTransfersCore(
     lockKeyOf,
     acquireAccount,
     adoptClaim,
+    beginWork,
     clearBuzzTimer,
     currentJob,
     isDeleting,
@@ -120,6 +122,7 @@ export function createTransfersCore(
     requireSameConnection,
     setLeaseExpiryHandler,
     trackBuzzTimer,
+    trackWork,
   } = connections;
 
   function isBridgeStickUpdating(deviceId: string | undefined): boolean {
@@ -168,53 +171,59 @@ export function createTransfersCore(
   }
 
   setLeaseExpiryHandler((phone, failedJob, expiredLease) => {
-    void (async () => {
-      try {
-        const rec = await dk.getGate(store, phone);
-        if (rec) emitJobAndStatus(asGate(rec, 'admin', expiredLease.actor));
-        const tag = localSyncTag(rec);
-        logger('gate')
-          .warn`Gate ${phone}: local RS-232 ${expiredLease.what} timed out (phase=${expiredLease.phase}, actor=${expiredLease.actor})`;
-        const action =
-          expiredLease.what === 'send' ? 'send' : expiredLease.what === 'relays' ? 'relay' : 'pull';
-        const summary =
-          expiredLease.what === 'send'
-            ? `Sent working copy to gate${tag}`
-            : expiredLease.what === 'relays'
-              ? `Local RS-232 relay command${tag}`
-              : `Pulled ${expiredLease.what}${tag}`;
-        await dk
-          .addEvent(store, phone, {
-            user: expiredLease.actor,
-            action,
-            what: expiredLease.what,
-            summary,
-            result: 'failed',
-            error: failedJob.error,
-          })
-          .catch(logged('server', 'History not saved'));
-        void sendGateSyncPush(phone, 'job_done');
-        if (
-          expiredLease.what === 'send' &&
-          (expiredLease.phase === 'writing' || expiredLease.phase === 'verifying')
-        ) {
-          emitWebhook(phone, 'send.failed', {
-            actor: expiredLease.actor,
-            scheduled: false,
-            error: failedJob.error || null,
-          });
-          await gateAlert(
-            phone,
-            'Send to gate failed',
-            `Started by ${expiredLease.actor}${tag}. Error: ${failedJob.error}`,
-            'gateFailures',
-          ).catch(logged('email', 'Gate alert not sent'));
+    trackWork(
+      (async () => {
+        try {
+          const rec = await dk.getGate(store, phone);
+          if (rec) emitJobAndStatus(asGate(rec, 'admin', expiredLease.actor));
+          const tag = localSyncTag(rec);
+          logger('gate')
+            .warn`Gate ${phone}: local RS-232 ${expiredLease.what} timed out (phase=${expiredLease.phase}, actor=${expiredLease.actor})`;
+          const action =
+            expiredLease.what === 'send'
+              ? 'send'
+              : expiredLease.what === 'relays'
+                ? 'relay'
+                : 'pull';
+          const summary =
+            expiredLease.what === 'send'
+              ? `Sent working copy to gate${tag}`
+              : expiredLease.what === 'relays'
+                ? `Local RS-232 relay command${tag}`
+                : `Pulled ${expiredLease.what}${tag}`;
+          await dk
+            .addEvent(store, phone, {
+              user: expiredLease.actor,
+              action,
+              what: expiredLease.what,
+              summary,
+              result: 'failed',
+              error: failedJob.error,
+            })
+            .catch(logged('server', 'History not saved'));
+          void sendGateSyncPush(phone, 'job_done');
+          if (
+            expiredLease.what === 'send' &&
+            (expiredLease.phase === 'writing' || expiredLease.phase === 'verifying')
+          ) {
+            emitWebhook(phone, 'send.failed', {
+              actor: expiredLease.actor,
+              scheduled: false,
+              error: failedJob.error || null,
+            });
+            await gateAlert(
+              phone,
+              'Send to gate failed',
+              `Started by ${expiredLease.actor}${tag}. Error: ${failedJob.error}`,
+              'gateFailures',
+            ).catch(logged('email', 'Gate alert not sent'));
+          }
+        } catch (err) {
+          logger('gate')
+            .error`Gate ${phone}: expired lease cleanup failed: ${(err as Error).message}`;
         }
-      } catch (err) {
-        logger('gate')
-          .error`Gate ${phone}: expired lease cleanup failed: ${(err as Error).message}`;
-      }
-    })();
+      })(),
+    );
   });
 
   /** Broadcasts a relay/status change over SSE (gate + shared DKS account), optionally FCM sync push, and Alexa events. */
@@ -362,12 +371,27 @@ export function createTransfersCore(
           await run(log, request, { signal, confirm });
         })()
           .then(
-            () => null as (Error & { code?: string }) | null,
+            () =>
+              null as
+                | (Error & {
+                    code?: string;
+                    recovery?: JobState['recovery'];
+                    conflicts?: JobState['conflicts'];
+                  })
+                | null,
             (err: Error) => {
-              const { status, code } = err as { status?: number; code?: string };
+              const { status, code, recovery, conflicts } = err as {
+                status?: number;
+                code?: string;
+                recovery?: JobState['recovery'];
+                conflicts?: unknown;
+              };
+              const safeConflicts = dk.sanitizeConflicts(conflicts);
               const safe = Object.assign(new Error(dk.scrubLinkTargets(err.message)), {
                 status,
                 code,
+                ...(recovery && { recovery }),
+                ...(safeConflicts.length > 0 && { conflicts: safeConflicts }),
               });
               log(`Error: ${safe.message}`);
               return safe;
@@ -378,84 +402,100 @@ export function createTransfersCore(
             let nextState: 'done' | 'failed';
             let nextError: string | undefined;
             let nextErrorCode: JobState['errorCode'];
+            let nextRecovery: JobState['recovery'];
+            let nextConflicts: JobState['conflicts'];
             if (info.adding) {
               added = await getPullSend().finishAdding(gate, job, pullErr, log);
               nextState = added ? 'done' : 'failed';
             } else if (pullErr) {
               nextError = pullErr.message;
-              if (pullErr.code === BOARD_CHANGED_OUT_OF_BAND)
-                nextErrorCode = BOARD_CHANGED_OUT_OF_BAND;
+              if (dk.isAllowedJobErrorCode(pullErr.code)) {
+                nextErrorCode = pullErr.code;
+              }
+              if (pullErr.recovery) nextRecovery = pullErr.recovery;
+              if (pullErr.conflicts?.length) nextConflicts = pullErr.conflicts;
               nextState = 'failed';
             } else {
               nextState = 'done';
             }
             // Release DB job + advisory lock + relayCalls before publishing terminal state so a client
             // observing done/failed never hits a transient 409 on the next request.
-            await release(nextState);
-            if (nextError !== undefined) job.error = nextError;
-            if (nextErrorCode !== undefined) job.errorCode = nextErrorCode;
-            job.state = nextState;
-            const finishedAt = new Date();
-            job.finishedAt = finishedAt;
-            emitJobUpdate();
-            logger('gate')
-              .info`Gate ${gate.phoneNumber}: ${what} ${info.scheduled ? '(scheduled) ' : ''}${job.state} after ${Math.round((finishedAt.getTime() - startedAt.getTime()) / 1000)} s`;
-            if (info.adding && !added) return job;
-            void sendGateSyncPush(gate.phoneNumber, 'job_done');
-            if (what === 'send' && job.state === 'failed' && !info.scheduled) {
-              await gateAlert(
-                gate.phoneNumber,
-                'Send to gate failed',
-                `Started by ${gate.actor}. Error: ${job.error}`,
-                'gateFailures',
-              ).catch(logged('email', 'Gate alert not sent'));
-            }
-            if (what === 'send' && job.state === 'done') {
-              if (info.residentSelfService) {
-                await gateAlert(
-                  gate.phoneNumber,
-                  'Resident self-service changes sent to gate',
-                  `Resident self-service auto-send completed by ${gate.actor}.`,
-                  'residentChanges',
-                ).catch(logged('email', 'Resident change alert not sent'));
-              } else {
-                await gateAlert(
-                  gate.phoneNumber,
-                  'Changes sent to gate',
-                  `${info.scheduled ? 'Scheduled send' : 'Send to gate'} completed by ${gate.actor}.`,
-                  'adminAudit',
-                ).catch(logged('email', 'Admin audit alert not sent'));
-              }
-            }
-            if (what === 'send')
-              emitWebhook(
-                gate.phoneNumber,
-                job.state === 'done' ? 'send.completed' : 'send.failed',
-                { actor: gate.actor, scheduled: Boolean(info.scheduled), error: job.error || null },
-              );
-            else if (job.state === 'done')
-              emitWebhook(gate.phoneNumber, 'pull.completed', {
-                what,
-                actor: gate.actor,
-                scheduled: Boolean(info.scheduled),
-              });
-            const { adding, residentSelfService: _residentSelfService, ...rest } = info;
-            const action = what === 'send' ? 'send' : 'pull';
-            const summary = `${what === 'send' ? 'Sent working copy to gate' : `Pulled ${what}`}${info.scheduled ? ' (scheduled)' : ''}${adding ? ' (gate added)' : ''}`;
+            const donePostJob = beginWork();
             try {
-              await dk.addEvent(store, gate.phoneNumber, {
-                user: gate.actor,
-                action,
-                what,
-                summary,
-                result: job.state,
-                ...(job.error && { error: job.error }),
-                ...rest,
-              });
-            } catch (err) {
-              logger('server').error`History not saved: ${(err as Error).message}`;
+              await release(nextState);
+              if (nextError !== undefined) job.error = nextError;
+              if (nextErrorCode !== undefined) job.errorCode = nextErrorCode;
+              if (nextRecovery !== undefined) job.recovery = nextRecovery;
+              if (nextConflicts !== undefined) job.conflicts = nextConflicts;
+              job.state = nextState;
+              const finishedAt = new Date();
+              job.finishedAt = finishedAt;
+              emitJobUpdate();
+              logger('gate')
+                .info`Gate ${gate.phoneNumber}: ${what} ${info.scheduled ? '(scheduled) ' : ''}${job.state} after ${Math.round((finishedAt.getTime() - startedAt.getTime()) / 1000)} s`;
+              if (info.adding && !added) return job;
+              void sendGateSyncPush(gate.phoneNumber, 'job_done');
+              if (what === 'send' && job.state === 'failed' && !info.scheduled) {
+                await gateAlert(
+                  gate.phoneNumber,
+                  'Send to gate failed',
+                  `Started by ${gate.actor}. Error: ${job.error}`,
+                  'gateFailures',
+                ).catch(logged('email', 'Gate alert not sent'));
+              }
+              if (what === 'send' && job.state === 'done') {
+                if (info.residentSelfService) {
+                  await gateAlert(
+                    gate.phoneNumber,
+                    'Resident self-service changes sent to gate',
+                    `Resident self-service auto-send completed by ${gate.actor}.`,
+                    'residentChanges',
+                  ).catch(logged('email', 'Resident change alert not sent'));
+                } else {
+                  await gateAlert(
+                    gate.phoneNumber,
+                    'Changes sent to gate',
+                    `${info.scheduled ? 'Scheduled send' : 'Send to gate'} completed by ${gate.actor}.`,
+                    'adminAudit',
+                  ).catch(logged('email', 'Admin audit alert not sent'));
+                }
+              }
+              if (what === 'send')
+                emitWebhook(
+                  gate.phoneNumber,
+                  job.state === 'done' ? 'send.completed' : 'send.failed',
+                  {
+                    actor: gate.actor,
+                    scheduled: Boolean(info.scheduled),
+                    error: job.error || null,
+                  },
+                );
+              else if (job.state === 'done')
+                emitWebhook(gate.phoneNumber, 'pull.completed', {
+                  what,
+                  actor: gate.actor,
+                  scheduled: Boolean(info.scheduled),
+                });
+              const { adding, residentSelfService: _residentSelfService, ...rest } = info;
+              const action = what === 'send' ? 'send' : 'pull';
+              const summary = `${what === 'send' ? 'Sent working copy to gate' : `Pulled ${what}`}${info.scheduled ? ' (scheduled)' : ''}${adding ? ' (gate added)' : ''}`;
+              try {
+                await dk.addEvent(store, gate.phoneNumber, {
+                  user: gate.actor,
+                  action,
+                  what,
+                  summary,
+                  result: job.state,
+                  ...(job.error && { error: job.error }),
+                  ...rest,
+                });
+              } catch (err) {
+                logger('server').error`History not saved: ${(err as Error).message}`;
+              }
+              return job;
+            } finally {
+              donePostJob();
             }
-            return job;
           }),
     );
   }
@@ -483,8 +523,28 @@ export function createTransfersCore(
         // Hold rows written after the route's guard are seen here, before any board contact.
         prepare: async () => {
           const stored = await dk.getGate(store, gate.phoneNumber);
-          const refusal = stored && (await connTypeChangeRefusal(stored, gate.connType));
-          if (refusal) throw dk.httpError(refusal, 409);
+          if (stored) {
+            const refusal = await connTypeChangeRefusal(stored, gate.connType);
+            if (refusal) throw dk.httpError(refusal, 409);
+            const dksPhone =
+              gate.dksPhone && gate.dksPhone !== gate.phoneNumber ? gate.dksPhone : null;
+            const disablingOverlay = stored.dkCloudEnabled && !gate.dkCloudEnabled;
+            const bindingChanged = dk.isCloudBindingChanged(stored, {
+              dkCloudEnabled: gate.dkCloudEnabled,
+              dkCloudEntrySystemId: gate.dkCloudEntrySystemId,
+              connType: gate.connType,
+              dksPhone,
+              masterCode: gate.masterCode,
+              dksUser: gate.dksUser,
+            });
+            await endOperationForBindingChange(store, {
+              phone: stored.phoneNumber,
+              bindingChanged,
+              disablingOverlay,
+              actor: gate.actor,
+              readOnly: true,
+            });
+          }
           if (gate.connType === 'serial_bridge') {
             const bridgeRefusal = await dk.bridgeChoiceRefusal(store, gate.bridgeDevice, {
               phone: gate.phoneNumber,
@@ -498,18 +558,27 @@ export function createTransfersCore(
         },
         afterPull: async (log) => {
           const before = await dk.getGate(store, gate.phoneNumber);
-          await dk.updateGateLogin(store, gate.phoneNumber, {
-            masterCode: gate.masterCode,
-            dksUser: gate.dksUser,
-            dksPassword: gate.dksPassword,
-            connType: gate.connType,
-            dksPhone: gate.dksPhone ?? '',
-            netHost: gate.netHost,
-            netPort: gate.netPort,
-            serialDevice: gate.serialDevice,
-            serialBaud: gate.serialBaud,
-            bridgeDevice: gate.bridgeDevice,
-          });
+          await dk.updateGateLogin(
+            store,
+            gate.phoneNumber,
+            {
+              masterCode: gate.masterCode,
+              dksUser: gate.dksUser,
+              dksPassword: gate.dksPassword,
+              connType: gate.connType,
+              dksPhone: gate.dksPhone ?? '',
+              dkCloudEnabled: gate.dkCloudEnabled,
+              dkCloudEntrySystemId: gate.dkCloudEnabled
+                ? (gate.dkCloudEntrySystemId ?? null)
+                : null,
+              netHost: gate.netHost,
+              netPort: gate.netPort,
+              serialDevice: gate.serialDevice,
+              serialBaud: gate.serialBaud,
+              bridgeDevice: gate.bridgeDevice,
+            },
+            { actor: gate.actor },
+          );
           const codeChanged = !before || before.masterCode !== gate.masterCode;
           const typeChanged = !before || before.connType !== gate.connType;
           const targetChanged =

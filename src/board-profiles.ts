@@ -6,13 +6,16 @@
  */
 import type { RecordChange } from './audit.ts';
 import { MEMORY_CHIPS_OFFSET } from './board-offsets.ts';
-import type {
-  BoardModel,
-  BoardRevision,
-  GateCapabilities,
-  MemPlus,
-  ProfileCheck,
-  SystemFamily,
+import {
+  isSoapConnType,
+  type BoardModel,
+  type BoardRevision,
+  type ConnType,
+  type GateCapabilities,
+  type MemPlus,
+  type ProfileCheck,
+  type SendBlocker,
+  type SystemFamily,
 } from './types.ts';
 
 /** What a rule takes away: `false` for a capability, or the values to take out of a list. */
@@ -250,22 +253,26 @@ const FEATURE_NAMES: Partial<Record<keyof GateCapabilities, { name: string; plur
   serialBauds: { name: '19200 baud' },
   supportsOutsideLineDigit: { name: 'the outside-line digit' },
   supportsMemPlus: { name: 'MemPLUS' },
+  supportsDkCloud: { name: 'DK Cloud' },
+  supportsLocalSerialSend: { name: 'Web Serial send' },
 };
 
 /**
- * The refusal text for a request that needs a capability the gate does not have. When a profile input took it away,
- * the text names that input and points to Gate login; otherwise it names the family.
+ * The refusal text for a request that needs a capability the gate does not have. Names DK Cloud when the overlay
+ * disables the capability, the board-profile input when a profile took it away, or the gate's family otherwise.
  *
- * @param gate - The gate's family and board profile (an omitted input is Not set).
+ * @param gate - The gate's family, optional connection/DK Cloud state and board profile (an omitted input is Not set).
  * @param capability - The capability the request needs.
  * @returns The text of the refusal.
  */
 export function profileUnsupportedMessage(
   gate: {
     systemFamily: SystemFamily;
+    connType?: ConnType | null;
     boardModel?: BoardModel | null;
     boardRevision?: BoardRevision | null;
     memPlus?: MemPlus | null;
+    dkCloudEnabled?: boolean;
   },
   capability: keyof GateCapabilities,
 ): string {
@@ -277,6 +284,13 @@ export function profileUnsupportedMessage(
   const { name, plural = false } = FEATURE_NAMES[capability] ?? { name: capability };
   const subject = name.charAt(0).toUpperCase() + name.slice(1);
   const need = plural ? 'need' : 'needs';
+  if (
+    gate.dkCloudEnabled === true &&
+    (gate.connType === undefined || isSoapConnType(gate.connType)) &&
+    (capability === 'supportsDirDigits' || capability === 'supportsLocalSerialSend')
+  ) {
+    return `${subject} ${plural ? 'are' : 'is'} not supported while DK Cloud is enabled for this gate.`;
+  }
   const rule = removingRule(gate.systemFamily, inputs, capability);
   if (!rule)
     return `${subject} ${plural ? 'are' : 'is'} not supported on ${familyLabel(gate.systemFamily)} gates`;
@@ -398,25 +412,36 @@ function blockedFields(
 }
 
 /**
- * The changes that add or alter data for a capability the gate's board does not have: a changed setting that needs
- * it, or an entry field set to a value that is not a clear. Removals, clears and the blank record the server writes
- * for a new record or a deleted entry are not blockers.
+ * The send blockers for changes that add or alter data for a capability the gate's board does not have: a changed
+ * setting that needs it, or an entry field set to a value that is not a clear. Removals, clears and the blank record
+ * the server writes for a new record or a deleted entry are not blockers.
  *
+ * @param gate - The gate's family, optional connection/DK Cloud state and board profile.
  * @param changes - Every change, as changeDetails lists them (not cut).
  * @param caps - The gate's capabilities with its board profile applied.
  * @param blankLevel - blankSecurityLevel of the names.bin the changes lead to.
  * @param blankCodes - blankEntryCodes of the copy the changes lead to.
- * @returns The blocking changes, each with only its blocking fields.
+ * @returns Structured blockers carrying only each change's blocking fields.
  */
-export function profileBlockers(
+export function sendBlockers(
+  gate: Parameters<typeof profileUnsupportedMessage>[0],
   changes: readonly RecordChange[],
   caps: GateCapabilities,
   blankLevel: string,
   blankCodes: ReadonlySet<string>,
-): RecordChange[] {
+): SendBlocker[] {
   return changes.flatMap((change) => {
-    const fields = blockedFields(change, caps, blankLevel, blankCodes).map(({ field }) => field);
-    return fields.length ? [{ ...change, fields }] : [];
+    const blocked = blockedFields(change, caps, blankLevel, blankCodes);
+    const first = blocked[0];
+    if (!first) return [];
+    return [
+      {
+        source: 'board_profile' as const,
+        code: 'SEND_BLOCKED_PROFILE',
+        change: { ...change, fields: blocked.map(({ field }) => field) },
+        message: profileUnsupportedMessage(gate, first.capability),
+      },
+    ];
   });
 }
 

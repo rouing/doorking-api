@@ -417,6 +417,27 @@ test('profileUnsupportedMessage names the hidden-directory and directory-digits 
   assert.equal(hidden, 'Hiding directory listings is not supported on Series 1812 gates');
   assert.equal(digits, 'Changing the directory code length is not supported on Series 1812 gates');
   for (const text of [hidden, digits]) assert.doesNotMatch(text, /supports[A-Z]/);
+
+  const cloudGate = {
+    systemFamily: 'series30' as const,
+    connType: 'dks_data_ip' as const,
+    dkCloudEnabled: true,
+  };
+  assert.equal(
+    dk.profileUnsupportedMessage(cloudGate, 'supportsDirDigits'),
+    'Changing the directory code length is not supported while DK Cloud is enabled for this gate.',
+  );
+  assert.equal(
+    dk.profileUnsupportedMessage(cloudGate, 'supportsLocalSerialSend'),
+    'Web Serial send is not supported while DK Cloud is enabled for this gate.',
+  );
+  assert.equal(
+    dk.profileUnsupportedMessage(
+      { systemFamily: 'series30' as const, connType: 'network_tcp' as const, dkCloudEnabled: true },
+      'supportsDirDigits',
+    ),
+    'Changing the directory code length is not supported on Series 30 gates',
+  );
 });
 
 test('Series 1812 capabilities: one credential per slot and no security levels, device types stay on', () => {
@@ -493,7 +514,7 @@ test('settingRequires: one table of keys and groups, key rules first; the decode
   }
 });
 
-test('profileBlockers: changes that add or alter data for a removed capability; removals, clears and the new-record byte are not', () => {
+test('sendBlockers: changes that add or alter data for a removed capability; removals, clears and the new-record byte are not', () => {
   const series30 = dk.capabilitiesFor(
     { connType: 'dks_cellular', systemFamily: 'series30' },
     { enable1812Writes: false },
@@ -570,41 +591,72 @@ test('profileBlockers: changes that add or alter data for a removed capability; 
       fields: [{ field: 'Other data', from: '', to: '3 bytes changed' }],
     },
   ];
+  const gate1834 = { systemFamily: 'series30' as const, boardModel: '1834' as const };
+  const gate4e = { systemFamily: 'series4e' as const };
   // On an image whose blank record holds security level 1 (byte 8 = 0x01).
   assert.deepEqual(
-    dk.profileBlockers([...blocking, ...passing], series30, '1', new Set()),
+    dk.sendBlockers(
+      { systemFamily: 'series30' },
+      [...blocking, ...passing],
+      series30,
+      '1',
+      new Set(),
+    ),
     [],
     'a gate with every capability has no blockers',
   );
   const added = entry('added', [['Security', '', '4']]);
+  const blockedResult = dk.sendBlockers(
+    gate1834,
+    [...blocking, ...passing],
+    caps1834,
+    '1',
+    new Set(),
+  );
   assert.deepEqual(
-    dk.profileBlockers([...blocking, ...passing], caps1834, '1', new Set()),
+    blockedResult.map((blocker) => blocker.change),
     blocking.map((change, i) => (i === 2 ? added : change)),
   );
+  for (const blocker of blockedResult) {
+    assert.equal(blocker.source, 'board_profile');
+    assert.equal(blocker.code, 'SEND_BLOCKED_PROFILE');
+    assert.match(blocker.message, /^The 1834 does not have /);
+  }
   // A blocker keeps only its blocking fields.
   assert.deepEqual(
-    dk.profileBlockers(
-      [
-        entry('changed', [
-          ['Name', 'A', 'B'],
-          ['Floor', '', '7'],
-        ]),
-      ],
-      caps1834,
-      '1',
-      new Set(),
-    ),
+    dk
+      .sendBlockers(
+        gate1834,
+        [
+          entry('changed', [
+            ['Name', 'A', 'B'],
+            ['Floor', '', '7'],
+          ]),
+        ],
+        caps1834,
+        '1',
+        new Set(),
+      )
+      .map((blocker) => blocker.change),
     [entry('changed', [['Floor', '', '7']])],
   );
   // A capability the family lacks is a blocker too: the outside-line digit on Series 4E.
   assert.deepEqual(
-    dk.profileBlockers(
+    dk.sendBlockers(
+      gate4e,
       [setting('outsideLineDigit', 'System'), setting('relay0Time', 'Relays')],
       fourE,
       '1',
       new Set(),
     ),
-    [setting('outsideLineDigit', 'System')],
+    [
+      {
+        source: 'board_profile',
+        code: 'SEND_BLOCKED_PROFILE',
+        change: setting('outsideLineDigit', 'System'),
+        message: 'The outside-line digit is not supported on Series 4E gates',
+      },
+    ],
   );
   // The refusal text names the capability of the first blocker.
   assert.equal(
@@ -639,7 +691,7 @@ test('profileBlockers: changes that add or alter data for a removed capability; 
   );
 });
 
-test('profileBlockers: the blank record the server writes for a deletion or a new record never blocks; a deleted entry is known by what is left of it', () => {
+test('sendBlockers: the blank record the server writes for a deletion or a new record never blocks; a deleted entry is known by what is left of it', () => {
   const caps1834 = dk.capabilitiesFor(
     { connType: 'dks_cellular', systemFamily: 'series30', boardModel: '1834' },
     { enable1812Writes: false },
@@ -708,15 +760,29 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       after.areaCodeMode,
       { allRows: true },
     );
-  const blockers = (before: dk.BoardBuffers, after: dk.BoardBuffers, caps: dk.GateCapabilities) =>
-    dk.profileBlockers(
+  const blockers = (
+    gate: {
+      systemFamily: dk.SystemFamily;
+      boardModel?: dk.BoardModel | null;
+      memPlus?: dk.MemPlus | null;
+    },
+    before: dk.BoardBuffers,
+    after: dk.BoardBuffers,
+    caps: dk.GateCapabilities,
+  ) =>
+    dk.sendBlockers(
+      gate,
       changes(before, after),
       caps,
       dk.blankSecurityLevel(after.names),
       dk.blankEntryCodes(after),
     );
-  const securityOf = (list: dk.RecordChange[]) =>
+  const securityOfChanges = (list: dk.RecordChange[]) =>
     list.flatMap((change) => change.fields.filter((field) => field.field === 'Security'));
+  const securityOf = (list: dk.SendBlocker[]) =>
+    list.flatMap((blocker) =>
+      (blocker.change?.fields ?? []).filter((field) => field.field === 'Security'),
+    );
 
   for (const { gate, caps, text } of profiles) {
     const label = gate.systemFamily;
@@ -731,25 +797,36 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     ] as const) {
       const before = image(chip, access);
       assert.deepEqual(
-        blockers(before, dk.deleteResident(before, '701'), caps),
+        blockers(gate, before, dk.deleteResident(before, '701'), caps),
         [],
         `${label}: delete, chip ${chip}, byte 8 ${access}`,
       );
     }
     // On an image without MemPLUS a deletion leaves level 0, so nothing about the level is pending at all.
     const noMemPlus = image(0x00, 0xff);
-    assert.deepEqual(securityOf(changes(noMemPlus, dk.deleteResident(noMemPlus, '701'))), []);
+    assert.deepEqual(
+      securityOfChanges(changes(noMemPlus, dk.deleteResident(noMemPlus, '701'))),
+      [],
+    );
 
     for (const chip of [0x00, 0x01]) {
       const before = image(chip, 0x01);
       // A new entry without the field, and an existing entry's first phone record.
       const added = dk.addEntry(before, { directoryCode: '702', name: 'New, One' });
-      assert.deepEqual(blockers(before, added, caps), [], `${label}: new entry, chip ${chip}`);
+      assert.deepEqual(
+        blockers(gate, before, added, caps),
+        [],
+        `${label}: new entry, chip ${chip}`,
+      );
       const bare = image(chip, null);
       const first = dk.applyResidentEdit(bare, { directoryCode: '701', phone: '5550101' });
-      assert.equal(securityOf(changes(bare, first)).length, 1, 'the first phone record is listed');
+      assert.equal(
+        securityOfChanges(changes(bare, first)).length,
+        1,
+        'the first phone record is listed',
+      );
       assert.deepEqual(
-        blockers(bare, first, caps),
+        blockers(gate, bare, first, caps),
         [],
         `${label}: first phone record, chip ${chip}`,
       );
@@ -757,7 +834,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       const five = image(chip, 0x05);
       const one = dk.applyResidentEdit(five, { directoryCode: '701', securityLevel: 1 });
       assert.deepEqual(
-        securityOf(blockers(five, one, caps)),
+        securityOf(blockers(gate, five, one, caps)),
         [{ field: 'Security', fieldKey: 'securityLevel', from: '5', to: '1' }],
         `${label}: 5 to 1, chip ${chip}`,
       );
@@ -772,7 +849,8 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     const list = changes(before, added);
     assert.deepEqual(
       securityOf(
-        dk.profileBlockers(
+        dk.sendBlockers(
+          gate,
           list,
           caps,
           dk.blankSecurityLevel(added.names),
@@ -797,7 +875,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       { directoryCode: '702', securityLevel: 1 },
     );
     assert.deepEqual(
-      blockers(one, addedOne, caps),
+      blockers(gate, one, addedOne, caps),
       [],
       `${label}: explicit level 1 where the blank record holds it`,
     );
@@ -805,11 +883,11 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     // An entry whose name was already blank, with a number, an entry code and level 5, shown or hidden.
     for (const flag of [0x00, 0x20]) {
       const before = image(0x01, 0x05, '', flag);
-      assert.deepEqual(securityOf(changes(before, dk.deleteResident(before, '701'))), [
+      assert.deepEqual(securityOfChanges(changes(before, dk.deleteResident(before, '701'))), [
         { field: 'Security', fieldKey: 'securityLevel', from: '5', to: '1' },
       ]);
       assert.deepEqual(
-        blockers(before, dk.deleteResident(before, '701'), caps),
+        blockers(gate, before, dk.deleteResident(before, '701'), caps),
         [],
         `${label}: delete blank-named entry, flag ${flag}`,
       );
@@ -818,16 +896,16 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     for (const name of ['Doe, Jane', '']) {
       const before = image(0x00, 0xff, name, name ? 0x20 : 0x00);
       const legacy = withAccess(dk.deleteResident(before, '701'), 0x01);
-      assert.deepEqual(securityOf(changes(before, legacy)), [
+      assert.deepEqual(securityOfChanges(changes(before, legacy)), [
         { field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' },
       ]);
       assert.deepEqual(
-        blockers(before, legacy, caps),
+        blockers(gate, before, legacy, caps),
         [],
         `${label}: older deletion of ${JSON.stringify(name)}`,
       );
       assert.deepEqual(
-        blockers(before, dk.tidyBoard(legacy), caps),
+        blockers(gate, before, dk.tidyBoard(legacy), caps),
         [],
         `${label}: older deletion of ${JSON.stringify(name)}, tidied`,
       );
@@ -846,13 +924,14 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
       '',
     );
     assert.deepEqual(
-      securityOf(blockers(zero, cleared, caps)),
+      securityOf(blockers(gate, zero, cleared, caps)),
       [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }],
       `${label}: kept, code cleared`,
     );
     assert.deepEqual(
       securityOf(
         blockers(
+          gate,
           zero,
           dk.applyResidentEdit(zero, { directoryCode: '701', securityLevel: 5 }),
           caps,
@@ -863,7 +942,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     );
     const deletedAtFive = withAccess(dk.deleteResident(zero, '701'), 0x05);
     assert.deepEqual(
-      securityOf(blockers(zero, deletedAtFive, caps)),
+      securityOf(blockers(gate, zero, deletedAtFive, caps)),
       [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '5' }],
       `${label}: deleted at 5`,
     );
@@ -886,7 +965,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
     ] as const) {
       const after = dk.applyResidentEdit(zero, { directoryCode: '701', ...edit, securityLevel: 1 });
       assert.deepEqual(
-        securityOf(blockers(zero, after, caps)),
+        securityOf(blockers(gate, zero, after, caps)),
         [{ field: 'Security', fieldKey: 'securityLevel', from: '0', to: '1' }],
         `${label}: blank name, keeps ${kept}`,
       );
@@ -898,7 +977,7 @@ test('profileBlockers: the blank record the server writes for a deletion or a ne
         { directoryCode: '702', securityLevel: 5 },
       );
       assert.deepEqual(
-        securityOf(blockers(base, five, caps)),
+        securityOf(blockers(gate, base, five, caps)),
         [{ field: 'Security', fieldKey: 'securityLevel', from: '', to: '5' }],
         `${label}: new at 5, chip ${chip}`,
       );

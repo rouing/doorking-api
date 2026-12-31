@@ -15,6 +15,11 @@ import { requestHost } from './auth.ts';
 import type { Body, Gate, Reply, Session } from './context.ts';
 import { G, type Route } from './routing.ts';
 import type { Modules } from './modules.ts';
+import {
+  RESTARTING_TEXT,
+  SERVER_RESTARTING_CODE,
+  type AdmissionRequest,
+} from './jobs/lock-manager.ts';
 import { logger, withLogContext } from '../src/logging.ts';
 import { MCP_ACCESS_TOKEN_PREFIX } from '../src/oauth-mcp.ts';
 
@@ -91,15 +96,38 @@ const isAlexaBearerHeader = (header: string | undefined): string | null => {
   return match?.[1] ?? null;
 };
 const LOCAL_SYNC_INFLIGHT_POST_RE =
-  /^\/api\/gates\/[^/]+\/local-sync\/(?:[^/]+\/(?:heartbeat|complete)|relay-event)$/;
+  /^\/api\/gates\/([^/]+)\/local-sync\/(?:([^/]+)\/(?:heartbeat|complete)|(relay-event))$/;
 const LOCAL_SYNC_INFLIGHT_DELETE_RE =
-  /^\/api\/gates\/[^/]+\/local-sync\/(?!begin$|relay-event$)[^/]+$/;
+  /^\/api\/gates\/([^/]+)\/local-sync\/(?!begin$|relay-event$)([^/]+)$/;
 
-/** In-flight Web Serial completion/abort routes allowed through while the server is draining for shutdown. */
-function isInFlightLocalSyncShutdownAllowed(method: string, pathname: string): boolean {
-  if (method === 'POST') return LOCAL_SYNC_INFLIGHT_POST_RE.test(pathname);
-  if (method === 'DELETE') return LOCAL_SYNC_INFLIGHT_DELETE_RE.test(pathname);
-  return false;
+function safeDecodeParam(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Classifies an incoming HTTP request for the single lock-manager `canAdmit()` decision. */
+function classifyHttpAdmission(method: string, pathname: string): AdmissionRequest {
+  if (method === 'POST') {
+    const match = LOCAL_SYNC_INFLIGHT_POST_RE.exec(pathname);
+    if (match?.[1]) {
+      const phone = safeDecodeParam(match[1]);
+      if (phone === null) return { kind: 'http' };
+      return match[3] === 'relay-event'
+        ? { kind: 'usb_inflight', phone, isRelayEvent: true }
+        : { kind: 'usb_inflight', phone, leaseId: match[2] };
+    }
+  } else if (method === 'DELETE') {
+    const match = LOCAL_SYNC_INFLIGHT_DELETE_RE.exec(pathname);
+    if (match?.[1] && match[2]) {
+      const phone = safeDecodeParam(match[1]);
+      if (phone === null) return { kind: 'http' };
+      return { kind: 'usb_inflight', phone, leaseId: match[2] };
+    }
+  }
+  return { kind: 'http' };
 }
 const MCP_ALWAYS_ALLOWED = new Set(['GET /api/session', 'DELETE /api/session', 'GET /api/gates']);
 const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
@@ -179,6 +207,8 @@ const STEP_UP = [
   `POST ${G}/schedules/:id/run`,
   `PUT ${G}/login`,
   `POST ${G}/login/local-serial`,
+  `POST ${G}/dk-cloud/discover`,
+  `POST ${G}/cloud-snapshots/:id/restore`,
   `DELETE ${G}/relays/:relay/hold-record`,
   `POST ${G}/users`,
   `POST ${G}/users/:username/invite`,
@@ -357,16 +387,22 @@ async function registerPlugins(fastify: FastifyInstance): Promise<void> {
   );
 }
 
+/** Tracks active route handler executions (`dispatchRoute`) so shutdown waits for handler work, not slow downloads. */
+export interface RequestTracker {
+  enter: () => () => void;
+}
+
 /**
- * Registers global request guards (shutdown 503, allowed Host/Origin, JSON Content-Type on POST/PUT, default `no-store`)
- * and the fallback error handler for pre-route Fastify errors (413/400).
+ * Registers global request guards (shutdown 503, allowed Host/Origin, JSON Content-Type on POST/PUT, default `no-store`),
+ * releases handler tracking on `onSend` (before the body streams), and handles pre-route Fastify errors (413/400).
  *
  * @param fastify - Fastify instance.
  * @param options - Guard dependencies.
  * @param options.allowedHosts - Permitted `Host` header values (lowercased).
  * @param options.allowedOrigins - Permitted `Origin` header values (lowercased).
- * @param options.isStopping - Callback returning `true` during server shutdown.
+ * @param options.canAdmit - Predicate deciding whether a request may enter now, depending on the request and whether a critical browser USB send is running.
  * @param options.requestIds - Map associating each request with its correlation `requestId`.
+ * @param options.requestFinishes - Map of active `dispatchRoute` release callbacks cleared on `onSend`.
  */
 function registerGlobalHooks(
   fastify: FastifyInstance,
@@ -374,14 +410,16 @@ function registerGlobalHooks(
     isAllowedHost,
     isAllowedOrigin,
     isInternalRequest,
-    isStopping,
+    canAdmit,
     requestIds,
+    requestFinishes,
   }: {
     isAllowedHost: (host: string) => boolean;
     isAllowedOrigin: (origin: string) => boolean;
     isInternalRequest: (req: FastifyRequest) => boolean;
-    isStopping: () => boolean;
+    canAdmit: (req: AdmissionRequest) => boolean;
     requestIds: WeakMap<FastifyRequest, string>;
+    requestFinishes: WeakMap<FastifyRequest, () => void>;
   },
 ): void {
   const requestStarts = new WeakMap<FastifyRequest, number>();
@@ -409,8 +447,8 @@ function registerGlobalHooks(
     ) {
       return reply.code(404).send({ error: 'Not found' });
     }
-    if (isStopping() && !isInFlightLocalSyncShutdownAllowed(req.method, pathname)) {
-      return reply.code(503).send({ error: 'The server is restarting. Try again in a moment.' });
+    if (!canAdmit(classifyHttpAdmission(req.method, pathname))) {
+      return reply.code(503).send({ error: RESTARTING_TEXT, code: SERVER_RESTARTING_CODE });
     }
     if (!isAllowedHost(requestHost(req))) return reply.code(403).send({ error: 'Forbidden host' });
     const mcpCors = Object.hasOwn(MCP_PUBLIC_CORS_PATHS, pathname);
@@ -454,6 +492,15 @@ function registerGlobalHooks(
         }
       }
     }
+  });
+  // End handler tracking once the response payload is ready (before slow clients/streams drain).
+  fastify.addHook('onSend', (req, _reply, payload, done) => {
+    const finish = requestFinishes.get(req);
+    if (finish) {
+      requestFinishes.delete(req);
+      finish();
+    }
+    done(null, payload);
   });
   fastify.addHook('onResponse', async (req, reply) => {
     const requestId = requestIds.get(req);
@@ -581,13 +628,14 @@ function sendReply(
  *
  * @param modules - Composed server modules (`context`, `auth`, `mail`, `editing`, `snapshots`, `jobs`).
  * @param routes - Registered server routes.
- * @param isStopping - Callback returning `true` while the server is shutting down.
+ * @param canAdmit - Single lock-manager admission predicate shared by HTTP, keys, and leases.
  * @returns Promise resolving to the configured `FastifyInstance`.
  */
 export async function createFastifyServer(
   modules: Modules,
   routes: Route[],
-  isStopping: () => boolean,
+  canAdmit: (req: AdmissionRequest) => boolean,
+  requestTracker?: RequestTracker,
 ): Promise<FastifyInstance> {
   const {
     ADMIN_ONLY,
@@ -644,12 +692,14 @@ export async function createFastifyServer(
   });
 
   await registerPlugins(fastify);
+  const requestFinishes = new WeakMap<FastifyRequest, () => void>();
   registerGlobalHooks(fastify, {
     isAllowedHost,
     isAllowedOrigin,
     isInternalRequest,
-    isStopping,
+    canAdmit,
     requestIds,
+    requestFinishes,
   });
 
   /**
@@ -851,27 +901,80 @@ export async function createFastifyServer(
    */
   async function dispatchRoute(route: Route, req: FastifyRequest, reply: FastifyReply) {
     const pathname = req.url.split('?')[0] ?? req.url;
-    const params = (req.params || {}) as Record<string, string>;
-    const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
-    return withLogContext(
-      { requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) },
-      async () => {
-        if (
-          (isAlexaOAuthPath(route.pattern) || isAlexaApiPath(route.pattern)) &&
-          !modules.context.isAlexaEnabled()
-        ) {
-          return sendReply(
-            reply,
-            [404, { error: 'Alexa integration is not enabled.', code: 'ALEXA_DISABLED' }],
-            req,
-            pathname,
-          );
-        }
-        const session = await sessionFor(req, route, params, pathname);
-        if (isAlexaApiPath(route.pattern)) {
-          if (session && isReply(session)) {
-            // Never forward raw sessionFor() text on /api/alexa/* (API-key refusals contain gate phone numbers).
-            if (session[0] === 403) {
+    // Check shutdown admission and enter tracking in the same turn, before any await.
+    if (!canAdmit(classifyHttpAdmission(req.method, pathname))) {
+      return sendReply(
+        reply,
+        [503, { error: RESTARTING_TEXT, code: SERVER_RESTARTING_CODE }],
+        req,
+        pathname,
+      );
+    }
+    const release = requestTracker?.enter();
+    let released = false;
+    const done = () => {
+      if (released) return;
+      released = true;
+      requestFinishes.delete(req);
+      release?.();
+    };
+    if (release) requestFinishes.set(req, done);
+    try {
+      const params = (req.params || {}) as Record<string, string>;
+      const requestId = requestIds.get(req) || crypto.randomUUID().slice(0, 8);
+      return await withLogContext(
+        { requestId, ...(params.phone && { gate: dk.phoneDigits(params.phone) }) },
+        async () => {
+          if (
+            (isAlexaOAuthPath(route.pattern) || isAlexaApiPath(route.pattern)) &&
+            !modules.context.isAlexaEnabled()
+          ) {
+            return sendReply(
+              reply,
+              [404, { error: 'Alexa integration is not enabled.', code: 'ALEXA_DISABLED' }],
+              req,
+              pathname,
+            );
+          }
+          const session = await sessionFor(req, route, params, pathname);
+          if (isAlexaApiPath(route.pattern)) {
+            if (session && isReply(session)) {
+              // Never forward raw sessionFor() text on /api/alexa/* (API-key refusals contain gate phone numbers).
+              if (session[0] === 403) {
+                return sendReply(
+                  reply,
+                  [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
+                  req,
+                  pathname,
+                );
+              }
+              const bearerToken = isAlexaBearerHeader(req.headers.authorization);
+              const expired =
+                bearerToken && (await dk.findExpiredAlexaSession(store, bearerToken)) !== null;
+              return sendReply(
+                reply,
+                [
+                  401,
+                  expired
+                    ? { error: 'Access token expired.', code: 'TOKEN_EXPIRED' }
+                    : { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' },
+                ],
+                req,
+                pathname,
+              );
+            }
+            if (!session) {
+              return sendReply(
+                reply,
+                [401, { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' }],
+                req,
+                pathname,
+              );
+            }
+            if (
+              !isAlexaBearerHeader(req.headers.authorization) ||
+              session.oauthClientType !== 'alexa'
+            ) {
               return sendReply(
                 reply,
                 [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
@@ -879,179 +982,158 @@ export async function createFastifyServer(
                 pathname,
               );
             }
-            const bearerToken = isAlexaBearerHeader(req.headers.authorization);
-            const expired =
-              bearerToken && (await dk.findExpiredAlexaSession(store, bearerToken)) !== null;
-            return sendReply(
-              reply,
-              [
-                401,
-                expired
-                  ? { error: 'Access token expired.', code: 'TOKEN_EXPIRED' }
-                  : { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' },
-              ],
-              req,
-              pathname,
-            );
-          }
-          if (!session) {
-            return sendReply(
-              reply,
-              [401, { error: 'Invalid or missing access token.', code: 'TOKEN_INVALID' }],
-              req,
-              pathname,
-            );
-          }
-          if (
-            !isAlexaBearerHeader(req.headers.authorization) ||
-            session.oauthClientType !== 'alexa'
-          ) {
-            return sendReply(
-              reply,
-              [403, { error: 'Alexa scope required.', code: 'ALEXA_SCOPE_REQUIRED' }],
-              req,
-              pathname,
-            );
-          }
-        } else {
-          if (session && isReply(session)) return sendReply(reply, session, req, pathname);
-          if (session && session.oauthClientType === 'alexa') {
-            return sendReply(
-              reply,
-              [
-                403,
-                {
-                  error: 'Alexa tokens may only access Alexa endpoints.',
-                  code: 'ALEXA_SCOPE_REQUIRED',
-                },
-              ],
-              req,
-              pathname,
-            );
-          }
-        }
-        return withLogContext({ ...(session && { user: session.user }) }, async () => {
-          try {
-            if (
-              session &&
-              !session.apiKey &&
-              isAccountSecurityRoute(route.method, route.pattern) &&
-              (session.client === 'wear' || session.oauthClientType === 'mcp')
-            ) {
+          } else {
+            if (session && isReply(session)) return sendReply(reply, session, req, pathname);
+            if (session && session.oauthClientType === 'alexa') {
               return sendReply(
                 reply,
                 [
                   403,
                   {
-                    error:
-                      'Sign in directly on a primary browser or mobile session to manage account security.',
-                    code: 'REAUTH_REQUIRED',
+                    error: 'Alexa tokens may only access Alexa endpoints.',
+                    code: 'ALEXA_SCOPE_REQUIRED',
                   },
                 ],
                 req,
                 pathname,
               );
             }
-            if (session?.mcpGrant) {
-              const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
-              if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
-            }
-            // Central social_resident auth-class gate: deny staff routes and non-allowlisted user routes by default.
-            if (session && session.authClass === 'social_resident') {
+          }
+          return withLogContext({ ...(session && { user: session.user }) }, async () => {
+            try {
               if (
-                route.scope === 'gate' ||
-                route.scope === 'gate-editor' ||
-                route.scope === 'gate-admin'
+                session &&
+                !session.apiKey &&
+                isAccountSecurityRoute(route.method, route.pattern) &&
+                (session.client === 'wear' || session.oauthClientType === 'mcp')
               ) {
-                return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
-              }
-              if (route.scope === 'user') {
-                if (!route.socialAllowed) {
-                  return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
-                }
-                if (
-                  route.socialAllowed === 'pure-resident' &&
-                  !(await dk.isResidentOnlyUser(store, session.user))
-                ) {
-                  return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
-                }
-              }
-            }
-            const gate =
-              route.scope.startsWith('gate') && session
-                ? await routeGate(session, params.phone ?? '')
-                : null;
-            if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
-              return sendReply(
-                reply,
-                [403, { error: 'Staff access is required for this page.' }],
-                req,
-                pathname,
-              );
-            }
-            if (gate && route.scope === 'gate-admin' && gate.role !== 'admin')
-              return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
-            if (gate && route.scope === 'gate-editor' && gate.role === 'readonly')
-              return sendReply(
-                reply,
-                [403, { error: 'Editor or admin access is required for this change.' }],
-                req,
-                pathname,
-              );
-            const coredumpDownload = isCoredumpDownload(route, req);
-            const gateRequiresStrong =
-              !route.leaseAuth &&
-              (req.method !== 'GET' || coredumpDownload) &&
-              gate &&
-              gate.role === 'admin' &&
-              session &&
-              !session.apiKey &&
-              (route.scope === 'gate-admin' || route.scope === 'gate-editor') &&
-              (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
-            if (gateRequiresStrong && session && !hasStrongStepUp(session)) {
-              if (session.mcpGrant) {
                 return sendReply(
                   reply,
                   [
                     403,
                     {
                       error:
-                        'Strong authentication (passkey or MFA SSO) is required for staff access to this gate.',
-                      code: 'STRONG_AUTH_REQUIRED',
-                      stepUp: true,
-                      strongRequired: true,
+                        'Sign in directly on a primary browser or mobile session to manage account security.',
+                      code: 'REAUTH_REQUIRED',
                     },
                   ],
                   req,
                   pathname,
                 );
               }
-              return sendReply(
-                reply,
-                await stepUpRefusal(session, '', { requireStrong: true }),
-                req,
-                pathname,
-              );
+              if (session?.mcpGrant) {
+                const refused = mcpGrantRefusal(session.mcpGrant, route.method, route.pattern);
+                if (refused) return sendReply(reply, [403, { error: refused }], req, pathname);
+              }
+              // Central social_resident auth-class gate: deny staff routes and non-allowlisted user routes by default.
+              if (session && session.authClass === 'social_resident') {
+                if (
+                  route.scope === 'gate' ||
+                  route.scope === 'gate-editor' ||
+                  route.scope === 'gate-admin'
+                ) {
+                  return sendReply(reply, [403, { error: SOCIAL_STAFF_FORBIDDEN }], req, pathname);
+                }
+                if (route.scope === 'user') {
+                  if (!route.socialAllowed) {
+                    return sendReply(
+                      reply,
+                      [403, { error: SOCIAL_STAFF_FORBIDDEN }],
+                      req,
+                      pathname,
+                    );
+                  }
+                  if (
+                    route.socialAllowed === 'pure-resident' &&
+                    !(await dk.isResidentOnlyUser(store, session.user))
+                  ) {
+                    return sendReply(
+                      reply,
+                      [403, { error: SOCIAL_STAFF_FORBIDDEN }],
+                      req,
+                      pathname,
+                    );
+                  }
+                }
+              }
+              const gate =
+                route.scope.startsWith('gate') && session
+                  ? await routeGate(session, params.phone ?? '')
+                  : null;
+              if (gate && route.scope !== 'gate-resident' && gate.role === 'resident') {
+                return sendReply(
+                  reply,
+                  [403, { error: 'Staff access is required for this page.' }],
+                  req,
+                  pathname,
+                );
+              }
+              if (gate && route.scope === 'gate-admin' && gate.role !== 'admin')
+                return sendReply(reply, [403, { error: ADMIN_ONLY }], req, pathname);
+              if (gate && route.scope === 'gate-editor' && gate.role === 'readonly')
+                return sendReply(
+                  reply,
+                  [403, { error: 'Editor or admin access is required for this change.' }],
+                  req,
+                  pathname,
+                );
+              const coredumpDownload = isCoredumpDownload(route, req);
+              const gateRequiresStrong =
+                !route.leaseAuth &&
+                (req.method !== 'GET' || coredumpDownload) &&
+                gate &&
+                gate.role === 'admin' &&
+                session &&
+                !session.apiKey &&
+                (route.scope === 'gate-admin' || route.scope === 'gate-editor') &&
+                (await prefsOf(gate.phoneNumber)).requireStrongAdmin === true;
+              if (gateRequiresStrong && session && !hasStrongStepUp(session)) {
+                if (session.mcpGrant) {
+                  return sendReply(
+                    reply,
+                    [
+                      403,
+                      {
+                        error:
+                          'Strong authentication (passkey or MFA SSO) is required for staff access to this gate.',
+                        code: 'STRONG_AUTH_REQUIRED',
+                        stepUp: true,
+                        strongRequired: true,
+                      },
+                    ],
+                    req,
+                    pathname,
+                  );
+                }
+                return sendReply(
+                  reply,
+                  await stepUpRefusal(session, '', { requireStrong: true }),
+                  req,
+                  pathname,
+                );
+              }
+              if (
+                (route.stepUp || coredumpDownload) &&
+                session &&
+                !session.apiKey &&
+                !session.mcpGrant &&
+                !stepUpUntil(session)
+              ) {
+                const refusal = await stepUpOrReauthRefusal(route, session);
+                if (refusal) return sendReply(reply, refusal, req, pathname);
+              }
+              const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
+              const out = await route.handler({ session, gate, params, body, req, reply });
+              return isReply(out) ? sendReply(reply, out, req, pathname) : out;
+            } catch (err) {
+              return sendReply(reply, errorReply(err, req, pathname), req, pathname);
             }
-            if (
-              (route.stepUp || coredumpDownload) &&
-              session &&
-              !session.apiKey &&
-              !session.mcpGrant &&
-              !stepUpUntil(session)
-            ) {
-              const refusal = await stepUpOrReauthRefusal(route, session);
-              if (refusal) return sendReply(reply, refusal, req, pathname);
-            }
-            const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Body;
-            const out = await route.handler({ session, gate, params, body, req, reply });
-            return isReply(out) ? sendReply(reply, out, req, pathname) : out;
-          } catch (err) {
-            return sendReply(reply, errorReply(err, req, pathname), req, pathname);
-          }
-        });
-      },
-    );
+          });
+        },
+      );
+    } finally {
+      done();
+    }
   }
 
   for (const route of routes) {
